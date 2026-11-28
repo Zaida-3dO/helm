@@ -891,8 +891,9 @@ pub struct Ctx {
     pub board_id: Option<String>,
 }
 
-/// How far apart two repair chats for the same service may be. The hub rate-limits its own
-/// reports to the same hour; this also covers a second PC, a reconnect and a restart.
+/// How far apart two repair chats for the same service may be. The hub resends its reports about
+/// every ten minutes so a PC that waved one off can hear again; this gate keeps the chat work to
+/// once an hour, and also covers a second PC, a reconnect and a restart.
 pub(crate) const REPAIR_GAP_MS: i64 = 3_600_000;
 
 /// The hub's name for a service, in the words a person would use.
@@ -915,11 +916,155 @@ pub(crate) fn repair_due(last: &Mutex<HashMap<String, i64>>, service: &str, now:
     }
 }
 
+/// The name every repair chat of one service carries. It is set as a manual title, so the
+/// automatic titler never changes it — which is what lets [`repair_chats`] find them again after
+/// a restart instead of only remembering them in memory.
+fn repair_title(service: &str) -> String {
+    format!("Fix the {} service", service_words(service))
+}
+
+/// The task message one outage report gives its repair chat.
+fn outage_text(o: &ServiceOutage) -> String {
+    let words = service_words(&o.service);
+    let detail = o
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or("no reason was given");
+    format!(
+        "The {words} service has been unreachable since {} ({detail}). Find out why and bring \
+         it back, then say it is back.",
+        o.since
+    )
+}
+
+/// How long the PC's own look at its loopback health address may take before it counts as no
+/// answer. A server that is up answers this instantly; only a real problem takes longer.
+pub(crate) const LOCAL_PROBE: Duration = Duration::from_secs(3);
+
+/// What asking this machine directly says about a service the hub could not reach.
+#[derive(Debug, PartialEq)]
+pub(crate) enum LocalHealth {
+    /// The service answers here, so only the hub's path to it was down.
+    Healthy,
+    /// Nothing healthy answered: refused, timed out, or an error of its own.
+    Down(String),
+}
+
+/// Ask the health address on this machine itself (blocking): when the hub reports a service down
+/// and names the port its probe used, this tells a path that dropped requests in bursts from a
+/// server that is really not answering. An answer under 400 counts as healthy, and so does a 404
+/// or 405 — those mean something is listening here but answers that route differently, which is
+/// still not an outage of the service itself. The body is never read back or logged.
+pub(crate) fn local_health(port: u16, timeout: Duration) -> LocalHealth {
+    let agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(timeout))
+        .build()
+        .new_agent();
+    let url = format!("http://127.0.0.1:{port}/health");
+    match agent.get(&url).call() {
+        Ok(res) => {
+            let code = res.status().as_u16();
+            if code < 400 || code == 404 || code == 405 {
+                LocalHealth::Healthy
+            } else {
+                LocalHealth::Down(format!("status {code}"))
+            }
+        }
+        Err(e) => LocalHealth::Down(e.to_string()),
+    }
+}
+
+/// The open repair chats for one service that belong to this profile, newest first. They are
+/// found in the database rather than remembered in memory: a restart used to lose track of them,
+/// which is how a pile of them could grow. A chat the person archived or deleted simply drops out.
+pub(crate) fn repair_chats(c: &Ctx, service: &str) -> Vec<String> {
+    let title = repair_title(service);
+    c.db.snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT id FROM chats
+                 WHERE archived = 0 AND side_source_id IS NULL AND title = ?1
+                 ORDER BY created_at DESC",
+        )?;
+        let found = st
+            .query_map([title.as_str()], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(st);
+        Ok::<_, rusqlite::Error>(
+            found
+                .into_iter()
+                .filter(|id| {
+                    helm_profiles::store::profile_of_chat(tx, id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|p| p.id == c.profile_id)
+                })
+                .collect(),
+        )
+    })
+    .unwrap_or_default()
+}
+
+/// Whether only Helm has ever touched this repair chat: every message in it is an App one, the
+/// person never answered an approval inside it, they did not pin it, leave words in its composer
+/// or rename it. Such a chat belongs to Helm and may be reused or put away; anything else means it
+/// is the person's now and must be left alone. A read that fails counts as touched — a chat whose
+/// state cannot be proved is never reused or archived. (`title`: the repair title it must still
+/// carry; renaming it is the person's doing.)
+pub(crate) fn repair_untouched(c: &Ctx, title: &str, chat: &str) -> bool {
+    c.db.snapshot(|tx| -> Result<bool, rusqlite::Error> {
+        let shape: i64 = tx.query_row(
+            "SELECT pinned = 0 AND title = ?2 AND trim(COALESCE(draft, '')) = ''
+                 FROM chats WHERE id = ?1",
+            rusqlite::params![chat, title],
+            |r| r.get(0),
+        )?;
+        if shape != 1 {
+            return Ok(false);
+        }
+        // Every message must come from Helm itself. A submission with no meta row is treated
+        // as typed, the same way the chat actor treats one.
+        let foreign: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM submissions s
+                 LEFT JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND (m.origin IS NULL OR m.origin <> 'app')",
+            [chat],
+            |r| r.get(0),
+        )?;
+        if foreign != 0 {
+            return Ok(false);
+        }
+        // An approval the person answered here makes the chat theirs. A profile whose consent
+        // table has not been created yet simply has no rows, which is no reason to hold back.
+        let has_table: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'consent_requests'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_table != 0 {
+            let answered: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM consent_requests
+                     WHERE chat_id = ?1 AND state IN ('allowed', 'denied', 'used')",
+                [chat],
+                |r| r.get(0),
+            )?;
+            if answered != 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
 /// Open the chat that fixes a service the hub cannot reach (blocking): a chat of its own in the
 /// profile's repair folder, named for the service, its first message the task. `Ok` is the new
 /// chat's id.
 pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<String, String> {
-    let words = service_words(&o.service);
     let folder = plain_path(&PathBuf::from(&c.folder).join("service-repair"));
     std::fs::create_dir_all(&folder)
         .map_err(|_| "The service chats' folder could not be made.".to_owned())?;
@@ -937,7 +1082,7 @@ pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<S
         .to_owned();
     // A name that did not take leaves the chat as it is: the task is still there to run, and
     // giving up here would leave a chat with no profile and no message.
-    if let Err(e) = helm_chats::titles::rename(&c.rt, &id, &format!("Fix the {words} service")) {
+    if let Err(e) = helm_chats::titles::rename(&c.rt, &id, &repair_title(&o.service)) {
         log::warn!("relay: the repair chat was not named: {}", e.message);
     }
     // The repair chat belongs to the profile whose hub line reported the outage. A refused
@@ -951,17 +1096,7 @@ pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<S
             e.message
         );
     }
-    let detail = o
-        .detail
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .unwrap_or("no reason was given");
-    let text = format!(
-        "The {words} service has been unreachable since {} ({detail}). Find out why and bring \
-         it back, then say it is back.",
-        o.since
-    );
+    let text = outage_text(o);
     let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
     match host_send(
         &c.rt,
@@ -988,42 +1123,179 @@ pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<S
     }
 }
 
-/// Tell the repair chat the hub opened for a service that the outage is over (blocking), so the
-/// alert closes itself instead of leaving a repair chat chasing a dead alarm. A service with no
-/// repair chat here answers `Ok` having done nothing.
-pub(crate) fn stand_down_repair_chat(
-    c: &Ctx,
-    chats: &Arc<Mutex<HashMap<String, String>>>,
-    b: &ServiceRecovered,
-) -> Result<(), String> {
-    // One stand-down per repair chat: the entry goes with it, so a later outage's recovery (a
-    // throttled one the PC never heard of, one days later, every flap of a flapping server)
-    // cannot wake the same finished chat again.
-    let chat = chats
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .remove(&b.service);
-    let Some(chat) = chat else {
-        return Ok(());
+/// Bring one outage report to a repair chat (blocking): the newest untouched open one for the
+/// service gets the task sent again — its errand was never picked up, so it is simply restated.
+/// If there is none, or the person has since written in that chat, a fresh chat opens instead.
+/// `Ok` is the chat's id and whether an existing one was reused. While we are here, older
+/// untouched duplicates of the same service are put away.
+pub(crate) fn alert_repair(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<(String, bool), String> {
+    let title = repair_title(&o.service);
+    let listed = repair_chats(c, &o.service);
+    let reuse = listed
+        .first()
+        .cloned()
+        .filter(|id| repair_untouched(c, &title, id));
+    let (id, reused) = match reuse {
+        Some(id) => {
+            let text = outage_text(o);
+            let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
+            host_send(
+                &c.rt,
+                HostSend {
+                    chat_id: &id,
+                    submission_id: &sid,
+                    text: &text,
+                    origin: helm_chats::types::SubmissionOrigin::App,
+                    page: None,
+                    kind: None,
+                    wait: None,
+                },
+            )
+            .map_err(|e| e.message)?;
+            (id, true)
+        }
+        None => (open_repair_chat(c, o, now)?, false),
+    };
+    tidy_old_repair_chats(c, &title, &listed, &id);
+    Ok((id, reused))
+}
+
+/// Put away every listed repair chat of a service except `keep`: untouched duplicates the pile
+/// left behind. Only chats nothing holds open go; a failed archive is logged and tried again by
+/// the next report.
+fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
+    for id in listed.iter().filter(|id| id.as_str() != keep) {
+        if !repair_untouched(c, title, id) {
+            continue;
+        }
+        let holds = c.db.snapshot(|tx| {
+            helm_chats::finished::keeps_open(
+                tx,
+                id,
+                crate::speaker_sink::window_open_chat(tx).as_deref(),
+            )
+        });
+        match holds {
+            Ok(None) => {
+                if let Err(e) = c
+                    .handle
+                    .block_on(c.ops.invoke("chat_archive", json!({ "chatId": id })))
+                {
+                    log::warn!("relay: an old repair chat was not put away: {}", e.message);
+                }
+            }
+            Ok(Some(_)) => {}
+            Err(e) => log::warn!("relay: an old repair chat could not be checked: {e}"),
+        }
+    }
+}
+
+/// What one `service_up` report ended up doing with its service's repair chat.
+#[derive(Debug, PartialEq)]
+pub(crate) enum StoodDown {
+    /// No open repair chat for that service.
+    Nothing,
+    /// The person had written in it: they only get the word that the service is back.
+    Told(String),
+    /// Nobody touched it and nothing held it: a transcript line, then it was put away at once.
+    Closed(String),
+    /// Nobody touched it, but a turn was running: it got the word, and [`archive_when_quiet`]
+    /// will put it away when that turn ends.
+    CloseWhenQuiet(String),
+}
+
+/// Tell the newest open repair chat of a recovered service that its errand is over (blocking), so
+/// the alert closes itself instead of leaving a chat chasing a dead alarm — or spend a Claude turn
+/// doing it. A chat nobody ever wrote in belongs to Helm and is put away rather than woken: idle,
+/// it gets one transcript line and goes at once; working, it gets the word as an App message and
+/// goes when quiet. A chat the person used only gets the message, as before. Untouched older
+/// duplicates are tidied either way.
+pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<StoodDown, String> {
+    let title = repair_title(&b.service);
+    let listed = repair_chats(c, &b.service);
+    let Some(chat) = listed.first().cloned() else {
+        return Ok(StoodDown::Nothing);
     };
     let words = service_words(&b.service);
     let since = b.since.as_deref().unwrap_or("a while");
-    let text = format!(
-        "The {words} service answers the hub's health probe again (back at {}; it was \
-         unreachable since {}). If it checks out, say it is back and close this out.",
-        b.back, since
-    );
+    let untouched = repair_untouched(c, &title, &chat);
+    // What holds the chat open right now. A read that fails is treated as something holding it:
+    // an unsure check must never archive a chat.
+    let holds = c.db.snapshot(|tx| {
+        helm_chats::finished::keeps_open(
+            tx,
+            &chat,
+            crate::speaker_sink::window_open_chat(tx).as_deref(),
+        )
+    });
+    let outcome = match (
+        untouched,
+        holds.unwrap_or(Some("a check that did not finish")),
+    ) {
+        (false, _) => tell_repair_chat(
+            c,
+            &b.service,
+            &chat,
+            &format!(
+                "The {words} service answers the hub's health probe again (back at {}; it was \
+                 unreachable since {}). If it checks out, say it is back and close this out.",
+                b.back, since
+            ),
+        )
+        .map(|_| StoodDown::Told(chat)),
+        (true, None) => {
+            c.rt.add_context_row(
+                &chat,
+                helm_chats::types::ContextKind::Notice,
+                &format!(
+                    "The {words} service answers the hub's health probe again (back at {}; it \
+                     was unreachable since {}). Nobody wrote in this chat, so Helm put it away.",
+                    b.back, since
+                ),
+            );
+            if let Err(e) = c
+                .handle
+                .block_on(c.ops.invoke("chat_archive", json!({ "chatId": &chat })))
+            {
+                log::warn!(
+                    "relay: the untouched repair chat {chat} was not put away: {}",
+                    e.message
+                );
+            }
+            Ok(StoodDown::Closed(chat))
+        }
+        (true, Some(_)) => tell_repair_chat(
+            c,
+            &b.service,
+            &chat,
+            &format!(
+                "The {words} service answers the hub's health probe again (back at {}; it was \
+                 unreachable since {}). Stop the repair, check it once and say in one line \
+                 whether it is back. Helm puts this chat away when this turn ends.",
+                b.back, since
+            ),
+        )
+        .map(|_| StoodDown::CloseWhenQuiet(chat)),
+    }?;
+    // `chat` moved into the outcome; the newest listed chat is the one to keep either way.
+    let keep = listed.first().map(String::as_str).unwrap_or("");
+    tidy_old_repair_chats(c, &title, &listed, keep);
+    Ok(outcome)
+}
+
+/// Put one App message into a repair chat (blocking).
+fn tell_repair_chat(c: &Ctx, service: &str, chat: &str, text: &str) -> Result<(), String> {
     let sid = telegram::submission_id(&format!(
         "repair-up/{}/{c}",
-        b.service,
+        service,
         c = helm_core::now_ms()
     ));
     host_send(
         &c.rt,
         HostSend {
-            chat_id: &chat,
+            chat_id: chat,
             submission_id: &sid,
-            text: &text,
+            text,
             origin: helm_chats::types::SubmissionOrigin::App,
             page: None,
             kind: None,
@@ -1032,6 +1304,88 @@ pub(crate) fn stand_down_repair_chat(
     )
     .map(|_| ())
     .map_err(|e| e.message)
+}
+
+/// How often [`archive_when_quiet`] looks at a working repair chat, and how long it tries before
+/// giving up on this recovery.
+pub(crate) const REPAIR_QUIET_POLL: Duration = Duration::from_secs(5);
+pub(crate) const REPAIR_QUIET_MAX: Duration = Duration::from_secs(15 * 60);
+
+/// What one look at a waiting repair chat found.
+enum Quiet {
+    Archived,
+    Touched,
+    Busy,
+    Failed,
+}
+
+/// Put a working repair chat away once its turn ends — as long as nobody wrote in it while we
+/// waited (every poll re-checks that first: a chat the person took over mid-wait is left alone for
+/// good). Each look adds nothing; when nothing holds the chat any more it gets one transcript line
+/// and is archived. Past `limit` the chat is left as it is, and the next report tidies it.
+pub(crate) async fn archive_when_quiet(
+    c: Ctx,
+    chat: String,
+    title: String,
+    every: Duration,
+    limit: Duration,
+) {
+    let began = std::time::Instant::now();
+    loop {
+        let (c2, id, t) = (c.clone(), chat.clone(), title.clone());
+        let looked = tokio::task::spawn_blocking(move || {
+            if !repair_untouched(&c2, &t, &id) {
+                return Quiet::Touched;
+            }
+            let holds = c2.db.snapshot(|tx| {
+                helm_chats::finished::keeps_open(
+                    tx,
+                    &id,
+                    crate::speaker_sink::window_open_chat(tx).as_deref(),
+                )
+            });
+            if !matches!(holds, Ok(None)) {
+                // Still held — or a check that failed, which is treated the same way: look again.
+                return Quiet::Busy;
+            }
+            c2.rt.add_context_row(
+                &id,
+                helm_chats::types::ContextKind::Notice,
+                "Helm put this chat away: the service is back and nobody wrote in it.",
+            );
+            match c2
+                .handle
+                .block_on(c2.ops.invoke("chat_archive", json!({ "chatId": &id })))
+            {
+                Ok(_) => Quiet::Archived,
+                Err(e) => {
+                    log::warn!(
+                        "relay: the quiet repair chat {id} was not put away: {}",
+                        e.message
+                    );
+                    Quiet::Failed
+                }
+            }
+        })
+        .await;
+        match looked.unwrap_or(Quiet::Busy) {
+            Quiet::Archived => return,
+            Quiet::Touched => {
+                log::info!("relay: someone wrote in the repair chat {chat}, so it stays open");
+                return;
+            }
+            Quiet::Failed => return,
+            Quiet::Busy => {}
+        }
+        if began.elapsed() >= limit {
+            log::info!(
+                "relay: the repair chat {chat} was still working past the wait; left for the \
+                 next report"
+            );
+            return;
+        }
+        tokio::time::sleep(every).await;
+    }
 }
 
 /// Put one message into its chat (blocking). `Err` leaves it unacknowledged at the hub.
@@ -1528,9 +1882,10 @@ pub struct ChatSink {
     pub seen: crate::approve::Seen,
     /// When each hub service's last repair chat was opened, so a standing outage gets one an hour.
     repair: Mutex<HashMap<String, i64>>,
-    /// The repair chat last opened for each hub service, so a `service_up` report can tell it
-    /// the outage ended instead of leaving it chasing a dead alarm.
-    repair_chats: Arc<Mutex<HashMap<String, String>>>,
+    /// Keeps one service's report handling in order: the local health look, the hourly gate and
+    /// the search for that service's repair chat must not interleave with its recovery (which
+    /// clears the gate and stands chats down).
+    repair_serial: tokio::sync::Mutex<()>,
 }
 
 /// A path the worker can be started in: without Windows' verbatim prefix.
@@ -1555,7 +1910,7 @@ impl ChatSink {
             seen: crate::approve::Seen::default(),
             watching: Mutex::new(HashMap::new()),
             repair: Mutex::new(HashMap::new()),
-            repair_chats: Arc::new(Mutex::new(HashMap::new())),
+            repair_serial: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -1941,22 +2296,41 @@ impl TelegramSink for ChatSink {
                 log::info!("relay: a service outage named no profile that runs a channel here");
                 return;
             };
+            // The hub's own path to this PC can drop requests in bursts while a server on it is
+            // fine. When the report names the port its probe used, ask this machine directly
+            // first: a service that answers here was only unreachable from the hub, and no chat
+            // is opened and no gate consumed for that. A frame from an older hub carries no port,
+            // so it behaves as before; so does a PC that does not host the server (refused).
+            if let Some(p) = o.port {
+                let health = tokio::task::spawn_blocking(move || local_health(p, LOCAL_PROBE))
+                    .await
+                    .unwrap_or_else(|_| LocalHealth::Down("the check did not finish".into()));
+                if health == LocalHealth::Healthy {
+                    log::info!(
+                        "relay: the hub could not reach the {} service, but it answers on this \
+                         PC; treated as a network blip",
+                        o.service
+                    );
+                    return;
+                }
+            }
+            let _gate = self.repair_serial.lock().await;
             let now = helm_core::now_ms();
             if !repair_due(&self.repair, &o.service, now) {
                 return;
             }
             let (c2, service) = (c.clone(), o.service.clone());
-            let opened = tokio::task::spawn_blocking(move || open_repair_chat(&c2, &o, now))
+            let told = tokio::task::spawn_blocking(move || alert_repair(&c2, &o, now))
                 .await
                 .map_err(|_| "The repair chat did not finish.".to_owned())
                 .and_then(|r| r);
-            match opened {
-                Ok(id) => {
-                    self.repair_chats
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .insert(service.clone(), id.clone());
-                    log::info!("relay: opened chat {id} to fix the {service} service");
+            match told {
+                Ok((id, true)) => log::info!(
+                    "relay: restated the {service} outage in repair chat {id} instead of \
+                     opening another"
+                ),
+                Ok((id, false)) => {
+                    log::info!("relay: opened chat {id} to fix the {service} service")
                 }
                 Err(e) => log::warn!("relay: no repair chat for the {service} service: {e}"),
             }
@@ -1969,14 +2343,38 @@ impl TelegramSink for ChatSink {
                 log::info!("relay: a service recovery named no profile that runs a channel here");
                 return;
             };
-            let service = b.service.clone();
-            let chats = self.repair_chats.clone();
-            let told = tokio::task::spawn_blocking(move || stand_down_repair_chat(&c, &chats, &b))
+            let _gate = self.repair_serial.lock().await;
+            // A recovery clears the hourly gate: a new outage after this one should be met at
+            // once, not left waiting out an hour bought by the outage that just ended.
+            self.repair
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&b.service);
+            let (c2, service, title) = (c.clone(), b.service.clone(), repair_title(&b.service));
+            let stood = tokio::task::spawn_blocking(move || stand_down_repair_chat(&c2, &b))
                 .await
                 .unwrap_or_else(|_| Err("the stand-down did not finish.".to_owned()));
-            match told {
-                Ok(()) => {
-                    log::info!("relay: stood down the repair watch for the {service} service")
+            match stood {
+                Ok(StoodDown::Nothing) => {
+                    log::info!("relay: no repair chat to stand down for the {service} service")
+                }
+                Ok(StoodDown::Told(id)) => {
+                    log::info!("relay: told repair chat {id} that the {service} service is back")
+                }
+                Ok(StoodDown::Closed(id)) => log::info!(
+                    "relay: put the untouched repair chat {id} away; the {service} service is back"
+                ),
+                Ok(StoodDown::CloseWhenQuiet(id)) => {
+                    log::info!(
+                        "relay: repair chat {id} is still working; it goes when its turn ends"
+                    );
+                    tokio::spawn(archive_when_quiet(
+                        c.clone(),
+                        id,
+                        title,
+                        REPAIR_QUIET_POLL,
+                        REPAIR_QUIET_MAX,
+                    ));
                 }
                 Err(e) => log::warn!(
                     "relay: the repair chat for the {service} service was not told it is back: {e}"

@@ -135,6 +135,9 @@ pub struct ServiceOutage {
     pub since: String,
     /// What the hub's probe saw, in plain words.
     pub detail: Option<String>,
+    /// The port the hub's speech server health probe uses, so a PC on the same machine as the
+    /// server can check it there itself. `None`: an older hub that does not send it.
+    pub port: Option<u16>,
 }
 
 /// A service the hub could not reach is answering again, as its `service_up` frame carries it:
@@ -1438,6 +1441,13 @@ impl Client {
                     service: service.to_owned(),
                     since: s("since").unwrap_or_else(|| "a while".to_owned()),
                     detail: s("detail"),
+                    // The port the hub's probe used, if it sends one (an older hub does not).
+                    // A number that is not a usable port counts as none.
+                    port: v
+                        .get("port")
+                        .and_then(Value::as_u64)
+                        .and_then(|p| u16::try_from(p).ok())
+                        .filter(|p| *p != 0),
                 };
                 let sink = self.sink.clone();
                 tokio::spawn(async move {
@@ -1962,29 +1972,54 @@ mod tests {
             !format!("{got:?}").contains("AAAA"),
             "a picture never prints"
         );
-        // The hub's own outage report reaches the sink, and the line gets no answer back.
-        ws.send(Message::Text(
+        // The hub's own outage reports reach the sink, and the line gets no answer back. An older
+        // hub names no port; a newer one names the port its probe used — and a value that cannot
+        // be a real port arrives as no port at all, so the PC knows to skip its own local check.
+        for frame in [
             json!({"type": "service_down", "service": "stt", "since": "09:12",
-                   "detail": "its health address does not answer"})
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
+                   "detail": "its health address does not answer"}),
+            json!({"type": "service_down", "service": "stt", "since": "09:14", "port": 1079}),
+            json!({"type": "service_down", "service": "stt", "since": "09:15", "port": 70000}),
+        ] {
+            ws.send(Message::Text(frame.to_string().into()))
+                .await
+                .unwrap();
+        }
         for _ in 0..100 {
-            if !sink.down.lock().unwrap().is_empty() {
+            if sink.down.lock().unwrap().len() >= 3 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // The frames arrive as separate spawned deliveries; their order is the hub's, asserted
+        // after sorting out any scheduling jitter.
+        let mut got = sink.down.lock().unwrap().clone();
+        got.sort_by(|a, b| a.since.cmp(&b.since));
         assert_eq!(
-            &*sink.down.lock().unwrap(),
-            &[ServiceOutage {
-                person: None,
-                service: "stt".into(),
-                since: "09:12".into(),
-                detail: Some("its health address does not answer".into()),
-            }]
+            &got,
+            &[
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:12".into(),
+                    detail: Some("its health address does not answer".into()),
+                    port: None,
+                },
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:14".into(),
+                    detail: None,
+                    port: Some(1079),
+                },
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:15".into(),
+                    detail: None,
+                    port: None,
+                },
+            ]
         );
         // And its recovery report, so the PC can close the alert.
         ws.send(Message::Text(
