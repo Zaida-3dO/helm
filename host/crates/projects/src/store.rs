@@ -1443,7 +1443,15 @@ pub fn sidebar_page(tx: &Transaction<'_>, a: &SidebarPageArgs, revision: i64) ->
                  AND l.project_id = COALESCE(g.project_id, c.project_id))";
     let (filter, order) = match a.view {
         SidebarView::Projects => (format!("c.archived = 0 AND {SHOWN_OPEN}"), CHAT_ORDER),
-        SidebarView::Archived => (format!("c.archived = 1 AND {SHOWN_OPEN}"), CHAT_ORDER),
+        // One entry per roll-over stack: an archived session that has a newer one is history the
+        // successor's transcript already reads as one chat, so it never gets its own row (a chain
+        // of automated chats must not clog the archive). When the newest session is still open,
+        // the whole stack lives in the Projects view; when the person put that away too, this row
+        // is its single entry.
+        SidebarView::Archived => (
+            format!("c.archived = 1 AND c.next_session_id IS NULL AND {SHOWN_OPEN}"),
+            CHAT_ORDER,
+        ),
         // Activity: newest activity first, across every non-archived, open project.
         SidebarView::Activity => (
             format!(

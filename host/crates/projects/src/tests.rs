@@ -853,12 +853,34 @@ fn views_split_active_archived_and_hide_side_chats() {
     let a = chat_in(&db, "C:/w/app", 1);
     let b = chat_in(&db, "C:/w/app", 2);
     let side = chat_in(&db, "C:/w/app", 3);
+    // A chained family: two archived sessions and their open successor read as one entry (the
+    // open one), not three archive rows. And a whole stack the person put away shows only its
+    // newest session.
+    let (s1, s2, live) = (
+        chat_in(&db, "C:/w/app", 4),
+        chat_in(&db, "C:/w/app", 5),
+        chat_in(&db, "C:/w/app", 6),
+    );
+    let (t1, t2) = (chat_in(&db, "C:/w/app", 7), chat_in(&db, "C:/w/app", 8));
     db.write(|tx| {
         tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&b])?;
         tx.execute(
             "UPDATE chats SET side_source_id = ?2 WHERE id = ?1",
             [&side, &a],
-        )
+        )?;
+        for (id, stack, prev, next, archived) in [
+            (&s1, s1.clone(), None, Some(s2.clone()), 1),
+            (&s2, s1.clone(), Some(s1.clone()), Some(live.clone()), 1),
+            (&live, s1.clone(), Some(s2.clone()), None, 0),
+            (&t1, t1.clone(), None, Some(t2.clone()), 1),
+            (&t2, t1.clone(), Some(t1.clone()), None, 1),
+        ] {
+            tx.execute(
+                "UPDATE chats SET stack_id = ?2, prev_session_id = ?3, next_session_id = ?4, archived = ?5 WHERE id = ?1",
+                rusqlite::params![id, stack, prev, next, archived],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
     })
     .unwrap();
     let ids = |view| -> Vec<String> {
@@ -879,9 +901,30 @@ fn views_split_active_archived_and_hide_side_chats() {
         .map(|r| r.chat_id)
         .collect()
     };
-    assert_eq!(ids(SidebarView::Projects), std::slice::from_ref(&a));
-    assert_eq!(ids(SidebarView::Activity), [a]);
-    assert_eq!(ids(SidebarView::Archived), [b]);
+    let sorted = |view| {
+        let mut v = ids(view);
+        v.sort();
+        v
+    };
+    // (Both sides sorted: the ids are random UUIDs, so their order is luck.)
+    let want = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    assert_eq!(
+        sorted(SidebarView::Projects),
+        want(vec![a.clone(), live.clone()])
+    );
+    assert_eq!(
+        sorted(SidebarView::Activity),
+        want(vec![a.clone(), live.clone()])
+    );
+    // The archived view: `b` on its own, the whole put-away stack as one entry (`t2`, newest),
+    // and none of the chained family's history — that chat lives on as `live` above.
+    assert_eq!(
+        sorted(SidebarView::Archived),
+        want(vec![b.clone(), t2.clone()])
+    );
 }
 
 // ---- SB6 status and organisation -----------------------------------------------------------

@@ -90,6 +90,12 @@ fn facts(
     })
 }
 
+/// The session a hit is reported under: the newest of the matched chat's roll-over stack when it
+/// has one — every older session reads as part of that one chat, so a stack must not fill the
+/// results (or double-count in them) once per session. Opening any hit lands on that successor.
+const STACK_TAIL_JOIN: &str =
+    "LEFT JOIN chats t ON t.stack_id = c.stack_id AND t.next_session_id IS NULL";
+
 fn title_hits(
     tx: &Transaction<'_>,
     query: &str,
@@ -100,7 +106,8 @@ fn title_hits(
 ) -> rusqlite::Result<Vec<TitleHit>> {
     let needle = query.to_lowercase();
     let sql = format!(
-        "SELECT c.id, c.title, p.name, {FACT_COLUMNS} FROM chats c {GROUP_JOIN}
+        "SELECT COALESCE(t.id, c.id), c.title, COALESCE(t.title, c.title), p.name, {FACT_COLUMNS}
+         FROM chats c {STACK_TAIL_JOIN} {GROUP_JOIN}
          JOIN projects p ON p.id = COALESCE(g.project_id, c.project_id) {FACT_JOIN}
          WHERE c.side_source_id IS NULL AND (?1 OR c.archived = 0)
            AND (?2 IS NULL OR COALESCE(g.project_id, c.project_id) = ?2)
@@ -109,21 +116,28 @@ fn title_hits(
     let mut st = tx.prepare_cached(&sql)?;
     let mut rows = st.query(params![archived, project])?;
     let mut out: Vec<(f64, TitleHit)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     while let Some(r) = rows.next()? {
         let title: String = r.get(1)?;
-        if title.to_lowercase().contains(&needle) {
-            let b = boost(facts(r, 3, current, now_ms)?);
-            out.push((
-                b,
-                TitleHit {
-                    chat_id: r.get(0)?,
-                    title,
-                    project: r.get(2)?,
-                },
-            ));
-            if out.len() == TITLE_CANDIDATES {
-                break;
-            }
+        if !title.to_lowercase().contains(&needle) {
+            continue;
+        }
+        // The stack reports once, under its successor: skip the other sessions' rows.
+        let chat_id: String = r.get(0)?;
+        if !seen.insert(chat_id.clone()) {
+            continue;
+        }
+        let b = boost(facts(r, 4, current, now_ms)?);
+        out.push((
+            b,
+            TitleHit {
+                chat_id,
+                title: r.get(2)?,
+                project: r.get(3)?,
+            },
+        ));
+        if out.len() == TITLE_CANDIDATES {
+            break;
         }
     }
     // Stable: equal boosts keep the newest-first order they were read in.
@@ -141,10 +155,10 @@ fn text_hits(
     now_ms: i64,
 ) -> rusqlite::Result<Vec<TextHit>> {
     let sql = format!(
-        "SELECT s.message_id, s.chat_id, s.text, bm25(message_search), c.updated_at, c.title, p.name, {FACT_COLUMNS}
+        "SELECT s.message_id, COALESCE(t.id, s.chat_id), s.text, bm25(message_search), c.updated_at, COALESCE(t.title, c.title), p.name, {FACT_COLUMNS}
          FROM message_search f
          JOIN chat_search_source s ON s.message_id = f.rowid
-         JOIN chats c ON c.id = s.chat_id {GROUP_JOIN}
+         JOIN chats c ON c.id = s.chat_id {STACK_TAIL_JOIN} {GROUP_JOIN}
          JOIN projects p ON p.id = COALESCE(g.project_id, c.project_id) {FACT_JOIN}
          WHERE message_search MATCH ?1 AND (?2 OR s.archived = 0)
            AND (?3 IS NULL OR COALESCE(g.project_id, c.project_id) = ?3)
@@ -156,6 +170,8 @@ fn text_hits(
         let updated: i64 = r.get(4)?;
         Ok(TextHit {
             message_id: r.get(0)?,
+            // Keyed and reported under the stack's successor, so one chat counts once however
+            // many of its sessions match.
             chat_id: r.get(1)?,
             text: r.get(2)?,
             // Multiplied by (1 + B); B is never added.
@@ -472,6 +488,49 @@ mod tests {
         // Title search respects the same scopes.
         assert!(run(&db, &args("archived"), NOW).unwrap().hits.is_empty());
         assert!(run(&db, &args("side"), NOW).unwrap().hits.is_empty());
+    }
+
+    #[test]
+    fn a_roll_over_stack_counts_once_under_its_successor() {
+        let (_d, db) = db();
+        // One automated family chained like a roll over: two archived sessions and their open
+        // successor, all sharing the title and matching the words.
+        for (id, arch, next) in [
+            ("stk-1", 1, Some("stk-2")),
+            ("stk-2", 1, Some("stk-3")),
+            ("stk-3", 0, None),
+        ] {
+            chat_as(
+                &db,
+                Some(id),
+                "C:/a",
+                "Fix the speech service",
+                NOW,
+                &[("user", "restart the listening port", 1)],
+            );
+            db.write(|tx| {
+                tx.execute(
+                    "UPDATE chats SET stack_id = 'stk-1', archived = ?2, next_session_id = ?3 WHERE id = ?1",
+                    params![id, arch, next],
+                )?;
+                if id != "stk-1" {
+                    tx.execute(
+                        "UPDATE chats SET prev_session_id = ?2 WHERE id = ?1",
+                        [id, match id { "stk-2" => "stk-1", _ => "stk-2" }],
+                    )?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+        }
+        // Title and text alike report the stack once, under the session where the chat lives now.
+        for q in ["speech", "restart"] {
+            let mut a = args(q);
+            a.archived = true;
+            let r = run(&db, &a, NOW).unwrap();
+            assert_eq!(r.hits.len(), 1, "{q}: one entry per stack");
+            assert_eq!(r.hits[0].chat_id, "stk-3");
+        }
     }
 
     #[test]
