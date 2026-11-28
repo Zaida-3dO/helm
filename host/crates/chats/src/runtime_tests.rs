@@ -920,6 +920,14 @@ async fn interactions_pass_through() {
     let ans = w.expect("extension_ui_response").await;
     assert_eq!(ans["id"], "ui-1");
     assert_eq!(ans["value"], "Allow once");
+    // The answer itself goes straight to the worker and leaves no message or consent row, so the
+    // chat keeps one durable mark that the person answered a card in it.
+    h.until("the answer left its mark", |h| {
+        h.col(&format!(
+            "SELECT COUNT(*) FROM chat_card_answers WHERE chat_id = '{chat}' AND answered_at > 0"
+        )) == ["1"]
+    })
+    .await;
     w.emit(json!({"type": "extension_ui_request", "id": "ui-2", "method": "confirm", "attention": "plan"}))
         .await;
     h.until("second", |h| {

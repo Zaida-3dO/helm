@@ -904,6 +904,25 @@ fn service_words(service: &str) -> &str {
     }
 }
 
+/// How long a service's reports may be waved off as a network blip before the hub's path to it
+/// is treated as an outage in its own right ([`wave_off`]). The hub re-sends every report about
+/// every ten minutes, so a route that is really broken gets looked at within this window.
+pub(crate) const WAVE_OFF_LIMIT_MS: i64 = 30 * 60_000;
+
+/// Note one more report of `service` waved off as a blip, keeping the first time of the run
+/// until the service reports itself back (`waved_off`, cleared by its recovery). Answers when the
+/// run started and whether it now runs past [`WAVE_OFF_LIMIT_MS`] — at that age the next report
+/// takes the ordinary outage path with words about the path itself.
+pub(crate) fn wave_off(
+    waved: &Mutex<HashMap<String, i64>>,
+    service: &str,
+    now: i64,
+) -> (i64, bool) {
+    let mut waved = waved.lock().unwrap_or_else(|p| p.into_inner());
+    let first = *waved.entry(service.to_owned()).or_insert(now);
+    (first, now - first >= WAVE_OFF_LIMIT_MS)
+}
+
 /// True when this outage opens a repair chat, recording the time so the next one inside the
 /// hour does not ([`REPAIR_GAP_MS`]).
 pub(crate) fn repair_due(last: &Mutex<HashMap<String, i64>>, service: &str, now: i64) -> bool {
@@ -923,9 +942,29 @@ fn repair_title(service: &str) -> String {
     format!("Fix the {} service", service_words(service))
 }
 
+/// How an outage reached the alert path: plainly, or after so many reports were waved off as a
+/// network blip that the hub's own path to this PC looks broken in its own right.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum OutageKind {
+    Plain,
+    PathUnwell,
+}
+
 /// The task message one outage report gives its repair chat.
-fn outage_text(o: &ServiceOutage) -> String {
+fn outage_text(o: &ServiceOutage, kind: OutageKind) -> String {
     let words = service_words(&o.service);
+    if kind == OutageKind::PathUnwell {
+        // The server itself answers here; what has not been reaching it for half an hour of
+        // reports is the hub's path. The errand changes to that path, and the words say where to
+        // look first.
+        return format!(
+            "The {words} service answers on this PC, but the hub has not reached it since {}: \
+             check the address, firewall and what it listens on. Find out why the hub's path to \
+             it fails while the service itself is fine, bring that path back, then say it is \
+             back.",
+            o.since
+        );
+    }
     let detail = o
         .detail
         .as_deref()
@@ -1037,8 +1076,11 @@ pub(crate) fn repair_untouched(c: &Ctx, title: &str, chat: &str) -> bool {
         if foreign != 0 {
             return Ok(false);
         }
-        // An approval the person answered here makes the chat theirs. A profile whose consent
-        // table has not been created yet simply has no rows, which is no reason to hold back.
+        // An approval the person answered here makes the chat theirs — and stays theirs after a
+        // granted permission runs out: upkeep moves an allowed request to `expired`, the same
+        // state an unanswered one ends in, so what marks the person's hand is that they decided
+        // it, not which of those endings the row carries. A profile whose consent table has not
+        // been created yet simply has no rows, which is no reason to hold back.
         let has_table: i64 = tx.query_row(
             "SELECT COUNT(*) FROM sqlite_master
                  WHERE type = 'table' AND name = 'consent_requests'",
@@ -1048,11 +1090,31 @@ pub(crate) fn repair_untouched(c: &Ctx, title: &str, chat: &str) -> bool {
         if has_table != 0 {
             let answered: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM consent_requests
-                     WHERE chat_id = ?1 AND state IN ('allowed', 'denied', 'used')",
+                     WHERE chat_id = ?1
+                       AND (state IN ('allowed', 'denied', 'used') OR decided_at IS NOT NULL)",
                 [chat],
                 |r| r.get(0),
             )?;
             if answered != 0 {
+                return Ok(false);
+            }
+        }
+        // Answering one of the worker's own cards — a tool permission, a plan approval, a
+        // question — goes straight to the worker and leaves no message or consent row; the
+        // chats side keeps one durable mark per chat for it. A missing table has no marks.
+        let has_marks: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'chat_card_answers'",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_marks != 0 {
+            let marked: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM chat_card_answers WHERE chat_id = ?1",
+                [chat],
+                |r| r.get(0),
+            )?;
+            if marked != 0 {
                 return Ok(false);
             }
         }
@@ -1064,7 +1126,12 @@ pub(crate) fn repair_untouched(c: &Ctx, title: &str, chat: &str) -> bool {
 /// Open the chat that fixes a service the hub cannot reach (blocking): a chat of its own in the
 /// profile's repair folder, named for the service, its first message the task. `Ok` is the new
 /// chat's id.
-pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<String, String> {
+pub(crate) fn open_repair_chat(
+    c: &Ctx,
+    o: &ServiceOutage,
+    now: i64,
+    kind: OutageKind,
+) -> Result<String, String> {
     let folder = plain_path(&PathBuf::from(&c.folder).join("service-repair"));
     std::fs::create_dir_all(&folder)
         .map_err(|_| "The service chats' folder could not be made.".to_owned())?;
@@ -1096,7 +1163,7 @@ pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<S
             e.message
         );
     }
-    let text = outage_text(o);
+    let text = outage_text(o, kind);
     let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
     match host_send(
         &c.rt,
@@ -1128,7 +1195,12 @@ pub(crate) fn open_repair_chat(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<S
 /// If there is none, or the person has since written in that chat, a fresh chat opens instead.
 /// `Ok` is the chat's id and whether an existing one was reused. While we are here, older
 /// untouched duplicates of the same service are put away.
-pub(crate) fn alert_repair(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<(String, bool), String> {
+pub(crate) fn alert_repair(
+    c: &Ctx,
+    o: &ServiceOutage,
+    now: i64,
+    kind: OutageKind,
+) -> Result<(String, bool), String> {
     let title = repair_title(&o.service);
     let listed = repair_chats(c, &o.service);
     let reuse = listed
@@ -1137,7 +1209,7 @@ pub(crate) fn alert_repair(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<(Stri
         .filter(|id| repair_untouched(c, &title, id));
     let (id, reused) = match reuse {
         Some(id) => {
-            let text = outage_text(o);
+            let text = outage_text(o, kind);
             let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
             host_send(
                 &c.rt,
@@ -1154,7 +1226,7 @@ pub(crate) fn alert_repair(c: &Ctx, o: &ServiceOutage, now: i64) -> Result<(Stri
             .map_err(|e| e.message)?;
             (id, true)
         }
-        None => (open_repair_chat(c, o, now)?, false),
+        None => (open_repair_chat(c, o, now, kind)?, false),
     };
     tidy_old_repair_chats(c, &title, &listed, &id);
     Ok((id, reused))
@@ -1199,16 +1271,20 @@ pub(crate) enum StoodDown {
     Told(String),
     /// Nobody touched it and nothing held it: a transcript line, then it was put away at once.
     Closed(String),
-    /// Nobody touched it, but a turn was running: it got the word, and [`archive_when_quiet`]
-    /// will put it away when that turn ends.
+    /// Nobody touched it, but something still holds it: if work is in flight the chat got the
+    /// word as a message; a chat merely in view (open window, waiting card, flag) was left
+    /// unspoken to and only told in its transcript. Either way [`archive_when_quiet`] puts it
+    /// away once nothing holds it — unless a newer message makes it somebody's errand first.
     CloseWhenQuiet(String),
 }
 
 /// Tell the newest open repair chat of a recovered service that its errand is over (blocking), so
 /// the alert closes itself instead of leaving a chat chasing a dead alarm — or spend a Claude turn
-/// doing it. A chat nobody ever wrote in belongs to Helm and is put away rather than woken: idle,
-/// it gets one transcript line and goes at once; working, it gets the word as an App message and
-/// goes when quiet. A chat the person used only gets the message, as before. Untouched older
+/// doing it. A chat nobody ever wrote in belongs to Helm and is put away rather than woken: idle
+/// and free, it gets one transcript line and goes at once; with work in flight, it gets the word
+/// as an App message and goes when quiet; held for any other reason (its window open, a card
+/// waiting) it is not woken at all — one transcript line, and the watcher puts it away when the
+/// last hold lets go. A chat the person used only gets the message, as before. Untouched older
 /// duplicates are tidied either way.
 pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<StoodDown, String> {
     let title = repair_title(&b.service);
@@ -1243,16 +1319,8 @@ pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<St
             ),
         )
         .map(|_| StoodDown::Told(chat)),
+        // Nothing holds it: archive first, and only say "put it away" once that actually worked.
         (true, None) => {
-            c.rt.add_context_row(
-                &chat,
-                helm_chats::types::ContextKind::Notice,
-                &format!(
-                    "The {words} service answers the hub's health probe again (back at {}; it \
-                     was unreachable since {}). Nobody wrote in this chat, so Helm put it away.",
-                    b.back, since
-                ),
-            );
             if let Err(e) = c
                 .handle
                 .block_on(c.ops.invoke("chat_archive", json!({ "chatId": &chat })))
@@ -1261,10 +1329,22 @@ pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<St
                     "relay: the untouched repair chat {chat} was not put away: {}",
                     e.message
                 );
+            } else {
+                c.rt.add_context_row(
+                    &chat,
+                    helm_chats::types::ContextKind::Notice,
+                    &format!(
+                        "The {words} service answers the hub's health probe again (back at {}; it \
+                         was unreachable since {}). Nobody wrote in this chat, so Helm put it away.",
+                        b.back, since
+                    ),
+                );
             }
             Ok(StoodDown::Closed(chat))
         }
-        (true, Some(_)) => tell_repair_chat(
+        // Work in flight: the word goes in as a message — that turn is about to end anyway and
+        // should stop working on a dead errand — and the chat goes once it is quiet.
+        (true, Some(hold)) if helm_chats::finished::is_work_hold(hold) => tell_repair_chat(
             c,
             &b.service,
             &chat,
@@ -1276,6 +1356,22 @@ pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<St
             ),
         )
         .map(|_| StoodDown::CloseWhenQuiet(chat)),
+        // Idle, but something keeps it in view — the person has it open, a card waits, a flag
+        // stands: waking it with an App message would spend a Claude turn on nothing. Say so in
+        // the transcript and let the quiet watcher put it away when the last hold lets go.
+        (true, Some(_)) => {
+            c.rt.add_context_row(
+                &chat,
+                helm_chats::types::ContextKind::Notice,
+                &format!(
+                    "The {words} service answers the hub's health probe again (back at {}; it \
+                     was unreachable since {}). Nobody wrote in this chat; Helm will put it away \
+                     when nothing holds it open.",
+                    b.back, since
+                ),
+            );
+            Ok(StoodDown::CloseWhenQuiet(chat))
+        }
     }?;
     // `chat` moved into the outcome; the newest listed chat is the one to keep either way.
     let keep = listed.first().map(String::as_str).unwrap_or("");
@@ -1315,18 +1411,24 @@ pub(crate) const REPAIR_QUIET_MAX: Duration = Duration::from_secs(15 * 60);
 enum Quiet {
     Archived,
     Touched,
+    /// A message newer than the stand-down arrived: the chat is carrying a fresh outage now.
+    Relit,
     Busy,
     Failed,
 }
 
-/// Put a working repair chat away once its turn ends — as long as nobody wrote in it while we
+/// Put a waiting repair chat away once nothing holds it — as long as nobody wrote in it while we
 /// waited (every poll re-checks that first: a chat the person took over mid-wait is left alone for
-/// good). Each look adds nothing; when nothing holds the chat any more it gets one transcript line
-/// and is archived. Past `limit` the chat is left as it is, and the next report tidies it.
+/// good) and as long as no newer message arrived since the stand-down (`stood_down_at`, the wall
+/// clock when that was sent): if the same chat has picked up a fresh outage while we waited, it is
+/// working on that now and this recovery's watcher must not put it away. Each look adds nothing;
+/// when nothing holds the chat any more it is archived and only then gets its transcript line.
+/// Past `limit` the chat is left as it is, and the next report tidies it.
 pub(crate) async fn archive_when_quiet(
     c: Ctx,
     chat: String,
     title: String,
+    stood_down_at: i64,
     every: Duration,
     limit: Duration,
 ) {
@@ -1336,6 +1438,18 @@ pub(crate) async fn archive_when_quiet(
         let looked = tokio::task::spawn_blocking(move || {
             if !repair_untouched(&c2, &t, &id) {
                 return Quiet::Touched;
+            }
+            // A message newer than the stand-down: a fresh outage reached this chat while we
+            // waited. It belongs to that errand now; leave it alone and let its own end tidy it.
+            let relit = c2.db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1 AND created_at > ?2)",
+                    rusqlite::params![&id, stood_down_at],
+                    |r| r.get::<_, bool>(0),
+                )
+            });
+            if matches!(relit, Ok(true)) {
+                return Quiet::Relit;
             }
             let holds = c2.db.snapshot(|tx| {
                 helm_chats::finished::keeps_open(
@@ -1348,16 +1462,18 @@ pub(crate) async fn archive_when_quiet(
                 // Still held — or a check that failed, which is treated the same way: look again.
                 return Quiet::Busy;
             }
-            c2.rt.add_context_row(
-                &id,
-                helm_chats::types::ContextKind::Notice,
-                "Helm put this chat away: the service is back and nobody wrote in it.",
-            );
             match c2
                 .handle
                 .block_on(c2.ops.invoke("chat_archive", json!({ "chatId": &id })))
             {
-                Ok(_) => Quiet::Archived,
+                Ok(_) => {
+                    c2.rt.add_context_row(
+                        &id,
+                        helm_chats::types::ContextKind::Notice,
+                        "Helm put this chat away: the service is back and nobody wrote in it.",
+                    );
+                    Quiet::Archived
+                }
                 Err(e) => {
                     log::warn!(
                         "relay: the quiet repair chat {id} was not put away: {}",
@@ -1372,6 +1488,13 @@ pub(crate) async fn archive_when_quiet(
             Quiet::Archived => return,
             Quiet::Touched => {
                 log::info!("relay: someone wrote in the repair chat {chat}, so it stays open");
+                return;
+            }
+            Quiet::Relit => {
+                log::info!(
+                    "relay: a newer message reached the repair chat {chat}; this recovery's \
+                     watcher leaves it to that errand"
+                );
                 return;
             }
             Quiet::Failed => return,
@@ -1882,6 +2005,11 @@ pub struct ChatSink {
     pub seen: crate::approve::Seen,
     /// When each hub service's last repair chat was opened, so a standing outage gets one an hour.
     repair: Mutex<HashMap<String, i64>>,
+    /// When reports of each hub service first started being waved off as a network blip — the
+    /// hub could not reach it but it answers on this PC. A path that stays broken forever would
+    /// be waved off for ever otherwise; past [`WAVE_OFF_LIMIT_MS`] the reports are treated as an
+    /// outage of their own. Cleared when the service reports itself back.
+    waved_off: Mutex<HashMap<String, i64>>,
     /// Keeps one service's report handling in order: the local health look, the hourly gate and
     /// the search for that service's repair chat must not interleave with its recovery (which
     /// clears the gate and stands chats down).
@@ -1910,6 +2038,7 @@ impl ChatSink {
             seen: crate::approve::Seen::default(),
             watching: Mutex::new(HashMap::new()),
             repair: Mutex::new(HashMap::new()),
+            waved_off: Mutex::new(HashMap::new()),
             repair_serial: tokio::sync::Mutex::new(()),
         }
     }
@@ -2300,18 +2429,34 @@ impl TelegramSink for ChatSink {
             // fine. When the report names the port its probe used, ask this machine directly
             // first: a service that answers here was only unreachable from the hub, and no chat
             // is opened and no gate consumed for that. A frame from an older hub carries no port,
-            // so it behaves as before; so does a PC that does not host the server (refused).
+            // so it behaves as before; so does a PC that does not host the server (refused). But
+            // counting the wave-offs matters too: a path that has been broken for half an hour
+            // straight while the service answers here is unwell in its own right, and each later
+            // report says so — otherwise such a path would be waved off for ever.
+            let mut kind = OutageKind::Plain;
             if let Some(p) = o.port {
                 let health = tokio::task::spawn_blocking(move || local_health(p, LOCAL_PROBE))
                     .await
                     .unwrap_or_else(|_| LocalHealth::Down("the check did not finish".into()));
                 if health == LocalHealth::Healthy {
-                    log::info!(
-                        "relay: the hub could not reach the {} service, but it answers on this \
-                         PC; treated as a network blip",
-                        o.service
+                    let (first_wave, long_run) =
+                        wave_off(&self.waved_off, &o.service, helm_core::now_ms());
+                    if !long_run {
+                        log::info!(
+                            "relay: the hub could not reach the {} service, but it answers on \
+                             this PC; treated as a network blip (since {})",
+                            o.service,
+                            helm_afk::digest::hhmm(first_wave)
+                        );
+                        return;
+                    }
+                    log::warn!(
+                        "relay: every report of the {} service has been waved off since {} \
+                         while it answers here; the hub's path to it is treated as an outage",
+                        o.service,
+                        helm_afk::digest::hhmm(first_wave)
                     );
-                    return;
+                    kind = OutageKind::PathUnwell;
                 }
             }
             let _gate = self.repair_serial.lock().await;
@@ -2320,7 +2465,7 @@ impl TelegramSink for ChatSink {
                 return;
             }
             let (c2, service) = (c.clone(), o.service.clone());
-            let told = tokio::task::spawn_blocking(move || alert_repair(&c2, &o, now))
+            let told = tokio::task::spawn_blocking(move || alert_repair(&c2, &o, now, kind))
                 .await
                 .map_err(|_| "The repair chat did not finish.".to_owned())
                 .and_then(|r| r);
@@ -2345,8 +2490,13 @@ impl TelegramSink for ChatSink {
             };
             let _gate = self.repair_serial.lock().await;
             // A recovery clears the hourly gate: a new outage after this one should be met at
-            // once, not left waiting out an hour bought by the outage that just ended.
+            // once, not left waiting out an hour bought by the outage that just ended. The count
+            // of blip-wave-offs goes with it — that path is answering again.
             self.repair
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&b.service);
+            self.waved_off
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(&b.service);
@@ -2366,12 +2516,17 @@ impl TelegramSink for ChatSink {
                 ),
                 Ok(StoodDown::CloseWhenQuiet(id)) => {
                     log::info!(
-                        "relay: repair chat {id} is still working; it goes when its turn ends"
+                        "relay: the repair chat {id} is still held; it goes when nothing holds \
+                         it open any more"
                     );
+                    // Everything this stand-down wrote predates `stood_down_at`; a newer message
+                    // in the chat can only be a fresh outage's, and that one owns the chat now.
+                    let stood_down_at = helm_core::now_ms();
                     tokio::spawn(archive_when_quiet(
                         c.clone(),
                         id,
                         title,
+                        stood_down_at,
                         REPAIR_QUIET_POLL,
                         REPAIR_QUIET_MAX,
                     ));
