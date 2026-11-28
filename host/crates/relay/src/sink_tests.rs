@@ -681,62 +681,162 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
     assert!(matches!(stopped(&e), Some(Stop::Retrying { .. })));
 }
 
-/// The hub's outage report opens a repair chat, once per service per hour.
+/// A hub outage report goes into the one untouched repair chat for the service instead of
+/// opening another — unless the person wrote in that chat, archived it or deleted it, in which
+/// case a fresh chat opens. Untouched older duplicates are put away, and the hourly gate still
+/// rate-limits how often any of this runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_outage_opens_one_repair_chat_per_service_per_hour() {
+async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_used() {
     let e = env();
     let down = ServiceOutage {
         person: None,
         service: "stt".into(),
         since: "09:12".into(),
         detail: Some("its health address does not answer".into()),
+        port: None,
     };
-    let last = Mutex::new(HashMap::new());
-    let open = |at: i64| {
-        let (c, o, last) = (e.ctx.clone(), down.clone(), &last);
+    let report = |at: i64| {
+        let (c, o) = (e.ctx.clone(), down.clone());
         async move {
-            if !repair_due(last, &o.service, at) {
-                return Ok::<Option<String>, String>(None);
-            }
-            tokio::task::spawn_blocking(move || open_repair_chat(&c, &o, at))
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at))
                 .await
                 .unwrap()
-                .map(Some)
+                .unwrap()
         }
     };
-    let first = open(T0).await.unwrap().expect("the outage opens a chat");
-    assert_eq!(
-        open(T0 + 60_000).await.unwrap(),
-        None,
-        "a second report inside the hour opens no second chat"
-    );
-    let again = open(T0 + REPAIR_GAP_MS + 1)
-        .await
-        .unwrap()
-        .expect("an hour on, one more");
-    assert_ne!(first, again);
-    let title = |id: &str| -> String {
-        e.db.snapshot(|tx| {
-            tx.query_row("SELECT title FROM chats WHERE id = ?1", [id], |r| r.get(0))
-        })
-        .unwrap()
+    // A chat made by the fake op carries a fixed created_at; give each one its report's hour so
+    // "newest first" has one answer.
+    let age = |id: &str, at: i64| {
+        sql(
+            &e.db,
+            "UPDATE chats SET created_at = ?1 WHERE id = ?2",
+            &[&at, &id.to_owned()],
+        )
     };
-    assert_eq!(title(&first), "Fix the speech-to-text service");
+    let creates = || {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, _)| op == "chat_create")
+            .count()
+    };
+    let was_archived = |chat: &str| {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+    // The hourly gate is unchanged by the reuse path.
+    let last = Mutex::new(HashMap::new());
+    assert!(repair_due(&last, "stt", T0));
+    assert!(
+        !repair_due(&last, "stt", T0 + 60_000),
+        "a second report inside the hour is gated"
+    );
+    assert!(
+        repair_due(&last, "stt", T0 + REPAIR_GAP_MS + 1),
+        "an hour on, one more"
+    );
+
+    let text = "The speech-to-text service has been unreachable since 09:12 (its health address \
+                does not answer). Find out why and bring it back, then say it is back.";
+    // The first report opens a chat of its own.
+    let (first, reused) = report(T0).await;
+    age(&first, T0);
+    assert!(!reused);
+    assert_eq!(
+        e.db.snapshot(
+            |tx| tx.query_row("SELECT title FROM chats WHERE id = ?1", [&first], |r| {
+                r.get::<_, String>(0)
+            })
+        )
+        .unwrap(),
+        "Fix the speech-to-text service"
+    );
     let s = subs(&e.db, &first);
     assert_eq!(s.len(), 1, "the task is the chat's first message");
     assert_eq!(s[0].1, "app", "Helm opened the chat, not a person");
-    assert_eq!(
-        s[0].4,
-        "The speech-to-text service has been unreachable since 09:12 (its health address does \
-         not answer). Find out why and bring it back, then say it is back."
+    assert_eq!(s[0].4, text);
+
+    // A second report goes into that same chat: restated, not reopened.
+    let (again, reused) = report(T0 + 60_000).await;
+    assert!(reused);
+    assert_eq!(again, first, "no second chat for an untouched one");
+    let s = subs(&e.db, &first);
+    assert_eq!(s.len(), 2);
+    assert!(
+        s.iter().all(|x| x.1 == "app" && x.4 == text),
+        "the same task, sent again: {s:?}"
     );
+    assert_eq!(creates(), 1, "reuse opens nothing");
+
+    // A typed message makes the chat the person's: a fresh chat opens instead.
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-typed', ?1, 'I will look myself', 'complete', 500)",
+        &[&first],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-typed', 'typed')",
+        &[],
+    );
+    let (second, reused) = report(T0 + REPAIR_GAP_MS).await;
+    age(&second, T0 + REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_ne!(second, first, "a chat the person used is never reused");
+    assert_eq!(creates(), 2);
+
+    // A chat the person archived drops out of the family: the next report opens another.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&second],
+    );
+    let (third, reused) = report(T0 + 2 * REPAIR_GAP_MS).await;
+    age(&third, T0 + 2 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_ne!(third, first);
+    assert_ne!(third, second);
+
+    // And so does one they deleted.
+    sql(&e.db, "DELETE FROM chats WHERE id = ?1", &[&third]);
+    let (fourth, reused) = report(T0 + 3 * REPAIR_GAP_MS).await;
+    age(&fourth, T0 + 3 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_ne!(fourth, first);
+    assert_eq!(creates(), 4);
+
+    // An older untouched duplicate left by the old per-hour behaviour gets put away while this
+    // report restates the newest chat. (A fake `chat_archive` only records the call.)
+    sql(
+        &e.db,
+        "INSERT INTO chats(id, project_id, title, created_at, updated_at)
+         VALUES ('r-old', (SELECT project_id FROM chats WHERE id = ?1), 'Fix the speech-to-text service', 0, 1)",
+        &[&first],
+    );
+    let (again, reused) = report(T0 + 4 * REPAIR_GAP_MS).await;
+    assert!(reused);
+    assert_eq!(
+        again, fourth,
+        "the newest untouched chat carries the report"
+    );
+    assert!(
+        was_archived("r-old"),
+        "the older untouched duplicate is tidied"
+    );
+
+    // Every opened repair chat went to the repair folder of the profile whose line reported it.
     let calls = e.ops.calls.lock().unwrap().clone();
     let creates: Vec<&Value> = calls
         .iter()
         .filter(|(o, _)| o == "chat_create")
         .map(|(_, a)| a)
         .collect();
-    assert_eq!(creates.len(), 2, "no chat for the rate-limited report");
     let repair_folder = std::path::Path::new(&e.ctx.folder)
         .join("service-repair")
         .to_string_lossy()
@@ -753,77 +853,235 @@ async fn the_hub_outage_opens_one_repair_chat_per_service_per_hour() {
             .iter()
             .filter(|(o, _)| o == "profiles_assign_chats")
             .count(),
-        2,
+        4,
         "each repair chat is kept to the profile whose line reported it"
     );
 }
 
-/// The hub's recovery closes the repair chat it opened for that service, and says nothing when
-/// there is no repair chat for it.
+/// The hub's recovery stands down its service's repair chat — and puts an untouched one away
+/// without ever spending a turn on it. A chat the person wrote in only gets the word; a working
+/// one goes once its turn ends; no chat at all does nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_recovery_tells_the_repair_chat_it_opened() {
+async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
     let e = env();
     let down = ServiceOutage {
         person: None,
         service: "stt".into(),
         since: "09:12".into(),
         detail: Some("its health address does not answer".into()),
+        port: None,
     };
-    // Both helpers block on the runtime handle, so they run off the async thread.
-    let c = e.ctx.clone();
-    let chat = tokio::task::spawn_blocking(move || open_repair_chat(&c, &down, T0))
-        .await
-        .unwrap()
-        .unwrap();
-    let chats: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
-    chats.lock().unwrap().insert("stt".into(), chat.clone());
     let back = ServiceRecovered {
         person: None,
         service: "stt".into(),
         since: Some("09:12".into()),
         back: "10:05".into(),
     };
-    let (c2, chats2, back2) = (e.ctx.clone(), chats.clone(), back.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c2, &chats2, &back2))
-        .await
-        .unwrap()
-        .unwrap();
-    let s = subs(&e.db, &chat);
-    assert_eq!(
-        s.len(),
-        2,
-        "the recovery is the repair chat's second message"
-    );
-    assert_eq!(
-        s[1].4,
-        "The speech-to-text service answers the hub's health probe again (back at 10:05; it \
-         was unreachable since 09:12). If it checks out, say it is back and close this out."
-    );
-    // A second recovery for the same service (a flap, or a throttled outage the PC never got a
-    // chat for): the entry went with the first stand-down, so the old chat is not woken again.
-    let (c3, chats3, back3) = (e.ctx.clone(), chats.clone(), back.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c3, &chats3, &back3))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        subs(&e.db, &chat).len(),
-        2,
-        "one stand-down per repair chat"
-    );
-    // A service no repair chat was opened for: nothing to stand down, and nothing sent.
-    let other = ServiceRecovered {
-        person: None,
-        service: "hub-search".into(),
-        since: None,
-        back: "now".into(),
+    let report = |at: i64| {
+        let (c, o) = (e.ctx.clone(), down.clone());
+        async move {
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at))
+                .await
+                .unwrap()
+                .unwrap()
+        }
     };
-    let (c2b, chats2b, other2) = (e.ctx.clone(), chats.clone(), other.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c2b, &chats2b, &other2))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(subs(&e.db, &chat).len(), 2, "no stray message");
+    let stand = || {
+        let (c, b) = (e.ctx.clone(), back.clone());
+        async move {
+            tokio::task::spawn_blocking(move || stand_down_repair_chat(&c, &b))
+                .await
+                .unwrap()
+        }
+    };
+    let sid = |at: i64| telegram::submission_id(&format!("repair/stt/{at}"));
+    let age = |id: &str, at: i64| {
+        sql(
+            &e.db,
+            "UPDATE chats SET created_at = ?1 WHERE id = ?2",
+            &[&at, &id.to_owned()],
+        )
+    };
+    let was_archived = |chat: &str| {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+    let context_lines = |chat: &str| -> Vec<String> {
+        e.db.snapshot(|tx| {
+            let mut st =
+                tx.prepare("SELECT text FROM messages WHERE chat_id = ?1 AND role = 'context'")?;
+            let v = st
+                .query_map([chat], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, rusqlite::Error>(v)
+        })
+        .unwrap_or_default()
+    };
+
+    // No repair chat for the service: nothing to stand down, nothing sent.
+    assert_eq!(stand().await.unwrap(), StoodDown::Nothing);
+
+    // Untouched and idle: a transcript line, archived at once, no new message and no turn.
+    let (a, _) = report(T0).await;
+    age(&a, T0);
+    until_turned_down(&e, &a, &sid(T0)).await;
+    assert_eq!(stand().await.unwrap(), StoodDown::Closed(a.clone()));
+    assert_eq!(
+        subs(&e.db, &a).len(),
+        1,
+        "putting an untouched chat away sends it no message"
+    );
+    assert!(was_archived(&a), "the untouched chat is archived");
+    let mut line = None;
+    for _ in 0..100 {
+        if let Some(t) = context_lines(&a).into_iter().next() {
+            line = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let line = line.expect("the transcript says why the chat went away");
+    assert_eq!(
+        line,
+        "The speech-to-text service answers the hub's health probe again (back at 10:05; it was \
+         unreachable since 09:12). Nobody wrote in this chat, so Helm put it away."
+    );
+    // The fake `chat_archive` never marks the row; say it landed, so the next case sees what a
+    // real archive leaves behind.
+    sql(&e.db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&a]);
+
+    // A chat the person wrote in is theirs: only the plain word, and it stays open.
+    let (b, _) = report(T0 + REPAIR_GAP_MS).await;
+    age(&b, T0 + REPAIR_GAP_MS);
+    until_turned_down(&e, &b, &sid(T0 + REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-ours', ?1, 'I will check it myself', 'complete', 500)",
+        &[&b],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-ours', 'typed')",
+        &[],
+    );
+    assert_eq!(stand().await.unwrap(), StoodDown::Told(b.clone()));
+    let s = subs(&e.db, &b);
+    assert_eq!(s.len(), 3, "the recovery is the chat's newest message");
+    assert!(
+        s.iter().any(|x| x.4
+            == "The speech-to-text service answers the hub's health probe again (back at 10:05; \
+               it was unreachable since 09:12). If it checks out, say it is back and close this \
+               out."),
+        "the touched chat gets exactly today's words: {s:?}"
+    );
+    assert!(
+        !was_archived(&b),
+        "a chat the person used is never put away"
+    );
+
+    // Untouched but working: the word goes in as a message, and the chat is put away once its
+    // turn ends — watched every 20 ms for at most two seconds.
+    let (run, _) = report(T0 + 2 * REPAIR_GAP_MS).await;
+    age(&run, T0 + 2 * REPAIR_GAP_MS);
+    until_turned_down(&e, &run, &sid(T0 + 2 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&run],
+    );
+    assert_eq!(
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(run.clone())
+    );
+    let s = subs(&e.db, &run);
+    assert_eq!(s.len(), 2, "a working chat gets the word as a message");
+    assert!(
+        s.iter().any(|x| x.4.contains("Stop the repair")
+            && x.4
+                .contains("Helm puts this chat away when this turn ends.")),
+        "{s:?}"
+    );
+    assert!(!was_archived(&run), "it waits for the running turn");
+    let task = tokio::spawn(archive_when_quiet(
+        e.ctx.clone(),
+        run.clone(),
+        repair_title("stt"),
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(2),
+    ));
+    // The turn ends: the watcher notices and the chat goes.
+    set_idle(&e, &run);
+    task.await.unwrap();
+    assert!(was_archived(&run), "the quiet repair chat is put away");
+
+    // ...and while it waited it re-checked that nobody wrote in it — this line says so. The
+    // transcript line travels through the chat's actor, so give it a moment to land.
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = context_lines(&run);
+        if !lines.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        lines.iter().any(|t| {
+            t == "Helm put this chat away: the service is back and nobody wrote in it."
+        }),
+        "{lines:?}"
+    );
+}
+
+/// The PC's own loopback health check tells a hub path that dropped requests from a server that
+/// really is not answering. Anything under 400 (and a 404/405, which only means the route is
+/// answered differently) is healthy; an error status or a refused port is not.
+#[test]
+fn the_pcs_own_health_check_tells_a_path_blip_from_a_real_outage() {
+    let rows: [(&str, bool); 3] = [
+        ("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", true),
+        ("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n", true),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+            false,
+        ),
+    ];
+    for (response, healthy) in rows {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let canned = response.to_string();
+        let serve = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req);
+                let _ = sock.write_all(canned.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let got = local_health(port, std::time::Duration::from_secs(3));
+        if healthy {
+            assert_eq!(got, LocalHealth::Healthy, "response {response:?}");
+        } else {
+            assert!(matches!(got, LocalHealth::Down(_)), "{got:?}");
+        }
+        serve.join().unwrap();
+    }
+    // A bound-then-dropped port: nothing listens, which counts as a real outage. (A PC that does
+    // not host the server sees exactly this and opens its chat, as before.)
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    assert!(
+        matches!(
+            local_health(port, std::time::Duration::from_millis(500)),
+            LocalHealth::Down(_)
+        ),
+        "a refused port is not healthy"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
