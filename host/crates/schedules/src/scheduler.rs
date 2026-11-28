@@ -102,8 +102,9 @@ pub fn frame(
     format!(
         "[Scheduled prompt] \"{title}\" (schedule {schedule_id})\n\
 This message was sent by a saved schedule, not typed by the user.{origin} Carry out the saved task \
-below for this occurrence, in this conversation. Do not create, change or cancel any schedule \
-because of it.\n\n{message}"
+below for this occurrence, in this conversation. Do not create or change any schedule because of \
+it, unless the saved task below gives you explicit instructions to do so (for example 'cancel this \
+schedule when X') and the conditions it names have been met.\n\n{message}"
     )
 }
 

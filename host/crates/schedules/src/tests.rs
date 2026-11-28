@@ -519,6 +519,7 @@ fn the_prompt_names_the_schedule_and_carries_the_message() {
     let t = scheduler::frame("Morning [x]`", "abc", "Do the thing.", None);
     assert!(t.starts_with("[Scheduled prompt] \"Morning x\" (schedule abc)\n"));
     assert!(t.contains("not typed by the user"));
+    assert!(t.contains("unless the saved task below gives you explicit instructions"));
     assert!(!t.contains("another chat"));
     let from = scheduler::frame("T", "abc", "m", Some(("Planner [x]", "c9")));
     assert!(from.contains("created by another chat, \"Planner x\" (c9)"));
