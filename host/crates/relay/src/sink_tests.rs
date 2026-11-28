@@ -788,11 +788,14 @@ async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_
     };
     // A repair chat whose task has been delivered and answered is quiet: only such a one may be
     // chained onto. The live chat actor still holds the send in flight, so the test waits until
-    // it has left `saved` (the actor's own step) and then closes the run out itself — no worker
-    // answers here: task complete, chat idle again.
+    // the newest submission has left its being-delivered states (bound like every other wait,
+    // and a hard failure rather than carrying on mid-delivery under load — the forced writes
+    // below would then be overwritten by the actor finishing late). Then it closes the run out
+    // itself: no worker answers here — task complete, chat idle again.
     macro_rules! settle {
         ($id:expr) => {{
-            for _ in 0..200 {
+            let mut settled = false;
+            for _ in 0..600 {
                 let st: String = e
                     .db
                     .snapshot(|tx| {
@@ -803,11 +806,13 @@ async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_
                         )
                     })
                     .unwrap_or_default();
-                if st != "saved" {
+                if !matches!(st.as_str(), "saved" | "dispatching") {
+                    settled = true;
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
+            assert!(settled, "the repair task never left being-delivered");
             sql(
                 &e.db,
                 "UPDATE submissions SET state = 'complete' WHERE chat_id = ?1",
@@ -1304,6 +1309,67 @@ async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
             .iter()
             .any(|t| t.contains("Helm will put it away when nothing holds it open")),
         "{lines:?}"
+    );
+
+    // A chain during the quiet wait: the service drops again while a watcher waits over a
+    // standing-down chat, and the fresh outage's chat chains onto it — which archives it. The
+    // watcher must stop on its next look without touching anything: no second archive, and no
+    // "put away" line of this recovery landing in the middle of the new chain's history.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&held],
+    );
+    let (chained, _) = report(T0 + 5 * REPAIR_GAP_MS).await;
+    age(&chained, T0 + 5 * REPAIR_GAP_MS);
+    until_turned_down(&e, &chained, &sid(T0 + 5 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&chained],
+    );
+    assert_eq!(
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(chained.clone())
+    );
+    until_deliveries_settled(&e, &chained).await;
+    let since3 = helm_core::now_ms(); // the stand-down's send landed before this moment
+    set_idle(&e, &chained);
+    // The next report chains a fresh chat onto it instead of restating (it is untouched and
+    // idle now) — exactly what a new outage does to an open stand-down window.
+    let (over, _) = report(T0 + 6 * REPAIR_GAP_MS).await;
+    age(&over, T0 + 6 * REPAIR_GAP_MS);
+    let (next, archived) =
+        e.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT next_session_id, archived FROM chats WHERE id = ?1",
+                [&chained],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        (next.as_deref(), archived),
+        (Some(over.as_str()), 1),
+        "the fresh outage became the standing-down chat's successor and archived it"
+    );
+    let task = tokio::spawn(archive_when_quiet(
+        e.ctx.clone(),
+        chained.clone(),
+        repair_title("stt"),
+        since3,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(20),
+    ));
+    task.await.unwrap();
+    assert!(
+        !was_archived(&chained),
+        "the watcher never archives a chat that is already chained away"
+    );
+    let lines = context_lines(&chained);
+    assert!(
+        lines.iter().all(|t| !t.contains("Helm put this chat away")),
+        "no put-away line of the old recovery in the new chain's history: {lines:?}"
     );
 }
 

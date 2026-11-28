@@ -1466,6 +1466,22 @@ impl ChatRuntime {
             .map(|h| h.live.lock().unwrap().thread.clone())
     }
 
+    /// Whether a chat's live worker holds work an archive would kill: a background job or a
+    /// running subagent it started (closing the worker closes everything it launched). Only the
+    /// live actors know this — no database query sees it — so any channel about to close or
+    /// chain away such a chat must ask. A chat with no live actor holds none.
+    pub fn holds_live_work(&self, chat_id: &str) -> bool {
+        self.sh
+            .actors
+            .lock()
+            .unwrap()
+            .get(chat_id)
+            .is_some_and(|h| {
+                let live = h.live.lock().unwrap();
+                live.thread.subagents_running > 0 || !live.thread.background_tasks.is_empty()
+            })
+    }
+
     /// Whether this chat has a turn open that is really under way: busy, and not just waiting at
     /// its start in the queue.
     pub(crate) fn turn_under_way(&self, chat_id: &str) -> bool {

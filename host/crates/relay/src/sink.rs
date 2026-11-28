@@ -1248,8 +1248,10 @@ fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
             crate::speaker_sink::window_open_chat(tx).as_deref(),
         )
     });
+    // What the live worker still runs (a background job, a subagent) is invisible to `keeps_open`
+    // and would die with the worker; hold those chats too.
     match holds {
-        Ok(None) => {
+        Ok(None) if !c.rt.holds_live_work(&last) => {
             if let Err(e) = c
                 .handle
                 .block_on(c.ops.invoke("chat_archive", json!({ "chatId": &last })))
@@ -1257,7 +1259,7 @@ fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
                 log::warn!("relay: an old repair chat was not put away: {}", e.message);
             }
         }
-        Ok(Some(_)) => {}
+        Ok(_) => {}
         Err(e) => log::warn!("relay: an old repair chat could not be checked: {e}"),
     }
 }
@@ -1296,7 +1298,9 @@ pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<St
     let since = b.since.as_deref().unwrap_or("a while");
     let untouched = repair_untouched(c, &title, &chat);
     // What holds the chat open right now. A read that fails is treated as something holding it:
-    // an unsure check must never archive a chat.
+    // an unsure check must never archive a chat. Only the live worker knows what it still runs
+    // itself (a background job, a subagent), so those are folded in here too — archiving would
+    // close the worker and kill them; the quiet watcher looks again once they are done.
     let holds = c.db.snapshot(|tx| {
         helm_chats::finished::keeps_open(
             tx,
@@ -1304,10 +1308,11 @@ pub(crate) fn stand_down_repair_chat(c: &Ctx, b: &ServiceRecovered) -> Result<St
             crate::speaker_sink::window_open_chat(tx).as_deref(),
         )
     });
-    let outcome = match (
-        untouched,
-        holds.unwrap_or(Some("a check that did not finish")),
-    ) {
+    let holds = match holds {
+        Ok(None) if c.rt.holds_live_work(&chat) => Some("a job its worker still runs"),
+        other => other.unwrap_or(Some("a check that did not finish")),
+    };
+    let outcome = match (untouched, holds) {
         (false, _) => tell_repair_chat(
             c,
             &b.service,
@@ -1413,6 +1418,9 @@ enum Quiet {
     Touched,
     /// A message newer than the stand-down arrived: the chat is carrying a fresh outage now.
     Relit,
+    /// The chat is gone from this recovery's reach already — archived, or chained under a fresh
+    /// one that took its place. Nothing to put away and nothing to say into it.
+    Gone,
     Busy,
     Failed,
 }
@@ -1421,9 +1429,12 @@ enum Quiet {
 /// waited (every poll re-checks that first: a chat the person took over mid-wait is left alone for
 /// good) and as long as no newer message arrived since the stand-down (`stood_down_at`, the wall
 /// clock when that was sent): if the same chat has picked up a fresh outage while we waited, it is
-/// working on that now and this recovery's watcher must not put it away. Each look adds nothing;
-/// when nothing holds the chat any more it is archived and only then gets its transcript line.
-/// Past `limit` the chat is left as it is, and the next report tidies it.
+/// working on that now and this recovery's watcher must not put it away; if it has been archived
+/// or chained under a fresh chat while we waited, the watcher stops just as silently — that
+/// transcript belongs to the new chain now, not to us. A background job the worker itself still
+/// runs counts as a hold: only the live actor knows about it. Each look adds nothing; when
+/// nothing holds the chat any more it is archived and only then gets its transcript line. Past
+/// `limit` the chat is left as it is, and the next report tidies it.
 pub(crate) async fn archive_when_quiet(
     c: Ctx,
     chat: String,
@@ -1436,6 +1447,21 @@ pub(crate) async fn archive_when_quiet(
     loop {
         let (c2, id, t) = (c.clone(), chat.clone(), title.clone());
         let looked = tokio::task::spawn_blocking(move || {
+            // At the very top: if the chat was put away or chained under a fresh one while we
+            // waited, its history is somebody else's now — say nothing and touch nothing, so no
+            // "put away" line of ours lands in the middle of that new chain.
+            let gone = c2.db.snapshot(|tx| {
+                use rusqlite::OptionalExtension as _;
+                tx.query_row(
+                    "SELECT archived = 1 OR next_session_id IS NOT NULL FROM chats WHERE id = ?1",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .optional()
+            });
+            if matches!(gone, Ok(Some(true)) | Ok(None)) {
+                return Quiet::Gone;
+            }
             if !repair_untouched(&c2, &t, &id) {
                 return Quiet::Touched;
             }
@@ -1458,8 +1484,10 @@ pub(crate) async fn archive_when_quiet(
                     crate::speaker_sink::window_open_chat(tx).as_deref(),
                 )
             });
-            if !matches!(holds, Ok(None)) {
-                // Still held — or a check that failed, which is treated the same way: look again.
+            if !matches!(holds, Ok(None)) || c2.rt.holds_live_work(&id) {
+                // Still held — by what a query sees, or only by the live worker (a background
+                // job it started, a subagent still running: archiving now would kill them); or
+                // a check that failed, which is treated the same way. Look again.
                 return Quiet::Busy;
             }
             match c2
@@ -1494,6 +1522,13 @@ pub(crate) async fn archive_when_quiet(
                 log::info!(
                     "relay: a newer message reached the repair chat {chat}; this recovery's \
                      watcher leaves it to that errand"
+                );
+                return;
+            }
+            Quiet::Gone => {
+                log::info!(
+                    "relay: the repair chat {chat} is archived or chained already; this \
+                     recovery's watcher stops without touching it"
                 );
                 return;
             }

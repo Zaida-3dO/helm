@@ -925,6 +925,18 @@ fn views_split_active_archived_and_hide_side_chats() {
         sorted(SidebarView::Archived),
         want(vec![b.clone(), t2.clone()])
     );
+    // Deleting the stack's tail from that view must not strand the rest: with `t2` gone, its
+    // predecessor `t1` is the tail again and shows up.
+    db.write(|tx| {
+        helm_chats::delete::delete_in_tx(tx, &t2, helm_chats::delete::DeleteRule::Archived, 9)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        sorted(SidebarView::Archived),
+        want(vec![b.clone(), t1.clone()]),
+        "the previous session of a truncated stack shows again"
+    );
 }
 
 // ---- SB6 status and organisation -----------------------------------------------------------

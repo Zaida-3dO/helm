@@ -1378,9 +1378,11 @@ pub fn untouched_by(
 /// Whether a fresh chat of one automation family may chain onto this open one, and this one be
 /// archived with it: untouched by anyone but the automation (see [`untouched_by`], a failed read
 /// counts as touched), and nothing that a roll over would lose is in flight — no running turn,
-/// no undelivered message, no approval waiting on the person, no flag. A chat only because the
-/// person has its window open may chain: the window follows to the successor, exactly as a roll
-/// over's does.
+/// no undelivered message, no approval waiting on the person, no flag. What no query can see —
+/// a background job or subagent still running in the chat's worker — is caught at the chain
+/// itself, where [`chain_successor`] refuses and the caller keeps both chats plain. A chat only
+/// because the person has its window open may chain: the window follows to the successor, exactly
+/// as a roll over's does.
 pub fn chain_ready(
     tx: &rusqlite::Transaction<'_>,
     chat: &str,
@@ -1406,6 +1408,12 @@ pub fn chain_ready(
 /// goes out as a finished roll over sends: the window comes along only while it is still on the
 /// old chat; otherwise the UI shows the successor's title as a notice with an Open button.
 pub fn chain_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), String> {
+    // The database cannot see what the chat's own worker still holds. A background job or a
+    // running subagent would die with the worker an archive closes, so such a chat is nobody's
+    // predecessor — `keeps_open` reads it as idle, this check covers what it cannot know.
+    if rt.holds_live_work(old) {
+        return Err("the chat still holds work its worker started".to_owned());
+    }
     let title = rt
         .db()
         .snapshot(|tx| crate::store::get_chat(tx, new, 0))
@@ -1986,32 +1994,33 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn chaining_an_automation_chat_links_both_rows_archives_the_old_and_merges_stacks() {
-        let h = crate::runtime_tests::harness();
+        let mut h = crate::runtime_tests::harness();
+        // Shared clones, so the helpers below never keep `h` borrowed while it runs live actors.
+        let (db, rt) = (h.db.clone(), h.rt.clone());
         let mk = |at: i64| {
-            h.db.write(|tx| crate::store::create_chat(tx, "C:/w/proj", None, None, at))
+            db.write(|tx| crate::store::create_chat(tx, "C:/w/proj", None, None, at))
                 .unwrap()
         };
         let row = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
-            h.db
-                .snapshot(|tx| {
-                    tx.query_row(
-                        "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
-                        [id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                })
-                .unwrap()
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
         };
         // One fresh chat chained onto one plain open chat: both rows linked, the old archived.
         let (old, new) = (mk(1), mk(2));
-        chain_successor(&h.rt, &old, &new).unwrap();
+        chain_successor(&rt, &old, &new).unwrap();
         assert_eq!(row(&old), (Some(old.clone()), None, Some(new.clone()), 1));
         assert_eq!(row(&new), (Some(old.clone()), Some(old), None, 0));
 
         // A pile of three chains oldest to newest into one stack whose id is the eldest's.
         let (a, b, c) = (mk(3), mk(4), mk(5));
-        chain_successor(&h.rt, &a, &b).unwrap();
-        chain_successor(&h.rt, &b, &c).unwrap();
+        chain_successor(&rt, &a, &b).unwrap();
+        chain_successor(&rt, &b, &c).unwrap();
         assert_eq!(row(&a), (Some(a.clone()), None, Some(b.clone()), 1));
         assert_eq!(
             row(&b),
@@ -2021,13 +2030,51 @@ mod tests {
 
         // A chat already archived is nobody's predecessor: nothing moves.
         let (gone, fresh) = (mk(6), mk(7));
-        h.db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&gone]))
+        db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&gone]))
             .unwrap();
-        assert!(chain_successor(&h.rt, &gone, &fresh).is_err());
+        assert!(chain_successor(&rt, &gone, &fresh).is_err());
         assert_eq!(
             row(&fresh),
             (None, None, None, 0),
             "the fresh chat stays plain when the chain is refused"
+        );
+
+        // A chat whose worker still runs a background job is nobody's predecessor either, even
+        // though every database read calls it idle: archiving would close the worker and kill
+        // the job with it. The chain is refused and nothing moves.
+        let busy = h.create().await;
+        let (_bsid, _) = h.send(&busy, "keep watching the build", "default").await;
+        let mut bw = h.worker().await;
+        bw.ready().await;
+        bw.expect("prompt").await;
+        bw.emit(json!({
+            "type": "background_tasks",
+            "tasks": [{
+                "id": "bg-1", "title": "a long build", "command": "npm run build",
+                "kind": "shell", "startedAt": 1,
+            }],
+        }))
+        .await;
+        h.until("the live actor knows about the job", |h| {
+            h.rt.live_thread(&busy)
+                .is_some_and(|t| !t.background_tasks.is_empty())
+        })
+        .await;
+        assert!(rt.holds_live_work(&busy), "a live job counts as held work");
+        let plain = mk(8);
+        assert!(
+            chain_successor(&rt, &busy, &plain).is_err(),
+            "the busy chat is refused as a predecessor"
+        );
+        assert_eq!(
+            row(&busy),
+            (None, None, None, 0),
+            "and stays open as it was"
+        );
+        assert_eq!(
+            row(&plain),
+            (None, None, None, 0),
+            "with the fresh chat left plain"
         );
     }
 

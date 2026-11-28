@@ -138,8 +138,14 @@ pub(crate) fn closed_without_board(
 
 /// Start the chat a new-chat run sends into: an idle chat in the project's folder, with the
 /// defaults from Settings, Runtime, on the board over that folder (else the default board),
-/// announced to the sidebar like any new chat.
-fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String, String> {
+/// announced to the sidebar like any new chat. `now` is the tick frame the claim stamped the
+/// receipt with, so the chat it creates always reads as created at or after its own run began —
+/// which is how [`store::run_chats`] tells a run's own chat from an old destination chat.
+fn start_chat(
+    svc: &SchedulesService,
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<String, String> {
     let project = project_id.ok_or("The schedule has no project to start a chat in.")?;
     let id = svc
         .db
@@ -178,7 +184,7 @@ fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String
                 project,
                 model.as_deref(),
                 Some(&effort),
-                helm_core::now_ms(),
+                now,
             )?;
             // Shown on a board like every other chat: the board over this folder, else the
             // default board.
@@ -279,7 +285,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         let started = c.chat_id.is_empty();
         // The error carries whether the refusal is only for now (see [`try_again_later`]).
         let sent = if started {
-            start_chat(svc, c.project_id.as_deref()).map_err(|m| (false, m))
+            start_chat(svc, c.project_id.as_deref(), now).map_err(|m| (false, m))
         } else {
             Ok(c.chat_id.clone())
         }

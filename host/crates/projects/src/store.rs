@@ -1447,9 +1447,13 @@ pub fn sidebar_page(tx: &Transaction<'_>, a: &SidebarPageArgs, revision: i64) ->
         // successor's transcript already reads as one chat, so it never gets its own row (a chain
         // of automated chats must not clog the archive). When the newest session is still open,
         // the whole stack lives in the Projects view; when the person put that away too, this row
-        // is its single entry.
+        // is its single entry. A successor that no longer exists (the tail was deleted) does not
+        // hide its predecessor: with nothing above it, the previous session is the tail again.
         SidebarView::Archived => (
-            format!("c.archived = 1 AND c.next_session_id IS NULL AND {SHOWN_OPEN}"),
+            format!(
+                "c.archived = 1 AND (c.next_session_id IS NULL OR NOT EXISTS \
+                 (SELECT 1 FROM chats n WHERE n.id = c.next_session_id)) AND {SHOWN_OPEN}"
+            ),
             CHAT_ORDER,
         ),
         // Activity: newest activity first, across every non-archived, open project.

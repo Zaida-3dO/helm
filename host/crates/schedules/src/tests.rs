@@ -714,6 +714,35 @@ fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
     );
     sql(&db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&a]);
     assert_eq!(plan("n"), [(b.clone(), "n".to_owned())]);
+
+    // A chat the schedule only ever sent into — the person's own destination from before the
+    // schedule was switched to New chat — is not a run chat: it predates the receipt that names
+    // it, so it never gets chained away or archived however untouched it looks.
+    let dest = db
+        .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, 50))
+        .unwrap();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id)
+             VALUES ('s-chain', 60, 60, 'started', ?1, 'sub-dest')",
+            [&dest],
+        )?;
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('d-1', ?1, 'prompt', 'complete', 61)",
+            [&dest],
+        )?;
+        tx.execute(
+            "INSERT INTO submission_meta(submission_id, origin) VALUES ('d-1', 'schedule')",
+            [],
+        )?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    assert_eq!(
+        plan("n"),
+        [(b.clone(), "n".to_owned())],
+        "the old destination chat is not one of the run chats"
+    );
 }
 
 /// A new-chat tick asks its sender to chain each fresh run chat onto the schedule's earlier open

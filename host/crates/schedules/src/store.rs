@@ -522,7 +522,11 @@ pub fn runs(tx: &Transaction<'_>, id: &str) -> Result<Vec<Run>, SErr> {
 
 /// The chats this schedule's runs started that are still open and not side chats, oldest first
 /// (`exclude` — the fresh chat of the run being chained — is never listed). Read through the
-/// run receipts, which carry the chat id of every new-chat run.
+/// run receipts, which carry the chat id of every new-chat run. `created_at >= started_at` keeps
+/// out a chat the schedule only ever **sent into**: an old Chat-destination receipt names a chat
+/// the person chose themselves, and that chat predates the claim — it must never be treated as a
+/// run chat and chained away or archived (a destination switched to New chat leaves such receipts
+/// behind). A run's own chat is created after its claim stamps `started_at`, so it always passes.
 pub fn run_chats(
     tx: &Transaction<'_>,
     schedule_id: &str,
@@ -532,6 +536,7 @@ pub fn run_chats(
         "SELECT DISTINCT r.chat_id FROM schedule_runs r JOIN chats c ON c.id = r.chat_id
          WHERE r.schedule_id = ?1 AND r.chat_id <> '' AND r.chat_id <> ?2
            AND c.archived = 0 AND c.side_source_id IS NULL
+           AND c.created_at >= r.started_at
          ORDER BY c.created_at, c.id",
     )?;
     let rows = st
