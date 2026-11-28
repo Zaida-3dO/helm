@@ -681,12 +681,14 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
     assert!(matches!(stopped(&e), Some(Stop::Retrying { .. })));
 }
 
-/// A hub outage report goes into the one untouched repair chat for the service instead of
-/// opening another — unless the person wrote in that chat, archived it or deleted it, in which
-/// case a fresh chat opens. Untouched older duplicates are put away, and the hourly gate still
-/// rate-limits how often any of this runs.
+/// A hub outage report chains its fresh chat onto the untouched repair chat for the service —
+/// that chat becomes history and goes away — instead of opening another beside it or restating
+/// inside it. A chat the person wrote in, answered a card in, decided an approval in or renamed is
+/// never chained: a plain new chat opens next to it. A busy untouched chat takes the report as a
+/// message, as before. Untouched older duplicates are collapsed into one chain and put away, and
+/// the hourly gate still rate-limits how often any of this runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_used() {
+async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_used() {
     let e = env();
     let down = ServiceOutage {
         person: None,
@@ -771,9 +773,57 @@ async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_
 
     let text = "The speech-to-text service has been unreachable since 09:12 (its health address \
                 does not answer). Find out why and bring it back, then say it is back.";
+    // The roll-over links as the database sees them: (stack id, previous session, next session,
+    // archived). A plain chat has none of the first three.
+    let links = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        e.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+    // A repair chat whose task has been delivered and answered is quiet: only such a one may be
+    // chained onto. The live chat actor still holds the send in flight, so the test waits until
+    // it has left `saved` (the actor's own step) and then closes the run out itself — no worker
+    // answers here: task complete, chat idle again.
+    macro_rules! settle {
+        ($id:expr) => {{
+            for _ in 0..200 {
+                let st: String = e
+                    .db
+                    .snapshot(|tx| {
+                        tx.query_row(
+                            "SELECT state FROM submissions WHERE chat_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                            [$id],
+                            |r| r.get(0),
+                        )
+                    })
+                    .unwrap_or_default();
+                if st != "saved" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            sql(
+                &e.db,
+                "UPDATE submissions SET state = 'complete' WHERE chat_id = ?1",
+                &[&$id.to_string()],
+            );
+            sql(
+                &e.db,
+                "UPDATE chats SET status = 'idle' WHERE id = ?1",
+                &[&$id.to_string()],
+            );
+        }};
+    }
     // The first report opens a chat of its own.
     let (first, reused) = report(T0).await;
     age(&first, T0);
+    settle!(&first);
     assert!(!reused);
     assert_eq!(
         e.db.snapshot(
@@ -789,77 +839,68 @@ async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_
     assert_eq!(s[0].1, "app", "Helm opened the chat, not a person");
     assert_eq!(s[0].4, text);
 
-    // A second report goes into that same chat: restated, not reopened.
+    // A second report opens a fresh chat and chains it onto the untouched one — no restating:
+    // the old chat becomes history (and goes away), the history reads as one chat, and only the
+    // fresh chat stays open.
     let (again, reused) = report(T0 + 60_000).await;
-    assert!(reused);
-    assert_eq!(again, first, "no second chat for an untouched one");
-    let s = subs(&e.db, &first);
-    assert_eq!(s.len(), 2);
-    assert!(
-        s.iter().all(|x| x.1 == "app" && x.4 == text),
-        "the same task, sent again: {s:?}"
+    age(&again, T0 + 60_000);
+    assert!(!reused, "the task goes to the fresh chat in the chain");
+    assert_ne!(again, first);
+    assert_eq!(creates(), 2, "one new chat per report");
+    assert_eq!(
+        links(&first),
+        (Some(first.clone()), None, Some(again.clone()), 1),
+        "the old chat is history now, archived through the roll-over path"
     );
-    assert_eq!(creates(), 1, "reuse opens nothing");
-
-    // A typed message makes the chat the person's: a fresh chat opens instead.
-    sql(
-        &e.db,
-        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-typed', ?1, 'I will look myself', 'complete', 500)",
-        &[&first],
+    assert_eq!(
+        links(&again),
+        (Some(first.clone()), Some(first.clone()), None, 0)
     );
-    sql(
-        &e.db,
-        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-typed', 'typed')",
-        &[],
-    );
-    let (second, reused) = report(T0 + REPAIR_GAP_MS).await;
-    age(&second, T0 + REPAIR_GAP_MS);
-    assert!(!reused);
-    assert_ne!(second, first, "a chat the person used is never reused");
-    assert_eq!(creates(), 2);
-
-    // A chat the person archived drops out of the family: the next report opens another.
-    sql(
-        &e.db,
-        "UPDATE chats SET archived = 1 WHERE id = ?1",
-        &[&second],
-    );
-    let (third, reused) = report(T0 + 2 * REPAIR_GAP_MS).await;
-    age(&third, T0 + 2 * REPAIR_GAP_MS);
-    assert!(!reused);
-    assert_ne!(third, first);
-    assert_ne!(third, second);
-
-    // And so does one they deleted.
-    sql(&e.db, "DELETE FROM chats WHERE id = ?1", &[&third]);
-    let (fourth, reused) = report(T0 + 3 * REPAIR_GAP_MS).await;
-    age(&fourth, T0 + 3 * REPAIR_GAP_MS);
-    assert!(!reused);
-    assert_ne!(fourth, first);
-    assert_eq!(creates(), 4);
+    let s = subs(&e.db, &again);
+    assert_eq!(s.len(), 1, "the fresh chat got its own task");
+    assert_eq!((s[0].1.as_str(), s[0].4.as_str()), ("app", text));
 
     // An older untouched duplicate left by the old per-hour behaviour gets put away while this
-    // report restates the newest chat. (A fake `chat_archive` only records the call.)
+    // report chains. (A fake `chat_archive` only records the call.)
+    settle!(&again);
     sql(
         &e.db,
         "INSERT INTO chats(id, project_id, title, created_at, updated_at)
          VALUES ('r-old', (SELECT project_id FROM chats WHERE id = ?1), 'Fix the speech-to-text service', 0, 1)",
-        &[&first],
+        &[&again],
     );
-    let (again, reused) = report(T0 + 4 * REPAIR_GAP_MS).await;
-    assert!(reused);
+    let (third, reused) = report(T0 + REPAIR_GAP_MS).await;
+    age(&third, T0 + REPAIR_GAP_MS);
+    assert!(!reused);
     assert_eq!(
-        again, fourth,
-        "the newest untouched chat carries the report"
+        links(&again),
+        (
+            Some(first.clone()),
+            Some(first.clone()),
+            Some(third.clone()),
+            1
+        ),
+        "the chain grew by one"
+    );
+    assert_eq!(
+        links(&third),
+        (Some(first.clone()), Some(again.clone()), None, 0)
     );
     assert!(
         was_archived("r-old"),
         "the older untouched duplicate is tidied"
     );
+    // The fake `chat_archive` only records the call; close it out for real so later reports see a
+    // world where that tidy-up stuck (as production would).
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = 'r-old'",
+        &[],
+    );
 
     // Every opened repair chat went to the repair folder of the profile whose line reported it.
     let calls = e.ops.calls.lock().unwrap().clone();
-    let creates: Vec<&Value> = calls
+    let created: Vec<&Value> = calls
         .iter()
         .filter(|(o, _)| o == "chat_create")
         .map(|(_, a)| a)
@@ -869,19 +910,64 @@ async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_
         .to_string_lossy()
         .into_owned();
     assert!(
-        creates[0]["cwd"]
+        created[0]["cwd"]
             .as_str()
             .unwrap()
             .ends_with(&repair_folder),
-        "{creates:?}"
+        "{created:?}"
     );
     assert_eq!(
         calls
             .iter()
             .filter(|(o, _)| o == "profiles_assign_chats")
             .count(),
-        4,
+        created.len(),
         "each repair chat is kept to the profile whose line reported it"
+    );
+
+    // A chat the person archived drops out of the family: with everything before it archived,
+    // the next report is a plain new chat.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&third],
+    );
+    let (fourth, reused) = report(T0 + 2 * REPAIR_GAP_MS).await;
+    age(&fourth, T0 + 2 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(
+        links(&fourth),
+        (None, None, None, 0),
+        "no open predecessor: nothing to chain"
+    );
+
+    // And so does one they deleted.
+    sql(&e.db, "DELETE FROM chats WHERE id = ?1", &[&fourth]);
+    let (fifth, reused) = report(T0 + 3 * REPAIR_GAP_MS).await;
+    age(&fifth, T0 + 3 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(links(&fifth), (None, None, None, 0));
+
+    // A typed message makes the chat the person's: a fresh chat opens beside it — not chained,
+    // not archived.
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-typed', ?1, 'I will look myself', 'complete', 500)",
+        &[&fifth],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-typed', 'typed')",
+        &[],
+    );
+    let (sixth, reused) = report(T0 + 4 * REPAIR_GAP_MS).await;
+    age(&sixth, T0 + 4 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_ne!(sixth, fifth);
+    assert_eq!(
+        links(&fifth),
+        (None, None, None, 0),
+        "a chat the person used is never chained or archived"
     );
 
     // A grant the person allowed here stays theirs after it runs out: upkeep moves an allowed
@@ -893,28 +979,41 @@ async fn a_hub_outage_reuses_the_untouched_repair_chat_and_never_one_the_person_
                                       state, grant_minutes, created_at, expires_at, decided_at)
          VALUES ('c-expired', ?1, 'tool', 'Bash(sudo systemctl restart speech)', 'h1',
                  'ran a command', 'restart the server', 'expired', 30, 900, 2700, 1500)",
-        &[&fourth],
+        &[&sixth],
     );
-    let (fifth, reused) = report(T0 + 5 * REPAIR_GAP_MS).await;
+    let (seventh, reused) = report(T0 + 5 * REPAIR_GAP_MS).await;
+    age(&seventh, T0 + 5 * REPAIR_GAP_MS);
     assert!(!reused);
-    assert_ne!(
-        fifth, fourth,
-        "an allowed grant that later expired still marks the chat as the person's"
-    );
+    assert_eq!(links(&sixth), (None, None, None, 0));
 
     // And so does an answer to one of the worker's own cards: it goes straight to the worker and
     // leaves no message or consent row anywhere; the chats side keeps one durable mark per chat.
-    age(&fifth, T0 + 5 * REPAIR_GAP_MS);
     sql(
         &e.db,
         "INSERT INTO chat_card_answers(chat_id, answered_at) VALUES (?1, 5000)",
-        &[&fifth],
+        &[&seventh],
     );
-    let (sixth, reused) = report(T0 + 6 * REPAIR_GAP_MS).await;
+    let (eighth, reused) = report(T0 + 6 * REPAIR_GAP_MS).await;
+    age(&eighth, T0 + 6 * REPAIR_GAP_MS);
     assert!(!reused);
-    assert_ne!(
-        sixth, fifth,
-        "a card the person answered in the window marks the chat as theirs"
+    assert_eq!(links(&seventh), (None, None, None, 0));
+
+    // A chat the untouched errand is still busy in keeps today's behaviour: the new report is
+    // delivered into it as a message, no chat opens and nothing links.
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&eighth],
+    );
+    let (same, reused) = report(T0 + 7 * REPAIR_GAP_MS).await;
+    assert!(reused, "the busy chat takes the report as a message");
+    assert_eq!(same, eighth);
+    assert_eq!(creates(), 8, "a busy delivery opens no new chat");
+    assert_eq!(links(&eighth), (None, None, None, 0));
+    assert_eq!(
+        subs(&e.db, &eighth).len(),
+        2,
+        "the task was restated inside it"
     );
 }
 

@@ -1049,78 +1049,45 @@ pub(crate) fn repair_chats(c: &Ctx, service: &str) -> Vec<String> {
 
 /// Whether only Helm has ever touched this repair chat: every message in it is an App one, the
 /// person never answered an approval inside it, they did not pin it, leave words in its composer
-/// or rename it. Such a chat belongs to Helm and may be reused or put away; anything else means it
-/// is the person's now and must be left alone. A read that fails counts as touched — a chat whose
-/// state cannot be proved is never reused or archived. (`title`: the repair title it must still
-/// carry; renaming it is the person's doing.)
+/// or rename it. Such a chat belongs to Helm and may be chained onto or put away; anything else
+/// means it is the person's now and must be left alone. A read that fails counts as touched — a
+/// chat whose state cannot be proved is never reused or archived. (`title`: the repair title it
+/// must still carry; renaming it is the person's doing.) The check itself lives in the chats
+/// crate, shared with every automation that starts one family of chats over and over.
 pub(crate) fn repair_untouched(c: &Ctx, title: &str, chat: &str) -> bool {
-    c.db.snapshot(|tx| -> Result<bool, rusqlite::Error> {
-        let shape: i64 = tx.query_row(
-            "SELECT pinned = 0 AND title = ?2 AND trim(COALESCE(draft, '')) = ''
-                 FROM chats WHERE id = ?1",
-            rusqlite::params![chat, title],
-            |r| r.get(0),
-        )?;
-        if shape != 1 {
-            return Ok(false);
-        }
-        // Every message must come from Helm itself. A submission with no meta row is treated
-        // as typed, the same way the chat actor treats one.
-        let foreign: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM submissions s
-                 LEFT JOIN submission_meta m ON m.submission_id = s.id
-                 WHERE s.chat_id = ?1 AND (m.origin IS NULL OR m.origin <> 'app')",
-            [chat],
-            |r| r.get(0),
-        )?;
-        if foreign != 0 {
-            return Ok(false);
-        }
-        // An approval the person answered here makes the chat theirs — and stays theirs after a
-        // granted permission runs out: upkeep moves an allowed request to `expired`, the same
-        // state an unanswered one ends in, so what marks the person's hand is that they decided
-        // it, not which of those endings the row carries. A profile whose consent table has not
-        // been created yet simply has no rows, which is no reason to hold back.
-        let has_table: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'table' AND name = 'consent_requests'",
-            [],
-            |r| r.get(0),
-        )?;
-        if has_table != 0 {
-            let answered: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM consent_requests
-                     WHERE chat_id = ?1
-                       AND (state IN ('allowed', 'denied', 'used') OR decided_at IS NOT NULL)",
-                [chat],
-                |r| r.get(0),
-            )?;
-            if answered != 0 {
-                return Ok(false);
-            }
-        }
-        // Answering one of the worker's own cards — a tool permission, a plan approval, a
-        // question — goes straight to the worker and leaves no message or consent row; the
-        // chats side keeps one durable mark per chat for it. A missing table has no marks.
-        let has_marks: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'table' AND name = 'chat_card_answers'",
-            [],
-            |r| r.get(0),
-        )?;
-        if has_marks != 0 {
-            let marked: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM chat_card_answers WHERE chat_id = ?1",
-                [chat],
-                |r| r.get(0),
-            )?;
-            if marked != 0 {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+    c.db.snapshot(|tx| helm_chats::rollover::untouched_by(tx, chat, "app", Some(title)))
+        .unwrap_or(false)
+}
+
+/// Whether a fresh repair chat may chain onto this open one and archive it with the roll-over
+/// links: untouched (see [`repair_untouched`]) and holding nothing a roll over would lose — no
+/// running turn, no undelivered message, no card waiting on the person, no flag. A chat held only
+/// because its window is open chains fine: the window follows to the successor, as in a roll over.
+fn repair_chain_ready(c: &Ctx, title: &str, chat: &str) -> bool {
+    c.db.snapshot(|tx| {
+        Ok::<_, rusqlite::Error>(helm_chats::rollover::chain_ready(
+            tx,
+            chat,
+            "app",
+            Some(title),
+        ))
     })
     .unwrap_or(false)
+}
+
+/// Whether this listed chat is still an open chat of its own: not archived and in no roll-over
+/// stack yet. A failed read says no — a duplicate whose state cannot be proved is left alone.
+fn repair_unchained_open(c: &Ctx, chat: &str) -> bool {
+    c.db.snapshot(|tx| {
+        tx.query_row(
+            "SELECT archived = 0 AND prev_session_id IS NULL AND next_session_id IS NULL
+                 FROM chats WHERE id = ?1",
+            [chat],
+            |r| r.get::<_, i64>(0),
+        )
+    })
+    .unwrap_or(0)
+        == 1
 }
 
 /// Open the chat that fixes a service the hub cannot reach (blocking): a chat of its own in the
@@ -1190,11 +1157,15 @@ pub(crate) fn open_repair_chat(
     }
 }
 
-/// Bring one outage report to a repair chat (blocking): the newest untouched open one for the
-/// service gets the task sent again — its errand was never picked up, so it is simply restated.
-/// If there is none, or the person has since written in that chat, a fresh chat opens instead.
-/// `Ok` is the chat's id and whether an existing one was reused. While we are here, older
-/// untouched duplicates of the same service are put away.
+/// Bring one outage report to a repair chat (blocking). A fresh chat always carries the task.
+/// When the newest open chat of the service is untouched and idle, it is not sent the task again:
+/// the fresh chat chains onto it as its roll-over successor instead, so the old chat becomes its
+/// history and only the fresh one stays open. A chat the service's errand is still busy in keeps
+/// today's behaviour: the report goes into it as a message, no new chat. And when the newest open
+/// one belongs to the person, the fresh chat opens plainly next to it. Untouched older duplicates
+/// are collapsed into one chain and put away either way (a touched or busy duplicate is left
+/// alone). A touched or busy chat is never chained, reused or archived. `Ok` is the chat's id and
+/// whether an existing one took the message.
 pub(crate) fn alert_repair(
     c: &Ctx,
     o: &ServiceOutage,
@@ -1203,62 +1174,91 @@ pub(crate) fn alert_repair(
 ) -> Result<(String, bool), String> {
     let title = repair_title(&o.service);
     let listed = repair_chats(c, &o.service);
-    let reuse = listed
+    let latest_untouched = listed
         .first()
-        .cloned()
-        .filter(|id| repair_untouched(c, &title, id));
-    let (id, reused) = match reuse {
-        Some(id) => {
-            let text = outage_text(o, kind);
-            let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
-            host_send(
-                &c.rt,
-                HostSend {
-                    chat_id: &id,
-                    submission_id: &sid,
-                    text: &text,
-                    origin: helm_chats::types::SubmissionOrigin::App,
-                    page: None,
-                    kind: None,
-                    wait: None,
-                },
-            )
-            .map_err(|e| e.message)?;
-            (id, true)
+        .is_some_and(|id| repair_untouched(c, &title, id));
+    let busy_reuse = latest_untouched && !repair_chain_ready(c, &title, listed.first().unwrap());
+    let (id, reused) = if busy_reuse {
+        // The same outage is already being worked there: restate the task inside it.
+        let target = listed.first().cloned().unwrap();
+        let text = outage_text(o, kind);
+        let sid = telegram::submission_id(&format!("repair/{}/{}", o.service, now));
+        host_send(
+            &c.rt,
+            HostSend {
+                chat_id: &target,
+                submission_id: &sid,
+                text: &text,
+                origin: helm_chats::types::SubmissionOrigin::App,
+                page: None,
+                kind: None,
+                wait: None,
+            },
+        )
+        .map_err(|e| e.message)?;
+        tidy_old_repair_chats(c, &title, &listed, &target);
+        (target, true)
+    } else {
+        let id = open_repair_chat(c, o, now, kind)?;
+        if latest_untouched && repair_chain_ready(c, &title, listed.first().unwrap()) {
+            // The fresh chat chains onto the untouched idle one, which archives with it. Older
+            // duplicates of the family collapse among themselves under the tidy-up below: only
+            // chats not in a stack yet take part, so an already-chained head is left as it is.
+            if let Err(e) =
+                helm_chats::rollover::chain_successor(&c.rt, listed.first().unwrap(), &id)
+            {
+                log::warn!("relay: the repair chat was not chained onto its predecessor: {e}");
+            }
         }
-        None => (open_repair_chat(c, o, now, kind)?, false),
+        tidy_old_repair_chats(c, &title, &listed, &id);
+        (id, false)
     };
-    tidy_old_repair_chats(c, &title, &listed, &id);
     Ok((id, reused))
 }
 
-/// Put away every listed repair chat of a service except `keep`: untouched duplicates the pile
-/// left behind. Only chats nothing holds open go; a failed archive is logged and tried again by
-/// the next report.
+/// Put away every listed repair chat of a service except `keep` when no fresh successor took them
+/// over: untouched duplicates the pile left behind are first chained oldest to newest into one
+/// stack — so the archive carries a single entry for them instead of one per duplicate — and the
+/// newest of them then goes through the normal archive, where nothing at all may hold it open,
+/// since no successor is there to take its window over. A chat the person used, or a busy one,
+/// stays alone; a failed step is logged and tried again by the next report. (`listed`: newest
+/// first, as [`repair_chats`] returns it.)
 fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
-    for id in listed.iter().filter(|id| id.as_str() != keep) {
-        if !repair_untouched(c, title, id) {
-            continue;
+    let mut seq: Vec<String> = listed
+        .iter()
+        .rev()
+        .filter(|id| {
+            id.as_str() != keep && repair_unchained_open(c, id) && repair_chain_ready(c, title, id)
+        })
+        .cloned()
+        .collect();
+    if seq.is_empty() {
+        return;
+    }
+    for w in seq.windows(2) {
+        if let Err(e) = helm_chats::rollover::chain_successor(&c.rt, &w[0], &w[1]) {
+            log::warn!("relay: an old repair chat was not chained onto its successor: {e}");
         }
-        let holds = c.db.snapshot(|tx| {
-            helm_chats::finished::keeps_open(
-                tx,
-                id,
-                crate::speaker_sink::window_open_chat(tx).as_deref(),
-            )
-        });
-        match holds {
-            Ok(None) => {
-                if let Err(e) = c
-                    .handle
-                    .block_on(c.ops.invoke("chat_archive", json!({ "chatId": id })))
-                {
-                    log::warn!("relay: an old repair chat was not put away: {}", e.message);
-                }
+    }
+    let last = seq.pop().unwrap_or_default();
+    let holds = c.db.snapshot(|tx| {
+        helm_chats::finished::keeps_open(
+            tx,
+            &last,
+            crate::speaker_sink::window_open_chat(tx).as_deref(),
+        )
+    });
+    match holds {
+        Ok(None) => {
+            if let Err(e) = c
+                .handle
+                .block_on(c.ops.invoke("chat_archive", json!({ "chatId": &last })))
+            {
+                log::warn!("relay: an old repair chat was not put away: {}", e.message);
             }
-            Ok(Some(_)) => {}
-            Err(e) => log::warn!("relay: an old repair chat could not be checked: {e}"),
         }
+        Ok(Some(_)) => {}
+        Err(e) => log::warn!("relay: an old repair chat could not be checked: {e}"),
     }
 }
 
