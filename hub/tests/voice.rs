@@ -1052,7 +1052,7 @@ async fn a_held_voice_note_goes_through_when_the_health_probe_sees_the_server_ba
 }
 
 #[tokio::test]
-async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
+async fn the_speech_outage_names_itself_to_the_pc_once_per_gap() {
     let hub = start(Opts::default()).await;
     let mut pc = pc(&hub).await;
     let health = hub.stt_health.clone().expect("the speech line is on");
@@ -1060,7 +1060,7 @@ async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
     // A fine server tells nobody anything.
     heal.tick(now_ms());
     assert!(drain(&mut pc, 50).await.is_empty());
-    // The outage opens with one frame; still down half an hour on, nothing new.
+    // The outage opens with one frame; still down later in the gap, nothing new.
     let t = now_ms();
     health.note_down(t, "its health address does not answer");
     heal.tick(t);
@@ -1074,9 +1074,9 @@ async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
     heal.tick(t + FRAME_GAP_MS / 2);
     assert!(
         drain(&mut pc, 50).await.is_empty(),
-        "not twice inside the hour"
+        "not twice inside the gap"
     );
-    // Past the hour: one more. The recovery edge asks the bridge for its held notes and tells
+    // Past the gap: one more. The recovery edge asks the bridge for its held notes and tells
     // the PC the outage is over, so the alert closes itself.
     heal.tick(t + FRAME_GAP_MS + 1);
     next_where(&mut pc, "service_down again", is("service_down")).await;
