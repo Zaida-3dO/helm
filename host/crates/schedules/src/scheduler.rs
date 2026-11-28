@@ -38,6 +38,13 @@ pub const WAKE_LEAD_MS: i64 = 120_000;
 /// What the scheduler sends through. The app's is the chat runtime.
 pub trait Sender: Send + Sync {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError>;
+
+    /// Chain a fresh run chat onto an earlier open one of this schedule's family: the older chat
+    /// gets the new one as its roll-over successor and is archived ([`helm_chats::rollover`]).
+    /// Senders that only record sends (tests, fakes) decline.
+    fn chain_onto(&self, _old: &str, _new: &str) -> Result<(), String> {
+        Err("this sender cannot chain chats".to_owned())
+    }
 }
 
 /// The one way a scheduled prompt is sent: a schedule-origin send under the slot's own id.
@@ -60,6 +67,10 @@ pub(crate) fn request<'a>(chat_id: &'a str, submission_id: &'a str, text: &'a st
 impl Sender for ChatRuntime {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError> {
         host_send(self, request(chat_id, submission_id, text)).map(|_| ())
+    }
+
+    fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
+        helm_chats::rollover::chain_successor(self, old, new)
     }
 }
 
@@ -194,6 +205,36 @@ fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String
     Ok(id)
 }
 
+/// Which of one schedule's earlier run chats its fresh chat chains onto, as links `(older, newer)`
+/// oldest first ending at `new_chat`: every still-open chat the schedule started that only the
+/// schedule ever touched and nothing holds — no running turn, no queued message, no card it is
+/// waiting on, not pinned or renamed by hand ([`helm_chats::rollover::chain_ready`], origin
+/// `schedule`) — links into one roll-over stack behind the new chat, so the history reads as one
+/// chat and only the newest stays open. Chats a person used or that are busy stay alone and
+/// unlinked; when none passes the new chat is simply a plain one. Failed or archived runs drop
+/// out by themselves (their chats are gone or archived already).
+pub(crate) fn chain_plan(
+    svc: &SchedulesService,
+    schedule_id: &str,
+    new_chat: &str,
+) -> Vec<(String, String)> {
+    let mut ok = svc
+        .db
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>(
+                store::run_chats(tx, schedule_id, new_chat)?
+                    .into_iter()
+                    .filter(|id| helm_chats::rollover::chain_ready(tx, id, "schedule", None))
+                    .collect::<Vec<String>>(),
+            )
+        })
+        .unwrap_or_default();
+    ok.push(new_chat.to_owned());
+    ok.windows(2)
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect()
+}
+
 /// Remove a chat a failed run started, so a refused send leaves no empty chat behind.
 fn discard_chat(svc: &SchedulesService, id: &str) {
     let gone = svc.db.write(|tx| {
@@ -288,6 +329,15 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             .write(|tx| store::finish_in(tx, c, status, error.as_deref(), chat.as_deref()))
         {
             log::warn!("schedules: could not record a run: {e:?}");
+        }
+        // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
+        // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
+        if let Some(new) = &chat {
+            for (older, fresh) in chain_plan(svc, &c.schedule_id, new) {
+                if let Err(e) = sender.chain_onto(&older, &fresh) {
+                    log::warn!("schedules: the run chat {new} was not chained onto {older}: {e}");
+                }
+            }
         }
     }
     claimed += moved;

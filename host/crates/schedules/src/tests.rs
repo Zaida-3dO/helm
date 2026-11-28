@@ -537,6 +537,7 @@ fn the_send_is_schedule_origin() {
 struct Recording(
     Mutex<Vec<(String, String, String)>>,
     Mutex<Option<ApiError>>,
+    Mutex<Vec<(String, String)>>,
 );
 impl Sender for Recording {
     fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
@@ -548,6 +549,11 @@ impl Sender for Recording {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
+        self.2.lock().unwrap().push((old.into(), new.into()));
+        Ok(())
     }
 }
 
@@ -571,7 +577,7 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     let c = chat(&db);
     let s = make(&db, &c, interval(60));
     let (svc, sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None));
+    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN), 1);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
@@ -584,6 +590,202 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN + 5_000), 0);
     assert_eq!(send.0.lock().unwrap().len(), 1);
     assert_eq!(sink.kinds().len(), 1);
+}
+
+/// The chain plan for one schedule's run chats links them oldest to newest as roll-over successors
+/// of its fresh chat, but only over runs that only the schedule itself ever touched: archived ones
+/// drop out, ones a person renamed by hand or typed in are skipped, busy or pinned ones stay alone,
+/// side chats and runs belonging to another schedule never join.
+#[test]
+fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
+    let (_d, db) = temp();
+    let (service, _sink) = svc(&db);
+    // Two schedules to own the run receipts.
+    for sid in ["s-chain", "s-other"] {
+        sql(
+            &db,
+            "INSERT INTO schedules(id, request_key, definition, state, revision, created_at)
+             VALUES (?1, ?1, '{}', 'active', 1, 1)",
+            &[&sid.to_string()],
+        );
+    }
+    let run = |sched: &str, at: i64| -> String {
+        let id = db
+            .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, at))
+            .unwrap();
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id)
+                 VALUES (?1, ?2, ?3, 'started', ?4, ?5)",
+                rusqlite::params![sched, at, at, &id, format!("sub-{id}")],
+            )?;
+            tx.execute(
+                "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES (?1, ?2, 'prompt', 'complete', ?3)",
+                rusqlite::params![format!("r-{id}"), &id, at],
+            )?;
+            tx.execute(
+                "INSERT INTO submission_meta(submission_id, origin) VALUES (?1, 'schedule')",
+                [format!("r-{id}")],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        id
+    };
+    let plan = |new: &str| -> Vec<(String, String)> {
+        scheduler::chain_plan(&service, "s-chain", new)
+            .into_iter()
+            .map(|(a, b)| (a, b.to_owned()))
+            .collect()
+    };
+
+    let a = run("s-chain", 10);
+    let b = run("s-chain", 20);
+    let _other = run("s-other", 15); // another schedule's chat never joins this stack
+    assert_eq!(
+        plan("n"),
+        [(a.clone(), b.clone()), (b.clone(), "n".to_owned())],
+        "oldest first, ending at the fresh chat"
+    );
+
+    // A hand rename makes that run the person's: it is left out and stays open on its own.
+    sql(
+        &db,
+        "INSERT INTO chat_titles(chat_id, state, attempts, updated_at) VALUES (?1, 'manual', 0, 1)",
+        &[&b],
+    );
+    assert_eq!(plan("n"), [(a.clone(), "n".to_owned())]);
+
+    // The same for a typed message in the older one; with both out, nothing chains at all.
+    sql(
+        &db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('t-a', ?1, 'mine now', 'complete', 30)",
+        &[&a],
+    );
+    sql(
+        &db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('t-a', 'typed')",
+        &[],
+    );
+    assert_eq!(
+        plan("n"),
+        [],
+        "with every predecessor touched, the fresh chat is plain"
+    );
+
+    // Undo both touches; then a busy predecessor stays alone, and so does a pinned one.
+    sql(
+        &db,
+        "DELETE FROM submission_meta WHERE submission_id = 't-a'",
+        &[],
+    );
+    sql(&db, "DELETE FROM submissions WHERE id = 't-a'", &[]);
+    sql(
+        &db,
+        "UPDATE chat_titles SET state = 'generated' WHERE chat_id = ?1",
+        &[&b],
+    );
+    sql(
+        &db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&a],
+    );
+    assert_eq!(
+        plan("n"),
+        [(b.clone(), "n".to_owned())],
+        "a working run is not chained"
+    );
+    sql(&db, "UPDATE chats SET pinned = 1 WHERE id = ?1", &[&b]);
+    assert_eq!(plan("n"), [], "and neither is a pinned one");
+    sql(&db, "UPDATE chats SET status = 'idle' WHERE id = ?1", &[&a]);
+    sql(&db, "UPDATE chats SET pinned = 0 WHERE id = ?1", &[&b]);
+
+    // A side chat of the schedule never joins the stack; archiving one predecessor leaves the
+    // rest to chain.
+    let side = run("s-chain", 25);
+    sql(
+        &db,
+        "UPDATE chats SET side_source_id = 'watcher' WHERE id = ?1",
+        &[&side],
+    );
+    assert_eq!(
+        plan("n"),
+        [(a.clone(), b.clone()), (b.clone(), "n".to_owned())]
+    );
+    sql(&db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&a]);
+    assert_eq!(plan("n"), [(b.clone(), "n".to_owned())]);
+}
+
+/// A new-chat tick asks its sender to chain each fresh run chat onto the schedule's earlier open
+/// one, oldest-first through the whole untouched pile; a chat-targeted run never chains.
+#[test]
+fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
+    let (dir, db) = temp();
+    let seed = db
+        .write(|tx| {
+            helm_chats::store::create_chat(tx, &dir.path().to_string_lossy(), None, None, 1)
+        })
+        .unwrap();
+    let project = project_of(&db, &seed);
+    let fresh = db
+        .write(|tx| {
+            store::create(
+                tx,
+                &ZONE,
+                T0,
+                kinds(
+                    &seed,
+                    ScheduleKind::Prompt,
+                    Destination::NewChat,
+                    Some(&project),
+                ),
+            )
+        })
+        .unwrap();
+    make(&db, &seed, interval(60));
+    let (service, _sink) = svc(&db);
+    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+
+    // The first two runs have nothing open behind them: no chain asked.
+    scheduler::tick(&service, &send, T0 + MIN); // the chat-targeted schedule
+    assert!(
+        send.2.lock().unwrap().is_empty(),
+        "a chat-targeted run never chains"
+    );
+    scheduler::tick(&service, &send, T0 + HR);
+    assert!(
+        send.2.lock().unwrap().is_empty(),
+        "the first fresh chat is plain"
+    );
+    let run_chat = |at: i64| -> String {
+        db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT chat_id FROM schedule_runs WHERE schedule_id = ?1 AND scheduled_at = ?2",
+                rusqlite::params![fresh.id, at],
+                |r| r.get::<_, String>(0),
+            )
+        })
+        .unwrap()
+    };
+    let first = run_chat(T0 + HR);
+
+    // The second chains onto the first; a third would thread through both oldest first — ask once
+    // per open predecessor, ending at the fresh chat.
+    scheduler::tick(&service, &send, T0 + 2 * HR);
+    let second = run_chat(T0 + 2 * HR);
+    assert_ne!(first, second);
+    assert_eq!(
+        *send.2.lock().unwrap(),
+        [(first.clone(), second.clone())],
+        "the fresh chat chains onto the schedule's last open run chat"
+    );
+    scheduler::tick(&service, &send, T0 + 3 * HR);
+    let third = run_chat(T0 + 3 * HR);
+    assert_eq!(
+        send.2.lock().unwrap()[1..],
+        [(first.clone(), second.clone()), (second, third)],
+        "the whole untouched pile threads oldest to newest"
+    );
 }
 
 #[test]
@@ -626,7 +828,7 @@ fn a_run_coming_due_is_reported_to_the_shell_once_per_change() {
     assert!(scheduler::due_soon(&svc, T0 + 9 * MIN), "a minute out");
 
     // The flag is reported only when it changes.
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None));
+    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     let mut wake = scheduler::wake_check(&svc, T0 + 8 * MIN, false);
     assert!(wake);
     wake = scheduler::wake_check(&svc, T0 + 9 * MIN, wake);
@@ -670,6 +872,7 @@ fn a_refused_send_is_recorded_as_failed_with_a_short_error_and_not_retried() {
     let send = Recording(
         Mutex::new(vec![]),
         Mutex::new(Some(ApiError::new("refused", "x".repeat(500)))),
+        Mutex::new(vec![]),
     );
     scheduler::tick(&svc, &send, T0 + MIN);
     let r = runs(&db, &s.id);
@@ -695,6 +898,7 @@ fn a_busy_or_capacity_refusal_gives_the_slot_back_and_the_next_tick_retries() {
                     code,
                     "Too many chats are already working.",
                 ))),
+                Mutex::new(vec![]),
             );
             let before = sink.kinds().len();
             assert_eq!(
@@ -835,7 +1039,7 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         &[&c],
     );
     let (svc, sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None));
+    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
