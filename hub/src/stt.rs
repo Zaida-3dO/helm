@@ -7,7 +7,9 @@
 //! back as [`SttError`]: a reason in plain words plus its [`SttFailure`] kind, so the caller can
 //! tell passing trouble — which [`retry_transcribing`] tries once more — from a real failure.
 //! [`spawn_health`] probes the server's own `/health` now and then, so a failure can say since when
-//! the server has been down.
+//! the server has been down. One missed probe run is trouble on the hub's path to the server rather
+//! than in the server itself: an outage opens only once several runs in a row have failed over at
+//! least two minutes (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]).
 
 use crate::telegram::cut;
 use std::fmt;
@@ -34,10 +36,18 @@ pub const STT_RETRY_AFTER: Duration = Duration::from_secs(3);
 pub const HEALTH_PROBE: Duration = Duration::from_secs(60);
 /// How long one health probe may take.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
-/// A failing health probe is confirmed with one more after this before it opens an outage: the
-/// probe path (hub to PC) drops a single request now and then while the server is fine, and one
-/// missed probe must not raise an alarm.
+/// A failing health probe is confirmed with one more after this before it counts as a failed probe
+/// run at all: the probe path (hub to PC) drops a single request now and then while the server is
+/// fine, and one missed probe must not raise an alarm. Even a confirmed failed run has to repeat
+/// before it opens an outage (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]).
 pub const HEALTH_RETRY_AFTER: Duration = Duration::from_secs(10);
+/// A real outage is the hub failing to reach `/health` on this many confirmed probe runs in a row:
+/// the hub's own path to the server drops requests in bursts while the server is fine, and one or
+/// two bad runs on that path are not evidence the server is down.
+pub const OUTAGE_PROBES: u32 = 3;
+/// ...and the failing runs must span at least this long, so the run really covers two minutes of
+/// trouble even if the probe timings change later.
+pub const OUTAGE_SPAN_MS: i64 = 120_000;
 
 /// What kind of failure the speech-to-text server gave, so the caller can tell one that is worth
 /// trying again from one that is not.
@@ -104,6 +114,9 @@ pub struct SttHealth {
     down_since_ms: AtomicI64,
     /// Why the current run of failures looks the way it does, in plain words.
     down_detail: std::sync::Mutex<Option<String>>,
+    /// The current run of failed probe rounds: when the first one failed (`0`: no run), and how
+    /// many there have been. A success resets it; it decides when a run becomes an outage.
+    fail_run: std::sync::Mutex<(i64, u32)>,
 }
 
 impl SttHealth {
@@ -113,6 +126,35 @@ impl SttHealth {
         if let Ok(mut d) = self.down_detail.lock() {
             *d = None;
         }
+        if let Ok(mut r) = self.fail_run.lock() {
+            *r = (0, 0);
+        }
+    }
+
+    /// A confirmed failed probe round: it counts toward an outage, keeping `detail` as the newest
+    /// reason. The outage opens only once [`OUTAGE_PROBES`] rounds in a row have failed and they
+    /// span at least [`OUTAGE_SPAN_MS`], and then starts at the run's first failure. Returns
+    /// whether this very call opened one (later failures inside an open outage answer `false`).
+    pub fn note_failed(&self, at_ms: i64, detail: &str) -> bool {
+        let (first, count) = {
+            let mut run = self.fail_run.lock().unwrap_or_else(|e| e.into_inner());
+            if run.0 == 0 {
+                run.0 = at_ms.max(1);
+            }
+            run.1 += 1;
+            (run.0, run.1)
+        };
+        if let Ok(mut d) = self.down_detail.lock() {
+            *d = Some(detail.to_owned());
+        }
+        if count >= OUTAGE_PROBES && at_ms - first >= OUTAGE_SPAN_MS {
+            // note_down keeps an already-open outage's start, so only the run that opens one
+            // answers true.
+            let was_open = self.down_since_ms.load(Ordering::Relaxed) != 0;
+            self.note_down(first, detail);
+            return !was_open;
+        }
+        false
     }
 
     /// A health probe failed: the first failure of a run opens the outage at `at_ms`.
@@ -200,6 +242,29 @@ pub fn health_url(stt_url: &str) -> Option<String> {
     Some(format!("{}://{}/health", &stt_url[..scheme], host))
 }
 
+/// The port [`health_url`] lands on: the one spelled out in the address, else 80 for http and 443
+/// for https. It names no host or login on purpose — a machine that hosts the server itself can
+/// check `127.0.0.1` on this port without being told where the hub reaches it.
+pub fn health_port(stt_url: &str) -> Option<u16> {
+    let scheme_sep = stt_url.find("://")?;
+    let authority = stt_url[scheme_sep + 3..].split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if let Some((_, p)) = hostport.rsplit_once(':') {
+        // A spelled-out port is all digits; a bare bracketed address's last colon is not.
+        if !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()) {
+            return p.parse().ok();
+        }
+    }
+    match &stt_url[..scheme_sep] {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    }
+}
+
 /// Probe the speech server's `/health` every [`HEALTH_PROBE`] and keep the last answer in
 /// `health`. Call it from inside the tokio runtime; the bridges hold the same handle.
 pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
@@ -210,6 +275,9 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
     let (h, agent) = (health, agent_with(HEALTH_TIMEOUT));
     tokio::spawn(async move {
         let mut was_ok = true;
+        // Failed probe rounds counted in the current run, for the log line only: SttHealth keeps
+        // its own count that decides the outage.
+        let mut misses: u32 = 0;
         loop {
             let probe = || {
                 let agent = agent.clone();
@@ -226,6 +294,7 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
             let ok = matches!(answer, Ok(s) if health_answer_ok(s));
             if ok {
                 h.note_ok(crate::telegram::now_ms());
+                misses = 0;
                 if !was_ok {
                     eprintln!("stt: the speech server answers /health again");
                 } else if missed_once {
@@ -241,9 +310,15 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
                         _ => "its health address does not answer".to_owned(),
                     },
                 };
-                h.note_down(crate::telegram::now_ms(), &detail);
-                if was_ok {
-                    eprintln!("stt: the speech server's /health did not answer");
+                misses += 1;
+                // One failed run is not an outage yet: the hub's path to the server drops
+                // requests in bursts while the server itself is fine.
+                if h.note_failed(crate::telegram::now_ms(), &detail) {
+                    eprintln!(
+                        "stt: the speech server's /health did not answer for {misses} probes; outage opened"
+                    );
+                } else if !h.is_down() {
+                    eprintln!("stt: /health missed {misses} probe(s) in a row; not an outage yet");
                 }
             }
             was_ok = ok;
@@ -732,6 +807,76 @@ mod tests {
     }
 
     #[test]
+    fn an_outage_needs_three_failed_probes_spanning_two_minutes() {
+        // (probe events as (seconds from base, probe answered?), whether an outage stands at the
+        // end, and the offset in seconds it starts at when one does)
+        for (events, open_at_end, since_s) in [
+            // Three failed rounds over two minutes: an outage, starting at the first miss.
+            (&[(0, false), (80, false), (160, false)][..], true, Some(0)),
+            // A probe that answers before the threshold ends the run: never an outage.
+            (&[(0, false), (80, false), (140, true)], false, None),
+            // Misses too close together do not span two minutes; the fourth one crosses it.
+            (
+                &[(0, false), (30, false), (60, false), (125, false)][..],
+                true,
+                Some(0),
+            ),
+            // Alternating misses and answers: no run ever reaches the threshold.
+            (
+                &[(0, false), (10, true), (20, false), (30, true), (40, false)][..],
+                false,
+                None,
+            ),
+            // After a recovery a new run counts from zero: it opens at its own first miss.
+            (
+                &[
+                    (0, false),
+                    (80, false),
+                    (160, false),
+                    (200, true),
+                    (240, false),
+                    (320, false),
+                    (400, false),
+                ][..],
+                true,
+                Some(240),
+            ),
+        ] {
+            let h = SttHealth::default();
+            let base = 1_763_000_000_000;
+            for (sec, ok) in events {
+                let at = base + i64::from(*sec) * 1_000;
+                if *ok {
+                    h.note_ok(at);
+                } else {
+                    h.note_failed(at, "its health address does not answer");
+                }
+            }
+            assert_eq!(h.is_down(), open_at_end, "{events:?}");
+            assert_eq!(
+                h.down_since_ms().map(|ms| (ms - base) / 1_000),
+                since_s,
+                "{events:?}"
+            );
+        }
+        // note_failed answers true only on the call that opens the outage.
+        let h = SttHealth::default();
+        let base = 1_763_000_000_000;
+        assert!(
+            !h.note_failed(base, "d") && !h.note_failed(base + 80_000, "d"),
+            "below the threshold is not an opening"
+        );
+        assert!(
+            h.note_failed(base + 160_000, "d"),
+            "the third miss spanning two minutes opens it"
+        );
+        assert!(
+            !h.note_failed(base + 240_000, "d"),
+            "already open: no second opening"
+        );
+    }
+
+    #[test]
     fn an_error_answer_carries_its_status_as_kind() {
         let e = stt_reply(503, "model not loaded").unwrap_err();
         assert_eq!(e.kind, SttFailure::Status(503));
@@ -753,6 +898,14 @@ mod tests {
             Some("https://speech.example/health")
         );
         assert_eq!(health_url("not a url"), None);
+        // The port that health address lands on, for the PC that hosts the server itself.
+        assert_eq!(
+            health_port("http://speech.example:1079/v1/audio/transcriptions"),
+            Some(1079)
+        );
+        assert_eq!(health_port("https://speech.example/"), Some(443));
+        assert_eq!(health_port("http://speech.example/"), Some(80));
+        assert_eq!(health_port("not a url"), None);
         // A server with no health route is reached, so it is up; a refusal or an error is not.
         assert!(
             health_answer_ok(200) && health_answer_ok(404) && health_answer_ok(405),
