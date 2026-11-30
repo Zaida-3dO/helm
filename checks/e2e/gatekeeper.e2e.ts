@@ -14,8 +14,9 @@
 // default; switching it to run puts the run text in the next chat's launch, a turn that ends by
 // asking is held with a quiet checking line and answered with an App nudge instead of a finished
 // notice, the nudge shows up under "Decided for you" where Change answer still works, a real
-// blocker ends on a Blocker row that counts in attention, and a chat that keeps asking ends on a
-// "Stopped to ask" row after three nudges.
+// blocker ends on a Blocker row that counts in attention, a chat that keeps asking ends on a
+// "Stopped to ask" row after three nudges, and a chat on Gather only (the composer switch) is never
+// judged for a stop at all while its turns carry the gather line.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
 
@@ -24,7 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, FAKE_CLAUDE, launchApp, newChat, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
+import { api, countRowsWith, dispose, FAKE_CLAUDE, launchApp, newChat, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -279,6 +280,38 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
       assert.ok(chat, "the loop ran in one chat");
     } finally {
       await shot(page2(), OUT, "workmode-asked");
+    }
+  });
+
+  test("W4: gather only stops the go-ahead and tells the agent each turn", async () => {
+    try {
+      // The app is still on run from W1. Turn Gather only on for a fresh chat from the composer.
+      const chat = await newChat(page2(), work2);
+      await page2().waitForSelector(tid("composer-gather"), { timeout: 30_000 });
+      await page2().click(tid("composer-gather"));
+      await page2().waitForSelector(`${tid("composer-gather")}[aria-pressed="true"]`, { timeout: 15_000 });
+
+      // The same stop flow W1 got a nudge for. The turn still ends by asking, but the stop is
+      // never judged: nothing answers it and nothing records it.
+      await sendText2("stop flow one");
+      await waitText(page2(), "Shall I go ahead with the next step?", 60_000);
+      await new Promise((r) => setTimeout(r, 15_000));
+      assert.equal(await countRowsWith(page2(), "Carry on without asking"), 0, "gather only sends no go-ahead");
+      assert.equal(await page2().locator(tid("stop-row")).count(), 0, "no stop row is written");
+      const records = await gateRows2("all");
+      assert.ok(!records.some((r) => r.chatId === chat && r.channel === "stop"), "the turn end writes no gate record");
+
+      // And the agent is told: every dispatched turn carries the gather line into its input.
+      const input = fs.readFileSync(path.join(profile2, "fake-claude.log"), "utf8");
+      assert.match(input, /\[Helm · Gather only\]/, "the chat's turns carry the gather line");
+
+      // The user turns it off: the switch flips back and the host agrees.
+      await page2().click(tid("composer-gather"));
+      await page2().waitForSelector(`${tid("composer-gather")}[aria-pressed="false"]`, { timeout: 15_000 });
+      const v = (await api(page2(), "gather_mode_get", { chatId: chat })) as Json;
+      assert.equal(v.on, false, "the switch reads off again");
+    } finally {
+      await shot(page2(), OUT, "workmode-gather");
     }
   });
 });
