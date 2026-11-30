@@ -193,7 +193,10 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_consent_check",
         ],
     ),
-    ("telegram", &["app_telegram_send", "app_telegram_ask"]),
+    (
+        "telegram",
+        &["app_telegram_send", "app_telegram_ask", "app_telegram_gate"],
+    ),
     ("usage", &["app_usage_summary"]),
     ("voice", &["app_voice_show", "app_make_room_for_speech"]),
     (

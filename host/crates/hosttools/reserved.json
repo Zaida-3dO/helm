@@ -100,6 +100,7 @@
     "app_startup_turn_end",
     "app_stop_chat",
     "app_telegram_ask",
+    "app_telegram_gate",
     "app_telegram_send",
     "app_this_chat",
     "app_update",

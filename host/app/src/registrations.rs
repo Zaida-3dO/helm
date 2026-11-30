@@ -774,6 +774,7 @@ mod host_tool_tests {
             "app_gather_mode",
             "app_telegram_ask",
             "app_telegram_send",
+            "app_telegram_gate",
             "app_voice_show",
             "app_stage_settings",
             "app_wait_for",

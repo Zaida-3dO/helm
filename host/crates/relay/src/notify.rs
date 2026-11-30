@@ -4,7 +4,9 @@
 //!   bot, for example that its work is finished. It arrives as a new message, so the phone
 //!   notifies, headed by the chat's title. It is refused from the Telegram chat itself (its
 //!   answers already go to Telegram), while the line is down ("nothing was sent"), and past
-//!   [`MAX_PER_HOUR`] messages in an hour.
+//!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
+//!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
+//!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
 //! - **Away alerts.** While the user is away (AFK) and the line is up, a chat that newly needs
 //!   them (a question, an approval, a plan, a stall) or newly finished a reply they have not read
 //!   gets one line on Telegram. What already needed them when they went away is not repeated, and
@@ -24,6 +26,7 @@ use crate::approve;
 use crate::client::{LineHandle, LineState};
 use crate::sink::ChatSink;
 use crate::telegram;
+use crate::tg_ledger;
 use helm_afk::monitor::Source;
 use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
 use helm_chats::ChatRuntime;
@@ -36,8 +39,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The most messages chats may send in any hour, so a looping agent cannot flood the phone.
+/// The most messages chats may send straight to the phone in any hour, so a looping agent
+/// cannot flood it (the queue switch off).
 pub const MAX_PER_HOUR: usize = 20;
+/// The most items an hour may enter the queue for a person's Telegram chat (the switch on).
+pub const IN_PER_HOUR: usize = 100;
+/// The most messages an hour may reach a phone through the gate, however they were chosen.
+pub const OUT_PER_HOUR: usize = 30;
 /// The longest text a chat may send.
 pub const MAX_TEXT: usize = 2000;
 /// How often the watcher looks at the attention summary (away alerts and approval asks).
@@ -55,18 +63,28 @@ pub fn compose(title: &str, text: &str) -> String {
     format!("{title}: {}", text.trim())
 }
 
-/// A sliding one-hour window over the messages sent.
-#[derive(Default)]
-pub struct Budget(Mutex<VecDeque<i64>>);
+/// A sliding one-hour window over the sends, capped at the budget's own size.
+pub struct Budget {
+    q: Mutex<VecDeque<i64>>,
+    cap: usize,
+}
 
 impl Budget {
-    /// Take one send, or `false` when [`MAX_PER_HOUR`] were already sent in the last hour.
+    /// A budget that allows `cap` sends in any hour.
+    pub const fn new(cap: usize) -> Self {
+        Budget {
+            q: Mutex::new(VecDeque::new()),
+            cap,
+        }
+    }
+
+    /// Take one send, or `false` when the cap was already reached in the last hour.
     pub fn take(&self, now: i64) -> bool {
-        let mut q = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
         while q.front().is_some_and(|t| now - t >= HOUR_MS) {
             q.pop_front();
         }
-        if q.len() >= MAX_PER_HOUR {
+        if q.len() >= self.cap {
             return false;
         }
         q.push_back(now);
@@ -74,7 +92,12 @@ impl Budget {
     }
 }
 
-static BUDGET: Budget = Budget(Mutex::new(VecDeque::new()));
+/// Chats' straight-to-phone sends ([`MAX_PER_HOUR`]), the switch-off path.
+static BUDGET: Budget = Budget::new(MAX_PER_HOUR);
+/// Items an hour may enter a person's queue ([`IN_PER_HOUR`]).
+pub(crate) static INTAKE: Budget = Budget::new(IN_PER_HOUR);
+/// Sends an hour may carry to a phone ([`OUT_PER_HOUR`]).
+pub(crate) static PHONE: Budget = Budget::new(OUT_PER_HOUR);
 
 /// One chat in one attention state ("Docs, asked a question").
 type Key = (String, String);
@@ -274,6 +297,39 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
             "This is the Telegram chat: its answers already reach Telegram, so nothing was sent.",
         ));
     }
+    // The queue switch on: nothing goes out at once. The message waits in the person's ledger
+    // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
+    // is not a reason to refuse.
+    if ch.policy.gate {
+        let now = helm_core::now_ms();
+        if !INTAKE.take(now) {
+            return Err(ToolError::refused(format!(
+                "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so this one was not."
+            )));
+        }
+        let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
+        db.write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: &ctx.caller_chat_id,
+                    from_title: &title,
+                    kind: tg_ledger::Kind::Message,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                now,
+            )
+        })
+        .map_err(|_| ToolError::refused("The message could not be queued."))?;
+        return Ok(json!({
+            "accepted": true,
+            "delivered": false,
+            "note": "Queued for the person's Telegram chat, which decides whether and when it reaches them.",
+        }));
+    }
     let line = ctx
         .services
         .get::<LineHandle>()
@@ -381,6 +437,46 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
             "Nothing was asked: the user works at this PC in Helm and has not shown up over \
              Telegram lately. Ask it here, where Helm can show it to them.",
         ));
+    }
+    // The queue switch on: the question is opened for answers but buttons go out only once the
+    // person's Telegram chat has decided; the row waits in their ledger meanwhile.
+    if ch.policy.gate {
+        if !INTAKE.take(now) {
+            return Err(ToolError::refused(format!(
+                "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so nothing was asked."
+            )));
+        }
+        let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
+        let id = approve::new_id();
+        sink.asks.add_question(
+            &id,
+            &ctx.caller_chat_id,
+            &ch.person,
+            question,
+            options.clone(),
+        );
+        db.write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: &ctx.caller_chat_id,
+                    from_title: &title,
+                    kind: tg_ledger::Kind::Ask,
+                    text: question,
+                    options: &options,
+                    ask_id: Some(&id),
+                },
+                now,
+            )
+        })
+        .map_err(|_| ToolError::refused("The question could not be queued."))?;
+        return Ok(json!({
+            "asked": true,
+            "askId": id,
+            "delivered": false,
+            "note": "Queued for the person's Telegram chat, which decides when the question reaches their phone. Their answer comes back to you as usual.",
+        }));
     }
     if !BUDGET.take(helm_core::now_ms()) {
         return Err(ToolError::refused(format!(
@@ -900,11 +996,14 @@ mod tests {
             }
         }
         assert_eq!(compose("  ", " done "), "A Helm chat: done");
-        let b = Budget::default();
-        for _ in 0..MAX_PER_HOUR {
-            assert!(b.take(0));
+        // Every budget fills its own cap and no more, then opens once the oldest leaves.
+        for cap in [MAX_PER_HOUR, IN_PER_HOUR, OUT_PER_HOUR] {
+            let b = Budget::new(cap);
+            for i in 0..cap {
+                assert!(b.take(i as i64), "cap {cap}: send {}", i + 1);
+            }
+            assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
+            assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
         }
-        assert!(!b.take(HOUR_MS - 1), "full within the hour");
-        assert!(b.take(HOUR_MS), "the oldest left the window");
     }
 }

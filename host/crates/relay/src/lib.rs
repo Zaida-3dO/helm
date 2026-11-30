@@ -106,6 +106,7 @@ pub mod speaker;
 pub mod speaker_sink;
 pub mod speech_beat;
 pub mod telegram;
+pub mod tg_gate;
 pub mod tg_ledger;
 pub mod voice;
 pub mod voice_heard;
@@ -280,9 +281,11 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 }
 
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
-/// `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
+/// `app_telegram_gate` ([`tg_gate`]), `app_voice_show` ([`voice_show`]) and
+/// `app_stage_settings` ([`setup`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
+    tg_gate::register_host_tools(r);
     voice_show::register_host_tools(r);
     setup::register_host_tools(r);
 }

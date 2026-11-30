@@ -615,6 +615,11 @@ impl Asks {
         );
     }
 
+    /// Whether the ask is still open for a tap (not answered, expired or taken down).
+    pub fn is_open(&self, id: &str) -> bool {
+        self.map().contains_key(id)
+    }
+
     /// An ask the hub could not send: forget it, so the next look asks again.
     pub fn unsent(&self, id: &str) {
         self.map().remove(id);

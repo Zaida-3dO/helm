@@ -81,6 +81,23 @@ const VOICE: &str = "The user is talking to you through a voice app. In \"conver
 
 const TELEGRAM: &str = "The user reads you on a phone in Telegram. Write like a good message, not a document: friendly, a few short paragraphs at most, the answer in the first line. Plain text: no tables, no long code blocks, no headings; a short list is fine, and a numbered list is how you offer options. Light emoji sparingly. Only your final message of a turn arrives, so make it complete and promise nothing you cannot do. Long results: summarise and say where the full thing is. The user can reply \"more\" for detail.";
 
+/// The mark at the head of every batch handed to a person's Telegram chat for decision ([`GATEKEEPER`]).
+pub const BATCH_MARK: &str = "[Helm · Telegram gate]";
+
+/// Appended after the Telegram prompt while the person keeps their phone gated: what their
+/// Telegram chat does with everything other chats and Helm want to send. Written in plain
+/// words, kept short enough to survive alongside a replaced default prompt.
+pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A message that starts with [Helm · Telegram gate] is not from the person: it lists items other chats and Helm want to send them. Do not answer it in chat. Decide every row with app_telegram_gate, then end the turn with no reply. Send only what the person must act on or decide, finished work they asked to hear about, or a real problem. Hold progress, 'still working' and in-between steps for the digest. Drop noise, repeats and anything already told or discussed here, with a reason. Merge rows about the same thing into one send and drop the rest as merged. If they are at the PC and it is not urgent, hold. Every send passes the out-loud test: would a person say this? A few short lines, no ids, hashes, file paths or jargon unless needed to act, numbered choices when an answer is needed. Questions and approvals are always sent: reword them so a non-technical reader knows what they approve, with the same number of options in the same order. A digest batch asks for one send covering the held items.";
+
+/// The gatekeeper section for one person's Telegram chats, `None` while their switch is off
+/// (read from their own Telegram settings file, on unless turned off).
+pub fn gatekeeper(profile_dir: &Path, profile_id: &str) -> Option<&'static str> {
+    let paths = crate::people::telegram_paths(profile_dir, profile_id);
+    crate::telegram::load_file(&paths.policy)
+        .gate
+        .then_some(GATEKEEPER)
+}
+
 /// The folder speaker chats start in.
 pub fn speaker_folder(profile_dir: &Path) -> PathBuf {
     profile_dir.join("speaker")
@@ -239,10 +256,20 @@ impl AddendumSection for ChannelSection {
     }
     fn text(&self, ctx: &LaunchCtx<'_>) -> Option<String> {
         let (channel, person) = self.resolve(ctx.chat_id, ctx.cwd)?;
-        Some(match person {
-            Some(p) => effective(&self.profile_dir, &p, channel),
+        let base = match &person {
+            Some(p) => effective(&self.profile_dir, p, channel),
             None => channel.default_text().to_owned(),
-        })
+        };
+        // A gated person's Telegram chat also gets the gatekeeper section — after the override,
+        // so a replaced prompt keeps its own words and the gate still applies.
+        if channel == Channel::Telegram {
+            if let Some(p) = &person {
+                if let Some(gate) = gatekeeper(&self.profile_dir, p) {
+                    return Some(format!("{base}\n\n{gate}"));
+                }
+            }
+        }
+        Some(base)
     }
 }
 
@@ -330,5 +357,21 @@ mod tests {
         reset_override(p, "abc", Channel::Speaker).unwrap();
         reset_override(p, "abc", Channel::Speaker).unwrap();
         assert_eq!(effective(p, "abc", Channel::Speaker), SPEAKER);
+
+        // The gatekeeper section follows one person's switch (on unless turned off) and names
+        // the mark a delivered batch carries.
+        assert!(GATEKEEPER.contains(BATCH_MARK));
+        assert_eq!(gatekeeper(p, "abc"), Some(GATEKEEPER), "on by default");
+        let policy = crate::people::telegram_paths(p, "abc").policy;
+        crate::telegram::write_private(
+            &policy,
+            &crate::telegram::PolicyFile {
+                gate: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(gatekeeper(p, "abc"), None);
+        assert_eq!(gatekeeper(p, "other"), Some(GATEKEEPER), "per person");
     }
 }
