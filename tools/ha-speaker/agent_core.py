@@ -537,10 +537,13 @@ def build_context(ctx, cfg, clock=time.time):
 
 def _history_messages(ctx, cfg, clock=time.time):
     """Only the last history_turns exchanges, and only inside history_ttl_s:
-    older exchanges are stale conversation for a voice command."""
+    older exchanges are stale conversation for a voice command. A row flagged
+    as a note is skipped whole: its spoken sentence is a canned line from the
+    system, not the model's words, and replaying it as an assistant message
+    makes the model repeat that wording back."""
     out = []
     for item in (ctx or {}).get("history") or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("note"):
             continue
         user, spoken = item.get("user"), item.get("spoken")
         ts = item.get("ts")

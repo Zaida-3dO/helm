@@ -275,12 +275,20 @@ class AgentCoreTest(unittest.TestCase):
         ctx["history"] = [
             {"user": "older question", "spoken": "older answer", "ts": -500},
             {"user": "dim it", "spoken": "Dimmed.", "ts": 0},
+            {"user": "what is on my calendar",
+             "spoken": "I'm still working on it. The answer will go to your phone.",
+             "ts": 0, "note": True},
         ]
         r, tr, _ = run_case([msg_text("Done.")], text="how are you?", ctx=ctx)
         msgs = tr.seen[0]["body"]["messages"]
         roles = [m["content"] for m in msgs if m["role"] == "user"]
         self.assertIn("dim it", roles)
         self.assertNotIn("older question", roles)
+        # a canned hand-off line is a system note, not an exchange: neither of
+        # its halves goes into the prompt, so no assistant row repeats it
+        self.assertNotIn("what is on my calendar", roles)
+        self.assertFalse(any("your phone" in (m.get("content") or "")
+                             for m in msgs if m["role"] == "assistant"))
 
     def test_tool_budget_exhausted_but_a_change_worked(self):
         # the cap was reached and the model never spoke: what already worked
