@@ -161,6 +161,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // Chats another chat placed on a board, which keep the mode they had there.
     ("chat_agent_moves", Data),
     ("board_working_modes", Tool),
+    // Gather only per chat: the user's composer switch, or the chat's own agent via app_gather_mode.
+    ("chat_gather_modes", Tool),
     // Local model servers: the addresses, switches and numbers around them.
     ("local_model_settings", Tool),
     // Which Ollama variants Helm made for chat windows; written and pruned by Helm alone.

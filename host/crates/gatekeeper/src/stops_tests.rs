@@ -321,6 +321,18 @@ fn only_a_stop_in_run_mode_that_the_table_lets_through_is_held() {
     }
     assert!(!t.held(&c, "paused"));
     assert_eq!(t.ask("paused").pass_reason.as_deref(), Some("paused"));
+
+    // Gather only outranks the mode and every row of the table: in run mode, with a message that
+    // reads like a stop, nothing is held, nothing is judged, and nothing is recorded or sent.
+    let now = helm_core::now_ms();
+    t.db.write(|tx| crate::gather::set(tx, &c, true, "user", None, now))
+        .unwrap();
+    assert!(!t.held(&c, "gather-on"), "a gathering chat stops freely");
+    assert!(
+        t.all().iter().all(|r| r.request_ref != "gather-on"),
+        "and its turn end leaves no record"
+    );
+    assert!(t.sent().is_empty());
 }
 
 #[test]

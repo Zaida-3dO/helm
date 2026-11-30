@@ -184,6 +184,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_workflow",
             "app_workflow_report",
             "app_orchestrator_on",
+            "app_gather_mode",
             "app_request_allow",
             "app_workflow_gate",
             "app_workflow_consent",

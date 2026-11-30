@@ -70,6 +70,9 @@ pub fn looks_like_stop(last: &str) -> bool {
 /// What the host knows of a turn end before it asks any model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pre<'a> {
+    /// The chat's gather-only switch is on: it is collecting the user's items and acting on
+    /// none of them, so its turn ends are never looked at whatever the mode says.
+    pub gather_only: bool,
     /// The chat's working mode is run to completion.
     pub run_mode: bool,
     /// The chat runs on a local model: its words never go to Claude.
@@ -87,6 +90,7 @@ pub struct Pre<'a> {
 /// Why a turn end is not looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
+    GatherOnly,
     CheckIn,
     LocalChat,
     SideChat,
@@ -97,7 +101,9 @@ pub enum Skip {
 
 /// The first row that matches wins. `None`: the turn end goes on to the limits and the judge.
 pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
-    if !p.run_mode {
+    if p.gather_only {
+        Some(Skip::GatherOnly)
+    } else if !p.run_mode {
         Some(Skip::CheckIn)
     } else if p.local_chat {
         Some(Skip::LocalChat)
@@ -441,6 +447,7 @@ mod tests {
 
     fn pre<'a>() -> Pre<'a> {
         Pre {
+            gather_only: false,
             run_mode: true,
             local_chat: false,
             side_chat: false,
@@ -476,6 +483,19 @@ mod tests {
         type Edit = fn(&mut Pre<'static>);
         let cases: Vec<(&str, Edit, Option<Skip>)> = vec![
             ("a question in run mode goes on", |_| {}, None),
+            (
+                "gather only is never looked at",
+                |p| p.gather_only = true,
+                Some(Skip::GatherOnly),
+            ),
+            (
+                "gather only outranks check in",
+                |p| {
+                    p.gather_only = true;
+                    p.run_mode = false
+                },
+                Some(Skip::GatherOnly),
+            ),
             (
                 "check in mode is today's behaviour",
                 |p| p.run_mode = false,

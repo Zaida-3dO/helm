@@ -23,6 +23,7 @@
     "app_flag_attention",
     "app_fork_chat",
     "app_forward_port",
+    "app_gather_mode",
     "app_get_feedback",
     "app_get_settings",
     "app_gmail_draft",

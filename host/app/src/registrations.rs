@@ -333,6 +333,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_mcp::register_host_tools(&mut reg);
     helm_itemlinks::register_host_tools(&mut reg);
     helm_workflow::register_host_tools(&mut reg);
+    helm_gatekeeper::register_host_tools(&mut reg);
     helm_relay::register_host_tools(&mut reg);
     helm_waits::register_host_tools(&mut reg);
     helm_usage::register_host_tools(&mut reg);
@@ -769,6 +770,7 @@ mod host_tool_tests {
             "app_orchestrator_on",
             "app_workflow",
             "app_workflow_report",
+            "app_gather_mode",
             "app_telegram_ask",
             "app_telegram_send",
             "app_voice_show",

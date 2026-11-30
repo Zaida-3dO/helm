@@ -65,6 +65,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_flag_attention", Class::Denied(LOCAL)),
     ("app_fork_chat", Class::Denied(CHANGES)),
     ("app_forward_port", Class::Denied(CHANGES)),
+    ("app_gather_mode", Class::Denied(LOCAL)),
     ("app_get_feedback", Class::Denied(LOCAL)),
     ("app_get_settings", Class::Denied(SETTINGS)),
     ("app_gmail_draft", Class::Denied(MCP)),

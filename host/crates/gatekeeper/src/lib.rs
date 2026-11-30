@@ -10,6 +10,7 @@
 //! | [`stoproute`] | the stop judge's pure decision table: which turn ends are never looked at, what the model's answer is, and what Helm does about it |
 //! | [`stops`] | the stop judge: holds a clean turn end while the working mode is run to completion, judges it through the same helper, and nudges the chat on or lets it stop |
 //! | [`workmode`] | the working mode (run to completion, or check in with me): the app's mode, a board's own, the launch text and the line a turn carries after a change |
+//! | [`gather`] | gather only: a per-chat switch that keeps the chat from acting on what the user sends until they say go; the user sets it from the composer, the chat's own agent through `app_gather_mode` |
 //! | [`wmode_ext`] | the working mode as the `workmode` settings key: chats read it, and only change it through a card the user approves |
 //! | [`ops`] | the UI-only `gate_*` and `workmode_*` ops: history, review, change answer, settings, and the working mode |
 //! | `bindings` | the TypeScript for the shapes the UI reads |
@@ -21,6 +22,7 @@
 //! it arrives as a tool result or an Answer-origin message, never as typed words.
 
 pub mod bindings;
+pub mod gather;
 mod ops;
 pub mod route;
 pub mod scrub;
@@ -40,6 +42,11 @@ use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_ipc::{EventSink, Services};
 use std::sync::Arc;
+
+/// The crate's host tools (`app_gather_mode`).
+pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
+    gather::register_host_tools(r);
+}
 
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("gatekeeper", store::init)
