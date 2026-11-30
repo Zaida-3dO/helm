@@ -10,6 +10,7 @@
 //! | [`config`] | the hub addresses and token, sealed in the credential store, write-only |
 //! | [`gate`] | the external-caller classification, argument refusals and "not approval" frame |
 //! | [`client`] | the line: connect, reconnect, answer calls, deliver and acknowledge Telegram |
+//! | [`speech_beat`] | this PC's own look at the speech server it hosts, said up the line about once a minute |
 //! | [`telegram`] | the telegram origin, the active Telegram chat tag, its rotation and the phone renderer |
 //! | [`sink`] | Telegram messages into the active chat, and the status and answer mirrored back |
 //! | [`notify`] | Helm speaking first: the `app_telegram_send` tool and alerts while the user is away |
@@ -102,6 +103,7 @@ pub mod sink;
 pub mod speakable;
 pub mod speaker;
 pub mod speaker_sink;
+pub mod speech_beat;
 pub mod telegram;
 pub mod voice;
 pub mod voice_heard;
@@ -243,6 +245,7 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
     let line = client.handle();
     knowledge_line::start(handle, ctx, &client);
     handle.spawn(client.run_supervised());
+    handle.spawn(speech_beat::run(client.clone()));
     if let (Some(rt), Some(db), Some(afk), Some(profile), Some(sink)) = (
         ctx.services.get::<helm_chats::ChatRuntime>(),
         ctx.services.get::<helm_core::db::Database>(),

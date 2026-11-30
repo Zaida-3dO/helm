@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -534,6 +534,19 @@ impl LineHandle {
     pub fn device_frame(&self, frame: Value) -> bool {
         self.state() == LineState::Online && self.push(self.this_line(), frame)
     }
+    /// A speech heartbeat for the hub: this PC's own look at the speech server it hosts. Like a
+    /// device frame it is sent only while the line is up and never queued for a later line — a
+    /// beat that misses the line simply waits for the next minute. `false` when not sent.
+    pub fn speech_beat(&self, up: bool, detail: Option<&str>) -> bool {
+        if self.state() != LineState::Online {
+            return false;
+        }
+        let mut frame = json!({ "type": "speech_beat", "up": up });
+        if let Some(d) = detail {
+            frame["detail"] = json!(d);
+        }
+        self.push(self.this_line(), frame)
+    }
     /// The one live status message on Telegram, edited in place by the hub.
     pub fn telegram_status(&self, person: &str, text: &str) {
         let _ = self.push(
@@ -678,6 +691,9 @@ pub struct Client {
     sharing: std::sync::Mutex<Sharing>,
     /// Woken when the saved connection changes, so a new address or token applies at once.
     pub reconfigured: tokio::sync::Notify,
+    /// The port of the speech server's health address, as the hub's latest welcome named it
+    /// (0 until told; a hub that does not run that line, or an older one, never names one).
+    speech_port: AtomicU32,
     /// How often the idle line says something itself, in milliseconds (see [`KEEPALIVE_EVERY`]).
     keepalive_ms: AtomicU64,
     /// How long the line may go without proof of either direction, in milliseconds.
@@ -756,6 +772,7 @@ impl Client {
             delivering: Arc::default(),
             sharing: Default::default(),
             reconfigured: tokio::sync::Notify::new(),
+            speech_port: AtomicU32::new(0),
             keepalive_ms: AtomicU64::new(KEEPALIVE_EVERY.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
         })
@@ -763,6 +780,14 @@ impl Client {
 
     pub fn handle(&self) -> Arc<LineHandle> {
         self.handle.clone()
+    }
+
+    /// The port of the speech server's health address, as the hub's latest welcome named it.
+    /// `None` while no welcome has named one — with a hub that does not run that line, or an
+    /// older one, this PC never looks at anything and never beats.
+    pub fn speech_port(&self) -> Option<u16> {
+        let port = self.speech_port.load(Ordering::SeqCst);
+        u16::try_from(port).ok().filter(|p| *p != 0)
     }
 
     /// Try the hub again now instead of after the line's own backoff: wakes a line that waits to
@@ -1251,6 +1276,15 @@ impl Client {
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         match v.get("type").and_then(Value::as_str) {
             Some("welcome") => {
+                // The hub names the speech server's health port when it runs that line; an
+                // older hub sends nothing and clears the value, so this PC stops looking.
+                let port = v
+                    .get("speechPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p != 0);
+                self.speech_port
+                    .store(port.map_or(0, u32::from), Ordering::SeqCst);
                 if let Some(i) = self.index.get() {
                     let features = v
                         .get("features")
@@ -2131,9 +2165,15 @@ mod tests {
             hl.lock().unwrap().push((p.to_owned(), n.to_owned()));
         }));
         ws.send(Message::Text(
-            json!({"type": "welcome", "version": 2, "personId": 3, "person": "Pat"})
-                .to_string()
-                .into(),
+            json!({
+                "type": "welcome",
+                "version": 2,
+                "personId": 3,
+                "person": "Pat",
+                "speechPort": 18950
+            })
+            .to_string()
+            .into(),
         ))
         .await
         .unwrap();
@@ -2148,6 +2188,8 @@ mod tests {
             vec![("3".to_owned(), "Pat".to_owned())]
         );
         assert_eq!(c.handle().state(), LineState::Online);
+        // The welcome also names the speech server's health port for this PC to check.
+        assert_eq!(c.speech_port(), Some(18950));
         task.abort();
     }
 
