@@ -203,6 +203,10 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("memindex_docs", Data),
     // Dictation: which speech-to-text server the microphone button sends audio to.
     ("dictation_settings", Tool),
+    // The Telegram gate ledger: what wants telling a person, and what their Telegram chat decided;
+    // written by the host and that chat's tool alone, and its one-line-per-day digest stamps.
+    ("tg_gate_rows", Data),
+    ("tg_gate_digest_days", Data),
 ];
 
 /// The class of a table, or None when it is unclassified.

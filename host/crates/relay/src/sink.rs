@@ -579,6 +579,14 @@ pub struct TelegramView {
     pub approvals: bool,
     /// Waiting prompts answered from the hub's Remote page ([`crate::remote`]).
     pub remote_answers: bool,
+    /// What chats and Helm send this person goes through their Telegram chat first, which decides
+    /// for each item whether it reaches the phone now, waits for the digest or is dropped. Off:
+    /// straight to the phone.
+    pub gate: bool,
+    /// Items the Telegram chat holds are gathered into a daily digest at `digest_at`.
+    pub digest: bool,
+    /// The local time of the daily digest, `HH:MM`.
+    pub digest_at: String,
     /// The model a new Telegram chat opens with; `None`: the same as any other new chat.
     pub model: Option<String>,
     /// The effort a new Telegram chat opens with; `None`: the same as any other new chat.
@@ -636,6 +644,9 @@ pub fn telegram_view(
         away_alerts: file.away_alerts,
         approvals: file.approvals,
         remote_answers: file.remote_answers,
+        gate: file.gate,
+        digest: file.digest,
+        digest_at: file.digest_at.clone(),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
         take_telegram: telegram::takes_telegram(&file, is_home),

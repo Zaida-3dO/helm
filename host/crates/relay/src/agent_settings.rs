@@ -16,7 +16,8 @@
 //!
 //! The `telegram` value is the whole Telegram policy file: the tag limits, the away-alerts switch,
 //! whether approval prompts can be answered from Telegram, whether waiting prompts can be
-//! answered from the hub's Remote page, and the model and effort a new Telegram chat opens with.
+//! answered from the hub's Remote page, what sends to the person go through their Telegram chat
+//! first (gate, digest and its time), and the model and effort a new Telegram chat opens with.
 //!
 //! An update names only the fields to change; the merged file goes through the same checks as
 //! the Settings page (`PolicyFile::check` and the effort set), so a bad value refuses the whole
@@ -241,6 +242,9 @@ fn options() -> Value {
             "awayAlerts": {"type": "boolean", "about": "Telegram alerts while the user is away."},
             "approvals": {"type": "boolean", "about": "Approval prompts can be answered with Telegram buttons."},
             "remoteAnswers": {"type": "boolean", "about": "Waiting prompts can be answered from the hub's Remote page."},
+            "gate": {"type": "boolean", "about": "What chats and Helm send this person on Telegram goes through their Telegram chat first, which decides for each item: send now, hold for the digest or drop. Off sends straight to the phone."},
+            "digest": {"type": "boolean", "about": "Items held for later are gathered into a daily digest at digestAt instead of waiting for the next conversation."},
+            "digestAt": {"type": "string", "rule": "HH:MM local time, 00:00 to 23:59", "about": "The local time the daily digest runs."},
             "takeTelegram": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's Telegram. null: the default, on for the home profile and off for the others; each person can change their own."},
             "model": {"type": "string or null", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; null or blank: the app's usual new-chat model", "about": "The model a new Telegram chat opens with."},
             "effort": {"type": "enum", "allowed": helm_chats::catalogue::EFFORTS, "nullable": true, "about": "The effort a new Telegram chat opens with; null: the app's usual new-chat effort."},
@@ -920,6 +924,9 @@ mod tests {
                 away_alerts: false,
                 approvals: true,
                 remote_answers: false,
+                gate: false,
+                digest: true,
+                digest_at: "06:45".into(),
                 take_telegram: None,
                 model: Some("sonnet".into()),
                 effort: Some("medium".into()),

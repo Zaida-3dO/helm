@@ -73,6 +73,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_devices::register_migrations(reg);
     helm_dictation::register_migrations(reg);
     helm_memindex::register_migrations(reg);
+    helm_relay::register_migrations(reg);
 }
 
 /// Shared services a crate adds for op handlers (`ctx.services.need::<T>()`), called once at

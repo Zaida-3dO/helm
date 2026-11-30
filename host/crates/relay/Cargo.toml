@@ -26,9 +26,11 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64 = "0.22"
-uuid = { workspace = true, features = ["v8"] }
+uuid = { workspace = true, features = ["v4", "v8"] }
 sha2.workspace = true
 log.workspace = true
+# Local-time day and clock for the Telegram digest schedule (same shape as the schedules crate).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Plain ws on the LAN or Tailscale only (no TLS stack), like the hub's MCP endpoint.
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
