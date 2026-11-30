@@ -1519,7 +1519,10 @@ impl ChatRuntime {
     }
 
     /// Retire least-recently-used idle workers beyond the cap. A worker whose
-    /// background agents are still running is not idle: retiring it would end them.
+    /// background agents or background jobs are still running is not idle: retiring it would end
+    /// them, so a job counts like a sub-agent here. (This reads the live state under the same
+    /// locks the filter already holds; it cannot go through [`Self::holds_live_work`], which takes
+    /// the actors lock itself.)
     pub(crate) fn retire_idle_over_cap(&self) {
         let cap = self.sh.cfg.limits.max_idle_workers;
         let mut idle: Vec<(Instant, ActorHandle)> = {
@@ -1529,8 +1532,9 @@ impl ChatRuntime {
                     let live = h.live.lock().unwrap();
                     (live.has_worker
                         && !live.thread.status.is_busy()
-                        && live.thread.subagents_running == 0)
-                        .then(|| (live.last_used, h.clone()))
+                        && live.thread.subagents_running == 0
+                        && live.thread.background_tasks.is_empty())
+                    .then(|| (live.last_used, h.clone()))
                 })
                 .collect()
         };

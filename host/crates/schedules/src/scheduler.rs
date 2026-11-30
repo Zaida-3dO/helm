@@ -45,6 +45,12 @@ pub trait Sender: Send + Sync {
     fn chain_onto(&self, _old: &str, _new: &str) -> Result<(), String> {
         Err("this sender cannot chain chats".to_owned())
     }
+
+    /// Whether the chat's worker still runs a background job or sub-agent that chaining it away
+    /// would end. Senders that only record sends (tests, fakes) know nothing live and say no.
+    fn holds_live_work(&self, _chat_id: &str) -> bool {
+        false
+    }
 }
 
 /// The one way a scheduled prompt is sent: a schedule-origin send under the slot's own id.
@@ -71,6 +77,10 @@ impl Sender for ChatRuntime {
 
     fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
         helm_chats::rollover::chain_successor(self, old, new)
+    }
+
+    fn holds_live_work(&self, chat_id: &str) -> bool {
+        ChatRuntime::holds_live_work(self, chat_id)
     }
 }
 
@@ -218,11 +228,14 @@ fn start_chat(
 /// `schedule`) — links into one roll-over stack behind the new chat, so the history reads as one
 /// chat and only the newest stays open. Chats a person used or that are busy stay alone and
 /// unlinked; when none passes the new chat is simply a plain one. Failed or archived runs drop
-/// out by themselves (their chats are gone or archived already).
+/// out by themselves (their chats are gone or archived already). A chat `held` names — one whose
+/// worker still runs a job — is dropped from the plan before the links are made, so the rest link
+/// around it instead of half-linking and being refused mid-sequence.
 pub(crate) fn chain_plan(
     svc: &SchedulesService,
     schedule_id: &str,
     new_chat: &str,
+    held: &dyn Fn(&str) -> bool,
 ) -> Vec<(String, String)> {
     let mut ok = svc
         .db
@@ -235,6 +248,7 @@ pub(crate) fn chain_plan(
             )
         })
         .unwrap_or_default();
+    ok.retain(|id| !held(id));
     ok.push(new_chat.to_owned());
     ok.windows(2)
         .map(|w| (w[0].clone(), w[1].clone()))
@@ -339,7 +353,8 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
         // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
         if let Some(new) = &chat {
-            for (older, fresh) in chain_plan(svc, &c.schedule_id, new) {
+            let holds = |id: &str| sender.holds_live_work(id);
+            for (older, fresh) in chain_plan(svc, &c.schedule_id, new, &holds) {
                 if let Err(e) = sender.chain_onto(&older, &fresh) {
                     log::warn!("schedules: the run chat {new} was not chained onto {older}: {e}");
                 }

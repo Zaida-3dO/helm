@@ -633,7 +633,7 @@ fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
         id
     };
     let plan = |new: &str| -> Vec<(String, String)> {
-        scheduler::chain_plan(&service, "s-chain", new)
+        scheduler::chain_plan(&service, "s-chain", new, &|_| false)
             .into_iter()
             .map(|(a, b)| (a, b.to_owned()))
             .collect()
@@ -646,6 +646,19 @@ fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
         plan("n"),
         [(a.clone(), b.clone()), (b.clone(), "n".to_owned())],
         "oldest first, ending at the fresh chat"
+    );
+
+    // A run chat whose worker still runs a job is dropped from the plan before any link is
+    // made; the rest links around it rather than half-linking and being refused mid-sequence.
+    let held: Vec<(String, String)> =
+        scheduler::chain_plan(&service, "s-chain", "n", &|id| id == b)
+            .into_iter()
+            .map(|(x, y)| (x, y.to_owned()))
+            .collect();
+    assert_eq!(
+        held,
+        [(a.clone(), "n".to_owned())],
+        "the busy chat stays alone; the older one links to the fresh chat"
     );
 
     // A hand rename makes that run the person's: it is left out and stays open on its own.
@@ -742,6 +755,32 @@ fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
         plan("n"),
         [(b.clone(), "n".to_owned())],
         "the old destination chat is not one of the run chats"
+    );
+
+    // Nor is a chat another still-running schedule sends into: chaining it away would archive
+    // that schedule's destination, so it stays open and on its own until that schedule ends.
+    let feeder = "s-into-b".to_string();
+    let feed_def = format!("{{\"chatId\": \"{b}\"}}");
+    sql(
+        &db,
+        "INSERT INTO schedules(id, request_key, definition, state, revision, created_at)
+         VALUES (?1, ?1, ?2, 'active', 1, 1)",
+        &[&feeder, &feed_def],
+    );
+    assert_eq!(
+        plan("n"),
+        [],
+        "a chat another active schedule feeds is not one of the run chats"
+    );
+    sql(
+        &db,
+        "UPDATE schedules SET state = 'cancelled' WHERE id = ?1",
+        &[&feeder],
+    );
+    assert_eq!(
+        plan("n"),
+        [(b.clone(), "n".to_owned())],
+        "with the feeding schedule cancelled the run chat joins the stack again"
     );
 }
 
