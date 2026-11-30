@@ -295,30 +295,33 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     await page.keyboard.press("Escape");
     const saved = await telegramSettings();
     await saveTelegram({ ...saved, gate: true });
-    const tagged = (await telegramSettings()).chat?.id as string | undefined;
-    assert.ok(tagged, "the person already has a Telegram chat to screen through");
-    await api(page, "afk_settings", { settings: { enabled: true } });
-    await api(page, "afk_set", { on: true });
-    // The first look of an away span only records what already waits (it runs every 5 s).
-    await new Promise((r) => setTimeout(r, 25_000));
-    const mark = phone().length;
-    const chat = (await api(page, "chat_create", { cwd: scratchDir("helm-e2e-gated-") })) as Json;
-    await api(page, "chat_send", { chatId: chat.id, submissionId: crypto.randomUUID(), text: "done while you were away", action: "default", draftRevision: 0 });
-    // The alert does not go to the phone: it is queued and handed to the person's Telegram chat.
-    const batch = await until("the hand-over into the Telegram chat", async () => {
-      const tPage = (await api(page, "transcript_page", { chatId: tagged })) as Json;
-      return ((tPage.messages ?? []) as Json[]).find((r) => r.role === "user" && String(r.text ?? "").startsWith("[Helm · Telegram gate]")) ?? undefined;
-    }, 150_000);
-    assert.match(String(batch.text), /While you're away/);
-    const direct = phone().slice(mark).filter((t) => t.includes("While you're away:") && !t.startsWith("(unfiltered)"));
-    assert.equal(direct.length, 0, `nothing went to the phone ahead of its chat: ${JSON.stringify(direct)}`);
-    assert.equal(phone().slice(mark).some((t) => t.startsWith("(unfiltered)")), false, "the hand-over was seen before any fallback send");
-    // The fake claude answers the batch without deciding anything, so when the row's wait runs
-    // out the phone gets the alert as it came.
-    const raw = await until("the unfiltered fallback on the phone", () => phone().slice(mark).find((t) => t.startsWith("(unfiltered) ")), 90_000);
-    assert.match(raw, /While you're away:/);
-    assert.equal(phone().slice(mark).filter((t) => t.startsWith("(unfiltered)")).length, 1, "the fallback sends it once");
-    await api(page, "afk_set", { on: false });
-    await saveTelegram(saved);
+    try {
+      const tagged = (await telegramSettings()).chat?.id as string | undefined;
+      assert.ok(tagged, "the person already has a Telegram chat to screen through");
+      await api(page, "afk_settings", { settings: { enabled: true } });
+      await api(page, "afk_set", { on: true });
+      // The first look of an away span only records what already waits (it runs every 5 s).
+      await new Promise((r) => setTimeout(r, 25_000));
+      const mark = phone().length;
+      const chat = (await api(page, "chat_create", { cwd: scratchDir("helm-e2e-gated-") })) as Json;
+      await api(page, "chat_send", { chatId: chat.id, submissionId: crypto.randomUUID(), text: "done while you were away", action: "default", draftRevision: 0 });
+      // The alert does not go to the phone: it is queued and handed to the person's Telegram chat.
+      const batch = await until("the hand-over into the Telegram chat", async () => {
+        const tPage = (await api(page, "transcript_page", { chatId: tagged })) as Json;
+        return ((tPage.messages ?? []) as Json[]).find((r) => r.role === "user" && String(r.text ?? "").startsWith("[Helm · Telegram gate]")) ?? undefined;
+      }, 150_000);
+      assert.match(String(batch.text), /While you're away/);
+      const direct = phone().slice(mark).filter((t) => t.includes("While you're away:") && !t.startsWith("(unfiltered)"));
+      assert.equal(direct.length, 0, `nothing went to the phone ahead of its chat: ${JSON.stringify(direct)}`);
+      assert.equal(phone().slice(mark).some((t) => t.startsWith("(unfiltered)")), false, "the hand-over was seen before any fallback send");
+      // The fake claude answers the batch without deciding anything, so when the row's wait runs
+      // out the phone gets the alert as it came.
+      const raw = await until("the unfiltered fallback on the phone", () => phone().slice(mark).find((t) => t.startsWith("(unfiltered) ")), 90_000);
+      assert.match(raw, /While you're away:/);
+      assert.equal(phone().slice(mark).filter((t) => t.startsWith("(unfiltered)")).length, 1, "the fallback sends it once");
+    } finally {
+      await api(page, "afk_set", { on: false });
+      await saveTelegram(saved);
+    }
   });
 });

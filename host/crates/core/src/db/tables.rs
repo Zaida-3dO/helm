@@ -35,6 +35,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_file_cleanup", Data),
     ("chat_retry_markers", Data),
     ("chat_titles", Data),
+    // When a chat last answered a card, so a roll over never cuts an answered question short.
+    ("chat_card_answers", Data),
     ("message_records", Data),
     ("draft_queue_slots", Data),
     ("queued_submissions", Data),

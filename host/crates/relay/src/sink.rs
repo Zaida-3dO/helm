@@ -1648,7 +1648,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     {
         return Ok(Placed::Already);
     }
-    let port = telegram_port(&c);
+    let port = telegram_port(c);
     let who = profile_name(&c.db, &c.profile_id);
     let (chat, _created) =
         telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)?;

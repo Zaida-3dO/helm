@@ -33,7 +33,7 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
     let p = profiles.get(id);
     if (!p) {
       p = {
-        tg: { chat: null, maxAgeHours: 24, maxTokens: 400_000, awayAlerts: true, approvals: false, remoteAnswers: false, model: null, effort: null, takeTelegram: id === 'home' },
+        tg: { chat: null, maxAgeHours: 24, maxTokens: 400_000, awayAlerts: true, approvals: false, remoteAnswers: false, model: null, effort: null, takeTelegram: id === 'home', gate: true, digest: true, digestAt: '18:00' },
         voice: { chat: null, model: 'claude-sonnet-5-5', effort: 'low', idleMinutes: 240, maxAgeHours: 24, maxTokens: 300_000, watch: 'flags', takeVoice: id === 'home', quickModel: '', quickEffort: '', quickRollAt: 0, deepRollAt: 0 },
         speaker: { talks: [], model: 'local/strata/qwen3.8-flash-next-iq3_s', effort: 'low', takeSpeaker: id === 'home', previousHours: 12, lean: false, leanPrompt: '', leanPromptDefault: 'You are Helm, the voice of this house, answering out loud through a room speaker.', leanTools: ['home assistant', 'memory_search', 'app_schedule', 'app_list_chats', 'app_read_chat', 'app_telegram_send'], leanToolsDefault: ['home assistant', 'memory_search', 'app_schedule', 'app_list_chats', 'app_read_chat', 'app_telegram_send'], leanToolsCustom: false, boardId: '', quickModel: '', quickEffort: '', quickRollAt: 0, deepRollAt: 0, kept: [] },
         linked: false,

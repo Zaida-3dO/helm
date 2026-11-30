@@ -98,7 +98,8 @@ mod tests {
         let refused = || LocalHealth::Down("connection refused".to_owned());
         let up = || Some((true, None));
         // Each row: a sequence of looks at the server, and the frames they produce.
-        let cases: Vec<(Vec<LocalHealth>, Vec<Option<(bool, Option<String>)>>)> = vec![
+        type Frames = Vec<Option<(bool, Option<String>)>>;
+        let cases: Vec<(Vec<LocalHealth>, Frames)> = vec![
             // Nothing has answered healthy yet: a PC with no server there says nothing.
             (vec![refused()], vec![None]),
             // Once seen, this PC is the authority: an up beat, then down at once, then up again.
@@ -133,12 +134,21 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                use std::io::Write;
+            // Every look gets an answer, and each request is read before the reply: closing a
+            // socket with an unread request makes Windows reset it, which reads as down.
+            for mut stream in listener.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut buf = [0u8; 1024];
+                let mut got = Vec::new();
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
                 let _ = stream.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
-                let _ = stream.shutdown(std::net::Shutdown::Both);
             }
         });
         assert_eq!(

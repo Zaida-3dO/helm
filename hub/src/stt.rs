@@ -171,9 +171,9 @@ impl SttHealth {
         }
     }
 
-    /// A confirmed failed probe round: it counts toward an outage, keeping `detail` as the newest
-    /// reason. While a heartbeat from a hosting machine is fresh that heartbeat decides instead, and
-    /// this answers `false`. Without one, the outage opens only once [`OUTAGE_PROBES`] rounds in a
+    /// A confirmed failed probe round: it counts toward an outage. While a heartbeat from a hosting
+    /// machine is fresh that heartbeat decides instead, this answers `false` and leaves the beat's
+    /// reason standing; only when the probes decide does `detail` become the newest reason. Without one, the outage opens only once [`OUTAGE_PROBES`] rounds in a
     /// row have failed and they span at least [`OUTAGE_SPAN_MS`], starting at the run's first
     /// failure or — if heartbeats went stale mid-run — at the newest of them. Returns whether this
     /// very call opened one (later failures inside an open outage answer `false`).
@@ -186,13 +186,13 @@ impl SttHealth {
             run.1 += 1;
             (run.0, run.1)
         };
-        if let Ok(mut d) = self.down_detail.lock() {
-            *d = Some(detail.to_owned());
-        }
         if self.verdict(at_ms).is_some() {
             // A fresh heartbeat already decides whether the server is up or down; a probe miss on
-            // the hub's own path cannot overrule it.
+            // the hub's own path cannot overrule it — and must not replace the machine's own words.
             return false;
+        }
+        if let Ok(mut d) = self.down_detail.lock() {
+            *d = Some(detail.to_owned());
         }
         if count >= OUTAGE_PROBES && at_ms - first >= OUTAGE_SPAN_MS {
             // Stale heartbeats mark when contact was last had: an outage that opens after them
@@ -475,6 +475,11 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
                     },
                 };
                 misses += 1;
+                // This round itself ran late: nothing it measured spans the stall, so as in the
+                // check above it starts the counted stretch afresh instead of lengthening it.
+                if started.elapsed() > HEALTH_PROBE * 3 {
+                    h.note_unmeasured_gap(now);
+                }
                 // One failed run is not an outage yet: the hub's path to the server drops
                 // requests in bursts while the server itself is fine.
                 if h.note_failed(now, &detail) {
@@ -1099,7 +1104,9 @@ mod tests {
                         h.note_failed(at(sec), "its health address does not answer");
                     }
                     Ok(sec) => h.note_ok(at(sec)),
-                    Beat(client, sec, up) => h.note_beat(client, at(sec), up, None),
+                    Beat(client, sec, up) => {
+                        h.note_beat(client, at(sec), up, None);
+                    }
                     Stalled(sec) => h.note_unmeasured_gap(at(sec)),
                 }
             }

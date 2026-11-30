@@ -86,7 +86,7 @@ fn not_open(id: &str) -> Value {
 }
 
 /// Whether the decision may stand against the row it names. Pure — the caller applies it.
-pub(crate) fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
+fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
     let original_text = || row.text.clone();
     match row.kind {
         // A question or approval always reaches the phone; only its wording may change, and a
@@ -237,6 +237,11 @@ fn mark_sent(
     Ok(())
 }
 
+/// One sender at a time in this process: the Telegram chat's decide tool and the watcher's
+/// fallback run on different threads, and reading a row open, sending it and marking it must stay
+/// one step — otherwise both can put the same row on the phone.
+static SENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// One `send` decision, applied. The line's own calls answer for a line that is down.
 #[allow(clippy::too_many_arguments)]
 fn send_row(
@@ -253,6 +258,17 @@ fn send_row(
     let Some(l) = line else {
         return not_sent(row);
     };
+    // The row may have been decided while this call was being made (by the watcher's fallback,
+    // which runs on its own thread): check it is still open under the one-sender lock and send
+    // only then.
+    let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let open = db
+        .snapshot(|tx| tg_ledger::state_of(tx, &row.id))
+        .ok()
+        .flatten();
+    if !matches!(open, Some(State::Pending) | Some(State::Held)) {
+        return not_open(&row.id);
+    }
     if matches!(row.kind, Kind::Ask | Kind::Approval) {
         let Some(sink) = sink else {
             return not_sent(row);
@@ -264,6 +280,28 @@ fn send_row(
         // The buttons must go out while the question still waits; a tapped-away or answered one
         // is done for.
         if !sink.asks.is_open(ask_id) {
+            if row.kind == Kind::Ask {
+                // A restart closes open questions: the person must still see what it asked, so
+                // it goes as a plain message instead of being dropped.
+                if !l.telegram_notify(&ch.person, &text) {
+                    return not_sent(row);
+                }
+                let wrote = db
+                    .write(|tx| {
+                        mark_sent(
+                            tx,
+                            row,
+                            &text,
+                            Some("its buttons were gone, so it went as a message"),
+                            now,
+                        )
+                    })
+                    .is_ok();
+                if !wrote {
+                    log::warn!("relay: a sent Telegram row could not be marked decided");
+                }
+                return json!({"id": &row.id, "state": "sent"});
+            }
             mark(
                 db,
                 &row.id,
@@ -304,6 +342,7 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
         .services
         .get::<helm_core::db::Database>()
         .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
+    let db: &helm_core::db::Database = &db;
     // Only the chat that holds this person's Telegram tag decides their phone.
     let ch = notify::owner_channel(db, &dir, &ctx.caller_chat_id)
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was decided.")))?;
@@ -362,8 +401,8 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                     results.push(send_row(
                         db,
                         &ch,
-                        line,
-                        sink,
+                        line.as_ref(),
+                        sink.as_ref(),
                         row,
                         text,
                         options,
@@ -449,7 +488,13 @@ impl GateLoop {
             cfg!(debug_assertions),
             std::env::var(TEST_FALLBACK_ENV).ok().as_deref(),
         );
-        for ch in env.channels.iter().filter(|c| c.policy.gate) {
+        // A person the hub does not know has no queue behind any chat: rows for them go out the
+        // direct way instead (see [`crate::notify`]).
+        for ch in env
+            .channels
+            .iter()
+            .filter(|c| c.policy.gate && !c.person.is_empty())
+        {
             close_batch(self, env, ch);
             if env.line.state() == LineState::Online {
                 fallback(env, ch, now, scale);
@@ -507,7 +552,8 @@ fn falls_back(row: &Row, now: i64, scale: Option<i64>) -> bool {
 
 /// Send what nobody decided in time to the phone as it came, marking the row so nothing sends it
 /// twice. Questions go through with their buttons — they always reach the person — and a question
-/// whose buttons no longer wait is closed instead.
+/// whose buttons are gone (a restart closed them) goes through as a plain message; an approval
+/// whose card is gone is closed, since its watcher asks again afresh.
 fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
     let rows = match env
         .db
@@ -520,6 +566,18 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
         }
     };
     for row in rows.iter().filter(|r| falls_back(r, now, scale)) {
+        // The rows were read before this loop; one may have been decided since, by the chat's
+        // decide tool running on another thread. Re-read it under the one-sender lock: whatever
+        // has already gone out or been settled here is passed by, not sent again.
+        let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+        let open = env
+            .db
+            .snapshot(|tx| tg_ledger::state_of(tx, &row.id))
+            .ok()
+            .flatten();
+        if !matches!(open, Some(State::Pending) | Some(State::Held)) {
+            continue;
+        }
         if row.kind == Kind::Digest {
             // Its text is the list of what it carried; see its own path below.
             fallback_digest(env, ch, row, now);
@@ -536,7 +594,11 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
                 continue;
             };
             if !env.sink.asks.is_open(ask_id) {
-                if let Err(e) = env.db.write(|tx| {
+                if row.kind == Kind::Ask {
+                    // A restart closed its question: the person must still see what it asked, so
+                    // it goes as a plain message rather than being lost.
+                    fallback_message(env, ch, row, &text, now);
+                } else if let Err(e) = env.db.write(|tx| {
                     tg_ledger::decide(
                         tx,
                         &row.id,
@@ -547,7 +609,7 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
                         now,
                     )
                 }) {
-                    log::warn!("relay: an answered Telegram question could not be closed: {e}");
+                    log::warn!("relay: an answered Telegram approval could not be closed: {e}");
                 }
                 continue;
             }
@@ -859,7 +921,7 @@ fn submit_digest(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, day
         return;
     }
     if let Err(e) = env.db.write(|tx| {
-        tg_ledger::mark_delivered(tx, &[digest_id.clone()], now)?;
+        tg_ledger::mark_delivered(tx, std::slice::from_ref(&digest_id), now)?;
         if let Some(d) = day {
             tg_ledger::note_digest_day(tx, &ch.profile_id, d, now)?;
         }
@@ -1180,25 +1242,25 @@ mod tests {
                 "a message sent unworded keeps its own words",
                 row(Kind::Message, "The build finished.", &[], None),
                 d(Choice::Send, None, None, None),
-                Ok("send|The build finished.|"),
+                Ok("send|The build finished.|".into()),
             ),
             (
                 "a message sent reworded carries the new words",
                 row(Kind::Message, "Long original words.", &[], None),
                 d(Choice::Send, Some("The build passed."), None, None),
-                Ok("send|The build passed.|"),
+                Ok("send|The build passed.|".into()),
             ),
             (
                 "an alert can be held for the digest",
                 row(Kind::Alert, "While you're away: x", &[], None),
                 d(Choice::Hold, None, None, None),
-                Ok("hold"),
+                Ok("hold".into()),
             ),
             (
                 "a drop needs its reason",
                 row(Kind::Message, "Repeat of yesterday.", &[], None),
                 d(Choice::Drop, None, None, Some("already discussed here")),
-                Ok("drop|already discussed here"),
+                Ok("drop|already discussed here".into()),
             ),
             (
                 "a drop without a reason is refused",
@@ -1221,7 +1283,7 @@ mod tests {
             (
                 "a question with a changed label count is refused",
                 row(Kind::Ask, "Which colour?", &["Red", "Blue"], None),
-                d(Choice::Send, Some("Pick a colour."), Some(["Red", "Blue", "Green"]), None),
+                d(Choice::Send, Some("Pick a colour."), Some(&["Red", "Blue", "Green"][..]), None),
                 Err(
                     "the question has 2 options; send exactly that many labels, reworded in the \
                      same order (this decision sent 3)."
@@ -1234,16 +1296,16 @@ mod tests {
                 d(
                     Choice::Send,
                     Some("Ship it?"),
-                    Some(["Go ahead", "Cancel"]),
+                    Some(&["Go ahead", "Cancel"][..]),
                     None,
                 ),
-                Ok("send|Ship it?|Go ahead,Cancel"),
+                Ok("send|Ship it?|Go ahead,Cancel".into()),
             ),
             (
                 "a question sent unworded keeps the original text and labels",
                 row(Kind::Ask, "Deploy now?", &["Yes", "No"], None),
                 d(Choice::Send, None, None, None),
-                Ok("send|Deploy now?|Yes,No"),
+                Ok("send|Deploy now?|Yes,No".into()),
             ),
             (
                 "a digest cannot be held again",
@@ -1255,13 +1317,13 @@ mod tests {
                 "a digest can be dropped with a reason",
                 row(Kind::Digest, "Held since morning", &[], Some("dg1")),
                 d(Choice::Drop, None, None, Some("stale by now")),
-                Ok("drop|stale by now"),
+                Ok("drop|stale by now".into()),
             ),
             (
                 "a digest sent unworded carries its own summary",
                 row(Kind::Digest, "Three things from today", &[], Some("dg1")),
                 d(Choice::Send, None, None, None),
-                Ok("send|Three things from today|"),
+                Ok("send|Three things from today|".into()),
             ),
         ];
         for (what, r, dec, want) in cases {
@@ -1341,7 +1403,7 @@ mod tests {
         // A chat that has just opened is handed what the old one never finished, numbered on from
         // the rows in front of it, under its own heading.
         let got = batch_text(
-            &[alert.clone()],
+            std::slice::from_ref(&alert),
             "The person is at this PC.",
             "09:00",
             &[approval.clone(), digest.clone()],

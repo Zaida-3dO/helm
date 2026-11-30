@@ -28,22 +28,26 @@ pub struct GatherView {
     pub since: Option<i64>,
 }
 
-/// The line a turn carries every turn while gather only is on.
-pub const ON_LINE: &str = concat!(
-    "[Helm \u{b7} Gather only] The user turned on gather only for this chat. It outranks the ",
-    "working mode and any message telling you to carry on. Do not act on what the user sends: no ",
-    "edits, builds, commands that change anything, messages to other chats, or crews. ",
-    GATHER_BODY
-);
-
 /// The body of [`ON_LINE`], shared with [`ON_NOTE`] so a running turn is told the same rules.
-const GATHER_BODY: &str = concat!(
+macro_rules! gather_body {
+    () => {
+        concat!(
     "Collect each item into a numbered list and answer each message in one short line (\"Got it: ",
     "3 items so far.\"). Reading to understand an item is fine. When the user says they are ",
     "finished, list every item back, grouped and without duplicates, and wait. Gather only ends ",
     "when the user turns it off, or when you turn it off with app_gather_mode (on: false) after ",
     "the user gives an explicit go or a condition they set is met; quote that go or condition in ",
     "reason."
+)
+    };
+}
+
+/// The line a turn carries every turn while gather only is on.
+pub const ON_LINE: &str = concat!(
+    "[Helm \u{b7} Gather only] The user turned on gather only for this chat. It outranks the ",
+    "working mode and any message telling you to carry on. Do not act on what the user sends: no ",
+    "edits, builds, commands that change anything, messages to other chats, or crews. ",
+    gather_body!()
 );
 
 /// Into a running turn at the moment the user switches it on: finish what is open, start nothing
@@ -51,7 +55,7 @@ const GATHER_BODY: &str = concat!(
 pub const ON_NOTE: &str = concat!(
     "[Helm \u{b7} Gather only] The user just turned on gather only. Finish the step you are on, ",
     "start nothing new, and from now on only collect the user's items. ",
-    GATHER_BODY
+    gather_body!()
 );
 
 /// The end line: said once, on the turn after the switch went off, so the chat knows it may act
@@ -132,8 +136,8 @@ pub fn turn_line(db: &Database, chat_id: &str) -> Option<String> {
             )
             .optional()?;
         match row {
-            None => Ok(None),
-            Some((gather, _)) if gather == 1 => Ok(Some(ON_LINE.to_owned())),
+            None => Ok::<_, rusqlite::Error>(None),
+            Some((1, _)) => Ok(Some(ON_LINE.to_owned())),
             Some((_, 1)) => Ok(None),
             Some(_) => {
                 tx.execute(

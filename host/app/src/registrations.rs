@@ -976,8 +976,8 @@ mod surface_tests {
     fn a_chats_own_tool_list_stays_small_and_every_description_stays_short() {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
-            ("default", LaunchKeys::default(), 12_000, 49),
-            ("everything on", everything_on(), 13_000, 61),
+            ("default", LaunchKeys::default(), 12_000, 53),
+            ("everything on", everything_on(), 13_000, 65),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

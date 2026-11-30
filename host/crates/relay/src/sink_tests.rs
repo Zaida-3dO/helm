@@ -2628,10 +2628,19 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
     let e = env();
     let sink = Arc::new(wired_sink(&e));
     sink.attach_ops(e.ops.clone());
-    let (line, _rx) = crate::client::LineHandle::detached_for_tests();
+    let (line, mut rx) = crate::client::LineHandle::detached_for_tests();
+    // A queue only works for a person the hub knows, so this profile is linked to one.
+    e.db.write(|tx| {
+        tx.execute(
+            "UPDATE profiles SET hub_person_id = 'pe' WHERE id = ?1",
+            rusqlite::params![e.ctx.profile_id],
+        )?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
     let ch = crate::notify::Channel {
         tg_chat: None,
-        person: String::new(),
+        person: "pe".into(),
         profile_id: e.ctx.profile_id.clone(),
         paths: crate::people::telegram_paths(&e.dir.path().join("prof"), &e.ctx.profile_id),
         // Gate on; the digest time of 18:00 local never falls near these instants.
@@ -2669,12 +2678,12 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
     // One message waiting from the first second: not yet due, then handed over at 31 s.
     let id1 = waiting(&pid, "Report chat", "The build passed.", 1_000);
     let mut g = crate::tg_gate::GateLoop::default();
-    g.step(&st(), 10_000);
+    tokio::task::block_in_place(|| g.step(&st(), 10_000));
     assert!(
         telegram::load_tag(&e.ctx.tag_path).is_none(),
         "ten seconds is not the wait out"
     );
-    g.step(&st(), 31_000);
+    tokio::task::block_in_place(|| g.step(&st(), 31_000));
     let tag =
         telegram::load_tag(&e.ctx.tag_path).expect("the batch opens the person's Telegram chat");
     let listed = subs(&e.db, &tag.chat_id);
@@ -2708,11 +2717,39 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
             40_000
         ))
         .unwrap());
-    g.step(&st(), 120_000);
+    tokio::task::block_in_place(|| g.step(&st(), 120_000));
     assert_eq!(
         subs(&e.db, &tag.chat_id).len(),
         1,
         "a handed-over row and a held row are not offered again"
+    );
+
+    // With the line up, a look whose fallback waits have run out must not put an already decided
+    // row on the phone: it was marked sent (as its chat's own send would) before this look.
+    line.set_online_for_tests();
+    let id3 = waiting(&pid, "Report chat", "Ship notes are ready.", 100_000);
+    assert!(e
+        .db
+        .write(|tx| crate::tg_ledger::decide(
+            tx,
+            &id3,
+            crate::tg_ledger::State::Sent,
+            Some("the chat sent it itself"),
+            None,
+            None,
+            101_000
+        ))
+        .unwrap());
+    tokio::task::block_in_place(|| g.step(&st(), 200_000));
+    let mut frames = Vec::new();
+    while let Ok((_, frame)) = rx.try_recv() {
+        frames.push(frame);
+    }
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f.to_string().contains("Ship notes are ready.")),
+        "a row already decided away must not be sent: {frames:?}"
     );
 }
 

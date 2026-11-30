@@ -163,6 +163,11 @@ const COLUMNS: &str = "id, profile_id, from_chat_id, from_title, kind, text, opt
                        ask_id, created_at, state, delivered_at, decided_at, sent_text, reason, \
                        digest_id";
 
+/// A stored text column that does not read as one of its known values.
+fn bad_text(col: usize, why: String) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(col, rusqlite::types::Type::Text, why.into())
+}
+
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let kind_s: String = r.get(4)?;
     let state_s: String = r.get(9)?;
@@ -173,14 +178,13 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         from_chat_id: r.get(2)?,
         from_title: r.get(3)?,
         kind: Kind::parse(&kind_s)
-            .ok_or_else(|| rusqlite::Error::Execution(format!("unknown gate row kind {kind_s}")))?,
+            .ok_or_else(|| bad_text(4, format!("unknown gate row kind {kind_s}")))?,
         text: r.get(5)?,
         options: serde_json::from_str(&options_s).unwrap_or_default(),
         ask_id: r.get(7)?,
         created_at: r.get(8)?,
-        state: State::parse(&state_s).ok_or_else(|| {
-            rusqlite::Error::Execution(format!("unknown gate row state {state_s}"))
-        })?,
+        state: State::parse(&state_s)
+            .ok_or_else(|| bad_text(9, format!("unknown gate row state {state_s}")))?,
         delivered_at: r.get(10)?,
         decided_at: r.get(11)?,
         sent_text: r.get(12)?,
@@ -192,7 +196,8 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 /// Add a new pending row; its id.
 pub(crate) fn insert(tx: &Transaction<'_>, row: &NewRow<'_>, now: i64) -> rusqlite::Result<String> {
     let id = uuid::Uuid::new_v4().to_string();
-    let options = serde_json::to_string(row.options).map_err(rusqlite::Error::Execution)?;
+    let options = serde_json::to_string(row.options)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     tx.execute(
         "INSERT INTO tg_gate_rows (id, profile_id, from_chat_id, from_title, kind, text, \
          options_json, ask_id, created_at, state)
@@ -223,7 +228,7 @@ pub(crate) fn rows(
     }
     let mut sql =
         format!("SELECT {COLUMNS} FROM tg_gate_rows WHERE profile_id = ?1 AND state IN (");
-    let names: Vec<&str> = states.iter().map(State::as_str).collect();
+    let names: Vec<&str> = states.iter().map(|s| s.as_str()).collect();
     for i in 0..names.len() {
         if i > 0 {
             sql.push_str(", ");
@@ -231,11 +236,12 @@ pub(crate) fn rows(
         sql.push_str(&format!("?{}", i + 2));
     }
     sql.push_str(") ORDER BY created_at ASC, rowid ASC");
-    let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(profile as &dyn rusqlite::ToSql)
-        .chain(names.iter().map(|s| *s as &dyn rusqlite::ToSql))
+    let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&profile as &dyn rusqlite::ToSql)
+        .chain(names.iter().map(|s| s as &dyn rusqlite::ToSql))
         .collect();
     let mut stmt = tx.prepare(&sql)?;
-    stmt.query_map(args.as_slice(), map_row)?.collect()
+    let rows = stmt.query_map(args.as_slice(), map_row)?.collect();
+    rows
 }
 
 /// Pending rows not yet handed to the Telegram chat, oldest first.
@@ -244,7 +250,8 @@ pub(crate) fn undelivered(tx: &Transaction<'_>, profile: &str) -> rusqlite::Resu
         "SELECT {COLUMNS} FROM tg_gate_rows WHERE profile_id = ?1 AND state = 'pending' \
          AND delivered_at IS NULL ORDER BY created_at ASC, rowid ASC"
     ))?;
-    stmt.query_map([profile], map_row)?.collect()
+    let rows = stmt.query_map([profile], map_row)?.collect();
+    rows
 }
 
 /// Mark rows as handed over in a batch. A row already marked keeps its first mark: nothing is
@@ -290,10 +297,7 @@ pub(crate) fn state_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Optio
         })
         .optional()?;
     found
-        .map(|s| {
-            State::parse(&s)
-                .ok_or_else(|| rusqlite::Error::Execution(format!("unknown gate row state {s}")))
-        })
+        .map(|s| State::parse(&s).ok_or_else(|| bad_text(0, format!("unknown gate row state {s}"))))
         .transpose()
 }
 
@@ -327,7 +331,8 @@ pub(crate) fn rows_in_digest(tx: &Transaction<'_>, digest_id: &str) -> rusqlite:
     let mut stmt = tx.prepare(&format!(
         "SELECT {COLUMNS} FROM tg_gate_rows WHERE digest_id = ?1 ORDER BY created_at ASC, rowid ASC"
     ))?;
-    stmt.query_map([digest_id], map_row)?.collect()
+    let rows = stmt.query_map([digest_id], map_row)?.collect();
+    rows
 }
 
 /// Decided rows older than `before` go; open ones never do. Answers how many went.
@@ -347,6 +352,7 @@ pub(crate) fn digest_sent_on(
     tx.query_row(
         "SELECT 1 FROM tg_gate_digest_days WHERE profile_id = ?1 AND day = ?2",
         params![profile, day],
+        |_| Ok(()),
     )
     .optional()
     .map(|o| o.is_some())
@@ -580,8 +586,8 @@ mod tests {
 
         // Flush: a message alone waits; at 31 s it is due; an ask jumps the wait.
         let msg_only = vec![all[0].clone()];
-        assert!(!flush_due(&msg_only, 110));
-        assert!(flush_due(&msg_only, 131));
+        assert!(!flush_due(&msg_only, 100 + 10_000));
+        assert!(flush_due(&msg_only, 100 + 31_000));
         assert!(
             flush_due(&[all[1].clone()], all[1].created_at),
             "an ask at once"
@@ -615,7 +621,7 @@ mod tests {
             .unwrap();
         let in_digest = db.snapshot(|tx| rows_in_digest(tx, "digest-1")).unwrap();
         assert_eq!(
-            in_digest.iter().map(|r| r.id).collect::<Vec<_>>(),
+            in_digest.iter().map(|r| r.id.clone()).collect::<Vec<_>>(),
             vec![ids[0].clone(), ids[3].clone()]
         );
         assert!(!db
@@ -653,7 +659,7 @@ mod tests {
         );
         // An east clock reaches the same local time from an earlier instant...
         assert_eq!(
-            at_case("18:00", 16, 0, 7_200).as_deref(),
+            at_case("18:00", 18, 0, 7_200).as_deref(),
             Some(the_day.as_str())
         );
         // ...and a west clock's late evening belongs to the day before.

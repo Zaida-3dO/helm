@@ -305,8 +305,9 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
     }
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
     // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
-    // is not a reason to refuse.
-    if ch.policy.gate {
+    // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
+    // behind, so for it the switch counts as off.
+    if ch.policy.gate && !ch.person.is_empty() {
         let now = helm_core::now_ms();
         if !INTAKE.take(now) {
             return Err(ToolError::refused(format!(
@@ -445,8 +446,9 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
         ));
     }
     // The queue switch on: the question is opened for answers but buttons go out only once the
-    // person's Telegram chat has decided; the row waits in their ledger meanwhile.
-    if ch.policy.gate {
+    // person's Telegram chat has decided; the row waits in their ledger meanwhile. Without a hub
+    // person there is no chat to decide, so the question goes out as it always did.
+    if ch.policy.gate && !ch.person.is_empty() {
         if !INTAKE.take(now) {
             return Err(ToolError::refused(format!(
                 "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so nothing was asked."
@@ -581,9 +583,12 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
 }
 
 /// The channel that keeps this person's phone behind their Telegram chat, if any: the first
-/// linked channel that is theirs and has the queue switch on.
+/// linked channel that is theirs and has the queue switch on. An empty `person` matches nothing:
+/// a channel whose person the hub does not know queues nothing (the caller sends direct).
 fn gate_channel<'a>(chans: &'a [Channel], person: &str) -> Option<&'a Channel> {
-    chans.iter().find(|c| c.policy.gate && c.person == person)
+    chans
+        .iter()
+        .find(|c| c.policy.gate && !c.person.is_empty() && c.person == person)
 }
 
 /// An away alert for a person whose queue switch is on: it waits in their ledger as one row, and
@@ -656,11 +661,13 @@ fn ask_out(
 /// reached the phone — the row just closes quietly and nothing goes up the line; anything the
 /// phone has seen is taken down as always.
 fn tell_done(db: &Database, line: &LineHandle, person: &str, id: &str, note: &str) {
+    // A row still waiting in the ledger — handed over or not, and however the hourly cap kept it
+    // back — never reached the phone: it closes quietly here.
     let open = db
         .snapshot(|tx| tg_ledger::by_ask_id(tx, id))
         .ok()
         .flatten()
-        .filter(|r| r.state == tg_ledger::State::Pending);
+        .filter(|r| matches!(r.state, tg_ledger::State::Pending | tg_ledger::State::Held));
     if let Some(row) = open {
         if let Err(e) = db.write(|tx| {
             tg_ledger::decide(
@@ -934,17 +941,21 @@ pub fn watch_away(
             let came_home = was_away && !found.away;
             was_away = found.away;
             let online = line.state() == LineState::Online;
-            // A line that went away may have taken the hub's buttons with it: ask afresh.
+            // A line that went away may have taken the hub's buttons with it: ask afresh. Closing
+            // goes through [`tell_done`]: a queued row that never left the ledger closes quietly,
+            // so a reconnect does not leave an old row behind for every re-ask.
             if online && !was_online {
                 for (id, person) in sink.asks.clear(false) {
-                    line.telegram_ask_done(&person, &id, "Asked again below.");
+                    tell_done(&db, &line, &person, &id, "Asked again below.");
                 }
             }
             was_online = online;
             match &found.waiting {
                 None => {
                     for (id, person) in sink.asks.clear(true) {
-                        line.telegram_ask_done(
+                        tell_done(
+                            &db,
+                            &line,
                             &person,
                             &id,
                             "Approving from Telegram was turned off in Helm.",
@@ -984,7 +995,11 @@ pub fn watch_away(
             // what nobody decided in time. Whether or not anyone is away — a queue does not wait
             // for that — and whether or not the line is up: only the phone sends need it. One
             // step at a time: a slow one means this look has nothing to add.
-            if found.channels.iter().any(|c| c.policy.gate) {
+            if found
+                .channels
+                .iter()
+                .any(|c| c.policy.gate && !c.person.is_empty())
+            {
                 let (gate, rt2, db2, line2, sink2) = (
                     gate.clone(),
                     rt.clone(),
@@ -993,7 +1008,7 @@ pub fn watch_away(
                     sink.clone(),
                 );
                 let (chans, away_now, home_now) = (found.channels.clone(), found.away, came_home);
-                let _ = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     let Ok(mut g) = gate.try_lock() else { return };
                     let env = tg_gate::StepEnv {
                         rt: rt2,
@@ -1045,14 +1060,17 @@ pub fn watch_away(
                     })
                     .cloned()
                     .collect();
+                // A queue only works for a person the hub knows; without one this profile alerts
+                // the direct way, as it always did.
+                let gated = ch.policy.gate && !ch.person.is_empty();
                 // With the line down, wait for it: what arrives meanwhile is alerted once it
                 // is back. A queued alert does not wait: its row goes when the person's Telegram
                 // chat decides it or the fallback sends it, and both handle a down line.
-                if !online && !ch.policy.gate {
+                if !online && !gated {
                     continue;
                 }
                 if let Some(alert) = a.step(&mine, ch.tg_chat.as_deref()) {
-                    if ch.policy.gate {
+                    if gated {
                         // One row in the person's queue instead of one message up the line; one
                         // not queued is offered again next look.
                         if queue_alert(&db, ch, &alert.text, helm_core::now_ms()) {
@@ -1158,8 +1176,10 @@ mod tests {
 
     /// One person's channel for these checks, with the queue switch as asked.
     fn chan(dir: &Path, profile: &str, person: &str, gate: bool) -> Channel {
-        let mut policy = telegram::PolicyFile::default();
-        policy.gate = gate;
+        let policy = telegram::PolicyFile {
+            gate,
+            ..Default::default()
+        };
         Channel {
             profile_id: profile.into(),
             person: person.into(),
@@ -1209,7 +1229,7 @@ mod tests {
         let opts = vec!["Allow".to_owned(), "Deny".to_owned()];
         assert!(ask_out(
             &db,
-            &[gated.clone()],
+            std::slice::from_ref(&gated),
             &line,
             "pe",
             "a-1",
