@@ -521,6 +521,15 @@ held in memory: a restart drops the queue and the outbox. The outbox's `seq` the
 clock (the time the hub started, in milliseconds), so it is above any `lastSeq` a phone kept from
 before the restart and the phone is sent every new entry.
 
+**The hub watches whether that server lives.** It probes the server's own `/health` address once a
+minute; a machine that hosts the server itself can also say, over its relay line (`speech_beat`,
+about once a minute), whether its own loopback health check answers — each `welcome` names the port
+to check. A fresh heartbeat outranks the hub's probe both ways: while the hosting machine says up,
+missed probes are only a hint about the hub's own path, and while it says down an outage opens at
+once. With no heartbeat at all, the hub declares the server down only after three confirmed probe
+runs in a row failing across some nine minutes; if the hub itself was too busy to run its probe on
+time, that stretch of nothing measured is not counted either.
+
 Every route needs `Authorization: Bearer <voice token>` (the WebSocket upgrade too). No or a bad
 token: 401 with `WWW-Authenticate: Bearer`. A token of another scope: 403. Error bodies are
 `{"error": "<a short sentence for people>"}`.

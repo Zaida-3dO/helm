@@ -299,22 +299,30 @@ mod tests {
         assert!(rec.0.lock().unwrap().is_empty());
         assert_eq!(seen.backs.load(Ordering::SeqCst), 0);
         assert_eq!(seen.retries.load(Ordering::SeqCst), 1);
-        // Confirmed probe misses at base, +80 s and +160 s while the watch ticks every 15 s: only
-        // the third opens an outage (three in a row over two minutes), and its frame goes out on
-        // the next tick — a real outage reaches the PC within minutes of the first miss.
+        // Confirmed probe misses at base, +270 s and +540 s while the watch ticks every 15 s: only
+        // the third opens an outage (three in a row over nine minutes), and its frame goes out on
+        // the first tick at or after it — nothing before the run has spanned nine minutes.
         let mut opened_at = 0;
-        let mut misses = [base, base + 80_000, base + 160_000].into_iter().peekable();
-        for k in 1..=20i64 {
+        let mut misses = [base, base + 270_000, base + 540_000]
+            .into_iter()
+            .peekable();
+        for k in 1..=40i64 {
             let t = base + k * 15_000;
             while misses.peek().is_some_and(|at| *at <= t) {
                 health.note_failed(misses.next().unwrap(), "its health address does not answer");
             }
             heal.tick(t);
             let frames = rec.0.lock().unwrap().len();
-            if t < base + 160_000 {
-                assert_eq!(frames, 0, "two misses are not yet an outage (t={t})");
+            if t < base + 540_000 {
+                assert_eq!(
+                    frames, 0,
+                    "a run under nine minutes is not an outage (t={t})"
+                );
             } else {
-                assert_eq!(frames, 1, "the third miss opens the outage at once: t={t}");
+                assert_eq!(
+                    frames, 1,
+                    "the ninth minute of misses opens the outage at once: t={t}"
+                );
                 opened_at = t;
                 break;
             }
@@ -370,6 +378,32 @@ mod tests {
             "its health address answered HTTP 503"
         );
         assert_eq!(rec.0.lock().unwrap()[3]["type"], "service_down");
+        // The host's own heartbeat, with no probe round in sight: a down beat opens the outage at
+        // once (with its own words as the reason), and the next up beat ends it on the next tick.
+        let (heal, health, rec, _seen) = hub();
+        let base = 1_763_000_000_000;
+        assert!(
+            health.note_beat(1, base, false, None),
+            "the host's own down beat opens an outage at once"
+        );
+        heal.tick(base);
+        let frames = rec.0.lock().unwrap();
+        assert_eq!(frames.len(), 1, "the beat opened it: the PC hears at once");
+        assert_eq!(frames[0]["type"], "service_down");
+        assert_eq!(
+            frames[0]["detail"].as_str().unwrap(),
+            "the machine that runs it says it does not answer its own health check"
+        );
+        drop(frames);
+        health.note_beat(1, base + 60_000, true, None);
+        heal.tick(base + 60_000);
+        let frames = rec.0.lock().unwrap();
+        assert_eq!(
+            frames.len(),
+            2,
+            "the up beat ends it: a recovery frame follows"
+        );
+        assert_eq!(frames[1]["type"], "service_up");
     }
 
     #[test]

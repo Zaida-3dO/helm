@@ -617,6 +617,11 @@ fn serve() -> ExitCode {
         // (naming the probe's port, so the PC can check for itself), and the held notes back
         // through the moment the server answers again.
         if let (Some(stt), Some(h)) = (&telegram_cfg.stt, stt_health.clone()) {
+            // The lines note every machine's speech heartbeat against this same health, and each
+            // `welcome` names the port so a machine that hosts the server can check it itself.
+            if let Some(p) = stt::health_port(&stt.url) {
+                lines.bind_speech(h.clone(), p);
+            }
             stt::spawn_health(&stt.url, h.clone());
             let mut heal =
                 heal::Heal::new(h, lines.clone(), owner.id).with_port(stt::health_port(&stt.url));

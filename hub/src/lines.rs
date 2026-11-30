@@ -13,7 +13,8 @@
 //! frames go to the receiver [`Lines::voice_receiver`] hands out (dropped while there is none).
 //! The device and knowledge frames (`device`, `dev`, `dev_push`, `kn_pull`, `kn_put`) are answered
 //! here too, by `devices.rs` and `knowledge.rs`; a line coming up or dropping refreshes the
-//! household's device list.
+//! household's device list. A machine's speech heartbeat (`speech_beat`) is noted here too: it goes
+//! to the hub's own view of the speech server's health, never to another machine's bridge.
 //! Everything else a line sends up (the Telegram frames) goes to the one receiver [`Lines::new`]
 //! returns.
 
@@ -25,6 +26,7 @@ use crate::peer::{self, Asker};
 use crate::registry::Registry;
 use crate::relay::{Channel, Line, Route, Upstream};
 use crate::server::AppState;
+use crate::stt::SttHealth;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -63,6 +65,9 @@ pub struct Lines {
     /// The Telegram bot, while it runs, so a profile's `tg_link` / `tg_unlink` / `tg_status` can
     /// be answered on the line that asked (see `telegram.rs`).
     telegram: Mutex<Option<Weak<crate::telegram::Telegram>>>,
+    /// The hub's view of the speech server's health, and its health port, while the speech line is
+    /// on ([`Lines::bind_speech`]): where each machine's `speech_beat` frame goes.
+    speech: Mutex<Option<(Arc<SttHealth>, u16)>>,
     /// Each machine's launcher line, and what the hub has done to start or wake it.
     launchers: Arc<Launchers>,
 }
@@ -88,6 +93,26 @@ impl Lines {
             .and_then(Weak::upgrade)
     }
 
+    /// Where speech heartbeats go: the hub's own view of the speech server's health, and the port
+    /// of its health address. Called once at startup when the speech line is on, before any line
+    /// connects; until then `speech_beat` frames are ignored.
+    pub fn bind_speech(&self, health: Arc<SttHealth>, port: u16) {
+        *self.speech.lock().unwrap_or_else(|p| p.into_inner()) = Some((health, port));
+    }
+
+    /// The speech server's health port while the speech line is on: put in every `welcome` so a
+    /// machine that hosts the server itself can check its own loopback address without being told
+    /// where the hub reaches it. `None`: no speech line on this hub.
+    pub fn speech_port(&self) -> Option<u16> {
+        let g = self.speech.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_ref().map(|(_, port)| *port)
+    }
+
+    fn speech_health(&self) -> Option<Arc<SttHealth>> {
+        let g = self.speech.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_ref().map(|(health, _)| health.clone())
+    }
+
     /// The registry, plus the receiver for everything the lines send up. Each frame is tagged
     /// with its person so the Telegram bridge of that person handles it.
     pub fn new(registry: Arc<Mutex<Registry>>) -> (Self, mpsc::UnboundedReceiver<PersonUpstream>) {
@@ -101,6 +126,7 @@ impl Lines {
                 voice: Mutex::new(None),
                 speaker: Mutex::new(None),
                 telegram: Mutex::new(None),
+                speech: Mutex::new(None),
                 state: Mutex::new(None),
                 sticky: Mutex::new(HashMap::new()),
             },
@@ -361,6 +387,29 @@ impl Lines {
                                 "type": "kn_changed",
                                 "seq": seq,
                             }));
+                        }
+                    }
+                    // The machine that runs the speech server saying whether its own health check
+                    // answers. It is stamped with when it arrived, not when it was sent: a beat
+                    // held up in a late batch counts as current from now. Unbound (no speech line
+                    // on this hub): ignored silently.
+                    Upstream::SpeechBeat { up, detail } => {
+                        if let Some(health) = lines.speech_health() {
+                            let was_open = health.is_down();
+                            if health.note_beat(
+                                client_id,
+                                crate::telegram::now_ms(),
+                                up,
+                                detail.as_deref(),
+                            ) {
+                                eprintln!(
+                                    "stt: {machine} says its speech server does not answer; outage opened"
+                                );
+                            } else if was_open && !health.is_down() {
+                                eprintln!(
+                                    "stt: {machine} says its speech server answers again; the outage it opened is over"
+                                );
+                            }
                         }
                     }
                     // A Telegram or voice frame that named a person is checked before it can be

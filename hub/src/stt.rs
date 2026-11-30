@@ -8,8 +8,11 @@
 //! tell passing trouble — which [`retry_transcribing`] tries once more — from a real failure.
 //! [`spawn_health`] probes the server's own `/health` now and then, so a failure can say since when
 //! the server has been down. One missed probe run is trouble on the hub's path to the server rather
-//! than in the server itself: an outage opens only once several runs in a row have failed over at
-//! least two minutes (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]).
+//! than in the server itself: from the hub's probe alone an outage opens only once several runs in a
+//! row have failed over at least nine minutes (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]). The
+//! machine that hosts the server can also say so itself: it sends a heartbeat about a minute apart
+//! saying whether its own health check answers, and while one of those is fresh it outranks the
+//! hub's probes in both directions — see [`SttHealth::note_beat`] and [`BEAT_FRESH_MS`].
 
 use crate::telegram::cut;
 use std::fmt;
@@ -38,16 +41,24 @@ pub const HEALTH_PROBE: Duration = Duration::from_secs(60);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// A failing health probe is confirmed with one more after this before it counts as a failed probe
 /// run at all: the probe path (hub to PC) drops a single request now and then while the server is
-/// fine, and one missed probe must not raise an alarm. Even a confirmed failed run has to repeat
-/// before it opens an outage (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]).
+/// fine, and one missed probe must not raise an alarm. Even a confirmed failed run has to repeat,
+/// over far longer than the retry gap, before it opens an outage without a fresh heartbeat from the
+/// machine that hosts the server (see [`OUTAGE_PROBES`] and [`OUTAGE_SPAN_MS`]).
 pub const HEALTH_RETRY_AFTER: Duration = Duration::from_secs(10);
-/// A real outage is the hub failing to reach `/health` on this many confirmed probe runs in a row:
-/// the hub's own path to the server drops requests in bursts while the server is fine, and one or
-/// two bad runs on that path are not evidence the server is down.
+/// A real outage the hub decides on its own is failing to reach `/health` on this many confirmed
+/// probe runs in a row: the hub's own path to the server drops requests in bursts while the server
+/// is fine, and one or two bad runs on that path are not evidence the server is down.
 pub const OUTAGE_PROBES: u32 = 3;
-/// ...and the failing runs must span at least this long, so the run really covers two minutes of
-/// trouble even if the probe timings change later.
-pub const OUTAGE_SPAN_MS: i64 = 120_000;
+/// ...and those failing runs must span at least this long without a fresh heartbeat in between —
+/// nine minutes of trouble seen by probe rounds that actually ran on time — before the hub's probe
+/// alone opens an outage. A machine whose server was briefly unreachable, or a hub that was itself
+/// too busy to probe, is not an outage.
+pub const OUTAGE_SPAN_MS: i64 = 540_000;
+/// How long a heartbeat from the machine that hosts the speech server counts as current: the last
+/// one has to be younger than this for it to outrank the hub's own probes. Long enough to ride out
+/// several minutes in which nothing at all arrives from that machine — its line dropping, a restart,
+/// a network path bouncing — without reading that as silence.
+pub const BEAT_FRESH_MS: i64 = 540_000;
 
 /// What kind of failure the speech-to-text server gave, so the caller can tell one that is worth
 /// trying again from one that is not.
@@ -103,9 +114,30 @@ impl SttError {
     }
 }
 
+/// One machine's latest word on the speech server's health: when that word arrived (a heartbeat is
+/// always stamped with the moment it was processed, never its send time), whether the machine's own
+/// loopback health check answers, and — for a down beat — why, in plain words.
+#[derive(Debug)]
+struct Beat {
+    at_ms: i64,
+    up: bool,
+    detail: Option<String>,
+}
+
+/// What the fresh heartbeats say about the server, if they say anything.
+enum Verdict {
+    Up,
+    Down { since: i64, detail: Option<String> },
+}
+
+/// What a down heartbeat says when the machine did not give a reason of its own.
+const BEAT_DOWN_TEXT: &str =
+    "the machine that runs it says it does not answer its own health check";
+
 /// The speech-to-text server's health: when it last answered `/health`, and when it last stopped
 /// answering. The failed side matters too: the hub keeps the recording notes that failed while the
-/// server was down, and tells the person's PC about a standing outage.
+/// server was down, and tells the person's PC about a standing outage. The machine hosting the
+/// server can outvote the hub's own probes in both directions with its heartbeats ([`SttHealth::note_beat`]).
 #[derive(Debug, Default)]
 pub struct SttHealth {
     /// `0`: never seen answering.
@@ -117,24 +149,34 @@ pub struct SttHealth {
     /// The current run of failed probe rounds: when the first one failed (`0`: no run), and how
     /// many there have been. A success resets it; it decides when a run becomes an outage.
     fail_run: std::sync::Mutex<(i64, u32)>,
+    /// The latest heartbeat of each machine that hosts the server, by client id. A heartbeat older
+    /// than [`BEAT_FRESH_MS`] counts as nothing.
+    beats: std::sync::Mutex<std::collections::HashMap<i64, Beat>>,
 }
 
 impl SttHealth {
     pub fn note_ok(&self, at_ms: i64) {
         self.last_ok_ms.store(at_ms.max(1), Ordering::Relaxed);
+        if let Ok(mut r) = self.fail_run.lock() {
+            *r = (0, 0);
+        }
+        // A machine whose own health check does not answer outranks a probe that got through: the
+        // hub reaching the server from outside says nothing while the host itself cannot reach it.
+        if matches!(self.verdict(at_ms), Some(Verdict::Down { .. })) {
+            return;
+        }
         self.down_since_ms.store(0, Ordering::Relaxed);
         if let Ok(mut d) = self.down_detail.lock() {
             *d = None;
         }
-        if let Ok(mut r) = self.fail_run.lock() {
-            *r = (0, 0);
-        }
     }
 
     /// A confirmed failed probe round: it counts toward an outage, keeping `detail` as the newest
-    /// reason. The outage opens only once [`OUTAGE_PROBES`] rounds in a row have failed and they
-    /// span at least [`OUTAGE_SPAN_MS`], and then starts at the run's first failure. Returns
-    /// whether this very call opened one (later failures inside an open outage answer `false`).
+    /// reason. While a heartbeat from a hosting machine is fresh that heartbeat decides instead, and
+    /// this answers `false`. Without one, the outage opens only once [`OUTAGE_PROBES`] rounds in a
+    /// row have failed and they span at least [`OUTAGE_SPAN_MS`], starting at the run's first
+    /// failure or — if heartbeats went stale mid-run — at the newest of them. Returns whether this
+    /// very call opened one (later failures inside an open outage answer `false`).
     pub fn note_failed(&self, at_ms: i64, detail: &str) -> bool {
         let (first, count) = {
             let mut run = self.fail_run.lock().unwrap_or_else(|e| e.into_inner());
@@ -147,14 +189,121 @@ impl SttHealth {
         if let Ok(mut d) = self.down_detail.lock() {
             *d = Some(detail.to_owned());
         }
+        if self.verdict(at_ms).is_some() {
+            // A fresh heartbeat already decides whether the server is up or down; a probe miss on
+            // the hub's own path cannot overrule it.
+            return false;
+        }
         if count >= OUTAGE_PROBES && at_ms - first >= OUTAGE_SPAN_MS {
+            // Stale heartbeats mark when contact was last had: an outage that opens after them
+            // starts no earlier than the newest one.
+            let beats = self.beats.lock().unwrap_or_else(|e| e.into_inner());
+            let start = beats
+                .values()
+                .map(|beat| beat.at_ms)
+                .max()
+                .map_or(first, |newest| first.max(newest));
+            drop(beats);
             // note_down keeps an already-open outage's start, so only the run that opens one
             // answers true.
             let was_open = self.down_since_ms.load(Ordering::Relaxed) != 0;
-            self.note_down(first, detail);
+            self.note_down(start, detail);
             return !was_open;
         }
         false
+    }
+
+    /// A heartbeat from a machine that hosts the speech server: whether its own loopback health
+    /// check answers, `detail` being the machine's reason in plain words when it says down. The
+    /// beat is stamped with `at_ms`, the moment it was processed — beats held up in a late batch
+    /// count from when they are read, not from when they were sent. It replaces that machine's
+    /// previous beat (beats older than an hour are dropped), and the newest beat of every machine
+    /// then decides: any fresh up beat says up (an open outage closes), else any fresh down beat
+    /// says down (an outage opens at once, at the earliest such beat), else this changes nothing.
+    /// Returns whether this very call opened an outage.
+    pub fn note_beat(&self, client: i64, at_ms: i64, up: bool, detail: Option<&str>) -> bool {
+        {
+            let mut beats = self.beats.lock().unwrap_or_else(|e| e.into_inner());
+            beats.insert(
+                client,
+                Beat {
+                    at_ms: at_ms.max(1),
+                    up,
+                    detail: detail.map(str::to_owned),
+                },
+            );
+            beats.retain(|_, beat| at_ms - beat.at_ms < 3_600_000);
+        }
+        match self.verdict(at_ms) {
+            Some(Verdict::Up) => {
+                // The host itself says the server answers: that outranks the hub's probes, and an
+                // open outage — whichever way it opened — is over. What the probes saw (the run of
+                // misses, the last good answer) stays as the probe state it was.
+                self.down_since_ms.store(0, Ordering::Relaxed);
+                if let Ok(mut d) = self.down_detail.lock() {
+                    *d = None;
+                }
+                false
+            }
+            Some(Verdict::Down { since, detail }) => {
+                let was_open = self.down_since_ms.load(Ordering::Relaxed) != 0;
+                self.note_down(since, detail.as_deref().unwrap_or(BEAT_DOWN_TEXT));
+                !was_open
+            }
+            None => false,
+        }
+    }
+
+    /// Whether any hosting machine's heartbeat is still fresh: the hub's probe misses are then only
+    /// a hint about its own path. For log lines; the deciding path is [`SttHealth::note_beat`].
+    pub fn beat_fresh(&self, now_ms: i64) -> bool {
+        let beats = self.beats.lock().unwrap_or_else(|e| e.into_inner());
+        beats
+            .values()
+            .any(|beat| now_ms - beat.at_ms < BEAT_FRESH_MS)
+    }
+
+    /// The hub itself was too busy to run its health check on time: a probe round started long after
+    /// the last one leaves a stretch where nothing was measured, and an unmeasured stretch is not
+    /// evidence of anything. That gap does not count toward an outage: a running run of misses keeps
+    /// its count but starts its span again from here, so only probe rounds that actually ran on time
+    /// add to the trouble's length.
+    fn note_unmeasured_gap(&self, at_ms: i64) {
+        if let Ok(mut run) = self.fail_run.lock() {
+            if run.0 != 0 {
+                run.0 = at_ms.max(1);
+            }
+        }
+    }
+
+    /// What the heartbeats younger than [`BEAT_FRESH_MS`] say: any up beat wins outright; else the
+    /// earliest down beat names when that trouble began and the newest one gives the reason; with
+    /// nothing fresh, `None`.
+    fn verdict(&self, now_ms: i64) -> Option<Verdict> {
+        let beats = self.beats.lock().unwrap_or_else(|e| e.into_inner());
+        let mut earliest_down = i64::MAX;
+        let mut newest_detail: Option<&str> = None;
+        let mut newest_down_at = 0;
+        for beat in beats.values() {
+            if now_ms - beat.at_ms >= BEAT_FRESH_MS {
+                continue;
+            }
+            if beat.up {
+                return Some(Verdict::Up);
+            }
+            earliest_down = earliest_down.min(beat.at_ms);
+            if beat.at_ms >= newest_down_at {
+                newest_down_at = beat.at_ms;
+                newest_detail = beat.detail.as_deref();
+            }
+        }
+        if earliest_down == i64::MAX {
+            return None;
+        }
+        Some(Verdict::Down {
+            since: earliest_down,
+            detail: newest_detail.map(str::to_owned),
+        })
     }
 
     /// A health probe failed: the first failure of a run opens the outage at `at_ms`.
@@ -266,7 +415,10 @@ pub fn health_port(stt_url: &str) -> Option<u16> {
 }
 
 /// Probe the speech server's `/health` every [`HEALTH_PROBE`] and keep the last answer in
-/// `health`. Call it from inside the tokio runtime; the bridges hold the same handle.
+/// `health`. Call it from inside the tokio runtime; the bridges hold the same handle. The hub can
+/// itself be too busy to run this loop on time; a round that starts minutes after the last one (by
+/// the monotonic clock, so a wall clock correction reads the same way) reports that gap to
+/// [`SttHealth`] instead of letting it count toward an outage — nothing was measured across it.
 pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
     let Some(url) = health_url(stt_url) else {
         eprintln!("stt: the speech server's health address is not known from {stt_url}");
@@ -278,7 +430,18 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
         // Failed probe rounds counted in the current run, for the log line only: SttHealth keeps
         // its own count that decides the outage.
         let mut misses: u32 = 0;
+        // When the previous round started (monotonic): a round starting far beyond the probe period
+        // after the last means the hub was stalled, not that anything answered late.
+        let mut prev_start: Option<Instant> = None;
         loop {
+            let started = Instant::now();
+            if prev_start.is_some_and(|p| p.elapsed() > HEALTH_PROBE * 3) {
+                h.note_unmeasured_gap(crate::telegram::now_ms());
+                eprintln!(
+                    "stt: the hub was too busy to run its health check on time; that gap is not counted toward an outage"
+                );
+            }
+            prev_start = Some(started);
             let probe = || {
                 let agent = agent.clone();
                 let url = url.clone();
@@ -301,6 +464,7 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
                     eprintln!("stt: one /health probe missed but the confirming one answered");
                 }
             } else {
+                let now = crate::telegram::now_ms();
                 let detail = match answer {
                     Ok(s) => format!("its health address answered HTTP {s}"),
                     Err(e) => match e.kind {
@@ -313,10 +477,18 @@ pub fn spawn_health(stt_url: &str, health: Arc<SttHealth>) {
                 misses += 1;
                 // One failed run is not an outage yet: the hub's path to the server drops
                 // requests in bursts while the server itself is fine.
-                if h.note_failed(crate::telegram::now_ms(), &detail) {
+                if h.note_failed(now, &detail) {
                     eprintln!(
                         "stt: the speech server's /health did not answer for {misses} probes; outage opened"
                     );
+                } else if h.beat_fresh(now) {
+                    // The host itself says the server answers: this miss is about the hub's path,
+                    // not the server, and only the first of a run gets its own line.
+                    if misses == 1 {
+                        eprintln!(
+                            "stt: /health missed but the PC that runs the server says it is up; a path hint only"
+                        );
+                    }
                 } else if !h.is_down() {
                     eprintln!("stt: /health missed {misses} probe(s) in a row; not an outage yet");
                 }
@@ -806,50 +978,129 @@ mod tests {
         assert_eq!(h.down_detail(), None);
     }
 
+    /// One step of a synthetic timeline, all times in seconds from a fixed base. `Stalled` stands
+    /// for the hub itself being too busy to run its probe round on time: the round after a stall
+    /// starts with an unmeasured gap behind it.
+    #[derive(Clone, Copy, Debug)]
+    enum Ev {
+        Fail(i64),
+        Ok(i64),
+        Beat(i64, i64, bool), // client id, at, up?
+        Stalled(i64),
+    }
+
     #[test]
-    fn an_outage_needs_three_failed_probes_spanning_two_minutes() {
-        // (probe events as (seconds from base, probe answered?), whether an outage stands at the
-        // end, and the offset in seconds it starts at when one does)
+    fn an_outage_needs_nine_minutes_of_probe_misses_or_a_down_beat() {
+        use Ev::*;
+        // (events in order, whether an outage stands at the end, and the offset in seconds it
+        // starts at when one does)
         for (events, open_at_end, since_s) in [
-            // Three failed rounds over two minutes: an outage, starting at the first miss.
-            (&[(0, false), (80, false), (160, false)][..], true, Some(0)),
-            // A probe that answers before the threshold ends the run: never an outage.
-            (&[(0, false), (80, false), (140, true)], false, None),
-            // Misses too close together do not span two minutes; the fourth one crosses it.
+            // Three failed probe rounds spanning nine minutes: an outage from the first miss.
+            (&[Fail(0), Fail(270), Fail(540)][..], true, Some(0)),
+            // Misses only spanning three minutes: the old two-minute bar is gone, this never opens.
+            (&[Fail(0), Fail(80), Fail(160)][..], false, None),
+            // The hosting machine keeps saying up: probe misses over nine and a half minutes are
+            // path hints forever and never an outage.
             (
-                &[(0, false), (30, false), (60, false), (125, false)][..],
-                true,
-                Some(0),
-            ),
-            // Alternating misses and answers: no run ever reaches the threshold.
-            (
-                &[(0, false), (10, true), (20, false), (30, true), (40, false)][..],
+                &[
+                    Beat(1, 0, true),
+                    Fail(60),
+                    Fail(120),
+                    Fail(180),
+                    Fail(240),
+                    Fail(300),
+                    Fail(360),
+                    Fail(420),
+                    Fail(480),
+                    Fail(540),
+                ][..],
                 false,
                 None,
             ),
+            // The same beats go stale at nine minutes: the run then spans nine and opens, no earlier
+            // than the last heartbeat seen.
+            (
+                &[
+                    Beat(1, 0, true),
+                    Fail(60),
+                    Fail(120),
+                    Fail(180),
+                    Fail(240),
+                    Fail(300),
+                    Fail(360),
+                    Fail(420),
+                    Fail(480),
+                    Fail(540),
+                    Fail(600),
+                ][..],
+                true,
+                Some(60),
+            ),
+            // A down heartbeat opens an outage at once; a probe that gets through does not end it
+            // while the beat is fresh; an up beat ends it.
+            (
+                &[Beat(1, 0, false), Ok(30), Beat(1, 60, true)][..],
+                false,
+                None,
+            ),
+            // Any fresh up beat wins over a down one from another machine.
+            (&[Beat(1, 0, false), Beat(2, 0, true)][..], false, None),
+            // A lone down beat ends once it is stale: the probe decides again and closes it.
+            (&[Beat(1, 0, false), Ok(600)][..], false, None),
             // After a recovery a new run counts from zero: it opens at its own first miss.
             (
                 &[
-                    (0, false),
-                    (80, false),
-                    (160, false),
-                    (200, true),
-                    (240, false),
-                    (320, false),
-                    (400, false),
+                    Fail(0),
+                    Fail(270),
+                    Fail(540),
+                    Ok(600),
+                    Fail(660),
+                    Fail(930),
+                    Fail(1200),
                 ][..],
                 true,
-                Some(240),
+                Some(660),
+            ),
+            // The hub was too busy to run on time: a round starting eleven minutes late does not
+            // stretch the run across what was never measured — nothing opens.
+            (
+                &[Fail(0), Fail(60), Stalled(720), Fail(720), Fail(780)][..],
+                false,
+                None,
+            ),
+            // After such a stall real silence still counts: rounds that ran on time spanning nine
+            // minutes open an outage from where measuring resumed.
+            (
+                &[
+                    Fail(0),
+                    Fail(60),
+                    Stalled(720),
+                    Fail(720),
+                    Fail(780),
+                    Fail(840),
+                    Fail(900),
+                    Fail(960),
+                    Fail(1020),
+                    Fail(1080),
+                    Fail(1140),
+                    Fail(1200),
+                    Fail(1260),
+                ][..],
+                true,
+                Some(720),
             ),
         ] {
             let h = SttHealth::default();
             let base = 1_763_000_000_000;
-            for (sec, ok) in events {
-                let at = base + i64::from(*sec) * 1_000;
-                if *ok {
-                    h.note_ok(at);
-                } else {
-                    h.note_failed(at, "its health address does not answer");
+            for ev in events {
+                let at = |sec: i64| base + sec * 1_000;
+                match *ev {
+                    Fail(sec) => {
+                        h.note_failed(at(sec), "its health address does not answer");
+                    }
+                    Ok(sec) => h.note_ok(at(sec)),
+                    Beat(client, sec, up) => h.note_beat(client, at(sec), up, None),
+                    Stalled(sec) => h.note_unmeasured_gap(at(sec)),
                 }
             }
             assert_eq!(h.is_down(), open_at_end, "{events:?}");
@@ -863,17 +1114,44 @@ mod tests {
         let h = SttHealth::default();
         let base = 1_763_000_000_000;
         assert!(
-            !h.note_failed(base, "d") && !h.note_failed(base + 80_000, "d"),
+            !h.note_failed(base, "d") && !h.note_failed(base + 270_000, "d"),
             "below the threshold is not an opening"
         );
         assert!(
-            h.note_failed(base + 160_000, "d"),
-            "the third miss spanning two minutes opens it"
+            h.note_failed(base + 540_000, "d"),
+            "the third miss spanning nine minutes opens it"
         );
         assert!(
-            !h.note_failed(base + 240_000, "d"),
+            !h.note_failed(base + 600_000, "d"),
             "already open: no second opening"
         );
+        // A down heartbeat opens an outage at once and keeps its start through a fresh beat's run;
+        // the probe reaching the server does not end it while that beat stands.
+        let h = SttHealth::default();
+        let base = 1_763_000_000_000;
+        assert!(
+            h.note_beat(1, base, false, Some("nothing answers on the port any more")),
+            "a down heartbeat opens an outage at once"
+        );
+        assert_eq!(h.down_since_ms(), Some(base));
+        assert_eq!(
+            h.down_detail().as_deref(),
+            Some("nothing answers on the port any more")
+        );
+        assert!(
+            !h.note_failed(base + 60_000, "d"),
+            "the fresh down heartbeat has already decided"
+        );
+        h.note_ok(base + 60_000);
+        assert!(
+            h.is_down(),
+            "the host still says down: reaching the server from outside does not end it"
+        );
+        assert!(
+            !h.note_beat(1, base + 120_000, true, None),
+            "an up heartbeat closes it without opening anything"
+        );
+        assert!(!h.is_down());
     }
 
     #[test]

@@ -2882,8 +2882,9 @@ impl Bridge {
                 self.on_ask(client, &id, &text, &options).await;
             }
             Upstream::TelegramAskDone { id, text } => self.on_ask_done(&id, &text).await,
-            // Household questions are answered where the line is kept, and the voice frames go
-            // to the voice and speaker bridges; none of them reaches this one.
+            // Household questions are answered where the line is kept, the voice frames go to the
+            // voice and speaker bridges, and a speech heartbeat is noted by the lines themselves;
+            // none of them reaches this one.
             Upstream::Peer { .. }
             | Upstream::VoiceAck(_)
             | Upstream::VoiceStatus { .. }
@@ -2901,7 +2902,8 @@ impl Bridge {
             | Upstream::Ix { .. }
             | Upstream::PersonEnsure { .. }
             | Upstream::RoutePin { .. }
-            | Upstream::TgAdmin { .. } => {}
+            | Upstream::TgAdmin { .. }
+            | Upstream::SpeechBeat { .. } => {}
         }
     }
 
