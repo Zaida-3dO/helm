@@ -21,6 +21,11 @@
 //! routing decision ([`approve::on_telegram`]): the ask goes to the place the person is — their
 //! own Telegram chat, a voice conversation, a stated away, or last seen over Telegram — and at
 //! the keys in Helm it waits for its card there instead. Never to both.
+//!
+//! With the person's queue switch on, an away alert and a waiting prompt's buttons do not reach
+//! the phone at once either: each becomes one row in that person's ledger ([`crate::tg_ledger`]),
+//! which their Telegram chat decides like everything else headed for them. Switched off, all of
+//! it goes up as before.
 
 use crate::approve;
 use crate::client::{LineHandle, LineState};
@@ -575,6 +580,106 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     );
 }
 
+/// The channel that keeps this person's phone behind their Telegram chat, if any: the first
+/// linked channel that is theirs and has the queue switch on.
+fn gate_channel<'a>(chans: &'a [Channel], person: &str) -> Option<&'a Channel> {
+    chans.iter().find(|c| c.policy.gate && c.person == person)
+}
+
+/// An away alert for a person whose queue switch is on: it waits in their ledger as one row, and
+/// their Telegram chat (or the fallback) carries it out; nothing goes up the line here, and the
+/// hourly cap on what may enter the queue applies to it too. `false` when nothing was queued —
+/// the next look offers the alert again.
+fn queue_alert(db: &Database, ch: &Channel, text: &str, now: i64) -> bool {
+    if !INTAKE.take(now) {
+        return false;
+    }
+    let wrote = db
+        .write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: "",
+                    from_title: "Helm, while you were away",
+                    kind: tg_ledger::Kind::Alert,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                now,
+            )
+        })
+        .is_ok();
+    if !wrote {
+        log::warn!("relay: an away alert could not be queued for the person's Telegram chat");
+    }
+    wrote
+}
+
+/// The buttons of a fresh ask or Allow card. For a person whose queue switch is on they wait in
+/// their ledger as one approval row — handed to their Telegram chat at once, and sent unfiltered
+/// after a minute if nobody decided — instead of going up the line; off, they go up as today.
+/// `false` when nothing went out: the caller puts the question back so the next look asks afresh.
+fn ask_out(
+    db: &Database,
+    chans: &[Channel],
+    line: &LineHandle,
+    person: &str,
+    id: &str,
+    text: &str,
+    options: &[String],
+) -> bool {
+    if let Some(ch) = gate_channel(chans, person) {
+        return db
+            .write(|tx| {
+                tg_ledger::insert(
+                    tx,
+                    &tg_ledger::NewRow {
+                        profile_id: &ch.profile_id,
+                        from_chat_id: "",
+                        from_title: "Helm",
+                        kind: tg_ledger::Kind::Approval,
+                        text,
+                        options,
+                        ask_id: Some(id),
+                    },
+                    helm_core::now_ms(),
+                )
+            })
+            .is_ok();
+    }
+    line.telegram_ask(person, id, text, options)
+}
+
+/// Buttons an ask no longer needs. If its row never left the ledger — it settled before it ever
+/// reached the phone — the row just closes quietly and nothing goes up the line; anything the
+/// phone has seen is taken down as always.
+fn tell_done(db: &Database, line: &LineHandle, person: &str, id: &str, note: &str) {
+    let open = db
+        .snapshot(|tx| tg_ledger::by_ask_id(tx, id))
+        .ok()
+        .flatten()
+        .filter(|r| r.state == tg_ledger::State::Pending);
+    if let Some(row) = open {
+        if let Err(e) = db.write(|tx| {
+            tg_ledger::decide(
+                tx,
+                &row.id,
+                tg_ledger::State::Dropped,
+                None,
+                Some("settled before it reached the phone"),
+                None,
+                helm_core::now_ms(),
+            )
+        }) {
+            log::warn!("relay: a settled Telegram ask could not close its queued row: {e}");
+        }
+        return;
+    }
+    line.telegram_ask_done(person, id, note);
+}
+
 /// What one look found. Every row and request carries the profile it belongs to, so each
 /// person's phone gets only their own chats' alerts and asks.
 struct Look {
@@ -851,24 +956,25 @@ pub fn watch_away(
                         .asks
                         .step(waiting, helm_core::now_ms(), approve::new_id);
                     for (id, person, text, options) in step.ask {
-                        if !line.telegram_ask(&person, &id, &text, &options) {
+                        if !ask_out(&db, &found.channels, &line, &person, &id, &text, &options) {
                             sink.asks.unsent(&id);
                         }
                     }
                     for (id, person, note) in step.done {
-                        line.telegram_ask_done(&person, &id, &note);
+                        tell_done(&db, &line, &person, &id, &note);
                     }
                     if let Some(consent) = &found.consent {
                         let step = sink
                             .asks
                             .step_consent(consent, &found.settled, approve::new_id);
                         for (id, person, text, options) in step.ask {
-                            if !line.telegram_ask(&person, &id, &text, &options) {
+                            if !ask_out(&db, &found.channels, &line, &person, &id, &text, &options)
+                            {
                                 sink.asks.unsent(&id);
                             }
                         }
                         for (id, person, note) in step.done {
-                            line.telegram_ask_done(&person, &id, &note);
+                            tell_done(&db, &line, &person, &id, &note);
                         }
                     }
                 }
@@ -940,15 +1046,22 @@ pub fn watch_away(
                     .cloned()
                     .collect();
                 // With the line down, wait for it: what arrives meanwhile is alerted once it
-                // is back.
-                if !online {
+                // is back. A queued alert does not wait: its row goes when the person's Telegram
+                // chat decides it or the fallback sends it, and both handle a down line.
+                if !online && !ch.policy.gate {
                     continue;
                 }
                 if let Some(alert) = a.step(&mine, ch.tg_chat.as_deref()) {
-                    // Alerts share the chats' hourly cap; one not sent is tried again next look.
-                    if BUDGET.take(helm_core::now_ms())
+                    if ch.policy.gate {
+                        // One row in the person's queue instead of one message up the line; one
+                        // not queued is offered again next look.
+                        if queue_alert(&db, ch, &alert.text, helm_core::now_ms()) {
+                            a.sent(alert.keys);
+                        }
+                    } else if BUDGET.take(helm_core::now_ms())
                         && line.telegram_notify(&ch.person, &alert.text)
                     {
+                        // Alerts share the chats' hourly cap; one not sent is tried again next look.
                         let (rt2, text, ch2) = (rt.clone(), alert.text.clone(), ch.clone());
                         let _ = tokio::task::spawn_blocking(move || {
                             record_sent(Some(&rt2), &ch2, "Helm, while you were away", &text, None)
@@ -1041,5 +1154,102 @@ mod tests {
             assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
             assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
         }
+    }
+
+    /// One person's channel for these checks, with the queue switch as asked.
+    fn chan(dir: &Path, profile: &str, person: &str, gate: bool) -> Channel {
+        let mut policy = telegram::PolicyFile::default();
+        policy.gate = gate;
+        Channel {
+            profile_id: profile.into(),
+            person: person.into(),
+            paths: crate::people::telegram_paths(dir, profile),
+            policy,
+            tg_chat: None,
+        }
+    }
+
+    #[test]
+    fn alerts_and_approval_asks_join_the_queue_and_nothing_goes_up_the_line() {
+        use AttentionKind::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        reg.initializer("relay", tg_ledger::init);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        // A line that is up, so any frame that does go up can be seen in `rx`.
+        let (line, mut rx) = LineHandle::detached_for_tests();
+        line.set_online_for_tests();
+
+        // Away: the alert becomes one ledger row and is not offered again.
+        let gated = chan(dir.path(), "p", "pe", true);
+        let mut a = Away::default();
+        assert!(
+            a.step(&[], Some("tg")).is_none(),
+            "going away records what waits"
+        );
+        let alert = a
+            .step(&[row("c1", Unread, "Docs", "Finished a reply")], Some("tg"))
+            .unwrap();
+        assert!(queue_alert(&db, &gated, &alert.text, 100), "queued");
+        a.sent(alert.keys);
+        let rows = db
+            .snapshot(|tx| tg_ledger::rows(tx, "p", &[tg_ledger::State::Pending]))
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the alert is one row, not a message");
+        assert_eq!(rows[0].kind, tg_ledger::Kind::Alert);
+        assert_eq!(rows[0].from_title, "Helm, while you were away");
+        assert!(
+            a.step(&[row("c1", Unread, "Docs", "Finished a reply")], Some("tg"))
+                .is_none(),
+            "the alert went into the queue once"
+        );
+
+        // A fresh approval ask of that person waits there too: its row carries the question and
+        // the buttons.
+        let opts = vec!["Allow".to_owned(), "Deny".to_owned()];
+        assert!(ask_out(
+            &db,
+            &[gated.clone()],
+            &line,
+            "pe",
+            "a-1",
+            "Docs needs your approval.",
+            &opts
+        ));
+        let ask_row = db
+            .snapshot(|tx| tg_ledger::by_ask_id(tx, "a-1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ask_row.kind, tg_ledger::Kind::Approval);
+        assert_eq!(ask_row.options, opts);
+        assert_eq!(ask_row.state, tg_ledger::State::Pending);
+        assert!(rx.try_recv().is_err(), "the gate keeps the phone quiet");
+
+        // Settled before it reached the phone: its row closes quietly and nothing goes up.
+        tell_done(&db, &line, "pe", "a-1", "No longer waiting.");
+        assert_eq!(
+            db.snapshot(|tx| tg_ledger::state_of(tx, &ask_row.id))
+                .unwrap(),
+            Some(tg_ledger::State::Dropped),
+            "the queued row is dropped with its reason"
+        );
+        assert!(rx.try_recv().is_err(), "nothing to take down on the phone");
+
+        // Switch off: exactly today's path — buttons up, and their taking-down too.
+        let off = chan(dir.path(), "q", "qq", false);
+        assert!(ask_out(
+            &db,
+            &[off],
+            &line,
+            "qq",
+            "a-2",
+            "Docs needs your approval.",
+            &opts
+        ));
+        let (_l, frame) = rx.try_recv().unwrap();
+        assert_eq!(frame["type"], "telegram_ask");
+        tell_done(&db, &line, "qq", "a-2", "Answered in Helm.");
+        let (_l, frame) = rx.try_recv().unwrap();
+        assert_eq!(frame["type"], "telegram_ask_done");
     }
 }
