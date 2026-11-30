@@ -125,8 +125,10 @@ class HelmSpeakerAgent(ConversationEntity):
         # with no hub there is nobody to ask: home control stops offering the
         # ask_helm tool and the prompt stops mentioning it
         control = HomeControl(backend, dry=dry, ask_helm=has_hub)
-        ctx = await self._ctx(backend, device_id, runtime["history"].setdefault(key, []))
+        ctx = {}
         try:
+            ctx = await self._ctx(backend, device_id,
+                                  runtime["history"].setdefault(key, []))
             result = await agent_core.run_turn(
                 cfg, runtime["transport"], control, ctx, text,
                 tags=self._tags(), clock=time.time)
@@ -143,8 +145,15 @@ class HelmSpeakerAgent(ConversationEntity):
             record_kind = "escalated"
             api = runtime.get("api")
             if api is not None:
-                hub_detail = await self._escalate(api, device_id,
-                                                  result.escalate_text or text, ctx)
+                try:
+                    hub_detail = await self._escalate(
+                        api, device_id, result.escalate_text or text, ctx)
+                except Exception:  # noqa: BLE001 - same rule as the turn above:
+                    # whatever breaks while asking the hub, the person still
+                    # gets the plain try-again sentence, never silence
+                    _LOGGER.exception("helm_speaker escalation %s crashed",
+                                      turn_id[:8])
+                    hub_detail = {"text": ERROR_TEXT, "kind": "error"}
                 spoken = hub_detail["text"]
             else:
                 # without a hub ask_helm is not even offered; this only catches
@@ -261,7 +270,7 @@ class HelmSpeakerAgent(ConversationEntity):
         if not room and device_id:
             device = dr.async_get(self.hass).async_get(device_id)
             if device is not None and device.area_id:
-                room = ar.async_get(self.hass).async_get_area_name(device.area_id)
+                room = self._area_name(device.area_id)
         exposed = await backend.exposed()
         areas = {}
         for area, entry in exposed.items():
@@ -332,7 +341,16 @@ class HelmSpeakerAgent(ConversationEntity):
                 tool_calls=result.tool_calls, timings=result.timings,
                 model=result.model_used, tags=result.tags)
         except Exception:  # noqa: BLE001 - recording is decoration, speech came first
-            _LOGGER.debug("could not record turn %s", turn_id[:8])
+            # a warning with the stack, not debug: a record that silently never
+            # reached the hub looks exactly like a hub with nothing to record
+            _LOGGER.warning("could not record turn %s", turn_id[:8], exc_info=True)
+
+    def _area_name(self, area_id):
+        """The display name of an area id, or None. The registry looks an area
+        up by id with async_get_area (an AreaEntry, or None for an id it no
+        longer knows); there is no name-by-id shortcut on it."""
+        area = ar.async_get(self.hass).async_get_area(area_id)
+        return area.name if area is not None else None
 
     def _room_facts(self, device_id):
         """The area the asking satellite sits in, and a plain snapshot of the
@@ -340,16 +358,21 @@ class HelmSpeakerAgent(ConversationEntity):
         satellite has no area."""
         area_name = None
         area_id = None
-        if device_id:
-            device = dr.async_get(self.hass).async_get(device_id)
-            if device is not None and device.area_id:
-                area_id = device.area_id
-                area_name = ar.async_get(self.hass).async_get_area_name(area_id)
         people = None
         occupied = None
-        if area_id:
-            people = self._people_in_area(area_id)
-            occupied = self._area_occupied(area_id)
+        try:
+            if device_id:
+                device = dr.async_get(self.hass).async_get(device_id)
+                if device is not None and device.area_id:
+                    area_id = device.area_id
+                    area_name = self._area_name(area_id)
+            if area_id:
+                people = self._people_in_area(area_id)
+                occupied = self._area_occupied(area_id)
+        except Exception:  # noqa: BLE001 - room facts only decorate a turn:
+            # a broken lookup must not stop the question or its record
+            _LOGGER.warning("helm_speaker could not read the room facts",
+                            exc_info=True)
         return area_name, build_presence(area=area_name, people=people,
                                          occupied=occupied)
 
