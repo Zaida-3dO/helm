@@ -43,7 +43,8 @@
         "data": {
           "edit_profile": "Profile to edit",
           "make_active": "Which profile answers (keep changes nothing)",
-          "control_dry": "Dry run: say what would change, change nothing"
+          "control_dry": "Dry run: say what would change, change nothing",
+          "auto_route": "Pick the model by itself: Flash while Strata is loaded, the small model (thinking off) while it is not"
         }
       },
       "model": {

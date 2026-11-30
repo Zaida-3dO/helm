@@ -29,6 +29,17 @@ CONF_TIMEOUT_S = "timeout_s"
 PROFILES = ("path_a", "path_b")
 CONF_PROFILE = "profile"
 
+# The nothing-loaded route (route.py): before each turn the small model or
+# Flash is picked from whether Strata has its model loaded. On unless switched
+# off in the options screen.
+CONF_AUTO_ROUTE = "auto_route"
+
+# The GPU wrapper's lease is opened through the RESTful command Home Assistant
+# already carries (its bearer token lives in secrets.yaml, never in this
+# component): rest_command.gpu_lease_open in the voice_warmup package.
+GPU_LEASE_SERVICE = ("rest_command", "gpu_lease_open")
+LEASE_REPEAT_S = 20  # a lease is idempotent per holder; do not ask more often
+
 # House tools describe what they would do and change nothing while this
 # option is on. Off by default: the speaker is meant to work the lights.
 CONF_DRY = "control_dry"

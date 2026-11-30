@@ -27,7 +27,7 @@ import json
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 try:  # inside the package (Home Assistant) or a test package
@@ -243,6 +243,71 @@ def _forceable(text, ctx):
     return (_names_house_item(text, ctx)
             and bool(toks & _HOUSE_OTHER_WORDS))
 
+# --------------------------------------------------------------------------
+# "the lights" with no room named: the speaker's own room is meant. The prompt
+# asks the model to say target "here"; a small model often writes the room's
+# NAME instead, which would switch every light there on. So when the sentence
+# itself names no room and no particular light, a light call aimed at the
+# asking room is turned back into "here" before it runs, and the house tool
+# picks the room's main light (see homecontrol).
+
+_GENERIC_LIGHT_NAMES = frozenset("light lights lamp lamps lighting".split())
+_ROOM_FILLER = frozenset("room the and lights light".split())
+_ALL_TOKENS = frozenset("all every each".split())
+
+
+def _room_words(ctx):
+    """Distinguishing words of the asking room's names ('home', 'office')."""
+    words = set()
+    for key in ("area", "room"):
+        for word in _norm_words((ctx or {}).get(key) or "").split():
+            if len(word) >= 3 and word not in _ROOM_FILLER:
+                words.add(word)
+    return words
+
+
+def _names_a_particular_light(text, ctx):
+    """An exposed area or light name inside the sentence - except the bare
+    generic ones: a room whose main light is simply called 'Lights' must not
+    make every 'turn on the lights' look as if a light was named."""
+    t = _norm_words(text)
+    for area, entry in ((ctx or {}).get("areas") or {}).items():
+        entry = entry or {}
+        for word in [area] + list(entry.get("lights") or []):
+            name = _norm_words(word)
+            if len(name) >= 3 and name not in _GENERIC_LIGHT_NAMES and name in t:
+                return True
+    return False
+
+
+def _room_unnamed(text, ctx):
+    """True when the sentence says nothing of which room or light is meant."""
+    if _names_a_particular_light(text, ctx):
+        return False
+    return not (set(_WORD_RE.findall(str(text).lower())) & _room_words(ctx))
+
+
+def _inferred_light_args(name, args, text, ctx):
+    """The light call as it should run: a call aimed at the asking room by
+    name, from a sentence that never named a room, becomes target "here"
+    ("all lights here" when the sentence said all/every)."""
+    if name != "light" or not isinstance(args, dict):
+        return args
+    ctx = ctx or {}
+    asking = {_norm_words(x) for x in (ctx.get("area"), ctx.get("room")) if x}
+    if not asking:
+        return args
+    target = _norm_words(args.get("target") or "")
+    words = [w for w in target.split() if w not in _GENERIC_LIGHT_NAMES
+             and w not in ("the", "all", "my", "our")]
+    if " ".join(words) not in asking:
+        return args
+    if not _room_unnamed(text, ctx):
+        return args
+    said_all = bool(set(_WORD_RE.findall(str(text).lower())) & _ALL_TOKENS)
+    return dict(args, target="all lights here" if said_all else "here")
+
+
 # The tool the model uses to hand a personal or long request to Helm. This
 # module answers it itself; the house-control tools come from homecontrol.
 ASK_HELM_SCHEMA = {
@@ -278,7 +343,7 @@ Rules:
 - "The [room] lights" means every light of that room: one call for the room, never one bulb at a time.
 - Jokes and small talk: answer briefly yourself; never say you cannot.
 - What chores or plants are due: call home_status. It reads only: never mark anything done by voice.
-- If no room is named in a request, use the asking room.
+- If no room or light is named ("turn on the lights"), use the asking room: target "here".
 - If a tool fails or has notes, say in one short sentence what worked and which devices could not."""
 
 # Only added when an ask_helm tool was actually handed to the model; with no
@@ -316,6 +381,14 @@ class Config:
     max_tool_rounds: int = 4
     escalate_url: str = None
     escalate_model: str = None
+    # The second endpoint's own request settings. Left unset (None) the retry
+    # reuses the main endpoint's key, headers, body and timeout, as the first
+    # benchmark did; the route that hands a small model's turn to Flash sets
+    # them, because Flash needs its own priority header and thinking switch.
+    escalate_api_key: str = None
+    escalate_extra_headers: dict = None
+    escalate_extra_body: dict = None
+    escalate_timeout_s: float = None
     record_text: bool = True
 
 
@@ -335,6 +408,22 @@ class TurnResult:
                                    # was sent back once with the tool forced
     guard_blocked: bool = False    # what we spoke was replaced or joined by
                                    # our own honest failure words
+
+
+def escalation_lane(cfg):
+    """The Config the escalation endpoint is called with: the same settings,
+    with whichever of key, headers, body and timeout the escalation side sets
+    for itself swapped in. A lane that sets nothing reuses the main one."""
+    changes = {}
+    if cfg.escalate_api_key is not None:
+        changes["api_key"] = cfg.escalate_api_key
+    if cfg.escalate_extra_headers is not None:
+        changes["extra_headers"] = dict(cfg.escalate_extra_headers)
+    if cfg.escalate_extra_body is not None:
+        changes["extra_body"] = dict(cfg.escalate_extra_body)
+    if cfg.escalate_timeout_s is not None:
+        changes["timeout_s"] = float(cfg.escalate_timeout_s)
+    return replace(cfg, **changes) if changes else cfg
 
 
 # --------------------------------------------------------------------------
@@ -727,6 +816,10 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
         if isinstance(fn, dict) and isinstance(fn.get("name"), str):
             known_names.add(fn["name"])
 
+    setter = getattr(tools, "set_asking_room", None)
+    if callable(setter):
+        setter((ctx or {}).get("area"), (ctx or {}).get("room"))
+
     t_prompt = time.monotonic()
     system_text = build_context(ctx, cfg, clock)
     rules = SYSTEM_PROMPT + ("\n" + ASK_HELM_RULE if ask_enabled else "")
@@ -765,7 +858,7 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
                 else KIND_ERROR)
         return result(kind, sentence, model_used=used)
 
-    async def attempt(url, model_name, guarded=True):
+    async def attempt(url, model_name, guarded=True, lane=cfg):
         """Work one endpoint until it answers or dies. Returns a state dict:
         answer | escalate | empty | unreliable | rounds | guard_none |
         offline | timeout | error. ``guarded`` is False for the escalation
@@ -848,7 +941,7 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
             return {"state": "guard_none"}
 
         for round_no in range(int(cfg.max_tool_rounds) + 1):
-            resp = await _chat(cfg, transport, url, msgs, schemas, model_name,
+            resp = await _chat(lane, transport, url, msgs, schemas, model_name,
                                timings, force_tools=force_tools)
             force_tools = False
             dead = (resp["state"] if resp["state"] in ("offline", "timeout")
@@ -946,7 +1039,8 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
                 else:
                     t_tool = time.monotonic()
                     try:
-                        outcome = await tools.execute(name, args)
+                        outcome = await tools.execute(
+                            name, _inferred_light_args(name, args, text, ctx))
                     except Exception:
                         # a raising tool is a bug in our house code; the turn
                         # must still survive and speak a plain sentence
@@ -1012,7 +1106,8 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
     # benchmark's "the 4B gets it wrong, Flash picks it up" case.
     if cfg.escalate_url:
         fb_name = cfg.escalate_model or cfg.model_name
-        state = await attempt(cfg.escalate_url, fb_name, guarded=False)
+        state = await attempt(cfg.escalate_url, fb_name, guarded=False,
+                              lane=escalation_lane(cfg))
         if state["state"] == "answer":
             return result(KIND_ANSWER, state["reply"], model_used="escalate",
                           empty_final=bool(state.get("empty_final")))

@@ -694,6 +694,167 @@ class RoomTurnEndToEnd(unittest.TestCase):
         self.assertFalse(result.guard_reprompt or result.guard_blocked)
 
 
+# The real Home office as Home Assistant lists it for voice: one light named
+# after the room, a curtain light and the Horizon strip. The other rooms cover
+# each way "main" can show (a bare "Lights", a "<Room> lights", only extras).
+OFFICE_HOUSE = {
+    "Home office": {"lights": [("Home office", "light.ho_main"),
+                               ("Home office Lights - Curtains", "light.ho_curt"),
+                               ("Horizon Lights", "light.horizon")],
+                    "climates": [("Office Radiator", "climate.ho_rad")]},
+    "Bedroom": {"lights": [("Lights", "light.bed_main"),
+                           ("Bedroom Lights - Curtain", "light.bed_curt"),
+                           ("Bedside Globes", "light.globes"),
+                           ("Stars", "light.stars")],
+                "climates": []},
+    "Living Room": {"lights": [("Living room lights", "light.lr_main"),
+                               ("Living room Lights - Curtain", "light.lr_curt"),
+                               ("TV Backlight", "light.tv"),
+                               ("Corner wall light", "light.corner")],
+                    "climates": []},
+    "Laundry room": {"lights": [("Laundry room Light", "light.laundry")],
+                     "climates": []},
+    "Store": {"lights": [("Horizon store", "light.store_strip")], "climates": []},
+    "Garage": {"lights": [("Corner strip", "light.g_strip"),
+                          ("Bench strip", "light.g_bench")], "climates": []},
+    "Hallway": {"lights": [], "climates": []},
+    "Kitchen": {"lights": [("Kitchen lights", "light.k_main"),
+                           ("Kitchen lights - Ambience", "light.k_amb")],
+                "climates": []},
+    "Study": {"lights": [("Study", "light.study_a"),
+                         ("Study lights", "light.study_b")], "climates": []},
+}
+
+
+def run_here(args_list, area="Home office", room=None, dry=True,
+             exposed=None):
+    backend = FakeBackend(OFFICE_HOUSE if exposed is None else exposed, {})
+    control = homecontrol.HomeControl(backend, dry=dry)
+    control.set_asking_room(area, room)
+
+    async def go():
+        return [await control.execute(name, a) for name, a in args_list]
+    return asyncio.run(go()), backend
+
+
+def _would_lights(result):
+    return sorted(result["would_call"][0]["data"]["entity_id"])
+
+
+class LightsHereTest(unittest.TestCase):
+    """"Turn on the lights" with no room named: the speaker's own room, and
+    its one clear main light - asked back only when there is none to pick."""
+
+    def test_main_light_wins_over_curtain_and_horizon_lights(self):
+        for target in ("here", "lights", "the lights", "this room", "",
+                       "main light", "the main lights", "light"):
+            with self.subTest(target):
+                r, _ = run_here([("light", {"target": target, "action": "on"})])
+                self.assertTrue(r[0]["ok"], r)
+                self.assertEqual(_would_lights(r[0]), ["light.ho_main"])
+
+    def test_every_room_shows_its_main_light(self):
+        table = [("Home office", "light.ho_main"),
+                 ("Bedroom", "light.bed_main"),          # a bare "Lights"
+                 ("Living Room", "light.lr_main"),       # "<Room> lights"
+                 ("Laundry room", "light.laundry"),      # the only light there
+                 ("Kitchen", "light.k_main")]            # ambient beside it
+        for area, want in table:
+            with self.subTest(area):
+                r, _ = run_here([("light", {"target": "here", "action": "off"})],
+                                area=area)
+                self.assertTrue(r[0]["ok"], r)
+                self.assertEqual(_would_lights(r[0]), [want])
+
+    def test_all_the_lights_means_every_light_in_this_room(self):
+        for target in ("all lights here", "all the lights", "all", "every light"):
+            with self.subTest(target):
+                r, _ = run_here([("light", {"target": target, "action": "off"})])
+                self.assertEqual(_would_lights(r[0]),
+                                 ["light.ho_curt", "light.ho_main",
+                                  "light.horizon"])
+
+    def test_status_reads_the_whole_room(self):
+        r, _ = run_here([("light", {"target": "here", "action": "status"})])
+        self.assertTrue(r[0]["ok"])
+        self.assertTrue(r[0]["text"].startswith("0 of 3 on"), r[0]["text"])
+
+    def test_brightness_goes_to_the_main_light_only(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on",
+                                    "brightness_pct": 40})])
+        call = r[0]["would_call"][0]
+        self.assertEqual(call["data"]["entity_id"], ["light.ho_main"])
+        self.assertEqual(call["data"]["brightness"], 102)
+
+    def test_only_extras_in_the_room_asks_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Garage")
+        self.assertFalse(r[0]["ok"])
+        self.assertEqual(r[0]["error"], "Which lights?")
+        self.assertEqual(r[0]["candidates"], ["Bench strip", "Corner strip"])
+
+    def test_several_mains_ask_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Study")
+        self.assertFalse(r[0]["ok"])
+        self.assertEqual(r[0]["error"], "Which lights?")
+        self.assertEqual(r[0]["candidates"], ["Study", "Study lights"])
+
+    def test_a_room_with_no_lights_asks_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Hallway")
+        self.assertFalse(r[0]["ok"])
+        self.assertIn("no lights in the Hallway", r[0]["error"])
+        self.assertTrue(r[0]["error"].endswith("Which lights?"))
+        self.assertIn("Kitchen", r[0]["candidates"])
+
+    def test_one_odd_named_light_is_still_the_only_light(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Store")
+        self.assertEqual(_would_lights(r[0]), ["light.store_strip"])
+
+    def test_nothing_known_about_the_room_asks_which_room(self):
+        r, b = run_here([("light", {"target": "here", "action": "on"})],
+                        area=None)
+        self.assertFalse(r[0]["ok"])
+        self.assertTrue(r[0]["error"].endswith("Which room?"))
+        self.assertEqual(b.service_calls, [])
+
+    def test_the_room_label_stands_in_when_the_area_is_unknown(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area=None, room="Kitchen")
+        self.assertEqual(_would_lights(r[0]), ["light.k_main"])
+
+    def test_a_named_room_or_light_is_untouched(self):
+        # the rule only fills in a MISSING room: an explicit plural room word
+        # still means every light of it, an exact name still wins
+        r, _ = run_here([("light", {"target": "the home office lights",
+                                    "action": "on"})])
+        self.assertEqual(_would_lights(r[0]),
+                         ["light.ho_curt", "light.ho_main", "light.horizon"])
+        r, _ = run_here([("light", {"target": "Horizon Lights", "action": "on"})])
+        self.assertEqual(_would_lights(r[0]), ["light.horizon"])
+        r, _ = run_here([("light", {"target": "kitchen", "action": "on"})])
+        self.assertEqual(_would_lights(r[0]), ["light.k_amb", "light.k_main"])
+
+    def test_real_run_calls_the_service_for_the_main_light_alone(self):
+        r, b = run_here([("light", {"target": "here", "action": "on"})],
+                        dry=False)
+        self.assertTrue(r[0]["ok"])
+        self.assertEqual(b.service_calls, [("light", "turn_on",
+                                            {"entity_id": ["light.ho_main"]})])
+
+    def test_heating_and_room_reads_take_here_too(self):
+        r, _ = run_here([("climate", {"target": "here", "action": "status"}),
+                         ("home_state", {"target": "here"})])
+        self.assertTrue(r[0]["ok"], r)
+        self.assertIn("Office Radiator", r[0]["text"])
+        self.assertTrue(r[1]["ok"], r)
+        r, _ = run_here([("climate", {"target": "here", "action": "status"})],
+                        area=None)
+        self.assertFalse(r[0]["ok"])
+
+
 class HouseFeedBackend(FakeBackend):
     """The fake house plus a scripted chores/plants feed read."""
 

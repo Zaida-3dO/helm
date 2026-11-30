@@ -25,6 +25,7 @@ from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from . import AiohttpTransport
 from .const import (
+    CONF_AUTO_ROUTE,
     CONF_DRY,
     CONF_EXTRA_BODY,
     CONF_EXTRA_HEADERS,
@@ -206,11 +207,14 @@ class HelmSpeakerOptionsFlow(OptionsFlow):
             vol.Optional("make_active", default="keep"):
                 vol.In(["keep", *PROFILES]),
             vol.Optional(CONF_DRY, default=bool(options.get(CONF_DRY))): bool,
+            vol.Optional(CONF_AUTO_ROUTE,
+                         default=bool(options.get(CONF_AUTO_ROUTE, True))): bool,
         })
         if user_input is None:
             return self.async_show_form(step_id="init", data_schema=schema)
         self._picked = user_input["edit_profile"]
         self._dry = bool(user_input.get(CONF_DRY))
+        self._auto_route = bool(user_input.get(CONF_AUTO_ROUTE, True))
         self._active = user_input.get("make_active") or "keep"
         return await self.async_step_model()
 
@@ -243,6 +247,7 @@ class HelmSpeakerOptionsFlow(OptionsFlow):
         stored[picked] = updated          # the profile actually on screen
         options["profiles"] = stored
         options[CONF_DRY] = self._dry
+        options[CONF_AUTO_ROUTE] = getattr(self, "_auto_route", True)
         if getattr(self, "_active", "keep") != "keep":
             options[CONF_PROFILE] = self._active  # else active stays put
         return self.async_create_entry(title="", data=options)

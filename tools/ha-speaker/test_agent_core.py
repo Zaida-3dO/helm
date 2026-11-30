@@ -773,6 +773,133 @@ class HomeControlGateTest(unittest.TestCase):
                     ["http://main/v1/chat/completions"] * 2)
 
 
+OFFICE_CTX = {
+    "now": "2026-11-30 09:00", "room": "Home office", "area": "Home office",
+    "areas": {
+        "Home office": {"lights": ["Home office", "Home office Lights - Curtains",
+                                   "Horizon Lights"], "climates": []},
+        "Kitchen": {"lights": ["Kitchen lights"], "climates": []},
+        "Bedroom": {"lights": ["Lights"], "climates": []},
+    },
+}
+
+
+class VagueLightTest(unittest.TestCase):
+    """A sentence that names no room or light means the speaker's own room.
+    The model is asked to say target "here"; when it writes the room's NAME
+    instead, the call is turned back into "here" so the house tool picks the
+    room's main light rather than every light in it."""
+
+    def infer(self, text, args, ctx=OFFICE_CTX):
+        return agent_core._inferred_light_args("light", args, text, ctx)
+
+    def test_a_room_name_from_an_unnamed_sentence_becomes_here(self):
+        for text in ("turn on the lights", "turn off the lights", "lights on",
+                     "dim the lights to forty percent", "turn on the light",
+                     "make the lights red"):
+            for target in ("Home office", "home office lights", "the Home office"):
+                with self.subTest("%s -> %s" % (text, target)):
+                    got = self.infer(text, {"target": target, "action": "on"})
+                    self.assertEqual(got["target"], "here")
+
+    def test_all_or_every_keeps_the_whole_room(self):
+        got = self.infer("turn off all the lights",
+                         {"target": "Home office", "action": "off"})
+        self.assertEqual(got["target"], "all lights here")
+
+    def test_a_named_room_or_light_is_never_rewritten(self):
+        table = [
+            ("turn on the home office lights", {"target": "Home office"}),
+            ("turn on the office lights", {"target": "Home office"}),
+            ("turn on the horizon lights", {"target": "Horizon Lights"}),
+            ("turn on the kitchen lights", {"target": "Kitchen"}),
+            ("switch the curtains light on", {"target": "Home office Lights - Curtains"}),
+        ]
+        for text, args in table:
+            with self.subTest(text):
+                args = dict(args, action="on")
+                self.assertEqual(self.infer(text, args), args)
+
+    def test_a_room_whose_main_light_is_just_called_lights(self):
+        ctx = dict(OFFICE_CTX, room="Bedroom", area="Bedroom")
+        got = self.infer("turn on the lights",
+                         {"target": "Bedroom", "action": "on"}, ctx)
+        self.assertEqual(got["target"], "here")  # 'Lights' is not a name said
+
+    def test_no_known_room_leaves_the_call_alone(self):
+        ctx = dict(OFFICE_CTX, room=None, area=None)
+        args = {"target": "Kitchen", "action": "on"}
+        self.assertEqual(self.infer("turn on the lights", args, ctx), args)
+
+    def test_other_tools_and_other_targets_pass_through(self):
+        args = {"target": "Home office", "action": "set", "temperature": 21}
+        self.assertEqual(agent_core._inferred_light_args(
+            "climate", args, "turn on the lights", OFFICE_CTX), args)
+        args = {"target": "Kitchen", "action": "on"}
+        self.assertEqual(self.infer("turn on the lights", args), args)
+
+    def test_the_tool_learns_where_the_speaker_sits_before_the_call(self):
+        seen = []
+
+        class Tools(FakeTools):
+            def set_asking_room(self, area, room):
+                seen.append((area, room))
+        cfg = Config(model_url="http://main/v1/chat/completions", model_name="m")
+        transport = FakeTransport([
+            msg_tool([{"id": "1", "name": "light",
+                       "args": '{"target": "Home office", "action": "on"}'}]),
+            msg_text("The lights are on.")])
+        tools = Tools(outcomes=[{"ok": True, "text": "turned on"}])
+        asyncio.run(agent_core.run_turn(cfg, transport, tools, OFFICE_CTX,
+                                        "turn on the lights",
+                                        clock=lambda: 0.0))
+        self.assertEqual(seen, [("Home office", "Home office")])
+        # the model said the room's name; the house tool was told "here"
+        self.assertEqual(tools.calls, [("light", {"target": "here",
+                                                  "action": "on"})])
+
+    def test_end_to_end_with_the_house_tools_only_the_main_light_moves(self):
+        import homecontrol
+
+        class Backend:
+            def __init__(self):
+                self.calls = []
+
+            async def exposed(self):
+                return {"Home office": {"lights": [
+                    ("Home office", "light.ho_main"),
+                    ("Home office Lights - Curtains", "light.ho_curt"),
+                    ("Horizon Lights", "light.horizon")], "climates": []}}
+
+            async def states(self, ids):
+                return {}
+
+            async def call_service(self, domain, service, data):
+                self.calls.append((domain, service, dict(data)))
+
+        cfg = Config(model_url="http://main/v1/chat/completions", model_name="m")
+        # a model that writes the room name, and (a second run) one that
+        # follows the prompt and writes "here": the same single light
+        for target in ("Home office", "here"):
+            with self.subTest(target):
+                backend = Backend()
+                control = homecontrol.HomeControl(backend, ask_helm=False)
+                transport = FakeTransport([
+                    msg_tool([{"id": "1", "name": "light", "args": json.dumps(
+                        {"target": target, "action": "on"})}]),
+                    msg_text("The office light is on.")])
+                result = asyncio.run(agent_core.run_turn(
+                    cfg, transport, control, OFFICE_CTX, "turn on the lights",
+                    clock=lambda: 0.0))
+                self.assertEqual(result.kind, agent_core.KIND_ANSWER)
+                self.assertTrue(result.tool_calls[0]["ok"])
+                self.assertEqual(backend.calls, [
+                    ("light", "turn_on", {"entity_id": ["light.ho_main"]})])
+
+    def test_the_prompt_says_here(self):
+        self.assertIn('target "here"', agent_core.SYSTEM_PROMPT)
+
+
 class PromptSizeTest(unittest.TestCase):
     def test_system_prompt_under_250_tokens(self):
         self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 250)
