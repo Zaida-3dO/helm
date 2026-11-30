@@ -1160,8 +1160,9 @@ pub(crate) fn open_repair_chat(
 /// Bring one outage report to a repair chat (blocking). A fresh chat always carries the task.
 /// When the newest open chat of the service is untouched and idle, it is not sent the task again:
 /// the fresh chat chains onto it as its roll-over successor instead, so the old chat becomes its
-/// history and only the fresh one stays open. A chat the service's errand is still busy in keeps
-/// today's behaviour: the report goes into it as a message, no new chat. And when the newest open
+/// history and only the fresh one stays open. A chat the service's errand is still busy in — a
+/// turn running, or a job its worker still runs behind every query's back — keeps today's
+/// behaviour: the report goes into it as a message, no new chat. And when the newest open
 /// one belongs to the person, the fresh chat opens plainly next to it. Untouched older duplicates
 /// are collapsed into one chain and put away either way (a touched or busy duplicate is left
 /// alone). A touched or busy chat is never chained, reused or archived. `Ok` is the chat's id and
@@ -1177,7 +1178,13 @@ pub(crate) fn alert_repair(
     let latest_untouched = listed
         .first()
         .is_some_and(|id| repair_untouched(c, &title, id));
-    let busy_reuse = latest_untouched && !repair_chain_ready(c, &title, listed.first().unwrap());
+    // What makes the newest chat too busy to take a chain: not ready for a roll-over by every
+    // query, or a job its live worker still runs, which no query can see. Either way the report
+    // is restated inside it rather than chained over it.
+    let head_busy = listed
+        .first()
+        .is_some_and(|id| !repair_chain_ready(c, &title, id) || c.rt.holds_live_work(id));
+    let busy_reuse = latest_untouched && head_busy;
     let (id, reused) = if busy_reuse {
         // The same outage is already being worked there: restate the task inside it.
         let target = listed.first().cloned().unwrap();
@@ -1200,7 +1207,7 @@ pub(crate) fn alert_repair(
         (target, true)
     } else {
         let id = open_repair_chat(c, o, now, kind)?;
-        if latest_untouched && repair_chain_ready(c, &title, listed.first().unwrap()) {
+        if latest_untouched && !head_busy {
             // The fresh chat chains onto the untouched idle one, which archives with it. Older
             // duplicates of the family collapse among themselves under the tidy-up below: only
             // chats not in a stack yet take part, so an already-chained head is left as it is.
@@ -1228,7 +1235,13 @@ fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
         .iter()
         .rev()
         .filter(|id| {
-            id.as_str() != keep && repair_unchained_open(c, id) && repair_chain_ready(c, title, id)
+            // A chat holding a live background job or subagent is not chain-ready either: the
+            // queries below cannot see what only the live worker knows, so ask it directly. Such
+            // a chat stays out of the stack and open.
+            id.as_str() != keep
+                && repair_unchained_open(c, id)
+                && repair_chain_ready(c, title, id)
+                && !c.rt.holds_live_work(id)
         })
         .cloned()
         .collect();
@@ -1434,7 +1447,10 @@ enum Quiet {
 /// transcript belongs to the new chain now, not to us. A background job the worker itself still
 /// runs counts as a hold: only the live actor knows about it. Each look adds nothing; when
 /// nothing holds the chat any more it is archived and only then gets its transcript line. Past
-/// `limit` the chat is left as it is, and the next report tidies it.
+/// `limit` the chat is left as it is, and the next report tidies it. Each look takes `serial` —
+/// the same lock the outage reports and recoveries of a service are handled under — so a chain
+/// made between two reads cannot get our "put away" line dropped into its middle; the lock goes
+/// back before each wait.
 pub(crate) async fn archive_when_quiet(
     c: Ctx,
     chat: String,
@@ -1442,9 +1458,14 @@ pub(crate) async fn archive_when_quiet(
     stood_down_at: i64,
     every: Duration,
     limit: Duration,
+    serial: Arc<tokio::sync::Mutex<()>>,
 ) {
     let began = std::time::Instant::now();
     loop {
+        // One look must not interleave with a report or a stand-down for this service: it reads
+        // several rows and then writes, and a chain made in between would end up with our
+        // "put away" line in its middle. The lock goes back before the wait below.
+        let _gate = serial.lock().await;
         let (c2, id, t) = (c.clone(), chat.clone(), title.clone());
         let looked = tokio::task::spawn_blocking(move || {
             // At the very top: if the chat was put away or chained under a fresh one while we
@@ -1542,6 +1563,7 @@ pub(crate) async fn archive_when_quiet(
             );
             return;
         }
+        drop(_gate); // never hold the service's serial through the wait
         tokio::time::sleep(every).await;
     }
 }
@@ -2047,8 +2069,9 @@ pub struct ChatSink {
     waved_off: Mutex<HashMap<String, i64>>,
     /// Keeps one service's report handling in order: the local health look, the hourly gate and
     /// the search for that service's repair chat must not interleave with its recovery (which
-    /// clears the gate and stands chats down).
-    repair_serial: tokio::sync::Mutex<()>,
+    /// clears the gate and stands chats down), nor with the quiet watcher's looks (which put a
+    /// stood-down chat away). Shared as an `Arc` so the watcher holds the same lock.
+    repair_serial: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// A path the worker can be started in: without Windows' verbatim prefix.
@@ -2074,7 +2097,7 @@ impl ChatSink {
             watching: Mutex::new(HashMap::new()),
             repair: Mutex::new(HashMap::new()),
             waved_off: Mutex::new(HashMap::new()),
-            repair_serial: tokio::sync::Mutex::new(()),
+            repair_serial: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -2564,6 +2587,7 @@ impl TelegramSink for ChatSink {
                         stood_down_at,
                         REPAIR_QUIET_POLL,
                         REPAIR_QUIET_MAX,
+                        self.repair_serial.clone(),
                     ));
                 }
                 Err(e) => log::warn!(

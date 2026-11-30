@@ -369,6 +369,161 @@ impl helm_chats::runtime::Spawner for NoWorker {
     }
 }
 
+// ------------------------------------------------------------------ scripted live workers
+
+/// A worker for tests that must show what only a live actor knows: it starts like a real one
+/// but never acts on its own — the test speaks every event, turn by turn. Such a chat can
+/// settle a delivered task, keep its worker up idle in the background, and hold a job there
+/// that no database row reflects.
+struct LiveWorker {
+    cmds: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    out: tokio::sync::mpsc::Sender<helm_workers::WorkerOutput>,
+}
+
+impl LiveWorker {
+    async fn expect(&mut self, kind: &str) -> Value {
+        loop {
+            let c = tokio::time::timeout(std::time::Duration::from_secs(45), self.cmds.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {kind} command in time"))
+                .expect("worker channel open");
+            if c["type"] == kind {
+                return c;
+            }
+        }
+    }
+
+    async fn emit(&self, v: Value) {
+        let m = match v {
+            Value::Object(m) => m,
+            _ => panic!("worker events are objects"),
+        };
+        self.out
+            .send(helm_workers::WorkerOutput::Record(m))
+            .await
+            .expect("the actor is still listening");
+    }
+
+    async fn respond(&self, cmd: &Value, data: Value) {
+        self.emit(json!({
+            "type": "response", "id": cmd["id"], "command": cmd["type"],
+            "success": true, "data": data
+        }))
+        .await;
+    }
+
+    /// Walk one delivered task to its end: the start-up handshake, the prompt acknowledged and
+    /// echoed back, one short answer, and the settle. The chat is idle again once it lands,
+    /// with its worker left running behind that.
+    async fn run_turn(&mut self, mid: &str) {
+        let g = self.expect("get_state").await;
+        self.respond(
+            &g,
+            json!({"capabilities": {"withdraw": true, "deliverNow": true, "stopTool": true, "compact": true},
+                   "models": [{"id": "fake-model", "name": "Fake"}]}),
+        )
+        .await;
+        let p = self.expect("prompt").await;
+        let sid = p["submissionId"].as_str().unwrap_or_default().to_owned();
+        self.respond(&p, json!({"submissionId": &sid, "state": "accepted"}))
+            .await;
+        self.emit(json!({"type": "message_end", "message": {"id": &sid, "role": "user", "content": [], "status": "complete", "submissionId": &sid}}))
+            .await;
+        self.emit(json!({"type": "agent_start"})).await;
+        self.emit(json!({"type": "message_start", "message": {"id": mid, "role": "assistant", "content": []}}))
+            .await;
+        self.emit(json!({"type": "message_end", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": "on it"}], "status": "complete"}}))
+            .await;
+        self.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+    }
+
+    /// Say a background job is running: exactly what `holds_live_work` then sees, and what no
+    /// query in the sink can see on its own.
+    async fn start_job(&self) {
+        self.emit(json!({
+            "type": "background_tasks",
+            "tasks": [{
+                "id": "bg-1", "title": "a long build", "command": "npm run build",
+                "kind": "shell", "startedAt": 1,
+            }],
+        }))
+        .await;
+    }
+}
+
+struct QuietLink {
+    cmds: tokio::sync::mpsc::UnboundedSender<Value>,
+}
+
+impl helm_chats::runtime::WorkerLink for QuietLink {
+    fn send(&self, command: &Value) -> bool {
+        self.cmds.send(command.clone()).is_ok()
+    }
+    fn terminate(&self) {}
+}
+
+/// Starts scripted workers and hands each to the test, in order of dispatch.
+#[derive(Default)]
+struct LiveSpawner {
+    started: Mutex<Vec<LiveWorker>>,
+}
+
+impl helm_chats::runtime::Spawner for LiveSpawner {
+    fn spawn(
+        &self,
+        _req: &helm_chats::runtime::SpawnRequest,
+    ) -> Result<helm_chats::runtime::Spawned, String> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (otx, orx) = tokio::sync::mpsc::channel(256);
+        self.started.lock().unwrap().push(LiveWorker {
+            cmds: rx,
+            out: otx.clone(),
+        });
+        Ok((Arc::new(QuietLink { cmds: tx }), orx))
+    }
+}
+
+/// The worker of the next dispatch, once its actor has started it.
+async fn next_worker(sp: &LiveSpawner) -> LiveWorker {
+    for _ in 0..600 {
+        if let Some(w) = sp.started.lock().unwrap().pop() {
+            return w;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the worker never started");
+}
+
+/// Wait until the live actor of `chat` knows a background job is running.
+async fn until_holds_job(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        if e.ctx.rt.holds_live_work(chat) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the live actor never learned about the job");
+}
+
+/// Wait until the database says the chat is idle again after a settled turn.
+async fn until_idle(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        let status: String =
+            e.db.snapshot(|tx| {
+                tx.query_row("SELECT status FROM chats WHERE id = ?1", [chat], |r| {
+                    r.get(0)
+                })
+            })
+            .unwrap_or_default();
+        if status == "idle" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the chat never went idle after its turn settled");
+}
+
 /// The ops the sink calls: chat_create writes a real chat; the rest are recorded.
 struct FakeOps {
     db: Arc<Database>,
@@ -442,7 +597,20 @@ struct Env {
 }
 
 fn env() -> Env {
+    build_env(Arc::new(NoWorker))
+}
+
+/// The same environment with scripted workers: for tests that need chats which really settle
+/// their turns and hold live work behind them.
+fn live_env(spawner: &Arc<LiveSpawner>) -> Env {
+    build_env(spawner.clone())
+}
+
+fn build_env(spawner: Arc<dyn helm_chats::runtime::Spawner>) -> Env {
     let dir = tempfile::tempdir().unwrap();
+    // Live actors keep their Claude session bindings under the profile folder; make it first so
+    // a scripted turn that settles can write there.
+    std::fs::create_dir_all(dir.path().join("prof")).unwrap();
     let mut reg = MigrationRegistry::new();
     helm_chats::register_migrations(&mut reg);
     helm_consent::register_migrations(&mut reg);
@@ -453,7 +621,7 @@ fn env() -> Env {
         db.clone(),
         Arc::new(helm_chats::clock::Clock::new(0)),
         Arc::new(helm_ipc::NullSink),
-        Arc::new(NoWorker),
+        spawner,
         helm_chats::RuntimeConfig {
             profile_dir: dir.path().join("prof"),
             limits: helm_chats::runtime::Limits::default(),
@@ -685,8 +853,9 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
 /// that chat becomes history and goes away — instead of opening another beside it or restating
 /// inside it. A chat the person wrote in, answered a card in, decided an approval in or renamed is
 /// never chained: a plain new chat opens next to it. A busy untouched chat takes the report as a
-/// message, as before. Untouched older duplicates are collapsed into one chain and put away, and
-/// the hourly gate still rate-limits how often any of this runs.
+/// message, as before — and so does one whose worker still runs a job that no query can see; such
+/// a chat also stays out of the tidy stack. Untouched older duplicates are collapsed into one
+/// chain and put away, and the hourly gate still rate-limits how often any of this runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_used() {
     let e = env();
@@ -1020,6 +1189,150 @@ async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_
         2,
         "the task was restated inside it"
     );
+
+    // A job the worker still runs is busy in exactly that way though no query sees it. These
+    // last cases run against an environment whose workers the test scripts itself, so a job
+    // exists precisely where one was planted and nowhere else.
+    let sp = Arc::new(LiveSpawner::default());
+    let le = live_env(&sp);
+    let lreport = |at: i64| {
+        let (c, o) = (le.ctx.clone(), down.clone());
+        async move {
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at, OutageKind::Plain))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let lrow = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        le.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+    let lcreated = || {
+        le.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, _)| op == "chat_create")
+            .count()
+    };
+    let larchived_call = |chat: &str| {
+        le.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+
+    // The first report opens the chat; its task is delivered, answered, and the worker stays up.
+    let (jobbed, _) = lreport(T0).await;
+    let mut w = next_worker(&sp).await;
+    w.run_turn("m-live-1").await;
+    until_deliveries_settled(&le, &jobbed).await;
+    until_idle(&le, &jobbed).await;
+
+    // The job lands: it changes no row, and every query still calls this chat idle.
+    w.start_job().await;
+    until_holds_job(&le, &jobbed).await;
+    let status: String = le
+        .db
+        .snapshot(|tx| {
+            tx.query_row("SELECT status FROM chats WHERE id = ?1", [&jobbed], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        status, "idle",
+        "every query calls the job-holding chat idle"
+    );
+
+    // Yet the next report restates inside it instead of chaining onto it: no second chat opens
+    // and nothing links — while every read alone says this untouched chat is ready for a chain.
+    let (same_job, reused) = lreport(T0 + REPAIR_GAP_MS).await;
+    assert!(
+        reused,
+        "an untouched chat holding a live job takes the restated task"
+    );
+    assert_eq!(same_job, jobbed);
+    assert_eq!(lcreated(), 1, "no second chat for the same errand");
+    assert_eq!(lrow(&jobbed), (None, None, None, 0), "nothing links");
+    assert_eq!(
+        subs(&le.db, &jobbed).len(),
+        2,
+        "the task was restated inside it"
+    );
+
+    // The pile-up tidy-up is the same: plain duplicates chain into one stack and go; a chat
+    // holding a live job is left out of the stack entirely — not even as a middle link.
+    for (cid, at) in [("t-a", 10), ("t-b", 20), ("t-c", 30)] {
+        sql(
+            &le.db,
+            "INSERT INTO chats(id, project_id, title, created_at, updated_at)
+             VALUES (?1, (SELECT project_id FROM chats WHERE id = ?2), 'Fix the speech-to-text service', ?3, ?3)",
+            &[&cid.to_owned(), &jobbed.clone(), &at],
+        );
+    }
+    let bsid = telegram::submission_id("test/t-b-old-task");
+    host_send(
+        &le.ctx.rt,
+        HostSend {
+            chat_id: "t-b",
+            submission_id: &bsid,
+            text: "an older duplicate's task",
+            origin: helm_chats::types::SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    let mut bw = next_worker(&sp).await;
+    bw.run_turn("m-live-2").await;
+    until_deliveries_settled(&le, "t-b").await;
+    until_idle(&le, "t-b").await;
+    bw.start_job().await;
+    until_holds_job(&le, "t-b").await;
+
+    let c2 = le.ctx.clone();
+    tokio::task::spawn_blocking(move || {
+        // Newest first, the shape `repair_chats` returns; no successor took any of them over.
+        tidy_old_repair_chats(
+            &c2,
+            "Fix the speech-to-text service",
+            &["t-c".to_owned(), "t-b".to_owned(), "t-a".to_owned()],
+            "",
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        lrow("t-a"),
+        (Some("t-a".into()), None, Some("t-c".into()), 1),
+        "the plain duplicates chained oldest to newest into one stack"
+    );
+    assert_eq!(
+        lrow("t-b"),
+        (None, None, None, 0),
+        "the chat holding the live job stays outside the stack"
+    );
+    assert!(
+        !larchived_call("t-b"),
+        "and it is left open: nothing asked for it to be put away"
+    );
+    assert!(
+        larchived_call("t-c"),
+        "the head of the plain chain goes through the normal archive"
+    );
 }
 
 /// The hub's recovery stands down its service's repair chat — and puts an untouched one away
@@ -1183,6 +1496,7 @@ async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
         helm_core::now_ms(),
         std::time::Duration::from_millis(20),
         std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
     ));
     task.await.unwrap();
     assert!(was_archived(&run), "the quiet repair chat is put away");
@@ -1249,6 +1563,7 @@ async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
         since,
         std::time::Duration::from_millis(20),
         std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
     ));
     task.await.unwrap();
     assert!(
@@ -1360,6 +1675,7 @@ async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
         since3,
         std::time::Duration::from_millis(20),
         std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
     ));
     task.await.unwrap();
     assert!(
