@@ -797,6 +797,7 @@ pub fn watch_away(
         // look while their switch is on ([`crate::tg_gate`]).
         let gate = Arc::new(Mutex::new(tg_gate::GateLoop::default()));
         let mut was_online = false;
+        let mut was_away = false;
         let mut every = tokio::time::interval(TICK);
         loop {
             every.tick().await;
@@ -823,6 +824,10 @@ pub fn watch_away(
             else {
                 continue;
             };
+            // The moment they come back to the keys is when items their Telegram chat has been
+            // holding should reach them ([`crate::tg_gate`]).
+            let came_home = was_away && !found.away;
+            was_away = found.away;
             let online = line.state() == LineState::Online;
             // A line that went away may have taken the hub's buttons with it: ask afresh.
             if online && !was_online {
@@ -881,7 +886,7 @@ pub fn watch_away(
                     line.clone(),
                     sink.clone(),
                 );
-                let (chans, away_now) = (found.channels.clone(), found.away);
+                let (chans, away_now, home_now) = (found.channels.clone(), found.away, came_home);
                 let _ = tokio::task::spawn_blocking(move || {
                     let Ok(mut g) = gate.try_lock() else { return };
                     let env = tg_gate::StepEnv {
@@ -891,6 +896,7 @@ pub fn watch_away(
                         sink: sink2,
                         channels: chans,
                         away: away_now,
+                        came_home: home_now,
                     };
                     g.step(&env, helm_core::now_ms());
                 });

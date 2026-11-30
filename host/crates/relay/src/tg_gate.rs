@@ -21,7 +21,9 @@
 //! anything nobody decided in time to the phone as it came ([`UNFILTERED`]), takes a finished
 //! batch's cost off the chat's own token limit, and clears rows that long ago went quiet. It never
 //! interrupts an exchange the person is having on their phone, and a chat that starts fresh is
-//! handed everything still open.
+//! handed everything still open. Items the chat holds for later are gathered into one digest
+//! batch ([`digest_batch_text`]) at the hour the person chose, or the moment they come back to
+//! this PC; a digest nobody decides goes to the phone as a list of what is held ([`fallback`]).
 
 use crate::channel::BATCH_MARK;
 use crate::client::{LineHandle, LineState};
@@ -29,6 +31,7 @@ use crate::notify::{self, Channel};
 use crate::sink::{self, ChatSink};
 use crate::telegram;
 use crate::tg_ledger::{self, Kind, Row, State};
+use chrono::{Local, TimeZone};
 use helm_chats::submit::{host_send, HostSend};
 use helm_chats::types::SubmissionOrigin;
 use helm_chats::ChatRuntime;
@@ -273,7 +276,8 @@ fn send_row(
                 "note": "the question was no longer open"});
         }
         if !l.telegram_ask(&ch.person, ask_id, &text, &options) {
-            sink.asks.unsent(ask_id);
+            // The question stays open: the row is still pending and the fallback will put the
+            // buttons up. Forgetting it here would only close a prompt still waiting on this PC.
             return not_sent(row);
         }
     } else if !l.telegram_notify(&ch.person, &text) {
@@ -413,16 +417,23 @@ pub(crate) struct StepEnv {
     pub channels: Vec<Channel>,
     /// Whether the person is away from this PC right now (as the away watcher sees it).
     pub away: bool,
+    /// Whether the person has just come back to this PC — away on the watcher's last look and
+    /// not now. Held items reach them at that moment, whatever their digest switch says.
+    pub came_home: bool,
 }
 
-/// The queue watcher's own state: one profile whose batch is still being worked through, and when
-/// the ledger was last cleared. One of these lives in the watcher for the whole session.
+/// The queue watcher's own state: per profile which batch and which digest run are still open,
+/// and when the ledger was last cleared. One of these lives in the watcher for the whole session.
 #[derive(Default)]
 pub(crate) struct GateLoop {
     /// Per profile: the chat a batch went into, and the tokens it had when it was submitted. Once
     /// that turn ends its cost is credited to the tag, so gate work alone never rotates the
     /// conversation.
     open_batch: HashMap<String, (String, u64)>,
+    /// Per profile: the ledger row of a digest run whose batch was handed over and still waits
+    /// to be decided. While it waits no second digest stacks onto the same items; the entry goes
+    /// when that row leaves `pending` (decided, fallen back or pruned).
+    open_digest: HashMap<String, String>,
     /// When to clear old decided rows next (0: the first look does it).
     next_prune: i64,
 }
@@ -430,8 +441,9 @@ pub(crate) struct GateLoop {
 impl GateLoop {
     /// One look over every person whose phone is kept behind their Telegram chat (blocking): take
     /// a finished batch's cost off its chat's limit, send unfiltered what nobody decided in time,
-    /// hand over what waits, and clear rows that went quiet long ago. A line that is down only
-    /// stops the unfiltered sends; the queue itself keeps working.
+    /// hand over what waits, gather held items into a digest when one is due, and clear rows that
+    /// went quiet long ago. A line that is down only stops the unfiltered sends; the queue itself
+    /// keeps working.
     pub(crate) fn step(&mut self, env: &StepEnv, now: i64) {
         let scale = test_fallback_scale(
             cfg!(debug_assertions),
@@ -443,6 +455,7 @@ impl GateLoop {
                 fallback(env, ch, now, scale);
             }
             deliver(self, env, ch, now);
+            digest_look(self, env, ch, now);
         }
         prune(self, env, now);
     }
@@ -507,6 +520,11 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
         }
     };
     for row in rows.iter().filter(|r| falls_back(r, now, scale)) {
+        if row.kind == Kind::Digest {
+            // Its text is the list of what it carried; see its own path below.
+            fallback_digest(env, ch, row, now);
+            continue;
+        }
         let text = format!(
             "{UNFILTERED} {}",
             notify::compose(&row.from_title, &row.text)
@@ -694,6 +712,255 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
         .insert(ch.profile_id.clone(), (chat, tokens));
 }
 
+// ---- digests -------------------------------------------------------------------------------
+
+/// One look at what is being held: retire a finished digest run, and start a new one when it is
+/// due — at the hour the person chose if their digest switch is on, or the moment they came back
+/// to this PC whatever that switch says.
+fn digest_look(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
+    if let Some(id) = gate.open_digest.get(&ch.profile_id).cloned() {
+        let still_open = env
+            .db
+            .snapshot(|tx| tg_ledger::state_of(tx, &id))
+            .ok()
+            .flatten()
+            == Some(State::Pending);
+        if still_open {
+            return;
+        }
+        gate.open_digest.remove(&ch.profile_id);
+    }
+    let day = ch.policy.digest.then(|| due_day(env, ch, now)).flatten();
+    if day.is_none() && !env.came_home {
+        return;
+    }
+    submit_digest(gate, env, ch, now, day.as_deref());
+}
+
+/// Has this PC's local clock reached today's digest time, with the day not stamped yet? Answers
+/// the local day a run should stamp; `None` when nothing is due.
+fn due_day(env: &StepEnv, ch: &Channel, now: i64) -> Option<String> {
+    let off = Local
+        .timestamp_millis_opt(now)
+        .single()?
+        .offset()
+        .local_minus_utc() as i64;
+    let today = tg_ledger::local_day(now, off)?;
+    let sent_today = env
+        .db
+        .snapshot(|tx| tg_ledger::digest_sent_on(tx, &ch.profile_id, &today))
+        .unwrap_or(true);
+    tg_ledger::digest_due(now, off, &ch.policy.digest_at, sent_today)
+}
+
+/// Hand the rows the person's chat has been holding over as one digest batch: a ledger row of its
+/// own, every held row tied to it so that one `send` on that row carries them all ([`mark_sent`]),
+/// and the batch message. A day name stamps the scheduled run so the same day never digests
+/// twice; a return-to-the-keys run stamps nothing. If the hand-over fails its row still waits:
+/// five minutes later it sends the held list unfiltered, so nothing is lost.
+fn submit_digest(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64, day: Option<&str>) {
+    // A digest interrupts a phone exchange no more than an ordinary batch does.
+    if let Some(tag) = ch.tg_chat.as_deref() {
+        if env.sink.exchange_open(tag) {
+            return;
+        }
+        if env
+            .db
+            .snapshot(|tx| helm_chats::finished::holds_turn(tx, tag))
+            .unwrap_or(true)
+        {
+            return;
+        }
+    }
+    let held = match env
+        .db
+        .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Held]))
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("relay: the Telegram digest could not read what was held: {e}");
+            return;
+        }
+    };
+    if held.is_empty() {
+        return;
+    }
+    let own = format!("A digest of {} held items.", held.len());
+    let ids: Vec<String> = held.iter().map(|r| r.id.clone()).collect();
+    let digest_id = match env.db.write(|tx| {
+        let id = tg_ledger::insert(
+            tx,
+            &tg_ledger::NewRow {
+                profile_id: &ch.profile_id,
+                from_chat_id: "",
+                from_title: "Helm",
+                kind: Kind::Digest,
+                text: &own,
+                options: &[],
+                ask_id: None,
+            },
+            now,
+        )?;
+        tg_ledger::link_digest(tx, &ids, &id)?;
+        Ok::<_, rusqlite::Error>(id)
+    }) {
+        Ok(id) => id,
+        Err(e) => {
+            log::warn!("relay: a Telegram digest could not open its ledger row: {e}");
+            return;
+        }
+    };
+    // This run is now the open one — even if the hand-over below fails, its row will carry the
+    // list out on the fallback.
+    gate.open_digest
+        .insert(ch.profile_id.clone(), digest_id.clone());
+    let c = match env.sink.ctx(Some(&ch.person)) {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("relay: a Telegram digest had no delivery context: {e}");
+            return;
+        }
+    };
+    if c.profile_id != ch.profile_id {
+        log::warn!("relay: a Telegram digest had no channel for its profile; its items wait");
+        return;
+    }
+    let (chat, _created) = match sink::gate_chat(&c, now) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("relay: the Telegram chat for a digest could not be opened: {e}");
+            return;
+        }
+    };
+    let presence = presence_line(
+        env.away,
+        env.sink.seen.at(&ch.profile_id),
+        helm_afk::signals::idle_secs(),
+        now,
+    );
+    let text = digest_batch_text(&held, &digest_id, &presence, &clock());
+    let sid = telegram::submission_id(&format!("tg-digest/{}/{}", ch.profile_id, digest_id));
+    if let Err(e) = host_send(
+        &c.rt,
+        HostSend {
+            chat_id: &chat,
+            submission_id: &sid,
+            text: &text,
+            origin: SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    ) {
+        log::warn!(
+            "relay: a Telegram digest could not be handed over: {}",
+            e.message
+        );
+        return;
+    }
+    if let Err(e) = env.db.write(|tx| {
+        tg_ledger::mark_delivered(tx, &[digest_id.clone()], now)?;
+        if let Some(d) = day {
+            tg_ledger::note_digest_day(tx, &ch.profile_id, d, now)?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    }) {
+        log::warn!("relay: a handed-over Telegram digest could not be marked: {e}");
+    }
+    // Its turn costs the tag no more than any other batch's.
+    let tokens = sink::chat_facts(&env.db, &chat)
+        .map(|f| f.tokens)
+        .unwrap_or(0);
+    gate.open_batch
+        .insert(ch.profile_id.clone(), (chat, tokens));
+}
+
+/// What a digest batch reads as: the same header an ordinary batch carries, then the items that
+/// were held and the one row whose single send is meant to cover them.
+pub(crate) fn digest_batch_text(
+    held: &[Row],
+    digest_id: &str,
+    presence: &str,
+    clock: &str,
+) -> String {
+    let mut out = format!(
+        "{BATCH_MARK} Not from the person. Decide every row with app_telegram_gate, then end the turn with no reply.\n\
+         Now {clock}. {presence}\n\
+         These items were held for the person today. Answer with one send on row {digest_id} \
+         covering them, and drop any that no longer matter.\n"
+    );
+    let mut n = 0usize;
+    for r in held {
+        n += 1;
+        out.push_str(&row_line(n, r));
+        out.push('\n');
+    }
+    out.trim_end().to_owned()
+}
+
+/// A digest nobody decided goes to the phone as a list of what is still held — one line per item
+/// — and every row it carried is marked with it, so nothing tells them again. If its items were
+/// each decided meanwhile the digest only closes; if the send could not go out the digest stays
+/// due and this look tries again.
+fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
+    let covered = match env
+        .db
+        .snapshot(|tx| tg_ledger::rows_in_digest(tx, row.digest_id.as_deref().unwrap_or("")))
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("relay: a Telegram digest could not read the items it carried: {e}");
+            return;
+        }
+    };
+    let open: Vec<&Row> = covered.iter().filter(|r| r.state == State::Held).collect();
+    if open.is_empty() {
+        // Everything on its list was told or dropped on the chat's own say-so already.
+        mark(
+            &env.db,
+            &row.id,
+            State::Dropped,
+            None,
+            Some("its items were each decided already"),
+            now,
+        );
+        return;
+    }
+    let mut text = format!("{UNFILTERED} Held for you today:");
+    for r in &open {
+        let from = if r.from_title.trim().is_empty() {
+            "a Helm chat"
+        } else {
+            r.from_title.trim()
+        };
+        text.push_str(&format!("\n• {from}: {}", r.flat_text()));
+    }
+    if !env.line.telegram_notify(&ch.person, &text) {
+        log::warn!("relay: a queued Telegram digest could not be sent unfiltered");
+        return;
+    }
+    let wrote = env
+        .db
+        .write(|tx| {
+            tg_ledger::decide(tx, &row.id, State::Fallback, Some(&text), None, None, now)?;
+            for r in &open {
+                tg_ledger::decide(tx, &r.id, State::Fallback, Some(&text), None, None, now)?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .is_ok();
+    if !wrote {
+        // The phone has it; the ledger still shows it open and may send it again.
+        log::warn!("relay: a sent Telegram digest could not be marked");
+    }
+    let from = if row.from_title.trim().is_empty() {
+        "Helm"
+    } else {
+        row.from_title.trim()
+    };
+    notify::record_sent(Some(&env.rt), ch, from, &text, None);
+}
+
 /// How long ago `at` was, in words a person would read: minutes within an hour, hours past it.
 fn span_text(now: i64, at: i64) -> String {
     let mins = ((now - at) / 60_000).max(0);
@@ -749,7 +1016,7 @@ fn clock() -> String {
 /// One row as the chat reads it: its number and id, what kind it is, who it came from, what it
 /// says (in one line), and a question's option labels.
 fn row_line(n: usize, r: &Row) -> String {
-    let flat = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = r.flat_text();
     let from = if r.from_title.trim().is_empty() {
         "a Helm chat"
     } else {
@@ -1088,6 +1355,25 @@ mod tests {
              Carried over from the previous Telegram chat — decide these too:\n\
              2. id a1 · approval from \"a Helm chat\": Waiting for an approval · options: Allow\n\
              3. id d1 · digest from \"Helm\": Three things today"
+        );
+
+        // A digest batch: the same header, a line saying one send must cover the list, then the
+        // held rows numbered as always.
+        let got = digest_batch_text(
+            &[fresh_message.clone(), alert.clone()],
+            "dg9",
+            "The person is at this PC.",
+            "18:05",
+        );
+        assert_eq!(
+            got,
+            "[Helm · Telegram gate] Not from the person. Decide every row with \
+             app_telegram_gate, then end the turn with no reply.\n\
+             Now 18:05. The person is at this PC.\n\
+             These items were held for the person today. Answer with one send on row dg9 \
+             covering them, and drop any that no longer matter.\n\
+             1. id m1 · message from \"Report chat\": The build passed. Pushing it now.\n\
+             2. id l1 · alert from \"Helm\": While you're away: • Docs needs you"
         );
 
         // Where the person is, in words: away, at the keys, idle at the keys, and unknown.

@@ -141,6 +141,13 @@ pub(crate) struct Row {
     pub digest_id: Option<String>,
 }
 
+impl Row {
+    /// Its text collapsed onto one line, for listing it in a message.
+    pub(crate) fn flat_text(&self) -> String {
+        self.text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
 /// The inputs for a new pending row.
 pub(crate) struct NewRow<'a> {
     pub profile_id: &'a str,
@@ -275,6 +282,21 @@ pub(crate) fn decide(
     )? > 0)
 }
 
+/// One row's current state; `None` when no row has that id (gone or pruned).
+pub(crate) fn state_of(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<State>> {
+    let found = tx
+        .query_row("SELECT state FROM tg_gate_rows WHERE id = ?1", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    found
+        .map(|s| {
+            State::parse(&s)
+                .ok_or_else(|| rusqlite::Error::Execution(format!("unknown gate row state {s}")))
+        })
+        .transpose()
+}
+
 /// The open row for a waiting question, by its hub id.
 pub(crate) fn by_ask_id(tx: &Transaction<'_>, ask_id: &str) -> rusqlite::Result<Option<Row>> {
     tx.query_row(
@@ -355,6 +377,45 @@ pub(crate) const FALLBACK_MESSAGE_MS: i64 = 300_000;
 pub(crate) const FALLBACK_ASK_MS: i64 = 60_000;
 /// Decided rows stay in the ledger this long, so the Telegram chat can look back.
 pub(crate) const KEEP_DAYS_MS: i64 = 30 * 86_400_000;
+
+/// The local calendar day ("YYYY-MM-DD") `now_ms` falls on under a clock set `offset_secs` from
+/// UTC.
+pub(crate) fn local_day(now_ms: i64, offset_secs: i64) -> Option<String> {
+    let secs = now_ms.div_euclid(1000).checked_add(offset_secs)?;
+    chrono::DateTime::from_timestamp(secs, 0).map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+/// Is the daily digest due? `now_ms` under a clock set `offset_secs` from UTC, with the chosen
+/// time `at` ("HH:MM", local): due once the day reaches it and one has not run that day
+/// (`sent_today`). Answers the local day to stamp when a run is due — `None` when it is not yet
+/// due, already ran, or the setting does not read as a time. A bad time is never due.
+pub(crate) fn digest_due(
+    now_ms: i64,
+    offset_secs: i64,
+    at: &str,
+    sent_today: bool,
+) -> Option<String> {
+    if sent_today {
+        return None;
+    }
+    let (h, m) = parse_at(at)?;
+    let secs = now_ms.div_euclid(1000).checked_add(offset_secs)?;
+    if secs.rem_euclid(86_400) / 60 < i64::from(h * 60 + m) {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(secs, 0).map(|d| d.format("%Y-%m-%d").to_string())
+}
+
+/// A configured "HH:MM" as (hours, minutes), two digits each; anything else is no time at all.
+fn parse_at(at: &str) -> Option<(u32, u32)> {
+    let (h, m) = at.split_once(':')?;
+    let two_digits = |p: &str| p.len() == 2 && p.as_bytes().iter().all(u8::is_ascii_digit);
+    if !two_digits(h) || !two_digits(m) {
+        return None;
+    }
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h <= 23 && m <= 59).then_some((h, m))
+}
 
 /// Time to hand over a batch? A question or approval jumps the wait; otherwise it is due once
 /// the oldest undelivered row has waited [`FLUSH_AFTER_MS`].
@@ -469,9 +530,7 @@ mod tests {
             open.iter().map(|r| r.created_at).collect::<Vec<_>>(),
             vec![102, 103, 104]
         );
-        let marked = db
-            .snapshot(|tx| rows(tx, "p", &[State::Pending]))
-            .unwrap();
+        let marked = db.snapshot(|tx| rows(tx, "p", &[State::Pending])).unwrap();
         assert_eq!(
             (marked[0].delivered_at, marked[1].delivered_at),
             (Some(110), Some(110)),
@@ -570,6 +629,46 @@ mod tests {
         assert!(!db
             .snapshot(|tx| digest_sent_on(tx, "other", "2026-11-30"))
             .unwrap());
+
+        // Due-time (pure): 18:00 local, once per local day, and a broken time never. The instants
+        // are built by their *local* reading of one chosen midnight plus hours and minutes.
+        let day0: i64 = 20_000 * 86_400;
+        let at_case = |at: &str, hour: i64, min: i64, off: i64| {
+            digest_due(
+                (day0 + hour * 3_600 + min * 60 - off) * 1_000,
+                off,
+                at,
+                false,
+            )
+        };
+        let the_day = local_day(day0 * 1_000, 0).unwrap();
+        assert_eq!(at_case("18:00", 17, 59, 0), None);
+        assert_eq!(
+            at_case("18:00", 18, 0, 0).as_deref(),
+            Some(the_day.as_str())
+        );
+        assert_eq!(
+            at_case("18:00", 23, 59, 0).as_deref(),
+            Some(the_day.as_str())
+        );
+        // An east clock reaches the same local time from an earlier instant...
+        assert_eq!(
+            at_case("18:00", 16, 0, 7_200).as_deref(),
+            Some(the_day.as_str())
+        );
+        // ...and a west clock's late evening belongs to the day before.
+        let west_at = digest_due((day0 + 30 * 60) * 1_000, -7_200, "18:00", false);
+        let prev_day = local_day((day0 + 30 * 60) * 1_000, -7_200).unwrap();
+        assert_eq!(west_at.as_deref(), Some(prev_day.as_str()));
+        assert_ne!(
+            prev_day, the_day,
+            "the west clock is a day behind at that instant"
+        );
+        // Already run that day: no second run. Times the settings could not hold are never due.
+        assert!(digest_due((day0 + 19 * 3_600) * 1_000, 0, "18:00", true).is_none());
+        for bad in ["25:00", "18:60", "8:00", "18:00x", "morning"] {
+            assert_eq!(at_case(bad, 23, 59, 0), None, "{bad} is no time");
+        }
 
         // Prune: old decided rows go, open ones stay.
         let (old_done, old_open) = db

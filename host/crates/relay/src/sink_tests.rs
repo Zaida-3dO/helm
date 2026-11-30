@@ -616,6 +616,8 @@ fn build_env(spawner: Arc<dyn helm_chats::runtime::Spawner>) -> Env {
     helm_consent::register_migrations(&mut reg);
     helm_profiles::register_migrations(&mut reg);
     helm_devices::register_migrations(&mut reg);
+    // The gate ledger rides along: a delivery reads it for items held for the person.
+    reg.initializer("relay", crate::tg_ledger::init);
     let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
     let rt = ChatRuntime::new(
         db.clone(),
@@ -2539,6 +2541,42 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
         },
     )
     .unwrap();
+    // Two items the person's Telegram chat has been holding: both travel with their own message.
+    let pid = e.ctx.profile_id.clone();
+    let held_ids: Vec<String> =
+        e.db.write(|tx| {
+            let mut v = Vec::new();
+            for (from, text) in [
+                ("Report chat", "Deploy finished.\nPushing it now."),
+                ("", "A question waits outside."),
+            ] {
+                let id = crate::tg_ledger::insert(
+                    tx,
+                    &crate::tg_ledger::NewRow {
+                        profile_id: &pid,
+                        from_chat_id: "c9",
+                        from_title: from,
+                        kind: crate::tg_ledger::Kind::Message,
+                        text,
+                        options: &[],
+                        ask_id: None,
+                    },
+                    10,
+                )?;
+                crate::tg_ledger::decide(
+                    tx,
+                    &id,
+                    crate::tg_ledger::State::Held,
+                    None,
+                    Some("for later"),
+                    None,
+                    20,
+                )?;
+                v.push(id);
+            }
+            Ok::<_, rusqlite::Error>(v)
+        })
+        .unwrap();
     sink.deliver(msg("m1", "hello")).await.unwrap();
     let create = e
         .ops
@@ -2553,6 +2591,25 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
     assert_eq!(create.get("effort").and_then(Value::as_str), Some("low"));
     let tag = telegram::load_tag(&e.ctx.tag_path).unwrap();
     assert_eq!(subs(&e.db, &tag.chat_id)[0].1, "telegram");
+    // The held items arrived as one flattened line each in the delivered text — and closed.
+    let shown = &subs(&e.db, &tag.chat_id)[0].4;
+    assert!(
+        shown.contains("Held for you: from Report chat: Deploy finished. Pushing it now."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Held for you: from a Helm chat: A question waits outside."),
+        "{shown}"
+    );
+    let told =
+        e.db.snapshot(|tx| crate::tg_ledger::rows(tx, &pid, &[crate::tg_ledger::State::Sent]))
+            .unwrap();
+    assert_eq!(told.len(), held_ids.len());
+    assert!(
+        told.iter()
+            .all(|r| r.reason.as_deref() == Some("told with the person's next message")),
+        "{told:?}"
+    );
     sink.stop(None).await;
     let calls = e.ops.calls.lock().unwrap().clone();
     assert!(
@@ -2560,6 +2617,102 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             .iter()
             .any(|(o, a)| o == "chat_stop" && a["chatId"] == json!(tag.chat_id)),
         "{calls:?}"
+    );
+}
+
+/// The queue watcher's own walk over the ledger: what waits is handed to the person's Telegram
+/// chat once, as one batch; that row is not offered again on a later look, and a row the chat has
+/// put aside for the digest never joins one at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
+    let e = env();
+    let sink = Arc::new(wired_sink(&e));
+    sink.attach_ops(e.ops.clone());
+    let (line, _rx) = crate::client::LineHandle::detached_for_tests();
+    let ch = crate::notify::Channel {
+        tg_chat: None,
+        person: String::new(),
+        profile_id: e.ctx.profile_id.clone(),
+        paths: crate::people::telegram_paths(&e.dir.path().join("prof"), &e.ctx.profile_id),
+        // Gate on; the digest time of 18:00 local never falls near these instants.
+        policy: telegram::PolicyFile::default(),
+    };
+    let pid = ch.profile_id.clone();
+    let st = || crate::tg_gate::StepEnv {
+        rt: e.ctx.rt.clone(),
+        db: e.db.clone(),
+        line: line.clone(),
+        sink: sink.clone(),
+        channels: vec![ch.clone()],
+        away: false,
+        came_home: false,
+    };
+    let waiting = |profile: &str, from: &str, text: &str, at: i64| {
+        e.db.write(|tx| {
+            crate::tg_ledger::insert(
+                tx,
+                &crate::tg_ledger::NewRow {
+                    profile_id: profile,
+                    from_chat_id: "c1",
+                    from_title: from,
+                    kind: crate::tg_ledger::Kind::Message,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                at,
+            )
+        })
+        .unwrap()
+    };
+
+    // One message waiting from the first second: not yet due, then handed over at 31 s.
+    let id1 = waiting(&pid, "Report chat", "The build passed.", 1_000);
+    let mut g = crate::tg_gate::GateLoop::default();
+    g.step(&st(), 10_000);
+    assert!(
+        telegram::load_tag(&e.ctx.tag_path).is_none(),
+        "ten seconds is not the wait out"
+    );
+    g.step(&st(), 31_000);
+    let tag =
+        telegram::load_tag(&e.ctx.tag_path).expect("the batch opens the person's Telegram chat");
+    let listed = subs(&e.db, &tag.chat_id);
+    assert_eq!(listed.len(), 1, "one batch message for the queue");
+    assert!(
+        listed[0].4.contains(crate::channel::BATCH_MARK),
+        "{}",
+        listed[0].4
+    );
+    assert!(listed[0].4.contains(&id1), "{}", listed[0].4);
+    assert_eq!(
+        e.db.snapshot(|tx| crate::tg_ledger::undelivered(tx, &pid))
+            .unwrap()
+            .len(),
+        0,
+        "the row is marked as handed over"
+    );
+
+    // A second message arrives and the chat decides to hold it for later; the first was already
+    // handed over. Neither is on a batch of its own.
+    let id2 = waiting(&pid, "", "Tests are green.", 31_000);
+    assert!(e
+        .db
+        .write(|tx| crate::tg_ledger::decide(
+            tx,
+            &id2,
+            crate::tg_ledger::State::Held,
+            None,
+            Some("for later"),
+            None,
+            40_000
+        ))
+        .unwrap());
+    g.step(&st(), 120_000);
+    assert_eq!(
+        subs(&e.db, &tag.chat_id).len(),
+        1,
+        "a handed-over row and a held row are not offered again"
     );
 }
 

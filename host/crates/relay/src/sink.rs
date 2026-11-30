@@ -46,6 +46,7 @@ use crate::client::{
 };
 use crate::exec::AppExecutor;
 use crate::telegram::{self, ChatFacts, ChatPort, TagPolicy, TELEGRAM_ORIGIN};
+use crate::tg_ledger;
 use helm_chats::submit::{
     host_send, host_send_with_attachments, HostFile, HostImage, HostSend, FILE_REFUSED,
     IMAGE_REFUSED,
@@ -1689,6 +1690,19 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     }
     let sent = telegram::load_sent(&c.sent_path);
     let mut text = telegram::delivered_text(&msg.text, msg.age_minutes, &sent);
+    // Whatever this person's Telegram chat has been holding for later is told to them with their
+    // own message: one line each. The rows are closed only once the send below lands.
+    let held: Vec<tg_ledger::Row> =
+        c.db.snapshot(|tx| tg_ledger::rows(tx, &c.profile_id, &[tg_ledger::State::Held]))
+            .unwrap_or_default();
+    for r in &held {
+        let from = if r.from_title.trim().is_empty() {
+            "a Helm chat"
+        } else {
+            r.from_title.trim()
+        };
+        text.push_str(&format!("\nHeld for you: from {from}: {}", r.flat_text()));
+    }
     // The chat opened without the model or effort saved for it: say so in the chat, where the
     // agent and the user can see it.
     if let Some(why) = &ignored {
@@ -1756,6 +1770,27 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
             Ok(_) => {
                 if !sent.is_empty() && telegram::clear_sent(&c.sent_path).is_err() {
                     log::warn!("relay: the notes of alerts sent could not be cleared");
+                }
+                // Told with this message, so nothing carries them again.
+                if !held.is_empty()
+                    && c.db
+                        .write(|tx| {
+                            for r in &held {
+                                tg_ledger::decide(
+                                    tx,
+                                    &r.id,
+                                    tg_ledger::State::Sent,
+                                    None,
+                                    Some("told with the person's next message"),
+                                    None,
+                                    now,
+                                )?;
+                            }
+                            Ok::<_, rusqlite::Error>(())
+                        })
+                        .is_err()
+                {
+                    log::warn!("relay: items told with a Telegram message could not be closed");
                 }
                 return Ok(Placed::Sent {
                     chat,
