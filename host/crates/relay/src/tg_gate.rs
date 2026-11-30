@@ -15,13 +15,26 @@
 //! A send that could not go out (the line is down) leaves the row pending for the fallback. A
 //! question whose buttons no longer wait is marked `dropped` "no longer open". Rows already
 //! decided answer "not open" and change nothing.
+//!
+//! Handing the queue over is [`GateLoop::step`], run from the away watcher a few times a minute:
+//! it lists what waits in one message to the person's Telegram chat ([`batch_text`]), sends
+//! anything nobody decided in time to the phone as it came ([`UNFILTERED`]), takes a finished
+//! batch's cost off the chat's own token limit, and clears rows that long ago went quiet. It never
+//! interrupts an exchange the person is having on their phone, and a chat that starts fresh is
+//! handed everything still open.
 
-use crate::client::LineHandle;
-use crate::notify;
-use crate::sink::ChatSink;
+use crate::channel::BATCH_MARK;
+use crate::client::{LineHandle, LineState};
+use crate::notify::{self, Channel};
+use crate::sink::{self, ChatSink};
+use crate::telegram;
 use crate::tg_ledger::{self, Kind, Row, State};
+use helm_chats::submit::{host_send, HostSend};
+use helm_chats::types::SubmissionOrigin;
+use helm_chats::ChatRuntime;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The most decisions one call may carry.
@@ -360,6 +373,442 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
     Ok(json!({ "results": results }))
 }
 
+// ---- handing the queue over ----------------------------------------------------------------
+
+/// What goes in front of a row the phone gets without the chat having filtered it.
+const UNFILTERED: &str = "(unfiltered)";
+/// A batch lists at most this many rows, so one turn can decide all of it; the rest follow on the
+/// next look. It stays under [`MAX_DECISIONS`] so every row of a batch can be decided in one call.
+const MAX_BATCH_ROWS: usize = 40;
+/// Decided rows are cleared from the ledger this often, keeping [`tg_ledger::KEEP_DAYS_MS`] of them.
+const PRUNE_EVERY_MS: i64 = 86_400_000;
+/// Idle at this PC for this long says nobody is at the keys, whatever the away service makes of it.
+const DESK_IDLE_MS: i64 = 10 * 60 * 1000;
+
+/// The end-to-end test hook: in a debug build only, `HELM_TEST_TG_GATE_FALLBACK_MS` shortens both
+/// fallback timers to the same length, so a check does not wait five minutes for a fallback.
+pub(crate) const TEST_FALLBACK_ENV: &str = "HELM_TEST_TG_GATE_FALLBACK_MS";
+
+/// What [`TEST_FALLBACK_ENV`] stands for: a whole number of milliseconds from 500 up to the longer
+/// of the two real timers, in a debug build. Anything else is no override. One value scales both,
+/// so it also shortens a question's fallback; that is what the end-to-end check expects.
+pub(crate) fn test_fallback_scale(debug: bool, raw: Option<&str>) -> Option<i64> {
+    if !debug {
+        return None;
+    }
+    let ms: i64 = raw?.trim().parse().ok()?;
+    (500..=tg_ledger::FALLBACK_MESSAGE_MS)
+        .contains(&ms)
+        .then_some(ms)
+}
+
+/// What one look needs from the app, plus what the watcher found. Everything here is a handle the
+/// step can use on a blocking thread.
+pub(crate) struct StepEnv {
+    pub rt: ChatRuntime,
+    pub db: Arc<helm_core::db::Database>,
+    pub line: Arc<LineHandle>,
+    pub sink: Arc<ChatSink>,
+    /// Every linked profile's channel, as this look read it.
+    pub channels: Vec<Channel>,
+    /// Whether the person is away from this PC right now (as the away watcher sees it).
+    pub away: bool,
+}
+
+/// The queue watcher's own state: one profile whose batch is still being worked through, and when
+/// the ledger was last cleared. One of these lives in the watcher for the whole session.
+#[derive(Default)]
+pub(crate) struct GateLoop {
+    /// Per profile: the chat a batch went into, and the tokens it had when it was submitted. Once
+    /// that turn ends its cost is credited to the tag, so gate work alone never rotates the
+    /// conversation.
+    open_batch: HashMap<String, (String, u64)>,
+    /// When to clear old decided rows next (0: the first look does it).
+    next_prune: i64,
+}
+
+impl GateLoop {
+    /// One look over every person whose phone is kept behind their Telegram chat (blocking): take
+    /// a finished batch's cost off its chat's limit, send unfiltered what nobody decided in time,
+    /// hand over what waits, and clear rows that went quiet long ago. A line that is down only
+    /// stops the unfiltered sends; the queue itself keeps working.
+    pub(crate) fn step(&mut self, env: &StepEnv, now: i64) {
+        let scale = test_fallback_scale(
+            cfg!(debug_assertions),
+            std::env::var(TEST_FALLBACK_ENV).ok().as_deref(),
+        );
+        for ch in env.channels.iter().filter(|c| c.policy.gate) {
+            close_batch(self, env, ch);
+            if env.line.state() == LineState::Online {
+                fallback(env, ch, now, scale);
+            }
+            deliver(self, env, ch, now);
+        }
+        prune(self, env, now);
+    }
+}
+
+/// Credit a handed-over batch's tokens to the tag once its turn is over, so the conversation's own
+/// use is what trips the chat's limits. A tag that no longer names that chat (a roll over, a new
+/// day) has nothing left to credit: the entry just goes.
+fn close_batch(gate: &mut GateLoop, env: &StepEnv, ch: &Channel) {
+    let Some((chat, at_submit)) = gate.open_batch.get(&ch.profile_id).cloned() else {
+        return;
+    };
+    if env
+        .db
+        .snapshot(|tx| helm_chats::finished::holds_turn(tx, &chat))
+        .unwrap_or(true)
+    {
+        return;
+    }
+    if let Some(mut tag) = telegram::load_tag(&ch.paths.tag) {
+        if tag.chat_id == chat {
+            if let Some(f) = sink::chat_facts(&env.db, &chat) {
+                let used = f.tokens.saturating_sub(at_submit);
+                if used > 0 {
+                    tag.gate_tokens = tag.gate_tokens.saturating_add(used);
+                    if let Err(e) = telegram::save_tag(&ch.paths.tag, Some(&tag)) {
+                        log::warn!("relay: a batch's tokens could not be credited: {e}");
+                    }
+                }
+            }
+        }
+    }
+    gate.open_batch.remove(&ch.profile_id);
+}
+
+/// Whether this row is due for the unfiltered fallback. Anything still waiting gets its turn; a
+/// question or approval kept back by the hourly limit is included as well, because a held question
+/// must never be lost — only a message or alert the chat chose to hold waits for the digest.
+fn falls_back(row: &Row, now: i64, scale: Option<i64>) -> bool {
+    match row.state {
+        State::Pending => tg_ledger::fallback_due(row, now, scale),
+        State::Held if matches!(row.kind, Kind::Ask | Kind::Approval) => {
+            let limit = scale.unwrap_or(tg_ledger::FALLBACK_ASK_MS);
+            now - row.created_at >= limit
+        }
+        _ => false,
+    }
+}
+
+/// Send what nobody decided in time to the phone as it came, marking the row so nothing sends it
+/// twice. Questions go through with their buttons — they always reach the person — and a question
+/// whose buttons no longer wait is closed instead.
+fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
+    let rows = match env
+        .db
+        .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("relay: the Telegram queue could not be read for its fallback: {e}");
+            return;
+        }
+    };
+    for row in rows.iter().filter(|r| falls_back(r, now, scale)) {
+        let text = format!(
+            "{UNFILTERED} {}",
+            notify::compose(&row.from_title, &row.text)
+        );
+        if matches!(row.kind, Kind::Ask | Kind::Approval) {
+            let Some(ask_id) = row.ask_id.as_deref() else {
+                // A question with no buttons to send: say what it asked instead of losing it.
+                fallback_message(env, ch, row, &text, now);
+                continue;
+            };
+            if !env.sink.asks.is_open(ask_id) {
+                if let Err(e) = env.db.write(|tx| {
+                    tg_ledger::decide(
+                        tx,
+                        &row.id,
+                        State::Dropped,
+                        None,
+                        Some("no longer open"),
+                        None,
+                        now,
+                    )
+                }) {
+                    log::warn!("relay: an answered Telegram question could not be closed: {e}");
+                }
+                continue;
+            }
+            // The buttons stay open here so the next look can put them up again: forgetting them
+            // would close the very prompt this row exists to keep in front of the person.
+            if !env
+                .line
+                .telegram_ask(&ch.person, ask_id, &text, &row.options)
+            {
+                log::warn!("relay: a queued Telegram question could not be sent unfiltered");
+                continue;
+            }
+            mark_fallback(env, ch, row, &text, &format!("asked: {}", row.text), now);
+        } else {
+            fallback_message(env, ch, row, &text, now);
+        }
+    }
+}
+
+/// A message or alert whose wait ran out. Past the hourly limit for the phone it is kept back for
+/// the digest instead of pushed through; a line that dropped leaves it waiting to be tried again.
+fn fallback_message(env: &StepEnv, ch: &Channel, row: &Row, text: &str, now: i64) {
+    if !notify::PHONE.take(now) {
+        let _ = env.db.write(|tx| {
+            tg_ledger::decide(
+                tx,
+                &row.id,
+                State::Held,
+                None,
+                Some("the hourly limit for the phone is reached"),
+                None,
+                now,
+            )
+        });
+        return;
+    }
+    if !env.line.telegram_notify(&ch.person, text) {
+        log::warn!("relay: an undecided Telegram message could not be sent unfiltered");
+        return;
+    }
+    mark_fallback(env, ch, row, text, &row.text, now);
+}
+
+/// The row went to the phone as it came: mark it, and write it into the Telegram chat so a reply
+/// to it there makes sense.
+fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str, now: i64) {
+    if let Err(e) = env
+        .db
+        .write(|tx| tg_ledger::decide(tx, &row.id, State::Fallback, Some(sent), None, None, now))
+    {
+        log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
+    }
+    let from = if row.from_title.trim().is_empty() {
+        "Helm"
+    } else {
+        row.from_title.trim()
+    };
+    notify::record_sent(Some(&env.rt), ch, from, note, None);
+}
+
+/// Hand what waits to the person's Telegram chat as one message it decides with the gate tool. A
+/// conversation the person is having on their phone comes first; a fresh chat is handed everything
+/// still open, so nothing stays behind in an archived one.
+fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
+    if let Some(tag) = ch.tg_chat.as_deref() {
+        // The person wrote to Helm from their phone and that exchange is still going: wait.
+        if env.sink.exchange_open(tag) {
+            return;
+        }
+        // Its own last batch is still being worked through: one at a time.
+        if env
+            .db
+            .snapshot(|tx| helm_chats::finished::holds_turn(tx, tag))
+            .unwrap_or(true)
+        {
+            return;
+        }
+    }
+    let all = match env
+        .db
+        .snapshot(|tx| tg_ledger::undelivered(tx, &ch.profile_id))
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            log::warn!("relay: the Telegram queue could not be read for its batch: {e}");
+            return;
+        }
+    };
+    if all.is_empty() || !tg_ledger::flush_due(&all, now) {
+        return;
+    }
+    let c = match env.sink.ctx(Some(&ch.person)) {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("relay: a Telegram batch had no delivery context: {e}");
+            return;
+        }
+    };
+    // The queue belongs to this profile's chat. A person not linked to the hub has no channel of
+    // their own here, and the fallback carries their rows meanwhile.
+    if c.profile_id != ch.profile_id {
+        log::warn!("relay: a Telegram queue had no channel for its profile; its rows wait");
+        return;
+    }
+    let (chat, created) = match sink::gate_chat(&c, now) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("relay: the Telegram chat for a batch could not be opened: {e}");
+            return;
+        }
+    };
+    let listed: Vec<Row> = all.iter().take(MAX_BATCH_ROWS).cloned().collect();
+    let handover: Vec<Row> = if created {
+        // Everything this chat's turn is not about: what was already handed to the old one, and
+        // what waits beyond this batch. A row this batch leaves out stays unlisted, so the next
+        // look hands it over on its own.
+        let shown: HashSet<&str> = all.iter().map(|r| r.id.as_str()).collect();
+        env.db
+            .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| !shown.contains(r.id.as_str()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let presence = presence_line(
+        env.away,
+        env.sink.seen.at(&ch.profile_id),
+        helm_afk::signals::idle_secs(),
+        now,
+    );
+    let text = batch_text(&listed, &presence, &clock(), &handover);
+    let sid = telegram::submission_id(&format!("tg-gate/{}/{}", ch.profile_id, listed[0].id));
+    if let Err(e) = host_send(
+        &c.rt,
+        HostSend {
+            chat_id: &chat,
+            submission_id: &sid,
+            text: &text,
+            origin: SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    ) {
+        log::warn!(
+            "relay: a Telegram batch could not be handed over: {}",
+            e.message
+        );
+        return;
+    }
+    let mut ids: Vec<String> = listed.iter().map(|r| r.id.clone()).collect();
+    ids.extend(handover.iter().map(|r| r.id.clone()));
+    if let Err(e) = env.db.write(|tx| tg_ledger::mark_delivered(tx, &ids, now)) {
+        log::warn!("relay: a handed-over Telegram batch could not be marked: {e}");
+    }
+    let tokens = sink::chat_facts(&env.db, &chat)
+        .map(|f| f.tokens)
+        .unwrap_or(0);
+    gate.open_batch
+        .insert(ch.profile_id.clone(), (chat, tokens));
+}
+
+/// How long ago `at` was, in words a person would read: minutes within an hour, hours past it.
+fn span_text(now: i64, at: i64) -> String {
+    let mins = ((now - at) / 60_000).max(0);
+    if mins < 1 {
+        return "under a minute".to_owned();
+    }
+    if mins < 60 {
+        return format!("{mins} min");
+    }
+    let (h, m) = (mins / 60, mins % 60);
+    if m == 0 {
+        format!("{h} h")
+    } else {
+        format!("{h} h {m} min")
+    }
+}
+
+/// What the batch says about where the person is: away from this PC, at it, or unknown — and when
+/// they last showed up over Telegram. The same signals the ask routing reads.
+pub(crate) fn presence_line(
+    away: bool,
+    telegram_at: Option<i64>,
+    idle_secs: Option<u64>,
+    now: i64,
+) -> String {
+    let desk = idle_secs.map(|s| now - (s as i64) * 1000);
+    let mut parts: Vec<String> = Vec::new();
+    if away {
+        parts.push("The person is away".to_owned());
+    } else if let Some(d) = desk {
+        if now - d >= DESK_IDLE_MS {
+            parts.push(format!(
+                "This PC has been untouched for {}",
+                span_text(now, d)
+            ));
+        } else {
+            parts.push("The person is at this PC".to_owned());
+        }
+    } else {
+        parts.push("Helm cannot tell where the person is".to_owned());
+    }
+    if let Some(at) = telegram_at {
+        parts.push(format!("last on Telegram {} ago", span_text(now, at)));
+    }
+    format!("{}.", parts.join("; "))
+}
+
+/// The local clock the batch names, `HH:MM`.
+fn clock() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+/// One row as the chat reads it: its number and id, what kind it is, who it came from, what it
+/// says (in one line), and a question's option labels.
+fn row_line(n: usize, r: &Row) -> String {
+    let flat = r.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let from = if r.from_title.trim().is_empty() {
+        "a Helm chat"
+    } else {
+        r.from_title.trim()
+    };
+    let kind = match r.kind {
+        Kind::Message => "message",
+        Kind::Ask => "question",
+        Kind::Approval => "approval",
+        Kind::Alert => "alert",
+        Kind::Digest => "digest",
+    };
+    let mut line = format!("{n}. id {} · {kind} from \"{from}\": {flat}", r.id);
+    if !r.options.is_empty() {
+        line.push_str(&format!(" · options: {}", r.options.join(" | ")));
+    }
+    line
+}
+
+/// The message a batch of rows is handed over as. `presence` and `clock` come from the look;
+/// `handover` is what a chat that has just opened inherits from the one before it.
+pub(crate) fn batch_text(rows: &[Row], presence: &str, clock: &str, handover: &[Row]) -> String {
+    let mut out = format!(
+        "{BATCH_MARK} Not from the person. Decide every row with app_telegram_gate, then end the turn with no reply.\n\
+         Now {clock}. {presence}\n"
+    );
+    let mut n = 0usize;
+    for r in rows {
+        n += 1;
+        out.push_str(&row_line(n, r));
+        out.push('\n');
+    }
+    if !handover.is_empty() {
+        out.push('\n');
+        out.push_str("Carried over from the previous Telegram chat — decide these too:\n");
+        for r in handover {
+            n += 1;
+            out.push_str(&row_line(n, r));
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+/// Old decided rows go once a day: the ledger keeps its recent history for the chat to look back
+/// on without growing forever. The first look after Helm starts clears them.
+fn prune(gate: &mut GateLoop, env: &StepEnv, now: i64) {
+    if now < gate.next_prune {
+        return;
+    }
+    gate.next_prune = now + PRUNE_EVERY_MS;
+    if let Err(e) = env
+        .db
+        .write(|tx| tg_ledger::prune(tx, now - tg_ledger::KEEP_DAYS_MS))
+    {
+        log::warn!("relay: old Telegram queue rows could not be cleared: {e}");
+    }
+}
+
 /// The gatekeeper's tool.
 pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
@@ -552,5 +1001,218 @@ mod tests {
             let got = plan_decision(&r, &dec).map(|a| shown(&a));
             assert_eq!(got, want, "{what}");
         }
+    }
+
+    /// A row with its id, sender and state set for a delivery test.
+    fn made(mut r: Row, id: &str, from: &str, state: State) -> Row {
+        r.id = id.into();
+        r.from_title = from.into();
+        r.state = state;
+        r
+    }
+
+    #[test]
+    fn a_batch_lists_every_row_once_and_carries_over_what_a_new_chat_missed() {
+        let fresh_message = made(
+            row(
+                Kind::Message,
+                "The build passed.\nPushing it now.",
+                &[],
+                None,
+            ),
+            "m1",
+            "Report chat",
+            State::Pending,
+        );
+        let question = made(
+            row(Kind::Ask, "Deploy now?", &["Go ahead", "Cancel"], None),
+            "q1",
+            "",
+            State::Pending,
+        );
+        let approval = made(
+            row(Kind::Approval, "Waiting for an approval", &["Allow"], None),
+            "a1",
+            "  ",
+            State::Held,
+        );
+        let alert = made(
+            row(
+                Kind::Alert,
+                "While you're away:\n• Docs needs you",
+                &[],
+                None,
+            ),
+            "l1",
+            "Helm",
+            State::Pending,
+        );
+        let digest = made(
+            row(Kind::Digest, "Three things today", &[], None),
+            "d1",
+            "Helm",
+            State::Held,
+        );
+
+        // A batch of its own: two rows, each on one line, a question carrying its labels, and an
+        // unnamed sender called what the phone would call it.
+        let got = batch_text(
+            &[fresh_message.clone(), question.clone()],
+            "The person is away; last on Telegram 12 min ago.",
+            "14:05",
+            &[],
+        );
+        assert_eq!(
+            got,
+            "[Helm · Telegram gate] Not from the person. Decide every row with \
+             app_telegram_gate, then end the turn with no reply.\n\
+             Now 14:05. The person is away; last on Telegram 12 min ago.\n\
+             1. id m1 · message from \"Report chat\": The build passed. Pushing it now.\n\
+             2. id q1 · question from \"a Helm chat\": Deploy now? · options: Go ahead | Cancel"
+        );
+
+        // A chat that has just opened is handed what the old one never finished, numbered on from
+        // the rows in front of it, under its own heading.
+        let got = batch_text(
+            &[alert.clone()],
+            "The person is at this PC.",
+            "09:00",
+            &[approval.clone(), digest.clone()],
+        );
+        assert_eq!(
+            got,
+            "[Helm · Telegram gate] Not from the person. Decide every row with \
+             app_telegram_gate, then end the turn with no reply.\n\
+             Now 09:00. The person is at this PC.\n\
+             1. id l1 · alert from \"Helm\": While you're away: • Docs needs you\n\n\
+             Carried over from the previous Telegram chat — decide these too:\n\
+             2. id a1 · approval from \"a Helm chat\": Waiting for an approval · options: Allow\n\
+             3. id d1 · digest from \"Helm\": Three things today"
+        );
+
+        // Where the person is, in words: away, at the keys, idle at the keys, and unknown.
+        let now = 1_800_000_000_000_i64;
+        assert_eq!(
+            presence_line(true, Some(now - 7_200_000), Some(3), now),
+            "The person is away; last on Telegram 2 h ago."
+        );
+        assert_eq!(
+            presence_line(false, None, Some(5), now),
+            "The person is at this PC."
+        );
+        assert_eq!(
+            presence_line(false, Some(now - 20 * 60_000), Some(30 * 60), now),
+            "This PC has been untouched for 30 min; last on Telegram 20 min ago."
+        );
+        assert_eq!(
+            presence_line(false, Some(now - 45_000), Some(5), now),
+            "The person is at this PC; last on Telegram under a minute ago."
+        );
+        assert_eq!(
+            presence_line(false, None, None, now),
+            "Helm cannot tell where the person is."
+        );
+    }
+
+    #[test]
+    fn an_undecided_row_falls_back_but_what_the_chat_held_waits_for_the_digest() {
+        // (what it checks, row kind and state, how long it has waited, whether it goes now)
+        let cases: Vec<(&str, Kind, State, i64, bool)> = vec![
+            (
+                "a message five minutes on",
+                Kind::Message,
+                State::Pending,
+                300_000,
+                true,
+            ),
+            (
+                "a message still in its wait",
+                Kind::Message,
+                State::Pending,
+                299_999,
+                false,
+            ),
+            (
+                "an alert is a message's speed",
+                Kind::Alert,
+                State::Pending,
+                300_000,
+                true,
+            ),
+            (
+                "a question after a minute",
+                Kind::Ask,
+                State::Pending,
+                60_000,
+                true,
+            ),
+            (
+                "an approval is a question's speed",
+                Kind::Approval,
+                State::Pending,
+                59_000,
+                false,
+            ),
+            (
+                "a question kept by the hourly limit still goes out",
+                Kind::Ask,
+                State::Held,
+                60_000,
+                true,
+            ),
+            (
+                "but not before its own wait is up",
+                Kind::Approval,
+                State::Held,
+                59_999,
+                false,
+            ),
+            // A message or alert the chat chose to hold is for the digest: the fallback must never
+            // push it through.
+            (
+                "a held message waits for the digest",
+                Kind::Message,
+                State::Held,
+                900_000,
+                false,
+            ),
+            ("an alert too", Kind::Alert, State::Held, 900_000, false),
+            // Decided rows are done: nothing more reaches the phone for them.
+            ("a sent row", Kind::Message, State::Sent, 900_000, false),
+            (
+                "a dropped row",
+                Kind::Message,
+                State::Dropped,
+                900_000,
+                false,
+            ),
+            (
+                "a row already sent unfiltered",
+                Kind::Ask,
+                State::Fallback,
+                900_000,
+                false,
+            ),
+            // The test hook shortens both waits; in a release build it is ignored.
+            (
+                "the debug scale reaches the longer wait too",
+                Kind::Message,
+                State::Pending,
+                30_000,
+                true,
+            ),
+        ];
+        let total = cases.len();
+        for (i, (what, kind, state, waited, want)) in cases.into_iter().enumerate() {
+            let row = made(row(kind, "x", &[], None), "r", "Chat", state);
+            let scale = if i + 1 == total { Some(30_000) } else { None };
+            assert_eq!(falls_back(&row, waited, scale), want, "{what}");
+        }
+        // The hook itself: a debug build reads it, a release build never does, and junk is no hook.
+        assert_eq!(test_fallback_scale(true, Some(" 1000 ")), Some(1_000));
+        assert_eq!(test_fallback_scale(true, Some("499")), None);
+        assert_eq!(test_fallback_scale(true, Some("600000")), None);
+        assert_eq!(test_fallback_scale(true, None), None);
+        assert_eq!(test_fallback_scale(false, Some("1000")), None);
     }
 }

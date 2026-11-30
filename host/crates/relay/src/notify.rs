@@ -26,6 +26,7 @@ use crate::approve;
 use crate::client::{LineHandle, LineState};
 use crate::sink::ChatSink;
 use crate::telegram;
+use crate::tg_gate;
 use crate::tg_ledger;
 use helm_afk::monitor::Source;
 use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
@@ -242,7 +243,7 @@ pub(crate) fn owner_channel(
 /// Write what was sent to the user on Telegram into that channel's Telegram chat: a line in its
 /// transcript, and a note for its agent with the next message. Not for the Telegram chat's own
 /// sends.
-fn record_sent(
+pub(crate) fn record_sent(
     rt: Option<&ChatRuntime>,
     ch: &Channel,
     from: &str,
@@ -792,6 +793,9 @@ pub fn watch_away(
         // One away span per profile: what already waited when its span began, plus what has
         // been alerted since.
         let mut away: HashMap<String, Away> = HashMap::new();
+        // What each person's phone is kept waiting for behind their Telegram chat, stepped every
+        // look while their switch is on ([`crate::tg_gate`]).
+        let gate = Arc::new(Mutex::new(tg_gate::GateLoop::default()));
         let mut was_online = false;
         let mut every = tokio::time::interval(TICK);
         loop {
@@ -864,6 +868,32 @@ pub fn watch_away(
                     }
                 }
                 Some(_) => {}
+            }
+            // What waits behind each person's Telegram chat: hand it over, and send unfiltered
+            // what nobody decided in time. Whether or not anyone is away — a queue does not wait
+            // for that — and whether or not the line is up: only the phone sends need it. One
+            // step at a time: a slow one means this look has nothing to add.
+            if found.channels.iter().any(|c| c.policy.gate) {
+                let (gate, rt2, db2, line2, sink2) = (
+                    gate.clone(),
+                    rt.clone(),
+                    db.clone(),
+                    line.clone(),
+                    sink.clone(),
+                );
+                let (chans, away_now) = (found.channels.clone(), found.away);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let Ok(mut g) = gate.try_lock() else { return };
+                    let env = tg_gate::StepEnv {
+                        rt: rt2,
+                        db: db2,
+                        line: line2,
+                        sink: sink2,
+                        channels: chans,
+                        away: away_now,
+                    };
+                    g.step(&env, helm_core::now_ms());
+                });
             }
             // Not away: the next away span starts afresh for everyone.
             if !found.away {

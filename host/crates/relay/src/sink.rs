@@ -1579,6 +1579,33 @@ pub(crate) async fn archive_when_quiet(
     }
 }
 
+/// The chats port a Telegram delivery uses, built from one delivery context. The tag's chat and
+/// the gate's batch share it, so both open a fresh Telegram chat the same way.
+fn telegram_port<'a>(c: &'a Ctx) -> RealPort<'a> {
+    RealPort {
+        db: &c.db,
+        rt: &c.rt,
+        ops: &*c.ops,
+        handle: &c.handle,
+        folder: &c.folder,
+        label: "Telegram",
+        new_chat_model: c.new_chat_model.clone(),
+        new_chat_effort: c.new_chat_effort.clone(),
+        ignored: Mutex::new(None),
+        profile_id: Some(c.profile_id.clone()),
+        board_id: c.board_id.clone(),
+    }
+}
+
+/// The chat that currently holds this profile's Telegram tag, opening a fresh one when there is
+/// none or the tagged one has run out (blocking). `.1` says whether it was just created: a new
+/// chat is told everything still waiting.
+pub(crate) fn gate_chat(c: &Ctx, now: i64) -> Result<(String, bool), String> {
+    let port = telegram_port(c);
+    let who = profile_name(&c.db, &c.profile_id);
+    telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)
+}
+
 /// Put one message into its chat (blocking). `Err` leaves it unacknowledged at the hub.
 pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String> {
     let sid = telegram::submission_id(&msg.id);
@@ -1620,19 +1647,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     {
         return Ok(Placed::Already);
     }
-    let port = RealPort {
-        db: &c.db,
-        rt: &c.rt,
-        ops: &*c.ops,
-        handle: &c.handle,
-        folder: &c.folder,
-        label: "Telegram",
-        new_chat_model: c.new_chat_model.clone(),
-        new_chat_effort: c.new_chat_effort.clone(),
-        ignored: Mutex::new(None),
-        profile_id: Some(c.profile_id.clone()),
-        board_id: c.board_id.clone(),
-    };
+    let port = telegram_port(&c);
     let who = profile_name(&c.db, &c.profile_id);
     let (chat, _created) =
         telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)?;
@@ -2118,6 +2133,17 @@ impl ChatSink {
 
     pub fn attach_line(&self, up: Arc<dyn Upstream>) {
         let _ = self.up.set(up);
+    }
+
+    /// Whether a phone conversation in `chat` is still open: its mirror task has not ended. The
+    /// gate waits for one to close before handing its batch over, so nothing lands in the middle
+    /// of an exchange the person started on the phone.
+    pub(crate) fn exchange_open(&self, chat: &str) -> bool {
+        self.watching
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(chat)
+            .is_some_and(|h| !h.is_finished())
     }
 
     /// The delivery context for the profile that runs the channel of hub person `person`
