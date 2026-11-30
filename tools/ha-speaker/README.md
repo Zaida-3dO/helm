@@ -21,7 +21,8 @@ and it speaks the reply with whatever local text-to-speech you set up.
 | `conversation.py` | the conversation agent entity that runs one spoken turn |
 | `stt.py` | speech-to-text stage that wraps audio for the hub (hub entries only) |
 | `hubapi.py` | all hub talking in one plain-Python module |
-| `profiles.py` | entry data + options in, one model config out; keeps keys quiet |
+| `profiles.py` | entry data + options in, one model config out; keeps keys quiet; builds the two brains of the route |
+| `route.py` | picks Flash or the small model from Strata's `/health`; what counts as a bigger request; the GPU lease ask |
 | `timings.py`, `stages.py`, `replay.py` | the benchmark: timing lines, record joiner, replay door |
 | `error_lines.json`, `errorlines.py` | the pre-recorded failure lines: one catalogue plus the decision table that picks one |
 | `render_error_lines.py` | renders that catalogue's flac files into Home Assistant's `www` folder |
@@ -118,7 +119,8 @@ nothing — useful while testing what a small model actually asks for.
   budget. A request that would rewrite the whole house in one breath is
   refused politely instead.
 - If no room is named, the asking room (the satellite's area) is meant; the
-  prompt says so and the house clock arrives in the local zone.
+  prompt says so and the house clock arrives in the local zone. For lights
+  this has one more rule, see "Lights with no room named" below.
 - A personal question ("what is on my calendar") calls `ask_helm` — only when
   a hub is configured; with no hub the tool and its rule are simply absent,
   and the model answers or declines by itself. The hub round gets about
@@ -127,6 +129,85 @@ nothing — useful while testing what a small model actually asks for.
 - When the tools did work but the model then said nothing (thinking ate the
   answer), the tool's own sentence is spoken — never a denial of something
   that happened.
+
+## Lights with no room named
+
+"Turn on the lights" names no room, so the speaker's own room is meant (its
+Home Assistant area; the typed room label only when the area is unknown). The
+prompt asks the model for the target `here`; when it writes the room's name
+instead, `agent_core` turns the call back into `here` as long as the sentence
+itself names no room and no particular light. A sentence that does name one
+("the home office lights", "the Horizon lights", "the office lights") is
+never touched: an explicit plural room word still means every light of it.
+
+Which light? One clear **main** light wins, even with ambient and accent
+lights beside it. Main is read from the names alone, so nothing new is
+needed in Home Assistant: take away the room's own words and the words
+light / lights / lamp / lighting, and a main light has nothing left. That
+fits this house: "Home office", "Kitchen lights", "Living room lights",
+"Laundry room Light", or a bare "Lights" in the bedroom are main;
+"Home office Lights - Curtains", "Horizon Lights", "Kitchen lights -
+Ambience", "TV Backlight" and "Corner wall light" are not. "main",
+"ceiling" and "overhead" in a name do not count against it. The rest:
+
+| the room has | the speaker |
+|---|---|
+| one clear main light | uses it (status reads the whole room) |
+| one light of any name | uses it |
+| several lights, none or more than one clearly main | asks "Which lights?" and offers the names |
+| no lights | says there are none and asks "Which lights?" |
+| "all the lights" / "every light" | every light of the room in one call |
+| speaker's room unknown | asks "Which room?" |
+
+`here` works for heating and the room read too. An explicit marker (a Home
+Assistant label such as "main light") would be the next step if a room ever
+breaks the name rule; it is not needed today and nothing was added to Home
+Assistant for this.
+
+## The nothing-loaded route
+
+Strata unloads its model after fifteen idle minutes and the next request
+waits about 22 s while Flash comes back. Before each turn the component asks
+Strata's open `/health` whether its model is loaded (one GET, 1.5 s at most,
+no key):
+
+| Strata says | the turn goes to |
+|---|---|
+| loaded | Flash (profile `path_b`), exactly as before |
+| not loaded | the 4B (profile `path_a`) with thinking off, first word in about 7.6 s |
+| not loaded, and a bigger request | Flash anyway, and the request waits for the reload |
+| nothing listens at all | the 4B for everything (Flash cannot answer) |
+| no clear answer (slow, odd) | Flash, as before |
+
+A **bigger request** is anything that is not a house request and either asks
+to explain, summarise, compare, translate, recommend, draft or write (also
+"how does", "why is", "tell me about", "difference between", "pros and cons",
+"help me plan", "should I") or runs to 25 words or more. A house request, even
+a long one, always stays with the 4B. The rule is `route.is_big_request`, and
+`test_route.py` holds the sentences it was written against.
+
+The 4B's turn has a 15 s budget. When it dies, times out, answers nothing or
+makes a mess of its tool calls, the same turn is handed once to Flash with
+Flash's own key, priority header, thinking switch and 30 s budget, and Flash's
+answer is what is spoken. If Flash fails too the usual spoken error line plays
+(thinking offline / taking longer / try again). A house request the 4B
+refuses to carry out is not handed on: the "I couldn't do that" rule
+outranks the second brain. The worst turn (15 s + 30 s plus transport slack)
+stays under the minute the satellite waits before calling a turn stuck.
+
+While the 4B answers, the GPU wrapper is asked for it through
+`rest_command.gpu_lease_open` (the command Home Assistant already holds the
+wrapper's token for; the component never sees that token). The ask happens in
+the background and at most once per 20 s; without the command the 4B simply
+loads by itself on its first call. The optional `helm_speaker.prepare`
+service does the same ask at the wake word, but only when Strata has nothing
+loaded, so the 4B loads while the person is still speaking. The saved
+`path_a` profile has thinking on; the route ignores that and always sends
+`think: false` (the saved profile is left alone). Each turn's timing row
+carries `route` and `route_why` in its tags. Switch the whole thing off in the
+options screen ("Pick the model by itself"): then the active profile rules.
+
+Going live: `deploy/NOTHING-LOADED-ROUTE.md`.
 
 ## Pre-recorded error lines
 
@@ -207,7 +288,7 @@ key goes in via `--api-key-env`, never on the command line.
 ```
 cd tools/ha-speaker
 PYTHONDONTWRITEBYTECODE=1 python -B -m unittest \
-    test_hubapi test_agent_core test_homecontrol test_ha_glue test_stages test_record test_error_lines
+    test_hubapi test_agent_core test_homecontrol test_ha_glue test_stages test_record test_error_lines test_route
 ```
 
 Standard library only — no installs, no network. They cover the wire shapes,

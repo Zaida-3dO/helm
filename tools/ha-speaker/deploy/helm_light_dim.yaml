@@ -1,0 +1,33 @@
+# Extra ways to say a brightness: "dim the home office lights to forty percent".
+#
+# Why: Home Assistant's own English sentences only begin a brightness request
+# with set / change / turn / increase / decrease / make, and "set the <room>
+# lights to 40%" is not among them either. So "dim the home office lights to
+# 40 percent" never matched locally and went to the model (7.3 s measured,
+# 30 Nov 2026; Flash 5.5 s plus 1.2 s to set the light). With this file the
+# same sentence is answered by Home Assistant itself in well under a second.
+# (Whisper heard that sentence as "Dimmed up on ...", which matches nothing:
+# no grammar fixes a mishearing, and the model still gets those.)
+#
+# Adds: dim / lower / reduce / brighten / raise (and set / make / change with
+# "the <room> lights") + a room + "to N percent", and the same verbs for one
+# named light. Nothing else; the built-in sentences stay as they are.
+# Checked offline with Home Assistant's own sentence parser (hassil 3.13 and
+# home-assistant-intents 2026.11.25) before it was written down here.
+#
+# INSTALL: copy to <config>/custom_sentences/en/helm_light_dim.yaml, then run
+#   the action  conversation.reload  (Developer tools -> Actions). No restart.
+# UNDO: delete that file and run conversation.reload again.
+language: "en"
+intents:
+  HassLightSet:
+    data:
+      - sentences:
+          - "(dim|lower|reduce|brighten|raise|set|make|change) [(all|the)] [(light|lights|lamp|lamps)] [(in|on|at|of)] [the] {area} [(light|lights|lamp|lamps)] to {brightness}[([ ]%)| percent]"
+        slots:
+          domain: "light"
+      - sentences:
+          - "(dim|lower|reduce|brighten|raise) [the] {name} to {brightness}[([ ]%)| percent]"
+        requires_context:
+          domain:
+            - "light"
