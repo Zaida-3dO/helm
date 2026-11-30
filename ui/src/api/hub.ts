@@ -70,6 +70,14 @@ export interface TelegramSettings {
   approvals: boolean;
   /** Waiting prompts can be answered from the hub's Remote page. */
   remoteAnswers: boolean;
+  /** What chats and Helm send this person go through their Telegram chat first, which decides
+   * for each item whether it reaches the phone now, waits for the digest or is dropped. Off:
+   * straight to the phone. */
+  gate: boolean;
+  /** Items the Telegram chat holds are gathered into a daily digest at `digestAt`. */
+  digest: boolean;
+  /** The local time of the daily digest, `HH:MM`. */
+  digestAt: string;
   /** The model a new Telegram chat starts with; `null`: the same as any other new chat. */
   model: string | null;
   /** The effort a new Telegram chat starts with; `null`: the same as any other new chat. */
@@ -229,7 +237,7 @@ export function hubOps(api: Api) {
       api<LauncherState>('launcher_set', { startAtSignIn }),
     telegram: (s: ChannelScope = {}) => api<TelegramSettings>('relay_telegram_get', scope(s)),
     saveTelegram: (
-      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'model' | 'effort' | 'takeTelegram'> & ChannelScope,
+      s: Pick<TelegramSettings, 'maxAgeHours' | 'maxTokens' | 'awayAlerts' | 'approvals' | 'remoteAnswers' | 'gate' | 'digest' | 'digestAt' | 'model' | 'effort' | 'takeTelegram'> & ChannelScope,
     ) =>
       api<TelegramSettings>('relay_telegram_save', {
         maxAgeHours: s.maxAgeHours,
@@ -237,6 +245,9 @@ export function hubOps(api: Api) {
         awayAlerts: s.awayAlerts,
         approvals: s.approvals,
         remoteAnswers: s.remoteAnswers,
+        gate: s.gate,
+        digest: s.digest,
+        digestAt: s.digestAt,
         model: s.model,
         effort: s.effort,
         takeTelegram: s.takeTelegram,

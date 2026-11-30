@@ -229,7 +229,7 @@ export function HubPane() {
   const canLink = linkable(current);
 
   /** Save one of the new-chat defaults or a switch; empty string means back to unset (the app default). */
-  const saveTelegram = (patch: Partial<Pick<TelegramSettings, 'model' | 'effort' | 'takeTelegram'>>) => {
+  const saveTelegram = (patch: Partial<Pick<TelegramSettings, 'model' | 'effort' | 'takeTelegram' | 'gate' | 'digest' | 'digestAt'>>) => {
     if (!tg || !profileId) return;
     void run(ops.saveTelegram({ ...tg, ...patch, profileId }), showTelegram);
   };
@@ -406,12 +406,12 @@ export function HubPane() {
       {limits && !limitsValid && <div className="ui-field-error">Hours must be 1 to 720, and tokens 10k to 5,000k.</div>}
       {tg && (
         <SettingRow
-          title="Model for new Telegram chats"
-          description="The model a new Telegram chat opens with. App default opens it on the same model as any other new chat."
+          title="Telegram chat model (also screens messages)"
+          description="The model a new Telegram chat opens with, and the one that screens what reaches your phone. App default opens it on the same model as any other new chat."
         >
           <Picker
             settings
-            label="Model for new Telegram chats"
+            label="Telegram chat model (also screens messages)"
             testId="hub-telegram-model"
             value={tg.model ?? ''}
             options={telegramModels}
@@ -450,6 +450,47 @@ export function HubPane() {
             data-testid="hub-away-alerts-box"
             onChange={(on) => void run(ops.saveTelegram({ ...tg, awayAlerts: on }), showTelegram)}
           />
+        </SettingRow>
+      )}
+      {tg && (
+        <SettingRow
+          testId="hub-tg-gate"
+          title="Screen messages through the Telegram chat"
+          description="Other chats and Helm send to your Telegram chat first; it decides what reaches your phone now, what waits for the digest and what is dropped. Off, everything goes straight to the phone."
+        >
+          <Checkbox
+            checked={tg.gate}
+            disabled={busy}
+            aria-label="Screen messages through the Telegram chat"
+            data-testid="hub-tg-gate-box"
+            onChange={(on) => saveTelegram({ gate: on })}
+          />
+        </SettingRow>
+      )}
+      {tg?.gate && (
+        <SettingRow
+          testId="hub-tg-digest"
+          title="Daily digest"
+          description="What the Telegram chat holds is gathered into one digest at this local time each day. Off, it reaches you the next time you write from your phone or get back to this PC."
+        >
+          <Checkbox
+            checked={tg.digest}
+            disabled={busy}
+            aria-label="Daily digest"
+            data-testid="hub-tg-digest-box"
+            onChange={(on) => saveTelegram({ digest: on })}
+          />
+          <label className="hub-limit">
+            at
+            <input
+              type="time"
+              aria-label="Digest time"
+              data-testid="hub-tg-digest-at"
+              value={tg.digestAt}
+              disabled={busy || !tg.digest}
+              onChange={(e) => /^\d{2}:\d{2}$/.test(e.target.value) && saveTelegram({ digestAt: e.target.value })}
+            />
+          </label>
         </SettingRow>
       )}
       {tg && (
