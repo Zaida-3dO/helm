@@ -8,9 +8,14 @@ number. What this build can really see:
 * the speaker capture and transcription window (stt.py hands its own
   measurements over through runtime_data["stt_last"]);
 * prompt, model and tool durations from agent_core's TurnResult;
-* wake word, speaker state changes and TTS are not observable from inside
-  this integration (the assist pipeline pushes those only to websocket
-  subscribers), so they arrive as null unless a caller supplies them.
+* the speaker's own state changes (listening, processing, responding, idle)
+  are watched by SatelliteWatcher below and written as their own
+  "satellite_cycle" rows: how long the speaker spent answering against how
+  long the sentence should take to say. A long answer stretched over a short
+  sentence is how choppy or stalled playback shows up;
+* the exact wake word and TTS stamps are not observable from inside this
+  integration (the assist pipeline pushes those only to websocket
+  subscribers), so the turn row keeps them null unless a caller supplies them.
 
 The pure part (StageLog) runs without Home Assistant; start() wires it to
 a live hass.
@@ -25,6 +30,10 @@ _LOGGER = logging.getLogger(__name__)
 
 TIMINGS_DIRNAME = "helm_speaker"
 STT_FRESH_SECONDS = 15.0  # join a capture only if it just happened
+SAT_DOMAIN_PREFIX = "assist_satellite."
+SAT_TEXT_FRESH_SECONDS = 90.0   # the sentence a cycle spoke was written this recently
+SPEECH_CHARS_PER_SECOND = 14.0  # about what Piper takes to say plain English
+STRETCH_FLAG = 1.6              # answering this much longer than the words need
 
 
 class StageLog:
@@ -111,6 +120,76 @@ class StageLog:
         return record
 
 
+class SatelliteWatcher:
+    """Turns the speaker's state changes into one row per spoken answer.
+
+    A cycle starts when the speaker leaves idle and ends when it is idle
+    again. For each cycle the row has the seconds spent listening,
+    processing and responding, and - when the sentence it spoke is known -
+    how long that sentence should take to say and how many times longer the
+    answer really took (``stretch``). Playback that stutters or stalls
+    makes ``responding_s`` run long against the words, so a stretch well
+    above 1 on a short sentence is the sign to look at the speaker's
+    network. Pure: the caller passes the clock and the spoken text lookup.
+    """
+
+    def __init__(self, writer, spoken_text=None):
+        self.writer = writer
+        self.spoken_text = spoken_text   # callable(now) -> str or None
+        self._cycles = {}                # entity_id -> {state: first stamp}
+        self._last = {}                  # entity_id -> last state seen
+
+    def observe(self, entity_id, state, now):
+        """One state change. Returns the written row when a cycle ended."""
+        state = str(state or "")
+        previous = self._last.get(entity_id)
+        self._last[entity_id] = state
+        if state == previous:
+            return None
+        if state in ("idle", "unavailable", "unknown"):
+            cycle = self._cycles.pop(entity_id, None)
+            if cycle and "responding" in cycle and state == "idle":
+                return self._finish(entity_id, cycle, now)
+            return None
+        cycle = self._cycles.setdefault(entity_id, {})
+        cycle.setdefault(state, now)
+        return None
+
+    def _finish(self, entity_id, cycle, now):
+        listening = cycle.get("listening")
+        processing = cycle.get("processing")
+        responding = cycle["responding"]
+
+        def span(a, b):
+            return None if a is None or b is None else round(b - a, 2)
+
+        # the stretch of each phase ends where the next begins
+        text = None
+        try:
+            text = self.spoken_text(now) if self.spoken_text else None
+        except Exception:  # noqa: BLE001 - bookkeeping only
+            text = None
+        row = {
+            "kind": "satellite_cycle",
+            "ts": round(now, 3),
+            "entity": entity_id,
+            "listening_s": span(listening, processing if processing
+                                is not None else responding),
+            "processing_s": span(processing, responding),
+            "responding_s": span(responding, now),
+            "text_chars": len(text) if text else None,
+        }
+        if text:
+            expected = max(0.5, len(text) / SPEECH_CHARS_PER_SECOND)
+            row["expected_speech_s"] = round(expected, 2)
+            stretch = round(row["responding_s"] / expected, 2)
+            row["stretch"] = stretch
+            if stretch >= STRETCH_FLAG:
+                row["slow_playback"] = True
+        self.writer.append(row)
+        return row
+
+
 def _ms(ts_seconds):
     return None if ts_seconds is None else int(float(ts_seconds) * 1000)
 
@@ -124,6 +203,36 @@ def start(hass, entry):
     path = hass.config.path(TIMINGS_DIRNAME, "timings.jsonl")
     log = StageLog(TimingWriter(path))
     entry.runtime_data["stages"] = log
+
+    def spoken_text(now):
+        last = (entry.runtime_data or {}).get("last_spoken")
+        if last and now - last["ts"] <= SAT_TEXT_FRESH_SECONDS:
+            return last["text"]
+        return None
+
+    class _OffLoopWriter:
+        """The append is disk I/O: keep it off the event loop."""
+
+        def append(self, row):
+            hass.async_add_executor_job(log.writer.append, row)
+
+    watcher = SatelliteWatcher(_OffLoopWriter(), spoken_text)
+
+    def on_state(event):
+        entity_id = event.data.get("entity_id") or ""
+        if not entity_id.startswith(SAT_DOMAIN_PREFIX):
+            return
+        new = event.data.get("new_state")
+        if new is None:
+            return
+        try:
+            watcher.observe(entity_id, new.state, time.time())
+        except Exception:  # noqa: BLE001 - bookkeeping must never touch speech
+            _LOGGER.exception("could not note a speaker state change")
+
+    unsub = hass.bus.async_listen("state_changed", on_state)
+    if hasattr(entry, "async_on_unload"):
+        entry.async_on_unload(unsub)
     _LOGGER.debug("helm_speaker timings go to %s", path)
 
 
@@ -149,6 +258,10 @@ def note_turn(hass, entry, *, device_id, turn_id, text_in, text_out, kind,
         return
     options = entry.options or {}
     profile = options.get("profile") or "path_a"
+    if text_out:
+        # the speaker's next answering cycle will be speaking this sentence
+        entry.runtime_data["last_spoken"] = {"ts": time.time(),
+                                             "text": str(text_out)}
     stt = take_stt(entry, time.time() - STT_FRESH_SECONDS)
 
     def write():

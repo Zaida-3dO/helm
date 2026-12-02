@@ -46,7 +46,7 @@ from .const import (
     DOMAIN,
 )
 from .ha_backend import HaBackend
-from .homecontrol import HomeControl
+from .homecontrol import READBACK_S, HomeControl
 from .hubapi import (
     ERROR_TEXT,
     KIND_ANSWER,
@@ -125,7 +125,8 @@ class HelmSpeakerAgent(ConversationEntity):
             (self.entry.options or {}).get(CONF_DRY))
         # with no hub there is nobody to ask: home control stops offering the
         # ask_helm tool and the prompt stops mentioning it
-        control = HomeControl(backend, dry=dry, ask_helm=has_hub)
+        control = HomeControl(backend, dry=dry, ask_helm=has_hub,
+                              readback_s=READBACK_S)
         ctx = {}
         turn_cfg = cfg
         tags = self._tags()

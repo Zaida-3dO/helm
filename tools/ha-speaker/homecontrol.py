@@ -26,6 +26,7 @@ ambiguous target returns the candidates instead of guessing. A dry executor
 returns what it would call and changes nothing; replay defaults to dry.
 """
 
+import asyncio
 import difflib
 import re
 
@@ -128,6 +129,11 @@ class HomeControlError(Exception):
 # not enough for "do the whole house": that still dies on MAX_ENTITIES.
 MAX_WRITE_CALLS = 6
 
+# How long to wait before reading a light back after turning it on or off.
+# A service call returns when Home Assistant has sent the command, not when
+# the bulb has done it; this is the pause that lets a working bulb report in.
+READBACK_S = 0.8
+
 
 class HomeControl:
     """Executes one tool call end to end: resolve, validate, act (or dry).
@@ -136,9 +142,12 @@ class HomeControl:
     (the replay loop runs many rows through one instance). The per-turn
     budget stops one loose sentence from rewriting the whole house."""
 
-    def __init__(self, backend, dry=False, ask_helm=True):
+    def __init__(self, backend, dry=False, ask_helm=True, readback_s=0.0):
         self.backend = backend
         self.dry = dry
+        # >0: after switching lights on or off, read them back and say so
+        # when one did not do it (0 leaves the check off)
+        self.readback_s = float(readback_s or 0.0)
         # read by agent_core: with no hub to ask, the ask_helm tool and its
         # prompt rule are left out entirely
         self.ask_enabled = bool(ask_helm)
@@ -824,10 +833,43 @@ class HomeControl:
             self._spend(entities)  # spend first: a failing call still counted
             for domain, service, data in plan:
                 await self.backend.call_service(domain, service, data)
+            missed = await self._read_back(plan)
+            if missed:
+                notes = notes + missed
+                text += "; " + "; ".join(missed)
             out = {"ok": True, "text": text}
         if notes:
             out["notes"] = notes
         return out
+
+    async def _read_back(self, plan):
+        """After switching lights on or off, look at them again and name any
+        that are not in the state asked for. A service call returning only
+        means the command was sent, so "done" must not be spoken for a bulb
+        that never answered. Toggles and colour-only calls are not checked
+        (an on-light stays on, and a toggle has no single right answer)."""
+        if self.readback_s <= 0:
+            return []
+        wanted = {}
+        for domain, service, data in plan:
+            if domain == "light" and service in ("turn_on", "turn_off"):
+                for eid in data.get("entity_id") or []:
+                    wanted[eid] = "on" if service == "turn_on" else "off"
+        if not wanted:
+            return []
+        await asyncio.sleep(self.readback_s)
+        try:
+            states = await self._states(wanted)
+        except Exception:  # a failed look is not a failed light
+            return []
+        missed = []
+        for eid, want in wanted.items():
+            if eid not in states:
+                continue
+            if self._state_of(states, eid) != want:
+                name = self._attrs(states, eid).get("friendly_name") or eid
+                missed.append("%s did not turn %s" % (name, want))
+        return missed[:MAX_ENTITIES]
 
 
 def dedupe(pairs):

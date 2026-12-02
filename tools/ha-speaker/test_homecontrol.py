@@ -199,6 +199,85 @@ class ResolveTest(unittest.TestCase):
                     sorted(b.service_calls[0][2]["entity_id"]), want)
 
 
+class ReadBackTest(unittest.TestCase):
+    """After switching lights, the speaker looks at them again and names any
+    that did not do it. A service call returning only means 'sent'."""
+
+    class Responsive(FakeBackend):
+        """A house whose lights obey: turn_on/turn_off change the state."""
+        async def call_service(self, domain, service, data):
+            await super().call_service(domain, service, data)
+            for eid in data["entity_id"]:
+                self.states_map[eid] = dict(
+                    self.states_map[eid],
+                    state="on" if service == "turn_on" else "off")
+
+    class Stuck(FakeBackend):
+        """A house whose bulbs ignore the command (state never changes)."""
+
+    def go(self, backend, args, readback_s=0.001):
+        control = homecontrol.HomeControl(backend, readback_s=readback_s)
+        return asyncio.run(control.execute("light", args))
+
+    def fresh(self, cls):
+        return cls(EXPOSED, json.loads(json.dumps(STATES)))
+
+    def test_a_light_that_obeys_is_reported_plainly(self):
+        out = self.go(self.fresh(self.Responsive),
+                      {"target": "kitchen", "action": "on"})
+        self.assertTrue(out["ok"])
+        self.assertNotIn("notes", out)
+        self.assertNotIn("did not", out["text"])
+
+    def test_a_light_that_does_not_turn_on_is_named(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "on"})
+        self.assertIn("Kitchen lights did not turn on", out["text"])
+        self.assertEqual(out["notes"], ["Kitchen lights did not turn on"])
+
+    def test_a_light_that_does_not_turn_off_is_named(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "off"})
+        self.assertIn("Sofa lamp did not turn off", out["text"])
+
+    def test_one_stuck_bulb_in_a_room_does_not_hide_the_rest(self):
+        backend = self.fresh(self.Responsive)
+        stuck = backend.call_service
+
+        async def call(domain, service, data):
+            await stuck(domain, service, data)
+            backend.states_map["light.reading"]["state"] = "off"
+        backend.call_service = call
+        out = self.go(backend, {"target": "living room", "action": "on"})
+        self.assertEqual(out["notes"], ["Reading lamp did not turn on"])
+
+    def test_a_colour_only_change_on_a_lit_light_is_not_flagged(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "set",
+                       "color_temp": "neutral"})
+        self.assertNotIn("notes", out)
+
+    def test_off_by_default_so_nothing_waits(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "on"}, readback_s=0)
+        self.assertNotIn("notes", out)
+
+    def test_a_failed_look_does_not_fail_the_light(self):
+        backend = self.fresh(self.Responsive)
+        original = backend.states
+        calls = []
+
+        async def states(ids):
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("registry busy")
+            return await original(ids)
+        backend.states = states
+        out = self.go(backend, {"target": "kitchen", "action": "on"})
+        self.assertTrue(out["ok"])
+        self.assertNotIn("notes", out)
+
+
 class LightTest(unittest.TestCase):
     def test_brightness_set_and_change(self):
         r, b = run([("light", {"target": "Kitchen lights", "action": "set",

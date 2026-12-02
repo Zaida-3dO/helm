@@ -188,5 +188,66 @@ class ReplayGoldenTest(unittest.TestCase):
         self.assertEqual(summary[0]["match"], "1/1")
 
 
+class SatelliteWatcherTest(unittest.TestCase):
+    SAT = "assist_satellite.office"
+
+    def cycle(self, watcher, stamps):
+        row = None
+        for state, ts in stamps:
+            row = watcher.observe(self.SAT, state, ts) or row
+        return row
+
+    def test_a_normal_answer_has_a_stretch_near_one(self):
+        sink = Sink()
+        text = "x" * 56   # four seconds of speech at 14 characters a second
+        w = stages.SatelliteWatcher(sink, lambda now: text)
+        row = self.cycle(w, [("idle", 0), ("listening", 10.0),
+                             ("processing", 12.0), ("responding", 14.0),
+                             ("idle", 18.4)])
+        self.assertEqual(row["kind"], "satellite_cycle")
+        self.assertEqual((row["listening_s"], row["processing_s"],
+                          row["responding_s"]), (2.0, 2.0, 4.4))
+        self.assertEqual(row["expected_speech_s"], 4.0)
+        self.assertEqual(row["stretch"], 1.1)
+        self.assertNotIn("slow_playback", row)
+        self.assertEqual(sink.records, [row])
+
+    def test_playback_that_drags_is_flagged(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda now: "x" * 28)  # 2 s
+        row = self.cycle(w, [("idle", 0), ("listening", 1.0),
+                             ("processing", 2.0), ("responding", 3.0),
+                             ("idle", 9.0)])
+        self.assertEqual(row["stretch"], 3.0)
+        self.assertTrue(row["slow_playback"])
+
+    def test_without_the_sentence_the_times_are_still_written(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink)
+        row = self.cycle(w, [("idle", 0), ("listening", 1.0),
+                             ("responding", 3.0), ("idle", 5.0)])
+        self.assertIsNone(row["text_chars"])
+        self.assertNotIn("stretch", row)
+        self.assertEqual(row["responding_s"], 2.0)
+
+    def test_a_wake_with_no_answer_writes_nothing(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda now: "hello")
+        self.cycle(w, [("idle", 0), ("listening", 1.0), ("idle", 4.0)])
+        self.assertEqual(sink.records, [])
+
+    def test_repeated_states_and_a_lookup_that_fails_are_harmless(self):
+        sink = Sink()
+
+        def boom(now):
+            raise RuntimeError("no text")
+        w = stages.SatelliteWatcher(sink, boom)
+        row = self.cycle(w, [("listening", 1.0), ("listening", 1.5),
+                             ("responding", 3.0), ("responding", 3.1),
+                             ("idle", 5.0)])
+        self.assertEqual(row["listening_s"], 2.0)
+        self.assertIsNone(row["text_chars"])
+
+
 if __name__ == "__main__":
     unittest.main()
