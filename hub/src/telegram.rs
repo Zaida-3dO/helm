@@ -2968,6 +2968,7 @@ impl Default for Poller {
 impl Poller {
     /// The next batch of updates (empty after an error, once the back-off has passed).
     async fn next(&mut self, api: &dyn TelegramApi) -> Vec<Value> {
+        let started = std::time::Instant::now();
         let r = api
             .call(
                 "getUpdates",
@@ -2987,7 +2988,13 @@ impl Poller {
             }
             Ok(_) => Vec::new(),
             Err(e) => {
-                eprintln!("telegram: getUpdates failed: {}", e.description);
+                // How long the call ran before it failed says where it hung: a few seconds is a
+                // refusal or a lookup error, the full request limit is a stall.
+                eprintln!(
+                    "telegram: getUpdates failed after {} s: {}",
+                    started.elapsed().as_secs(),
+                    e.description
+                );
                 tokio::time::sleep(self.backoff).await;
                 self.backoff = (self.backoff * 2).min(Duration::from_secs(60));
                 Vec::new()
@@ -3632,6 +3639,10 @@ impl HttpApi {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             // A long poll plus headroom; any other call answers well inside it.
             .timeout_global(Some(Duration::from_secs(POLL_SECONDS + 15)))
+            // A name that does not resolve or a host that does not answer a connection is given up
+            // on well before the long poll's limit, and the error then says which step stalled.
+            .timeout_resolve(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(Duration::from_secs(10)))
             .http_status_as_error(false)
             .build()
             .into();

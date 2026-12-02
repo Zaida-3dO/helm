@@ -396,6 +396,13 @@ impl Lines {
                     Upstream::SpeechBeat { up, detail } => {
                         if let Some(health) = lines.speech_health() {
                             let was_open = health.is_down();
+                            let first = !health.has_beat_from(client_id);
+                            if first {
+                                eprintln!(
+                                    "stt: first speech heartbeat from {machine}: {}",
+                                    if up { "up" } else { "down" }
+                                );
+                            }
                             if health.note_beat(
                                 client_id,
                                 crate::telegram::now_ms(),

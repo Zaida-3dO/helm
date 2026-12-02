@@ -254,6 +254,14 @@ impl SttHealth {
         }
     }
 
+    /// Whether this machine has sent a heartbeat the hub still remembers. The line that logs a
+    /// machine's first beat uses it: an up beat otherwise says nothing, so a working heartbeat
+    /// and a missing one look the same in the log.
+    pub fn has_beat_from(&self, client: i64) -> bool {
+        let beats = self.beats.lock().unwrap_or_else(|e| e.into_inner());
+        beats.contains_key(&client)
+    }
+
     /// Whether any hosting machine's heartbeat is still fresh: the hub's probe misses are then only
     /// a hint about its own path. For log lines; the deciding path is [`SttHealth::note_beat`].
     pub fn beat_fresh(&self, now_ms: i64) -> bool {
@@ -1136,9 +1144,14 @@ mod tests {
         // the probe reaching the server does not end it while that beat stands.
         let h = SttHealth::default();
         let base = 1_763_000_000_000;
+        assert!(!h.has_beat_from(1), "no beat heard yet");
         assert!(
             h.note_beat(1, base, false, Some("nothing answers on the port any more")),
             "a down heartbeat opens an outage at once"
+        );
+        assert!(
+            h.has_beat_from(1) && !h.has_beat_from(2),
+            "the beat is remembered per machine"
         );
         assert_eq!(h.down_since_ms(), Some(base));
         assert_eq!(
