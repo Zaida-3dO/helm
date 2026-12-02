@@ -191,16 +191,18 @@ class ReplayGoldenTest(unittest.TestCase):
 class SatelliteWatcherTest(unittest.TestCase):
     SAT = "assist_satellite.office"
 
-    def cycle(self, watcher, stamps):
-        row = None
+    def cycle(self, watcher, stamps, entity=None):
+        rows = []
         for state, ts in stamps:
-            row = watcher.observe(self.SAT, state, ts) or row
-        return row
+            row = watcher.observe(entity or self.SAT, state, ts)
+            if row:
+                rows.append(row)
+        return rows[-1] if rows else None
 
     def test_a_normal_answer_has_a_stretch_near_one(self):
         sink = Sink()
-        text = "x" * 56   # four seconds of speech at 14 characters a second
-        w = stages.SatelliteWatcher(sink, lambda now: text)
+        text = "x" * 42   # one second to start plus three of speech
+        w = stages.SatelliteWatcher(sink, lambda e, start, now: text)
         row = self.cycle(w, [("idle", 0), ("listening", 10.0),
                              ("processing", 12.0), ("responding", 14.0),
                              ("idle", 18.4)])
@@ -214,12 +216,30 @@ class SatelliteWatcherTest(unittest.TestCase):
 
     def test_playback_that_drags_is_flagged(self):
         sink = Sink()
-        w = stages.SatelliteWatcher(sink, lambda now: "x" * 28)  # 2 s
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "x" * 28)  # 3 s
         row = self.cycle(w, [("idle", 0), ("listening", 1.0),
                              ("processing", 2.0), ("responding", 3.0),
                              ("idle", 9.0)])
-        self.assertEqual(row["stretch"], 3.0)
+        self.assertEqual(row["stretch"], 2.0)
         self.assertTrue(row["slow_playback"])
+
+    def test_a_short_answer_with_normal_setup_is_not_flagged(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "Done.")
+        row = self.cycle(w, [("listening", 1.0), ("processing", 2.0),
+                             ("responding", 3.0), ("idle", 4.2)])
+        self.assertNotIn("slow_playback", row)
+
+    def test_the_flag_starts_exactly_at_the_stretch_limit(self):
+        sink = Sink()
+        text = "x" * 14   # expected 2.0 s
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: text)
+        just_under = self.cycle(w, [("listening", 0), ("responding", 1.0),
+                                    ("idle", 4.19)])
+        self.assertNotIn("slow_playback", just_under)
+        at = self.cycle(w, [("listening", 10), ("responding", 11.0),
+                            ("idle", 14.2)])
+        self.assertTrue(at["slow_playback"])
 
     def test_without_the_sentence_the_times_are_still_written(self):
         sink = Sink()
@@ -232,14 +252,21 @@ class SatelliteWatcherTest(unittest.TestCase):
 
     def test_a_wake_with_no_answer_writes_nothing(self):
         sink = Sink()
-        w = stages.SatelliteWatcher(sink, lambda now: "hello")
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "hello")
         self.cycle(w, [("idle", 0), ("listening", 1.0), ("idle", 4.0)])
+        self.assertEqual(sink.records, [])
+
+    def test_unavailable_after_responding_writes_nothing(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "hello")
+        self.cycle(w, [("listening", 1.0), ("responding", 3.0),
+                       ("unavailable", 4.0)])
         self.assertEqual(sink.records, [])
 
     def test_repeated_states_and_a_lookup_that_fails_are_harmless(self):
         sink = Sink()
 
-        def boom(now):
+        def boom(entity, start, now):
             raise RuntimeError("no text")
         w = stages.SatelliteWatcher(sink, boom)
         row = self.cycle(w, [("listening", 1.0), ("listening", 1.5),
@@ -247,6 +274,139 @@ class SatelliteWatcherTest(unittest.TestCase):
                              ("idle", 5.0)])
         self.assertEqual(row["listening_s"], 2.0)
         self.assertIsNone(row["text_chars"])
+
+    def test_a_wake_during_playback_closes_the_first_exchange(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "x" * 28)
+        self.cycle(w, [("listening", 1.0), ("processing", 2.0),
+                       ("responding", 3.0),
+                       ("listening", 5.0),          # woken again, no idle
+                       ("processing", 6.0), ("responding", 7.0),
+                       ("idle", 9.0)])
+        first, second = sink.records
+        self.assertTrue(first["interrupted"])
+        self.assertNotIn("stretch", first)
+        self.assertEqual(first["responding_s"], 2.0)
+        self.assertEqual(second["listening_s"], 1.0)
+        self.assertEqual(second["responding_s"], 2.0)
+        self.assertNotIn("interrupted", second)
+
+    def test_two_speakers_do_not_share_a_cycle(self):
+        sink = Sink()
+        w = stages.SatelliteWatcher(sink, lambda e, s, n: "x" * 28)
+        w.observe("assist_satellite.a", "listening", 1.0)
+        w.observe("assist_satellite.b", "listening", 1.5)
+        w.observe("assist_satellite.a", "responding", 2.0)
+        w.observe("assist_satellite.b", "responding", 2.5)
+        w.observe("assist_satellite.a", "idle", 4.0)
+        w.observe("assist_satellite.b", "idle", 5.5)
+        a, b = sink.records
+        self.assertEqual((a["entity"], a["responding_s"]),
+                         ("assist_satellite.a", 2.0))
+        self.assertEqual((b["entity"], b["responding_s"]),
+                         ("assist_satellite.b", 3.0))
+
+
+class FakeBus:
+    def __init__(self):
+        self.listeners = []
+
+    def async_listen(self, event_type, listener):
+        self.listeners.append((event_type, listener))
+        return lambda: self.listeners.remove((event_type, listener))
+
+
+class FakeHass:
+    def __init__(self, tmp):
+        self.bus = FakeBus()
+        self.config = types.SimpleNamespace(
+            path=lambda *parts: os.path.join(tmp, *parts))
+
+    def async_add_executor_job(self, fn, *args):
+        fn(*args)
+
+
+class FakeEntry:
+    def __init__(self):
+        self.runtime_data = {}
+        self.options = {}
+        self.unloads = []
+
+    def async_on_unload(self, unsub):
+        self.unloads.append(unsub)
+
+
+class FakeEvent:
+    def __init__(self, entity_id, state, stamp=None):
+        self.data = {"entity_id": entity_id,
+                     "new_state": types.SimpleNamespace(state=state)}
+        if stamp is not None:
+            self.time_fired_timestamp = stamp
+
+
+class StartWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.hass, self.entry = FakeHass(self.tmp), FakeEntry()
+        stages.start(self.hass, self.entry)
+        (_, self.listener), = self.hass.bus.listeners
+
+    def rows(self):
+        path = os.path.join(self.tmp, "helm_speaker", "timings.jsonl")
+        if not os.path.isfile(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh]
+
+    def feed(self, entity, state, stamp):
+        self.listener(FakeEvent(entity, state, stamp))
+
+    def test_the_listener_is_unhooked_when_the_entry_unloads(self):
+        self.assertEqual(len(self.entry.unloads), 1)
+        self.entry.unloads[0]()
+        self.assertEqual(self.hass.bus.listeners, [])
+
+    def test_only_satellites_count_and_event_time_is_used(self):
+        self.entry.runtime_data["last_spoken"] = {"ts": 10.0, "text": "x" * 28}
+        for entity, state, stamp in [
+                ("light.kitchen", "responding", 100.0),   # not a speaker
+                ("assist_satellite.o", "listening", 10.0),
+                ("assist_satellite.o", "responding", 12.0),
+                ("assist_satellite.o", "idle", 14.0)]:
+            self.feed(entity, state, stamp)
+        (row,) = self.rows()
+        self.assertEqual(row["entity"], "assist_satellite.o")
+        self.assertEqual(row["responding_s"], 2.0)
+        self.assertEqual(row["text_chars"], 28)
+
+    def test_a_sentence_is_used_once_and_only_inside_its_cycle(self):
+        # written long before this cycle began: Home Assistant answered itself
+        self.entry.runtime_data["last_spoken"] = {"ts": 1.0, "text": "old"}
+        for state, stamp in [("listening", 50.0), ("responding", 52.0),
+                             ("idle", 54.0)]:
+            self.feed("assist_satellite.o", state, stamp)
+        (row,) = self.rows()
+        self.assertIsNone(row["text_chars"])
+
+    def test_events_without_what_we_need_are_ignored(self):
+        bad = FakeEvent("assist_satellite.o", "listening")
+        bad.data["new_state"] = None
+        self.listener(bad)
+        self.listener(types.SimpleNamespace(data={}))
+
+    def test_a_disk_error_is_swallowed(self):
+        os.makedirs(os.path.join(self.tmp, "helm_speaker", "timings.jsonl"))
+        with self.assertLogs(stages._LOGGER, "ERROR"):
+            for state, stamp in [("listening", 1.0), ("responding", 2.0),
+                                 ("idle", 3.0)]:
+                self.feed("assist_satellite.o", state, stamp)   # no raise
+
+    def test_note_turn_remembers_what_was_spoken(self):
+        stages.note_turn(None, self.entry, device_id="d", turn_id="t",
+                         text_in="hi", text_out="Hello there", kind="answer",
+                         result=result())
+        self.assertEqual(self.entry.runtime_data["last_spoken"]["text"],
+                         "Hello there")
 
 
 if __name__ == "__main__":

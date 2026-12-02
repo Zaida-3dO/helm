@@ -33,6 +33,7 @@ STT_FRESH_SECONDS = 15.0  # join a capture only if it just happened
 SAT_DOMAIN_PREFIX = "assist_satellite."
 SAT_TEXT_FRESH_SECONDS = 90.0   # the sentence a cycle spoke was written this recently
 SPEECH_CHARS_PER_SECOND = 14.0  # about what Piper takes to say plain English
+SPEECH_SETUP_S = 1.0            # fixed cost before the first word is heard
 STRETCH_FLAG = 1.6              # answering this much longer than the words need
 
 
@@ -135,7 +136,10 @@ class SatelliteWatcher:
 
     def __init__(self, writer, spoken_text=None):
         self.writer = writer
-        self.spoken_text = spoken_text   # callable(now) -> str or None
+        # callable(entity_id, cycle_start, now) -> the sentence this cycle
+        # spoke, or None when no turn wrote one inside it (Home Assistant's
+        # own answers, announcements and timer alarms have no sentence)
+        self.spoken_text = spoken_text
         self._cycles = {}                # entity_id -> {state: first stamp}
         self._last = {}                  # entity_id -> last state seen
 
@@ -152,10 +156,17 @@ class SatelliteWatcher:
                 return self._finish(entity_id, cycle, now)
             return None
         cycle = self._cycles.setdefault(entity_id, {})
+        row = None
+        if "responding" in cycle and state in ("listening", "processing"):
+            # a new exchange began without passing through idle (a wake during
+            # playback, a follow-up): close the old one as cut short, with no
+            # stretch, and start again so the two never merge into one row
+            row = self._finish(entity_id, cycle, now, interrupted=True)
+            cycle = self._cycles[entity_id] = {}
         cycle.setdefault(state, now)
-        return None
+        return row
 
-    def _finish(self, entity_id, cycle, now):
+    def _finish(self, entity_id, cycle, now, interrupted=False):
         listening = cycle.get("listening")
         processing = cycle.get("processing")
         responding = cycle["responding"]
@@ -163,12 +174,14 @@ class SatelliteWatcher:
         def span(a, b):
             return None if a is None or b is None else round(b - a, 2)
 
-        # the stretch of each phase ends where the next begins
+        start = min(cycle.values())
         text = None
-        try:
-            text = self.spoken_text(now) if self.spoken_text else None
-        except Exception:  # noqa: BLE001 - bookkeeping only
-            text = None
+        if not interrupted:
+            try:
+                text = (self.spoken_text(entity_id, start, now)
+                        if self.spoken_text else None)
+            except Exception:  # noqa: BLE001 - bookkeeping only
+                text = None
         row = {
             "kind": "satellite_cycle",
             "ts": round(now, 3),
@@ -179,8 +192,10 @@ class SatelliteWatcher:
             "responding_s": span(responding, now),
             "text_chars": len(text) if text else None,
         }
+        if interrupted:
+            row["interrupted"] = True
         if text:
-            expected = max(0.5, len(text) / SPEECH_CHARS_PER_SECOND)
+            expected = SPEECH_SETUP_S + len(text) / SPEECH_CHARS_PER_SECOND
             row["expected_speech_s"] = round(expected, 2)
             stretch = round(row["responding_s"] / expected, 2)
             row["stretch"] = stretch
@@ -204,17 +219,24 @@ def start(hass, entry):
     log = StageLog(TimingWriter(path))
     entry.runtime_data["stages"] = log
 
-    def spoken_text(now):
-        last = (entry.runtime_data or {}).get("last_spoken")
-        if last and now - last["ts"] <= SAT_TEXT_FRESH_SECONDS:
+    def spoken_text(entity_id, cycle_start, now):
+        # the sentence a turn wrote while this cycle was running, used once
+        last = (entry.runtime_data or {}).pop("last_spoken", None)
+        if last and last["ts"] >= cycle_start - 1.0:
             return last["text"]
         return None
+
+    def write(row):
+        try:
+            log.writer.append(row)
+        except Exception:  # noqa: BLE001 - bookkeeping after speech
+            _LOGGER.exception("could not write a satellite timing row")
 
     class _OffLoopWriter:
         """The append is disk I/O: keep it off the event loop."""
 
         def append(self, row):
-            hass.async_add_executor_job(log.writer.append, row)
+            hass.async_add_executor_job(write, row)
 
     watcher = SatelliteWatcher(_OffLoopWriter(), spoken_text)
 
@@ -226,10 +248,19 @@ def start(hass, entry):
         if new is None:
             return
         try:
-            watcher.observe(entity_id, new.state, time.time())
+            stamp = getattr(event, "time_fired_timestamp", None)
+            watcher.observe(entity_id, new.state,
+                            time.time() if stamp is None else stamp)
         except Exception:  # noqa: BLE001 - bookkeeping must never touch speech
             _LOGGER.exception("could not note a speaker state change")
 
+    # Home Assistant runs a plain function on a worker thread; this one must
+    # run on the event loop (async_add_executor_job is not thread-safe).
+    try:
+        from homeassistant.core import callback  # noqa: PLC0415
+        on_state = callback(on_state)
+    except ImportError:  # plain-python tests: no Home Assistant
+        pass
     unsub = hass.bus.async_listen("state_changed", on_state)
     if hasattr(entry, "async_on_unload"):
         entry.async_on_unload(unsub)

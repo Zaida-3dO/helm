@@ -226,19 +226,20 @@ class ReadBackTest(unittest.TestCase):
         out = self.go(self.fresh(self.Responsive),
                       {"target": "kitchen", "action": "on"})
         self.assertTrue(out["ok"])
-        self.assertNotIn("notes", out)
+        self.assertNotIn("unconfirmed", out)
         self.assertNotIn("did not", out["text"])
 
     def test_a_light_that_does_not_turn_on_is_named(self):
         out = self.go(self.fresh(self.Stuck),
                       {"target": "kitchen", "action": "on"})
-        self.assertIn("Kitchen lights did not turn on", out["text"])
-        self.assertEqual(out["notes"], ["Kitchen lights did not turn on"])
+        self.assertEqual(out["unconfirmed"], ["Kitchen lights did not turn on"])
+        # every light missed: the line must not open with "done"
+        self.assertEqual(out["text"], "Kitchen lights did not turn on")
 
     def test_a_light_that_does_not_turn_off_is_named(self):
         out = self.go(self.fresh(self.Stuck),
                       {"target": "sofa lamp", "action": "off"})
-        self.assertIn("Sofa lamp did not turn off", out["text"])
+        self.assertEqual(out["unconfirmed"], ["Sofa lamp did not turn off"])
 
     def test_one_stuck_bulb_in_a_room_does_not_hide_the_rest(self):
         backend = self.fresh(self.Responsive)
@@ -249,18 +250,19 @@ class ReadBackTest(unittest.TestCase):
             backend.states_map["light.reading"]["state"] = "off"
         backend.call_service = call
         out = self.go(backend, {"target": "living room", "action": "on"})
-        self.assertEqual(out["notes"], ["Reading lamp did not turn on"])
+        self.assertEqual(out["unconfirmed"], ["Reading lamp did not turn on"])
+        self.assertTrue(out["text"].startswith("done"))
 
     def test_a_colour_only_change_on_a_lit_light_is_not_flagged(self):
         out = self.go(self.fresh(self.Stuck),
                       {"target": "sofa lamp", "action": "set",
                        "color_temp": "neutral"})
-        self.assertNotIn("notes", out)
+        self.assertNotIn("unconfirmed", out)
 
     def test_off_by_default_so_nothing_waits(self):
         out = self.go(self.fresh(self.Stuck),
                       {"target": "kitchen", "action": "on"}, readback_s=0)
-        self.assertNotIn("notes", out)
+        self.assertNotIn("unconfirmed", out)
 
     def test_a_failed_look_does_not_fail_the_light(self):
         backend = self.fresh(self.Responsive)
@@ -275,7 +277,49 @@ class ReadBackTest(unittest.TestCase):
         backend.states = states
         out = self.go(backend, {"target": "kitchen", "action": "on"})
         self.assertTrue(out["ok"])
-        self.assertNotIn("notes", out)
+        self.assertNotIn("unconfirmed", out)
+
+    def test_a_dim_by_that_ends_in_off_is_not_a_missed_light(self):
+        # Home Assistant turns a light off when a step takes it to zero
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "on",
+                       "brightness_change_pct": -30})
+        self.assertNotIn("unconfirmed", out)
+
+    def test_toggle_is_not_checked(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "toggle"})
+        self.assertNotIn("unconfirmed", out)
+
+    def test_no_wait_when_the_first_look_is_right(self):
+        sleeps = []
+        real = homecontrol.asyncio.sleep
+
+        async def fake(delay):
+            sleeps.append(delay)
+        homecontrol.asyncio.sleep = fake
+        try:
+            self.go(self.fresh(self.Responsive),
+                    {"target": "kitchen", "action": "on"}, readback_s=0.8)
+            self.assertEqual(sleeps, [])
+            self.go(self.fresh(self.Stuck),
+                    {"target": "kitchen", "action": "on"}, readback_s=0.8)
+            self.assertEqual(sleeps, [0.8])
+        finally:
+            homecontrol.asyncio.sleep = real
+
+    def test_a_slow_bulb_that_catches_up_is_not_flagged(self):
+        backend = self.fresh(self.Stuck)
+        real = homecontrol.asyncio.sleep
+
+        async def fake(delay):   # the bulb answers while we wait
+            backend.states_map["light.kitchen"]["state"] = "on"
+        homecontrol.asyncio.sleep = fake
+        try:
+            out = self.go(backend, {"target": "kitchen", "action": "on"})
+        finally:
+            homecontrol.asyncio.sleep = real
+        self.assertNotIn("unconfirmed", out)
 
 
 class LightTest(unittest.TestCase):

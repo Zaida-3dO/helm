@@ -534,6 +534,35 @@ class HomeControlGateTest(unittest.TestCase):
                          " 'Cellar'.")
         self.assertFalse(r.guard_blocked)
 
+    def test_a_light_that_did_not_answer_is_never_hidden_by_done(self):
+        # the call went through but the bulb never changed: the model's "Done."
+        # must not be the last word
+        r, _, _ = run_case(
+            [msg_tool([{"id": "1", "name": "light",
+                        "args": {"target": "Kitchen", "action": "on"}}]),
+             msg_text("Done, the kitchen lights are on.")],
+            text="turn on the kitchen lights",
+            tools_kwargs={"outcomes": [{
+                "ok": True, "text": "Kitchen lights did not turn on",
+                "unconfirmed": ["Kitchen lights did not turn on"]}]})
+        self.assertEqual(r.kind, agent_core.KIND_ANSWER)
+        self.assertIn("Not done: Kitchen lights did not turn on", r.text)
+        self.assertTrue(r.guard_blocked)
+        self.assertEqual(r.tool_calls[0]["unconfirmed"],
+                         ["Kitchen lights did not turn on"])
+
+    def test_an_unconfirmed_light_already_named_is_not_repeated(self):
+        r, _, _ = run_case(
+            [msg_tool([{"id": "1", "name": "light",
+                        "args": {"target": "Kitchen", "action": "on"}}]),
+             msg_text("The kitchen lights did not turn on.")],
+            text="turn on the kitchen lights",
+            tools_kwargs={"outcomes": [{
+                "ok": True, "text": "Kitchen lights did not turn on",
+                "unconfirmed": ["Kitchen lights did not turn on"]}]})
+        self.assertEqual(r.text, "The kitchen lights did not turn on.")
+        self.assertFalse(r.guard_blocked)
+
     def test_every_tool_failed_speaks_the_tools_own_reason(self):
         r, _, tools = run_case(
             [msg_tool([{"id": "1", "name": "light",
@@ -902,14 +931,19 @@ class VagueLightTest(unittest.TestCase):
     def test_the_prompt_covers_misheard_words(self):
         # speech recognition gets names and room words wrong: the model acts
         # on the clearly likelier reading, says it, and asks only when torn
-        self.assertIn("mishears", agent_core.SYSTEM_PROMPT)
-        self.assertIn("what you took it to mean", agent_core.SYSTEM_PROMPT)
-        self.assertIn("ask which", agent_core.SYSTEM_PROMPT)
+        # only when the words make no sense as heard - a clean transcript
+        # must not get a "You asked for..." on every answer - and a change to
+        # the house is asked about, not guessed
+        prompt = agent_core.SYSTEM_PROMPT
+        self.assertIn("make no sense as heard", prompt)
+        self.assertIn("what you think was meant", prompt)
+        self.assertIn("ask if the room or device is unclear", prompt)
+        self.assertIn("never say you cannot", prompt)
 
 
 class PromptSizeTest(unittest.TestCase):
-    def test_system_prompt_under_250_tokens(self):
-        self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 250)
+    def test_system_prompt_under_280_tokens(self):
+        self.assertLess(agent_core.estimate_tokens(agent_core.SYSTEM_PROMPT), 280)
 
     def test_assembled_prompt_matches_golden_and_fits_budget(self):
         system = build_system_text()

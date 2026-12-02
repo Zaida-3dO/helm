@@ -833,11 +833,15 @@ class HomeControl:
             self._spend(entities)  # spend first: a failing call still counted
             for domain, service, data in plan:
                 await self.backend.call_service(domain, service, data)
-            missed = await self._read_back(plan)
+            missed, looked_at = await self._read_back(plan)
             if missed:
-                notes = notes + missed
-                text += "; " + "; ".join(missed)
+                # every light looked at missed: nothing was done, so the
+                # line must not open with "done"
+                text = ("; ".join(missed) if len(missed) >= looked_at
+                        else text + "; " + "; ".join(missed))
             out = {"ok": True, "text": text}
+            if missed:
+                out["unconfirmed"] = missed
         if notes:
             out["notes"] = notes
         return out
@@ -846,30 +850,42 @@ class HomeControl:
         """After switching lights on or off, look at them again and name any
         that are not in the state asked for. A service call returning only
         means the command was sent, so "done" must not be spoken for a bulb
-        that never answered. Toggles and colour-only calls are not checked
-        (an on-light stays on, and a toggle has no single right answer)."""
+        that never answered. Returns (sentences for the ones that missed,
+        how many lights were checked). A toggle has no single right answer,
+        and a dim-by step can legitimately end in off, so neither is checked.
+        The first look is immediate; only if something is off does it wait
+        READBACK_S for a slow bulb and look once more."""
         if self.readback_s <= 0:
-            return []
+            return [], 0
         wanted = {}
         for domain, service, data in plan:
-            if domain == "light" and service in ("turn_on", "turn_off"):
-                for eid in data.get("entity_id") or []:
-                    wanted[eid] = "on" if service == "turn_on" else "off"
+            if domain != "light" or service not in ("turn_on", "turn_off"):
+                continue
+            if service == "turn_on" and (data.get("brightness_step_pct")
+                                         or 0) < 0:
+                continue
+            for eid in data.get("entity_id") or []:
+                wanted[eid] = "on" if service == "turn_on" else "off"
         if not wanted:
-            return []
-        await asyncio.sleep(self.readback_s)
+            return [], 0
         try:
             states = await self._states(wanted)
+            wrong = self._wrong_states(wanted, states)
+            if wrong:
+                await asyncio.sleep(self.readback_s)
+                states = await self._states(wanted)
+                wrong = self._wrong_states(wanted, states)
         except Exception:  # a failed look is not a failed light
-            return []
+            return [], 0
         missed = []
-        for eid, want in wanted.items():
-            if eid not in states:
-                continue
-            if self._state_of(states, eid) != want:
-                name = self._attrs(states, eid).get("friendly_name") or eid
-                missed.append("%s did not turn %s" % (name, want))
-        return missed[:MAX_ENTITIES]
+        for eid in wrong:
+            name = self._attrs(states, eid).get("friendly_name") or eid
+            missed.append("%s did not turn %s" % (name, wanted[eid]))
+        return missed[:MAX_ENTITIES], len(wanted)
+
+    def _wrong_states(self, wanted, states):
+        return [eid for eid, want in wanted.items()
+                if eid in states and self._state_of(states, eid) != want]
 
 
 def dedupe(pairs):

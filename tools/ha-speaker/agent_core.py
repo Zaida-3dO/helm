@@ -332,7 +332,8 @@ PROMPT_VERSION = "lean-v2"
 
 # The whole persona and behaviour rules. Deliberately tiny: a small model
 # follows short instructions better than long ones. A test pins this under
-# 250 estimated tokens; the assembled prompt stays inside its budget with
+# 280 estimated tokens (raised from 250 on 2 Dec 2026 on purpose, for the
+# misheard-words rule, rather than cutting rules the model needs); the assembled prompt stays inside its budget with
 # context and the four house tools (see the fixture budget test).
 SYSTEM_PROMPT = """You are the house voice assistant. Answer by speech only.
 
@@ -341,11 +342,11 @@ Rules:
 - Ask back only when you cannot act without it.
 - Anything about the house (lights, heating, timers, what is on): use the tools. Never claim you did something a tool did not do.
 - "The [room] lights" means every light of that room: one call for the room, never one bulb at a time.
-- Jokes and small talk: answer briefly yourself.
+- Jokes and small talk: answer briefly yourself; never say you cannot.
 - What chores or plants are due: call home_status. It reads only: never mark anything done by voice.
 - If no room or light is named ("turn on the lights"), use the asking room: target "here".
 - If a tool fails or has notes, say in one sentence what worked and what did not.
-- Speech recognition mishears (names, rooms, "to-do"). If one reading is clearly likelier, act on it and open by saying what you took it to mean: "You asked for your to-do list." If two readings fit, ask which."""
+- If the words make no sense as heard (speech recognition mishears names, rooms, "to-do"), say what you think was meant and answer that: "You asked for your to-do list." For a change to the house, ask if the room or device is unclear."""
 
 # Only added when an ask_helm tool was actually handed to the model; with no
 # hub configured the tool and this line are both absent, so the model never
@@ -732,7 +733,7 @@ def _brief(outcome):
         return {"ok": False, "error": "the tool returned no result"}
     out = {}
     for key in ("ok", "text", "error", "state", "brightness_pct", "temperature",
-                "mode", "candidates", "message", "notes"):
+                "mode", "candidates", "message", "notes", "unconfirmed"):
         if key in outcome:
             value = outcome[key]
             if isinstance(value, str) and len(value) > 200:
@@ -889,12 +890,16 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
                 return None
             if carried():
                 failed = [c for c in collected if not c["ok"]]
-                if failed:
+                missed = [u for c in collected
+                          for u in c.get("unconfirmed", [])]
+                if failed or missed:
                     # partial success: the model's sentence may ride, but a
                     # failed part of the ask is appended in the tools' own
                     # words - "kitchen and bedroom are off" must not hide
-                    # that the bedroom call never went through
-                    notes = [n for n in (_speakable_failure(c) for c in failed)
+                    # that the bedroom call never went through. The same for
+                    # a light the call reached but that did not change
+                    notes = [n for n in [_speakable_failure(c) for c in failed]
+                             + missed
                              if n and n.lower() not in reply.lower()]
                     if notes:
                         guard_state["blocked"] = True  # our words joined in
@@ -1068,6 +1073,11 @@ async def run_turn(cfg, transport, tools, ctx, text, tags=None, clock=time.time)
                             # with the options that came back with it
                             entry["candidates"] = [str(x)[:60]
                                                    for x in cands[:8]]
+                    if ok_now and isinstance(outcome.get("unconfirmed"), list):
+                        # lights that were told but did not answer: kept so
+                        # the spoken line cannot say "done" over them
+                        entry["unconfirmed"] = [str(u)[:120] for u in
+                                                outcome["unconfirmed"][:12]]
                     collected.append(entry)
                     timings["tool_ms"].append(ms)
                     tool_msgs.append({"role": "tool", "tool_call_id": call_id,
