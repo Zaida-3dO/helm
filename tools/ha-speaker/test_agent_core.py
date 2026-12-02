@@ -899,6 +899,13 @@ class VagueLightTest(unittest.TestCase):
     def test_the_prompt_says_here(self):
         self.assertIn('target "here"', agent_core.SYSTEM_PROMPT)
 
+    def test_the_prompt_covers_misheard_words(self):
+        # speech recognition gets names and room words wrong: the model acts
+        # on the clearly likelier reading, says it, and asks only when torn
+        self.assertIn("mishears", agent_core.SYSTEM_PROMPT)
+        self.assertIn("what you took it to mean", agent_core.SYSTEM_PROMPT)
+        self.assertIn("ask which", agent_core.SYSTEM_PROMPT)
+
 
 class PromptSizeTest(unittest.TestCase):
     def test_system_prompt_under_250_tokens(self):
