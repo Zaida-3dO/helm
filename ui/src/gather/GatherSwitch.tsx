@@ -15,7 +15,7 @@ import { IconHand } from '../ui/icons.tsx';
 import { toast } from '../ui/index.ts';
 import { gatherStoreFor } from './store.ts';
 
-const TIP = "Gather only: the agent collects your items and lists them back, and Helm sends no go-ahead. Click to turn on/off.";
+const TIP = 'Gather only: the agent collects your requests and only lists them. Turn off to actually execute.';
 
 export function GatherSwitch({ ctx }: { ctx: AccessoryContext }) {
   const shell = useShell();

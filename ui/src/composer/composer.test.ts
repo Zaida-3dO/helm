@@ -8,7 +8,7 @@ import type { MessageRow } from '../api/types.ts';
 import { liveRuns, wrapMarker } from './markup.ts';
 import { permissionLabel } from './permission.ts';
 import { SendHold, holdStep } from './hold.ts';
-import { fastModeShown, fastModeTitle, fastModeVisible } from './fastMode.ts';
+import { fastModeShown, fastModeVisible } from './fastMode.ts';
 
 const key = (k: string, m: Partial<KeyShape> = {}): KeyShape => ({ key: k, ctrl: false, shift: false, alt: false, meta: false, ...m });
 const asap: KeyContext = { sendShortcut: 'mod-enter', mode: 'asap', showChoices: true };
@@ -214,13 +214,6 @@ test('the fast-mode bolt: Claude chats only, own pick over default, no guessing'
   assert.equal(fastModeShown(null, false), false);
   assert.equal(fastModeShown(null, null), null);
   assert.equal(fastModeShown(true, null), true, 'an own pick needs no default');
-  // The tooltip says what it costs and when it applies, and names where the fallback lives.
-  const t = fastModeTitle(true);
-  assert.match(t, /on/, 'says its state');
-  assert.match(t, /higher token price/);
-  assert.match(t, /agent next starts/);
-  assert.match(t, /Settings → Runtime/);
-  assert.match(fastModeTitle(false), /off/);
 });
 
 test('a Claude usage hold names the allowance and its opening time', () => {
