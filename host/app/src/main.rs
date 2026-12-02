@@ -644,14 +644,16 @@ mod tests {
         assert!(names.len() >= 6, "the migrations ran: {names:?}");
     }
 
-    /// Every setting the tools list (a preference key or a key an extension owns) has exactly one
-    /// risk class, and every High one can be staged: a preference with options, or an extension key.
+    /// Every setting the tools list (a preference key or a key an extension owns) has an access,
+    /// which is Direct or Approval and nothing else; every extension key is in the table, every
+    /// Approval one can be staged, and every part of a key that is staged is declared by its
+    /// owner.
     #[test]
-    fn every_setting_key_has_one_risk_class_and_every_high_one_can_be_staged() {
-        use helm_hosttools::settings_allow::{high_keys, risk, Risk, NAMED, READ_ONLY};
+    fn every_setting_key_has_an_access_and_every_approval_one_can_be_staged() {
+        use helm_hosttools::settings_allow::{access, approval_keys, Access, NAMED, READ_ONLY};
         let dir = std::env::temp_dir().join(format!("helm-risk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut ext_keys: Vec<&str> = [
+        let exts = [
             helm_workflow::settings_extension(),
             helm_localmodels::settings_extension(),
             helm_relay::settings_extension(&dir),
@@ -659,10 +661,10 @@ mod tests {
             helm_dictation::ext::settings_extension(),
             helm_projects::repo_undo::settings_extension(&dir),
             helm_skills::undo::settings_extension(&dir),
-        ]
-        .iter()
-        .flat_map(|x| x.keys())
-        .collect();
+            helm_afk::settings_key::settings_extension_with(|| {}),
+            helm_gatekeeper::settings_key::settings_extension(),
+        ];
+        let mut ext_keys: Vec<&str> = exts.iter().flat_map(|x| x.keys()).collect();
         // The extensions that need a live service to build: their keys by name.
         ext_keys.extend([
             helm_mcp::unencrypted::KEY,
@@ -670,36 +672,378 @@ mod tests {
             helm_relay::hub_view::KEY,
             helm_gatekeeper::wmode_ext::KEY,
             "webSearchInClaudeChats",
+            helm_mcp::settings_key::KEY,
+            helm_projects::fields::KEY,
+            helm_profiles::chat_fields::KEY,
+            helm_actions::settings_extension().keys()[0],
+            helm_devices::settings_key::settings_extension().keys()[0],
+            helm_panel::settings_key::CONTEXT_KEY,
+            helm_panel::settings_key::VAULTS_KEY,
+            helm_projects::settings_keys::WORKTREES_KEY,
+            helm_projects::settings_keys::BOARD_KEY,
+            helm_profiles::settings_keys::KEY,
+            helm_profiles::settings_keys::DELETE_KEY,
         ]);
         let _ = std::fs::remove_dir_all(&dir);
         for k in &ext_keys {
             assert!(
-                risk(k).is_some() != READ_ONLY.contains(k),
-                "{k} is an extension key: give it a class in settings_allow::NAMED"
+                access(k).is_some() != READ_ONLY.contains(k),
+                "{k} is an extension key: give it an access in settings_allow::NAMED"
             );
             assert!(
                 helm_core::prefs::classify(k).is_none(),
                 "{k} clashes with a preference key"
             );
         }
-        for (k, r, _) in NAMED {
-            if *r == Risk::Low {
-                assert!(
-                    ext_keys.contains(k),
-                    "{k} is named Low but no extension owns it"
-                );
+        // Every extension's staged parts belong to a key a chat changes itself, and say why.
+        for x in &exts {
+            for k in x.keys() {
+                for p in x.staged_parts(k) {
+                    assert_eq!(access(k), Some(Access::Direct), "{k}.{}", p.path);
+                    assert!(!p.reason.is_empty(), "{k}.{}", p.path);
+                }
             }
         }
-        // A High key is either a preference with options (so it has a validator) or an extension
-        // key (whose own apply is the validator).
-        for k in high_keys() {
+        // The honest count of what needs the user's click: the keys that always do, the parts of
+        // Direct keys that do, and the hub pairing. It stays short on purpose: raising the cap
+        // is a decision, and the commit that does it says why.
+        let parts: usize = exts
+            .iter()
+            .flat_map(|x| x.keys().into_iter().map(move |k| x.staged_parts(k).len()))
+            .sum();
+        let keys = approval_keys().len();
+        assert!(
+            keys + parts < helm_hosttools::settings_allow::MAX_APPROVALS,
+            "{keys} keys + {parts} parts + the hub pairing is over the cap"
+        );
+        // A named key an extension owns, or one of the two that stage without a value.
+        for (k, a) in NAMED {
+            let special = *k == helm_hosttools::settings_allow::CREDENTIALS_KEY;
+            assert!(
+                special || ext_keys.contains(k),
+                "{k} is named ({a:?}) but no extension owns it"
+            );
+        }
+        // An Approval key is either a preference with options (so it has a validator), an
+        // extension key (whose own apply is the validator) or the credentials page request.
+        for k in approval_keys() {
             let pref = helm_core::prefs::classify(k).is_some();
             assert!(
                 (pref && helm_hosttools::settings_options::describe(k).is_some())
-                    || (!pref && ext_keys.contains(&k)),
-                "{k} is High but cannot be staged"
+                    || (!pref && ext_keys.contains(&k))
+                    || k == helm_hosttools::settings_allow::CREDENTIALS_KEY,
+                "{k} needs approval but cannot be staged"
             );
         }
+    }
+
+    /// A reset (`null`) of a key that has staged parts goes the way the move goes: it is staged
+    /// when it takes a part where that part is staged, and a chat's own when it only tightens.
+    /// Every key with staged parts has rows: a gate cannot be put back to its default (looser)
+    /// state with a bare `null`.
+    #[test]
+    fn a_reset_of_a_key_with_staged_parts_is_staged_when_it_loosens_one() {
+        use helm_hosttools::SettingsExtension;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("helm-reset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = MigrationRegistry::new();
+        registrations::migrations(&mut m);
+        let db = Arc::new(Database::open(&dir.join("t.sqlite3"), &m).unwrap());
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO projects (id, name, created_at) VALUES ('pr', 'P', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO chats (id, project_id, created_at, updated_at) VALUES ('chat-1', 'pr', 1, 1)",
+                [],
+            )?;
+            Ok::<_, helm_profiles::store::ProfileError>(helm_profiles::store::ensure_home(tx, 1)?.id)
+        })
+        .unwrap();
+        let workflow = helm_workflow::settings_extension();
+        let relay = helm_relay::settings_extension(&dir);
+        let dictation = helm_dictation::ext::settings_extension();
+        let afk = helm_afk::settings_key::settings_extension_with(|| {});
+        let gate = helm_gatekeeper::settings_key::settings_extension();
+        // (extension, key, a state a reset would move, the part that reset stages if any)
+        type Row<'a> = (
+            &'a Arc<dyn SettingsExtension>,
+            &'a str,
+            Value,
+            Option<&'a str>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                &gate,
+                "gatekeeper",
+                json!({"enabled": false}),
+                Some("enabled"),
+            ),
+            (
+                &gate,
+                "gatekeeper",
+                json!({"askFrequency": "more"}),
+                Some("askFrequency"),
+            ),
+            (
+                &gate,
+                "gatekeeper",
+                json!({"policy": "Ask me first."}),
+                Some("policy"),
+            ),
+            // Back to "defer" only tightens.
+            (&afk, "afk", json!({"planApproval": "approve"}), None),
+            (
+                &dictation,
+                "dictation",
+                json!({"sttUrl": "http://127.0.0.1:8000"}),
+                Some("sttUrl"),
+            ),
+            (
+                &dictation,
+                "dictation",
+                json!({"allowPrivateNetwork": true}),
+                None,
+            ),
+            // A bare null on telegram only unsets the model and effort: the two switches stay.
+            (&relay, "telegram", json!({"approvals": true}), None),
+            (&relay, "telegram", json!({"remoteAnswers": true}), None),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"planSignOff": "me"}),
+                Some("planSignOff"),
+            ),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"stages": {"smoketest": {"use": "required"}}}),
+                Some("stages.*.use"),
+            ),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"stages": {"review": {"maxRounds": 1}}}),
+                Some("stages.*.maxRounds"),
+            ),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"landing": {"protectedBranches": ["main"]}}),
+                Some("landing.protectedBranches"),
+            ),
+            // The defaults of these are the stricter side: a reset only tightens.
+            (
+                &workflow,
+                "orchestrator",
+                json!({"landing": {"default": "merge"}}),
+                None,
+            ),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"landingGuard": false}),
+                None,
+            ),
+            (
+                &workflow,
+                "orchestrator",
+                json!({"dispatchGate": false}),
+                None,
+            ),
+        ];
+        let mut covered = std::collections::BTreeSet::new();
+        for (x, key, setup, staged) in rows {
+            // The person's own copy where the key is a person's (the chat's), else the key itself.
+            let target = db
+                .snapshot(|tx| Ok::<_, rusqlite::Error>(x.for_chat(tx, "chat-1")))
+                .unwrap()
+                .unwrap_or_else(|| x.clone());
+            db.write(|tx| Ok::<_, rusqlite::Error>(target.apply(tx, key, &setup)))
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{key} {setup}: {e}"));
+            let got = db
+                .write(|tx| {
+                    Ok::<_, rusqlite::Error>(helm_hosttools::settings::touched_part(
+                        tx,
+                        &*target,
+                        key,
+                        &Value::Null,
+                    ))
+                })
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{key} {setup}: {e}"));
+            assert_eq!(got.map(|p| p.path), staged, "{key} reset after {setup}");
+            // Put the key back, so the next row starts from the defaults.
+            db.write(|tx| Ok::<_, rusqlite::Error>(target.apply(tx, key, &Value::Null)))
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{key} reset: {e}"));
+            covered.insert(key);
+        }
+        // Every key that has staged parts is in the table.
+        for x in [&workflow, &relay, &dictation, &afk, &gate] {
+            for k in x.keys() {
+                if !x.staged_parts(k).is_empty() {
+                    assert!(
+                        covered.contains(k),
+                        "{k} has staged parts and no reset rows"
+                    );
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The settings the Settings pages keep in their own tables are reachable by a chat: each key
+    /// reads, changes, answers a part that needs approval with the staging call, and Undo puts the
+    /// old value back.
+    #[test]
+    fn the_page_table_settings_keys_read_change_and_undo() {
+        use helm_hosttools::settings_allow::{access, Access};
+        use helm_hosttools::SettingsExtension;
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("helm-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut m = MigrationRegistry::new();
+        registrations::migrations(&mut m);
+        let db = Arc::new(Database::open(&dir.join("t.sqlite3"), &m).unwrap());
+        let home = db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO projects (id, name, created_at) VALUES ('pr', 'P', 1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO chats (id, project_id, created_at, updated_at) VALUES ('chat-1', 'pr', 1, 1)",
+                    [],
+                )?;
+                Ok::<_, helm_profiles::store::ProfileError>(
+                    helm_profiles::store::ensure_home(tx, 1)?.id,
+                )
+            })
+            .unwrap();
+        let go = |x: &Arc<dyn SettingsExtension>, key: &str, v: Value| {
+            db.write(|tx| Ok::<_, rusqlite::Error>(x.apply(tx, key, &v)))
+                .unwrap()
+        };
+        let read = |x: &Arc<dyn SettingsExtension>, key: &str| {
+            db.snapshot(|tx| Ok::<_, rusqlite::Error>(x.read(tx, key)))
+                .unwrap()
+        };
+        let undo = |x: &Arc<dyn SettingsExtension>, key: &str, v: Value| {
+            db.write(|tx| Ok::<_, rusqlite::Error>(x.restore(tx, key, &v)))
+                .unwrap()
+                .unwrap()
+        };
+
+        // The action buttons: the whole list replaces.
+        let actions = helm_actions::settings_extension();
+        let button = json!({"id": "b1", "label": "Go", "kind": "prompt", "text": "Carry on.",
+            "projectId": null, "placement": "topbar", "hidden": false, "seedId": null});
+        let (before, after) = go(&actions, "actionButtons", json!([button])).unwrap();
+        assert_eq!(after.as_array().unwrap().len(), 1);
+        undo(&actions, "actionButtons", before.clone());
+        assert_eq!(read(&actions, "actionButtons"), before);
+
+        // The gatekeeper, per person: the model is a chat's own, the three that decide what it
+        // answers for the user are staged.
+        let gate = helm_gatekeeper::settings_key::settings_extension();
+        let parts: Vec<&str> = gate
+            .staged_parts("gatekeeper")
+            .iter()
+            .map(|p| p.path)
+            .collect();
+        assert_eq!(parts, ["enabled", "askFrequency", "policy"]);
+        let mine = db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(gate.for_chat(tx, "chat-1")))
+            .unwrap()
+            .expect("the record is the chat's person's");
+        let (before, after) = go(&mine, "gatekeeper", json!({"model": "haiku"})).unwrap();
+        assert_eq!(after["model"], "haiku");
+        assert_ne!(before["model"], after["model"]);
+        undo(&mine, "gatekeeper", before.clone());
+        assert_eq!(read(&mine, "gatekeeper"), before);
+
+        // AFK: the plan sign-off is staged, the rest is a chat's own.
+        let afk = helm_afk::settings_key::settings_extension_with(|| {});
+        assert_eq!(afk.staged_parts("afk")[0].path, "planApproval");
+        let (_, after) = go(&afk, "afk", json!({"auto": {"idleMinutes": 60}})).unwrap();
+        assert_eq!(after["auto"]["idleMinutes"], 60);
+        assert!(go(&afk, "afk", json!({"auto": {"idleMinutes": 1}})).is_err());
+
+        // This computer's name.
+        let device = helm_devices::settings_key::settings_extension();
+        let (before, after) = go(&device, "deviceName", json!("Kitchen PC")).unwrap();
+        assert_eq!(after, "Kitchen PC");
+        undo(&device, "deviceName", before.clone());
+        assert_eq!(read(&device, "deviceName"), before);
+
+        // The people: a chat adds one, Undo takes it out again, and removing one is staged.
+        let people = helm_profiles::settings_keys::settings_extensions(&Services::new());
+        let (profiles, delete) = (&people[0], &people[1]);
+        let (before, after) = go(profiles, "profiles", json!([{"name": "Sam"}])).unwrap();
+        assert_eq!(after.as_array().unwrap().len(), 2);
+        assert_eq!(before.as_array().unwrap().len(), 1);
+        assert!(
+            go(profiles, "profiles", json!([{"name": "Sam"}])).is_err(),
+            "names are unique"
+        );
+        let sam = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "Sam")
+            .unwrap()["id"]
+            .clone();
+        go(
+            profiles,
+            "profiles",
+            json!([{"id": sam, "about": "Likes short answers."}]),
+        )
+        .unwrap();
+        undo(profiles, "profiles", before);
+        assert_eq!(read(profiles, "profiles").as_array().unwrap().len(), 1);
+        assert_eq!(access("deleteProfile"), Some(Access::approval(
+            "Removing a profile is for good and moves its chats to the home profile, so you approve it."
+        )));
+        assert!(
+            go(delete, "deleteProfile", json!({"id": home})).is_err(),
+            "never the home profile"
+        );
+
+        // The side panel: each chat's eye toggle, and the vault folders.
+        let panel = helm_panel::settings_key::settings_extensions(Vec::new());
+        let eye = db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(panel[0].for_chat(tx, "chat-1")))
+            .unwrap()
+            .expect("the toggle is the chat's own");
+        assert_eq!(read(&eye, "panelContext"), json!(false));
+        go(&eye, "panelContext", json!(true)).unwrap();
+        assert_eq!(read(&eye, "panelContext"), json!(true));
+        let folder = dir.to_string_lossy().into_owned();
+        let (before, after) = go(&panel[1], "vaults", json!({"folders": [folder]})).unwrap();
+        assert_eq!(after["folders"].as_array().unwrap().len(), 1);
+        undo(&panel[1], "vaults", before.clone());
+        assert_eq!(read(&panel[1], "vaults"), before);
+
+        // Worktrees and the board's address (which is staged).
+        let mut s = Services::new();
+        s.insert(db.clone());
+        s.insert(Arc::new(Profile::open(&dir.join("profile")).unwrap()));
+        s.insert(Arc::new(Platform {
+            keychain: Arc::new(helm_platform::keychain::MemoryKeychain::default()),
+            ..Platform::native()
+        }));
+        let project = helm_projects::settings_keys::settings_extensions(&s);
+        let (before, after) =
+            go(&project[1], "boardAddress", json!("http://127.0.0.1:9000")).unwrap();
+        assert_eq!(before, "");
+        assert!(after.as_str().unwrap().starts_with("http://127.0.0.1:9000"));
+        assert!(matches!(access("boardAddress"), Some(Access::Approval(_))));
+        assert!(read(&project[0], "worktrees")["root"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

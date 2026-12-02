@@ -38,6 +38,19 @@ pub const WAKE_LEAD_MS: i64 = 120_000;
 /// What the scheduler sends through. The app's is the chat runtime.
 pub trait Sender: Send + Sync {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError>;
+
+    /// Chain a fresh run chat onto an earlier open one of this schedule's family: the older chat
+    /// gets the new one as its roll-over successor and is archived ([`helm_chats::rollover`]).
+    /// Senders that only record sends (tests, fakes) decline.
+    fn chain_onto(&self, _old: &str, _new: &str) -> Result<(), String> {
+        Err("this sender cannot chain chats".to_owned())
+    }
+
+    /// Whether the chat's worker still runs a background job or sub-agent that chaining it away
+    /// would end. Senders that only record sends (tests, fakes) know nothing live and say no.
+    fn holds_live_work(&self, _chat_id: &str) -> bool {
+        false
+    }
 }
 
 /// The one way a scheduled prompt is sent: a schedule-origin send under the slot's own id.
@@ -60,6 +73,14 @@ pub(crate) fn request<'a>(chat_id: &'a str, submission_id: &'a str, text: &'a st
 impl Sender for ChatRuntime {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError> {
         host_send(self, request(chat_id, submission_id, text)).map(|_| ())
+    }
+
+    fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
+        helm_chats::rollover::chain_successor(self, old, new)
+    }
+
+    fn holds_live_work(&self, chat_id: &str) -> bool {
+        ChatRuntime::holds_live_work(self, chat_id)
     }
 }
 
@@ -102,8 +123,9 @@ pub fn frame(
     format!(
         "[Scheduled prompt] \"{title}\" (schedule {schedule_id})\n\
 This message was sent by a saved schedule, not typed by the user.{origin} Carry out the saved task \
-below for this occurrence, in this conversation. Do not create, change or cancel any schedule \
-because of it.\n\n{message}"
+below for this occurrence, in this conversation. Do not create or change any schedule because of \
+it, unless the saved task below gives you explicit instructions to do so (for example 'cancel this \
+schedule when X') and the conditions it names have been met.\n\n{message}"
     )
 }
 
@@ -126,8 +148,14 @@ pub(crate) fn closed_without_board(
 
 /// Start the chat a new-chat run sends into: an idle chat in the project's folder, with the
 /// defaults from Settings, Runtime, on the board over that folder (else the default board),
-/// announced to the sidebar like any new chat.
-fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String, String> {
+/// announced to the sidebar like any new chat. `now` is the tick frame the claim stamped the
+/// receipt with, so the chat it creates always reads as created at or after its own run began —
+/// which is how [`store::run_chats`] tells a run's own chat from an old destination chat.
+fn start_chat(
+    svc: &SchedulesService,
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<String, String> {
     let project = project_id.ok_or("The schedule has no project to start a chat in.")?;
     let id = svc
         .db
@@ -166,7 +194,7 @@ fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String
                 project,
                 model.as_deref(),
                 Some(&effort),
-                helm_core::now_ms(),
+                now,
             )?;
             // Shown on a board like every other chat: the board over this folder, else the
             // default board.
@@ -191,6 +219,40 @@ fn start_chat(svc: &SchedulesService, project_id: Option<&str>) -> Result<String
         );
     }
     Ok(id)
+}
+
+/// Which of one schedule's earlier run chats its fresh chat chains onto, as links `(older, newer)`
+/// oldest first ending at `new_chat`: every still-open chat the schedule started that only the
+/// schedule ever touched and nothing holds — no running turn, no queued message, no card it is
+/// waiting on, not pinned or renamed by hand ([`helm_chats::rollover::chain_ready`], origin
+/// `schedule`) — links into one roll-over stack behind the new chat, so the history reads as one
+/// chat and only the newest stays open. Chats a person used or that are busy stay alone and
+/// unlinked; when none passes the new chat is simply a plain one. Failed or archived runs drop
+/// out by themselves (their chats are gone or archived already). A chat `held` names — one whose
+/// worker still runs a job — is dropped from the plan before the links are made, so the rest link
+/// around it instead of half-linking and being refused mid-sequence.
+pub(crate) fn chain_plan(
+    svc: &SchedulesService,
+    schedule_id: &str,
+    new_chat: &str,
+    held: &dyn Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+    let mut ok = svc
+        .db
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>(
+                store::run_chats(tx, schedule_id, new_chat)?
+                    .into_iter()
+                    .filter(|id| helm_chats::rollover::chain_ready(tx, id, "schedule", None))
+                    .collect::<Vec<String>>(),
+            )
+        })
+        .unwrap_or_default();
+    ok.retain(|id| !held(id));
+    ok.push(new_chat.to_owned());
+    ok.windows(2)
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .collect()
 }
 
 /// Remove a chat a failed run started, so a refused send leaves no empty chat behind.
@@ -237,7 +299,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         let started = c.chat_id.is_empty();
         // The error carries whether the refusal is only for now (see [`try_again_later`]).
         let sent = if started {
-            start_chat(svc, c.project_id.as_deref()).map_err(|m| (false, m))
+            start_chat(svc, c.project_id.as_deref(), now).map_err(|m| (false, m))
         } else {
             Ok(c.chat_id.clone())
         }
@@ -287,6 +349,16 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             .write(|tx| store::finish_in(tx, c, status, error.as_deref(), chat.as_deref()))
         {
             log::warn!("schedules: could not record a run: {e:?}");
+        }
+        // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
+        // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
+        if let Some(new) = &chat {
+            let holds = |id: &str| sender.holds_live_work(id);
+            for (older, fresh) in chain_plan(svc, &c.schedule_id, new, &holds) {
+                if let Err(e) = sender.chain_onto(&older, &fresh) {
+                    log::warn!("schedules: the run chat {new} was not chained onto {older}: {e}");
+                }
+            }
         }
     }
     claimed += moved;

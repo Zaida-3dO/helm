@@ -47,6 +47,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_open_chat",
             "app_open_panel",
             "app_forward_port",
+            "app_list_forwards",
+            "app_close_forward",
             "app_send_message",
             "app_create_chat",
             "app_stop_chat",
@@ -182,6 +184,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_workflow",
             "app_workflow_report",
             "app_orchestrator_on",
+            "app_gather_mode",
             "app_request_allow",
             "app_workflow_gate",
             "app_workflow_consent",
@@ -190,7 +193,10 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_consent_check",
         ],
     ),
-    ("telegram", &["app_telegram_send", "app_telegram_ask"]),
+    (
+        "telegram",
+        &["app_telegram_send", "app_telegram_ask", "app_telegram_gate"],
+    ),
     ("usage", &["app_usage_summary"]),
     ("voice", &["app_voice_show", "app_make_room_for_speech"]),
     (
@@ -279,7 +285,7 @@ pub const FACADES: &[FacadeSpec] = &[
         name: "app_mcp_servers",
         group: "mcp",
         description: "Manage the MCP servers Helm connects to (Settings > MCP): list them with the revision every change needs (list), add, edit, enable or disable (set_enabled), or remove one, give a person their own value for a secret (set_secret), raise the Gmail or Calendar level (set_level), or start a Google sign-in (google_sign_in). Only on the user's explicit request.",
-        guidelines: "Every change needs the current revision from list. Saving never connects or signs in; OAuth sign-in is the user's, in Settings > MCP.\nlist: no arguments; secret values are never shown.\nadd: revision and server {name, type, command/args or url, env, headers...}.\nedit: revision, serverId and the fields to change.\nset_enabled: revision, serverId, enabled.\nremove: revision, serverId.\nA change only the user may make is refused with how to ask: add askUser: true (and reason) to any change and the user gets an Approve card instead of Helm saving it.\nset_secret: server, profile, secret (the variable or header name), valueFile (read once on approval, then deleted unless keepFile) and reason. Always an Approve card; it never shows the value.\nset_level: server (the Google accounts server), service (gmail or calendar), level and reason. Always an Approve card; it covers every account on that server.\ngoogle_sign_in: optional server and email. An Approve card, then Google's own page opens on this PC for the user to pick the account and allow it; it cannot set the sign-in client, which only the user can.\nstdio servers run a real .exe; remote servers use https; plain http only for this PC or a private network with allowPrivateHttp (only when the user asked). Prefer environment or file references for credentials. If a reply is lost, list before retrying.",
+        guidelines: "Every change needs the current revision from list. Saving never connects or signs in; OAuth sign-in starts with google_sign_in (an Approve card) or a change sent with askUser: true.\nlist: no arguments; secret values are never shown.\nadd: revision and server {name, type, command/args or url, env, headers...}.\nedit: revision, serverId and the fields to change.\nset_enabled: revision, serverId, enabled.\nremove: revision, serverId.\nA change that needs the user's click is answered with how to ask: add askUser: true (and reason) to any change and the user gets an Approve card instead of Helm saving it.\nset_secret: server, profile, secret (the variable or header name), valueFile (read once on approval, then deleted unless keepFile) and reason. Always an Approve card; it never shows the value.\nset_level: server (the Google accounts server), service (gmail or calendar), level and reason. Always an Approve card; it covers every account on that server.\ngoogle_sign_in: optional server and email. An Approve card, then Google's own page opens on this PC for the user to pick the account and allow it; it signs in with the client already saved in Settings > MCP and never changes that client.\nstdio servers run a real .exe; remote servers use https; plain http only for this PC or a private network with allowPrivateHttp (only when the user asked). Prefer environment or file references for credentials. If a reply is lost, list before retrying.",
         core: false,
         actions: &[
             ("list", "app_list_mcp_servers"),
@@ -347,8 +353,8 @@ pub const FACADES: &[FacadeSpec] = &[
     FacadeSpec {
         name: "app_settings",
         group: "settings",
-        description: "Helm settings a chat may change: read them with options and current values (get), or change 1-16 live with Undo for the user (update). Read first: a value outside a key's options is refused.",
-        guidelines: "get: optional keys. Each key's options give its type, allowed values, default and what it does; a key chats cannot change is listed under unavailable.\nupdate: changes {key: value}, keys applied alphabetically, stopping at the first failure. A value replaces the stored one whole, except fontSizes, sounds and orchestrator (send only the fields to change); null restores the default. Some settings need the user to turn on \"Chats can change all settings\".\nSetup that only the user may approve goes through app_stage_settings.",
+        description: "Helm settings: read them with options and current values (get), or change 1-16 live with Undo for the user (update). Every setting is either changed here or staged with app_stage_settings for one Approve click. Read first: a value outside a key's options is refused.",
+        guidelines: "get: optional keys. Each key's options give its type, allowed values, default and what it does; options that say needsApproval mark the few settings you stage instead of changing.\nupdate: changes {key: value}, keys applied alphabetically, stopping at the first failure. A value replaces the stored one whole, except fontSizes, sounds and orchestrator (send only the fields to change); null restores the default. A setting that needs approval (or a part of one) changes nothing here: the answer is the exact app_stage_settings call to make.\nTwo ways only: change it yourself with update (the user is told and can Undo), or stage it with app_stage_settings (the user approves on one card). Nothing is left for the user to do on their own.",
         core: false,
         actions: &[("get", "app_get_settings"), ("update", "app_update_settings")],
         fixed: &[],

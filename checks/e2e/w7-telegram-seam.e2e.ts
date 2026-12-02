@@ -12,11 +12,16 @@
 //       shared with another service), starts a new chat, and its bubble shows the Telegram badge
 //       without the note for the agent;
 // - T5  while the user is away, a chat that finishes a reply sends one "While you're away" line
-//       to the phone (Helm speaking first), and nothing is sent once they are back;
+//       to the phone (Helm speaking first), and nothing is sent once they are back; message
+//       screening is switched off here, so this is the direct path as it has always been;
 // - T6  a voice note is transcribed by the speech-to-text server and reaches the chat as
 //       "[Voice note] ..." (quoted replies are pinned in the hub's own tests);
 // - T7  with Approve from Telegram on, the Telegram chat's permission prompts arrive as buttons:
-//       one tap allows, one denies, and each answer leaves a line in the chat.
+//       one tap allows, one denies, and each answer leaves a line in the chat (screening off
+//       here too, so the buttons go out direct);
+// - T8  with screening on, that away alert first lands in the person's Telegram chat as a batch
+//       to decide; the fake claude answers it without deciding anything, so when the row's wait
+//       runs out the phone gets the alert unfiltered.
 //
 // Origin `telegram` and "never consent" are pinned in Rust (helm-relay sink tests) through the
 // real send path. Run: `npm run build:debug` at the root and `cargo build` in hub/, then
@@ -79,6 +84,28 @@ async function telegramChats(): Promise<Json[]> {
 
 const phone = () => tg!.chat(ALLOWED_USER).map((m) => m.text);
 
+/** The Telegram settings as the host has them now. Tests that need today's direct path (no
+ * screening queue in front of the phone) switch it off for their span and put everything back. */
+async function telegramSettings(): Promise<Json> {
+  return (await api(app!.page, "relay_telegram_get", {})) as Json;
+}
+
+async function saveTelegram(s: Json): Promise<void> {
+  await api(app!.page, "relay_telegram_save", {
+    maxAgeHours: s.maxAgeHours,
+    maxTokens: s.maxTokens,
+    awayAlerts: s.awayAlerts,
+    approvals: s.approvals,
+    remoteAnswers: s.remoteAnswers,
+    gate: s.gate,
+    digest: s.digest,
+    digestAt: s.digestAt,
+    model: s.model,
+    effort: s.effort,
+    takeTelegram: s.takeTelegram,
+  });
+}
+
 describe("Telegram messages into chats, and the turn mirrored back", { timeout: 10 * 60_000 }, () => {
   let chatId = "";
   before(async () => {
@@ -102,7 +129,9 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     hubUrl = `http://127.0.0.1:${port}`;
     await until("the hub to listen", async () => (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok).catch(() => false)) || undefined);
     app = await launchApp(profile, {
-      env: { HELM_TEST_RELAY_URL: `ws://127.0.0.1:${port}/relay`, HELM_TEST_RELAY_TOKEN: LINE },
+      // The debug hook shortens the queue's unfiltered fallback; it stays over the 30 s hand-over
+      // wait on purpose, so a check can see the batch reach the person's chat before the phone.
+      env: { HELM_TEST_RELAY_URL: `ws://127.0.0.1:${port}/relay`, HELM_TEST_RELAY_TOKEN: LINE, HELM_TEST_TG_GATE_FALLBACK_MS: "45000" },
     });
     await until("the line to come up", () => (hubLog.includes("relay: line up") ? true : undefined));
   });
@@ -203,16 +232,23 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
   test("T5: away alerts reach the phone while the user is away", async () => {
     const page = app!.page;
     await page.keyboard.press("Escape");
-    await api(page, "afk_settings", { settings: { enabled: true } });
-    await api(page, "afk_set", { on: true });
-    // The first look of an away span only records what already waits (it runs every 20 s).
-    await new Promise((r) => setTimeout(r, 25_000));
-    const mark = phone().length;
-    const chat = (await api(page, "chat_create", { cwd: scratchDir("helm-e2e-away-") })) as Json;
-    await api(page, "chat_send", { chatId: chat.id, submissionId: crypto.randomUUID(), text: "done while you were away", action: "default", draftRevision: 0 });
-    const alert = await until("the away alert", () => phone().slice(mark).find((t) => t.startsWith("While you're away:")), 90_000);
-    assert.equal(alert.split("\n").length, 2, `one line, for the one chat that needs you: ${alert}`);
-    await api(page, "afk_set", { on: false });
+    // Screening off: this test walks the direct path as it has always been.
+    const saved = await telegramSettings();
+    await saveTelegram({ ...saved, gate: false });
+    try {
+      await api(page, "afk_settings", { settings: { enabled: true } });
+      await api(page, "afk_set", { on: true });
+      // The first look of an away span only records what already waits (it runs every 5 s).
+      await new Promise((r) => setTimeout(r, 25_000));
+      const mark = phone().length;
+      const chat = (await api(page, "chat_create", { cwd: scratchDir("helm-e2e-away-") })) as Json;
+      await api(page, "chat_send", { chatId: chat.id, submissionId: crypto.randomUUID(), text: "done while you were away", action: "default", draftRevision: 0 });
+      const alert = await until("the away alert", () => phone().slice(mark).find((t) => t.startsWith("While you're away:")), 90_000);
+      assert.equal(alert.split("\n").length, 2, `one line, for the one chat that needs you: ${alert}`);
+      await api(page, "afk_set", { on: false });
+    } finally {
+      await saveTelegram(saved);
+    }
   });
   test("T6: a voice note is transcribed by the speech-to-text server and reaches the chat", async () => {
     tg!.voice(ALLOWED_USER, new Uint8Array([79, 103, 103, 83, 0, 1, 2, 3]));
@@ -222,30 +258,70 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
 
   test("T7: Approve from Telegram: a tap allows, a tap denies, and each leaves a line", async () => {
     const page = app!.page;
-    const before = (await api(page, "relay_telegram_get", {})) as Json;
-    await api(page, "relay_telegram_save", { maxAgeHours: before.maxAgeHours, maxTokens: before.maxTokens, awayAlerts: before.awayAlerts, approvals: true });
-    const mark = tg!.sent.length;
-    tg!.message(ALLOWED_USER, "[E2] tidy the folder");
-    type Button = { text: string; callback_data: string };
-    const ask = async (n: number) =>
-      until(`approval ask ${n}`, () => {
-        const asks = tg!.sent.slice(mark).filter((c) => c.method === "sendMessage" && c.replyMarkup);
-        return asks.length >= n ? asks[n - 1] : undefined;
-      });
-    const tap = (a: { messageId: number; replyMarkup?: unknown }, label: string) => {
-      const rows = (a.replyMarkup as { inline_keyboard: Button[][] }).inline_keyboard;
-      const b = rows.flat().find((x) => x.text === label);
-      assert.ok(b, `a "${label}" button: ${JSON.stringify(rows)}`);
-      tg!.tap(ALLOWED_USER, a.messageId, b!.callback_data);
-    };
-    const first = await ask(1);
-    assert.match(String(first.text), /needs your approval/);
-    tap(first, "Allow once");
-    tap(await ask(2), "Deny");
-    await until("the turn's answer", () => (phone().some((t) => t.includes("second call denied")) ? true : undefined));
-    const chatId = ((await api(page, "relay_telegram_get", {})) as Json).chat.id;
-    const tPage = (await api(page, "transcript_page", { chatId })) as Json;
-    const lines = (tPage.messages as Json[]).filter((r) => r.role === "context" && r.details?.contextKind === "telegram").map((r) => r.text);
-    assert.deepEqual(lines.filter((t: string) => t.startsWith("Answered from Telegram")), ["Answered from Telegram: Allow once", "Answered from Telegram: Deny"]);
+    // Screening off here too: the buttons go out as they always did.
+    const saved = await telegramSettings();
+    await saveTelegram({ ...saved, gate: false, approvals: true });
+    try {
+      const mark = tg!.sent.length;
+      tg!.message(ALLOWED_USER, "[E2] tidy the folder");
+      type Button = { text: string; callback_data: string };
+      const ask = async (n: number) =>
+        until(`approval ask ${n}`, () => {
+          const asks = tg!.sent.slice(mark).filter((c) => c.method === "sendMessage" && c.replyMarkup);
+          return asks.length >= n ? asks[n - 1] : undefined;
+        });
+      const tap = (a: { messageId: number; replyMarkup?: unknown }, label: string) => {
+        const rows = (a.replyMarkup as { inline_keyboard: Button[][] }).inline_keyboard;
+        const b = rows.flat().find((x) => x.text === label);
+        assert.ok(b, `a "${label}" button: ${JSON.stringify(rows)}`);
+        tg!.tap(ALLOWED_USER, a.messageId, b!.callback_data);
+      };
+      const first = await ask(1);
+      assert.match(String(first.text), /needs your approval/);
+      tap(first, "Allow once");
+      tap(await ask(2), "Deny");
+      await until("the turn's answer", () => (phone().some((t) => t.includes("second call denied")) ? true : undefined));
+      const chatId = ((await api(page, "relay_telegram_get", {})) as Json).chat.id;
+      const tPage = (await api(page, "transcript_page", { chatId })) as Json;
+      const lines = (tPage.messages as Json[]).filter((r) => r.role === "context" && r.details?.contextKind === "telegram").map((r) => r.text);
+      assert.deepEqual(lines.filter((t: string) => t.startsWith("Answered from Telegram")), ["Answered from Telegram: Allow once", "Answered from Telegram: Deny"]);
+    } finally {
+      await saveTelegram(saved);
+    }
+  });
+
+  test("T8: with screening on, an away alert goes to the Telegram chat first and falls back unfiltered", async () => {
+    const page = app!.page;
+    await page.keyboard.press("Escape");
+    const saved = await telegramSettings();
+    await saveTelegram({ ...saved, gate: true });
+    try {
+      const tagged = (await telegramSettings()).chat?.id as string | undefined;
+      assert.ok(tagged, "the person already has a Telegram chat to screen through");
+      await api(page, "afk_settings", { settings: { enabled: true } });
+      await api(page, "afk_set", { on: true });
+      // The first look of an away span only records what already waits (it runs every 5 s).
+      await new Promise((r) => setTimeout(r, 25_000));
+      const mark = phone().length;
+      const chat = (await api(page, "chat_create", { cwd: scratchDir("helm-e2e-gated-") })) as Json;
+      await api(page, "chat_send", { chatId: chat.id, submissionId: crypto.randomUUID(), text: "done while you were away", action: "default", draftRevision: 0 });
+      // The alert does not go to the phone: it is queued and handed to the person's Telegram chat.
+      const batch = await until("the hand-over into the Telegram chat", async () => {
+        const tPage = (await api(page, "transcript_page", { chatId: tagged })) as Json;
+        return ((tPage.messages ?? []) as Json[]).find((r) => r.role === "user" && String(r.text ?? "").startsWith("[Helm · Telegram gate]")) ?? undefined;
+      }, 150_000);
+      assert.match(String(batch.text), /While you're away/);
+      const direct = phone().slice(mark).filter((t) => t.includes("While you're away:") && !t.startsWith("(unfiltered)"));
+      assert.equal(direct.length, 0, `nothing went to the phone ahead of its chat: ${JSON.stringify(direct)}`);
+      assert.equal(phone().slice(mark).some((t) => t.startsWith("(unfiltered)")), false, "the hand-over was seen before any fallback send");
+      // The fake claude answers the batch without deciding anything, so when the row's wait runs
+      // out the phone gets the alert as it came.
+      const raw = await until("the unfiltered fallback on the phone", () => phone().slice(mark).find((t) => t.startsWith("(unfiltered) ")), 90_000);
+      assert.match(raw, /While you're away:/);
+      assert.equal(phone().slice(mark).filter((t) => t.startsWith("(unfiltered)")).length, 1, "the fallback sends it once");
+    } finally {
+      await api(page, "afk_set", { on: false });
+      await saveTelegram(saved);
+    }
   });
 });

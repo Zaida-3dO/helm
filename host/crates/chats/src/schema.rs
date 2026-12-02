@@ -29,6 +29,7 @@
 //! | `chat_turn_usage` | per turn: the tokens and cost it used, projected from the session log's `usage` entries ([`crate::turn_usage`]) |
 //! | `chat_dispatch_holds` | the turn starts waiting for capacity, with their class, line and reason ([`crate::queue`]) |
 //! | `build_queue` | the features to run one after another: their order, state, and the chat that runs each one ([`crate::buildqueue`]) |
+//! | `chat_card_answers` | per chat: when the person last answered one of its worker's own cards (a tool permission, a plan or a question), which leaves no other row behind |
 //! | view `chat_search_source` | the searchable message text the search crate indexes ([`crate::search_source`]) |
 //!
 //! Recovery, inside the one startup transaction:
@@ -61,6 +62,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-dispatch-holds", dispatch_holds)
         .initializer("chats-rollover-stack", rollover_stack)
         .initializer("chats-build-queue", build_queue)
+        .initializer("chats-card-answers", card_answers)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
@@ -469,6 +471,19 @@ pub(crate) fn link_old_rolls(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A person answering one of the worker's own cards (a tool permission, a plan approval or a
+/// question) goes straight to the worker and leaves no message or row anywhere else. One row per
+/// chat says when it last happened, so anything that decides whether a chat is still Helm's own —
+/// a service-repair chat, for instance — can tell a hand has been on it.
+fn card_answers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_card_answers (
+             chat_id      TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             answered_at  INTEGER NOT NULL
+         );",
+    )
 }
 
 /// The build queue: the features to run one after another, with their hand-set order (`position`),

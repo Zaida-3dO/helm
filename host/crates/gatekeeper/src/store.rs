@@ -97,6 +97,16 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              board_id    TEXT NOT NULL,
              mode        TEXT CHECK (mode IS NULL OR mode IN ('run', 'check_in')),
              created_at  INTEGER NOT NULL
+         );
+         -- Gather only: a chat that collects what the user sends without acting on it yet.
+         -- `told_off` is 0 until the chat has heard, on its next turn, that it may act again.
+         CREATE TABLE IF NOT EXISTS chat_gather_modes (
+             chat_id    TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             gather     INTEGER NOT NULL,
+             set_by     TEXT NOT NULL CHECK (set_by IN ('user', 'agent')),
+             reason     TEXT,
+             set_at     INTEGER NOT NULL,
+             told_off   INTEGER NOT NULL DEFAULT 1
          );",
         asks_ddl("gate_asks")
     ))?;

@@ -613,11 +613,18 @@ fn serve() -> ExitCode {
         };
         helm_hub::watchdog::start(watchdog_limit());
         // The speech server's /health, so a voice failure can say since when it has been down,
-        // and the watch that heals the trouble: one frame an hour to the PC, and the held notes
-        // back through the moment the server answers again.
+        // and the watch that heals the trouble: at most one frame every ten minutes to the PC
+        // (naming the probe's port, so the PC can check for itself), and the held notes back
+        // through the moment the server answers again.
         if let (Some(stt), Some(h)) = (&telegram_cfg.stt, stt_health.clone()) {
+            // The lines note every machine's speech heartbeat against this same health, and each
+            // `welcome` names the port so a machine that hosts the server can check it itself.
+            if let Some(p) = stt::health_port(&stt.url) {
+                lines.bind_speech(h.clone(), p);
+            }
             stt::spawn_health(&stt.url, h.clone());
-            let mut heal = heal::Heal::new(h, lines.clone(), owner.id);
+            let mut heal =
+                heal::Heal::new(h, lines.clone(), owner.id).with_port(stt::health_port(&stt.url));
             if let Some(b) = &voice {
                 heal = heal.with_healed(b.clone());
             }

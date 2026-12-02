@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -135,6 +135,9 @@ pub struct ServiceOutage {
     pub since: String,
     /// What the hub's probe saw, in plain words.
     pub detail: Option<String>,
+    /// The port the hub's speech server health probe uses, so a PC on the same machine as the
+    /// server can check it there itself. `None`: an older hub that does not send it.
+    pub port: Option<u16>,
 }
 
 /// A service the hub could not reach is answering again, as its `service_up` frame carries it:
@@ -531,6 +534,19 @@ impl LineHandle {
     pub fn device_frame(&self, frame: Value) -> bool {
         self.state() == LineState::Online && self.push(self.this_line(), frame)
     }
+    /// A speech heartbeat for the hub: this PC's own look at the speech server it hosts. Like a
+    /// device frame it is sent only while the line is up and never queued for a later line — a
+    /// beat that misses the line simply waits for the next minute. `false` when not sent.
+    pub fn speech_beat(&self, up: bool, detail: Option<&str>) -> bool {
+        if self.state() != LineState::Online {
+            return false;
+        }
+        let mut frame = json!({ "type": "speech_beat", "up": up });
+        if let Some(d) = detail {
+            frame["detail"] = json!(d);
+        }
+        self.push(self.this_line(), frame)
+    }
     /// The one live status message on Telegram, edited in place by the hub.
     pub fn telegram_status(&self, person: &str, text: &str) {
         let _ = self.push(
@@ -675,6 +691,9 @@ pub struct Client {
     sharing: std::sync::Mutex<Sharing>,
     /// Woken when the saved connection changes, so a new address or token applies at once.
     pub reconfigured: tokio::sync::Notify,
+    /// The port of the speech server's health address, as the hub's latest welcome named it
+    /// (0 until told; a hub that does not run that line, or an older one, never names one).
+    speech_port: AtomicU32,
     /// How often the idle line says something itself, in milliseconds (see [`KEEPALIVE_EVERY`]).
     keepalive_ms: AtomicU64,
     /// How long the line may go without proof of either direction, in milliseconds.
@@ -753,6 +772,7 @@ impl Client {
             delivering: Arc::default(),
             sharing: Default::default(),
             reconfigured: tokio::sync::Notify::new(),
+            speech_port: AtomicU32::new(0),
             keepalive_ms: AtomicU64::new(KEEPALIVE_EVERY.as_millis() as u64),
             silence_ms: AtomicU64::new(SILENCE.as_millis() as u64),
         })
@@ -760,6 +780,14 @@ impl Client {
 
     pub fn handle(&self) -> Arc<LineHandle> {
         self.handle.clone()
+    }
+
+    /// The port of the speech server's health address, as the hub's latest welcome named it.
+    /// `None` while no welcome has named one — with a hub that does not run that line, or an
+    /// older one, this PC never looks at anything and never beats.
+    pub fn speech_port(&self) -> Option<u16> {
+        let port = self.speech_port.load(Ordering::SeqCst);
+        u16::try_from(port).ok().filter(|p| *p != 0)
     }
 
     /// Try the hub again now instead of after the line's own backoff: wakes a line that waits to
@@ -1248,6 +1276,15 @@ impl Client {
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         match v.get("type").and_then(Value::as_str) {
             Some("welcome") => {
+                // The hub names the speech server's health port when it runs that line; an
+                // older hub sends nothing and clears the value, so this PC stops looking.
+                let port = v
+                    .get("speechPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p != 0);
+                self.speech_port
+                    .store(port.map_or(0, u32::from), Ordering::SeqCst);
                 if let Some(i) = self.index.get() {
                     let features = v
                         .get("features")
@@ -1438,6 +1475,13 @@ impl Client {
                     service: service.to_owned(),
                     since: s("since").unwrap_or_else(|| "a while".to_owned()),
                     detail: s("detail"),
+                    // The port the hub's probe used, if it sends one (an older hub does not).
+                    // A number that is not a usable port counts as none.
+                    port: v
+                        .get("port")
+                        .and_then(Value::as_u64)
+                        .and_then(|p| u16::try_from(p).ok())
+                        .filter(|p| *p != 0),
                 };
                 let sink = self.sink.clone();
                 tokio::spawn(async move {
@@ -1962,29 +2006,54 @@ mod tests {
             !format!("{got:?}").contains("AAAA"),
             "a picture never prints"
         );
-        // The hub's own outage report reaches the sink, and the line gets no answer back.
-        ws.send(Message::Text(
+        // The hub's own outage reports reach the sink, and the line gets no answer back. An older
+        // hub names no port; a newer one names the port its probe used — and a value that cannot
+        // be a real port arrives as no port at all, so the PC knows to skip its own local check.
+        for frame in [
             json!({"type": "service_down", "service": "stt", "since": "09:12",
-                   "detail": "its health address does not answer"})
-            .to_string()
-            .into(),
-        ))
-        .await
-        .unwrap();
+                   "detail": "its health address does not answer"}),
+            json!({"type": "service_down", "service": "stt", "since": "09:14", "port": 1079}),
+            json!({"type": "service_down", "service": "stt", "since": "09:15", "port": 70000}),
+        ] {
+            ws.send(Message::Text(frame.to_string().into()))
+                .await
+                .unwrap();
+        }
         for _ in 0..100 {
-            if !sink.down.lock().unwrap().is_empty() {
+            if sink.down.lock().unwrap().len() >= 3 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // The frames arrive as separate spawned deliveries; their order is the hub's, asserted
+        // after sorting out any scheduling jitter.
+        let mut got = sink.down.lock().unwrap().clone();
+        got.sort_by(|a, b| a.since.cmp(&b.since));
         assert_eq!(
-            &*sink.down.lock().unwrap(),
-            &[ServiceOutage {
-                person: None,
-                service: "stt".into(),
-                since: "09:12".into(),
-                detail: Some("its health address does not answer".into()),
-            }]
+            &got,
+            &[
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:12".into(),
+                    detail: Some("its health address does not answer".into()),
+                    port: None,
+                },
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:14".into(),
+                    detail: None,
+                    port: Some(1079),
+                },
+                ServiceOutage {
+                    person: None,
+                    service: "stt".into(),
+                    since: "09:15".into(),
+                    detail: None,
+                    port: None,
+                },
+            ]
         );
         // And its recovery report, so the PC can close the alert.
         ws.send(Message::Text(
@@ -2096,9 +2165,15 @@ mod tests {
             hl.lock().unwrap().push((p.to_owned(), n.to_owned()));
         }));
         ws.send(Message::Text(
-            json!({"type": "welcome", "version": 2, "personId": 3, "person": "Pat"})
-                .to_string()
-                .into(),
+            json!({
+                "type": "welcome",
+                "version": 2,
+                "personId": 3,
+                "person": "Pat",
+                "speechPort": 18950
+            })
+            .to_string()
+            .into(),
         ))
         .await
         .unwrap();
@@ -2113,6 +2188,8 @@ mod tests {
             vec![("3".to_owned(), "Pat".to_owned())]
         );
         assert_eq!(c.handle().state(), LineState::Online);
+        // The welcome also names the speech server's health port for this PC to check.
+        assert_eq!(c.speech_port(), Some(18950));
         task.abort();
     }
 

@@ -730,7 +730,7 @@ pub fn set_parent(tx: &Transaction<'_>, id: &str, parent: Option<&str>) -> Res<(
 
 /// The ids of `id`'s siblings in its pin group, in sidebar order (including `id`), and whether
 /// that group is the pinned one, as the profile `scope` sees them.
-fn project_siblings(
+pub(crate) fn project_siblings(
     tx: &Transaction<'_>,
     id: &str,
     scope: &str,
@@ -1443,7 +1443,19 @@ pub fn sidebar_page(tx: &Transaction<'_>, a: &SidebarPageArgs, revision: i64) ->
                  AND l.project_id = COALESCE(g.project_id, c.project_id))";
     let (filter, order) = match a.view {
         SidebarView::Projects => (format!("c.archived = 0 AND {SHOWN_OPEN}"), CHAT_ORDER),
-        SidebarView::Archived => (format!("c.archived = 1 AND {SHOWN_OPEN}"), CHAT_ORDER),
+        // One entry per roll-over stack: an archived session that has a newer one is history the
+        // successor's transcript already reads as one chat, so it never gets its own row (a chain
+        // of automated chats must not clog the archive). When the newest session is still open,
+        // the whole stack lives in the Projects view; when the person put that away too, this row
+        // is its single entry. A successor that no longer exists (the tail was deleted) does not
+        // hide its predecessor: with nothing above it, the previous session is the tail again.
+        SidebarView::Archived => (
+            format!(
+                "c.archived = 1 AND (c.next_session_id IS NULL OR NOT EXISTS \
+                 (SELECT 1 FROM chats n WHERE n.id = c.next_session_id)) AND {SHOWN_OPEN}"
+            ),
+            CHAT_ORDER,
+        ),
         // Activity: newest activity first, across every non-archived, open project.
         SidebarView::Activity => (
             format!(

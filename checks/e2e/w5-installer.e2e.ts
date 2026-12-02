@@ -8,9 +8,9 @@
 //     host looks in (`<resources>/helpers/<name>/src/`), and so is the worker source;
 //   - every relative import a bundled file makes lands inside something that is bundled too;
 //   - downgrades are allowed, so an older build installs over a newer one in place;
-//   - the always-on launcher is built and bundled beside helm.exe, the installer ends it before
-//     the template closes Helm (else it would take the close for a crash and start Helm again
-//     mid-install), and the uninstaller ends it and removes its logon entry.
+//   - the always-on launcher is built and bundled beside helm.exe, the installer ends it by the pid
+//     it noted before the template closes Helm (else it would take the close for a crash and start
+//     Helm again mid-install), and the uninstaller ends it and removes its logon entries.
 //
 // Run: `npm run e2e -w checks` (cheap; reads files only).
 
@@ -87,11 +87,14 @@ describe("installer: what the NSIS bundle carries", () => {
       const start = hooks.indexOf(`!macro ${name}\n`);
       return start < 0 ? "" : hooks.slice(start, hooks.indexOf("!macroend", start));
     };
-    assert.ok(macro("HELM_END_LAUNCHER").includes(`taskkill.exe" /F /IM helm-launcher.exe`), "the launcher is ended by its own name only");
+    const endLauncher = macro("HELM_END_LAUNCHER");
+    assert.ok(endLauncher.includes(`taskkill.exe" /F /PID $1 /FI "IMAGENAME eq helm-launcher.exe"`), "the launcher is ended by the pid it noted, and only if that pid is still the launcher");
+    assert.ok(!endLauncher.includes("/IM "), "never by image name alone");
     assert.ok(macro("NSIS_HOOK_PREINSTALL").includes("!insertmacro HELM_END_LAUNCHER"), "an install or update ends the launcher first");
     const pre = macro("NSIS_HOOK_PREUNINSTALL");
     assert.ok(pre.includes("!insertmacro HELM_END_LAUNCHER"), "an uninstall ends it");
-    assert.ok(pre.includes(String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Helm launcher"`), "and removes its logon entry");
+    assert.ok(pre.includes("!insertmacro HELM_REMOVE_RUN_VALUES"), "and removes its logon entries");
+    assert.ok(macro("HELM_REMOVE_RUN_VALUES").includes(String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Helm launcher"`), "the default profile's logon entry is among them");
   });
 
   test("every relative import in a bundled file lands inside the bundle", () => {

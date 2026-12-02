@@ -1052,7 +1052,7 @@ async fn a_held_voice_note_goes_through_when_the_health_probe_sees_the_server_ba
 }
 
 #[tokio::test]
-async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
+async fn the_speech_outage_names_itself_to_the_pc_once_per_gap() {
     let hub = start(Opts::default()).await;
     let mut pc = pc(&hub).await;
     let health = hub.stt_health.clone().expect("the speech line is on");
@@ -1060,7 +1060,7 @@ async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
     // A fine server tells nobody anything.
     heal.tick(now_ms());
     assert!(drain(&mut pc, 50).await.is_empty());
-    // The outage opens with one frame; still down half an hour on, nothing new.
+    // The outage opens with one frame; still down later in the gap, nothing new.
     let t = now_ms();
     health.note_down(t, "its health address does not answer");
     heal.tick(t);
@@ -1074,9 +1074,9 @@ async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
     heal.tick(t + FRAME_GAP_MS / 2);
     assert!(
         drain(&mut pc, 50).await.is_empty(),
-        "not twice inside the hour"
+        "not twice inside the gap"
     );
-    // Past the hour: one more. The recovery edge asks the bridge for its held notes and tells
+    // Past the gap: one more. The recovery edge asks the bridge for its held notes and tells
     // the PC the outage is over, so the alert closes itself.
     heal.tick(t + FRAME_GAP_MS + 1);
     next_where(&mut pc, "service_down again", is("service_down")).await;
@@ -1091,6 +1091,72 @@ async fn the_speech_outage_names_itself_to_the_pc_once_an_hour() {
         drain(&mut pc, 50).await.is_empty(),
         "one recovery frame per outage"
     );
+}
+
+/// Poll `cond` every 100 ms for 2 s (things done on another task land asynchronously).
+async fn within_2s(what: &str, cond: impl Fn() -> bool) {
+    for _ in 0..20 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{what} did not happen within 2 s");
+}
+
+#[tokio::test]
+async fn a_pc_heartbeat_outranks_probe_misses_and_silence_opens_an_outage_after_nine_minutes() {
+    let hub = start(Opts::default()).await;
+    let health = hub.stt_health.clone().expect("the speech line is on");
+    // The lines know the speech server: its health, and its port for every `welcome`.
+    hub.lines.bind_speech(health.clone(), 18950);
+    let mut pc = connect(&hub, "/relay", Some(LINE)).await.expect("the line");
+    let welcome = next_where(&mut pc, "welcome", is("welcome")).await;
+    assert_eq!(
+        welcome["speechPort"], 18950,
+        "the welcome names the health port so the PC can check its own loopback"
+    );
+    send(&mut pc, json!({"type": "speech_beat", "up": true})).await;
+    within_2s("the heartbeat was noted", || health.beat_fresh(now_ms())).await;
+    // Probe misses while a fresh up beat stands are path hints: nine and a half minutes of them
+    // open nothing, and the watch sends nothing to the PC.
+    let heal = Heal::new(health.clone(), hub.lines.clone(), 1).with_port(Some(18950));
+    let t = now_ms();
+    health.note_failed(t, "its health address does not answer");
+    health.note_failed(t + 270_000, "its health address does not answer");
+    health.note_failed(t + 360_000, "its health address does not answer");
+    heal.tick(t + 540_000);
+    assert!(
+        !health.is_down(),
+        "the fresh heartbeat outranks the probe misses"
+    );
+    assert!(drain(&mut pc, 100).await.is_empty(), "nothing is announced");
+    // Past nine minutes of misses the beat has gone stale and the run spans nine: an outage opens,
+    // naming the port so the PC can check for itself.
+    health.note_failed(t + 600_000, "its health address does not answer");
+    heal.tick(t + 600_000);
+    let down = next_where(&mut pc, "service_down", is("service_down")).await;
+    assert_eq!(down["port"], 18950);
+    assert_eq!(down["service"].as_str(), Some(SERVICE));
+    // The PC says up again: the outage ends, and the recovery frame follows.
+    send(&mut pc, json!({"type": "speech_beat", "up": true})).await;
+    within_2s("the up beat closed the outage", || !health.is_down()).await;
+    heal.tick(now_ms());
+    let up = next_where(&mut pc, "service_up", is("service_up")).await;
+    assert_eq!(up["service"].as_str(), Some(SERVICE));
+    // A down beat opens an outage at once, carrying the PC's own words.
+    send(
+        &mut pc,
+        json!({"type": "speech_beat", "up": false, "detail": "x"}),
+    )
+    .await;
+    within_2s("the down beat opened the outage", || health.is_down()).await;
+    heal.tick(now_ms());
+    let down = next_where(&mut pc, "service_down with the PC's words", |f| {
+        f["type"] == "service_down" && f["detail"] == "x"
+    })
+    .await;
+    assert_eq!(down["port"], 18950);
 }
 
 #[tokio::test]

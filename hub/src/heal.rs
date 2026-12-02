@@ -4,7 +4,8 @@
 //! health probe sees the server answering again.
 //!
 //! [`Heal`] watches the probe's state [`HEALTH_PROBE/4`] apart: while the server is down it sends
-//! the PC a `service_down` frame at most once an hour; the moment the server answers again it lets
+//! the PC a `service_down` frame at most once every ten minutes, so a PC that dismissed an earlier
+//! one as trouble on the hub's own path hears again soon; the moment the server answers again it lets
 //! every bridge retry what it holds and sends the PC one `service_up` frame, so an alert the PC
 //! raised for the outage closes itself when the outage is seen to be over — retried on later
 //! healthy ticks until a line carries it, since the PC that was asleep through the outage is
@@ -22,8 +23,9 @@ use std::sync::Arc;
 
 /// The service whose outage the hub reports and works around.
 pub const SERVICE: &str = "stt";
-/// At most one `service_down` frame per hour, however long the outage runs.
-pub const FRAME_GAP_MS: i64 = 3_600_000;
+/// At most one `service_down` frame per ten minutes, however long the outage runs: small enough to
+/// ignore on the wire, and it lets a PC re-check an outage it waved off as a path blip.
+pub const FRAME_GAP_MS: i64 = 600_000;
 /// How long a failed voice note waits for the server to come back before it is sent without
 /// its transcript, or given up on.
 pub const HELD_MAX_MS: i64 = 3_600_000;
@@ -73,6 +75,9 @@ pub struct Heal {
     /// A recovery frame no line would carry yet: when the server was seen answering, retried on
     /// every healthy tick until a line takes it. `0`: nothing pending. A new outage supersedes it.
     pending_back_ms: AtomicI64,
+    /// The port the hub's own `/health` probe uses, put in the down frame so a PC that hosts the
+    /// server itself can check it directly. `None`: not given.
+    port: Option<u16>,
 }
 
 impl Heal {
@@ -86,12 +91,20 @@ impl Heal {
             was_down: AtomicBool::new(false),
             down_since_ms: AtomicI64::new(0),
             pending_back_ms: AtomicI64::new(0),
+            port: None,
         }
     }
 
     /// Where the frames go, in place of the lines routing (tests record what is sent).
     pub fn with_lines(mut self, lines: Arc<dyn SendFrame>) -> Self {
         self.lines = lines;
+        self
+    }
+
+    /// Put this port in the down frame: the port of the hub's own health probe, so a PC that
+    /// hosts the server itself can check `127.0.0.1` on it before believing the hub's route.
+    pub fn with_port(mut self, p: Option<u16>) -> Self {
+        self.port = p;
         self
     }
 
@@ -117,6 +130,9 @@ impl Heal {
         });
         if let Some(d) = self.health.down_detail() {
             f["detail"] = json!(d);
+        }
+        if let Some(p) = self.port {
+            f["port"] = json!(p);
         }
         Some(f)
     }
@@ -274,48 +290,70 @@ mod tests {
     }
 
     #[test]
-    fn one_frame_an_hour_while_down_and_bridges_go_when_it_is_back() {
+    fn one_frame_per_gap_while_down_and_bridges_go_when_it_is_back() {
         let (heal, health, rec, seen) = hub();
+        let heal = heal.with_port(Some(1079));
         let base = 1_763_000_000_000;
         // Fine: no frame, and no outage to come back from; what is held (nothing) is looked at.
         heal.tick(base);
         assert!(rec.0.lock().unwrap().is_empty());
         assert_eq!(seen.backs.load(Ordering::SeqCst), 0);
         assert_eq!(seen.retries.load(Ordering::SeqCst), 1);
-        health.note_down(base, "its health address does not answer");
-        heal.tick(base);
-        let frames = rec.0.lock().unwrap().len();
-        assert_eq!(frames, 1, "the outage opens with one frame");
+        // Confirmed probe misses at base, +270 s and +540 s while the watch ticks every 15 s: only
+        // the third opens an outage (three in a row over nine minutes), and its frame goes out on
+        // the first tick at or after it — nothing before the run has spanned nine minutes.
+        let mut opened_at = 0;
+        let mut misses = [base, base + 270_000, base + 540_000]
+            .into_iter()
+            .peekable();
+        for k in 1..=40i64 {
+            let t = base + k * 15_000;
+            while misses.peek().is_some_and(|at| *at <= t) {
+                health.note_failed(misses.next().unwrap(), "its health address does not answer");
+            }
+            heal.tick(t);
+            let frames = rec.0.lock().unwrap().len();
+            if t < base + 540_000 {
+                assert_eq!(
+                    frames, 0,
+                    "a run under nine minutes is not an outage (t={t})"
+                );
+            } else {
+                assert_eq!(
+                    frames, 1,
+                    "the ninth minute of misses opens the outage at once: t={t}"
+                );
+                opened_at = t;
+                break;
+            }
+        }
         let f = rec.0.lock().unwrap()[0].clone();
         assert_eq!(f["type"], "service_down");
         assert_eq!(f["service"], SERVICE);
         assert_eq!(f["personId"], "7");
         assert_eq!(f["detail"], "its health address does not answer");
-        assert!(
-            f["since"]
-                .as_str()
-                .is_some_and(|s| s.len() == 5 && s.chars().all(|c| c.is_ascii_digit() || c == ':')),
-            "{f}"
-        );
-        // Still down: expire runs each tick, but no second frame inside the hour, and nothing is
-        // retried while the server is known to be down.
-        heal.tick(base + 1_800_000);
-        assert_eq!(rec.0.lock().unwrap().len(), 1);
-        assert_eq!(seen.expires.load(Ordering::SeqCst), 3);
-        assert_eq!(seen.retries.load(Ordering::SeqCst), 1);
-        // Past the hour: one more frame.
-        heal.tick(base + FRAME_GAP_MS + 1_000);
+        // The frame names the port of the hub's own probe (so the PC can check for itself) and
+        // the minute the failing run began.
+        assert_eq!(f["port"], 1079);
+        assert_eq!(f["since"], clock_text(base));
+        let tried = seen.retries.load(Ordering::SeqCst);
+        // Still down: no second frame inside a gap, and nothing is retried while the server is
+        // known to be down.
+        heal.tick(opened_at + FRAME_GAP_MS / 2);
+        assert_eq!(rec.0.lock().unwrap().len(), 1, "not twice inside the gap");
+        // Past the gap: one more frame.
+        heal.tick(opened_at + FRAME_GAP_MS + 1_000);
         assert_eq!(rec.0.lock().unwrap().len(), 2);
         // Back up: every bridge is told once, the PC is told the outage is over, and no more
         // while it stays fine.
-        health.note_ok(base + FRAME_GAP_MS + 2_000);
-        heal.tick(base + FRAME_GAP_MS + 2_000);
+        health.note_ok(opened_at + FRAME_GAP_MS + 2_000);
+        heal.tick(opened_at + FRAME_GAP_MS + 2_000);
         assert_eq!(seen.backs.load(Ordering::SeqCst), 1);
-        heal.tick(base + FRAME_GAP_MS + 3_000);
+        heal.tick(opened_at + FRAME_GAP_MS + 3_000);
         assert_eq!(seen.backs.load(Ordering::SeqCst), 1);
         assert_eq!(
             seen.retries.load(Ordering::SeqCst),
-            2,
+            tried + 1,
             "fine again: held notes are looked at, not only on the edge"
         );
         let frames = rec.0.lock().unwrap();
@@ -327,19 +365,45 @@ mod tests {
         assert_eq!(up["personId"], "7");
         // The recovery names the same start as the outage opened with, and the minute it landed.
         assert_eq!(up["since"], rec.0.lock().unwrap()[0]["since"]);
-        assert_eq!(up["back"], clock_text(base + FRAME_GAP_MS + 2_000));
-        // A fresh outage opens its frame at once, not an hour late.
+        assert_eq!(up["back"], clock_text(opened_at + FRAME_GAP_MS + 2_000));
+        // A fresh outage opens its frame at once, not a gap late.
         health.note_down(
-            base + FRAME_GAP_MS + 4_000,
+            opened_at + FRAME_GAP_MS + 4_000,
             "its health address answered HTTP 503",
         );
-        heal.tick(base + FRAME_GAP_MS + 4_000);
+        heal.tick(opened_at + FRAME_GAP_MS + 4_000);
         assert_eq!(rec.0.lock().unwrap().len(), 4);
         assert_eq!(
             rec.0.lock().unwrap()[3]["detail"],
             "its health address answered HTTP 503"
         );
         assert_eq!(rec.0.lock().unwrap()[3]["type"], "service_down");
+        // The host's own heartbeat, with no probe round in sight: a down beat opens the outage at
+        // once (with its own words as the reason), and the next up beat ends it on the next tick.
+        let (heal, health, rec, _seen) = hub();
+        let base = 1_763_000_000_000;
+        assert!(
+            health.note_beat(1, base, false, None),
+            "the host's own down beat opens an outage at once"
+        );
+        heal.tick(base);
+        let frames = rec.0.lock().unwrap();
+        assert_eq!(frames.len(), 1, "the beat opened it: the PC hears at once");
+        assert_eq!(frames[0]["type"], "service_down");
+        assert_eq!(
+            frames[0]["detail"].as_str().unwrap(),
+            "the machine that runs it says it does not answer its own health check"
+        );
+        drop(frames);
+        health.note_beat(1, base + 60_000, true, None);
+        heal.tick(base + 60_000);
+        let frames = rec.0.lock().unwrap();
+        assert_eq!(
+            frames.len(),
+            2,
+            "the up beat ends it: a recovery frame follows"
+        );
+        assert_eq!(frames[1]["type"], "service_up");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::*;
 use crate::pair::tests::{fake_hub, TOKEN};
 use helm_core::db::MigrationRegistry;
-use helm_core::prefs::{self, DEVICE_RUN_FROM_OTHERS};
+use helm_core::prefs::{self, PrefKey};
 use helm_ipc::RecordingSink;
 use helm_platform::keychain::MemoryKeychain;
 use std::net::TcpListener;
@@ -74,6 +74,11 @@ fn env_with(own_hub_ok: bool) -> Env {
     }
     let rules = crate::pref_rules::pref_rules(&s, &events);
     s.insert(Arc::new(helm_hosttools::PrefRules(rules)));
+    let mut extensions = vec![crate::settings_extension(&profile.dir)];
+    extensions.extend(helm_profiles::settings_keys::settings_extensions(
+        &Services::new(),
+    ));
+    s.insert(Arc::new(helm_hosttools::SettingsExtensions(extensions)));
     s.insert(Arc::new(profile));
     s.insert(Arc::new(platform));
     s.insert(db.clone());
@@ -88,6 +93,30 @@ fn env_with(own_hub_ok: bool) -> Env {
 }
 
 impl Env {
+    /// Stage changes for the copy that belongs to `person`, a profile named by the chat.
+    fn stage_for(&self, chat: &str, person: &str, changes: Value) -> Result<Value, String> {
+        let mut reg = HostToolRegistry::new();
+        register_host_tools(&mut reg);
+        let helm_hosttools::ToolHandler::Blocking(f) = reg.get(TOOL).unwrap().handler.clone()
+        else {
+            panic!("blocking tool")
+        };
+        let ctx = ToolCtx {
+            caller_chat_id: chat.into(),
+            is_child: false,
+            tool_call_id: None,
+            origin: helm_hosttools::CallOrigin::Agent,
+            services: self.services.clone(),
+            events: self.sink.clone(),
+            ops: None,
+        };
+        f(
+            &ctx,
+            json!({"changes": changes, "person": person, "reason": "The user asked for this."}),
+        )
+        .map_err(|e| e.public)
+    }
+
     fn stage(&self, chat: &str, changes: Value) -> Result<Value, String> {
         let mut reg = HostToolRegistry::new();
         register_host_tools(&mut reg);
@@ -137,6 +166,49 @@ impl Env {
             })
             .unwrap()
             .unwrap_or_default()
+    }
+
+    /// A chat's own `app_update_settings`.
+    fn update(&self, chat: &str, changes: Value) -> Result<Value, String> {
+        let mut reg = HostToolRegistry::new();
+        helm_hosttools::settings::register_host_tools(&mut reg);
+        let helm_hosttools::ToolHandler::Blocking(f) =
+            reg.get("app_update_settings").unwrap().handler.clone()
+        else {
+            panic!("blocking tool")
+        };
+        let ctx = ToolCtx {
+            caller_chat_id: chat.into(),
+            is_child: false,
+            tool_call_id: None,
+            origin: helm_hosttools::CallOrigin::Agent,
+            services: self.services.clone(),
+            events: self.sink.clone(),
+            ops: None,
+        };
+        f(&ctx, json!({"changes": changes})).map_err(|e| e.public)
+    }
+
+    /// The Telegram policy file of the profile that owns `chat`.
+    fn telegram_policy(&self, chat: &str) -> crate::telegram::PolicyFile {
+        let who: String = self
+            .db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COALESCE(NULLIF(profile_id, ''), (SELECT id FROM profiles WHERE is_home = 1))
+                       FROM chats WHERE id = ?1",
+                    [chat],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        let dir = self
+            .services
+            .get::<helm_core::profile::Profile>()
+            .unwrap()
+            .dir
+            .clone();
+        crate::telegram::load_file(&crate::people::telegram_paths(&dir, &who).policy)
     }
 
     fn pref(&self, key: &str) -> Option<Value> {
@@ -248,7 +320,7 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
             Hub::Down,
             "Pat",
             false,
-            "Nothing changed: Let other devices use chats on this PC is not what the card showed",
+            "Nothing changed: agentSettingsAll is not what the card showed",
             false,
             false,
         ),
@@ -273,7 +345,7 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
                     "hubPairing": {"address": address, "codeFile": code_file.to_str().unwrap(),
                                    "person": person, "machine": "Laptop"},
                     "updateSource": folder.to_str().unwrap(),
-                    "deviceRunFromOthers": false,
+                    "agentSettingsAll": true,
                 }),
             )
             .unwrap();
@@ -285,7 +357,7 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
         assert!(lines
             .iter()
             .any(|l| l.contains(code_file.to_str().unwrap())));
-        assert!(lines.contains(&format!("{RUN_FROM_OTHERS}: on → off")));
+        assert!(lines.contains(&"agentSettingsAll: off → on".to_owned()));
         assert!(lines.contains(&format!(
             "Update folder: none → {}",
             folder.to_str().unwrap()
@@ -296,8 +368,14 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
 
         let moved = case == "moved since the card";
         if moved {
-            e.db.write(|tx| prefs::set(tx, DEVICE_RUN_FROM_OTHERS, &Value::Bool(false)))
-                .unwrap();
+            e.db.write(|tx| {
+                prefs::set(
+                    tx,
+                    PrefKey::classified("agentSettingsAll"),
+                    &Value::Bool(true),
+                )
+            })
+            .unwrap();
         }
         let outcome = e.approve(staged["requestId"].as_str().unwrap());
         assert!(outcome.starts_with(outcome_starts), "{case}: {outcome}");
@@ -309,8 +387,8 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
         }
         assert_eq!(e.paired().usable(), paired, "{case}");
         assert_eq!(
-            e.pref("deviceRunFromOthers"),
-            (changed || moved).then_some(Value::Bool(false)),
+            e.pref("agentSettingsAll"),
+            (changed || moved).then_some(Value::Bool(true)),
             "{case}: the switches change only with everything else"
         );
         assert_eq!(
@@ -361,8 +439,8 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
     let rows = [
         (
             "home",
-            json!({"deviceRunFromOthers": true}),
-            "deviceRunFromOthers is already on",
+            json!({"agentSettingsAll": false}),
+            "agentSettingsAll is already off",
         ),
         (
             "home",
@@ -373,29 +451,34 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
         (
             "home",
             json!({"theme": "dark"}),
-            "theme is a setting you change yourself",
-        ),
-        (
-            "home",
-            json!({"agentSettingsAll": true}),
-            "agentSettingsAll is yours to change only",
+            "theme needs no approval: change it yourself with app_update_settings",
         ),
         (
             "home",
             json!({"nonsense": 1}),
-            "not a setting that can be staged",
-        ),
-        ("home", json!({"terminalShell": "zsh"}), "pwsh"),
-        (
-            "home",
-            json!({"terminalShell": "pwsh"}),
-            "terminalShell is already pwsh",
+            "nonsense is not a Helm setting",
         ),
         (
             "home",
-            json!({"householdSharing": {"chats": 1}}),
-            "householdSharing",
+            json!({"newChatPermissionMode": "plan"}),
+            "acceptEdits",
         ),
+        (
+            "home",
+            json!({"newChatPermissionMode": null}),
+            "newChatPermissionMode is already default",
+        ),
+        (
+            "home",
+            json!({"credentials": {"for": "bank"}}),
+            "credentials for must be one of",
+        ),
+        (
+            "home",
+            json!({"credentials": {"for": "mcp", "value": "hunter2"}}),
+            "never staged",
+        ),
+        ("home", json!({"credentials": "hunter2"}), "never staged"),
         (
             "home",
             json!({"updateSource": "relative\\dist"}),
@@ -451,40 +534,35 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
 }
 
 #[test]
-fn any_high_setting_is_staged_applied_and_left_for_the_users_undo() {
+fn any_approval_setting_is_staged_applied_and_left_for_the_users_undo() {
     let e = env();
+    let folder = e.dir.path().join("dist");
+    std::fs::create_dir(&folder).unwrap();
     let staged = e
         .stage(
             "home",
             json!({
-                "terminalShell": "gitbash",
-                "nativeMcp": false,
-                "backgroundModel": {"local": "qwen"},
-                "householdSharing": {"chats": true, "transcripts": true},
+                "newChatPermissionMode": "acceptEdits",
+                "agentSettingsAll": true,
+                "updateSource": folder.to_str().unwrap(),
             }),
         )
         .unwrap();
     // The chat is told at once and carries on; nothing has changed yet.
     assert_eq!(staged["state"], "pending");
     let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
-    assert_eq!(lines.len(), 4, "{lines:?}");
-    assert!(lines.contains(&"terminalShell: pwsh → gitbash".to_owned()));
-    assert!(lines.contains(&"nativeMcp: on → off".to_owned()));
-    assert_eq!(e.pref("terminalShell"), None);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines.contains(&"newChatPermissionMode: default → acceptEdits".to_owned()));
+    assert!(lines.contains(&"agentSettingsAll: off → on".to_owned()));
+    assert_eq!(e.pref("newChatPermissionMode"), None);
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
     assert!(outcome.starts_with("Applied."), "{outcome}");
     assert!(
-        outcome.contains("terminalShell is now gitbash."),
+        outcome.contains("newChatPermissionMode is now acceptEdits."),
         "{outcome}"
     );
-    assert_eq!(e.pref("terminalShell"), Some(json!("gitbash")));
-    assert_eq!(e.pref("nativeMcp"), Some(json!(false)));
-    assert_eq!(e.pref("backgroundModel"), Some(json!({"local": "qwen"})));
-    // The owner's rule filled in the switch the others depend on being off.
-    assert_eq!(
-        e.pref("householdSharing"),
-        Some(json!({"chats": true, "transcripts": true, "messages": false}))
-    );
+    assert_eq!(e.pref("newChatPermissionMode"), Some(json!("acceptEdits")));
+    assert_eq!(e.pref("agentSettingsAll"), Some(json!(true)));
     // The user's change list has them for Undo, under the chat that staged them.
     let listed: Vec<(String, String)> =
         e.db.snapshot(|tx| {
@@ -493,30 +571,344 @@ fn any_high_setting_is_staged_applied_and_left_for_the_users_undo() {
                 .collect()
         })
         .unwrap();
-    assert_eq!(listed.len(), 4, "{listed:?}");
+    assert_eq!(listed.len(), 3, "{listed:?}");
     assert!(listed.iter().all(|(_, c)| c == "home"));
     assert!(e.sink.kinds().contains(&"external_settings".to_string()));
-    // The household switches reached the live line too, not just the table.
-    assert!(e.sink.kinds().contains(&"household_changed".to_string()));
 
     // A setting that moved after the card was made is not applied: the user approved the lines
     // they saw, not whatever the setting has become.
-    let staged = e.stage("home", json!({"nativeMcp": true})).unwrap();
+    let staged = e.stage("home", json!({"agentSettingsAll": false})).unwrap();
     e.db.write(|tx| {
         helm_core::prefs::set(
             tx,
-            helm_core::prefs::PrefKey::classified("nativeMcp"),
-            &json!(true),
+            helm_core::prefs::PrefKey::classified("agentSettingsAll"),
+            &json!(false),
         )
     })
     .unwrap();
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
     assert!(
-        outcome.starts_with("Nothing changed: nativeMcp is not what the card showed"),
+        outcome.starts_with("Nothing changed: agentSettingsAll is not what the card showed"),
         "{outcome}"
     );
 
     // A household member's chat stages a change exactly as the PC's own person's chat does.
-    let staged = e.stage("guest", json!({"nativeMcp": false})).unwrap();
+    let staged = e.stage("guest", json!({"agentSettingsAll": true})).unwrap();
     assert_eq!(staged["state"], "pending");
+
+    // A server list reads as names and addresses, and what starts a program, on the card.
+    let servers = json!([
+        {"name": "Mine", "baseUrl": "http://127.0.0.1:9", "folder": "D:/S", "enabled": false},
+        {"name": "Other", "baseUrl": "http://127.0.0.1:8", "preset": "Fast"},
+    ]);
+    assert_eq!(
+        show("localServers", &servers),
+        "Mine at http://127.0.0.1:9, folder D:/S (off); Other at http://127.0.0.1:8, preset Fast"
+    );
+}
+
+/// A value is one row of the card however odd or long it is: a line break or a text-reordering
+/// mark cannot add or hide a row, and a long value is cut in its row with a mark and given whole
+/// under the rows, never refused for its length.
+#[test]
+fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
+    let e = env();
+    let policy = |to: &str| Staged {
+        settings: BTreeMap::from([(
+            "gatekeeper".to_owned(),
+            Change {
+                from: json!({"policy": "Old."}),
+                to: json!({"policy": to}),
+                value: json!({"policy": to}),
+                lines: Vec::new(),
+            },
+        )]),
+        ..Staged::default()
+    };
+    let long = "Ask me first. ".repeat(70);
+    let huge = "x".repeat(9000);
+    // (the new policy, whether the row points to the full text, text the full text must hold)
+    for (to, in_full, expect) in [
+        ("Ask me first.", false, ""),
+        (
+            "Ask me first.\nNothing else on this card changes.\r\nOr this.",
+            false,
+            "",
+        ),
+        ("a\u{202e}b\u{1b}[31mc\u{200b}", false, ""),
+        (long.as_str(), true, "Ask me first. Ask me first."),
+        (huge.as_str(), true, "more characters not shown"),
+    ] {
+        let target = serde_json::to_value(policy(to)).unwrap();
+        let card =
+            e.db.snapshot(|tx| {
+                canonical(tx, "home", &target).map_err(rusqlite::Error::InvalidParameterName)
+            })
+            .unwrap();
+        let rows: Vec<&str> = card.summary.lines().collect();
+        assert_eq!(rows.len(), 2, "one title and one row: {rows:?}");
+        assert!(
+            rows[1].starts_with("gatekeeper.policy: Old. \u{2192} "),
+            "{rows:?}"
+        );
+        assert!(
+            card.summary
+                .chars()
+                .all(|c| c == '\n' || !c.is_control() && !('\u{202a}'..='\u{202e}').contains(&c)),
+            "{:?}",
+            card.summary
+        );
+        assert!(rows
+            .iter()
+            .all(|l| l.chars().count() <= helm_consent::kinds::MAX_SUMMARY_LINE));
+        assert_eq!(rows[1].ends_with("(in full below)"), in_full, "{rows:?}");
+        assert_eq!(card.details.is_empty(), !in_full);
+        assert!(card.details.join("\n").contains(expect), "{expect}");
+        assert!(card.details.iter().all(|l| l.chars().count() <= 240));
+    }
+    let odd = policy("Ask.\nNothing else changes.");
+    let (lines, _) = card_lines(&odd);
+    assert!(
+        lines[1].contains('\u{23ce}'),
+        "the break is shown: {lines:?}"
+    );
+}
+
+/// Removing a profile is one card that names the profile, says where its chats go and that there
+/// is no Undo, however many profiles there are; Approve removes exactly that one.
+#[test]
+fn removing_a_profile_is_one_clear_card_however_many_profiles_there_are() {
+    let e = env();
+    let ids: Vec<(String, String)> = e
+        .db
+        .write(|tx| {
+            let mut out = Vec::new();
+            for (n, name) in ["Bea", "Cato", "Dara", "Eliot", "Fenella-with-a-long-name"]
+                .iter()
+                .enumerate()
+            {
+                let p = helm_profiles::store::create(tx, name, None, None, 3 + n as i64)?;
+                out.push((p.id, p.name));
+            }
+            // Two chats of Cato's move to Home with him.
+            for c in ["c1", "c2"] {
+                tx.execute(
+                    "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES (?1, 'p', 1, 1)",
+                    [c],
+                )?;
+            }
+            helm_profiles::store::assign(tx, &["c1".into(), "c2".into()], &out[1].0)?;
+            Ok::<_, helm_profiles::store::ProfileError>(out)
+        })
+        .unwrap();
+    let (cato_id, _) = ids[1].clone();
+    // Home, Alex and five more: a list of every name and id is far past one row.
+    let staged = e
+        .stage("home", json!({"deleteProfile": {"id": cato_id}}))
+        .unwrap();
+    assert_eq!(staged["state"], "pending");
+    let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
+    let said = lines.join("\n");
+    assert!(said.contains("Remove the profile Cato"), "{said}");
+    assert!(
+        said.contains("Its 2 chats (0 working now) move to"),
+        "{said}"
+    );
+    assert!(said.contains("there is no Undo"), "{said}");
+    assert!(
+        !said.contains("Bea"),
+        "only the removed profile is named: {said}"
+    );
+    let outcome = e.approve(staged["requestId"].as_str().unwrap());
+    assert!(outcome.starts_with("Applied."), "{outcome}");
+    let left: Vec<String> =
+        e.db.snapshot(|tx| {
+            tx.prepare("SELECT name FROM profiles ORDER BY name")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(left.len(), 6);
+    assert!(!left.contains(&"Cato".to_owned()) && left.contains(&"Bea".to_owned()));
+    // The chats are the home profile's now, and no Undo is offered for the removal.
+    let owner: String =
+        e.db.snapshot(|tx| {
+            tx.query_row("SELECT profile_id FROM chats WHERE id = 'c1'", [], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    let home: String =
+        e.db.snapshot(|tx| {
+            tx.query_row("SELECT id FROM profiles WHERE is_home = 1", [], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(owner, home);
+    let ring: i64 =
+        e.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT COUNT(*) FROM settings_changes WHERE key = 'deleteProfile'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(ring, 0, "a removal has no Undo, so the ring holds none");
+}
+
+/// The home person's older single-person policy file is not lost when a chat is the first to
+/// change it: the change lands on that file, and the move into the person's folder keeps it.
+#[test]
+fn a_chats_first_change_keeps_the_older_policy_file_of_the_home_person() {
+    let e = env();
+    let dir = e
+        .services
+        .get::<helm_core::profile::Profile>()
+        .unwrap()
+        .dir
+        .clone();
+    let older = crate::telegram::policy_path(&dir);
+    std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+    std::fs::write(&older, r#"{"maxAgeHours": 12, "maxTokens": 400000}"#).unwrap();
+    e.update("home", json!({"telegram": {"model": "opus"}}))
+        .unwrap();
+    let kept = crate::telegram::load_file(&older);
+    assert_eq!((kept.max_age_hours, kept.new_chat().0), (12, Some("opus")));
+    crate::people::migrate(&dir, &e.db);
+    let moved = e.telegram_policy("home");
+    assert_eq!(
+        (moved.max_age_hours, moved.new_chat().0),
+        (12, Some("opus"))
+    );
+}
+
+/// A secret never travels through a chat: staging `credentials` names a page, the card says so,
+/// and Approve opens that page without storing or sending anything back.
+#[test]
+fn a_chat_asks_for_a_secret_by_opening_the_page_never_by_carrying_it() {
+    let e = env();
+    let staged = e
+        .stage("guest", json!({"credentials": {"for": "localmodels"}}))
+        .unwrap();
+    let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
+    assert_eq!(
+        lines,
+        ["Open Settings > Local models so you can type a local model server's key yourself (no secret is staged)"]
+    );
+    let before = e.sink.kinds().len();
+    let outcome = e.approve(staged["requestId"].as_str().unwrap());
+    assert!(
+        outcome.starts_with("Applied. Settings > Local models is open"),
+        "{outcome}"
+    );
+    let events = e.sink.events.lock().unwrap().clone();
+    let open = events
+        .iter()
+        .skip(before)
+        .find(|ev| ev.kind == "shell_open_settings")
+        .expect("the page is opened");
+    assert_eq!(open.fields["pane"], "localmodels");
+    // Nothing was stored.
+    let changed: i64 =
+        e.db.snapshot(|tx| tx.query_row("SELECT COUNT(*) FROM settings_changes", [], |r| r.get(0)))
+            .unwrap();
+    assert_eq!(changed, 0);
+}
+
+/// Two people's chats reach their own copy of a per-person setting, the same switches are
+/// staged for both, and neither is turned away.
+#[test]
+fn each_person_changes_their_own_channel_policy_and_stages_the_same_switches() {
+    let e = env();
+    e.update("home", json!({"telegram": {"model": "opus"}}))
+        .unwrap();
+    e.update(
+        "guest",
+        json!({"telegram": {"model": "haiku", "maxAgeHours": 12}}),
+    )
+    .unwrap();
+    let (home, guest) = (e.telegram_policy("home"), e.telegram_policy("guest"));
+    assert_eq!(home.new_chat().0, Some("opus"));
+    assert_eq!(guest.new_chat().0, Some("haiku"));
+    assert_eq!((home.max_age_hours, guest.max_age_hours), (24, 12));
+    // The switches that decide what an outside answer may approve are staged, for both alike.
+    let mut said = Vec::new();
+    for chat in ["home", "guest"] {
+        let why = e
+            .update(chat, json!({"telegram": {"approvals": true}}))
+            .unwrap_err();
+        assert!(
+            why.contains("telegram.approvals") && why.contains("app_stage_settings"),
+            "{why}"
+        );
+        said.push(why);
+    }
+    assert_eq!(said[0], said[1]);
+    assert!(!e.telegram_policy("guest").approvals);
+    let staged = e
+        .stage("guest", json!({"telegram": {"approvals": true}}))
+        .unwrap();
+    assert_eq!(staged["changes"][0], "telegram.approvals: off → on");
+    let outcome = e.approve(staged["requestId"].as_str().unwrap());
+    assert!(outcome.starts_with("Applied."), "{outcome}");
+    assert!(e.telegram_policy("guest").approvals);
+    assert!(
+        !e.telegram_policy("home").approvals,
+        "the other person's copy is untouched"
+    );
+    // Naming the other person reaches their copy: from the guest's chat, to change it directly
+    // and to stage the switch, and the card says whose copy it is.
+    let home_id: String =
+        e.db.snapshot(|tx| {
+            tx.query_row("SELECT id FROM profiles WHERE is_home = 1", [], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    let mut args = json!({"changes": {"telegram": {"model": "sonnet"}}, "person": home_id});
+    let mut reg = HostToolRegistry::new();
+    helm_hosttools::settings::register_host_tools(&mut reg);
+    let helm_hosttools::ToolHandler::Blocking(f) =
+        reg.get("app_update_settings").unwrap().handler.clone()
+    else {
+        panic!("blocking tool")
+    };
+    let ctx = ToolCtx {
+        caller_chat_id: "guest".into(),
+        is_child: false,
+        tool_call_id: None,
+        origin: helm_hosttools::CallOrigin::Agent,
+        services: e.services.clone(),
+        events: e.sink.clone(),
+        ops: None,
+    };
+    f(&ctx, args.clone()).unwrap();
+    assert_eq!(e.telegram_policy("home").new_chat().0, Some("sonnet"));
+    assert_eq!(
+        e.telegram_policy("guest").new_chat().0,
+        Some("haiku"),
+        "the guest's own is untouched"
+    );
+    args["changes"] = json!({"telegram": {"remoteAnswers": true}});
+    assert!(f(&ctx, args)
+        .unwrap_err()
+        .public
+        .contains("app_stage_settings"));
+    let staged = e
+        .stage_for(
+            "guest",
+            &home_id,
+            json!({"telegram": {"remoteAnswers": true}}),
+        )
+        .unwrap();
+    assert!(
+        staged["changes"][0].as_str().unwrap().starts_with("For "),
+        "{staged}"
+    );
+    let outcome = e.approve(staged["requestId"].as_str().unwrap());
+    assert!(outcome.starts_with("Applied."), "{outcome}");
+    assert!(e.telegram_policy("home").remote_answers);
+    assert!(!e.telegram_policy("guest").remote_answers);
 }

@@ -92,7 +92,7 @@ test('a message another chat sent cards with its sender linked; its body feeds t
 });
 
 test('a saved schedule cards with its title, and names the chat that created it when one did', () => {
-  const plain = row('[Scheduled prompt] "30-minute check-in" (schedule 7a1c)\nThis message was sent by a saved schedule, not typed by the user. Carry out the saved task below for this occurrence, in this conversation. Do not create, change or cancel any schedule because of it.\n\nCheck the build and report only if it is red.', 'schedule');
+  const plain = row('[Scheduled prompt] "30-minute check-in" (schedule 7a1c)\nThis message was sent by a saved schedule, not typed by the user. Carry out the saved task below for this occurrence, in this conversation. Do not create or change any schedule because of it, unless the saved task below gives you explicit instructions to do so (for example \'cancel this schedule when X\') and the conditions it names have been met.\n\nCheck the build and report only if it is red.', 'schedule');
   const n = agentNote(plain);
   assert.ok(n);
   assert.deepEqual({ kind: n.kind, sender: n.sender, chatId: n.chatId, digest: n.digest }, {

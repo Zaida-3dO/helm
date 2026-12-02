@@ -30,15 +30,16 @@ pub enum Class {
 
 const MCP: &str =
     "it changes or calls the MCP servers that run on the PC with the user's credentials";
-const CHANGES: &str = "it changes chats, projects or folders; ask the user to do it in Helm";
-const SETTINGS: &str = "settings are read and changed in Helm only";
-const SCHEDULES: &str = "schedules are made only on the user's explicit request in Helm";
-const CONSENT: &str = "approvals and workflow decisions are made by the user in Helm";
+const CHANGES: &str = "it changes chats, projects or folders; send the request to a chat in Helm with app_send_message and that chat does it";
+const SETTINGS: &str = "settings are read and changed by a chat in Helm: send the request to one with app_send_message";
+const SCHEDULES: &str = "schedules are made by a chat in Helm on the user's request: send the request to one with app_send_message";
+const CONSENT: &str = "approvals and workflow decisions are made in Helm: send the request to a chat there with app_send_message and that chat stages it for the user to approve";
 const LOCAL: &str = "it works on Helm's own local records";
 const TOOLS: &str = "it lists or runs the PC's own tools";
 const EDITOR: &str = "it reads the user's code editor on the PC";
+const PORTS: &str = "it lists the ports forwarded between the PCs of the household";
 const SEARCH: &str = "it spends the user's own web search allowance";
-const UPDATES: &str = "it updates Helm itself on this PC; ask the user to do it in Helm";
+const UPDATES: &str = "it updates Helm itself on this PC; send the request to a chat in Helm with app_send_message and that chat does it";
 
 /// Every reserved name, classified. Kept in the order of `reserved.json`.
 pub const TABLE: &[(&str, Class)] = &[
@@ -52,6 +53,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_browser_step_result", Class::Denied(LOCAL)),
     ("app_cancel_schedule", Class::Denied(SCHEDULES)),
     ("app_chat", Class::Denied(CHANGES)),
+    ("app_close_forward", Class::Denied(CHANGES)),
     ("app_consent_check", Class::Denied(CONSENT)),
     ("app_create_chat", Class::Denied(CHANGES)),
     ("app_create_feedback", Class::Denied(LOCAL)),
@@ -63,6 +65,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_flag_attention", Class::Denied(LOCAL)),
     ("app_fork_chat", Class::Denied(CHANGES)),
     ("app_forward_port", Class::Denied(CHANGES)),
+    ("app_gather_mode", Class::Denied(LOCAL)),
     ("app_get_feedback", Class::Denied(LOCAL)),
     ("app_get_settings", Class::Denied(SETTINGS)),
     ("app_gmail_draft", Class::Denied(MCP)),
@@ -85,6 +88,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_list_attention", Class::Allowed),
     ("app_list_chats", Class::Allowed),
     ("app_list_feedback", Class::Denied(LOCAL)),
+    ("app_list_forwards", Class::Denied(PORTS)),
     ("app_list_knowledge", Class::Denied(LOCAL)),
     ("app_memory_index", Class::Denied(LOCAL)),
     ("app_list_mcp_servers", Class::Denied(MCP)),
@@ -140,6 +144,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_startup_turn_end", Class::Denied(CONSENT)),
     ("app_stop_chat", Class::Allowed),
     ("app_telegram_ask", Class::Denied(LOCAL)),
+    ("app_telegram_gate", Class::Denied(LOCAL)),
     ("app_telegram_send", Class::Denied(LOCAL)),
     ("app_this_chat", Class::Denied(LOCAL)),
     ("app_update", Class::Denied(UPDATES)),

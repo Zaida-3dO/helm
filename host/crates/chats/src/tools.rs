@@ -1703,7 +1703,7 @@ fn place(
     };
     if board.archived {
         return Ok(Err(refuse(
-            "That board is archived; ask the user to restore it before starting chats on it.",
+            "That board is archived: restore it with app_update_project (archived: false) before starting chats on it.",
         )));
     }
     if board.closed {
@@ -1719,7 +1719,7 @@ fn place(
         (None, Some((path, id))) => (path, Some(id)),
         (None, None) => {
             let mut m = format!(
-                "The board '{}' has no folder yet. Ask the user to set one",
+                "The board '{}' has no folder yet. Set one with app_update_project (primaryFolder: an absolute folder)",
                 board.name
             );
             if let Some(r) = board
@@ -2199,15 +2199,14 @@ async fn fork_chat(ctx: ToolCtx, a: Value) -> ToolResult {
 
 async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    for k in ["beforeChatId", "position", "harness", "provider"] {
+    for k in ["harness", "provider"] {
         if a.get(k).is_some() {
             return Err(refuse(format!(
-                "{k} cannot be changed by a chat yet; ask the user to do it in the sidebar."
+                "A chat's {k} is fixed when the chat starts and no call changes it later: start a new chat with app_create_chat on the one you want, or change this chat's model with model."
             )));
         }
     }
-    // Only the chat that made this chat (or a roll-over successor of it), or the user, may mute or
-    // unmute it.
+    // Any chat may mute or unmute any chat; the user sees what changed in the chat's own row.
     let muted = match a.get("muted") {
         None => None,
         Some(m) => Some(
@@ -2215,20 +2214,22 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                 .ok_or_else(|| refuse("muted must be true or false."))?,
         ),
     };
-    if muted.is_some() {
-        let allowed = db(&ctx)?
-            .snapshot(|tx| crate::mute::made_by_chain(tx, &id, &ctx.caller_chat_id))
-            .map_err(|e| ToolError::maybe(e.to_string()))?;
-        if !allowed {
-            return Err(refuse(
-                "Only the chat that created this chat, or the user, can mute it; ask the user to mute it from the chat's menu.",
-            ));
-        }
-    }
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
         return Err(refuse("That chat is archived."));
     }
+    // Mute, profile and sharing have no Undo of their own: the user is shown a notice with Undo.
+    let fields_before = if muted.is_some()
+        || ["profileId", "shareWith", "unshareFrom"]
+            .iter()
+            .any(|k| a.get(*k).is_some())
+    {
+        ctx.op("chat_fields_snapshot", json!({"chatId": id}))
+            .await
+            .ok()
+    } else {
+        None
+    };
     // Where the chat is shown (its project group) and which chat it nests under, checked and
     // applied before anything else changes so a refusal leaves the chat as it was.
     let mut organize = json!({"chatId": id});
@@ -2257,6 +2258,23 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     }
     if let Some(p) = a.get("pinned").and_then(Value::as_bool) {
         organize["pinned"] = json!(p);
+    }
+    // Where it sits among its siblings: before another chat, or at the end.
+    if let Some(b) = a.get("beforeChatId") {
+        let b = b
+            .as_str()
+            .filter(|x| x.len() == 36 && uuid::Uuid::parse_str(x).is_ok())
+            .ok_or_else(|| refuse("beforeChatId must be a chat's exact 36-character id."))?;
+        organize["beforeChatId"] = json!(b);
+    }
+    match a.get("position").map(|p| p.as_str()) {
+        None => {}
+        Some(Some("end")) => organize["toEnd"] = json!(true),
+        Some(_) => {
+            return Err(refuse(
+                "position is \"end\" (to put the chat last), or use beforeChatId.",
+            ))
+        }
     }
     // A move made by a chat's own tool must not change how the moved chat works: tell the stop
     // judge, so the chat keeps its mode, or the stricter one of the new board's, until the user
@@ -2300,8 +2318,49 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         ctx.op("chat_mute", json!({"chatId": id, "muted": muted}))
             .await?;
     }
-    meta(&ctx, &id)
+    // Whose chat it is, and who else sees it: any person's, named by their profile id (see the
+    // profiles key of app_get_settings).
+    if let Some(p) = str_arg(&a, "profileId") {
+        ctx.op(
+            "profiles_assign_chats",
+            json!({"chatIds": [id], "profileId": p}),
+        )
+        .await?;
+    }
+    for (key, shared) in [("shareWith", true), ("unshareFrom", false)] {
+        for p in a.get(key).and_then(Value::as_array).into_iter().flatten() {
+            let p = p
+                .as_str()
+                .ok_or_else(|| refuse(format!("{key} is a list of profile ids.")))?;
+            ctx.op(
+                "profiles_share_chats",
+                json!({"chatIds": [id], "profileId": p, "shared": shared}),
+            )
+            .await?;
+        }
+    }
+    let mut out = meta(&ctx, &id)?;
+    if let (Some(before), Ok(after)) = (
+        fields_before,
+        ctx.op("chat_fields_snapshot", json!({"chatId": id})).await,
+    ) {
+        if before != after
+            && helm_hosttools::settings::record_external_change(
+                &ctx,
+                CHAT_FIELDS_KEY,
+                json!({ id.clone(): before }),
+                json!({ id.clone(): after }),
+            )
+            .is_ok()
+        {
+            out["undo"] = json!("The user was shown a notice with Undo for this change.");
+        }
+    }
+    Ok(out)
 }
+
+/// The change-ring key a chat's mute, profile and sharing are filed under.
+const CHAT_FIELDS_KEY: &str = "chatFields";
 
 async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, ToolError> {
     let end = Instant::now() + deadline;
@@ -2627,7 +2686,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (from its next turn), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...) or a local model (local/<server>/<model>): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes a chat, and only for a chat you created with app_create_chat (a muted chat never notifies the user or raises flags); the user can always change it. The harness and the provider are the user's to change.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (from its next turn), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...) or a local model (local/<server>/<model>): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2636,6 +2695,11 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "projectId": {"type": "string"},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
+                    "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
+                    "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
+                    "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},
+                    "shareWith": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Also show the chat to these profiles."},
+                    "unshareFrom": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Stop showing the chat to these profiles."},
                     "model": {"type": "string", "description": "A Claude model id (sonnet, opus, ...) or a local model id (local/<server>/<model>)."},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 500}
@@ -4381,7 +4445,7 @@ mod tests {
         let nil = Value::Null;
         let no_folder = concat!(
             "The board 'Site' has no folder yet. ",
-            "Ask the user to set one (the board's repository is owner/site)."
+            "Set one with app_update_project (primaryFolder: an absolute folder) (the board's repository is owner/site)."
         );
         let not_board = "Pick a board; folders are where chats run";
         // (caller, args, error text or "", then for a new chat: its board, parent and folder)
@@ -4606,10 +4670,12 @@ mod tests {
         assert_eq!(listed[0]["projectName"], "Site");
     }
 
-    /// The sidebar ops live in the projects crate, so `chat_organize` is answered by a recorder here.
+    /// The sidebar and profile ops live in other crates, so `chat_organize` and the profile calls
+    /// are answered by a recorder here.
     struct Organize {
         inner: Arc<helm_ipc::Dispatcher>,
         seen: Mutex<Vec<Value>>,
+        profile_calls: Mutex<Vec<(String, Value)>>,
     }
 
     impl helm_hosttools::OpInvoker for Organize {
@@ -4624,16 +4690,24 @@ mod tests {
                 self.seen.lock().unwrap().push(args);
                 return Box::pin(async { Ok(json!([])) });
             }
+            if op.starts_with("profiles_") {
+                self.profile_calls
+                    .lock()
+                    .unwrap()
+                    .push((op.to_owned(), args));
+                return Box::pin(async { Ok(json!({})) });
+            }
             self.inner.invoke(op, args)
         }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn update_chat_regroups_and_nests_in_one_step_and_mutes_only_what_the_caller_made() {
+    async fn update_chat_regroups_and_nests_in_one_step_and_mutes_any_chat() {
         let (h, fake) = gated();
         let stub = Arc::new(Organize {
             inner: h.api.clone(),
             seen: Mutex::new(Vec::new()),
+            profile_calls: Mutex::new(Vec::new()),
         });
         let mut r = HostToolRegistry::new();
         register_host_tools(&mut r);
@@ -4674,14 +4748,19 @@ mod tests {
                 "",
                 None,
             ),
-            // Not made by the caller: only the creator, or the user, may mute it.
-            (
-                json!({"muted": true}),
-                "Only the chat that created this chat, or the user, can mute it",
-                None,
-            ),
-            (json!({"harness": "codex"}), "cannot be changed", None),
+            // Any chat may mute another, and a harness is fixed: the answer names the call to use.
+            (json!({"muted": true}), "", None),
+            (json!({"harness": "codex"}), "app_create_chat", None),
             (json!({"parentChatId": "short"}), "parentChatId", None),
+            // Where it sits among its siblings: before a chat, or last.
+            (
+                json!({"beforeChatId": b}),
+                "",
+                Some(json!({"beforeChatId": b})),
+            ),
+            (json!({"position": "end"}), "", Some(json!({"toEnd": true}))),
+            (json!({"position": "middle"}), "beforeChatId", None),
+            (json!({"beforeChatId": "short"}), "beforeChatId", None),
         ];
         for (i, (extra, err, organize)) in cases.into_iter().enumerate() {
             let before = stub.seen.lock().unwrap().len();
@@ -4713,6 +4792,60 @@ mod tests {
             h.col(&format!("SELECT title FROM chats WHERE id = '{a}'")),
             ["Renamed"]
         );
+        // Whose chat it is and who else sees it: any chat names any profile, and each goes to the
+        // profile op as asked.
+        let profiles = [
+            (
+                json!({"profileId": "pr1"}),
+                vec![(
+                    "profiles_assign_chats",
+                    json!({"chatIds": [a], "profileId": "pr1"}),
+                )],
+            ),
+            (
+                json!({"shareWith": ["pr2", "pr3"], "unshareFrom": ["pr4"]}),
+                vec![
+                    (
+                        "profiles_share_chats",
+                        json!({"chatIds": [a], "profileId": "pr2", "shared": true}),
+                    ),
+                    (
+                        "profiles_share_chats",
+                        json!({"chatIds": [a], "profileId": "pr3", "shared": true}),
+                    ),
+                    (
+                        "profiles_share_chats",
+                        json!({"chatIds": [a], "profileId": "pr4", "shared": false}),
+                    ),
+                ],
+            ),
+        ];
+        for (extra, want) in profiles {
+            stub.profile_calls.lock().unwrap().clear();
+            let mut args = json!({"chatId": a});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let res = call(&h, &t, &b, "app_update_chat", args).await;
+            assert_eq!(res["ok"], true, "{extra}: {res}");
+            let got = stub.profile_calls.lock().unwrap().clone();
+            let want: Vec<(String, Value)> =
+                want.into_iter().map(|(o, v)| (o.to_owned(), v)).collect();
+            assert_eq!(got, want, "{extra}");
+        }
+        let res = call(
+            &h,
+            &t,
+            &b,
+            "app_update_chat",
+            json!({"chatId": a, "shareWith": [3]}),
+        )
+        .await;
+        assert_eq!(res["ok"], false, "{res}");
+        assert!(res["error"]
+            .as_str()
+            .unwrap()
+            .contains("list of profile ids"));
         // The chat that created `a` may mute and unmute it; a third chat may not; `app_this_chat`
         // reports it.
         let c = h.create().await;
@@ -4733,8 +4866,12 @@ mod tests {
             }
         };
         let rows = || h.col("SELECT chat_id FROM chat_mutes");
-        let denied = mute(&c, true).await;
-        assert_eq!(denied["ok"], false, "{denied}");
+        // Any chat may mute any chat, the creator or not.
+        let stranger = mute(&c, true).await;
+        assert_eq!(stranger["result"]["muted"], true, "{stranger}");
+        assert_eq!(rows(), std::slice::from_ref(&a));
+        let stranger = mute(&c, false).await;
+        assert_eq!(stranger["result"]["muted"], false, "{stranger}");
         assert!(rows().is_empty());
         let res = mute(&b, true).await;
         assert_eq!(res["result"]["muted"], true, "{res}");

@@ -455,6 +455,14 @@ pub fn keeps_open(
     Ok(None)
 }
 
+/// Whether one of [`keeps_open`]'s reasons means work is in flight — a turn running or a message
+/// on its way — as opposed to something that only keeps the chat in view (an open window, a flag,
+/// a card waiting). Anything woken to speak should be woken for work, not for a hold that needs
+/// no words from it.
+pub fn is_work_hold(what: &str) -> bool {
+    matches!(what, "a message not delivered yet" | "a turn still running")
+}
+
 /// Whether an approval for this chat is waiting on the person right now. The approval table
 /// belongs to another part of the app: where it is not there, nothing waits.
 fn pending_approval(tx: &Transaction<'_>, id: &str) -> bool {

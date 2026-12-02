@@ -557,20 +557,25 @@ class SpeakerLineGlueTest(unittest.TestCase):
         self.assertEqual(hass.bus.events[0][1]["code"], "took_too_long")
         # the pipeline gets no words of its own...
         self.assertEqual(result.response.speech, "")
-        # ...while history keeps the canonical sentence, not the blank
+        # ...while history keeps the canonical sentence, not the blank, and
+        # marks it as a system note so no later turn replays it as its own
         row = runtime["history"]["dev1"][-1]
         self.assertEqual(row["spoken"],
                          _errorlines.canonical_text("took_too_long"))
+        self.assertIs(row["note"], True)
 
     def test_normal_answer_speaks_live_and_touches_nothing(self):
         hass = _FakeHass(states={self.HELPER: ""})
         self._script_turn(text="The sofa lamp is at forty percent.",
                           kind=_agent_core.KIND_ANSWER)
+        runtime = self._runtime()
         result = asyncio.run(
-            self._agent(hass, self._runtime()).async_process(self._input()))
+            self._agent(hass, runtime).async_process(self._input()))
         self.assertEqual(result.response.speech,
                          "The sofa lamp is at forty percent.")
         self.assertEqual(hass.order, [])
+        # the model's own words are not a note: they stay replayable context
+        self.assertIs(runtime["history"]["dev1"][-1]["note"], False)
 
     def test_no_helper_no_satellite_or_no_device_speaks_live(self):
         cases = {

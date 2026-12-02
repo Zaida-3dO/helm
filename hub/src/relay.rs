@@ -15,7 +15,7 @@
 //!
 //! | direction | type | fields |
 //! |---|---|---|
-//! | hub → Helm | `welcome` | `version`, and who this line is: `personId`, `person`, `machineId`, `machine` |
+//! | hub → Helm | `welcome` | `version`, and who this line is: `personId`, `person`, `machineId`, `machine`; plus `speechPort` when the speech line is on: the port of the speech server's health address, so a machine that hosts the server itself can check `127.0.0.1` on it |
 //! | hub → Helm | `call` | `id`, `client`, `tool`, `args`, `personId` (the hub person the call acts as, when the hub knows one). `client` names the caller: a client's name, or `peer:<person>` for a household member's call |
 //! | hub → Helm | `telegram` | `id`, `text`, `sentAt` (ms), `ageMinutes` (null when fresh), `bot`, `personId` (whose Telegram this is, when the hub knows). A voice note's `text` is `[Voice note] <transcript>`; a reply or quote puts `Replying to: "<quoted text>"` on the first line. With files: `images` (pictures Helm shows) and `files` (anything else), each a list of `name`, `mediaType` and base64 `data`; at most 10 files and 50 MB in all |
 //! | hub → Helm | `telegram_stop` | `personId` (optional): stop the running turn of that person's Telegram chat |
@@ -63,6 +63,9 @@
 //! | Helm → hub | `kn_put` | `id`, `layer`, `path`, `baseSeq` (0 for a new file), `sha256`, `deleted`, `body` (base64) |
 //! | hub → Helm | `kn_put_result` | `id`, `ok`, `seq`; or `ok` false with `conflict` (`{seq, sha256}`) or `error` |
 //! | hub → Helm | `kn_changed` | `seq`: some device changed a knowledge file; sent to every `peer` line |
+//! | Helm → hub | `speech_beat` | `up` (boolean), `detail` (optional plain sentence): the machine that runs the speech server says whether its own health check answers; sent about once a minute. Handled by the hub itself, never passed to another machine's bridge |
+//! | hub → Helm | `service_down` | `service`, `since`, `personId`, `detail` (optional), `port` (optional): the hub decided an outage for that service; at most one per ten minutes while it runs. `port` is where a machine hosting the service itself can check, and `detail` says why in plain words |
+//! | hub → Helm | `service_up` | `service`, `since`, `back`, `personId`: an outage of that service the PC heard about has ended; one per outage, retried on later healthy ticks until a line carries it |
 //! | Helm → hub | `ix_hello` | `id`, `sources` (`{id, kind, name, docs, digest}`: a source is a folder, `helm_chats`, `claude_code` or `chat_logs`; the first machine to name a source owns it): answered with `ix_state` (`sources` as `{id, docs, digest}` or `{id, error}`, and `features`). The digest is the sha256 of the source's `key:hash` lines, sorted by key bytes and joined by newlines. Needs the `peer` scope; all `ix_*` frames do |
 //! | Helm → hub | `ix_manifest` | `id`, `source`, `afterKey`, `limit` (at most 1000): answered with `ix_manifest_page` (`items` of `{key, hash}` in key order, `more`) |
 //! | Helm → hub | `ix_put` | `id`, `source`, `kind` (when the source is new), `model`, `docs` (`{key, hash, title, locator, owner, scope, readers, tier, occurredAt, chunks}`, at most 200 chunks and 2 MiB in all; a chunk is `{ord, text, heading, at, anchor, vec, scale, model}`, `vec` being base64 int8): answered with `ix_put_result` (`results` of `{key, status: inserted, replaced, unchanged or refused, reason}`). `scope` is `me`, `everyone` or `some` (with `readers`); `owner` must be this machine's person or one it may act for |
@@ -217,6 +220,12 @@ pub enum Upstream {
         id: Value,
         frame: Value,
         size: usize,
+    },
+    /// The machine that hosts the speech server saying whether its own health check answers.
+    /// Handled by `lines.rs`; it never reaches a bridge.
+    SpeechBeat {
+        up: bool,
+        detail: Option<String>,
     },
 }
 
@@ -1147,6 +1156,20 @@ impl Line {
                     ))
                     .is_ok(),
                 _ => false,
+            },
+            Some("speech_beat") => match v.get("up").and_then(Value::as_bool) {
+                Some(up) => self
+                    .upstream
+                    .send((
+                        None,
+                        Upstream::SpeechBeat {
+                            up,
+                            // The machine's own words; kept short, like every other free text.
+                            detail: s("detail").map(|d| crate::telegram::cut(&d, 200)),
+                        },
+                    ))
+                    .is_ok(),
+                None => false,
             },
             _ => false,
         }

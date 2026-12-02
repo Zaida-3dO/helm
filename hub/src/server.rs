@@ -442,15 +442,18 @@ async fn relay(
 
 async fn run_line(mut socket: WebSocket, state: Arc<AppState>, line: Arc<Line>, client: Client) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let generation = line.attach_as(
-        tx,
-        json!({
-            "personId": client.person_id,
-            "person": client.person,
-            "machineId": client.id,
-            "machine": client.machine,
-        }),
-    );
+    let mut who = json!({
+        "personId": client.person_id,
+        "person": client.person,
+        "machineId": client.id,
+        "machine": client.machine,
+    });
+    // When the speech line is on, the port its health address uses: a machine that hosts the
+    // server itself can check `127.0.0.1` on it without being told where the hub reaches it.
+    if let Some(p) = state.lines.speech_port() {
+        who["speechPort"] = json!(p);
+    }
+    let generation = line.attach_as(tx, who);
     if let Ok(r) = state.registry.lock() {
         r.touch(client.id);
     }

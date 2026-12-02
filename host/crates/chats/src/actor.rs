@@ -2365,6 +2365,18 @@ impl Actor {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                // A card the person answered themselves goes to the worker and leaves nothing in
+                // the database: it is no message, and (unless a grant) no consent row. Leave one
+                // durable mark per chat, so anything that decides whether a chat is still Helm's
+                // own — a service-repair chat, say — can see the person has spoken inside it. The
+                // newest answer overwrites the older mark; one row is enough to know there was one.
+                self.write(|t| {
+                    t.execute(
+                        "INSERT INTO chat_card_answers(chat_id, answered_at) VALUES (?1, ?2)
+                         ON CONFLICT(chat_id) DO UPDATE SET answered_at = excluded.answered_at",
+                        (self.chat_id.clone(), now()),
+                    )
+                });
                 // The user answering ends any hold on that card; the gate's later verdict,
                 // if one is on its way, will find nothing and answer false.
                 self.clear_timer(|t| *t == Timer::GateDeadline(rid.clone()));

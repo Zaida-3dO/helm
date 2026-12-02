@@ -24,6 +24,7 @@
 pub mod bindings;
 pub mod board;
 pub mod boards;
+pub mod fields;
 pub mod guard;
 pub mod launch;
 pub mod note;
@@ -33,6 +34,7 @@ pub mod repo_undo;
 pub mod repos;
 pub mod retitle;
 pub mod schema;
+pub mod settings_keys;
 pub mod startup;
 pub mod store;
 pub mod tasks;

@@ -372,9 +372,9 @@ impl McpStore {
         self.resolve_enabled_scoped(env, person, without_chat_person, false)
     }
 
-    /// As [`McpStore::resolve_enabled_where`], also leaving out the servers that belong to this
-    /// PC's own person (the signed-in browser) when `not_home` says the chat belongs to another
-    /// profile than the home one.
+    /// As [`McpStore::resolve_enabled_where`], for a chat of the home profile or of another one
+    /// (`not_home`), which decides whose Google accounts it sees. Which profiles load the browser
+    /// server is decided by the caller (`lines::config_line_for`), from each profile's own switch.
     pub fn resolve_enabled_scoped(
         &self,
         env: &dyn Fn(&str) -> Option<String>,
@@ -399,11 +399,7 @@ impl McpStore {
         let revision = revision_of(&servers);
         let resolved = servers
             .iter()
-            .filter(|s| {
-                s.enabled
-                    && !(without_chat_person && sends_chat_person(s))
-                    && !(not_home && is_home_only(s))
-            })
+            .filter(|s| s.enabled && !(without_chat_person && sends_chat_person(s)))
             .map(|s| {
                 let mut r = self.resolve_one(s, env, person, profile, not_home);
                 // Only Helm's own approve path may send this header; a chat's connection never
@@ -424,7 +420,7 @@ impl McpStore {
                 l.iter().any(|s| {
                     s.enabled
                         && (sends_chat_person(s)
-                            || is_home_only(s)
+                            || is_browser(s)
                             || refs(s).any(|r| !r.profiles.is_empty()))
                 })
             })
@@ -677,7 +673,7 @@ impl McpStore {
                         let bytes = self
                             .creds
                             .read(id, &identity(server_id, id, Some(p)))
-                            .map_err(|_| format!("{label}: the saved secret could not be read. Enter it again in Settings → MCP."))?;
+                            .map_err(|_| format!("{label}: the saved secret could not be read: stage credentials {{for: mcp}} with app_stage_settings and Settings > MCP opens for the user to enter it again."))?;
                         String::from_utf8(bytes)
                             .map_err(|_| format!("{label}: the saved secret is not text."))?
                     }
@@ -709,7 +705,7 @@ impl McpStore {
                 let bytes = self
                     .creds
                     .read(id, &identity(server_id, id, None))
-                    .map_err(|_| format!("{label}: the saved secret could not be read. Enter it again in Settings → MCP."))?;
+                    .map_err(|_| format!("{label}: the saved secret could not be read: stage credentials {{for: mcp}} with app_stage_settings and Settings > MCP opens for the user to enter it again."))?;
                 String::from_utf8(bytes)
                     .map_err(|_| format!("{label}: the saved secret is not text."))?
             }
@@ -803,9 +799,8 @@ fn adopt_broker_preset(s: &mut McpServer) {
     }
 }
 
-/// A server that reaches the home person's own things — the signed-in browser — and so goes to
-/// the chats of the home profile only, never to a household person's or a guest's.
-fn is_home_only(s: &McpServer) -> bool {
+/// The signed-in browser server: loaded per profile (see [`crate::settings_key`]).
+fn is_browser(s: &McpServer) -> bool {
     s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID)
 }
 
@@ -1630,7 +1625,7 @@ pub(crate) mod tests {
         for id in ["mix", "prog"] {
             let r = resolved.iter().find(|r| r.id == id).unwrap();
             let err = r.error.as_deref().unwrap_or_default();
-            assert!(err.contains("Enter it again"), "{id}: {err}");
+            assert!(err.contains("enter it again"), "{id}: {err}");
         }
         assert!(
             resolved

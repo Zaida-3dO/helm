@@ -10,6 +10,7 @@
 //! | [`config`] | the hub addresses and token, sealed in the credential store, write-only |
 //! | [`gate`] | the external-caller classification, argument refusals and "not approval" frame |
 //! | [`client`] | the line: connect, reconnect, answer calls, deliver and acknowledge Telegram |
+//! | [`speech_beat`] | this PC's own look at the speech server it hosts, said up the line about once a minute |
 //! | [`telegram`] | the telegram origin, the active Telegram chat tag, its rotation and the phone renderer |
 //! | [`sink`] | Telegram messages into the active chat, and the status and answer mirrored back |
 //! | [`notify`] | Helm speaking first: the `app_telegram_send` tool and alerts while the user is away |
@@ -40,7 +41,8 @@
 //! with its backoff back at the start; a line that is up or connecting is left alone. For
 //! Settings → Hub's Telegram section: `relay_telegram_get` →
 //! [`sink::TelegramView`], `relay_telegram_save` ([`telegram::PolicyFile`]: the limits, the
-//! away-alerts switch, approving from Telegram, answering from the Remote page, and the model and
+//! away-alerts switch, approving from Telegram, answering from the Remote page, the gatekeeper
+//! switches (gate, digest and its time), and the model and
 //! effort a new Telegram chat opens with) and
 //! `relay_telegram_reset` (drop the tag, so the next message starts a new chat). The same policy
 //! reaches chats through [`agent_settings`]: the `telegram` key of `app_get_settings` and
@@ -102,7 +104,10 @@ pub mod sink;
 pub mod speakable;
 pub mod speaker;
 pub mod speaker_sink;
+pub mod speech_beat;
 pub mod telegram;
+pub mod tg_gate;
+pub mod tg_ledger;
 pub mod voice;
 pub mod voice_heard;
 pub mod voice_show;
@@ -110,6 +115,11 @@ pub mod voice_sink;
 pub mod voice_watch;
 
 pub use agent_settings::settings_extension;
+
+/// The gate ledger tables ([`tg_ledger`]), registered with the app's migrations.
+pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
+    reg.initializer("relay", tg_ledger::init);
+}
 
 use helm_core::credentials::CredentialStore;
 use helm_core::profile::Profile;
@@ -242,6 +252,7 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
     });
     let line = client.handle();
     knowledge_line::start(handle, ctx, &client);
+    handle.spawn(speech_beat::run(client.clone()));
     handle.spawn(client.run_supervised());
     if let (Some(rt), Some(db), Some(afk), Some(profile), Some(sink)) = (
         ctx.services.get::<helm_chats::ChatRuntime>(),
@@ -270,9 +281,11 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 }
 
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
-/// `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
+/// `app_telegram_gate` ([`tg_gate`]), `app_voice_show` ([`voice_show`]) and
+/// `app_stage_settings` ([`setup`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
+    tg_gate::register_host_tools(r);
     voice_show::register_host_tools(r);
     setup::register_host_tools(r);
 }
@@ -504,7 +517,7 @@ fn without_profile(args: &Value) -> Value {
 fn telegram_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let f: telegram::PolicyFile = serde_json::from_value(without_profile(&args)).map_err(|_| {
         ApiError::bad_args(
-            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, and optional model and effort.",
+            "Expected maxAgeHours, maxTokens, awayAlerts, approvals, remoteAnswers, takeTelegram, gate, digest, digestAt, and optional model and effort.",
         )
     })?;
     f.check().map_err(ApiError::bad_args)?;

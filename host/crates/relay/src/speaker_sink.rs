@@ -438,7 +438,7 @@ fn person_typed(db: &Database, chat: &str, since: i64) -> bool {
 }
 
 /// The chat the person has open in the window (an open chat is never swept away).
-fn window_open_chat(tx: &rusqlite::Transaction<'_>) -> Option<String> {
+pub(crate) fn window_open_chat(tx: &rusqlite::Transaction<'_>) -> Option<String> {
     helm_core::prefs::read(tx, "selection")?
         .get("chatId")?
         .as_str()

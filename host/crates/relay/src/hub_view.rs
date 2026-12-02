@@ -15,7 +15,7 @@ use crate::config::{self, RelayConfig};
 use crate::pair::MEMORY_SERVER_ID;
 use helm_core::credentials::CredentialStore;
 use helm_core::profile::Profile;
-use helm_hosttools::SettingsExtension;
+use helm_hosttools::{SettingsExtension, StagedPart};
 use helm_ipc::{AppEvent, Services};
 use helm_platform::Platform;
 use rusqlite::Transaction;
@@ -26,8 +26,8 @@ pub const KEY: &str = "hubConnection";
 /// Names come from the hub; keep what a chat sees short and on one line.
 const MAX_NAME: usize = 64;
 
-const REFUSAL: &str =
-    "hubConnection is read only. Pair with app_stage_settings (the user approves it) or in Settings > Hub.";
+const READ_ONLY_ANSWER: &str =
+    "hubConnection is read only: it reports the connection. To pair, call app_stage_settings with changes {\"hubPairing\": {...}} and the user approves it.";
 
 type StateFn = Box<dyn Fn() -> &'static str + Send + Sync>;
 type MemoryFn = Box<dyn Fn() -> bool + Send + Sync>;
@@ -81,6 +81,10 @@ impl HubView {
 }
 
 impl SettingsExtension for HubView {
+    fn staged_parts(&self, _key: &str) -> &'static [StagedPart] {
+        &[]
+    }
+
     fn keys(&self) -> Vec<&'static str> {
         vec![KEY]
     }
@@ -98,7 +102,7 @@ impl SettingsExtension for HubView {
                     "hasFallback": false,
                     "memoryServer": false,
                 },
-                "about": "Read only: whether this PC is connected to the home hub. paired: a hub address and token are set. state: the line to the hub (off, connecting, online or offline). personName and machineName: who the hub says this PC is (empty when the connection was typed in by hand). hasFallback: a second address is set. memoryServer: the hub's shared-memory MCP server is added and enabled. configProblem: present only when a saved connection exists but could not be read, with the reason. The address, the token and any id are never shown. To pair, use app_stage_settings (the user approves it) or ask the user to use Settings > Hub.",
+                "about": "Read only: whether this PC is connected to the home hub. paired: a hub address and token are set. state: the line to the hub (off, connecting, online or offline). personName and machineName: who the hub says this PC is (empty when the connection was typed in by hand). hasFallback: a second address is set. memoryServer: the hub's shared-memory MCP server is added and enabled. configProblem: present only when a saved connection exists but could not be read, with the reason. The address, the token and any id are never shown. To pair, use app_stage_settings with hubPairing: the user approves it, and the one-time code is read from a file only when it is applied.",
                 "hasEffect": true,
             })
         })
@@ -119,11 +123,11 @@ impl SettingsExtension for HubView {
         _key: &str,
         _value: &Value,
     ) -> Result<(Value, Value), String> {
-        Err(REFUSAL.into())
+        Err(READ_ONLY_ANSWER.into())
     }
 
     fn restore(&self, _tx: &Transaction<'_>, _key: &str, _value: &Value) -> Result<(), String> {
-        Err(REFUSAL.into())
+        Err(READ_ONLY_ANSWER.into())
     }
 
     fn changed_event(&self, _key: &str) -> AppEvent {
@@ -247,7 +251,7 @@ mod tests {
             v.restore(&tx, KEY, &json!({})).unwrap_err(),
         ] {
             assert!(
-                e.contains("app_stage_settings") && e.contains("Settings > Hub"),
+                e.contains("app_stage_settings") && e.contains("hubPairing"),
                 "{e}"
             );
         }

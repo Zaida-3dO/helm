@@ -61,13 +61,25 @@ pub struct PolicyFile {
     #[serde(default = "on")]
     pub away_alerts: bool,
     /// Approval prompts can be answered with Telegram buttons ([`crate::approve`]). Off unless
-    /// the user turns it on in Settings.
+    /// it is turned on in Settings (a chat stages it and the user approves).
     #[serde(default)]
     pub approvals: bool,
     /// Waiting prompts can be answered from the hub's Remote page ([`crate::remote`]). Off unless
-    /// the user turns it on in Settings.
+    /// it is turned on in Settings (a chat stages it and the user approves).
     #[serde(default)]
     pub remote_answers: bool,
+    /// What chats and Helm send this person goes through their Telegram chat first, which decides
+    /// for each item whether it reaches the phone now, waits for the digest or is dropped. Off:
+    /// straight to the phone, as before. On unless turned off.
+    #[serde(default = "on")]
+    pub gate: bool,
+    /// Items the Telegram chat holds are gathered into a daily digest at [`Self::digest_at`].
+    /// On unless turned off.
+    #[serde(default = "on")]
+    pub digest: bool,
+    /// The local time of the daily digest, `HH:MM`.
+    #[serde(default = "digest_default")]
+    pub digest_at: String,
     /// The model a new Telegram chat opens with. `None` (or blank): the same model as any other
     /// new chat, from the new-chat settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +108,24 @@ fn on() -> bool {
     true
 }
 
+/// The default digest time, early evening local.
+fn digest_default() -> String {
+    "18:00".to_owned()
+}
+
+/// `HH:MM`, 00:00 to 23:59.
+fn is_hhmm(s: &str) -> bool {
+    let Some((h, m)) = s.split_once(':') else {
+        return false;
+    };
+    h.len() == 2
+        && m.len() == 2
+        && matches!(
+            (h.parse::<u32>(), m.parse::<u32>()),
+            (Ok(h), Ok(m)) if h <= 23 && m <= 59
+        )
+}
+
 impl Default for PolicyFile {
     fn default() -> Self {
         let p = TagPolicy::default();
@@ -105,6 +135,9 @@ impl Default for PolicyFile {
             away_alerts: true,
             approvals: false,
             remote_answers: false,
+            gate: true,
+            digest: true,
+            digest_at: digest_default(),
             model: None,
             effort: None,
             take_telegram: None,
@@ -120,6 +153,9 @@ impl PolicyFile {
         }
         if !TOKENS.contains(&self.max_tokens) {
             return Err("The token limit must be 10,000 to 5,000,000.".into());
+        }
+        if !is_hhmm(&self.digest_at) {
+            return Err("The digest time must be HH:MM, from 00:00 to 23:59.".into());
         }
         Ok(TagPolicy {
             max_age_ms: self.max_age_hours * HOUR_MS,
@@ -271,6 +307,10 @@ pub struct ActiveTag {
     pub started_at: i64,
     /// The chat's token count when it was tagged, so the threshold counts Telegram use only.
     pub tokens_at_start: u64,
+    /// Tokens the chat spent deciding gate batches for its person; they do not count toward its
+    /// token limit. 0 for tags saved before the gate existed.
+    #[serde(default)]
+    pub gate_tokens: u64,
 }
 
 /// What Helm knows about a chat, for the tag check.
@@ -330,7 +370,10 @@ pub fn expired(
     if now - tag.started_at >= policy.max_age_ms {
         return Some("the time limit passed");
     }
-    if f.tokens.saturating_sub(tag.tokens_at_start) >= policy.max_tokens {
+    if f.tokens
+        .saturating_sub(tag.tokens_at_start.saturating_add(tag.gate_tokens))
+        >= policy.max_tokens
+    {
         return Some("the token limit passed");
     }
     None
@@ -364,6 +407,7 @@ pub fn active_chat(
         chat_id: id.clone(),
         started_at: now,
         tokens_at_start,
+        gate_tokens: 0,
     };
     save_tag(path, Some(&tag))
         .map_err(|_| "The Telegram chat tag could not be saved.".to_owned())?;
@@ -667,6 +711,43 @@ mod tests {
             "chat-5"
         );
         assert_eq!(port.created.borrow()[4], "Telegram 2027-01-15");
+        // Gate batch tokens do not count toward the token limit: they join the baseline. The same
+        // chat would trip the limit at 100 used; with 40 of those spent deciding gate batches it
+        // stands until 140.
+        let p = TagPolicy {
+            max_age_ms: i64::MAX,
+            max_tokens: 100,
+        };
+        let tag = ActiveTag {
+            chat_id: "gate".into(),
+            started_at: T0,
+            tokens_at_start: 0,
+            gate_tokens: 40,
+        };
+        assert_eq!(
+            expired(
+                &tag,
+                Some(ChatFacts {
+                    archived: false,
+                    tokens: 139
+                }),
+                &p,
+                T0
+            ),
+            None
+        );
+        assert_eq!(
+            expired(
+                &tag,
+                Some(ChatFacts {
+                    archived: false,
+                    tokens: 140
+                }),
+                &p,
+                T0
+            ),
+            Some("the token limit passed")
+        );
     }
 
     #[test]
@@ -675,6 +756,7 @@ mod tests {
             chat_id: "c".into(),
             started_at: T0,
             tokens_at_start: 1000,
+            gate_tokens: 0,
         };
         let p = TagPolicy {
             max_age_ms: i64::MAX,
@@ -797,6 +879,9 @@ mod tests {
             away_alerts: false,
             approvals: true,
             remote_answers: true,
+            gate: false,
+            digest: true,
+            digest_at: "07:30".into(),
             take_telegram: Some(false),
             model: Some("model-one".into()),
             effort: Some("medium".into()),
@@ -815,6 +900,7 @@ mod tests {
                 take_telegram: None,
                 model: None,
                 effort: None,
+                ..PolicyFile::default()
             };
             assert!(bad.check().is_err(), "{bad:?}");
         }
@@ -852,6 +938,18 @@ mod tests {
             !old.remote_answers,
             "a file from before the switch reads as off"
         );
+        assert!(
+            old.gate && old.digest,
+            "a file from before the gatekeeper reads with it on"
+        );
+        assert_eq!(old.digest_at, "18:00");
+        for at in ["24:00", "9:00", "09:60", "noon", "18-00"] {
+            let f = PolicyFile {
+                digest_at: at.into(),
+                ..PolicyFile::default()
+            };
+            assert!(f.check().is_err(), "{at}: {:?}", f.check());
+        }
         assert_eq!(old.new_chat(), (None, None));
         // An unknown model or effort is not refused here: the chats side answers for it, the
         // same as for any chat started in the app.

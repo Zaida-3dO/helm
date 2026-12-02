@@ -18,10 +18,5 @@ export function fastModeShown(own: boolean | null, defaultOn: boolean | null): b
   return own ?? defaultOn;
 }
 
-/** The tooltip: what it does, what it costs, when it takes effect, and where the fallback is. */
-export function fastModeTitle(on: boolean): string {
-  return (
-    `Fast mode for this chat (${on ? 'on' : 'off'}): quicker replies on models that support it, at a higher token price. ` +
-    'It applies when this chat’s agent next starts. With no pick of its own a chat follows the default in Settings → Runtime.'
-  );
-}
+/** The bolt's tooltip: what it does and what it costs. Whether it is on shows through the pressed state. */
+export const FAST_MODE_TITLE = 'Fast mode: quicker responses, but cost more in usage';

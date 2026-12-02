@@ -40,7 +40,7 @@
 use crate::link::BoxFut;
 use crate::wire::{code, WireError};
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io;
@@ -72,6 +72,12 @@ pub const IDLE: Duration = Duration::from_secs(30 * 60);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long the viewer waits for the host to say whether it reached the server.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a check of one end of a forward waits for an answer.
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The most servers one report dials; the rest are listed unchecked. A PC shares at most
+/// [`MAX_FORWARDS`] ports with each other PC, so in a household of more than five PCs this can be
+/// reached. The ends this PC views need no dial: their own listener answers for them.
+pub const MAX_PROBES: usize = 16;
 /// Remote-desktop and remote-management ports: never forwarded, whatever answers on them.
 pub const REMOTE_ADMIN_PORTS: [u16; 4] = [3389, 5985, 5986, 47001];
 
@@ -177,7 +183,7 @@ pub struct ViewSpec {
 /// One forward this PC takes part in, as either list shows it. `device_uid` names the other PC:
 /// the host for a forward to this PC, the viewer for a port this PC shares. The device's name is
 /// the caller's to add: the engine knows devices only by id.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewInfo {
     pub forward_id: String,
@@ -191,6 +197,25 @@ pub struct ViewInfo {
     /// Unix ms.
     pub opened_at: i64,
     pub last_used_at: i64,
+}
+
+/// One end of a forward and whether it is working now. For a port this PC shares, `alive` says a
+/// server answers on its `port` here; for a port forwarded to this PC, that this PC still listens
+/// on `local_port`. `None` when the check was not made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checked {
+    #[serde(flatten)]
+    pub info: ViewInfo,
+    pub alive: Option<bool>,
+}
+
+/// Every forward this PC takes part in, each checked at its own end: `viewing` are the ports
+/// forwarded to this PC, `hosted` the ports of this PC that other PCs hold.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub viewing: Vec<Checked>,
+    pub hosted: Vec<Checked>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -328,6 +353,21 @@ impl State {
             .filter(|w| w.role == role && peer.is_none_or(|p| w.peer == p))
             .count()
     }
+
+    /// The forwards of `role`, oldest first.
+    fn list(&self, role: Role) -> Vec<ViewInfo> {
+        let mut v: Vec<(i64, ViewInfo)> = self
+            .fwds
+            .iter()
+            .filter(|(_, w)| w.role == role)
+            .map(|(id, w)| (w.opened_at, w.info(id)))
+            .collect();
+        v.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.forward_id.cmp(&b.1.forward_id))
+        });
+        v.into_iter().map(|(_, i)| i).collect()
+    }
 }
 
 struct Inner {
@@ -455,18 +495,7 @@ impl Tunnels {
     /// The ports of this PC other devices hold forwards for, oldest first: what the PC the ports
     /// are on lists, each with the viewing PC as `device_uid`.
     pub fn hosted(&self) -> Vec<ViewInfo> {
-        let st = lock(&self.inner.st);
-        let mut v: Vec<(i64, ViewInfo)> = st
-            .fwds
-            .iter()
-            .filter(|(_, w)| w.role == Role::Host)
-            .map(|(id, w)| (w.opened_at, w.info(id)))
-            .collect();
-        v.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.forward_id.cmp(&b.1.forward_id))
-        });
-        v.into_iter().map(|(_, i)| i).collect()
+        lock(&self.inner.st).list(Role::Host)
     }
 
     /// Stop sharing one of this PC's ports and tell the PC viewing it. `false` when there is no
@@ -563,18 +592,7 @@ impl Tunnels {
 
     /// The forwards to this PC, oldest first.
     pub fn forwards(&self) -> Vec<ViewInfo> {
-        let st = lock(&self.inner.st);
-        let mut v: Vec<(i64, ViewInfo)> = st
-            .fwds
-            .iter()
-            .filter(|(_, w)| w.role == Role::View)
-            .map(|(id, w)| (w.opened_at, w.info(id)))
-            .collect();
-        v.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.forward_id.cmp(&b.1.forward_id))
-        });
-        v.into_iter().map(|(_, i)| i).collect()
+        lock(&self.inner.st).list(Role::View)
     }
 
     /// The forward to this PC of `port` on device `host`, if there is one: open it again rather
@@ -586,6 +604,63 @@ impl Tunnels {
     }
 
     // ----------------------------------------------------------------------- both
+
+    /// Both lists, taken at one moment, with each end checked on this PC's loopback. A port this
+    /// PC views is listening while its forward's accept loop runs (the loop ends only with the
+    /// forward), so it needs no test of its own. A port this PC shares is dialled, all at once and
+    /// each for at most [`PROBE_TIMEOUT`]: the dial connects and closes at once, sends nothing,
+    /// and the forward sees no stream from it.
+    pub async fn report(&self) -> Report {
+        let (viewing, hosted) = {
+            let st = lock(&self.inner.st);
+            let viewing: Vec<Checked> = st
+                .list(Role::View)
+                .into_iter()
+                .map(|info| {
+                    let up = st
+                        .fwds
+                        .get(&info.forward_id)
+                        .is_some_and(|w| w.listener.as_ref().is_some_and(|l| !l.is_finished()));
+                    Checked {
+                        info,
+                        alive: Some(up),
+                    }
+                })
+                .collect();
+            (viewing, st.list(Role::Host))
+        };
+        let mut checks = tokio::task::JoinSet::new();
+        for (n, info) in hosted.iter().enumerate().take(MAX_PROBES) {
+            let (net, port) = (self.inner.net.clone(), info.port);
+            checks.spawn_on(
+                async move {
+                    let alive = matches!(
+                        tokio::time::timeout(PROBE_TIMEOUT, net.dial(port)).await,
+                        Ok(Ok(_))
+                    );
+                    (n, alive)
+                },
+                &self.inner.handle,
+            );
+        }
+        let mut seen: HashMap<usize, bool> = HashMap::new();
+        while let Some(done) = checks.join_next().await {
+            if let Ok((n, alive)) = done {
+                seen.insert(n, alive);
+            }
+        }
+        Report {
+            viewing,
+            hosted: hosted
+                .into_iter()
+                .enumerate()
+                .map(|(n, info)| Checked {
+                    alive: seen.get(&n).copied(),
+                    info,
+                })
+                .collect(),
+        }
+    }
 
     /// A `dev_push` of [`SUB`] from device `from` (as the hub stamped it).
     pub fn on_push(&self, from: &str, event: &Value) {

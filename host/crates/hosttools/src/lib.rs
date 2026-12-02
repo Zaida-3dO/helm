@@ -40,6 +40,7 @@ pub mod sections;
 pub mod settings;
 pub mod settings_allow;
 pub mod settings_ext;
+pub mod settings_json;
 pub mod settings_options;
 pub mod shells;
 pub mod show_images;
@@ -57,7 +58,11 @@ pub use registry::{
     CallOrigin, Changed, HostToolRegistry, OpInvoker, RegisteredTool, ToolCtx, ToolError,
     ToolFuture, ToolHandler, ToolResult,
 };
-pub use settings_ext::{PrefRule, PrefRules, SettingsExtension, SettingsExtensions};
+pub use settings_ext::{
+    grows, turns_off, turns_on, PrefRule, PrefRules, SettingsExtension, SettingsExtensions,
+    StagedPart,
+};
+pub use settings_json::JsonKey;
 pub use spec::{
     Availability, CatalogueEntry, Condition, LaunchKeys, McpChatProblem, McpChatProblems,
     McpChatProblemsGate, McpLaunch, McpLaunchGate, McpLaunchSource, McpServerFilter,

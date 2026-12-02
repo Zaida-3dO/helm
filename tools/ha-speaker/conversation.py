@@ -206,11 +206,15 @@ class HelmSpeakerAgent(ConversationEntity):
                 _LOGGER.warning("helm_speaker could not store line %s for "
                                 "this turn; speaking it live instead", code)
         # history, benchmark stages and the hub record keep the canonical
-        # sentence even when the flac replaces its live twin
+        # sentence even when the flac replaces its live twin. In history a
+        # canned line is flagged as a note: it is the system's standing
+        # sentence, not something this model said, so replaying it would
+        # teach the model to repeat its own hand-off wording.
         row_text = errorlines.canonical_text(code) if announce else spoken
 
         history = runtime["history"].setdefault(key, [])
-        history.append({"user": text, "spoken": row_text, "ts": time.time()})
+        history.append({"user": text, "spoken": row_text, "ts": time.time(),
+                        "note": bool(code)})
         del history[:-8]  # agent_core filters by age and count anyway
 
         _LOGGER.info(

@@ -3,7 +3,8 @@
 //!
 //! The chat runtime offers each turn end it may hand over ([`StopJudge::offer`], on the chat's
 //! actor, answered at once). Most never get further: the pure table in [`crate::stoproute`]
-//! passes check-in chats, local-model chats, side chats, live phone conversations, messages that
+//! passes gather-only chats, check-in chats, local-model chats, side chats, live phone
+//! conversations, messages that
 //! do not look like a stop and chats with a declared wait. The rest are held, and the judging
 //! runs on a thread of its own:
 //!
@@ -194,6 +195,7 @@ impl StopGate {
     fn see(&self, chat_id: &str) -> Option<Seen> {
         self.db
             .snapshot(|tx| -> rusqlite::Result<Option<Seen>> {
+                let gather = crate::gather::is_on(tx, chat_id);
                 let run_mode = workmode::effective(tx, chat_id).mode == Mode::Run;
                 let profile = store::chat_profile(tx, chat_id);
                 let settings = store::load_settings(tx, &profile)?;
@@ -214,6 +216,16 @@ impl StopGate {
                 else {
                     return Ok(None);
                 };
+                // Gather only outranks the mode and every other row: a gathering chat's turn
+                // end is never judged, whatever it looks like.
+                if gather {
+                    return Ok(Some(Seen {
+                        profile,
+                        settings,
+                        title,
+                        skip: Some(Skip::GatherOnly),
+                    }));
+                }
                 // A chat in check-in mode is never looked at further: stop reading here.
                 if !run_mode {
                     return Ok(Some(Seen {
@@ -225,6 +237,8 @@ impl StopGate {
                 }
                 let last = last_message(tx, chat_id)?;
                 let pre = Pre {
+                    // A gathering chat returned above; this keeps the table's shape honest.
+                    gather_only: false,
                     run_mode,
                     local_chat: local,
                     side_chat: side,
@@ -652,8 +666,18 @@ impl StopJudge for StopGate {
         }
     }
 
+    /// What the dispatched turn is told about its standing: the working-mode line when it
+    /// changed since launch, and the gather-only line while that switch is on (or once after it
+    /// went off). Either may be absent; both are separated by a blank line.
     fn turn_line(&self, chat_id: &str) -> Option<String> {
-        workmode::turn_line(&self.db, chat_id)
+        match (
+            workmode::turn_line(&self.db, chat_id),
+            crate::gather::turn_line(&self.db, chat_id),
+        ) {
+            (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+            (only @ Some(_), None) | (None, only @ Some(_)) => only,
+            (None, None) => None,
+        }
     }
 
     fn agent_board_move_begin(&self, chat_id: &str) -> Option<String> {

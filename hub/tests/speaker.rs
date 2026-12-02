@@ -912,7 +912,10 @@ async fn two_speakers_interleave_their_talks_and_each_idles_on_its_own() {
     };
 
     // Speaker 1 (bedroom token) opens a talk.
-    assert_eq!(ask("turn-0101", "First from one.", BEDROOM).await.status, 202);
+    assert_eq!(
+        ask("turn-0101", "First from one.", BEDROOM).await.status,
+        202
+    );
     let first = next_where(&mut ws, "speaker 1's first turn", |f| {
         f["type"] == "voice" && f["id"] == "turn-0101"
     })
@@ -926,7 +929,10 @@ async fn two_speakers_interleave_their_talks_and_each_idles_on_its_own() {
     send(&mut ws, final_answer("turn-0101", "One answered.")).await;
 
     // Speaker 2 (kitchen token, same room name) starts its own talk in the middle of speaker 1's.
-    assert_eq!(ask("turn-0102", "First from two.", KITCHEN).await.status, 202);
+    assert_eq!(
+        ask("turn-0102", "First from two.", KITCHEN).await.status,
+        202
+    );
     let second = next_where(&mut ws, "speaker 2's turn", |f| {
         f["type"] == "voice" && f["id"] == "turn-0102"
     })
@@ -946,7 +952,11 @@ async fn two_speakers_interleave_their_talks_and_each_idles_on_its_own() {
         f["type"] == "voice" && f["id"] == "turn-0103"
     })
     .await;
-    assert_eq!(again["session"], json!(s1), "its second message continues its talk");
+    assert_eq!(
+        again["session"],
+        json!(s1),
+        "its second message continues its talk"
+    );
     send(
         &mut ws,
         json!({"type": "voice_ack", "id": "turn-0103", "lane": "speaker", "personId": "1"}),

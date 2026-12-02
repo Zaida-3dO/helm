@@ -1,15 +1,16 @@
 //! Changes a chat stages and the user approves: `app_stage_settings`.
 //!
-//! A chat may change a low-risk setting itself, but a higher-risk one (pairing this PC with the
-//! hub, the update folder, the Devices switches, which shell the terminal runs...) only applies
-//! after the user's click. Instead of changing it, the chat stages it here, and Helm files one
+//! A chat changes almost every setting itself, with a notice and Undo. The few that need the
+//! user's click (pairing this PC with the hub, the update folder, permissions, how much chats
+//! may decide on their own...) are staged here instead: the chat stages the change, and Helm files one
 //! approval request (allow kind `protected_settings`) whose card lists exactly what changes, one
 //! line each, built only from what this module checked. When the user clicks Approve, Helm applies
 //! the staged changes at that moment ([`SettingsApplier`]), and the chat hears the outcome as a
 //! note. The card never blocks the chat: it carries on while the card waits.
 //!
-//! - **Any High setting, with its own validators.** Every key the risk table calls High is
-//!   admitted. Staging checks the value by running the change in a transaction that is rolled
+//! - **Any setting that needs approval, with its own validators.** Every key the access table
+//!   marks Approval is admitted, and so is a part of a key that a chat may change except for that
+//!   part (the Telegram switches that let an outside answer approve things). Staging checks the value by running the change in a transaction that is rolled
 //!   back (the same writer a chat's own change uses, so the preference's validators, its owner's
 //!   rule or the extension's own checks all apply), and the card shows what that run says the
 //!   setting would become. Applying runs the same writer for real, records each change for the
@@ -18,6 +19,9 @@
 //!   exchanged, so Helm cannot ask first who the code is for. The chat says who it should be,
 //!   the card shows it, and on Approve Helm saves nothing unless the hub names the same person
 //!   and computer.
+//! - **A secret never travels through a chat.** A chat that needs the user to type one stages
+//!   `credentials` naming a page (`{"for": "mcp"}`), and Approve opens that page of Settings;
+//!   nothing is stored and nothing comes back.
 //! - **The code is read from a file, once, when applying.** Staging only checks the file's
 //!   metadata (a plain file of at most 256 bytes). The code never appears in the target, the
 //!   card, the tool result, the outcome, a log line or an error; every message about it is fixed
@@ -32,7 +36,7 @@ use crate::pair;
 use helm_consent::store::{self as consent, NewRequest};
 use helm_consent::{AllowKind, AllowKinds, Applier, ApplyJob, Canonical};
 use helm_core::db::Database;
-use helm_hosttools::settings_allow::{high_keys, risk, user_refusal, Risk};
+use helm_hosttools::settings_allow::{CREDENTIALS, CREDENTIALS_KEY};
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use helm_ipc::{AppEvent, EventSink, Services};
 use rusqlite::Transaction;
@@ -54,7 +58,6 @@ const MAX_NAME: usize = 64;
 /// The most settings one request may change.
 const MAX_SETTINGS: usize = 16;
 const TITLE: &str = "Change settings on this PC";
-const RUN_FROM_OTHERS: &str = "Let other devices use chats on this PC";
 const PAIRING: &str = "hubPairing";
 
 /// Staged pairing, as the target holds it.
@@ -80,6 +83,10 @@ struct Change {
     from: Value,
     to: Value,
     value: Value,
+    /// The key's own card lines (written from the host's records), when the generic rows would
+    /// not say what happens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lines: Vec<String>,
 }
 
 /// The canonical target: every staged change with the value it replaces.
@@ -90,6 +97,21 @@ struct Staged {
     hub_pairing: Option<Pairing>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     settings: BTreeMap<String, Change>,
+    /// The page of Settings to open for the user to type a secret; the id from `CREDENTIALS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credentials_page: Option<String>,
+    /// The person whose own copy of a setting that belongs to a person these changes are for
+    /// (a profile id and its name), when the request named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<(String, String)>,
+}
+
+/// The page and what it holds, for one id of `CREDENTIALS`.
+fn credential_page(id: &str) -> Option<(&'static str, &'static str)> {
+    CREDENTIALS
+        .iter()
+        .find(|(i, ..)| *i == id)
+        .map(|(_, title, what)| (*title, *what))
 }
 
 fn host_port(line_url: &str) -> &str {
@@ -100,7 +122,6 @@ fn host_port(line_url: &str) -> &str {
 fn label(key: &str) -> &str {
     match key {
         "updateSource" => "Update folder",
-        "deviceRunFromOthers" => RUN_FROM_OTHERS,
         k => k,
     }
 }
@@ -108,6 +129,78 @@ fn label(key: &str) -> &str {
 /// A value in a sentence: switches as on and off, text as it is, "default" for a setting at
 /// its own behaviour (and "none" for the update folder).
 fn show(key: &str, v: &Value) -> String {
+    visible(&plain(key, v))
+}
+
+/// A value as one visible run: a line break, tab or other control character is shown as a mark
+/// and never ends the row, so one value is always one row of the card.
+fn visible(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => "\u{23ce}".to_owned(),
+            '\t' => " ".to_owned(),
+            // Control characters and the marks that reorder or hide text are shown as what they
+            // are: nothing on the card may change how the rest of it reads.
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{200b}'..='\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2060}'..='\u{2069}'
+                        | '\u{feff}'
+                ) =>
+            {
+                format!("<U+{:04X}>", c as u32)
+            }
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// The longest a value runs in a row of the card; the rest of a longer one is shown whole under
+/// the rows.
+const ROW_VALUE: usize = 60;
+/// The most characters of full text shown under the rows; past it the card says how much more
+/// there is.
+const DETAIL_BUDGET: usize = 6_000;
+/// Longest line of the wrapped full text.
+const WRAP: usize = 220;
+
+/// `s` cut to `max` characters with a visible mark when it was longer.
+fn short(s: &str, max: usize) -> (String, bool) {
+    let n = s.chars().count();
+    if n <= max {
+        (s.to_owned(), false)
+    } else {
+        let head: String = s.chars().take(max).collect();
+        (format!("{head}\u{2026}"), true)
+    }
+}
+
+/// `s` as lines of at most `max` characters.
+fn wrapped(s: &str, max: usize) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    chars
+        .chunks(max)
+        .map(|c| c.iter().collect::<String>())
+        .collect()
+}
+
+/// Put `text` under the rows in full, as lines under `heading`, while the budget lasts; past it
+/// a line says how many characters were left out.
+fn full_text(details: &mut Vec<String>, heading: String, text: &str, budget: &mut usize) {
+    details.push(heading);
+    let n = text.chars().count();
+    let take = n.min(*budget);
+    let head: String = text.chars().take(take).collect();
+    details.extend(wrapped(&head, WRAP));
+    *budget -= take;
+    if take < n {
+        details.push(format!("\u{2026} ({} more characters not shown)", n - take));
+    }
+}
+
+fn plain(key: &str, v: &Value) -> String {
     match v {
         Value::Null if key == "updateSource" => "none".into(),
         Value::Null => "default".into(),
@@ -115,6 +208,26 @@ fn show(key: &str, v: &Value) -> String {
         Value::Bool(false) => "off".into(),
         Value::String(s) if s.is_empty() => "\"\"".into(),
         Value::String(s) => s.clone(),
+        Value::Array(list) if key == "localServers" => {
+            let one = |s: &Value| {
+                let field = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or_default();
+                let mut t = format!("{} at {}", field("name"), field("baseUrl"));
+                for (k, label) in [("folder", "folder"), ("preset", "preset")] {
+                    if !field(k).is_empty() {
+                        t.push_str(&format!(", {label} {}", field(k)));
+                    }
+                }
+                if s.get("enabled") == Some(&Value::Bool(false)) {
+                    t.push_str(" (off)");
+                }
+                t
+            };
+            if list.is_empty() {
+                "no servers".into()
+            } else {
+                list.iter().map(one).collect::<Vec<_>>().join("; ")
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -129,54 +242,124 @@ fn effective(key: &str, stored: Option<&Value>) -> Value {
     }
 }
 
-/// The card's lines: the title, then one line per change. Every value is shown whole; a target
-/// whose lines would not fit is refused rather than cut.
-fn card_lines(s: &Staged) -> Result<Vec<String>, String> {
+/// The fields of an object setting that differ between `from` and `to`, as (dotted path, before,
+/// after). Empty when either is not an object or nothing differs.
+fn field_changes<'a>(from: &'a Value, to: &'a Value) -> Vec<(String, &'a Value, &'a Value)> {
+    fn walk<'a>(
+        path: &str,
+        from: &'a Value,
+        to: &'a Value,
+        out: &mut Vec<(String, &'a Value, &'a Value)>,
+    ) {
+        match (from, to) {
+            (Value::Object(a), Value::Object(b)) => {
+                let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+                keys.sort();
+                keys.dedup();
+                for k in keys {
+                    let (x, y) = (
+                        a.get(k).unwrap_or(&Value::Null),
+                        b.get(k).unwrap_or(&Value::Null),
+                    );
+                    let p = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    walk(&p, x, y, out);
+                }
+            }
+            _ if from != to => out.push((path.to_owned(), from, to)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if from.is_object() && to.is_object() {
+        walk("", from, to, &mut out);
+    }
+    out
+}
+
+/// The card: its lines (the title, then one row per change) and the full text of any value too
+/// long for its row. Every value is shown as one visible run, a long one cut in its row with a
+/// mark and given whole under the rows, so no change is ever refused for being long.
+fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
     let mut lines = vec![TITLE.to_owned()];
+    let mut details: Vec<String> = Vec::new();
+    let mut budget = DETAIL_BUDGET;
+    if let Some((_, name)) = &s.person {
+        lines.extend(wrapped(
+            &visible(&format!(
+                "For {name}'s own copy of the settings that are a person's"
+            )),
+            WRAP,
+        ));
+    }
     if let Some(p) = &s.hub_pairing {
         let fallback = if p.fallback.is_empty() {
             String::new()
         } else {
             format!(" (fallback {})", host_port(&p.fallback))
         };
-        lines.push(format!(
-            "Pair with the hub at {}{fallback} as {} on {}",
-            host_port(&p.address),
-            p.person,
-            p.machine
+        lines.extend(wrapped(
+            &format!(
+                "Pair with the hub at {}{fallback} as {} on {}",
+                host_port(&p.address),
+                p.person,
+                p.machine
+            ),
+            WRAP,
         ));
-        lines.push(format!("One-time code read from the file {}", p.code_file));
+        lines.extend(wrapped(
+            &format!("One-time code read from the file {}", p.code_file),
+            WRAP,
+        ));
         lines.push(
             "Helm pairs only if the hub answers with the person and computer named here.".into(),
         );
         if !p.replaces.is_empty() {
-            lines.push(format!(
-                "This replaces the current pairing (as {}).",
-                p.replaces
+            lines.extend(wrapped(
+                &format!("This replaces the current pairing (as {}).", p.replaces),
+                WRAP,
             ));
         }
     }
+    if let Some((title, what)) = s.credentials_page.as_deref().and_then(credential_page) {
+        lines.push(format!(
+            "Open Settings > {title} so you can type {what} yourself (no secret is staged)"
+        ));
+    }
     for (key, c) in &s.settings {
-        let (from, to) = (show(key, &c.from), show(key, &c.to));
-        let one = format!("{}: {from} → {to}", label(key));
-        if one.chars().count() <= helm_consent::kinds::MAX_SUMMARY_LINE {
-            lines.push(one);
+        if !c.lines.is_empty() {
+            for l in &c.lines {
+                lines.extend(wrapped(&visible(l), WRAP));
+            }
+            continue;
+        }
+        // A setting that is an object shows the fields that change, not the whole of it.
+        let parts = field_changes(&c.from, &c.to);
+        let rows: Vec<(String, &Value, &Value)> = if parts.is_empty() {
+            vec![(label(key).to_owned(), &c.from, &c.to)]
         } else {
-            lines.push(format!("{} now: {from}", label(key)));
-            lines.push(format!("{} after: {to}", label(key)));
+            parts
+                .into_iter()
+                .map(|(path, f, t)| (format!("{}.{path}", label(key)), f, t))
+                .collect()
+        };
+        for (name, f, t) in rows {
+            let name = visible(&name);
+            let (from, to) = (show(key, f), show(key, t));
+            let ((sf, cut_f), (st, cut_t)) = (short(&from, ROW_VALUE), short(&to, ROW_VALUE));
+            if cut_f || cut_t {
+                lines.push(format!("{name}: {sf} \u{2192} {st} (in full below)"));
+                full_text(&mut details, format!("{name} now:"), &from, &mut budget);
+                full_text(&mut details, format!("{name} after:"), &to, &mut budget);
+            } else {
+                lines.push(format!("{name}: {from} \u{2192} {to}"));
+            }
         }
     }
-    let fits = lines
-        .iter()
-        .all(|l| l.chars().count() <= helm_consent::kinds::MAX_SUMMARY_LINE)
-        && lines.join("\n").chars().count() <= helm_consent::kinds::MAX_SUMMARY;
-    if !fits {
-        return Err(
-            "These changes are too long to show on one card: stage fewer, or use shorter values."
-                .into(),
-        );
-    }
-    Ok(lines)
+    (lines, details)
 }
 
 /// The kind's canonical target: the staged changes as this module built them, and their card.
@@ -185,12 +368,12 @@ fn card_lines(s: &Staged) -> Result<Vec<String>, String> {
 fn canonical(_tx: &Transaction<'_>, _chat: &str, target: &Value) -> Result<Canonical, String> {
     let staged: Staged = serde_json::from_value(target.clone())
         .map_err(|_| "Stage these changes with app_stage_settings.".to_owned())?;
-    let lines = card_lines(&staged)?;
+    let (lines, details) = card_lines(&staged);
     Ok(Canonical {
         target: serde_json::to_value(&staged).map_err(|e| e.to_string())?,
         summary: lines.join("\n"),
         fixed_form: String::new(),
-        details: Vec::new(),
+        details,
     })
 }
 
@@ -327,20 +510,27 @@ fn build_pairing(services: &Services, v: &Value) -> Result<Pairing, String> {
     })
 }
 
-/// Why `key` cannot be staged, or `None` when it can.
-fn not_stageable(key: &str) -> Option<String> {
-    let shown: String = key.chars().take(64).collect();
-    match risk(key) {
-        Some(Risk::High) => None,
-        Some(Risk::Low) => Some(format!(
-            "{shown} is a setting you change yourself with app_update_settings, so it is not staged."
-        )),
-        Some(Risk::User) => Some(user_refusal(key)),
-        None => Some(format!(
-            "{shown} is not a setting that can be staged: stage hubPairing or one of {}.",
-            high_keys().join(", ")
-        )),
-    }
+/// The page a chat asks the user to open to type a secret: only an id from the table, never a
+/// value.
+fn build_credentials(v: &Value) -> Result<String, String> {
+    let ids = || {
+        CREDENTIALS
+            .iter()
+            .map(|(id, ..)| *id)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let id = v
+        .as_object()
+        .filter(|o| o.len() == 1)
+        .and_then(|o| o.get("for"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            format!("credentials takes {{\"for\": <one of {}>}} and nothing else: a secret is typed by the user, never staged.", ids())
+        })?;
+    credential_page(id)
+        .map(|_| id.to_owned())
+        .ok_or_else(|| format!("credentials for must be one of {}.", ids()))
 }
 
 /// Check what the chat asked for against this PC and build the target. Changes nothing: the
@@ -361,32 +551,56 @@ fn build(
     if changes.is_empty() {
         return Err("Stage at least one change.".into());
     }
-    if changes.len() > MAX_SETTINGS + usize::from(changes.contains_key(PAIRING)) {
+    let special = |k: &str| k == PAIRING || k == CREDENTIALS_KEY;
+    if changes.len() > MAX_SETTINGS + changes.keys().filter(|k| special(k)).count() {
         return Err(format!("Stage at most {MAX_SETTINGS} settings at once."));
     }
-    for k in changes.keys().filter(|k| k.as_str() != PAIRING) {
-        if let Some(why) = not_stageable(k) {
-            return Err(why);
-        }
-    }
     let mut staged = Staged::default();
+    if let Some(who) = args.get("person").and_then(Value::as_str) {
+        let db = services
+            .get::<Database>()
+            .ok_or("Staging settings is not available here.")?;
+        let found = db
+            .snapshot(|tx| {
+                use rusqlite::OptionalExtension;
+                tx.query_row(
+                    "SELECT id, name FROM profiles WHERE id = ?1 OR name = ?1 COLLATE NOCASE LIMIT 1",
+                    [who.trim()],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()
+            })
+            .map_err(|e| e.to_string())?;
+        staged.person = Some(found.ok_or_else(|| {
+            format!("No person called {who:?}: the profiles key of app_get_settings lists them.")
+        })?);
+    }
     if let Some(v) = changes.get(PAIRING) {
         staged.hub_pairing = Some(build_pairing(services, v)?);
     }
+    if let Some(v) = changes.get(CREDENTIALS_KEY) {
+        staged.credentials_page = Some(build_credentials(v)?);
+    }
     let wanted: Vec<(String, Value)> = changes
         .iter()
-        .filter(|(k, _)| k.as_str() != PAIRING)
+        .filter(|(k, _)| !special(k))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     if !wanted.is_empty() {
-        let would =
-            helm_hosttools::settings::apply_approved(services, events, chat_id, &wanted, false)?;
+        let who = staged.person.as_ref().map(|p| p.0.as_str());
+        let would = helm_hosttools::settings::apply_approved(
+            services, events, chat_id, who, &wanted, false,
+        )?;
         let mut unchanged: Vec<String> = Vec::new();
         for ((key, value), w) in wanted.iter().zip(would) {
+            let lines = w.card.clone().unwrap_or_default();
             let from = effective(key, w.before.as_ref());
             let to = effective(key, w.after.as_ref());
             if from == to {
-                unchanged.push(format!("{key} is already {}", show(key, &to)));
+                unchanged.push(format!(
+                    "{key} is already {}",
+                    short(&show(key, &to), ROW_VALUE).0
+                ));
             }
             staged.settings.insert(
                 key.clone(),
@@ -394,6 +608,7 @@ fn build(
                     from,
                     to,
                     value: value.clone(),
+                    lines,
                 },
             );
         }
@@ -404,7 +619,6 @@ fn build(
             ));
         }
     }
-    card_lines(&staged)?;
     Ok(staged)
 }
 
@@ -458,13 +672,21 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
             TOOL,
-            "Stage changes that only the user may approve, for Helm to apply when they click Approve. changes holds any settings that app_get_settings marks needsApproval (setting name: value, validated like app_update_settings; null restores a default) and optionally hubPairing {address, fallback?, codeFile, person, machine}, which pairs this PC with the hub using the one-time code in codeFile (Helm reads it only when applying, and pairs only if the hub names that person and machine). Answers at once with pending; the user sees one Approve card listing every change, and the outcome reaches you as a note from Helm. Carry on with other work meanwhile. Use it only when the user asked for these changes.",
+            "Stage the few changes that need the user's click, for Helm to apply when they Approve. This is the other half of app_update_settings: a setting is either changed there, or staged here. changes holds any settings that app_get_settings marks needsApproval (setting name: value, validated like app_update_settings; null restores a default), including a part of a key listed under needsApprovalParts (send the same value app_update_settings turned away); optionally hubPairing {address, fallback?, codeFile, person, machine}, which pairs this PC with the hub using the one-time code in codeFile (Helm reads it only when applying, and pairs only if the hub names that person and machine); and optionally credentials {for: <page>}, which carries no secret: on Approve Helm opens that page of Settings so the user types the secret there. Answers at once with pending; the user sees one Approve card listing every change, and the outcome reaches you as a note from Helm. Carry on with other work meanwhile. Use it only when the user asked for these changes.",
             json!({
                 "type": "object",
                 "properties": {
                     "changes": {
                         "type": "object",
                         "properties": {
+                            "credentials": {
+                                "type": "object",
+                                "properties": {
+                                    "for": {"type": "string", "enum": CREDENTIALS.iter().map(|(id, ..)| *id).collect::<Vec<_>>()}
+                                },
+                                "required": ["for"],
+                                "additionalProperties": false
+                            },
                             "hubPairing": {
                                 "type": "object",
                                 "properties": {
@@ -479,8 +701,9 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                             }
                         },
                         "minProperties": 1,
-                        "maxProperties": 17
+                        "maxProperties": 18
                     },
+                    "person": {"type": "string", "maxLength": 64, "description": "A profile name or id: the changes are for that person's own copy of the settings that belong to a person."},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 1000}
                 },
                 "required": ["changes", "reason"],
@@ -546,6 +769,7 @@ fn apply_staged(
             services,
             events.as_ref(),
             chat_id,
+            s.person.as_ref().map(|p| p.0.as_str()),
             &wanted,
             false,
         ) {
@@ -625,6 +849,7 @@ fn apply_staged(
             services,
             events.as_ref(),
             chat_id,
+            s.person.as_ref().map(|p| p.0.as_str()),
             &wanted,
             true,
         ) {
@@ -663,6 +888,14 @@ fn apply_staged(
                 );
             }
         }
+    }
+    if let Some((title, what)) = s.credentials_page.as_deref().and_then(credential_page) {
+        if let Some(id) = &s.credentials_page {
+            events.emit(AppEvent::new("shell_open_settings").with("pane", id.clone()));
+        }
+        done.push(format!(
+            "Settings > {title} is open for the user to type {what}; it never comes back to this chat."
+        ));
     }
     let mut out = format!("Applied. {}", done.join(" "));
     for d in drift {

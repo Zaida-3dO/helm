@@ -14,7 +14,7 @@ import { resolveKey, sendLabel, sendTooltip, stopTooltip, type KeyContext, type 
 import { Button } from '../ui/controls.tsx';
 import { IconAttach, IconBolt, IconChat, IconFileText as IconFile, IconFolder, IconFolderPlus, IconSparkles, IconX } from '../ui/icons.tsx';
 import { remoteChatOps } from '../api/devices.ts';
-import { fastModeShown, fastModeTitle, fastModeVisible } from './fastMode.ts';
+import { FAST_MODE_TITLE, fastModeShown, fastModeVisible } from './fastMode.ts';
 import { SetupBanner, useRuntimeCheck } from './SetupBanner.tsx';
 import { useGpuHold } from './GpuHold.tsx';
 import { ContextStatus, ContextStatusRemote } from './ContextStatus.tsx';
@@ -83,7 +83,7 @@ function FastModeBolt({ chat, ops, deviceUid, draft }: { chat: ChatRecord; ops: 
       label="Fast mode"
       data-testid="composer-fast-mode"
       pressed={on}
-      title={fastModeTitle(on)}
+      title={FAST_MODE_TITLE}
       onClick={toggle}
     >
       <IconBolt size={16} />

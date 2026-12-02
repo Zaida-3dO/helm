@@ -369,6 +369,161 @@ impl helm_chats::runtime::Spawner for NoWorker {
     }
 }
 
+// ------------------------------------------------------------------ scripted live workers
+
+/// A worker for tests that must show what only a live actor knows: it starts like a real one
+/// but never acts on its own — the test speaks every event, turn by turn. Such a chat can
+/// settle a delivered task, keep its worker up idle in the background, and hold a job there
+/// that no database row reflects.
+struct LiveWorker {
+    cmds: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    out: tokio::sync::mpsc::Sender<helm_workers::WorkerOutput>,
+}
+
+impl LiveWorker {
+    async fn expect(&mut self, kind: &str) -> Value {
+        loop {
+            let c = tokio::time::timeout(std::time::Duration::from_secs(45), self.cmds.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {kind} command in time"))
+                .expect("worker channel open");
+            if c["type"] == kind {
+                return c;
+            }
+        }
+    }
+
+    async fn emit(&self, v: Value) {
+        let m = match v {
+            Value::Object(m) => m,
+            _ => panic!("worker events are objects"),
+        };
+        self.out
+            .send(helm_workers::WorkerOutput::Record(m))
+            .await
+            .expect("the actor is still listening");
+    }
+
+    async fn respond(&self, cmd: &Value, data: Value) {
+        self.emit(json!({
+            "type": "response", "id": cmd["id"], "command": cmd["type"],
+            "success": true, "data": data
+        }))
+        .await;
+    }
+
+    /// Walk one delivered task to its end: the start-up handshake, the prompt acknowledged and
+    /// echoed back, one short answer, and the settle. The chat is idle again once it lands,
+    /// with its worker left running behind that.
+    async fn run_turn(&mut self, mid: &str) {
+        let g = self.expect("get_state").await;
+        self.respond(
+            &g,
+            json!({"capabilities": {"withdraw": true, "deliverNow": true, "stopTool": true, "compact": true},
+                   "models": [{"id": "fake-model", "name": "Fake"}]}),
+        )
+        .await;
+        let p = self.expect("prompt").await;
+        let sid = p["submissionId"].as_str().unwrap_or_default().to_owned();
+        self.respond(&p, json!({"submissionId": &sid, "state": "accepted"}))
+            .await;
+        self.emit(json!({"type": "message_end", "message": {"id": &sid, "role": "user", "content": [], "status": "complete", "submissionId": &sid}}))
+            .await;
+        self.emit(json!({"type": "agent_start"})).await;
+        self.emit(json!({"type": "message_start", "message": {"id": mid, "role": "assistant", "content": []}}))
+            .await;
+        self.emit(json!({"type": "message_end", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": "on it"}], "status": "complete"}}))
+            .await;
+        self.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+    }
+
+    /// Say a background job is running: exactly what `holds_live_work` then sees, and what no
+    /// query in the sink can see on its own.
+    async fn start_job(&self) {
+        self.emit(json!({
+            "type": "background_tasks",
+            "tasks": [{
+                "id": "bg-1", "title": "a long build", "command": "npm run build",
+                "kind": "shell", "startedAt": 1,
+            }],
+        }))
+        .await;
+    }
+}
+
+struct QuietLink {
+    cmds: tokio::sync::mpsc::UnboundedSender<Value>,
+}
+
+impl helm_chats::runtime::WorkerLink for QuietLink {
+    fn send(&self, command: &Value) -> bool {
+        self.cmds.send(command.clone()).is_ok()
+    }
+    fn terminate(&self) {}
+}
+
+/// Starts scripted workers and hands each to the test, in order of dispatch.
+#[derive(Default)]
+struct LiveSpawner {
+    started: Mutex<Vec<LiveWorker>>,
+}
+
+impl helm_chats::runtime::Spawner for LiveSpawner {
+    fn spawn(
+        &self,
+        _req: &helm_chats::runtime::SpawnRequest,
+    ) -> Result<helm_chats::runtime::Spawned, String> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (otx, orx) = tokio::sync::mpsc::channel(256);
+        self.started.lock().unwrap().push(LiveWorker {
+            cmds: rx,
+            out: otx.clone(),
+        });
+        Ok((Arc::new(QuietLink { cmds: tx }), orx))
+    }
+}
+
+/// The worker of the next dispatch, once its actor has started it.
+async fn next_worker(sp: &LiveSpawner) -> LiveWorker {
+    for _ in 0..600 {
+        if let Some(w) = sp.started.lock().unwrap().pop() {
+            return w;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the worker never started");
+}
+
+/// Wait until the live actor of `chat` knows a background job is running.
+async fn until_holds_job(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        if e.ctx.rt.holds_live_work(chat) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the live actor never learned about the job");
+}
+
+/// Wait until the database says the chat is idle again after a settled turn.
+async fn until_idle(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        let status: String =
+            e.db.snapshot(|tx| {
+                tx.query_row("SELECT status FROM chats WHERE id = ?1", [chat], |r| {
+                    r.get(0)
+                })
+            })
+            .unwrap_or_default();
+        if status == "idle" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the chat never went idle after its turn settled");
+}
+
 /// The ops the sink calls: chat_create writes a real chat; the rest are recorded.
 struct FakeOps {
     db: Arc<Database>,
@@ -442,18 +597,33 @@ struct Env {
 }
 
 fn env() -> Env {
+    build_env(Arc::new(NoWorker))
+}
+
+/// The same environment with scripted workers: for tests that need chats which really settle
+/// their turns and hold live work behind them.
+fn live_env(spawner: &Arc<LiveSpawner>) -> Env {
+    build_env(spawner.clone())
+}
+
+fn build_env(spawner: Arc<dyn helm_chats::runtime::Spawner>) -> Env {
     let dir = tempfile::tempdir().unwrap();
+    // Live actors keep their Claude session bindings under the profile folder; make it first so
+    // a scripted turn that settles can write there.
+    std::fs::create_dir_all(dir.path().join("prof")).unwrap();
     let mut reg = MigrationRegistry::new();
     helm_chats::register_migrations(&mut reg);
     helm_consent::register_migrations(&mut reg);
     helm_profiles::register_migrations(&mut reg);
     helm_devices::register_migrations(&mut reg);
+    // The gate ledger rides along: a delivery reads it for items held for the person.
+    reg.initializer("relay", crate::tg_ledger::init);
     let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
     let rt = ChatRuntime::new(
         db.clone(),
         Arc::new(helm_chats::clock::Clock::new(0)),
         Arc::new(helm_ipc::NullSink),
-        Arc::new(NoWorker),
+        spawner,
         helm_chats::RuntimeConfig {
             profile_dir: dir.path().join("prof"),
             limits: helm_chats::runtime::Limits::default(),
@@ -681,149 +851,892 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
     assert!(matches!(stopped(&e), Some(Stop::Retrying { .. })));
 }
 
-/// The hub's outage report opens a repair chat, once per service per hour.
+/// A hub outage report chains its fresh chat onto the untouched repair chat for the service —
+/// that chat becomes history and goes away — instead of opening another beside it or restating
+/// inside it. A chat the person wrote in, answered a card in, decided an approval in or renamed is
+/// never chained: a plain new chat opens next to it. A busy untouched chat takes the report as a
+/// message, as before — and so does one whose worker still runs a job that no query can see; such
+/// a chat also stays out of the tidy stack. Untouched older duplicates are collapsed into one
+/// chain and put away, and the hourly gate still rate-limits how often any of this runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_outage_opens_one_repair_chat_per_service_per_hour() {
+async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_used() {
     let e = env();
     let down = ServiceOutage {
         person: None,
         service: "stt".into(),
         since: "09:12".into(),
         detail: Some("its health address does not answer".into()),
+        port: None,
     };
-    let last = Mutex::new(HashMap::new());
-    let open = |at: i64| {
-        let (c, o, last) = (e.ctx.clone(), down.clone(), &last);
+    let report = |at: i64| {
+        let (c, o) = (e.ctx.clone(), down.clone());
         async move {
-            if !repair_due(last, &o.service, at) {
-                return Ok::<Option<String>, String>(None);
-            }
-            tokio::task::spawn_blocking(move || open_repair_chat(&c, &o, at))
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at, OutageKind::Plain))
                 .await
                 .unwrap()
-                .map(Some)
+                .unwrap()
         }
     };
-    let first = open(T0).await.unwrap().expect("the outage opens a chat");
-    assert_eq!(
-        open(T0 + 60_000).await.unwrap(),
-        None,
-        "a second report inside the hour opens no second chat"
-    );
-    let again = open(T0 + REPAIR_GAP_MS + 1)
-        .await
-        .unwrap()
-        .expect("an hour on, one more");
-    assert_ne!(first, again);
-    let title = |id: &str| -> String {
-        e.db.snapshot(|tx| {
-            tx.query_row("SELECT title FROM chats WHERE id = ?1", [id], |r| r.get(0))
-        })
-        .unwrap()
+    // A chat made by the fake op carries a fixed created_at; give each one its report's hour so
+    // "newest first" has one answer.
+    let age = |id: &str, at: i64| {
+        sql(
+            &e.db,
+            "UPDATE chats SET created_at = ?1 WHERE id = ?2",
+            &[&at, &id.to_owned()],
+        )
     };
-    assert_eq!(title(&first), "Fix the speech-to-text service");
+    let creates = || {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, _)| op == "chat_create")
+            .count()
+    };
+    let was_archived = |chat: &str| {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+    // The hourly gate is unchanged by the reuse path.
+    let last = Mutex::new(HashMap::new());
+    assert!(repair_due(&last, "stt", T0));
+    assert!(
+        !repair_due(&last, "stt", T0 + 60_000),
+        "a second report inside the hour is gated"
+    );
+    assert!(
+        repair_due(&last, "stt", T0 + REPAIR_GAP_MS + 1),
+        "an hour on, one more"
+    );
+    // Reports waved off as network blips are counted per service: the first starts the run, later
+    // ones inside half an hour keep its start, and past that the next report takes the ordinary
+    // outage path with words of its own. A recovery clears the count.
+    let waved = Mutex::new(HashMap::new());
+    assert_eq!(wave_off(&waved, "stt", T0), (T0, false));
+    assert_eq!(
+        wave_off(&waved, "stt", T0 + 10 * 60_000),
+        (T0, false),
+        "a later blip keeps the run's first time"
+    );
+    assert_eq!(wave_off(&waved, "other", T0 + 60_000).0, T0 + 60_000);
+    assert!(
+        wave_off(&waved, "stt", T0 + WAVE_OFF_LIMIT_MS).1,
+        "half an hour of wave-offs is a fault of its own now"
+    );
+    waved.lock().unwrap().remove("stt"); // the recovery clears it for this service
+    assert_eq!(
+        wave_off(&waved, "stt", T0 + 40 * 60_000),
+        (T0 + 40 * 60_000, false)
+    );
+    // The task those late reports carry names the hub's route, not the server: it answers here.
+    assert_eq!(
+        outage_text(&down, OutageKind::PathUnwell),
+        "The speech-to-text service answers on this PC, but the hub has not reached it since \
+         09:12: check the address, firewall and what it listens on. Find out why the hub's path \
+         to it fails while the service itself is fine, bring that path back, then say it is back."
+    );
+
+    let text = "The speech-to-text service has been unreachable since 09:12 (its health address \
+                does not answer). Find out why and bring it back, then say it is back.";
+    // The roll-over links as the database sees them: (stack id, previous session, next session,
+    // archived). A plain chat has none of the first three.
+    let links = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        e.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+    // A repair chat whose task has been delivered and answered is quiet: only such a one may be
+    // chained onto. The live chat actor still holds the send in flight, so the test waits until
+    // the newest submission has left its being-delivered states (bound like every other wait,
+    // and a hard failure rather than carrying on mid-delivery under load — the forced writes
+    // below would then be overwritten by the actor finishing late). Then it closes the run out
+    // itself: no worker answers here — task complete, chat idle again.
+    macro_rules! settle {
+        ($id:expr) => {{
+            let mut settled = false;
+            for _ in 0..600 {
+                let st: String = e
+                    .db
+                    .snapshot(|tx| {
+                        tx.query_row(
+                            "SELECT state FROM submissions WHERE chat_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                            [$id],
+                            |r| r.get(0),
+                        )
+                    })
+                    .unwrap_or_default();
+                if !matches!(st.as_str(), "saved" | "dispatching") {
+                    settled = true;
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(settled, "the repair task never left being-delivered");
+            sql(
+                &e.db,
+                "UPDATE submissions SET state = 'complete' WHERE chat_id = ?1",
+                &[&$id.to_string()],
+            );
+            sql(
+                &e.db,
+                "UPDATE chats SET status = 'idle' WHERE id = ?1",
+                &[&$id.to_string()],
+            );
+        }};
+    }
+    // The first report opens a chat of its own.
+    let (first, reused) = report(T0).await;
+    age(&first, T0);
+    settle!(&first);
+    assert!(!reused);
+    assert_eq!(
+        e.db.snapshot(
+            |tx| tx.query_row("SELECT title FROM chats WHERE id = ?1", [&first], |r| {
+                r.get::<_, String>(0)
+            })
+        )
+        .unwrap(),
+        "Fix the speech-to-text service"
+    );
     let s = subs(&e.db, &first);
     assert_eq!(s.len(), 1, "the task is the chat's first message");
     assert_eq!(s[0].1, "app", "Helm opened the chat, not a person");
+    assert_eq!(s[0].4, text);
+
+    // A second report opens a fresh chat and chains it onto the untouched one — no restating:
+    // the old chat becomes history (and goes away), the history reads as one chat, and only the
+    // fresh chat stays open.
+    let (again, reused) = report(T0 + 60_000).await;
+    age(&again, T0 + 60_000);
+    assert!(!reused, "the task goes to the fresh chat in the chain");
+    assert_ne!(again, first);
+    assert_eq!(creates(), 2, "one new chat per report");
     assert_eq!(
-        s[0].4,
-        "The speech-to-text service has been unreachable since 09:12 (its health address does \
-         not answer). Find out why and bring it back, then say it is back."
+        links(&first),
+        (Some(first.clone()), None, Some(again.clone()), 1),
+        "the old chat is history now, archived through the roll-over path"
     );
+    assert_eq!(
+        links(&again),
+        (Some(first.clone()), Some(first.clone()), None, 0)
+    );
+    let s = subs(&e.db, &again);
+    assert_eq!(s.len(), 1, "the fresh chat got its own task");
+    assert_eq!((s[0].1.as_str(), s[0].4.as_str()), ("app", text));
+
+    // An older untouched duplicate left by the old per-hour behaviour gets put away while this
+    // report chains. (A fake `chat_archive` only records the call.)
+    settle!(&again);
+    sql(
+        &e.db,
+        "INSERT INTO chats(id, project_id, title, created_at, updated_at)
+         VALUES ('r-old', (SELECT project_id FROM chats WHERE id = ?1), 'Fix the speech-to-text service', 0, 1)",
+        &[&again],
+    );
+    let (third, reused) = report(T0 + REPAIR_GAP_MS).await;
+    age(&third, T0 + REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(
+        links(&again),
+        (
+            Some(first.clone()),
+            Some(first.clone()),
+            Some(third.clone()),
+            1
+        ),
+        "the chain grew by one"
+    );
+    assert_eq!(
+        links(&third),
+        (Some(first.clone()), Some(again.clone()), None, 0)
+    );
+    assert!(
+        was_archived("r-old"),
+        "the older untouched duplicate is tidied"
+    );
+    // The fake `chat_archive` only records the call; close it out for real so later reports see a
+    // world where that tidy-up stuck (as production would).
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = 'r-old'",
+        &[],
+    );
+
+    // Every opened repair chat went to the repair folder of the profile whose line reported it.
     let calls = e.ops.calls.lock().unwrap().clone();
-    let creates: Vec<&Value> = calls
+    let created: Vec<&Value> = calls
         .iter()
         .filter(|(o, _)| o == "chat_create")
         .map(|(_, a)| a)
         .collect();
-    assert_eq!(creates.len(), 2, "no chat for the rate-limited report");
     let repair_folder = std::path::Path::new(&e.ctx.folder)
         .join("service-repair")
         .to_string_lossy()
         .into_owned();
     assert!(
-        creates[0]["cwd"]
+        created[0]["cwd"]
             .as_str()
             .unwrap()
             .ends_with(&repair_folder),
-        "{creates:?}"
+        "{created:?}"
     );
     assert_eq!(
         calls
             .iter()
             .filter(|(o, _)| o == "profiles_assign_chats")
             .count(),
-        2,
+        created.len(),
         "each repair chat is kept to the profile whose line reported it"
+    );
+
+    // A chat the person archived drops out of the family: with everything before it archived,
+    // the next report is a plain new chat.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&third],
+    );
+    let (fourth, reused) = report(T0 + 2 * REPAIR_GAP_MS).await;
+    age(&fourth, T0 + 2 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(
+        links(&fourth),
+        (None, None, None, 0),
+        "no open predecessor: nothing to chain"
+    );
+
+    // And so does one they deleted.
+    sql(&e.db, "DELETE FROM chats WHERE id = ?1", &[&fourth]);
+    let (fifth, reused) = report(T0 + 3 * REPAIR_GAP_MS).await;
+    age(&fifth, T0 + 3 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(links(&fifth), (None, None, None, 0));
+
+    // A typed message makes the chat the person's: a fresh chat opens beside it — not chained,
+    // not archived.
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-typed', ?1, 'I will look myself', 'complete', 500)",
+        &[&fifth],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-typed', 'typed')",
+        &[],
+    );
+    let (sixth, reused) = report(T0 + 4 * REPAIR_GAP_MS).await;
+    age(&sixth, T0 + 4 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_ne!(sixth, fifth);
+    assert_eq!(
+        links(&fifth),
+        (None, None, None, 0),
+        "a chat the person used is never chained or archived"
+    );
+
+    // A grant the person allowed here stays theirs after it runs out: upkeep moves an allowed
+    // request to `expired`, the same state an unanswered one ends in, so what marks the chat is
+    // that they decided it — not which ending the row carries.
+    sql(
+        &e.db,
+        "INSERT INTO consent_requests(id, chat_id, kind, target, target_hash, summary, reason,
+                                      state, grant_minutes, created_at, expires_at, decided_at)
+         VALUES ('c-expired', ?1, 'tool', 'Bash(sudo systemctl restart speech)', 'h1',
+                 'ran a command', 'restart the server', 'expired', 30, 900, 2700, 1500)",
+        &[&sixth],
+    );
+    let (seventh, reused) = report(T0 + 5 * REPAIR_GAP_MS).await;
+    age(&seventh, T0 + 5 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(links(&sixth), (None, None, None, 0));
+
+    // And so does an answer to one of the worker's own cards: it goes straight to the worker and
+    // leaves no message or consent row anywhere; the chats side keeps one durable mark per chat.
+    sql(
+        &e.db,
+        "INSERT INTO chat_card_answers(chat_id, answered_at) VALUES (?1, 5000)",
+        &[&seventh],
+    );
+    let (eighth, reused) = report(T0 + 6 * REPAIR_GAP_MS).await;
+    age(&eighth, T0 + 6 * REPAIR_GAP_MS);
+    assert!(!reused);
+    assert_eq!(links(&seventh), (None, None, None, 0));
+
+    // A chat the untouched errand is still busy in keeps today's behaviour: the new report is
+    // delivered into it as a message, no chat opens and nothing links.
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&eighth],
+    );
+    let (same, reused) = report(T0 + 7 * REPAIR_GAP_MS).await;
+    assert!(reused, "the busy chat takes the report as a message");
+    assert_eq!(same, eighth);
+    assert_eq!(creates(), 8, "a busy delivery opens no new chat");
+    assert_eq!(links(&eighth), (None, None, None, 0));
+    assert_eq!(
+        subs(&e.db, &eighth).len(),
+        2,
+        "the task was restated inside it"
+    );
+
+    // A job the worker still runs is busy in exactly that way though no query sees it. These
+    // last cases run against an environment whose workers the test scripts itself, so a job
+    // exists precisely where one was planted and nowhere else.
+    let sp = Arc::new(LiveSpawner::default());
+    let le = live_env(&sp);
+    let lreport = |at: i64| {
+        let (c, o) = (le.ctx.clone(), down.clone());
+        async move {
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at, OutageKind::Plain))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let lrow = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        le.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+    let lcreated = || {
+        le.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(op, _)| op == "chat_create")
+            .count()
+    };
+    let larchived_call = |chat: &str| {
+        le.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+
+    // The first report opens the chat; its task is delivered, answered, and the worker stays up.
+    let (jobbed, _) = lreport(T0).await;
+    let mut w = next_worker(&sp).await;
+    w.run_turn("m-live-1").await;
+    until_deliveries_settled(&le, &jobbed).await;
+    until_idle(&le, &jobbed).await;
+
+    // The job lands: it changes no row, and every query still calls this chat idle.
+    w.start_job().await;
+    until_holds_job(&le, &jobbed).await;
+    let status: String = le
+        .db
+        .snapshot(|tx| {
+            tx.query_row("SELECT status FROM chats WHERE id = ?1", [&jobbed], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        status, "idle",
+        "every query calls the job-holding chat idle"
+    );
+
+    // Yet the next report restates inside it instead of chaining onto it: no second chat opens
+    // and nothing links — while every read alone says this untouched chat is ready for a chain.
+    let (same_job, reused) = lreport(T0 + REPAIR_GAP_MS).await;
+    assert!(
+        reused,
+        "an untouched chat holding a live job takes the restated task"
+    );
+    assert_eq!(same_job, jobbed);
+    assert_eq!(lcreated(), 1, "no second chat for the same errand");
+    assert_eq!(lrow(&jobbed), (None, None, None, 0), "nothing links");
+    assert_eq!(
+        subs(&le.db, &jobbed).len(),
+        2,
+        "the task was restated inside it"
+    );
+
+    // The pile-up tidy-up is the same: plain duplicates chain into one stack and go; a chat
+    // holding a live job is left out of the stack entirely — not even as a middle link.
+    for (cid, at) in [("t-a", 10), ("t-b", 20), ("t-c", 30)] {
+        sql(
+            &le.db,
+            "INSERT INTO chats(id, project_id, title, created_at, updated_at)
+             VALUES (?1, (SELECT project_id FROM chats WHERE id = ?2), 'Fix the speech-to-text service', ?3, ?3)",
+            &[&cid.to_owned(), &jobbed.clone(), &at],
+        );
+    }
+    let bsid = telegram::submission_id("test/t-b-old-task");
+    host_send(
+        &le.ctx.rt,
+        HostSend {
+            chat_id: "t-b",
+            submission_id: &bsid,
+            text: "an older duplicate's task",
+            origin: helm_chats::types::SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    let mut bw = next_worker(&sp).await;
+    bw.run_turn("m-live-2").await;
+    until_deliveries_settled(&le, "t-b").await;
+    until_idle(&le, "t-b").await;
+    bw.start_job().await;
+    until_holds_job(&le, "t-b").await;
+
+    let c2 = le.ctx.clone();
+    tokio::task::spawn_blocking(move || {
+        // Newest first, the shape `repair_chats` returns; no successor took any of them over.
+        tidy_old_repair_chats(
+            &c2,
+            "Fix the speech-to-text service",
+            &["t-c".to_owned(), "t-b".to_owned(), "t-a".to_owned()],
+            "",
+        );
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        lrow("t-a"),
+        (Some("t-a".into()), None, Some("t-c".into()), 1),
+        "the plain duplicates chained oldest to newest into one stack"
+    );
+    assert_eq!(
+        lrow("t-b"),
+        (None, None, None, 0),
+        "the chat holding the live job stays outside the stack"
+    );
+    assert!(
+        !larchived_call("t-b"),
+        "and it is left open: nothing asked for it to be put away"
+    );
+    assert!(
+        larchived_call("t-c"),
+        "the head of the plain chain goes through the normal archive"
     );
 }
 
-/// The hub's recovery closes the repair chat it opened for that service, and says nothing when
-/// there is no repair chat for it.
+/// The hub's recovery stands down its service's repair chat — and puts an untouched one away
+/// without ever spending a turn on it. A chat the person wrote in only gets the word; a working
+/// one goes once its turn ends; no chat at all does nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_hub_recovery_tells_the_repair_chat_it_opened() {
+async fn the_hub_recovery_stands_down_and_puts_away_an_untouched_repair_chat() {
     let e = env();
     let down = ServiceOutage {
         person: None,
         service: "stt".into(),
         since: "09:12".into(),
         detail: Some("its health address does not answer".into()),
+        port: None,
     };
-    // Both helpers block on the runtime handle, so they run off the async thread.
-    let c = e.ctx.clone();
-    let chat = tokio::task::spawn_blocking(move || open_repair_chat(&c, &down, T0))
-        .await
-        .unwrap()
-        .unwrap();
-    let chats: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
-    chats.lock().unwrap().insert("stt".into(), chat.clone());
     let back = ServiceRecovered {
         person: None,
         service: "stt".into(),
         since: Some("09:12".into()),
         back: "10:05".into(),
     };
-    let (c2, chats2, back2) = (e.ctx.clone(), chats.clone(), back.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c2, &chats2, &back2))
-        .await
-        .unwrap()
-        .unwrap();
-    let s = subs(&e.db, &chat);
+    let report = |at: i64| {
+        let (c, o) = (e.ctx.clone(), down.clone());
+        async move {
+            tokio::task::spawn_blocking(move || alert_repair(&c, &o, at, OutageKind::Plain))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let stand = || {
+        let (c, b) = (e.ctx.clone(), back.clone());
+        async move {
+            tokio::task::spawn_blocking(move || stand_down_repair_chat(&c, &b))
+                .await
+                .unwrap()
+        }
+    };
+    let sid = |at: i64| telegram::submission_id(&format!("repair/stt/{at}"));
+    let age = |id: &str, at: i64| {
+        sql(
+            &e.db,
+            "UPDATE chats SET created_at = ?1 WHERE id = ?2",
+            &[&at, &id.to_owned()],
+        )
+    };
+    let was_archived = |chat: &str| {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(op, a)| op == "chat_archive" && a["chatId"].as_str() == Some(chat))
+    };
+    let context_lines = |chat: &str| -> Vec<String> {
+        e.db.snapshot(|tx| {
+            let mut st =
+                tx.prepare("SELECT text FROM messages WHERE chat_id = ?1 AND role = 'context'")?;
+            let v = st
+                .query_map([chat], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, rusqlite::Error>(v)
+        })
+        .unwrap_or_default()
+    };
+
+    // No repair chat for the service: nothing to stand down, nothing sent.
+    assert_eq!(stand().await.unwrap(), StoodDown::Nothing);
+
+    // Untouched and idle: a transcript line, archived at once, no new message and no turn.
+    let (a, _) = report(T0).await;
+    age(&a, T0);
+    until_turned_down(&e, &a, &sid(T0)).await;
+    assert_eq!(stand().await.unwrap(), StoodDown::Closed(a.clone()));
+    assert_eq!(
+        subs(&e.db, &a).len(),
+        1,
+        "putting an untouched chat away sends it no message"
+    );
+    assert!(was_archived(&a), "the untouched chat is archived");
+    let mut line = None;
+    for _ in 0..100 {
+        if let Some(t) = context_lines(&a).into_iter().next() {
+            line = Some(t);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let line = line.expect("the transcript says why the chat went away");
+    assert_eq!(
+        line,
+        "The speech-to-text service answers the hub's health probe again (back at 10:05; it was \
+         unreachable since 09:12). Nobody wrote in this chat, so Helm put it away."
+    );
+    // The fake `chat_archive` never marks the row; say it landed, so the next case sees what a
+    // real archive leaves behind.
+    sql(&e.db, "UPDATE chats SET archived = 1 WHERE id = ?1", &[&a]);
+
+    // A chat the person wrote in is theirs: only the plain word, and it stays open.
+    let (b, _) = report(T0 + REPAIR_GAP_MS).await;
+    age(&b, T0 + REPAIR_GAP_MS);
+    until_turned_down(&e, &b, &sid(T0 + REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-ours', ?1, 'I will check it myself', 'complete', 500)",
+        &[&b],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-ours', 'typed')",
+        &[],
+    );
+    assert_eq!(stand().await.unwrap(), StoodDown::Told(b.clone()));
+    let s = subs(&e.db, &b);
+    assert_eq!(s.len(), 3, "the recovery is the chat's newest message");
+    assert!(
+        s.iter().any(|x| x.4
+            == "The speech-to-text service answers the hub's health probe again (back at 10:05; \
+               it was unreachable since 09:12). If it checks out, say it is back and close this \
+               out."),
+        "the touched chat gets exactly today's words: {s:?}"
+    );
+    assert!(
+        !was_archived(&b),
+        "a chat the person used is never put away"
+    );
+
+    // Untouched but working: the word goes in as a message, and the chat is put away once its
+    // turn ends — watched every 20 ms. The wait is generous (20 s) because under load the
+    // stand-down's own send can take a while to deliver; a pass costs nothing extra, the loop
+    // returns as soon as it archives.
+    let (run, _) = report(T0 + 2 * REPAIR_GAP_MS).await;
+    age(&run, T0 + 2 * REPAIR_GAP_MS);
+    until_turned_down(&e, &run, &sid(T0 + 2 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&run],
+    );
+    assert_eq!(
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(run.clone())
+    );
+    let s = subs(&e.db, &run);
+    assert_eq!(s.len(), 2, "a working chat gets the word as a message");
+    assert!(
+        s.iter().any(|x| x.4.contains("Stop the repair")
+            && x.4
+                .contains("Helm puts this chat away when this turn ends.")),
+        "{s:?}"
+    );
+    assert!(!was_archived(&run), "it waits for the running turn");
+    // The stand-down's message may still be on its way (its id is stamped with the wall clock,
+    // so the only steady handle on it is its state): let every delivery in the chat settle first.
+    until_deliveries_settled(&e, &run).await;
+    set_idle(&e, &run);
+    let task = tokio::spawn(archive_when_quiet(
+        e.ctx.clone(),
+        run.clone(),
+        repair_title("stt"),
+        helm_core::now_ms(),
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
+    ));
+    task.await.unwrap();
+    assert!(was_archived(&run), "the quiet repair chat is put away");
+    // Again the fake archive only records the call: say it landed, so the next case sees a real
+    // family rather than a pile of open chats.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&run],
+    );
+
+    // ...and while it waited it re-checked that nobody wrote in it — this line says so. The
+    // transcript line travels through the chat's actor, so give it a moment to land.
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = context_lines(&run);
+        if !lines.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        lines.iter().any(|t| {
+            t == "Helm put this chat away: the service is back and nobody wrote in it."
+        }),
+        "{lines:?}"
+    );
+
+    // A flap during the quiet wait must not silence a new outage. Sequence: the stand-down finds
+    // the chat working; while the watcher waits, the next report reuses that same chat (still
+    // untouched, so still its own) with the new task; when that turn ends the old recovery's
+    // watcher must stop without archiving — the chat carries that errand now. A fresh message
+    // newer than the stand-down is all it takes to see that.
+    let (lit, _) = report(T0 + 3 * REPAIR_GAP_MS).await;
+    age(&lit, T0 + 3 * REPAIR_GAP_MS);
+    until_turned_down(&e, &lit, &sid(T0 + 3 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&lit],
+    );
+    assert_eq!(
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(lit.clone())
+    );
+    until_deliveries_settled(&e, &lit).await;
+    let since = helm_core::now_ms(); // the stand-down's send landed before this moment
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at)
+         VALUES ('s-relit', ?1, 'the service is unreachable again', 'complete', ?2)",
+        &[&lit, &(since + 60_000)],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-relit', 'app')",
+        &[],
+    );
+    set_idle(&e, &lit);
+    let task = tokio::spawn(archive_when_quiet(
+        e.ctx.clone(),
+        lit.clone(),
+        repair_title("stt"),
+        since,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
+    ));
+    task.await.unwrap();
+    assert!(
+        !was_archived(&lit),
+        "a chat carrying a fresh outage is left alone by the old recovery's watcher"
+    );
+
+    // The person then takes that kept-open chat over (a typed word in the window makes it
+    // theirs), so the next report opens a fresh chat — which stands down as the case below.
+    sql(
+        &e.db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('s-theirs', ?1, 'I will take it from here', 'complete', 900)",
+        &[&lit],
+    );
+    sql(
+        &e.db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('s-theirs', 'typed')",
+        &[],
+    );
+
+    // And an idle chat merely in view — here: its agent's card still waiting on the person, which
+    // nobody has touched — is held without work in flight. It gets no Claude turn either (an App
+    // message would spend one answering nothing): just the transcript line, and the quiet watcher
+    // will deal with it when the hold lets go.
+    let (held, _) = report(T0 + 4 * REPAIR_GAP_MS).await;
+    age(&held, T0 + 4 * REPAIR_GAP_MS);
+    until_turned_down(&e, &held, &sid(T0 + 4 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "INSERT INTO consent_requests(id, chat_id, kind, target, target_hash, summary, reason,
+                                      state, grant_minutes, created_at, expires_at)
+         VALUES ('c-pending', ?1, 'tool', 'Bash(sudo systemctl restart speech)', 'h2',
+                 'wants to run a command', 'restart the server', 'pending', 30, 100,
+                 4000000000000)",
+        &[&held],
+    );
+    assert_eq!(
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(held.clone())
+    );
+    let s = subs(&e.db, &held);
     assert_eq!(
         s.len(),
-        2,
-        "the recovery is the repair chat's second message"
+        1,
+        "an idle chat only in view is not woken with a message"
+    );
+    assert!(!was_archived(&held), "the hold keeps it open for now");
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = context_lines(&held);
+        if !lines.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|t| t.contains("Helm will put it away when nothing holds it open")),
+        "{lines:?}"
+    );
+
+    // A chain during the quiet wait: the service drops again while a watcher waits over a
+    // standing-down chat, and the fresh outage's chat chains onto it — which archives it. The
+    // watcher must stop on its next look without touching anything: no second archive, and no
+    // "put away" line of this recovery landing in the middle of the new chain's history.
+    sql(
+        &e.db,
+        "UPDATE chats SET archived = 1 WHERE id = ?1",
+        &[&held],
+    );
+    let (chained, _) = report(T0 + 5 * REPAIR_GAP_MS).await;
+    age(&chained, T0 + 5 * REPAIR_GAP_MS);
+    until_turned_down(&e, &chained, &sid(T0 + 5 * REPAIR_GAP_MS)).await;
+    sql(
+        &e.db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&chained],
     );
     assert_eq!(
-        s[1].4,
-        "The speech-to-text service answers the hub's health probe again (back at 10:05; it \
-         was unreachable since 09:12). If it checks out, say it is back and close this out."
+        stand().await.unwrap(),
+        StoodDown::CloseWhenQuiet(chained.clone())
     );
-    // A second recovery for the same service (a flap, or a throttled outage the PC never got a
-    // chat for): the entry went with the first stand-down, so the old chat is not woken again.
-    let (c3, chats3, back3) = (e.ctx.clone(), chats.clone(), back.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c3, &chats3, &back3))
-        .await
-        .unwrap()
+    until_deliveries_settled(&e, &chained).await;
+    let since3 = helm_core::now_ms(); // the stand-down's send landed before this moment
+    set_idle(&e, &chained);
+    // The next report chains a fresh chat onto it instead of restating (it is untouched and
+    // idle now) — exactly what a new outage does to an open stand-down window.
+    let (over, _) = report(T0 + 6 * REPAIR_GAP_MS).await;
+    age(&over, T0 + 6 * REPAIR_GAP_MS);
+    let (next, archived) =
+        e.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT next_session_id, archived FROM chats WHERE id = ?1",
+                [&chained],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?)),
+            )
+        })
         .unwrap();
     assert_eq!(
-        subs(&e.db, &chat).len(),
-        2,
-        "one stand-down per repair chat"
+        (next.as_deref(), archived),
+        (Some(over.as_str()), 1),
+        "the fresh outage became the standing-down chat's successor and archived it"
     );
-    // A service no repair chat was opened for: nothing to stand down, and nothing sent.
-    let other = ServiceRecovered {
-        person: None,
-        service: "hub-search".into(),
-        since: None,
-        back: "now".into(),
-    };
-    let (c2b, chats2b, other2) = (e.ctx.clone(), chats.clone(), other.clone());
-    tokio::task::spawn_blocking(move || stand_down_repair_chat(&c2b, &chats2b, &other2))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(subs(&e.db, &chat).len(), 2, "no stray message");
+    let task = tokio::spawn(archive_when_quiet(
+        e.ctx.clone(),
+        chained.clone(),
+        repair_title("stt"),
+        since3,
+        std::time::Duration::from_millis(20),
+        std::time::Duration::from_secs(20),
+        Arc::new(tokio::sync::Mutex::new(())),
+    ));
+    task.await.unwrap();
+    assert!(
+        !was_archived(&chained),
+        "the watcher never archives a chat that is already chained away"
+    );
+    let lines = context_lines(&chained);
+    assert!(
+        lines.iter().all(|t| !t.contains("Helm put this chat away")),
+        "no put-away line of the old recovery in the new chain's history: {lines:?}"
+    );
+}
+
+/// The PC's own loopback health check tells a hub path that dropped requests from a server that
+/// really is not answering. Anything under 400 (and a 404/405, which only means the route is
+/// answered differently) is healthy; an error status or a refused port is not.
+#[test]
+fn the_pcs_own_health_check_tells_a_path_blip_from_a_real_outage() {
+    let rows: [(&str, bool); 3] = [
+        ("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", true),
+        ("HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n", true),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+            false,
+        ),
+    ];
+    for (response, healthy) in rows {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let canned = response.to_string();
+        let serve = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req);
+                let _ = sock.write_all(canned.as_bytes());
+                let _ = sock.flush();
+            }
+        });
+        let got = local_health(port, std::time::Duration::from_secs(3));
+        if healthy {
+            assert_eq!(got, LocalHealth::Healthy, "response {response:?}");
+        } else {
+            assert!(matches!(got, LocalHealth::Down(_)), "{got:?}");
+        }
+        serve.join().unwrap();
+    }
+    // A bound-then-dropped port: nothing listens, which counts as a real outage. (A PC that does
+    // not host the server sees exactly this and opens its chat, as before.)
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    assert!(
+        matches!(
+            local_health(port, std::time::Duration::from_millis(500)),
+            LocalHealth::Down(_)
+        ),
+        "a refused port is not healthy"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1185,6 +2098,9 @@ async fn the_telegram_settings_view_shows_the_saved_model_and_effort() {
         away_alerts: true,
         approvals: false,
         remote_answers: false,
+        gate: true,
+        digest: true,
+        digest_at: "18:00".into(),
         take_telegram: None,
         model: None,
         effort: None,
@@ -1616,12 +2532,51 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             away_alerts: true,
             approvals: false,
             remote_answers: false,
+            gate: true,
+            digest: true,
+            digest_at: "18:00".into(),
             take_telegram: None,
             model: Some("model-a".into()),
             effort: Some("low".into()),
         },
     )
     .unwrap();
+    // Two items the person's Telegram chat has been holding: both travel with their own message.
+    let pid = e.ctx.profile_id.clone();
+    let held_ids: Vec<String> =
+        e.db.write(|tx| {
+            let mut v = Vec::new();
+            for (from, text) in [
+                ("Report chat", "Deploy finished.\nPushing it now."),
+                ("", "A question waits outside."),
+            ] {
+                let id = crate::tg_ledger::insert(
+                    tx,
+                    &crate::tg_ledger::NewRow {
+                        profile_id: &pid,
+                        from_chat_id: "c9",
+                        from_title: from,
+                        kind: crate::tg_ledger::Kind::Message,
+                        text,
+                        options: &[],
+                        ask_id: None,
+                    },
+                    10,
+                )?;
+                crate::tg_ledger::decide(
+                    tx,
+                    &id,
+                    crate::tg_ledger::State::Held,
+                    None,
+                    Some("for later"),
+                    None,
+                    20,
+                )?;
+                v.push(id);
+            }
+            Ok::<_, rusqlite::Error>(v)
+        })
+        .unwrap();
     sink.deliver(msg("m1", "hello")).await.unwrap();
     let create = e
         .ops
@@ -1636,6 +2591,25 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
     assert_eq!(create.get("effort").and_then(Value::as_str), Some("low"));
     let tag = telegram::load_tag(&e.ctx.tag_path).unwrap();
     assert_eq!(subs(&e.db, &tag.chat_id)[0].1, "telegram");
+    // The held items arrived as one flattened line each in the delivered text — and closed.
+    let shown = &subs(&e.db, &tag.chat_id)[0].4;
+    assert!(
+        shown.contains("Held for you: from Report chat: Deploy finished. Pushing it now."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Held for you: from a Helm chat: A question waits outside."),
+        "{shown}"
+    );
+    let told =
+        e.db.snapshot(|tx| crate::tg_ledger::rows(tx, &pid, &[crate::tg_ledger::State::Sent]))
+            .unwrap();
+    assert_eq!(told.len(), held_ids.len());
+    assert!(
+        told.iter()
+            .all(|r| r.reason.as_deref() == Some("told with the person's next message")),
+        "{told:?}"
+    );
     sink.stop(None).await;
     let calls = e.ops.calls.lock().unwrap().clone();
     assert!(
@@ -1643,6 +2617,139 @@ async fn the_sink_delivers_only_once_wired_and_stop_reaches_the_tagged_chat() {
             .iter()
             .any(|(o, a)| o == "chat_stop" && a["chatId"] == json!(tag.chat_id)),
         "{calls:?}"
+    );
+}
+
+/// The queue watcher's own walk over the ledger: what waits is handed to the person's Telegram
+/// chat once, as one batch; that row is not offered again on a later look, and a row the chat has
+/// put aside for the digest never joins one at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
+    let e = env();
+    let sink = Arc::new(wired_sink(&e));
+    sink.attach_ops(e.ops.clone());
+    let (line, mut rx) = crate::client::LineHandle::detached_for_tests();
+    // A queue only works for a person the hub knows, so this profile is linked to one.
+    e.db.write(|tx| {
+        tx.execute(
+            "UPDATE profiles SET hub_person_id = 'pe' WHERE id = ?1",
+            rusqlite::params![e.ctx.profile_id],
+        )?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let ch = crate::notify::Channel {
+        tg_chat: None,
+        person: "pe".into(),
+        profile_id: e.ctx.profile_id.clone(),
+        paths: crate::people::telegram_paths(&e.dir.path().join("prof"), &e.ctx.profile_id),
+        // Gate on; the digest time of 18:00 local never falls near these instants.
+        policy: telegram::PolicyFile::default(),
+    };
+    let pid = ch.profile_id.clone();
+    let st = || crate::tg_gate::StepEnv {
+        rt: e.ctx.rt.clone(),
+        db: e.db.clone(),
+        line: line.clone(),
+        sink: sink.clone(),
+        channels: vec![ch.clone()],
+        away: false,
+        came_home: false,
+    };
+    let waiting = |profile: &str, from: &str, text: &str, at: i64| {
+        e.db.write(|tx| {
+            crate::tg_ledger::insert(
+                tx,
+                &crate::tg_ledger::NewRow {
+                    profile_id: profile,
+                    from_chat_id: "c1",
+                    from_title: from,
+                    kind: crate::tg_ledger::Kind::Message,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                at,
+            )
+        })
+        .unwrap()
+    };
+
+    // One message waiting from the first second: not yet due, then handed over at 31 s.
+    let id1 = waiting(&pid, "Report chat", "The build passed.", 1_000);
+    let mut g = crate::tg_gate::GateLoop::default();
+    tokio::task::block_in_place(|| g.step(&st(), 10_000));
+    assert!(
+        telegram::load_tag(&e.ctx.tag_path).is_none(),
+        "ten seconds is not the wait out"
+    );
+    tokio::task::block_in_place(|| g.step(&st(), 31_000));
+    let tag =
+        telegram::load_tag(&e.ctx.tag_path).expect("the batch opens the person's Telegram chat");
+    let listed = subs(&e.db, &tag.chat_id);
+    assert_eq!(listed.len(), 1, "one batch message for the queue");
+    assert!(
+        listed[0].4.contains(crate::channel::BATCH_MARK),
+        "{}",
+        listed[0].4
+    );
+    assert!(listed[0].4.contains(&id1), "{}", listed[0].4);
+    assert_eq!(
+        e.db.snapshot(|tx| crate::tg_ledger::undelivered(tx, &pid))
+            .unwrap()
+            .len(),
+        0,
+        "the row is marked as handed over"
+    );
+
+    // A second message arrives and the chat decides to hold it for later; the first was already
+    // handed over. Neither is on a batch of its own.
+    let id2 = waiting(&pid, "", "Tests are green.", 31_000);
+    assert!(e
+        .db
+        .write(|tx| crate::tg_ledger::decide(
+            tx,
+            &id2,
+            crate::tg_ledger::State::Held,
+            None,
+            Some("for later"),
+            None,
+            40_000
+        ))
+        .unwrap());
+    tokio::task::block_in_place(|| g.step(&st(), 120_000));
+    assert_eq!(
+        subs(&e.db, &tag.chat_id).len(),
+        1,
+        "a handed-over row and a held row are not offered again"
+    );
+
+    // With the line up, a look whose fallback waits have run out must not put an already decided
+    // row on the phone: it was marked sent (as its chat's own send would) before this look.
+    line.set_online_for_tests();
+    let id3 = waiting(&pid, "Report chat", "Ship notes are ready.", 100_000);
+    assert!(e
+        .db
+        .write(|tx| crate::tg_ledger::decide(
+            tx,
+            &id3,
+            crate::tg_ledger::State::Sent,
+            Some("the chat sent it itself"),
+            None,
+            None,
+            101_000
+        ))
+        .unwrap());
+    tokio::task::block_in_place(|| g.step(&st(), 200_000));
+    let mut frames = Vec::new();
+    while let Ok((_, frame)) = rx.try_recv() {
+        frames.push(frame);
+    }
+    assert!(
+        !frames
+            .iter()
+            .any(|f| f.to_string().contains("Ship notes are ready.")),
+        "a row already decided away must not be sent: {frames:?}"
     );
 }
 
@@ -2222,6 +3329,31 @@ fn set_idle(e: &Env, chat: &str) {
         "UPDATE chats SET status = 'idle' WHERE id = ?1",
         &[&chat],
     );
+}
+
+/// Wait until every message sent to the chat has left its still-being-delivered states. A
+/// stand-down's submission id is stamped with the wall clock (unknowable in advance), so what a
+/// test can wait on is the state itself: once nothing is mid-delivery, a status the test writes
+/// next cannot be overwritten under load by the delivery finishing late.
+async fn until_deliveries_settled(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        let pending =
+            e.db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COUNT(*) FROM submissions
+                     WHERE chat_id = ?1
+                       AND state IN ('saved', 'dispatching', 'accepted', 'delivered')",
+                    [chat],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .unwrap();
+        if pending == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("a message in the chat never finished delivery");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2972,6 +4104,9 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
         away_alerts: true,
         approvals: false,
         remote_answers,
+        gate: true,
+        digest: true,
+        digest_at: "18:00".into(),
         take_telegram: None,
         model: model.map(str::to_owned),
         effort: None,
@@ -3569,6 +4704,27 @@ async fn a_recorded_exchange_is_written_without_a_model_and_open_talks_are_kept(
         "{:?}",
         said[2].4
     );
+
+    // Let the handed-over turn settle first: the close waits only a few seconds for a message
+    // still on its way, and a slow machine can take longer to deliver it than that.
+    let in_flight = || {
+        e.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1
+                 AND state IN ('saved', 'dispatching', 'accepted', 'delivered'))",
+                [&chat],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap()
+    };
+    for _ in 0..300 {
+        if !in_flight() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!in_flight(), "the handed-over turn settles");
 
     // The talk ends with nothing open: its chat is put away.
     s.talk_closed(None, "s-1".to_owned()).await;

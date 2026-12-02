@@ -1,6 +1,6 @@
 //! Approving from Telegram.
 //!
-//! Off unless the user turns it on in Settings → Hub. Then a permission prompt or a plan approval
+//! Off unless it is turned on in Settings → Hub (a chat stages it and the user approves). Then a permission prompt or a plan approval
 //! waiting in a chat can go to Telegram as a message with one button per option, and a tap answers
 //! it as the card in Helm would — but only when Telegram is where that person can answer: an ask
 //! never mirrors to every surface at once ([`on_telegram`]).
@@ -613,6 +613,11 @@ impl Asks {
                 expires_at: Some(helm_core::now_ms() + QUESTION_TTL_MS),
             },
         );
+    }
+
+    /// Whether the ask is still open for a tap (not answered, expired or taken down).
+    pub fn is_open(&self, id: &str) -> bool {
+        self.map().contains_key(id)
     }
 
     /// An ask the hub could not send: forget it, so the next look asks again.

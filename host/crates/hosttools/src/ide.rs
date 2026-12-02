@@ -5,8 +5,8 @@
 //! Helm's profile, touches it every half minute while the window is open, and deletes it when the
 //! window closes. This tool only reads those files.
 //!
-//! - **Off by default.** The `ideContext` preference ("Settings > Chat") must be on, and only the
-//!   user can turn it on: it is user-only, so no agent tool changes it.
+//! - **Off by default.** The `ideContext` preference ("Settings > Chat") must be on. A chat can
+//!   turn it on with `app_update_settings`, and the user sees a notice with Undo.
 //! - **Fresh only.** A file not written or touched in the last [`FRESH_SECS`] seconds belongs to an
 //!   editor that has gone away (a crash leaves its file behind) and counts as no hand-off at all.
 //! - **Bounded.** A file over [`MAX_FILE_BYTES`] is skipped, at most [`MAX_WINDOWS`] windows are
@@ -135,7 +135,7 @@ pub fn reply(enabled: bool, folder: &Path, chat_folder: Option<&str>, now: Syste
         return json!({
             "available": false,
             "windows": [],
-            "reason": "Sharing the editor's selection with agents is off. Only the user can turn it on: Settings > Chat, \"Agents can read your editor selection\".",
+            "reason": "Sharing the editor's selection with agents is off. Turn it on with app_update_settings (ideContext: true); the user sees a notice with Undo.",
         });
     }
     let fresh = Duration::from_secs(FRESH_SECS);
@@ -269,7 +269,7 @@ mod tests {
         );
         let off = reply(false, dir, None, now);
         assert_eq!(off["available"], false);
-        assert!(off["reason"].as_str().unwrap().contains("Settings > Chat"));
+        assert!(off["reason"].as_str().unwrap().contains("ideContext"));
         let none = reply(true, &dir.join("missing"), None, now);
         assert_eq!(none["available"], false);
         assert!(none["reason"].as_str().unwrap().contains("two minutes"));

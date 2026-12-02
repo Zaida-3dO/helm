@@ -8,7 +8,7 @@
 
 use crate::store::{self, Settings};
 use crate::WebSearch;
-use helm_hosttools::SettingsExtension;
+use helm_hosttools::{SettingsExtension, StagedPart};
 use helm_ipc::AppEvent;
 use rusqlite::Transaction;
 use serde_json::{json, Value};
@@ -34,6 +34,10 @@ fn put(tx: &Transaction<'_>, on: bool) -> Result<(), String> {
 }
 
 impl SettingsExtension for WebSearchKeys {
+    fn staged_parts(&self, _key: &str) -> &'static [StagedPart] {
+        &[]
+    }
+
     fn keys(&self) -> Vec<&'static str> {
         vec![KEY]
     }
@@ -43,7 +47,7 @@ impl SettingsExtension for WebSearchKeys {
             json!({
                 "type": "boolean",
                 "default": false,
-                "about": "Settings > Web search, \"Offer in Claude chats\". On: Claude chats get the app_web_search tool (Brave Search) as well, using the user's own Brave key and allowance. Off: only chats running on a local model get it, because they have no web search of their own. It does nothing until the user has entered a Brave key (details says whether one is set), and a chat sees the change at its next turn. The key is the user's to enter and is never shown or changed through these tools.",
+                "about": "Settings > Web search, \"Offer in Claude chats\". On: Claude chats get the app_web_search tool (Brave Search) as well, using the user's own Brave key and allowance. Off: only chats running on a local model get it, because they have no web search of their own. It does nothing until the user has entered a Brave key (details says whether one is set), and a chat sees the change at its next turn. The key is a secret and is never shown: stage credentials {for: \"websearch\"} with app_stage_settings and the user types it on that Settings page.",
             })
         })
     }
@@ -82,7 +86,7 @@ impl SettingsExtension for WebSearchKeys {
     fn details(&self, _tx: &Transaction<'_>, _key: &str) -> Option<Value> {
         Some(json!({
             "braveKeySet": self.web.has_key(),
-            "note": "The Brave search key is entered by the user in Settings > Web search; no tool reads or changes it.",
+            "note": "The Brave search key is a secret: no tool reads it, and the user types it on the Web search page, which a chat opens by staging credentials {for: websearch} with app_stage_settings.",
         }))
     }
 }

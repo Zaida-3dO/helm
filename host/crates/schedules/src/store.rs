@@ -520,6 +520,38 @@ pub fn runs(tx: &Transaction<'_>, id: &str) -> Result<Vec<Run>, SErr> {
     Ok(rows)
 }
 
+/// The chats this schedule's runs started that are still open and not side chats, oldest first
+/// (`exclude` — the fresh chat of the run being chained — is never listed). Read through the
+/// run receipts, which carry the chat id of every new-chat run. `created_at >= started_at` keeps
+/// out a chat the schedule only ever **sent into**: an old Chat-destination receipt names a chat
+/// the person chose themselves, and that chat predates the claim — it must never be treated as a
+/// run chat and chained away or archived (a destination switched to New chat leaves such receipts
+/// behind). A run's own chat is created after its claim stamps `started_at`, so it always passes.
+/// A chat another schedule still sends into is never a run chat either: chaining it away would
+/// archive the chat that schedule feeds, so its runs go blocked and it gets paused. Such a
+/// destination stays open however old its receipt under this schedule reads.
+pub fn run_chats(
+    tx: &Transaction<'_>,
+    schedule_id: &str,
+    exclude: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut st = tx.prepare(
+        "SELECT DISTINCT r.chat_id FROM schedule_runs r JOIN chats c ON c.id = r.chat_id
+         WHERE r.schedule_id = ?1 AND r.chat_id <> '' AND r.chat_id <> ?2
+           AND c.archived = 0 AND c.side_source_id IS NULL
+           AND c.created_at >= r.started_at
+           AND NOT EXISTS (SELECT 1 FROM schedules s
+                           WHERE s.id <> ?1 AND s.state IN ('active', 'paused')
+                             AND json_valid(s.definition)
+                             AND json_extract(s.definition, '$.chatId') = c.id)
+         ORDER BY c.created_at, c.id",
+    )?;
+    let rows = st
+        .query_map(params![schedule_id, exclude], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 /// One occurrence claimed this tick, ready to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim {

@@ -920,6 +920,14 @@ async fn interactions_pass_through() {
     let ans = w.expect("extension_ui_response").await;
     assert_eq!(ans["id"], "ui-1");
     assert_eq!(ans["value"], "Allow once");
+    // The answer itself goes straight to the worker and leaves no message or consent row, so the
+    // chat keeps one durable mark that the person answered a card in it.
+    h.until("the answer left its mark", |h| {
+        h.col(&format!(
+            "SELECT COUNT(*) FROM chat_card_answers WHERE chat_id = '{chat}' AND answered_at > 0"
+        )) == ["1"]
+    })
+    .await;
     w.emit(json!({"type": "extension_ui_request", "id": "ui-2", "method": "confirm", "attention": "plan"}))
         .await;
     h.until("second", |h| {
@@ -7085,7 +7093,9 @@ async fn a_web_search_change_restarts_a_running_chat_at_its_next_turn() {
     assert_eq!(w3.req.resume_session_id.as_deref(), Some("native-w2"));
 }
 
-/// Past the idle-worker cap the least recently used idle worker is retired.
+/// Past the idle-worker cap the least recently used idle worker is retired, and an idle chat
+/// whose worker still runs a background job is never picked: retiring it would end the job, just
+/// like one with a running sub-agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_least_recently_used_idle_worker_is_retired_past_the_cap() {
     let mut h = harness_with(Limits {
@@ -7095,13 +7105,38 @@ async fn the_least_recently_used_idle_worker_is_retired_past_the_cap() {
     let a = h.create().await;
     let mut wa = first_turn(&mut h, &a).await;
     let b = h.create().await;
-    let wb = first_turn(&mut h, &b).await;
+    let mut wb = first_turn(&mut h, &b).await;
     // Two idle workers, cap one: the older (a) goes; b stays. The retirement follows b's turn
     // settling, so it is waited for as an event, with room for a loaded machine.
     wa.expect_within("shutdown", Duration::from_secs(30)).await;
-    let mut wb = wb;
     let got = wb.no_command_for(Duration::from_millis(200)).await;
     assert!(got.is_none(), "the newer stays; it got {got:?}");
+
+    // b's idle worker picks up a background job, then a fresh chat c goes past the cap again.
+    // Nothing retires now: held work is not idle, so the pool has room left — and above all b,
+    // which would be next in line by age, keeps its worker for the job's sake.
+    wb.emit(json!({
+        "type": "background_tasks",
+        "tasks": [{
+            "id": "bg-1", "title": "a long build", "command": "npm run build",
+            "kind": "shell", "startedAt": 1,
+        }],
+    }))
+    .await;
+    h.until("the live actor knows about the job", |h| {
+        h.rt.live_thread(&b)
+            .is_some_and(|t| !t.background_tasks.is_empty())
+    })
+    .await;
+    let c = h.create().await;
+    let mut wc = first_turn(&mut h, &c).await;
+    let got = wb.no_command_for(Duration::from_millis(200)).await;
+    assert!(
+        got.is_none(),
+        "the worker running the job is not retired; it got {got:?}"
+    );
+    let got = wc.no_command_for(Duration::from_millis(200)).await;
+    assert!(got.is_none(), "the newest idle stays; it got {got:?}");
 }
 
 /// Model_catalogue {refresh: true} re-reads the catalogue from a live worker.
@@ -7586,8 +7621,8 @@ async fn a_picked_permission_mode_reaches_the_worker_and_its_successors() {
     .unwrap();
     let s = h.call("runtime_settings_get", json!({})).await.unwrap();
     assert_eq!(s["permissionMode"], "acceptEdits");
-    // No chat can move the stored pick: the preference is the user's alone.
-    assert!(helm_hosttools::settings_allow::refusal("newChatPermissionMode", true).is_some());
+    // A chat does not move the stored pick itself: the preference needs the user's approval.
+    assert!(helm_hosttools::settings_allow::reason("newChatPermissionMode").is_some());
     let err = h
         .call(
             "chat_set_permission_mode",

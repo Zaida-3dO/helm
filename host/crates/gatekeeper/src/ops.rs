@@ -10,6 +10,8 @@
 //! | `gate_settings_save` | `{settings}` | strict save, then the view |
 //! | `workmode_get` | `{chatId?}` | the working mode view: the app's mode, the board the chat is shown under and its own mode, the mode the chat works in and where it was set, every board override, and the counts |
 //! | `workmode_set` | `{scope, boardId?, mode, chatId?}` | `scope` is `app` or `board`; `mode` is `run`, `check_in` or `null` (clear: the app's default, or the app's mode for a board); answers with the view. Busy chats whose mode changed get one note from Helm |
+//! | `gather_mode_get` | `{chatId}` | gather only for one chat: on or off, who set it (`user` or `agent`), why, and when |
+//! | `gather_mode_set` | `{chatId, on}` | the user's switch from the composer; a busy chat hears about it right away, an idle one reads it on its next turn. Answers with the view |
 //!
 //! Every change also pushes a `gate` event carrying the ask id, the chat and what changed
 //! (`workmode` for the working mode). A chat reads the working mode and may stage a change to it
@@ -62,6 +64,15 @@ pub fn register_ops(reg: &mut OpRegistry) {
         let a: ModeSetArgs = parse(args)?;
         set_mode(ctx, &a)?;
         to_value(&mode_view(ctx, a.chat_id.as_deref())?)
+    })
+    .blocking("gather_mode_get", OpClass::Blocking, |ctx, args| {
+        let a: GatherGetArgs = parse(args)?;
+        to_value(&gather_view(ctx, &a.chat_id)?)
+    })
+    .blocking("gather_mode_set", OpClass::Maintenance, |ctx, args| {
+        let a: GatherSetArgs = parse(args)?;
+        set_gather(ctx, &a)?;
+        to_value(&gather_view(ctx, &a.chat_id)?)
     });
 }
 
@@ -152,6 +163,68 @@ fn set_mode(ctx: &OpCtx, a: &ModeSetArgs) -> Result<(), ApiError> {
             .with("boardId", board.unwrap_or_default().to_owned()),
     );
     Ok(())
+}
+
+/// Gather only for one chat (off with no row).
+fn gather_view(ctx: &OpCtx, chat_id: &str) -> Result<crate::gather::GatherView, ApiError> {
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let chat_id = chat_id.to_owned();
+    db.snapshot(move |tx| crate::gather::view(tx, &chat_id))
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+/// The user's gather-only switch. The transcript row is the notice and flipping back is the
+/// undo; a running chat also hears about it at its next tool boundary (a note to an idle chat
+/// would start a turn, so it reads the change on its next turn instead).
+fn set_gather(ctx: &OpCtx, a: &GatherSetArgs) -> Result<(), ApiError> {
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let now = helm_core::now_ms();
+    let chat = a.chat_id.clone();
+    let changed = db
+        .write(move |tx| crate::gather::set(tx, &chat, a.on, "user", None, now))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if changed {
+        if let Some(rt) = ctx.services.get::<ChatRuntime>() {
+            rt.add_context_row(
+                &a.chat_id,
+                helm_chats::types::ContextKind::Notice,
+                &format!(
+                    "You turned gather only {}.",
+                    if a.on { "on" } else { "off" }
+                ),
+            );
+            if a.on && rt.busy_chats().iter().any(|c| c == &a.chat_id) {
+                let _ = helm_chats::submit::host_send(
+                    &rt,
+                    helm_chats::submit::HostSend {
+                        chat_id: &a.chat_id,
+                        submission_id: &uuid::Uuid::new_v4().to_string(),
+                        text: crate::gather::ON_NOTE,
+                        origin: helm_chats::types::SubmissionOrigin::App,
+                        page: None,
+                        kind: None,
+                        wait: None,
+                    },
+                );
+            }
+        }
+    }
+    ctx.events
+        .emit(helm_ipc::AppEvent::new("gather_mode").with("chatId", a.chat_id.clone()));
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GatherGetArgs {
+    chat_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GatherSetArgs {
+    chat_id: String,
+    on: bool,
 }
 
 #[derive(Deserialize)]

@@ -294,6 +294,7 @@ impl Mirror {
                             | "that board"
                             | "that forward"
                             | "its tool servers"
+                            | "its forwards"
                     ) =>
             {
                 ApiError::new(
@@ -864,6 +865,16 @@ impl Mirror {
             .rpc
             .call(device, "forward_close", json!({ "forwardId": forward_id }))
             .await;
+    }
+
+    /// Every forward `device` takes part in, each end checked there: `{viewing, hosted}`. Needs
+    /// the line and the device up and the pairing, not the run switch: it only reads. Asked as
+    /// this PC's own person, whichever profile the sidebar shows: what a PC forwards is not per
+    /// person, so the answer is the same for anyone of the household.
+    pub async fn forwards_report(&self, device: &str) -> Result<Value, ApiError> {
+        self.check_up(device)?;
+        self.ask_as(device, "forwards_report", json!({}), "its forwards", &[])
+            .await
     }
 
     /// One read of the task board the PC that runs this chat has set up, sent as that PC's own

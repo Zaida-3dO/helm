@@ -422,6 +422,15 @@
   }
 }
 
+/* Every icon button in the toolbar (fast mode, Gather only, the side-panel eye, dictation,
+   attach) shares one box: 28 x 28, radius 7, glyph 16. The kit's icon button grows and shrinks
+   with the interface text size; these stay put, so both ends of the toolbar always match. */
+.composer-dock .composer-bar .ui-btn-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
 /* Attach buttons: 28 x 28, radius 7, glyph 16 --muted. */
 .composer-dock .composer-attach {
   width: 28px;

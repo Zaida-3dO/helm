@@ -73,6 +73,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_devices::register_migrations(reg);
     helm_dictation::register_migrations(reg);
     helm_memindex::register_migrations(reg);
+    helm_relay::register_migrations(reg);
 }
 
 /// Shared services a crate adds for op handlers (`ctx.services.need::<T>()`), called once at
@@ -195,6 +196,28 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         // A chat's edits to the rules and skills, which Undo puts back.
         extensions.push(helm_skills::undo::settings_extension(&profile.dir));
     }
+    // The settings the Settings pages keep in their own tables: AFK, the gatekeeper, the action
+    // buttons, the side panel's vaults and eye toggle, worktrees, the board's address, the people
+    // of this Helm and this computer's name. A chat changes them itself; only what could not be
+    // undone or acts for the user is staged.
+    if let Some(afk) = services.get::<helm_afk::AfkService>() {
+        extensions.push(helm_afk::settings_key::settings_extension(afk));
+    }
+    extensions.push(helm_gatekeeper::settings_key::settings_extension());
+    extensions.push(helm_actions::settings_extension());
+    extensions.push(helm_devices::settings_key::settings_extension());
+    extensions.extend(helm_projects::settings_keys::settings_extensions(services));
+    extensions.extend(helm_profiles::settings_keys::settings_extensions(services));
+    extensions.push(helm_profiles::chat_fields::settings_extension());
+    extensions.push(helm_projects::fields::settings_extension());
+    extensions.push(helm_mcp::settings_key::settings_extension());
+    if let Some(profile) = services.get::<helm_core::profile::Profile>() {
+        let mut private = vec![profile.dir.clone()];
+        if let Ok(d) = helm_core::profile::default_profile_dir() {
+            private.push(d);
+        }
+        extensions.extend(helm_panel::settings_key::settings_extensions(private));
+    }
     // Whether this PC is connected to the hub, read only (never the address, token or ids).
     extensions.extend(helm_relay::hub_view::settings_extension(services));
     services.insert(Arc::new(helm_hosttools::SettingsExtensions(extensions)));
@@ -311,6 +334,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_mcp::register_host_tools(&mut reg);
     helm_itemlinks::register_host_tools(&mut reg);
     helm_workflow::register_host_tools(&mut reg);
+    helm_gatekeeper::register_host_tools(&mut reg);
     helm_relay::register_host_tools(&mut reg);
     helm_waits::register_host_tools(&mut reg);
     helm_usage::register_host_tools(&mut reg);
@@ -549,8 +573,6 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
     helm_mcp::owner_step::register_allow_kinds(&mut k);
     helm_mcp::server_change::register_allow_kinds(&mut k);
     helm_memindex::register_allow_kinds(&mut k);
-    helm_skills::register_allow_kinds(&mut k);
-    helm_projects::startup::register_allow_kinds(&mut k);
     k
 }
 
@@ -733,6 +755,8 @@ mod host_tool_tests {
             "app_list_pages",
             "app_open_panel",
             "app_forward_port",
+            "app_list_forwards",
+            "app_close_forward",
             "app_update",
             "app_request_allow",
             "app_list_mcp_servers",
@@ -747,8 +771,10 @@ mod host_tool_tests {
             "app_orchestrator_on",
             "app_workflow",
             "app_workflow_report",
+            "app_gather_mode",
             "app_telegram_ask",
             "app_telegram_send",
+            "app_telegram_gate",
             "app_voice_show",
             "app_stage_settings",
             "app_wait_for",
@@ -871,7 +897,6 @@ mod host_tool_tests {
         assert_eq!(kinds.get("test_action").is_some(), cfg!(debug_assertions));
         assert!(kinds.applies_on_allow("protected_settings"));
         assert!(kinds.applies_on_allow("mcp_server_change"));
-        assert!(kinds.applies_on_allow("knowledge_for_person"));
     }
 }
 
@@ -951,8 +976,8 @@ mod surface_tests {
     fn a_chats_own_tool_list_stays_small_and_every_description_stays_short() {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
-            ("default", LaunchKeys::default(), 12_000, 49),
-            ("everything on", everything_on(), 13_000, 61),
+            ("default", LaunchKeys::default(), 12_000, 53),
+            ("everything on", everything_on(), 13_000, 65),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

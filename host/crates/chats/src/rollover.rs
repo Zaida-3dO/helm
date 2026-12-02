@@ -1278,6 +1278,159 @@ pub fn link_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// The chat the person has open in the window, from the saved selection. Kept here so channels
+/// that ask [`crate::finished::keeps_open`] agree on what "open" means.
+pub fn open_window_chat(tx: &rusqlite::Transaction<'_>) -> Option<String> {
+    helm_core::prefs::read(tx, "selection")?
+        .get("chatId")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether only one automation has ever touched this chat: every submission in it carries that
+/// automation's own origin (a missing meta row counts as typed, the way the chat actor treats
+/// one), no consent request was decided there (`allowed`/`denied`/`used`, or a `decided_at` set —
+/// an expired grant was decided once too), no worker card was answered inside it, and it is not
+/// pinned with nothing sitting in its composer. `expected_title` names a fixed title the
+/// automation gave the chat by hand (a rename away from it is the person's doing); without one, a
+/// manual rename marks the chat as the person's. A failed read answers `Err` — a chat whose state
+/// cannot be proved is treated as touched by every caller of this.
+pub fn untouched_by(
+    tx: &rusqlite::Transaction<'_>,
+    chat: &str,
+    origin: &str,
+    expected_title: Option<&str>,
+) -> rusqlite::Result<bool> {
+    let shape: i64 = match expected_title {
+        Some(title) => tx.query_row(
+            "SELECT pinned = 0 AND title = ?2 AND trim(COALESCE(draft, '')) = ''
+             FROM chats WHERE id = ?1",
+            rusqlite::params![chat, title],
+            |r| r.get(0),
+        )?,
+        None => tx.query_row(
+            "SELECT pinned = 0 AND trim(COALESCE(draft, '')) = ''
+                  AND NOT EXISTS(SELECT 1 FROM chat_titles WHERE chat_id = chats.id AND state = 'manual')
+             FROM chats WHERE id = ?1",
+            [chat],
+            |r| r.get(0),
+        )?,
+    };
+    if shape != 1 {
+        return Ok(false);
+    }
+    // Every message must come from the automation itself. A submission with no meta row is
+    // treated as typed, the same way the chat actor treats one.
+    let foreign: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM submissions s
+         LEFT JOIN submission_meta m ON m.submission_id = s.id
+         WHERE s.chat_id = ?1 AND (m.origin IS NULL OR m.origin <> ?2)",
+        rusqlite::params![chat, origin],
+        |r| r.get(0),
+    )?;
+    if foreign != 0 {
+        return Ok(false);
+    }
+    // An approval the person answered here makes the chat theirs — and stays theirs after a
+    // granted permission runs out: upkeep moves an allowed request to `expired`, the same state
+    // an unanswered one ends in, so what marks the person's hand is that they decided it, not
+    // which of those endings the row carries. A profile whose consent table has not been created
+    // yet simply has no rows, which is no reason to hold back.
+    let has_table: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'table' AND name = 'consent_requests'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_table != 0 {
+        let answered: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM consent_requests
+             WHERE chat_id = ?1 AND (state IN ('allowed', 'denied', 'used') OR decided_at IS NOT NULL)",
+            [chat],
+            |r| r.get(0),
+        )?;
+        if answered != 0 {
+            return Ok(false);
+        }
+    }
+    // Answering one of the worker's own cards — a tool permission, a plan approval, a
+    // question — goes straight to the worker and leaves no message or consent row; the chats
+    // side keeps one durable mark per chat for it. A missing table has no marks.
+    let has_marks: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'table' AND name = 'chat_card_answers'",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_marks != 0 {
+        let marked: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM chat_card_answers WHERE chat_id = ?1",
+            [chat],
+            |r| r.get(0),
+        )?;
+        if marked != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a fresh chat of one automation family may chain onto this open one, and this one be
+/// archived with it: untouched by anyone but the automation (see [`untouched_by`], a failed read
+/// counts as touched), and nothing that a roll over would lose is in flight — no running turn,
+/// no undelivered message, no approval waiting on the person, no flag. What no query can see —
+/// a background job or subagent still running in the chat's worker — is caught at the chain
+/// itself, where [`chain_successor`] refuses and the caller keeps both chats plain. A chat only
+/// because the person has its window open may chain: the window follows to the successor, exactly
+/// as a roll over's does.
+pub fn chain_ready(
+    tx: &rusqlite::Transaction<'_>,
+    chat: &str,
+    origin: &str,
+    expected_title: Option<&str>,
+) -> bool {
+    if !matches!(untouched_by(tx, chat, origin, expected_title), Ok(true)) {
+        return false;
+    }
+    let open = open_window_chat(tx);
+    match crate::finished::keeps_open(tx, chat, open.as_deref()) {
+        Ok(None) => true,
+        // An open window alone holds nothing a chain would lose.
+        Ok(Some("the person has the chat open")) => true,
+        _ => false,
+    }
+}
+
+/// Chain one automation's fresh chat onto an earlier open chat of the same family: the successor
+/// takes over through [`link_successor`] — both stack links, the succession row, the old chat's
+/// archive, its place in the sidebar — with none of the hand-off a normal roll over asks its
+/// agent for, because the fresh chat starts from its own first message. The same follow notice
+/// goes out as a finished roll over sends: the window comes along only while it is still on the
+/// old chat; otherwise the UI shows the successor's title as a notice with an Open button.
+pub fn chain_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), String> {
+    // The database cannot see what the chat's own worker still holds. A background job or a
+    // running subagent would die with the worker an archive closes, so such a chat is nobody's
+    // predecessor — `keeps_open` reads it as idle, this check covers what it cannot know.
+    if rt.holds_live_work(old) {
+        return Err("the chat still holds work its worker started".to_owned());
+    }
+    let title = rt
+        .db()
+        .snapshot(|tx| crate::store::get_chat(tx, new, 0))
+        .ok()
+        .flatten()
+        .map(|c| c.title)
+        .unwrap_or_default();
+    link_successor(rt, old, new)?;
+    rt.sh.events.emit(
+        AppEvent::new("shell_open_chat")
+            .with("chatId", new.to_owned())
+            .with("ifViewing", old.to_owned())
+            .with("title", title),
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1837,5 +1990,227 @@ mod tests {
         assert_eq!(lone.sessions.len(), 1);
         assert_eq!(lone.sessions[0].title, "Alone");
         assert!(db.snapshot(|tx| stack_of(tx, "nope")).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chaining_an_automation_chat_links_both_rows_archives_the_old_and_merges_stacks() {
+        let mut h = crate::runtime_tests::harness();
+        // Shared clones, so the helpers below never keep `h` borrowed while it runs live actors.
+        let (db, rt) = (h.db.clone(), h.rt.clone());
+        let mk = |at: i64| {
+            db.write(|tx| crate::store::create_chat(tx, "C:/w/proj", None, None, at))
+                .unwrap()
+        };
+        let row = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+        };
+        // One fresh chat chained onto one plain open chat: both rows linked, the old archived.
+        let (old, new) = (mk(1), mk(2));
+        chain_successor(&rt, &old, &new).unwrap();
+        assert_eq!(row(&old), (Some(old.clone()), None, Some(new.clone()), 1));
+        assert_eq!(row(&new), (Some(old.clone()), Some(old), None, 0));
+
+        // A pile of three chains oldest to newest into one stack whose id is the eldest's.
+        let (a, b, c) = (mk(3), mk(4), mk(5));
+        chain_successor(&rt, &a, &b).unwrap();
+        chain_successor(&rt, &b, &c).unwrap();
+        assert_eq!(row(&a), (Some(a.clone()), None, Some(b.clone()), 1));
+        assert_eq!(
+            row(&b),
+            (Some(a.clone()), Some(a.clone()), Some(c.clone()), 1)
+        );
+        assert_eq!(row(&c), (Some(a), Some(b), None, 0));
+
+        // A chat already archived is nobody's predecessor: nothing moves.
+        let (gone, fresh) = (mk(6), mk(7));
+        db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&gone]))
+            .unwrap();
+        assert!(chain_successor(&rt, &gone, &fresh).is_err());
+        assert_eq!(
+            row(&fresh),
+            (None, None, None, 0),
+            "the fresh chat stays plain when the chain is refused"
+        );
+
+        // A chat whose worker still runs a background job is nobody's predecessor either, even
+        // though every database read calls it idle: archiving would close the worker and kill
+        // the job with it. The chain is refused and nothing moves.
+        let busy = h.create().await;
+        let (_bsid, _) = h.send(&busy, "keep watching the build", "default").await;
+        let mut bw = h.worker().await;
+        bw.ready().await;
+        bw.expect("prompt").await;
+        bw.emit(json!({
+            "type": "background_tasks",
+            "tasks": [{
+                "id": "bg-1", "title": "a long build", "command": "npm run build",
+                "kind": "shell", "startedAt": 1,
+            }],
+        }))
+        .await;
+        h.until("the live actor knows about the job", |h| {
+            h.rt.live_thread(&busy)
+                .is_some_and(|t| !t.background_tasks.is_empty())
+        })
+        .await;
+        assert!(rt.holds_live_work(&busy), "a live job counts as held work");
+        let plain = mk(8);
+        assert!(
+            chain_successor(&rt, &busy, &plain).is_err(),
+            "the busy chat is refused as a predecessor"
+        );
+        assert_eq!(
+            row(&busy),
+            (None, None, None, 0),
+            "and stays open as it was"
+        );
+        assert_eq!(
+            row(&plain),
+            (None, None, None, 0),
+            "with the fresh chat left plain"
+        );
+    }
+
+    #[test]
+    fn only_the_automations_own_words_keep_a_chat_chainable() {
+        let (_d, db) = crate::schema::tests::temp_db();
+        let k = db
+            .write(|tx| crate::store::create_chat(tx, "C:/w/proj", None, None, 1))
+            .unwrap();
+        let seed = |sid: &str, origin: Option<&str>| {
+            db.write(|tx| {
+                tx.execute(
+                    "INSERT INTO submissions(id, chat_id, text, state, created_at)
+                     VALUES (?1, ?2, 'prompt', 'complete', 5)",
+                    rusqlite::params![sid, &k],
+                )?;
+                if let Some(o) = origin {
+                    tx.execute(
+                        "INSERT INTO submission_meta(submission_id, origin) VALUES (?1, ?2)",
+                        rusqlite::params![sid, o],
+                    )?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+        };
+        seed("s1", Some("schedule"));
+        let ready = || {
+            db.snapshot(|tx| Ok::<_, rusqlite::Error>(chain_ready(tx, &k, "schedule", None)))
+                .unwrap()
+        };
+        let edit = |sql: &str| {
+            db.write(|tx| tx.execute_batch(sql)).unwrap();
+        };
+        // Table rows: (what the person or the run did, whether a fresh chat may chain onto it).
+        type Row = (&'static str, &'static str, bool);
+        let rows: [Row; 13] = [
+            ("the run's own prompts only", "", true),
+            // Touched by a person in any shape: never chained.
+            (
+                "one typed message makes it theirs",
+                "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('t2', ?K, 'I typed this', 'complete', 6);
+                 INSERT INTO submission_meta(submission_id, origin) VALUES ('t2', 'typed');",
+                false,
+            ),
+            (
+                "a message with no meta row counts as typed",
+                "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('n1', ?K, 'who knows', 'complete', 6);",
+                false,
+            ),
+            (
+                "an approval they allowed once is theirs for good",
+                "CREATE TABLE IF NOT EXISTS consent_requests(id TEXT, chat_id TEXT, state TEXT, decided_at INTEGER, expires_at INTEGER);
+                 INSERT INTO consent_requests VALUES ('c1', ?K, 'allowed', 500, 9999999999999);",
+                false,
+            ),
+            (
+                "an expired grant was still a decision",
+                "CREATE TABLE IF NOT EXISTS consent_requests(id TEXT, chat_id TEXT, state TEXT, decided_at INTEGER, expires_at INTEGER);
+                 INSERT INTO consent_requests VALUES ('c2', ?K, 'expired', 500, 900);",
+                false,
+            ),
+            (
+                "an approval waiting to be answered holds the chat open",
+                "CREATE TABLE IF NOT EXISTS consent_requests(id TEXT, chat_id TEXT, state TEXT, decided_at INTEGER, expires_at INTEGER);
+                 INSERT INTO consent_requests VALUES ('c3', ?K, 'pending', NULL, 9999999999999);",
+                false,
+            ),
+            (
+                "answering the worker's card marks the chat",
+                "INSERT INTO chat_card_answers(chat_id, answered_at) VALUES (?K, 600);",
+                false,
+            ),
+            ("pinning it is theirs", "UPDATE chats SET pinned = 1 WHERE id = ?K;", false),
+            (
+                "words in its composer are theirs",
+                "UPDATE chats SET draft = 'half a thought' WHERE id = ?K;",
+                false,
+            ),
+            (
+                "renaming it by hand is theirs",
+                "INSERT INTO chat_titles(chat_id, state, attempts, updated_at) VALUES (?K, 'manual', 0, 1);",
+                false,
+            ),
+            (
+                "a generated title is nobody's rename",
+                "INSERT INTO chat_titles(chat_id, state, attempts, updated_at) VALUES (?K, 'generated', 1, 1);",
+                true,
+            ),
+            // Busy: a chain would lose it. A window alone never does — it follows along.
+            (
+                "a running turn blocks the chain",
+                "UPDATE chats SET status = 'running' WHERE id = ?K;",
+                false,
+            ),
+            (
+                "an undelivered message blocks it too",
+                "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('q1', ?K, 'queued', 'saved', 7);",
+                false,
+            ),
+        ];
+        for (label, sql, want) in rows {
+            // Each row stands on its own: start from the same seeded state every time.
+            db.write(|tx| {
+                tx.execute("DELETE FROM submissions WHERE chat_id = ?1", [&k])?;
+                tx.execute(
+                    "UPDATE chats SET pinned = 0, draft = '', status = 'idle' WHERE id = ?1",
+                    [&k],
+                )?;
+                tx.execute("DELETE FROM chat_titles WHERE chat_id = ?1", [&k])?;
+                tx.execute("DELETE FROM chat_card_answers WHERE chat_id = ?1", [&k])?;
+                tx.execute_batch("DROP TABLE IF EXISTS consent_requests")?;
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+            seed("s1", Some("schedule"));
+            if !sql.is_empty() {
+                edit(&sql.replace("?K", &format!("'{k}'")));
+            }
+            assert_eq!(ready(), want, "{label}");
+        }
+        // An open window is fine: the successor takes the window over. A flagged chat is not.
+        db.write(|tx| {
+            tx.execute("DELETE FROM submissions WHERE id = 'q1'", [])?;
+            tx.execute_batch("DROP TABLE IF EXISTS consent_requests")?;
+            helm_core::prefs::set_raw(tx, "selection", &json!({"chatId": k}))
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+        })
+        .unwrap();
+        assert!(ready(), "the window follows to the successor");
+        edit(&format!(
+            "INSERT INTO chat_flags VALUES ('{k}', 'q?', 'because', 'normal', 1);"
+        ));
+        assert!(
+            !ready(),
+            "a flag for the person holds the chat open against a chain"
+        );
     }
 }

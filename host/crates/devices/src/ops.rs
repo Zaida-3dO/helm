@@ -3,6 +3,7 @@
 use crate::identity::{self, DeviceError};
 use crate::mirror::{self, Mirror, MirrorSlot};
 use crate::route::NewChat;
+use crate::tunnel::{Checked, Report};
 use base64::Engine as _;
 use helm_chats::clock::Clock;
 use helm_core::db::Database;
@@ -10,6 +11,7 @@ use helm_ipc::{ApiError, AppEvent, OpClass, OpCtx, OpRegistry};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 pub fn register_ops(reg: &mut OpRegistry) {
     reg.blocking("device_get", OpClass::Blocking, get)
@@ -61,7 +63,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
             "devices_forward_hosted_stop",
             OpClass::Blocking,
             devices_forward_hosted_stop,
-        );
+        )
+        .async_op("devices_forwards_report", devices_forwards_report);
 }
 
 fn fail(e: DeviceError) -> ApiError {
@@ -1231,4 +1234,633 @@ fn devices_forward_hosted_stop(ctx: &OpCtx, args: Value) -> Result<Value, ApiErr
         s.tunnels().host_stop(&a.forward_id);
     }
     Ok(json!({}))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Every forward of the household, checked
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ForwardsReportArgs {
+    /// Only forwards with this PC at either end: its name or its id.
+    #[serde(default)]
+    device: Option<String>,
+    /// Only the forwards of this chat.
+    #[serde(default)]
+    chat_id: Option<String>,
+}
+
+/// How long a forwards report waits for one other PC before listing it as unreachable.
+const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// One PC's own report of the forwards it takes part in.
+struct PcReport {
+    uid: String,
+    report: Report,
+}
+
+/// Join the PCs' reports into one entry per forward. The PC that views a forward and the PC that
+/// runs its server each list it under the same id; an entry is `ok` only when both agree,
+/// something answers on the server's port and the viewing PC listens. `names` give each PC's
+/// name. An end on a PC whose report is not in `pcs` is unknown, not wrong: `down` holds the PCs
+/// that could not be asked, and any other was never asked. A forward only one PC lists that
+/// opened less than [`OPEN_TIMEOUT`] before `now` (Unix ms) is still opening: the other PC binds
+/// its port only once the person views the chat there. Oldest first.
+///
+/// [`OPEN_TIMEOUT`]: crate::tunnel::OPEN_TIMEOUT
+fn merge_forwards(
+    pcs: &[PcReport],
+    names: &HashMap<String, String>,
+    down: &HashMap<String, String>,
+    now: i64,
+) -> Vec<Value> {
+    let name = |uid: &str| names.get(uid).cloned().unwrap_or_else(|| uid.to_owned());
+    let asked = |uid: &str| pcs.iter().any(|p| p.uid == uid);
+    let opening = crate::tunnel::OPEN_TIMEOUT.as_millis() as i64;
+    type End<'a> = (&'a str, &'a Checked);
+    let mut hosted: HashMap<&str, End> = HashMap::new();
+    let mut viewing: HashMap<&str, End> = HashMap::new();
+    for pc in pcs {
+        for c in &pc.report.hosted {
+            hosted.insert(&c.info.forward_id, (&pc.uid, c));
+        }
+        for c in &pc.report.viewing {
+            viewing.insert(&c.info.forward_id, (&pc.uid, c));
+        }
+    }
+    let mut ids: Vec<&str> = hosted.keys().chain(viewing.keys()).copied().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut out: Vec<(i64, Value)> = Vec::new();
+    for id in ids {
+        let (h, v) = (hosted.get(id).copied(), viewing.get(id).copied());
+        let Some((_, first)) = h.or(v) else { continue };
+        // Who runs the server and who shows it: each end's own word, else the other end's.
+        let host = h.map_or_else(|| first.info.device_uid.clone(), |(u, _)| u.to_owned());
+        let view = v.map_or_else(|| first.info.device_uid.clone(), |(u, _)| u.to_owned());
+        let server_port = first.info.port;
+        // Listed by one PC only, though the other was asked, and only just made.
+        let missing = if h.is_none() { &host } else { &view };
+        let still_opening =
+            (h.is_none() || v.is_none()) && asked(missing) && now - first.info.opened_at < opening;
+        let mismatch = match (h, v) {
+            (Some((_, h)), Some((view_pc, v))) => {
+                if v.info.device_uid != host {
+                    Some(format!(
+                        "{} lists it as shown from {}, but {} runs the server.",
+                        name(view_pc),
+                        name(&v.info.device_uid),
+                        name(&host)
+                    ))
+                } else if h.info.device_uid != view_pc {
+                    Some(format!(
+                        "{} says it is shown on {}, but {} lists it.",
+                        name(&host),
+                        name(&h.info.device_uid),
+                        name(view_pc)
+                    ))
+                } else if v.info.port != h.info.port {
+                    Some(format!(
+                        "{} forwards port {} but {} shares port {}.",
+                        name(view_pc),
+                        v.info.port,
+                        name(&host),
+                        h.info.port
+                    ))
+                } else if v.info.chat_id != h.info.chat_id {
+                    Some("The two PCs name different chats for it.".to_owned())
+                } else {
+                    None
+                }
+            }
+            _ if still_opening => None,
+            (Some(_), None) if asked(&view) => Some(format!(
+                "{} does not list it, so nothing there is listening for it.",
+                name(&view)
+            )),
+            (None, Some(_)) if asked(&host) => Some(format!(
+                "{} does not share it any more, so the port there is not forwarded.",
+                name(&host)
+            )),
+            _ => None,
+        };
+        let src = h.and_then(|(_, c)| c.alive);
+        let dst = v.and_then(|(_, c)| c.alive);
+        let (state, why) = if let Some(m) = mismatch {
+            ("mismatch", Some(m))
+        } else if still_opening && src != Some(false) {
+            // The host lists a forward before the viewing PC binds its port.
+            let wait = if v.is_none() {
+                format!(
+                    ", and opens on {} while the person views the chat there",
+                    name(&view)
+                )
+            } else {
+                String::new()
+            };
+            (
+                "unknown",
+                Some(format!(
+                    "It is still opening{wait}; ask again in a few seconds."
+                )),
+            )
+        } else if src == Some(false) {
+            (
+                "source_not_answering",
+                Some(format!(
+                    "Nothing answers on port {server_port} on {}: the server has stopped.",
+                    name(&host)
+                )),
+            )
+        } else if dst == Some(false) {
+            (
+                "destination_not_listening",
+                Some(format!("{} is no longer listening for it.", name(&view))),
+            )
+        } else if src == Some(true) && dst == Some(true) {
+            ("ok", None)
+        } else {
+            let who = [&host, &view].into_iter().find(|u| !asked(u.as_str()));
+            (
+                "unknown",
+                Some(match who {
+                    Some(w) if down.contains_key(w) => format!(
+                        "{} could not be reached, so its end was not checked.",
+                        name(w)
+                    ),
+                    Some(w) => format!("{} was not asked, so its end was not checked.", name(w)),
+                    None => "One end could not be checked.".to_owned(),
+                }),
+            )
+        };
+        let infos = [h, v].into_iter().flatten().map(|(_, c)| &c.info);
+        let opened = infos.clone().map(|i| i.opened_at).min().unwrap_or_default();
+        let used = infos.map(|i| i.last_used_at).max().unwrap_or_default();
+        let local = v.map(|(_, c)| (c.info.local_port, c.info.url.clone()));
+        out.push((
+            opened,
+            json!({
+                "forwardId": id,
+                "state": state,
+                "why": why,
+                "source": {
+                    "deviceName": name(&host),
+                    "deviceUid": host,
+                    "port": server_port,
+                    "address": format!("localhost:{server_port} on {}", name(&host)),
+                },
+                "destination": {
+                    "deviceName": name(&view),
+                    "deviceUid": view,
+                    "localPort": local.as_ref().map(|l| l.0),
+                    "url": local.as_ref().map(|l| l.1.clone()),
+                    "address": local.as_ref().map(|l| format!("localhost:{} on {}", l.0, name(&view))),
+                },
+                "title": v.map(|(_, c)| c.info.title.clone()).unwrap_or_default(),
+                "chatId": first.info.chat_id,
+                "streams": v.map_or(0, |(_, c)| c.info.streams),
+                "openedAt": opened,
+                "lastUsedAt": used,
+            }),
+        ));
+    }
+    out.sort_by_key(|(opened, _)| *opened);
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
+/// A chat's title and its person's name, as this PC knows them: its own chat, or the copy of
+/// another PC's. The name is that of the profile linked to the person here, else the name the
+/// household's PCs give that person (`people`, hub person id to name), else none.
+fn chat_label(
+    conn: &rusqlite::Connection,
+    chat_id: &str,
+    people: &HashMap<String, String>,
+) -> (Option<String>, Option<String>) {
+    let own: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT title, profile_id FROM chats WHERE id = ?1",
+            [chat_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if let Some((title, profile)) = own {
+        // A chat made before profiles has none: it is the home profile's.
+        let person = match profile {
+            Some(p) => conn.query_row("SELECT name FROM profiles WHERE id = ?1", [p], |r| {
+                r.get::<_, String>(0)
+            }),
+            None => conn.query_row("SELECT name FROM profiles WHERE is_home = 1", [], |r| {
+                r.get::<_, String>(0)
+            }),
+        };
+        return (Some(title), person.ok());
+    }
+    let record: Option<Value> = conn
+        .query_row(
+            "SELECT record FROM mirror_chats WHERE chat_id = ?1",
+            [chat_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|r| serde_json::from_str(&r).ok());
+    let Some(record) = record else {
+        return (None, None);
+    };
+    let person = record["personId"].as_str().and_then(|p| {
+        conn.query_row(
+            "SELECT name FROM profiles WHERE hub_person_id = ?1",
+            [p],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .or_else(|| people.get(p).cloned())
+    });
+    (record["title"].as_str().map(str::to_owned), person)
+}
+
+/// `devices_forwards_report`: every port forwarded between PCs of the household right now, whoever
+/// it belongs to, with both ends and whether it points at the right place:
+/// `{forwards, unreachable}`. Each forward is `{forwardId, state, why, source: {deviceName,
+/// deviceUid, port, address}, destination: {deviceName, deviceUid, localPort, url, address},
+/// title, chatId, chatTitle, person, streams, openedAt, lastUsedAt}`, oldest first. `state` is
+/// `ok` (both PCs list the same forward, something answers on the server's port and the viewing PC
+/// listens), `source_not_answering` (nothing answers on the port where the server runs),
+/// `destination_not_listening` (the viewing PC no longer listens), `mismatch` (the two PCs
+/// disagree; `why` says how) or `unknown` (an end could not be checked, or it is still opening).
+/// Each PC checks its own end on its loopback; a PC that is offline, does not answer or was not
+/// asked is in `unreachable` with the reason, never left out. `device` (a PC's name or id) and
+/// `chatId` narrow the list. Other PCs are asked as this PC's own person, whichever profile the
+/// sidebar shows.
+async fn devices_forwards_report(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ForwardsReportArgs =
+        serde_json::from_value(if args.is_null() { json!({}) } else { args })
+            .map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let db = ctx.services.need::<Database>()?;
+    let (this_uid, this_name) = db
+        .write(identity::ensure)
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let devices = db
+        .snapshot(|tx| mirror::load_devices(tx))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    // Every person the household's PCs name, for a chat whose person has no profile here.
+    let mut people: HashMap<String, String> = HashMap::new();
+    for d in &devices {
+        if let (Some(id), Some(n)) = (&d.person_id, &d.person) {
+            people.insert(id.clone(), n.clone());
+        }
+        for p in d.people.iter().filter(|p| !p.person.is_empty()) {
+            people
+                .entry(p.person_id.clone())
+                .or_insert_with(|| p.person.clone());
+        }
+    }
+    let peers: Vec<_> = devices.into_iter().filter(|d| !d.is_self).collect();
+    let mut names: HashMap<String, String> = peers
+        .iter()
+        .map(|d| (d.uid.clone(), d.name.clone()))
+        .collect();
+    names.insert(this_uid.clone(), this_name);
+    // A PC named in the narrowing must be one of the household's.
+    let wanted = match a.device.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        None => None,
+        Some(d) => Some(
+            names
+                .iter()
+                .find(|(uid, n)| uid.as_str() == d || n.eq_ignore_ascii_case(d))
+                .map(|(uid, _)| uid.clone())
+                .ok_or_else(|| {
+                    let mut all: Vec<&str> = names.values().map(String::as_str).collect();
+                    all.sort_unstable();
+                    ApiError::new(
+                        "not_found",
+                        format!(
+                            "No PC called \"{d}\" is paired with this household. The PCs are: {}.",
+                            all.join(", ")
+                        ),
+                    )
+                })?,
+        ),
+    };
+
+    let mut pcs = vec![PcReport {
+        uid: this_uid,
+        report: match service_of(&ctx) {
+            Some(s) => s.tunnels().report().await,
+            None => Report::default(),
+        },
+    }];
+    let mut down: HashMap<String, String> = HashMap::new();
+    if let Some(mirror) = mirror_of(&ctx) {
+        let mut asks = Vec::new();
+        for d in &peers {
+            let (m, uid) = (mirror.clone(), d.uid.clone());
+            let ask = tokio::spawn(async move {
+                tokio::time::timeout(REPORT_WAIT, m.forwards_report(&uid))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(ApiError::new(
+                            "timeout",
+                            "It did not answer in time, so its forwards were not checked.",
+                        ))
+                    })
+            });
+            asks.push((d.uid.clone(), ask));
+        }
+        for (uid, ask) in asks {
+            let who = names.get(&uid).cloned().unwrap_or_else(|| uid.clone());
+            let Ok(answered) = ask.await else {
+                down.insert(uid, format!("{who} could not be asked."));
+                continue;
+            };
+            match answered.map(serde_json::from_value::<Report>) {
+                Ok(Ok(report)) => pcs.push(PcReport { uid, report }),
+                Ok(Err(_)) => {
+                    let why =
+                        format!("{who} answered in a form this Helm cannot read; update both.");
+                    down.insert(uid, why);
+                }
+                Err(e) if e.code == "offline" => {
+                    down.insert(uid, format!("{who} is offline."));
+                }
+                Err(e) => {
+                    down.insert(uid, e.message);
+                }
+            }
+        }
+    }
+
+    let mut forwards = merge_forwards(&pcs, &names, &down, helm_core::now_ms());
+    // A PC at the far end of a forward that was never asked (not paired here, or there is no
+    // line) is named too, never left out.
+    for c in pcs
+        .iter()
+        .flat_map(|p| p.report.viewing.iter().chain(&p.report.hosted))
+    {
+        let uid = &c.info.device_uid;
+        if !pcs.iter().any(|p| &p.uid == uid) && !down.contains_key(uid) {
+            let who = names.get(uid).cloned().unwrap_or_else(|| uid.clone());
+            down.insert(uid.clone(), format!("{who} was not asked."));
+        }
+    }
+    for f in &mut forwards {
+        let chat = f["chatId"].as_str().unwrap_or_default().to_owned();
+        let (title, person) = db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(chat_label(tx, &chat, &people)))
+            .unwrap_or_default();
+        f["chatTitle"] = json!(title);
+        f["person"] = json!(person);
+    }
+    let chat = a
+        .chat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty());
+    forwards.retain(|f| {
+        let at = |end: &str| f[end]["deviceUid"].as_str();
+        wanted
+            .as_deref()
+            .is_none_or(|w| at("source") == Some(w) || at("destination") == Some(w))
+            && chat.is_none_or(|c| f["chatId"].as_str() == Some(c))
+    });
+    let mut unreachable: Vec<Value> = down
+        .into_iter()
+        .filter(|(uid, _)| wanted.as_deref().is_none_or(|w| w == uid))
+        .map(|(uid, reason)| json!({ "deviceUid": uid, "name": names.get(&uid), "reason": reason }))
+        .collect();
+    unreachable.sort_by_key(|u| u["name"].as_str().map(str::to_owned));
+    Ok(json!({ "forwards": forwards, "unreachable": unreachable }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tunnel::ViewInfo;
+
+    /// One end of forward `f`: `other` is the PC at the far end, `port` the server's port and
+    /// `local` where the viewer listens.
+    fn end(
+        f: &str,
+        other: &str,
+        port: u16,
+        local: u16,
+        chat: &str,
+        alive: Option<bool>,
+    ) -> Checked {
+        Checked {
+            info: ViewInfo {
+                forward_id: f.to_owned(),
+                chat_id: chat.to_owned(),
+                device_uid: other.to_owned(),
+                port,
+                local_port: local,
+                url: format!("http://127.0.0.1:{local}/"),
+                title: "Preview".to_owned(),
+                streams: 0,
+                opened_at: 5,
+                last_used_at: 6,
+            },
+            alive,
+        }
+    }
+
+    fn pc(uid: &str, viewing: Vec<Checked>, hosted: Vec<Checked>) -> PcReport {
+        PcReport {
+            uid: uid.to_owned(),
+            report: Report { viewing, hosted },
+        }
+    }
+
+    #[test]
+    fn two_lists_join_into_one_forward_that_says_whether_it_points_at_the_right_place() {
+        let names: HashMap<String, String> = [("a", "Desk"), ("b", "Laptop"), ("c", "Tablet")]
+            .map(|(u, n)| (u.to_owned(), n.to_owned()))
+            .into();
+        let gone: HashMap<String, String> =
+            [("a".to_owned(), "Desk is offline.".to_owned())].into();
+        let none = HashMap::new();
+        // Desk runs the server of port 5173 for chat c1; Laptop views it on 6000.
+        let host = |alive| pc("a", vec![], vec![end("f1", "b", 5173, 5173, "c1", alive)]);
+        let view = |alive| pc("b", vec![end("f1", "a", 5173, 6000, "c1", alive)], vec![]);
+        // Long after every forward here opened.
+        let later = 60_000;
+        let cases = vec![
+            (
+                "agree",
+                vec![host(Some(true)), view(Some(true))],
+                &none,
+                later,
+                "ok",
+                "",
+            ),
+            (
+                "no server",
+                vec![host(Some(false)), view(Some(true))],
+                &none,
+                later,
+                "source_not_answering",
+                "Nothing answers on port 5173 on Desk",
+            ),
+            (
+                "not listening",
+                vec![host(Some(true)), view(Some(false))],
+                &none,
+                later,
+                "destination_not_listening",
+                "Laptop is no longer listening",
+            ),
+            (
+                "unchecked",
+                vec![host(None), view(Some(true))],
+                &none,
+                later,
+                "unknown",
+                "could not be checked",
+            ),
+            (
+                "viewer forgot",
+                vec![host(Some(true)), pc("b", vec![], vec![])],
+                &none,
+                later,
+                "mismatch",
+                "Laptop does not list it",
+            ),
+            (
+                "host forgot",
+                vec![pc("a", vec![], vec![]), view(Some(true))],
+                &none,
+                later,
+                "mismatch",
+                "Desk does not share it",
+            ),
+            (
+                "host cannot be asked",
+                vec![view(Some(true))],
+                &gone,
+                later,
+                "unknown",
+                "Desk could not be reached",
+            ),
+            (
+                "another port",
+                vec![
+                    host(Some(true)),
+                    pc(
+                        "b",
+                        vec![end("f1", "a", 3000, 6000, "c1", Some(true))],
+                        vec![],
+                    ),
+                ],
+                &none,
+                later,
+                "mismatch",
+                "Laptop forwards port 3000 but Desk shares port 5173",
+            ),
+            (
+                "another chat",
+                vec![
+                    host(Some(true)),
+                    pc(
+                        "b",
+                        vec![end("f1", "a", 5173, 6000, "c2", Some(true))],
+                        vec![],
+                    ),
+                ],
+                &none,
+                later,
+                "mismatch",
+                "different chats",
+            ),
+            (
+                "another host",
+                vec![
+                    host(Some(true)),
+                    pc(
+                        "b",
+                        vec![end("f1", "c", 5173, 6000, "c1", Some(true))],
+                        vec![],
+                    ),
+                ],
+                &none,
+                later,
+                "mismatch",
+                "Laptop lists it as shown from Tablet",
+            ),
+            // Desk lists it but Laptop does not yet: it was offered a moment ago.
+            (
+                "opening",
+                vec![host(Some(true)), pc("b", vec![], vec![])],
+                &none,
+                5 + 1_000,
+                "unknown",
+                "still opening, and opens on Laptop",
+            ),
+            // Laptop is not among the PCs asked (not paired here, or no line): not wrong, unknown.
+            (
+                "viewer never asked",
+                vec![host(Some(true))],
+                &none,
+                later,
+                "unknown",
+                "Laptop was not asked",
+            ),
+        ];
+        for (what, pcs, down, now, state, why) in cases {
+            let out = merge_forwards(&pcs, &names, down, now);
+            assert_eq!(out.len(), 1, "{what}");
+            assert_eq!(out[0]["state"], state, "{what}: {}", out[0]);
+            assert!(
+                out[0]["why"].as_str().unwrap_or_default().contains(why),
+                "{what}: {}",
+                out[0]
+            );
+            // Both ends are always named, from whichever PC could say.
+            assert_eq!(
+                out[0]["source"]["address"], "localhost:5173 on Desk",
+                "{what}"
+            );
+        }
+        // The agreed one carries both addresses and the viewer's title.
+        let out = merge_forwards(&[host(Some(true)), view(Some(true))], &names, &none, later);
+        assert_eq!(out[0]["destination"]["address"], "localhost:6000 on Laptop");
+        assert_eq!(out[0]["destination"]["url"], "http://127.0.0.1:6000/");
+        assert_eq!(out[0]["title"], "Preview");
+    }
+
+    #[test]
+    fn a_forwards_chat_is_named_with_its_person_wherever_the_chat_runs() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE profiles (id TEXT PRIMARY KEY, hub_person_id TEXT, name TEXT,
+                                    is_home INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO profiles VALUES ('p-s', 'person-s', 'Sam', 1), ('p-j', NULL, 'Jo', 0);
+             CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile_id TEXT);
+             INSERT INTO chats VALUES ('mine', 'Mine', 'p-j'), ('old', 'Old', NULL);
+             CREATE TABLE mirror_chats (chat_id TEXT PRIMARY KEY, record TEXT NOT NULL);
+             INSERT INTO mirror_chats VALUES
+                 ('far-s', '{\"title\": \"Far\", \"personId\": \"person-s\"}'),
+                 ('far-b', '{\"title\": \"Theirs\", \"personId\": \"person-b\"}'),
+                 ('far-x', '{\"title\": \"Stranger\", \"personId\": \"person-x\"}');",
+        )
+        .unwrap();
+        let people: HashMap<String, String> = [("person-b".to_owned(), "Blake".to_owned())].into();
+        let s = |v: &str| Some(v.to_owned());
+        for (chat, want) in [
+            ("mine", (s("Mine"), s("Jo"))),
+            // Made before profiles: the home profile's.
+            ("old", (s("Old"), s("Sam"))),
+            ("far-s", (s("Far"), s("Sam"))),
+            // No profile here for that person: the name the household's PCs give them.
+            ("far-b", (s("Theirs"), s("Blake"))),
+            // Nobody knows the person: no name rather than a raw id.
+            ("far-x", (s("Stranger"), None)),
+            ("gone", (None, None)),
+        ] {
+            assert_eq!(chat_label(&conn, chat, &people), want, "{chat}");
+        }
+    }
 }

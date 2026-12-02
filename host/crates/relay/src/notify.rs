@@ -4,7 +4,9 @@
 //!   bot, for example that its work is finished. It arrives as a new message, so the phone
 //!   notifies, headed by the chat's title. It is refused from the Telegram chat itself (its
 //!   answers already go to Telegram), while the line is down ("nothing was sent"), and past
-//!   [`MAX_PER_HOUR`] messages in an hour.
+//!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
+//!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
+//!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
 //! - **Away alerts.** While the user is away (AFK) and the line is up, a chat that newly needs
 //!   them (a question, an approval, a plan, a stall) or newly finished a reply they have not read
 //!   gets one line on Telegram. What already needed them when they went away is not repeated, and
@@ -19,11 +21,18 @@
 //! routing decision ([`approve::on_telegram`]): the ask goes to the place the person is — their
 //! own Telegram chat, a voice conversation, a stated away, or last seen over Telegram — and at
 //! the keys in Helm it waits for its card there instead. Never to both.
+//!
+//! With the person's queue switch on, an away alert and a waiting prompt's buttons do not reach
+//! the phone at once either: each becomes one row in that person's ledger ([`crate::tg_ledger`]),
+//! which their Telegram chat decides like everything else headed for them. Switched off, all of
+//! it goes up as before.
 
 use crate::approve;
 use crate::client::{LineHandle, LineState};
 use crate::sink::ChatSink;
 use crate::telegram;
+use crate::tg_gate;
+use crate::tg_ledger;
 use helm_afk::monitor::Source;
 use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
 use helm_chats::ChatRuntime;
@@ -36,8 +45,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The most messages chats may send in any hour, so a looping agent cannot flood the phone.
+/// The most messages chats may send straight to the phone in any hour, so a looping agent
+/// cannot flood it (the queue switch off).
 pub const MAX_PER_HOUR: usize = 20;
+/// The most items an hour may enter the queue for a person's Telegram chat (the switch on).
+pub const IN_PER_HOUR: usize = 100;
+/// The most messages an hour may reach a phone through the gate, however they were chosen.
+pub const OUT_PER_HOUR: usize = 30;
 /// The longest text a chat may send.
 pub const MAX_TEXT: usize = 2000;
 /// How often the watcher looks at the attention summary (away alerts and approval asks).
@@ -55,18 +69,28 @@ pub fn compose(title: &str, text: &str) -> String {
     format!("{title}: {}", text.trim())
 }
 
-/// A sliding one-hour window over the messages sent.
-#[derive(Default)]
-pub struct Budget(Mutex<VecDeque<i64>>);
+/// A sliding one-hour window over the sends, capped at the budget's own size.
+pub struct Budget {
+    q: Mutex<VecDeque<i64>>,
+    cap: usize,
+}
 
 impl Budget {
-    /// Take one send, or `false` when [`MAX_PER_HOUR`] were already sent in the last hour.
+    /// A budget that allows `cap` sends in any hour.
+    pub const fn new(cap: usize) -> Self {
+        Budget {
+            q: Mutex::new(VecDeque::new()),
+            cap,
+        }
+    }
+
+    /// Take one send, or `false` when the cap was already reached in the last hour.
     pub fn take(&self, now: i64) -> bool {
-        let mut q = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
         while q.front().is_some_and(|t| now - t >= HOUR_MS) {
             q.pop_front();
         }
-        if q.len() >= MAX_PER_HOUR {
+        if q.len() >= self.cap {
             return false;
         }
         q.push_back(now);
@@ -74,7 +98,12 @@ impl Budget {
     }
 }
 
-static BUDGET: Budget = Budget(Mutex::new(VecDeque::new()));
+/// Chats' straight-to-phone sends ([`MAX_PER_HOUR`]), the switch-off path.
+static BUDGET: Budget = Budget::new(MAX_PER_HOUR);
+/// Items an hour may enter a person's queue ([`IN_PER_HOUR`]).
+pub(crate) static INTAKE: Budget = Budget::new(IN_PER_HOUR);
+/// Sends an hour may carry to a phone ([`OUT_PER_HOUR`]).
+pub(crate) static PHONE: Budget = Budget::new(OUT_PER_HOUR);
 
 /// One chat in one attention state ("Docs, asked a question").
 type Key = (String, String);
@@ -219,7 +248,7 @@ pub(crate) fn owner_channel(
 /// Write what was sent to the user on Telegram into that channel's Telegram chat: a line in its
 /// transcript, and a note for its agent with the next message. Not for the Telegram chat's own
 /// sends.
-fn record_sent(
+pub(crate) fn record_sent(
     rt: Option<&ChatRuntime>,
     ch: &Channel,
     from: &str,
@@ -273,6 +302,40 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
         return Err(ToolError::refused(
             "This is the Telegram chat: its answers already reach Telegram, so nothing was sent.",
         ));
+    }
+    // The queue switch on: nothing goes out at once. The message waits in the person's ledger
+    // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
+    // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
+    // behind, so for it the switch counts as off.
+    if ch.policy.gate && !ch.person.is_empty() {
+        let now = helm_core::now_ms();
+        if !INTAKE.take(now) {
+            return Err(ToolError::refused(format!(
+                "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so this one was not."
+            )));
+        }
+        let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
+        db.write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: &ctx.caller_chat_id,
+                    from_title: &title,
+                    kind: tg_ledger::Kind::Message,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                now,
+            )
+        })
+        .map_err(|_| ToolError::refused("The message could not be queued."))?;
+        return Ok(json!({
+            "accepted": true,
+            "delivered": false,
+            "note": "Queued for the person's Telegram chat, which decides whether and when it reaches them.",
+        }));
     }
     let line = ctx
         .services
@@ -338,7 +401,7 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
         .map_err(|e| ToolError::refused(format!("{e}, so nothing was asked.")))?;
     if !telegram::load_approvals(&ch.paths.policy) {
         return Err(ToolError::refused(
-            "Approving from Telegram is off (the user turns it on in Settings → Hub), so nothing was asked.",
+            "Approving from Telegram is off (stage telegram {approvals: true} with app_stage_settings and the user approves it), so nothing was asked.",
         ));
     }
     let (Some(line), Some(sink)) = (
@@ -381,6 +444,47 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
             "Nothing was asked: the user works at this PC in Helm and has not shown up over \
              Telegram lately. Ask it here, where Helm can show it to them.",
         ));
+    }
+    // The queue switch on: the question is opened for answers but buttons go out only once the
+    // person's Telegram chat has decided; the row waits in their ledger meanwhile. Without a hub
+    // person there is no chat to decide, so the question goes out as it always did.
+    if ch.policy.gate && !ch.person.is_empty() {
+        if !INTAKE.take(now) {
+            return Err(ToolError::refused(format!(
+                "{IN_PER_HOUR} Telegram messages were already queued in the last hour, so nothing was asked."
+            )));
+        }
+        let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
+        let id = approve::new_id();
+        sink.asks.add_question(
+            &id,
+            &ctx.caller_chat_id,
+            &ch.person,
+            question,
+            options.clone(),
+        );
+        db.write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: &ctx.caller_chat_id,
+                    from_title: &title,
+                    kind: tg_ledger::Kind::Ask,
+                    text: question,
+                    options: &options,
+                    ask_id: Some(&id),
+                },
+                now,
+            )
+        })
+        .map_err(|_| ToolError::refused("The question could not be queued."))?;
+        return Ok(json!({
+            "asked": true,
+            "askId": id,
+            "delivered": false,
+            "note": "Queued for the person's Telegram chat, which decides when the question reaches their phone. Their answer comes back to you as usual.",
+        }));
     }
     if !BUDGET.take(helm_core::now_ms()) {
         return Err(ToolError::refused(format!(
@@ -476,6 +580,111 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ),
         send,
     );
+}
+
+/// The channel that keeps this person's phone behind their Telegram chat, if any: the first
+/// linked channel that is theirs and has the queue switch on. An empty `person` matches nothing:
+/// a channel whose person the hub does not know queues nothing (the caller sends direct).
+fn gate_channel<'a>(chans: &'a [Channel], person: &str) -> Option<&'a Channel> {
+    chans
+        .iter()
+        .find(|c| c.policy.gate && !c.person.is_empty() && c.person == person)
+}
+
+/// An away alert for a person whose queue switch is on: it waits in their ledger as one row, and
+/// their Telegram chat (or the fallback) carries it out; nothing goes up the line here, and the
+/// hourly cap on what may enter the queue applies to it too. `false` when nothing was queued —
+/// the next look offers the alert again.
+fn queue_alert(db: &Database, ch: &Channel, text: &str, now: i64) -> bool {
+    if !INTAKE.take(now) {
+        return false;
+    }
+    let wrote = db
+        .write(|tx| {
+            tg_ledger::insert(
+                tx,
+                &tg_ledger::NewRow {
+                    profile_id: &ch.profile_id,
+                    from_chat_id: "",
+                    from_title: "Helm, while you were away",
+                    kind: tg_ledger::Kind::Alert,
+                    text,
+                    options: &[],
+                    ask_id: None,
+                },
+                now,
+            )
+        })
+        .is_ok();
+    if !wrote {
+        log::warn!("relay: an away alert could not be queued for the person's Telegram chat");
+    }
+    wrote
+}
+
+/// The buttons of a fresh ask or Allow card. For a person whose queue switch is on they wait in
+/// their ledger as one approval row — handed to their Telegram chat at once, and sent unfiltered
+/// after a minute if nobody decided — instead of going up the line; off, they go up as today.
+/// `false` when nothing went out: the caller puts the question back so the next look asks afresh.
+fn ask_out(
+    db: &Database,
+    chans: &[Channel],
+    line: &LineHandle,
+    person: &str,
+    id: &str,
+    text: &str,
+    options: &[String],
+) -> bool {
+    if let Some(ch) = gate_channel(chans, person) {
+        return db
+            .write(|tx| {
+                tg_ledger::insert(
+                    tx,
+                    &tg_ledger::NewRow {
+                        profile_id: &ch.profile_id,
+                        from_chat_id: "",
+                        from_title: "Helm",
+                        kind: tg_ledger::Kind::Approval,
+                        text,
+                        options,
+                        ask_id: Some(id),
+                    },
+                    helm_core::now_ms(),
+                )
+            })
+            .is_ok();
+    }
+    line.telegram_ask(person, id, text, options)
+}
+
+/// Buttons an ask no longer needs. If its row never left the ledger — it settled before it ever
+/// reached the phone — the row just closes quietly and nothing goes up the line; anything the
+/// phone has seen is taken down as always.
+fn tell_done(db: &Database, line: &LineHandle, person: &str, id: &str, note: &str) {
+    // A row still waiting in the ledger — handed over or not, and however the hourly cap kept it
+    // back — never reached the phone: it closes quietly here.
+    let open = db
+        .snapshot(|tx| tg_ledger::by_ask_id(tx, id))
+        .ok()
+        .flatten()
+        .filter(|r| matches!(r.state, tg_ledger::State::Pending | tg_ledger::State::Held));
+    if let Some(row) = open {
+        if let Err(e) = db.write(|tx| {
+            tg_ledger::decide(
+                tx,
+                &row.id,
+                tg_ledger::State::Dropped,
+                None,
+                Some("settled before it reached the phone"),
+                None,
+                helm_core::now_ms(),
+            )
+        }) {
+            log::warn!("relay: a settled Telegram ask could not close its queued row: {e}");
+        }
+        return;
+    }
+    line.telegram_ask_done(person, id, note);
 }
 
 /// What one look found. Every row and request carries the profile it belongs to, so each
@@ -696,7 +905,11 @@ pub fn watch_away(
         // One away span per profile: what already waited when its span began, plus what has
         // been alerted since.
         let mut away: HashMap<String, Away> = HashMap::new();
+        // What each person's phone is kept waiting for behind their Telegram chat, stepped every
+        // look while their switch is on ([`crate::tg_gate`]).
+        let gate = Arc::new(Mutex::new(tg_gate::GateLoop::default()));
         let mut was_online = false;
+        let mut was_away = false;
         let mut every = tokio::time::interval(TICK);
         loop {
             every.tick().await;
@@ -723,18 +936,26 @@ pub fn watch_away(
             else {
                 continue;
             };
+            // The moment they come back to the keys is when items their Telegram chat has been
+            // holding should reach them ([`crate::tg_gate`]).
+            let came_home = was_away && !found.away;
+            was_away = found.away;
             let online = line.state() == LineState::Online;
-            // A line that went away may have taken the hub's buttons with it: ask afresh.
+            // A line that went away may have taken the hub's buttons with it: ask afresh. Closing
+            // goes through [`tell_done`]: a queued row that never left the ledger closes quietly,
+            // so a reconnect does not leave an old row behind for every re-ask.
             if online && !was_online {
                 for (id, person) in sink.asks.clear(false) {
-                    line.telegram_ask_done(&person, &id, "Asked again below.");
+                    tell_done(&db, &line, &person, &id, "Asked again below.");
                 }
             }
             was_online = online;
             match &found.waiting {
                 None => {
                     for (id, person) in sink.asks.clear(true) {
-                        line.telegram_ask_done(
+                        tell_done(
+                            &db,
+                            &line,
                             &person,
                             &id,
                             "Approving from Telegram was turned off in Helm.",
@@ -746,28 +967,60 @@ pub fn watch_away(
                         .asks
                         .step(waiting, helm_core::now_ms(), approve::new_id);
                     for (id, person, text, options) in step.ask {
-                        if !line.telegram_ask(&person, &id, &text, &options) {
+                        if !ask_out(&db, &found.channels, &line, &person, &id, &text, &options) {
                             sink.asks.unsent(&id);
                         }
                     }
                     for (id, person, note) in step.done {
-                        line.telegram_ask_done(&person, &id, &note);
+                        tell_done(&db, &line, &person, &id, &note);
                     }
                     if let Some(consent) = &found.consent {
                         let step = sink
                             .asks
                             .step_consent(consent, &found.settled, approve::new_id);
                         for (id, person, text, options) in step.ask {
-                            if !line.telegram_ask(&person, &id, &text, &options) {
+                            if !ask_out(&db, &found.channels, &line, &person, &id, &text, &options)
+                            {
                                 sink.asks.unsent(&id);
                             }
                         }
                         for (id, person, note) in step.done {
-                            line.telegram_ask_done(&person, &id, &note);
+                            tell_done(&db, &line, &person, &id, &note);
                         }
                     }
                 }
                 Some(_) => {}
+            }
+            // What waits behind each person's Telegram chat: hand it over, and send unfiltered
+            // what nobody decided in time. Whether or not anyone is away — a queue does not wait
+            // for that — and whether or not the line is up: only the phone sends need it. One
+            // step at a time: a slow one means this look has nothing to add.
+            if found
+                .channels
+                .iter()
+                .any(|c| c.policy.gate && !c.person.is_empty())
+            {
+                let (gate, rt2, db2, line2, sink2) = (
+                    gate.clone(),
+                    rt.clone(),
+                    db.clone(),
+                    line.clone(),
+                    sink.clone(),
+                );
+                let (chans, away_now, home_now) = (found.channels.clone(), found.away, came_home);
+                tokio::task::spawn_blocking(move || {
+                    let Ok(mut g) = gate.try_lock() else { return };
+                    let env = tg_gate::StepEnv {
+                        rt: rt2,
+                        db: db2,
+                        line: line2,
+                        sink: sink2,
+                        channels: chans,
+                        away: away_now,
+                        came_home: home_now,
+                    };
+                    g.step(&env, helm_core::now_ms());
+                });
             }
             // Not away: the next away span starts afresh for everyone.
             if !found.away {
@@ -807,16 +1060,26 @@ pub fn watch_away(
                     })
                     .cloned()
                     .collect();
+                // A queue only works for a person the hub knows; without one this profile alerts
+                // the direct way, as it always did.
+                let gated = ch.policy.gate && !ch.person.is_empty();
                 // With the line down, wait for it: what arrives meanwhile is alerted once it
-                // is back.
-                if !online {
+                // is back. A queued alert does not wait: its row goes when the person's Telegram
+                // chat decides it or the fallback sends it, and both handle a down line.
+                if !online && !gated {
                     continue;
                 }
                 if let Some(alert) = a.step(&mine, ch.tg_chat.as_deref()) {
-                    // Alerts share the chats' hourly cap; one not sent is tried again next look.
-                    if BUDGET.take(helm_core::now_ms())
+                    if gated {
+                        // One row in the person's queue instead of one message up the line; one
+                        // not queued is offered again next look.
+                        if queue_alert(&db, ch, &alert.text, helm_core::now_ms()) {
+                            a.sent(alert.keys);
+                        }
+                    } else if BUDGET.take(helm_core::now_ms())
                         && line.telegram_notify(&ch.person, &alert.text)
                     {
+                        // Alerts share the chats' hourly cap; one not sent is tried again next look.
                         let (rt2, text, ch2) = (rt.clone(), alert.text.clone(), ch.clone());
                         let _ = tokio::task::spawn_blocking(move || {
                             record_sent(Some(&rt2), &ch2, "Helm, while you were away", &text, None)
@@ -900,11 +1163,113 @@ mod tests {
             }
         }
         assert_eq!(compose("  ", " done "), "A Helm chat: done");
-        let b = Budget::default();
-        for _ in 0..MAX_PER_HOUR {
-            assert!(b.take(0));
+        // Every budget fills its own cap and no more, then opens once the oldest leaves.
+        for cap in [MAX_PER_HOUR, IN_PER_HOUR, OUT_PER_HOUR] {
+            let b = Budget::new(cap);
+            for i in 0..cap {
+                assert!(b.take(i as i64), "cap {cap}: send {}", i + 1);
+            }
+            assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
+            assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
         }
-        assert!(!b.take(HOUR_MS - 1), "full within the hour");
-        assert!(b.take(HOUR_MS), "the oldest left the window");
+    }
+
+    /// One person's channel for these checks, with the queue switch as asked.
+    fn chan(dir: &Path, profile: &str, person: &str, gate: bool) -> Channel {
+        let policy = telegram::PolicyFile {
+            gate,
+            ..Default::default()
+        };
+        Channel {
+            profile_id: profile.into(),
+            person: person.into(),
+            paths: crate::people::telegram_paths(dir, profile),
+            policy,
+            tg_chat: None,
+        }
+    }
+
+    #[test]
+    fn alerts_and_approval_asks_join_the_queue_and_nothing_goes_up_the_line() {
+        use AttentionKind::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        reg.initializer("relay", tg_ledger::init);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        // A line that is up, so any frame that does go up can be seen in `rx`.
+        let (line, mut rx) = LineHandle::detached_for_tests();
+        line.set_online_for_tests();
+
+        // Away: the alert becomes one ledger row and is not offered again.
+        let gated = chan(dir.path(), "p", "pe", true);
+        let mut a = Away::default();
+        assert!(
+            a.step(&[], Some("tg")).is_none(),
+            "going away records what waits"
+        );
+        let alert = a
+            .step(&[row("c1", Unread, "Docs", "Finished a reply")], Some("tg"))
+            .unwrap();
+        assert!(queue_alert(&db, &gated, &alert.text, 100), "queued");
+        a.sent(alert.keys);
+        let rows = db
+            .snapshot(|tx| tg_ledger::rows(tx, "p", &[tg_ledger::State::Pending]))
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the alert is one row, not a message");
+        assert_eq!(rows[0].kind, tg_ledger::Kind::Alert);
+        assert_eq!(rows[0].from_title, "Helm, while you were away");
+        assert!(
+            a.step(&[row("c1", Unread, "Docs", "Finished a reply")], Some("tg"))
+                .is_none(),
+            "the alert went into the queue once"
+        );
+
+        // A fresh approval ask of that person waits there too: its row carries the question and
+        // the buttons.
+        let opts = vec!["Allow".to_owned(), "Deny".to_owned()];
+        assert!(ask_out(
+            &db,
+            std::slice::from_ref(&gated),
+            &line,
+            "pe",
+            "a-1",
+            "Docs needs your approval.",
+            &opts
+        ));
+        let ask_row = db
+            .snapshot(|tx| tg_ledger::by_ask_id(tx, "a-1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(ask_row.kind, tg_ledger::Kind::Approval);
+        assert_eq!(ask_row.options, opts);
+        assert_eq!(ask_row.state, tg_ledger::State::Pending);
+        assert!(rx.try_recv().is_err(), "the gate keeps the phone quiet");
+
+        // Settled before it reached the phone: its row closes quietly and nothing goes up.
+        tell_done(&db, &line, "pe", "a-1", "No longer waiting.");
+        assert_eq!(
+            db.snapshot(|tx| tg_ledger::state_of(tx, &ask_row.id))
+                .unwrap(),
+            Some(tg_ledger::State::Dropped),
+            "the queued row is dropped with its reason"
+        );
+        assert!(rx.try_recv().is_err(), "nothing to take down on the phone");
+
+        // Switch off: exactly today's path — buttons up, and their taking-down too.
+        let off = chan(dir.path(), "q", "qq", false);
+        assert!(ask_out(
+            &db,
+            &[off],
+            &line,
+            "qq",
+            "a-2",
+            "Docs needs your approval.",
+            &opts
+        ));
+        let (_l, frame) = rx.try_recv().unwrap();
+        assert_eq!(frame["type"], "telegram_ask");
+        tell_done(&db, &line, "qq", "a-2", "Answered in Helm.");
+        let (_l, frame) = rx.try_recv().unwrap();
+        assert_eq!(frame["type"], "telegram_ask_done");
     }
 }
