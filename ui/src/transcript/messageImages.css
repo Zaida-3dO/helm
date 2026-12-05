@@ -91,6 +91,35 @@ button.msg-image:hover {
   opacity: 0.7;
 }
 
+/* Click-to-magnify, pointer panning and wheel scaling (imageZoom.ts): the stage clips a
+   magnified picture, and the transform's origin is the fitted box's top left corner so the
+   module's per-axis shifts map straight onto the screen. */
+.image-viewer-stage {
+  overflow: hidden;
+}
+
+/* A fitted picture can be clicked to magnify it; a magnified one clicks back to fit. */
+.image-viewer-zoomable {
+  cursor: zoom-in;
+}
+
+.image-viewer-zoomed {
+  cursor: zoom-out;
+  transform-origin: 0 0;
+}
+
+/* A scale change eases briefly; while the pointer is panning there is no easing, so the view
+   follows the mouse without lagging. Reduced motion drops the ease entirely. */
+.image-viewer-anim {
+  transition: transform 120ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-viewer-anim {
+    transition: none;
+  }
+}
+
 .image-viewer-missing {
   color: var(--secondary);
   font-size: calc(12 * var(--ui-unit, 1px));
