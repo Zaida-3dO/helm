@@ -199,3 +199,8 @@
   color: var(--text-muted);
   font-style: italic;
 }
+
+/* A pin of another person's profile on that PC: listed and openable, but not the viewer's own. */
+.pg-list-row.other-person .pg-list-open {
+  opacity: 0.6;
+}

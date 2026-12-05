@@ -3514,8 +3514,8 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         ("delete", json!({"chatId": "hers"}), None),
         ("delete", json!({"chatId": "mine"}), Some(code::REFUSED)),
         ("delete", json!({"chatId": "shared"}), Some(code::REFUSED)),
-        // A side chat's promote or discard is the owner's too: it shows a hidden chat in
-        // that PC's sidebar, or erases it for good.
+        // Discarding a side chat erases it for good, so it is the owner's alone; promoting one
+        // only shows it in the sidebar, so anyone may, owner or not.
         (
             "side_resolve",
             json!({"chatId": "hers", "action": "discard", "confirmed": true}),
@@ -3528,8 +3528,18 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         ),
         (
             "side_resolve",
-            json!({"chatId": "shared", "action": "promote"}),
+            json!({"chatId": "shared", "action": "discard", "confirmed": true}),
             Some(code::REFUSED),
+        ),
+        (
+            "side_resolve",
+            json!({"chatId": "shared", "action": "promote"}),
+            None,
+        ),
+        (
+            "side_resolve",
+            json!({"chatId": "mine", "action": "promote"}),
+            None,
         ),
         // An action that is neither of the two is refused before anything is asked.
         (
@@ -3587,9 +3597,8 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         assert_eq!(st.projects_created.len(), 1);
         assert_eq!(st.projects_set.len(), 1);
     }
-    // She can hand any chat to a profile or change its sharing, as the PC's own person can;
-    // only the new-chat defaults (they include the default permission mode) stay the PC's own
-    // person's.
+    // She can hand any chat to a profile, change its sharing and set her own new-chat defaults,
+    // as the PC's own person can.
     port.add_chat_of("his", "Pat's", 16, "person-a", &[]);
     for (op, args, ok) in [
         (
@@ -3626,7 +3635,7 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         (
             "defaults_set",
             json!({"chatId": "hers", "model": "opus"}),
-            false,
+            true,
         ),
     ] {
         let got = sam.rpc.call("dev-a", op, args).await;
@@ -3636,9 +3645,15 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         }
     }
     assert_eq!(port.st().profiles_moved.len(), 3);
+    // The defaults she saved are saved for her own profile on that PC, not the PC's person's.
+    assert_eq!(port.st().defaults_saved.as_ref().unwrap()["model"], "opus");
+    assert_eq!(
+        port.st().defaults_people.last().map(String::as_str),
+        Some("person-b")
+    );
 
-    // A card for a change Helm applies itself (settings, pairing, the update folder) can only
-    // be approved by this PC's own person; a plain card is answerable by anyone with the chat.
+    // Every card is answerable by any household person who holds the chat, whether it is a
+    // plain one or a change Helm applies itself (settings, pairing, the update folder).
     for (id, applying) in [("ap1", true), ("ap2", true), ("pl1", false)] {
         port.put_consent(
             "hers",
@@ -3647,12 +3662,11 @@ async fn a_household_member_reads_the_whole_list_and_is_refused_nothing() {
         );
     }
     let decide = |id: &str| json!({"chatId": "hers", "requestId": id, "decision": "allow"});
-    let e = sam
+    assert!(sam
         .rpc
         .call("dev-a", "consent_decide", decide("ap1"))
         .await
-        .unwrap_err();
-    assert_eq!(e.code, code::NOT_ALLOWED);
+        .is_ok());
     assert!(own
         .rpc
         .call("dev-a", "consent_decide", decide("ap2"))
@@ -4535,12 +4549,19 @@ async fn mcp_servers_copy_across_without_their_secrets() {
     for gone in ["topsecret", "envsecret", "lit_", tokpath.as_str()] {
         assert!(!text.contains(gone), "the saved copy must not carry {gone}");
     }
-    // A household member who is not this PC's person may not read its tool servers.
+    // A household member who is not this PC's person reads the same list, secrets blanked.
     let other = Watcher::of(&router, "dev-c", "Phone", true, "person-b", "Bo");
-    let e = other
+    let theirs = other
         .rpc
         .call("dev-a", "mcp_list_get", json!({}))
         .await
-        .unwrap_err();
-    assert_eq!(e.code, code::NOT_ALLOWED);
+        .unwrap();
+    assert_eq!(theirs["servers"].as_array().unwrap().len(), 2);
+    let wire = serde_json::to_string(&theirs).unwrap();
+    assert!(
+        !wire.contains("topsecret-token")
+            && !wire.contains("envsecret")
+            && !wire.contains(&tokpath),
+        "{wire}"
+    );
 }

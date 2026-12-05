@@ -162,7 +162,7 @@ export function deviceOps(api: Api) {
     fileSave: (chatId: string, path: string) => api<{ path: string | null }>('devices_file_save', { chatId, path }).then((r) => r?.path ?? null),
     /** The MCP tool servers set up on another PC, for Settings → MCP's "Copy from another PC":
      *  every secret value, saved secret id and credential-file path is already blanked there.
-     *  That PC answers only its own person; an offline one answers in words. */
+     *  An offline PC answers in words. */
     mcpList: (deviceUid: string) => api<{ servers: McpServer[] }>('devices_mcp_list', { deviceUid }),
     self: () => api<ThisDevice>('device_get', {}),
     rename: (name: string) => api<ThisDevice>('device_rename', { name }),

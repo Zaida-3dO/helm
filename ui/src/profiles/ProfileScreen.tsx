@@ -7,10 +7,10 @@ import { createPortal } from 'react-dom';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { Button, TextInput, useLayer } from '../ui/index.ts';
-import { IconPlus } from '../ui/icons.tsx';
+import { IconGrid, IconPlus } from '../ui/icons.tsx';
 import { ProfileDisc } from './Disc.tsx';
 import { useProfiles } from './hooks.ts';
-import { stepTile, tileCounts } from './model.ts';
+import { allTileCounts, stepTile, tileCounts } from './model.ts';
 import { errorText } from './store.ts';
 
 export interface ProfileScreenProps {
@@ -45,7 +45,7 @@ export function ProfileScreen({ api, bus, onClose, onManage }: ProfileScreenProp
     (active ?? tiles?.[0])?.focus();
   }, [view?.activeId, view?.profiles.length]);
 
-  const choose = (id: string) => {
+  const choose = (id: string | null) => {
     if (busy) return;
     setBusy(true);
     store.ops
@@ -120,6 +120,21 @@ export function ProfileScreen({ api, bus, onClose, onManage }: ProfileScreenProp
             </span>
           </button>
         ))}
+        <button
+          type="button"
+          className="pf-tile pf-tile-all"
+          data-tile=""
+          data-testid="profile-tile-all"
+          aria-current={view.activeId === null ? 'true' : undefined}
+          aria-label={`All profiles, ${allTileCounts(view.profiles)}`}
+          onClick={() => choose(null)}
+        >
+          <span className="pf-tile-plus">
+            <IconGrid size={28} />
+          </span>
+          <span className="pf-tile-name">All profiles</span>
+          <span className="pf-tile-sub">{allTileCounts(view.profiles)}</span>
+        </button>
         {adding ? (
           <form className="pf-tile pf-tile-form" onSubmit={add}>
             <TextInput

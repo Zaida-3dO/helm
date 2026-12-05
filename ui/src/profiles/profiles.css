@@ -135,6 +135,7 @@
   background: var(--att-triage, var(--warning-text));
 }
 
+.pf-tile-all .pf-tile-plus,
 .pf-tile-add .pf-tile-plus {
   width: 72px;
   height: 72px;

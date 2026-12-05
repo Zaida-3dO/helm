@@ -232,12 +232,7 @@ pub trait ChatPort: Send + Sync {
     fn consent(&self, chat_id: String) -> BoxFut<'_, PortResult<Vec<Value>>>;
     /// Answer an Allow card from another device, naming that device for the record. The consent
     /// store decides by compare-and-set: the first answer wins, a second is refused.
-    fn consent_decide(
-        &self,
-        a: ConsentDecideArgs,
-        via: String,
-        household: bool,
-    ) -> BoxFut<'_, PortResult<()>>;
+    fn consent_decide(&self, a: ConsentDecideArgs, via: String) -> BoxFut<'_, PortResult<()>>;
     /// Where a chat's Allow requests stand — id, state and outcome only, pending and recently
     /// decided. A watcher reads this to make a tool row's chip say Allowed or Refused too.
     fn consent_states(&self, chat_id: String) -> BoxFut<'_, PortResult<Vec<Value>>>;
@@ -1065,10 +1060,7 @@ impl Inner {
                     ));
                 }
                 let via = device_via(from);
-                // A change Helm applies itself (settings, pairing, update folder) is for this PC's
-                // own person; another person in the household may answer plain cards only.
-                let household = matches!(asker, Asker::Household { .. });
-                self.port.consent_decide(a, via, household).await?;
+                self.port.consent_decide(a, via).await?;
                 done(json!({}))
             }
             Op::ConsentStates(a) => {
@@ -1236,14 +1228,15 @@ impl Inner {
                 done(Value::Null)
             }
             Op::SideResolve(a) => {
-                // Promoting shows a hidden chat in the sidebar and discarding erases one for
-                // good: like the delete, this is the chat's owner alone.
+                // Promoting only shows a hidden chat in the sidebar, so anyone may. Discarding
+                // erases one for good: like the delete, that is the chat's owner alone.
                 if !matches!(a.action.as_str(), "promote" | "discard") {
                     return Err(WireError::bad_args(
                         "A side chat resolve is promote or discard.",
                     ));
                 }
-                if let Asker::Household { person_id, .. } = asker {
+                if let (Asker::Household { person_id, .. }, "discard") = (asker, a.action.as_str())
+                {
                     let chat = self
                         .port
                         .chat_brief(a.chat_id.clone())
@@ -1253,7 +1246,7 @@ impl Inner {
                     if !subs::owned_by(&chat, person_id) {
                         return Err(WireError::new(
                             code::REFUSED,
-                            "Only the person this chat belongs to can promote or discard it from another PC.",
+                            "Only the person this chat belongs to can discard it from another PC.",
                         ));
                     }
                 }
@@ -1277,11 +1270,8 @@ impl Inner {
                 done(self.port.defaults_get(person, a.chat_id).await?)
             }
             Op::DefaultsSet(a) => {
-                // The new-chat defaults include the default permission mode, which grants
-                // authority: they are this PC's own person's pick.
-                if matches!(asker, Asker::Household { .. }) {
-                    return Err(WireError::not_allowed());
-                }
+                // Only the model, effort and reply length cross the wire, and they are saved
+                // to the asking person's own profile on this PC.
                 let person = from.person_id.clone().unwrap_or_default();
                 done(self.port.defaults_set(person, a).await?)
             }
@@ -1305,12 +1295,8 @@ impl Inner {
             ),
             Op::BlobRead(a) => done(self.port.blob_read(a).await?),
             Op::McpListGet => {
-                // This PC's tool servers are its own person's settings: a household member
-                // may not read them from afar. The answer itself carries no secrets by
-                // construction — every value, saved id and credential path is blanked there.
-                if matches!(asker, Asker::Household { .. }) {
-                    return Err(WireError::not_allowed());
-                }
+                // The answer carries no secrets by construction: every value, saved id and
+                // credential path is blanked there.
                 done(self.port.mcp_list().await?)
             }
             Op::ForwardsReport => done(to_value(&self.tunnels.report().await)?),

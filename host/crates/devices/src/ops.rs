@@ -950,8 +950,8 @@ struct McpListArgs {
 
 /// `devices_mcp_list`: the MCP tool servers set up on one other PC, for Settings → MCP's
 /// "Copy from another PC": `{servers}`, each secret's value, saved secret id and credential-file
-/// path blanked there before it leaves that PC. That PC answers its own person only; a household
-/// member asking gets a refusal in words, as does an offline PC.
+/// path blanked there before it leaves that PC. Any person paired on the hub may ask; an offline PC
+/// answers in words.
 async fn devices_mcp_list(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: McpListArgs =
         serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;

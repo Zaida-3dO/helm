@@ -1,7 +1,7 @@
 //! The household: other people's Helms, reached through the hub.
 //!
 //! Each Helm decides what the people it shares a hub with may see of it. Three switches, all off
-//! until the user turns them on (they are the user's alone; no agent tool changes them):
+//! until a person turns them on (a chat may change them too, with a notice and an Undo):
 //!
 //! | switch | lets household members |
 //! |---|---|

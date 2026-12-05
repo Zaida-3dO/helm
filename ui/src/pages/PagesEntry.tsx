@@ -141,14 +141,14 @@ export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null
         </p>
       )}
       <ul className="pg-list">
-        {merged.rows.map(({ page: p, device }) => {
+        {merged.rows.map(({ page: p, device, otherPerson }) => {
           const icon = device ? null : icons[p.path];
           const localIndex = device ? -1 : localIndexOf.get(p.id) ?? -1;
           const live = localIndex >= 0 && reorder.drag?.from === localIndex;
           return (
           <li
             key={device ? `${device.uid}:${p.id}` : p.id}
-            className={`pg-list-row${live ? ' drag-live' : ''}`}
+            className={`pg-list-row${live ? ' drag-live' : ''}${otherPerson ? ' other-person' : ''}`}
             style={live ? { transform: `translateY(${reorder.drag!.offset}px)` } : undefined}
             data-dragging={live ? 'true' : undefined}
             {...(localIndex >= 0 ? reorder.rowProps(localIndex) : {})}
@@ -157,7 +157,11 @@ export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null
               type="button"
               className="pg-list-open"
               onClick={() => (device ? showRemote(device.uid, p) : show(p))}
-              title={device ? `${p.title}\nOn ${device.name}\n${displayPath(p.path)}` : `${p.title}\n${displayPath(p.path)}`}
+              title={
+                device
+                  ? `${p.title}\nOn ${device.name}${otherPerson ? ", pinned by someone else's profile" : ''}\n${displayPath(p.path)}`
+                  : `${p.title}\n${displayPath(p.path)}`
+              }
               data-testid={device ? 'pages-remote-row' : 'pages-row'}
             >
               <span className="pg-list-icon" data-testid="pages-row-icon" aria-hidden="true">
@@ -167,7 +171,13 @@ export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null
                 <span className="pg-list-title">{p.title}</span>
                 <span className="pg-list-path">
                   {shortPath(p.path)}
-                  {device && <span className="pg-list-on" data-testid="pages-row-on"> · on {device.name}</span>}
+                  {device && (
+                    <span className="pg-list-on" data-testid="pages-row-on">
+                      {' '}
+                      · on {device.name}
+                      {otherPerson ? " · someone else's" : ''}
+                    </span>
+                  )}
                 </span>
               </span>
             </button>
