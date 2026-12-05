@@ -76,7 +76,7 @@ impl Sender for ChatRuntime {
     }
 
     fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
-        helm_chats::rollover::chain_successor(self, old, new)
+        helm_chats::rollover::chain_successor(self, old, new, "schedule", None)
     }
 
     fn holds_live_work(&self, chat_id: &str) -> bool {
@@ -149,8 +149,9 @@ pub(crate) fn closed_without_board(
 /// Start the chat a new-chat run sends into: an idle chat in the project's folder, with the
 /// defaults from Settings, Runtime, on the board over that folder (else the default board),
 /// announced to the sidebar like any new chat. `now` is the tick frame the claim stamped the
-/// receipt with, so the chat it creates always reads as created at or after its own run began —
-/// which is how [`store::run_chats`] tells a run's own chat from an old destination chat.
+/// receipt with, so the chat it creates also reads as created at or after its own run began —
+/// a belt behind the receipt's mark ([`store::finish_in`] sets it), one that pre-mark receipts
+/// from older versions still lean on.
 fn start_chat(
     svc: &SchedulesService,
     project_id: Option<&str>,

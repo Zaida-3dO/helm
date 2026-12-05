@@ -1223,9 +1223,13 @@ pub(crate) fn alert_repair(
             // The fresh chat chains onto the untouched idle one, which archives with it. Older
             // duplicates of the family collapse among themselves under the tidy-up below: only
             // chats not in a stack yet take part, so an already-chained head is left as it is.
-            if let Err(e) =
-                helm_chats::rollover::chain_successor(&c.rt, listed.first().unwrap(), &id)
-            {
+            if let Err(e) = helm_chats::rollover::chain_successor(
+                &c.rt,
+                listed.first().unwrap(),
+                &id,
+                "app",
+                Some(&title),
+            ) {
                 log::warn!("relay: the repair chat was not chained onto its predecessor: {e}");
             }
         }
@@ -1261,7 +1265,9 @@ fn tidy_old_repair_chats(c: &Ctx, title: &str, listed: &[String], keep: &str) {
         return;
     }
     for w in seq.windows(2) {
-        if let Err(e) = helm_chats::rollover::chain_successor(&c.rt, &w[0], &w[1]) {
+        if let Err(e) =
+            helm_chats::rollover::chain_successor(&c.rt, &w[0], &w[1], "app", Some(title))
+        {
             log::warn!("relay: an old repair chat was not chained onto its successor: {e}");
         }
     }
