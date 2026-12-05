@@ -531,6 +531,29 @@ mod tests {
             assert_eq!(r.hits.len(), 1, "{q}: one entry per stack");
             assert_eq!(r.hits[0].chat_id, "stk-3");
         }
+        // Deleting the tail must not split the report in two. The delete removes the session and
+        // clears the forward pointer its predecessor held, so one session of what is left still
+        // reads as the stack's newest — and search reports under the same session the Archived
+        // sidebar entry shows.
+        let refused = db
+            .write(|tx| {
+                tx.execute("UPDATE chats SET archived = 1 WHERE id = 'stk-3'", [])?;
+                Ok::<_, rusqlite::Error>(helm_chats::delete::delete_in_tx(
+                    tx,
+                    "stk-3",
+                    helm_chats::delete::DeleteRule::Archived,
+                    NOW,
+                ))
+            })
+            .unwrap();
+        assert!(refused.is_ok(), "the archived tail deletes");
+        for q in ["speech", "restart"] {
+            let mut a = args(q);
+            a.archived = true;
+            let r = run(&db, &a, NOW).unwrap();
+            assert_eq!(r.hits.len(), 1, "{q}: one entry after the tail was deleted");
+            assert_eq!(r.hits[0].chat_id, "stk-2", "reported under the new tail");
+        }
     }
 
     #[test]

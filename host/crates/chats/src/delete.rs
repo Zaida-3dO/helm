@@ -142,6 +142,16 @@ pub fn delete_in_tx(
             params![rel, now],
         )?;
     }
+    // A session deleted out of a roll-over stack must not leave its predecessor pointing at it:
+    // every reader calls the newest session of a stack the one with no successor, so a dangling
+    // link would hide the rest of the stack (a restored predecessor could then never be chained
+    // onto again). Clear that link in this same transaction. The successor's back-pointer stays
+    // as it is — stack membership rides on `stack_id`, and no reader treats a missing back end
+    // as a broken one.
+    tx.execute(
+        "UPDATE chats SET next_session_id = NULL WHERE next_session_id = ?1",
+        [chat_id],
+    )?;
     tx.execute("DELETE FROM chats WHERE id = ?1", [chat_id])?;
     Ok(Ok(()))
 }
@@ -425,6 +435,59 @@ mod tests {
         assert!(!root.join(format!("thumbs/{id}")).exists());
         assert!(!Path::new(&saved.target).exists());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn deleting_a_session_clears_the_forward_link_its_predecessor_held() {
+        let (_d, db) = temp_db();
+        let (a, b, c) = db
+            .write(|tx| {
+                let a = store::create_chat(tx, "C:/w", None, None, 1)?;
+                let b = store::create_chat(tx, "C:/w", None, None, 2)?;
+                let c = store::create_chat(tx, "C:/w", None, None, 3)?;
+                // A roll-over stack a → b → c: `a` and `b` archived history, `c` put away too.
+                tx.execute(
+                    "UPDATE chats SET stack_id = ?2, next_session_id = ?3 WHERE id = ?1",
+                    params![a, a, b],
+                )?;
+                tx.execute(
+                    "UPDATE chats SET stack_id = ?2, prev_session_id = ?3, next_session_id = ?4 WHERE id = ?1",
+                    params![b, a, a, c],
+                )?;
+                tx.execute(
+                    "UPDATE chats SET stack_id = ?2, prev_session_id = ?3, archived = 1 WHERE id = ?1",
+                    params![c, a, b],
+                )?;
+                Ok::<_, rusqlite::Error>((a, b, c))
+            })
+            .unwrap();
+        let next_of = |id: &str| -> Option<String> {
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT next_session_id FROM chats WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+        };
+        // Deleting the tail: the predecessor must not be left pointing at a chat that is gone.
+        db.write(|tx| delete_in_tx(tx, &c, DeleteRule::Archived, 4))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            next_of(&b),
+            None,
+            "the newest session reads as the tail again"
+        );
+        // And the same for a middle of the stack: with `b` deleted next, `a`'s pointer goes too.
+        db.write(|tx| {
+            tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&b])?;
+            delete_in_tx(tx, &b, DeleteRule::Archived, 5)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(next_of(&a), None);
     }
 
     #[test]
