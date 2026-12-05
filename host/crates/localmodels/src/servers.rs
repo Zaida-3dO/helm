@@ -176,18 +176,45 @@ pub fn ollama_ps(h: &Http, c: &Conn) -> Result<Vec<Resident>, CallError> {
         .unwrap_or_default())
 }
 
-/// A model's own maximum context length, from `model_info`'s `<architecture>.context_length`.
-pub fn ollama_context(h: &Http, c: &Conn, model: &str) -> Option<u64> {
+/// What `/api/show` says about a model that Helm uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// The model's own maximum context length, from `model_info`'s `<architecture>.context_length`.
+    pub context: Option<u64>,
+    /// False only when the server lists what the model can do and chatting is not among it (an
+    /// embedding model lists `embedding` alone). A server that lists nothing, or a model it will
+    /// not describe, counts as able: an unknown is shown, never hidden.
+    pub can_chat: bool,
+}
+
+/// A model's own window and whether it can chat. `None` when the server would not describe it.
+pub fn ollama_show(h: &Http, c: &Conn, model: &str) -> Option<Shown> {
     let r = h
         .post(c, "/api/show", &json!({"model": model}), net::QUICK)
         .ok()
         .and_then(|r| good(r).ok())?;
-    r.json()?
-        .get("model_info")?
-        .as_object()?
-        .iter()
-        .find(|(k, _)| k.ends_with(".context_length"))
-        .and_then(|(_, v)| num(v))
+    Some(read_show(&r.json()?))
+}
+
+fn read_show(v: &Value) -> Shown {
+    let context = v
+        .get("model_info")
+        .and_then(Value::as_object)
+        .and_then(|o| {
+            o.iter()
+                .find(|(k, _)| k.ends_with(".context_length"))
+                .and_then(|(_, v)| num(v))
+        });
+    let can_chat = v
+        .get("capabilities")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+        .is_none_or(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .any(|c| matches!(c, "completion" | "chat"))
+        });
+    Shown { context, can_chat }
 }
 
 /// Make `variant` from `from` with a `num_ctx` window. The weights are shared, so it takes no
@@ -484,6 +511,36 @@ mod tests {
         for plain in ["qwen3:8b", "llama3:latest", "x-helm-foo", "x-helm-0k"] {
             assert!(!is_variant(plain), "{plain}");
             assert_eq!(variant_base(plain), norm(plain));
+        }
+    }
+
+    #[test]
+    fn show_answers_are_read_for_the_window_and_for_chat_ability() {
+        use serde_json::json;
+        for (v, context, can_chat) in [
+            (
+                json!({"model_info": {"qwen3.context_length": 40960}, "capabilities": ["completion", "tools"]}),
+                Some(40_960),
+                true,
+            ),
+            (json!({"capabilities": ["embedding"]}), None, false),
+            (
+                json!({"model_info": {"bert.context_length": 2048}, "capabilities": ["embedding"]}),
+                Some(2_048),
+                false,
+            ),
+            (json!({"capabilities": ["chat"]}), None, true),
+            // Nothing listed, or not a list: unknown, so shown.
+            (json!({"capabilities": []}), None, true),
+            (json!({"capabilities": "embedding"}), None, true),
+            (
+                json!({"model_info": {"x.context_length": 8192}}),
+                Some(8_192),
+                true,
+            ),
+            (json!({}), None, true),
+        ] {
+            assert_eq!(read_show(&v), Shown { context, can_chat }, "{v}");
         }
     }
 

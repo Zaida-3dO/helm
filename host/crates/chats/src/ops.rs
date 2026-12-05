@@ -927,6 +927,7 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .and_then(|rt| rt.local_models())
     {
         cat.local = local.catalogue(a.refresh == Some(true));
+        cat.off_servers = local.off_servers();
     }
     // The effort a new chat starts with is Settings → Runtime's default.
     if let Some(db) = ctx.services.get::<Database>() {

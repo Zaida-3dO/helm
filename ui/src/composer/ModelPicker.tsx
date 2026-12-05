@@ -28,6 +28,8 @@ import { remoteChatOps } from '../api/devices.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { rollOverChat } from '../sidebar/actions.ts';
 import { ConfirmDialog, Segmented, type ConfirmSpec } from '../ui/index.ts';
+import { requestPane } from '../settings/registry.ts';
+import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { useBinding } from '../ui/hooks.ts';
 import { IconChevronDown, IconStar } from '../ui/icons.tsx';
 import { PickerPopover, type PickerOption } from '../ui/Picker.tsx';
@@ -231,7 +233,7 @@ function ModelEffortPicker({
     return source.allowDefaultModel ? withDefaultRow(listed, DEFAULT_MODEL) : listed;
   }, [catalogue, model, source.allowDefaultModel]);
   const options: PickerOption<string>[] = useMemo(
-    () => rows.map((r) => ({ value: r.id, title: r.title, text: `${r.title} ${r.id} ${r.detail}`, subtitle: r.detail, disabled: r.disabled, group: r.group, hint: r.hint })),
+    () => rows.map((r) => ({ value: r.id, title: r.title, text: `${r.title} ${r.id} ${r.detail}`, subtitle: r.detail, disabled: r.disabled, muted: r.opensSettings, group: r.group, hint: r.hint })),
     [rows],
   );
   const current = rows.find((r) => r.id === model);
@@ -283,6 +285,13 @@ function ModelEffortPicker({
 
   const commit = (id: string | undefined, chosenEffort = effortDraft) => {
     const row = rows.find((r) => r.id === id);
+    if (row?.opensSettings) {
+      // A server that is switched off: take the person to where it is turned on, change nothing.
+      close(false);
+      requestPane('localmodels');
+      shell.openDialog(SETTINGS_DIALOG);
+      return;
+    }
     const next = { model: row && !row.disabled ? row.id : model, effort: chosenEffort || effort };
     close();
     const patch = commitPatch({ model, effort }, next);

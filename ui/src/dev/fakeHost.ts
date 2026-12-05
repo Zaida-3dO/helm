@@ -1164,6 +1164,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       source: 'fallback',
       // Empty until the picker or Settings → Local models asks the servers (fake-localmodels.ts).
       local: localModels.catalogue.local(),
+      offServers: localModels.catalogue.off(),
     }),
     tool_stop: () => ({ stopped: true }),
     // Settings → Runtime.

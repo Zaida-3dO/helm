@@ -27,6 +27,7 @@ export type {
   ModelCatalogue,
   MutedKind,
   MutedRow,
+  OffServer,
   RetryState,
   RunSummary as Run,
   SendAction,

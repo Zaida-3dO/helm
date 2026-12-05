@@ -4,14 +4,16 @@
 // Dev builds only.
 
 import { ApiError } from '../api/client.ts';
-import type { LocalModelInfo } from '../api/types.ts';
+import type { LocalModelInfo, OffServer } from '../api/types.ts';
 import type { LocalModelsState, ServerView } from '../settings/localmodels/model.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
 type Server = Omit<ServerView, 'reachable' | 'note'>;
 
 /** What each made-up server lists, and whether it answers. The "office" one never does. */
-const SHELF: Record<string, { answers: boolean; models: Omit<LocalModelInfo, 'server' | 'kind' | 'reachable' | 'startable'>[] }> = {
+/** `embeddingOnly` marks a model its server says cannot chat. */
+type Shelved = Omit<LocalModelInfo, 'server' | 'kind' | 'reachable' | 'startable' | 'hidden'> & { embeddingOnly?: boolean };
+const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
   strata: {
     answers: true,
     models: [
@@ -19,7 +21,14 @@ const SHELF: Record<string, { answers: boolean; models: Omit<LocalModelInfo, 'se
       { id: 'local/strata/qwen3.8-coder-iq3_s', model: 'qwen3.8-coder-iq3_s', name: 'Qwen 3.8 Coder', contextTokens: 131072, loaded: false },
     ],
   },
-  ollama: { answers: true, models: [{ id: 'local/ollama/llama3.2:3b', model: 'llama3.2:3b', name: 'Llama 3.2 3B', contextTokens: 131072, sizeBytes: 2_000_000_000, loaded: false }] },
+  ollama: {
+    answers: true,
+    models: [
+      { id: 'local/ollama/llama3.2:3b', model: 'llama3.2:3b', name: 'Llama 3.2 3B', contextTokens: 131072, sizeBytes: 2_000_000_000, loaded: false },
+      { id: 'local/ollama/qwen3.5:4b', model: 'qwen3.5:4b', name: 'Qwen 3.5 4B', contextTokens: 65536, sizeBytes: 3_400_000_000, loaded: false },
+      { id: 'local/ollama/nomic-embed-text', model: 'nomic-embed-text', name: 'Nomic Embed Text', contextTokens: 8192, sizeBytes: 274_000_000, loaded: false, embeddingOnly: true },
+    ],
+  },
   office: { answers: false, models: [{ id: 'local/office/qwen3:30b-a3b', model: 'qwen3:30b-a3b', name: 'Qwen 3 30B', contextTokens: 40960 }] },
 };
 
@@ -28,6 +37,8 @@ const here = (url: string) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?
 /** The local models as the catalogue holds them: nothing until a refresh has asked the servers. */
 export interface LocalCatalogue {
   local(): LocalModelInfo[];
+  /** The servers that are set up but switched off: the picker names each in one greyed row. */
+  off(): OffServer[];
 }
 
 /** What the graphics-card lock fake (fake-gpu.ts) reads from these settings. */
@@ -49,6 +60,12 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   /** What each model works well up to (tokens), and which model to suggest when a chat outgrows it; both only as the user set them. */
   const comfort = new Map<string, number>();
   const stepUp = new Map<string, string>();
+  /** The hide list, and each model's two scripts (the host ships one for the small Qwen). */
+  let hidden: string[] = [];
+  const scripts = new Map<string, { before: string; after: string }>([['local/ollama/qwen3.5:4b', { before: '# asks the GPU wrapper to make room', after: '# gives the lease back' }]]);
+  const norm = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '');
+  const hiddenBy = (m: Shelved, name: string): 'list' | 'cannot-chat' | undefined =>
+    hidden.some((h) => [m.id, m.model, name].some((n) => norm(n) === norm(h))) ? 'list' : m.embeddingOnly ? 'cannot-chat' : undefined;
   const ranges = {
     chatCapRange: { min: 0, max: 12, default: 3 },
     ollamaContextRange: { min: 8192, max: 262144, default: 65536 },
@@ -68,8 +85,14 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     }),
     ...settings,
     ...ranges,
-    modelNames: allRows().map((m) => ({ id: m.id, model: m.model, server: m.server, defaultName: SHELF[m.id.split('/')[1]!]?.models.find((x) => x.id === m.id)?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}) })),
+    modelNames: allRows().map((m) => {
+      const shelved = SHELF[m.id.split('/')[1]!]?.models.find((x) => x.id === m.id);
+      const by = shelved ? hiddenBy(shelved, m.name) : undefined;
+      return { id: m.id, model: m.model, server: m.server, defaultName: shelved?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}), hidden: by !== undefined, ...(by ? { hiddenBy: by } : {}), beforeScript: scripts.get(m.id)?.before ?? '', afterScript: scripts.get(m.id)?.after ?? '' };
+    }),
     aliasMax: 40,
+    hidden,
+    scriptMax: 4000,
   });
 
   const allRows = (): LocalModelInfo[] => rows();
@@ -78,8 +101,9 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     servers
       .filter((s) => s.enabled)
       .flatMap((s) =>
-        (SHELF[s.id]?.models ?? []).map((m) => ({
+        (SHELF[s.id]?.models ?? []).map(({ embeddingOnly: _embeddingOnly, ...m }) => ({
           ...m,
+          hidden: hiddenBy(SHELF[s.id]!.models.find((x) => x.id === m.id)!, aliases.get(m.id) ?? m.name) !== undefined,
           ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}),
           ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}),
           name: aliases.get(m.id) ?? m.name,
@@ -174,6 +198,21 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
           cached = cached.length ? rows() : cached;
         }
         if (a.gameLiftMinutes !== undefined) settings.gameLiftMinutes = num(a.gameLiftMinutes, ranges.gameLiftRange, 'The wait after a game closes');
+        if (Array.isArray(a.hidden)) {
+          const names = (a.hidden as unknown[]).map((n) => String(n).trim()).filter(Boolean);
+          if (names.length > 64) throw new ApiError('refused', 'At most 64 names can be hidden.');
+          hidden = names.filter((n, i) => names.findIndex((x) => norm(x) === norm(n)) === i);
+          cached = cached.length ? rows() : cached;
+        }
+        if (a.scripts && typeof a.scripts === 'object') {
+          for (const [id, v] of Object.entries(a.scripts as Record<string, { before?: unknown; after?: unknown }>)) {
+            if (!id.startsWith('local/')) throw new ApiError('refused', 'That is not a local model.');
+            const [before, after] = [String(v.before ?? ''), String(v.after ?? '')];
+            if (before.length > 4000 || after.length > 4000) throw new ApiError('refused', 'A script must be text of up to 4000 characters, without control characters other than line breaks.');
+            if (before.trim() || after.trim()) scripts.set(id, { before, after });
+            else scripts.delete(id);
+          }
+        }
         if (typeof a.restartTask === 'string') settings.restartTask = a.restartTask.trim() || undefined;
         if (typeof a.pauseFile === 'string') {
           const f = a.pauseFile.trim();
@@ -215,7 +254,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   return {
     prefixes: ['local_models_', 'local_server_'],
     handler,
-    catalogue: { local: () => cached },
+    catalogue: { local: () => cached, off: () => servers.filter((s) => !s.enabled).map((s) => ({ id: s.id, name: s.name })) },
     gpu: { anyLocal: () => servers.some((s) => s.enabled), liftMinutes: () => settings.gameLiftMinutes, restartTask: () => settings.restartTask },
   };
 }

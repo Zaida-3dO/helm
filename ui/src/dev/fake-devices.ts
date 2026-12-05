@@ -123,6 +123,7 @@ export function remoteFakeCatalogue(deviceUid: string): ModelCatalogue {
     defaultEffort: 'high',
     source: 'fallback',
     local: [],
+    offServers: [],
   } as ModelCatalogue;
 }
 

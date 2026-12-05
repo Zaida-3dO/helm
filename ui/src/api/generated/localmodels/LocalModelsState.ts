@@ -40,6 +40,14 @@ modelNames: Array<ModelNameView>,
  */
 aliasMax: number, 
 /**
+ * Names kept out of every picker (the hide list), as saved.
+ */
+hidden: Array<string>, 
+/**
+ * The longest a model's script may be, in characters.
+ */
+scriptMax: number, 
+/**
  * The range of a model's "works well up to" size (tokens): clearing one falls back to 70%
  * of its window.
  */

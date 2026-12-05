@@ -3,9 +3,15 @@ import type { CatalogueSource } from "./CatalogueSource";
 import type { Harness } from "./Harness";
 import type { LocalModelInfo } from "./LocalModelInfo";
 import type { ModelInfo } from "./ModelInfo";
+import type { OffServer } from "./OffServer";
 
 export type ModelCatalogue = { harness: Harness, models: Array<ModelInfo>, efforts: Array<string>, defaultEffort: string, source: CatalogueSource, 
 /**
  * Models on the local model servers configured in Helm, listed after the Claude models.
  */
-local: Array<LocalModelInfo>, };
+local: Array<LocalModelInfo>, 
+/**
+ * Local model servers that are set up but switched off. They list no models, so the picker
+ * shows one greyed row for each, pointing at Settings.
+ */
+offServers: Array<OffServer>, };

@@ -71,6 +71,21 @@ pub struct ModelNameView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub step_up: Option<String>,
+    /// Kept out of every model picker. It stays listed here.
+    pub hidden: bool,
+    /// Why it is hidden: `list` (on the hide list) or `cannot-chat` (the server says it only
+    /// makes embeddings). Absent when it is not hidden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hidden_by: Option<String>,
+    /// The script run before Helm checks memory for this model; empty means none.
+    pub before_script: String,
+    /// The script run when a turn on this model ends; empty means none.
+    pub after_script: String,
+    /// What the last run of either script said, in a sentence, when one has run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub script_note: Option<String>,
 }
 
 /// The allowed range of a number setting.
@@ -109,6 +124,10 @@ pub struct LocalModelsState {
     pub model_names: Vec<ModelNameView>,
     /// The longest a model's name may be, in characters.
     pub alias_max: u32,
+    /// Names kept out of every picker (the hide list), as saved.
+    pub hidden: Vec<String>,
+    /// The longest a model's script may be, in characters.
+    pub script_max: u32,
     /// The range of a model's "works well up to" size (tokens): clearing one falls back to 70%
     /// of its window.
     pub comfort_range: Range,

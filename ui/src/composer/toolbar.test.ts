@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commitPatch, effortLabel, filterRows, formatContext, isLocalModel, localHint, localModelChoices, localModelName, localServerId, modelRows, shortName, stepEffort, thinkingLabel, triggerLabel, triggerParts, withDefaultRow } from './modelEffort.ts';
+import { catalogueChoices, commitPatch, effortLabel, filterRows, formatContext, isLocalModel, localHint, localModelChoices, localModelName, localServerId, modelRows, shortName, stepEffort, thinkingLabel, triggerLabel, triggerParts, visibleLocal, withDefaultRow } from './modelEffort.ts';
 import { afterTurn, newPick, permissionTooltip, pickedMode, setPickedMode, shownMode } from './permission.ts';
 import { sendLabel } from './keymap.ts';
 import { prettyLocalModelId, prettyModelName } from '../state/localModel.ts';
@@ -18,6 +18,7 @@ const cat: ModelCatalogue = {
   defaultEffort: 'xhigh',
   source: 'fallback',
   local: [],
+  offServers: [],
 };
 
 test('the unified trigger reads "Model · Effort" with friendly effort names', () => {
@@ -60,12 +61,12 @@ test('rows: the catalogue, then the chat model as a disabled row when it is not 
 const localCat: ModelCatalogue = {
   ...cat,
   local: [
-    { id: 'local/strata/qwen-flash', name: 'Qwen Flash', model: 'qwen-flash', server: 'Strata', kind: 'strata', contextTokens: 262144, loaded: true, reachable: true, startable: false },
-    { id: 'local/strata/qwen-coder', name: 'Qwen Coder', model: 'qwen-coder', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: true, startable: false },
+    { id: 'local/strata/qwen-flash', name: 'Qwen Flash', model: 'qwen-flash', server: 'Strata', kind: 'strata', contextTokens: 262144, loaded: true, reachable: true, startable: false, hidden: false },
+    { id: 'local/strata/qwen-coder', name: 'Qwen Coder', model: 'qwen-coder', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: true, startable: false, hidden: false },
     // Down, but Helm can start this Strata: the row stays choosable.
-    { id: 'local/strata/down:14b', name: 'Qwen 14B', model: 'down:14b', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: false, startable: true },
-    { id: 'local/ollama/org/llama:3b', name: 'Llama 3B', model: 'org/llama:3b', server: 'Ollama', kind: 'ollama', contextTokens: 8192, reachable: true, startable: false },
-    { id: 'local/office/big:30b', name: 'Big 30B', model: 'big:30b', server: 'Ollama (office)', kind: 'ollama', reachable: false, startable: false },
+    { id: 'local/strata/down:14b', name: 'Qwen 14B', model: 'down:14b', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: false, startable: true, hidden: false },
+    { id: 'local/ollama/org/llama:3b', name: 'Llama 3B', model: 'org/llama:3b', server: 'Ollama', kind: 'ollama', contextTokens: 8192, reachable: true, startable: false, hidden: false },
+    { id: 'local/office/big:30b', name: 'Big 30B', model: 'big:30b', server: 'Ollama (office)', kind: 'ollama', reachable: false, startable: false, hidden: false },
   ],
 };
 
@@ -213,8 +214,8 @@ test('an alias rides with the default name in the picker and stands alone on the
   const aliased: ModelCatalogue = {
     ...cat,
     local: [
-      { id: 'local/strata/qwen3.8-flash-next-iq3_s', name: 'Jane', model: 'qwen3.8-flash-next-iq3_s', server: 'Strata', kind: 'strata', contextTokens: 262144, reachable: true, startable: false },
-      { id: 'local/strata/qwen3.8-coder-iq3_s', name: 'Qwen 3.8 Coder', model: 'qwen3.8-coder-iq3_s', server: 'Strata', kind: 'strata', reachable: true, startable: false },
+      { id: 'local/strata/qwen3.8-flash-next-iq3_s', name: 'Jane', model: 'qwen3.8-flash-next-iq3_s', server: 'Strata', kind: 'strata', contextTokens: 262144, reachable: true, startable: false, hidden: false },
+      { id: 'local/strata/qwen3.8-coder-iq3_s', name: 'Qwen 3.8 Coder', model: 'qwen3.8-coder-iq3_s', server: 'Strata', kind: 'strata', reachable: true, startable: false, hidden: false },
     ],
   };
   const rows = modelRows(aliased, null);
@@ -253,4 +254,37 @@ test('model display names: the settings alias first, else the name made from the
   invalidateLocalLabels();
   assert.equal(modelDisplayName('local/ollama/llama3.2:latest'), 'Llama 3.2', 'an invalidation still leaves the short-name fallback');
   assert.equal(modelDisplayName('local/strata/qwen3.8-flash-next-iq3_s'), 'Qwen 3.8', 'and with it the alias is gone until the settings are read again');
+});
+
+test('hidden models and switched-off servers: one rule for every picker', () => {
+  const row = (id: string, hidden: boolean) => ({ id: `local/ollama/${id}`, name: id, model: id, server: 'Ollama', kind: 'ollama' as const, reachable: true, startable: false, hidden });
+  const withHidden: ModelCatalogue = {
+    ...cat,
+    local: [row('qwen3.5:4b', false), row('nomic-embed-text', true), row('llama3.2:3b', false)],
+    offServers: [{ id: 'lab', name: 'Lab' }],
+  };
+  // The chat's list: hidden rows are left out, each switched-off server is one greyed row that opens Settings.
+  const rows = modelRows(withHidden, 'opus');
+  assert.deepEqual(rows.filter((r) => r.group === 'Local').map((r) => [r.id, !!r.opensSettings]), [
+    ['local/ollama/qwen3.5:4b', false],
+    ['local/ollama/llama3.2:3b', false],
+    ['local-off/lab', true],
+  ]);
+  assert.equal(rows.at(-1)!.title, 'Lab is off');
+  assert.match(rows.at(-1)!.hint ?? '', /Settings → Local models/);
+  // A chat already on a hidden model keeps seeing it, so its choice never vanishes.
+  assert.equal(modelRows(withHidden, 'local/ollama/nomic-embed-text').some((r) => r.id === 'local/ollama/nomic-embed-text'), true);
+  // The plain lists (speaker, voice, Telegram, new-chat default) read the same catalogue the same way:
+  // the same visible models, and the off server greyed and not choosable.
+  const choices = catalogueChoices(withHidden);
+  assert.deepEqual(choices.filter((c) => c.id.startsWith('local')).map((c) => [c.id, !!c.disabled]), [
+    ['local/ollama/qwen3.5:4b', false],
+    ['local/ollama/llama3.2:3b', false],
+    ['local-off/lab', true],
+  ]);
+  assert.deepEqual(visibleLocal(withHidden.local).map((m) => m.model), ['qwen3.5:4b', 'llama3.2:3b']);
+  assert.deepEqual(visibleLocal(withHidden.local, 'local/ollama/nomic-embed-text').map((m) => m.model), ['qwen3.5:4b', 'nomic-embed-text', 'llama3.2:3b']);
+  // A host that does not know the field (an older one on another PC) hides nothing and names no off servers.
+  const old = { ...withHidden, offServers: undefined, local: withHidden.local.map(({ hidden: _hidden, ...m }) => m as never) } as unknown as ModelCatalogue;
+  assert.equal(modelRows(old, 'opus').filter((r) => r.group === 'Local').length, 3);
 });

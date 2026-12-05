@@ -33,4 +33,25 @@ comfortTokens?: number,
  * The other local model suggested when a chat outgrows this one, as its id; absent means no
  * suggestion.
  */
-stepUp?: string, };
+stepUp?: string, 
+/**
+ * Kept out of every model picker. It stays listed here.
+ */
+hidden: boolean, 
+/**
+ * Why it is hidden: `list` (on the hide list) or `cannot-chat` (the server says it only
+ * makes embeddings). Absent when it is not hidden.
+ */
+hiddenBy?: string, 
+/**
+ * The script run before Helm checks memory for this model; empty means none.
+ */
+beforeScript: string, 
+/**
+ * The script run when a turn on this model ends; empty means none.
+ */
+afterScript: string, 
+/**
+ * What the last run of either script said, in a sentence, when one has run.
+ */
+scriptNote?: string, };

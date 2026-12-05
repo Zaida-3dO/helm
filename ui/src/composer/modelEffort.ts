@@ -1,6 +1,6 @@
 // The unified model and effort picker's pure parts.
 
-import type { LocalModelInfo, ModelCatalogue } from '../api/types.ts';
+import type { LocalModelInfo, ModelCatalogue, OffServer } from '../api/types.ts';
 import { prettyModelName } from '../state/localModel.ts';
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -108,6 +108,9 @@ export interface ModelRow {
   group?: 'Claude' | 'Local';
   /** Why the row is disabled, shown as its tooltip. */
   hint?: string;
+  /** A greyed row that can still be clicked: it opens the Local models settings, where the
+   * server it names can be turned on. It is never chosen as the model. */
+  opensSettings?: boolean;
 }
 
 /**
@@ -148,9 +151,46 @@ function localRow(m: LocalModelInfo): ModelRow {
   };
 }
 
+/** What a server that is switched off says, in every list: one row for the server, no models. */
+export const OFF_HINT = 'Turn it on in Settings → Local models';
+
+function offRow(s: OffServer): ModelRow {
+  return { id: `local-off/${s.id}`, title: `${s.name} is off`, name: s.name, detail: OFF_HINT, disabled: false, hint: OFF_HINT, group: 'Local', opensSettings: true };
+}
+
+/**
+ * The local models every model list offers: the ones not hidden (a model on the hide list, or one
+ * its server says cannot chat), plus `keep`, the model a chat or a setting already holds, which
+ * stays listed so the choice never vanishes. One place decides it, for every picker.
+ */
+export function visibleLocal(local: readonly LocalModelInfo[] | undefined, keep?: string | null): LocalModelInfo[] {
+  return (local ?? []).filter((m) => !m.hidden || m.id === keep);
+}
+
 /** The local models as `{id, name, description}` choices, for a plain model list (Settings → Runtime's new-chat model). */
-export function localModelChoices(local: readonly LocalModelInfo[] | undefined): { id: string; name: string; description: string }[] {
-  return (local ?? []).map((m) => ({ id: m.id, name: m.name, description: localRow(m).detail }));
+export function localModelChoices(local: readonly LocalModelInfo[] | undefined, keep?: string | null): { id: string; name: string; description: string }[] {
+  return visibleLocal(local, keep).map((m) => ({ id: m.id, name: m.name, description: localRow(m).detail }));
+}
+
+export interface ModelChoice {
+  id: string;
+  name: string;
+  description?: string;
+  /** Greyed and not choosable, with the reason as `description`. */
+  disabled?: boolean;
+}
+
+/**
+ * Every model a plain list offers (the speaker, voice and Telegram settings): Claude's models,
+ * then the visible local ones, then one greyed line per local server that is switched off. The
+ * composer's picker reads the same catalogue the same way (`modelRows`).
+ */
+export function catalogueChoices(c: { models: readonly { id: string; name: string; description?: string }[]; local?: readonly LocalModelInfo[]; offServers?: readonly OffServer[] }, keep?: string | null): ModelChoice[] {
+  return [
+    ...c.models.map((m) => ({ id: m.id, name: m.name, description: m.description })),
+    ...localModelChoices(c.local, keep),
+    ...(c.offServers ?? []).map((s) => ({ id: `local-off/${s.id}`, name: `${s.name} is off`, description: OFF_HINT, disabled: true })),
+  ];
 }
 
 /**
@@ -169,7 +209,8 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
     disabled: false,
     group: 'Claude',
   }));
-  const local = (catalogue?.local ?? []).map(localRow);
+  const local = visibleLocal(catalogue?.local, current).map(localRow);
+  local.push(...(catalogue?.offServers ?? []).map(offRow));
   if (current && ![...claude, ...local].some((r) => r.id === current)) {
     // A local model not listed (yet: the servers are only asked when the picker opens) reads as the
     // short name made from its id, never as the raw id.

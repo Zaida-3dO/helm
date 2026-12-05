@@ -4,10 +4,10 @@
 // through the host's speaker ops; the hub line is set above it in the same pane.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { LocalModelInfo } from '../../api/types.ts';
+import type { LocalModelInfo, OffServer } from '../../api/types.ts';
 import type { ProjectNode } from '../../api/generated/projects/ProjectNode.ts';
 import { hubOps, type SpeakerSettings } from '../../api/hub.ts';
-import { localModelChoices } from '../../composer/modelEffort.ts';
+import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, SettingRow, TextArea } from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
@@ -51,13 +51,13 @@ function errorText(e: unknown): string {
 }
 
 /** The app default first, then the model list; a saved model the list lacks still shows. */
-function modelChoices(models: { id: string; name: string; description?: string }[], saved: string): Choice[] {
+function modelChoices(models: ModelChoice[], saved: string): Choice[] {
   const out: Choice[] = [
     { value: '', title: 'App default', subtitle: 'The same model any other new chat starts with' },
   ];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
-    out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined });
+    out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined, ...(m.disabled ? { disabled: true } : {}) });
   }
   if (saved && !out.some((o) => o.value === saved)) out.push({ value: saved, title: saved });
   return out;
@@ -90,7 +90,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
   const [quickRoll, setQuickRoll] = useState('');
   const [deepRoll, setDeepRoll] = useState('');
   const [leanPrompt, setLeanPrompt] = useState('');
-  const [models, setModels] = useState<{ id: string; name: string; description?: string }[]>([]);
+  const [models, setModels] = useState<ModelChoice[]>([]);
   const [boards, setBoards] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -113,8 +113,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
         .catch((e: unknown) => live && setError(errorText(e)));
     read();
     void shell
-      .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[] }>('model_catalogue', { harness: 'claude' })
-      .then((c) => live && setModels([...c.models, ...localModelChoices(c.local)]))
+      .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
+      .then((c) => live && setModels(catalogueChoices(c)))
       .catch(() => undefined);
     void shell
       .api<ProjectNode[]>('project_list', {})

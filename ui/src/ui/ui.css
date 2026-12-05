@@ -702,6 +702,7 @@ button.ui-chip-main:hover {
 .ui-picker-option.extra .ui-picker-title {
   color: var(--accent);
 }
+.ui-picker-option.muted,
 .ui-picker-option[aria-disabled='true'] {
   opacity: 0.38;
   cursor: var(--cursor-default);

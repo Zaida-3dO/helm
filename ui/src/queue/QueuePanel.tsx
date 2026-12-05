@@ -15,6 +15,7 @@ import type { EventBus } from '../api/events.ts';
 import { chatOps } from '../api/ops.ts';
 import type { QueueStore } from './store.ts';
 import { BuildQueueStore } from './store.ts';
+import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
 import { actionsFor, activeLine, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
 import { Button, Dialog, dropBefore, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
@@ -364,7 +365,7 @@ function BuildQueueTab({
             {(catalogue?.models ?? []).map((m) => (
               <option key={m.id} value={m.id}>{m.name}</option>
             ))}
-            {(catalogue?.local ?? []).map((m) => (
+            {visibleLocal(catalogue?.local).map((m) => (
               <option key={m.id} value={m.id}>{`${m.server}: ${m.name}`}</option>
             ))}
           </select>

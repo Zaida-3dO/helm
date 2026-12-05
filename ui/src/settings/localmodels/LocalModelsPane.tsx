@@ -16,16 +16,21 @@ import {
   COMPARE_OPTIONS,
   draftProblem,
   gamesProblem,
+  hide,
+  hiddenText,
   newDraft,
   parseGames,
+  parseNames,
   rangeText,
   reachText,
   sameDrafts,
+  show,
   stepUpOptions,
   TOOLS_OPTIONS,
   toDraft,
   type CompareModel,
   type LocalModelsState,
+  type ModelNameView,
   type Range,
   type ServerDraft,
   type TestResult,
@@ -49,6 +54,7 @@ export function LocalModelsPane() {
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gamesText, setGamesText] = useState<string | null>(null);
+  const [hiddenDraft, setHiddenDraft] = useState<string | null>(null);
   const lock = useLockView();
   const gpu = useGpuActions(lock.view, lock.set);
 
@@ -356,6 +362,61 @@ export function LocalModelsPane() {
         ))}
       </section>
 
+      <section className="lm-section" data-testid="localmodels-visibility">
+        <h3>Hidden models</h3>
+        <p className="lm-help">
+          Models kept out of every model picker: the chat's, and the speaker, voice and Telegram settings. A hidden model stays listed here, and a chat already on it keeps working. A model its server says only makes embeddings is hidden on its own; memory search still uses it.
+        </p>
+        {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
+        {(s?.modelNames ?? []).map((m) => (
+          <SettingRow key={m.id} testId={`localmodels-hide-${m.id}`} title={m.model} description={[m.server, hiddenText(m)].filter(Boolean).join(' · ')}>
+            {m.hiddenBy !== 'cannot-chat' && (
+              <Button
+                variant="secondary"
+                data-testid={`localmodels-hide-${m.id}-toggle`}
+                disabled={!s || busy}
+                onClick={() => s && void saveSettings({ hidden: m.hidden ? show(s.hidden, m) : hide(s.hidden, m) })}
+              >
+                {m.hidden ? 'Show' : 'Hide'}
+              </Button>
+            )}
+          </SettingRow>
+        ))}
+        <SettingRow testId="localmodels-hidden-row" title="Names to hide" description="One per line: a model's name as its server gives it, or the name you gave it. Saved when you leave the box.">
+          <TextArea
+            className="lm-games"
+            rows={3}
+            spellCheck={false}
+            placeholder="model-name"
+            aria-label="Names to hide"
+            data-testid="localmodels-hidden"
+            disabled={!s || busy}
+            value={hiddenDraft ?? (s?.hidden ?? []).join('\n')}
+            onChange={(e) => setHiddenDraft(e.target.value)}
+            onBlur={() => {
+              if (hiddenDraft === null || !s) return;
+              const names = parseNames(hiddenDraft);
+              setHiddenDraft(null);
+              if (names.join('\n') !== s.hidden.join('\n')) void saveSettings({ hidden: names });
+            }}
+          />
+        </SettingRow>
+      </section>
+
+      <section className="lm-section" data-testid="localmodels-scripts">
+        <h3>Scripts</h3>
+        <p className="lm-help">
+          An optional script for a model, in PowerShell. The first runs before each message to that model, ahead of Helm's own memory check: use it to make room on the card. The second runs when a turn on the model ends. The model's name is in HELM_LOCAL_MODEL and its server in HELM_LOCAL_SERVER. A script that fails or takes over 90 seconds only shows a notice and the chat carries on. A chat that changes a script needs your approval, since it runs a program.
+        </p>
+        <p className="lm-help">
+          The Qwen 3.5 4B script asks the GPU wrapper for a lease while the big Qwen server is loaded. A lease can cut a request the big server is working on, takes about 9 seconds to free the space, and the big server grows back to about 96% of its size afterwards (once only 71%).
+        </p>
+        {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
+        {(s?.modelNames ?? []).map((m) => (
+          <ScriptRow key={m.id} m={m} max={s?.scriptMax} busy={busy || !s} onSave={(before, after) => void saveSettings({ scripts: { [m.id]: { before, after } } })} />
+        ))}
+      </section>
+
       <section className="lm-section" data-testid="localmodels-fit">
         <h3>When a chat outgrows its model</h3>
         <p className="lm-help">
@@ -552,6 +613,50 @@ export function LocalModelsPane() {
         </div>
       )}
     </div>
+  );
+}
+
+/** One model's two scripts, each saved when its box is left; two empty ones clear the model's. */
+function ScriptRow({
+  m,
+  max,
+  busy,
+  onSave,
+}: {
+  m: ModelNameView;
+  max: number | undefined;
+  busy: boolean;
+  onSave: (before: string, after: string) => void;
+}) {
+  const [draft, setDraft] = useState<{ before?: string; after?: string }>({});
+  const commit = () => {
+    const before = draft.before ?? m.beforeScript;
+    const after = draft.after ?? m.afterScript;
+    setDraft({});
+    if (before !== m.beforeScript || after !== m.afterScript) onSave(before, after);
+  };
+  const box = (which: 'before' | 'after', label: string) => (
+    <TextArea
+      className="lm-script"
+      rows={2}
+      spellCheck={false}
+      placeholder={label}
+      aria-label={`${label} for ${m.model}`}
+      data-testid={`localmodels-script-${m.id}-${which}`}
+      maxLength={max}
+      disabled={busy}
+      value={draft[which] ?? (which === 'before' ? m.beforeScript : m.afterScript)}
+      onChange={(e) => setDraft((d) => ({ ...d, [which]: e.target.value }))}
+      onBlur={commit}
+    />
+  );
+  return (
+    <SettingRow testId={`localmodels-script-${m.id}`} title={m.model} description={[m.server, m.scriptNote].filter(Boolean).join(' · ')}>
+      <div className="lm-scripts">
+        {box('before', 'Before the first message')}
+        {box('after', 'When finished')}
+      </div>
+    </SettingRow>
   );
 }
 
