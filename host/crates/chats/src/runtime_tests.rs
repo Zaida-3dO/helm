@@ -8493,7 +8493,7 @@ struct FakeLocal {
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// What the one preparation that waited at the gate answers, whatever `outcome` says by then.
     held_outcome: Mutex<Option<Result<String, String>>>,
-    finished: Mutex<Vec<(String, String)>>,
+    finished: Mutex<Vec<(String, String, String)>>,
     refreshed: Mutex<Vec<bool>>,
     queue: Mutex<Option<crate::local::QueueInfo>>,
 }
@@ -8530,11 +8530,11 @@ impl crate::local::LocalModels for FakeLocal {
         self.outcome.lock().unwrap().clone()
     }
 
-    fn finished(&self, server_id: &str, model: &str) {
+    fn finished(&self, chat_id: &str, server_id: &str, model: &str) {
         self.finished
             .lock()
             .unwrap()
-            .push((server_id.into(), model.into()));
+            .push((chat_id.into(), server_id.into(), model.into()));
     }
 
     fn queue(&self, _server_id: &str) -> Option<crate::local::QueueInfo> {
@@ -8757,7 +8757,11 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .await;
     assert_eq!(
         *local.finished.lock().unwrap(),
-        [("ollama".to_owned(), "qwen3:8b-helm-64k".to_owned())]
+        [(
+            chat.to_string(),
+            "ollama".to_owned(),
+            "qwen3:8b-helm-64k".to_owned()
+        )]
     );
     let turns = local.turns.lock().unwrap().clone();
     assert_eq!(

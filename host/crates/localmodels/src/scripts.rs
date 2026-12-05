@@ -1,11 +1,12 @@
-//! The scripts a model may have: one run before Helm checks memory for it, one when a turn on it
-//! ends.
+//! The scripts a model may have: one run before Helm checks memory for a model that has to be
+//! loaded, one when the last chat working on it finishes a turn.
 //!
 //! A script is a few lines of the platform's own shell (PowerShell on Windows, `sh` elsewhere),
 //! typed in Settings > Local models. Helm runs it with no window, a time limit and the model's
-//! name in `HELM_LOCAL_MODEL`, its server's id in `HELM_LOCAL_SERVER` and the server's address in
-//! `HELM_LOCAL_SERVER_URL`; the environment it starts from has Helm's own secrets taken out. It
-//! never gets a server's key.
+//! name in `HELM_LOCAL_MODEL`, its server's id in `HELM_LOCAL_SERVER`, the server's address in
+//! `HELM_LOCAL_SERVER_URL`, the phase (`before` or `after`) in `HELM_LOCAL_PHASE` and the chat
+//! that caused the run in `HELM_LOCAL_CHAT`; the environment it starts from has Helm's own
+//! secrets taken out. It never gets a server's key.
 //!
 //! A script can only help: when it fails or runs out of time, the chat carries on and Helm's own
 //! memory check does what it always does. Running a program is why a chat only stages a change

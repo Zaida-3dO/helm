@@ -90,16 +90,13 @@ fn sql(e: rusqlite::Error) -> String {
 fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, String> {
     let v = if value.is_null() {
         if key == SCRIPTS {
-            // Back to what Helm ships: every script cleared, then the example put back.
-            let mut all: serde_json::Map<String, Value> = cur
-                .scripts
-                .keys()
-                .map(|id| (id.clone(), json!({"before": "", "after": ""})))
-                .collect();
-            for (id, one) in &LocalSettings::default().scripts {
-                all.insert(id.clone(), json!(one));
-            }
-            Value::Object(all)
+            // Back to the default, which is no script at all: every script cleared.
+            Value::Object(
+                cur.scripts
+                    .keys()
+                    .map(|id| (id.clone(), json!({"before": "", "after": ""})))
+                    .collect(),
+            )
         } else if key == ENABLED {
             json!(settings::enabled_map(&LocalSettings {
                 servers: cur
@@ -372,7 +369,7 @@ impl SettingsExtension for LocalKeys {
                 "merge": true,
                 "valueType": "object",
                 "default": d.scripts,
-                "about": format!("{PAGE}, Scripts: per model id (local/<server>/<model>), {{before, after}} text for PowerShell: `before` runs ahead of Helm's own memory check at every turn on that model, `after` when a turn ends. A script that fails or runs out of time (90 seconds) only shows a notice; the chat carries on and Helm checks memory itself. Because a script runs a program, a change is staged with app_stage_settings for the user to approve. Send only the models to change; two empty scripts clear a model's. Helm ships one for the small Qwen on Ollama that asks the GPU wrapper to make room."),
+                "about": format!("{PAGE}, Scripts: per model id (local/<server>/<model>), {{before, after}} text for PowerShell: `before` runs ahead of Helm's own memory check when a turn needs the model loaded (not when it already is), `after` when the last chat working on the model finishes a turn; both get the chat's id in HELM_LOCAL_CHAT. A script that fails or runs out of time (90 seconds) only shows a notice; the chat carries on and Helm checks memory itself. Because a script runs a program, a change is staged with app_stage_settings for the user to approve. Send only the models to change; two empty scripts clear a model's. No model has a script until one is set."),
             })),
             GAMES => Some(json!({
                 "type": "array",
@@ -574,14 +571,14 @@ mod tests {
         assert!(apply(HIDDEN, json!("llama3")).unwrap_err().contains("list"));
         assert!(apply(HIDDEN, json!([1])).unwrap_err().contains("list"));
         assert_eq!(apply(HIDDEN, Value::Null).unwrap().1, json!([]));
-        let shipped = read(SCRIPTS);
-        assert_eq!(shipped.as_object().unwrap().len(), 1);
+        let none = read(SCRIPTS);
+        assert_eq!(none, json!({}), "no model has a script until one is set");
         let (before, after) = apply(
             SCRIPTS,
             json!({"local/ollama/llama3:latest": {"before": "echo hi"}}),
         )
         .unwrap();
-        assert_eq!((&before, after.as_object().unwrap().len()), (&shipped, 2));
+        assert_eq!((&before, after.as_object().unwrap().len()), (&none, 1));
         assert_eq!(after["local/ollama/llama3:latest"]["before"], "echo hi");
         assert!(apply(SCRIPTS, json!(["x"]))
             .unwrap_err()
@@ -589,8 +586,8 @@ mod tests {
         assert!(apply(SCRIPTS, json!({"llama3": {"before": "x"}}))
             .unwrap_err()
             .contains("not a local model"));
-        // null puts back what Helm ships and nothing else.
-        assert_eq!(apply(SCRIPTS, Value::Null).unwrap().1, shipped);
+        // null clears every script.
+        assert_eq!(apply(SCRIPTS, Value::Null).unwrap().1, none);
         assert!(
             helm_hosttools::settings_allow::reason(SCRIPTS).is_some(),
             "a script runs a program, so a chat stages it"

@@ -188,8 +188,9 @@ pub trait LocalModels: Send + Sync {
     /// sentence for the chat, and no turn is started.
     fn prepare(&self, turn: &LocalTurn, progress: &dyn Fn(&str)) -> Result<String, String>;
 
-    /// A turn on `model` (the name the worker used) ended. Quick; slow work goes on another thread.
-    fn finished(&self, server_id: &str, model: &str);
+    /// A turn of chat `chat_id` on `model` (the name the worker used) ended. Quick; slow work goes
+    /// on another thread.
+    fn finished(&self, chat_id: &str, server_id: &str, model: &str);
 
     /// The models on the servers as last seen. With `refresh`, asks the servers first.
     fn catalogue(&self, refresh: bool) -> Vec<LocalModelInfo>;

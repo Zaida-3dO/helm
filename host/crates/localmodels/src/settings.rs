@@ -54,8 +54,6 @@ pub const MAX_HIDDEN: usize = 64;
 pub const MAX_SCRIPTS: usize = 32;
 pub const MAX_SCRIPT: usize = 4_000;
 
-/// The model the shipped example script is for.
-pub const EXAMPLE_SCRIPT_MODEL: &str = "local/ollama/qwen3.5:4b";
 pub const MAX_ALIAS: usize = 40;
 /// The longest a model id may be, as a key of the names.
 const MAX_MODEL_ID: usize = 300;
@@ -178,8 +176,8 @@ pub struct LocalSettings {
     /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
     #[serde(default)]
     pub hidden: Vec<String>,
-    /// A script to run before Helm checks memory for a model, and one when a turn on it ends,
-    /// by model id. Empty means none. Running a program is why a chat only stages a change.
+    /// A script to run before Helm checks memory for a model that has to be loaded, and one when
+    /// the last chat working on it finishes a turn, by model id. Empty means none. Running a program is why a chat only stages a change.
     #[serde(default)]
     pub scripts: BTreeMap<String, ModelScripts>,
     /// Minutes after the last listed game closes before local models come back.
@@ -199,7 +197,7 @@ pub struct ModelScripts {
     /// Run before Helm's own memory check, when a chat's turn needs the model loaded.
     #[serde(default)]
     pub before: String,
-    /// Run when a turn on the model has ended.
+    /// Run when the last chat working on the model has finished a turn.
     #[serde(default)]
     pub after: String,
 }
@@ -264,64 +262,10 @@ impl Default for LocalSettings {
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
             hidden: Vec::new(),
-            scripts: example_scripts(),
+            scripts: BTreeMap::new(),
         }
     }
 }
-
-/// The one script Helm ships: for the small Qwen on Ollama, which shares the card with a big
-/// model server. It is an ordinary value, editable and clearable like any other.
-fn example_scripts() -> BTreeMap<String, ModelScripts> {
-    BTreeMap::from([(
-        EXAMPLE_SCRIPT_MODEL.to_owned(),
-        ModelScripts {
-            before: EXAMPLE_BEFORE.to_owned(),
-            after: EXAMPLE_AFTER.to_owned(),
-        },
-    )])
-}
-
-/// Asks the GPU wrapper (a small program that lends out graphics memory in leases) to make room
-/// for the small model while the big one is loaded. Does nothing, and says nothing, when the
-/// wrapper is not installed here or the big server has nothing loaded. The wrapper's token is
-/// read from its own file by the script and never printed.
-///
-/// Known costs of asking: a lease can cut a request the big server is working on, making room
-/// takes about 9 seconds, and when the lease ends the big server grows back to about 96% of its
-/// earlier size (once only 71%).
-const EXAMPLE_BEFORE: &str = r#"$ErrorActionPreference = 'Stop'
-# Make room for the small model: ask the GPU wrapper for a lease, but only when it is here and
-# the big model server has a model loaded. A lease can cut a request the big server is working
-# on, takes about 9 seconds to free the space, and the big server grows back to about 96% of its
-# size afterwards (once only 71%).
-$wrapper = 'http://127.0.0.1:18970'
-$tokenFile = if ($env:GPU_WRAPPER_TOKEN_FILE) { $env:GPU_WRAPPER_TOKEN_FILE } else { Join-Path $env:USERPROFILE 'Documents\Coding\gpu-wrapper\secrets\wrapper.token' }
-if (-not (Test-Path $tokenFile)) { exit 0 }
-try { Invoke-RestMethod "$wrapper/health" -TimeoutSec 2 | Out-Null } catch { exit 0 }
-try { $big = Invoke-RestMethod 'http://127.0.0.1:18731/health' -TimeoutSec 2 } catch { exit 0 }
-if (-not $big.loaded) { exit 0 }
-$headers = @{ Authorization = 'Bearer ' + (Get-Content -Raw $tokenFile).Trim() }
-$body = @{ holder = 'helm:chat'; want = @('llm4b'); ttl_s = 900; priority = 'now'; wait_s = 20 } | ConvertTo-Json
-$lease = Invoke-RestMethod -Method Post -Uri "$wrapper/v1/leases" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 40
-Set-Content -Path (Join-Path $env:TEMP 'helm-gpu-lease.txt') -Value $lease.lease_id
-for ($i = 0; $i -lt 3 -and $lease.state -notin @('ready', 'degraded', 'failed'); $i++) {
-  $lease = Invoke-RestMethod -Uri "$wrapper/v1/leases/$($lease.lease_id)?wait_s=20" -Headers $headers -TimeoutSec 40
-}
-if ($lease.state -eq 'failed') { throw "the GPU wrapper could not make room: $($lease.reason)" }
-"#;
-
-/// Gives the lease back, so the big server can grow again.
-const EXAMPLE_AFTER: &str = r#"$ErrorActionPreference = 'Stop'
-# Give the lease back so the big server can grow again.
-$file = Join-Path $env:TEMP 'helm-gpu-lease.txt'
-if (-not (Test-Path $file)) { exit 0 }
-$tokenFile = if ($env:GPU_WRAPPER_TOKEN_FILE) { $env:GPU_WRAPPER_TOKEN_FILE } else { Join-Path $env:USERPROFILE 'Documents\Coding\gpu-wrapper\secrets\wrapper.token' }
-if (-not (Test-Path $tokenFile)) { exit 0 }
-$headers = @{ Authorization = 'Bearer ' + (Get-Content -Raw $tokenFile).Trim() }
-$id = (Get-Content -Raw $file).Trim()
-Remove-Item $file
-try { Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:18970/v1/leases/$id" -Headers $headers -TimeoutSec 10 | Out-Null } catch { }
-"#;
 
 // ---- the address rule -----------------------------------------------------------------------
 
@@ -681,7 +625,6 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
         s.hidden.truncate(MAX_HIDDEN);
     }
     if let Some(map) = o.get("scripts").and_then(Value::as_object) {
-        // Present means the user's own: a cleared example stays cleared.
         s.scripts = map
             .iter()
             .filter_map(|(k, v)| {
@@ -1680,24 +1623,19 @@ mod tests {
         db.write(|tx| store(tx, &s)).unwrap();
         assert_eq!(db.snapshot(load).unwrap(), s);
 
-        // The hide list and the scripts: a record from before they existed gets the shipped
-        // example script and an empty list; a stored list is the user's own, so a cleared example
-        // stays cleared; bad names and scripts drop.
+        // The hide list and the scripts: a record from before they existed gets an empty list and
+        // no scripts; bad names and scripts drop.
         let one = |before: &str, after: &str| ModelScripts {
             before: before.to_owned(),
             after: after.to_owned(),
         };
-        let shipped = BTreeMap::from([(
-            EXAMPLE_SCRIPT_MODEL.to_owned(),
-            one(EXAMPLE_BEFORE, EXAMPLE_AFTER),
-        )]);
         for (stored, hidden, scripts) in [
-            (json!({}), vec![], shipped.clone()),
+            (json!({}), vec![], BTreeMap::new()),
             (json!({"scripts": {}}), vec![], BTreeMap::new()),
             (
                 json!({"hidden": ["Nomic-Embed-Text", " nomic-embed-text:latest ", "", "a\nb", 5, "llama3"]}),
                 vec!["Nomic-Embed-Text", "llama3"],
-                shipped,
+                BTreeMap::new(),
             ),
             (
                 json!({"scripts": {

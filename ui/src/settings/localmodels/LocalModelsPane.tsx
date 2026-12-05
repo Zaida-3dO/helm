@@ -406,10 +406,10 @@ export function LocalModelsPane() {
       <section className="lm-section" data-testid="localmodels-scripts">
         <h3>Scripts</h3>
         <p className="lm-help">
-          An optional script for a model, in PowerShell. The first runs before each message to that model, ahead of Helm's own memory check: use it to make room on the card. The second runs when a turn on the model ends. The model's name is in HELM_LOCAL_MODEL and its server in HELM_LOCAL_SERVER. A script that fails or takes over 90 seconds only shows a notice and the chat carries on. A chat that changes a script needs your approval, since it runs a program.
+          An optional script for a model, in PowerShell. The first runs when a message needs the model loaded (not when it already is), ahead of Helm's own memory check: use it to make room on the card. The second runs when the last chat working on the model finishes a turn. The model's name is in HELM_LOCAL_MODEL, its server in HELM_LOCAL_SERVER, the phase (before or after) in HELM_LOCAL_PHASE and the chat in HELM_LOCAL_CHAT. A script that fails or takes over 90 seconds only shows a notice and the chat carries on. A chat that changes a script needs your approval, since it runs a program.
         </p>
         <p className="lm-help">
-          The Qwen 3.5 4B script asks the GPU wrapper for a lease while the big Qwen server is loaded. A lease can cut a request the big server is working on, takes about 9 seconds to free the space, and the big server grows back to about 96% of its size afterwards (once only 71%).
+          For example, a before script can ask a tool of your own to free graphics memory (<code>Invoke-RestMethod http://127.0.0.1:PORT/make-room -Method Post</code>), and the after script can tell it the memory is free again (<code>Invoke-RestMethod http://127.0.0.1:PORT/release -Method Post</code>). Use whatever your setup has: the address and any token are yours to fill in.
         </p>
         {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
         {(s?.modelNames ?? []).map((m) => (

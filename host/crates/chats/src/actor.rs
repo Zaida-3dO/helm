@@ -5229,7 +5229,7 @@ impl Actor {
             if let (Some((server, model)), Some(local)) =
                 (self.launched_local.as_ref(), self.sh.local.get())
             {
-                local.finished(server, model);
+                local.finished(&self.chat_id, server, model);
             }
         }
         if !self.status().is_busy() {

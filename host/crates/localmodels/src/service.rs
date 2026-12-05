@@ -27,10 +27,11 @@
 //! a Helm variant of the model with the chosen context window, loaded with the chosen keep-alive;
 //! nothing is changed on Ollama for any other use.
 //!
-//! **Scripts** ([`crate::scripts`]). A model may have a script that runs first thing in each turn
-//! on it, ahead of all of the above, and one that runs when the turn ends. A script that fails or
-//! runs out of time puts a sentence on the chat's loading line and changes nothing else: the check
-//! above still runs as if there were no script.
+//! **Scripts** ([`crate::scripts`]). A model may have a script that runs when a turn needs the
+//! model loaded (not when it already is), ahead of the rest of the check above, and one that runs
+//! when the last chat working on the model finishes a turn. Both get the chat's id. A script that
+//! fails or runs out of time puts a sentence on the chat's loading line and changes nothing else:
+//! the check above still runs as if there were no script.
 
 use crate::games::{self, Action, ProcessNames, Watch};
 use crate::gpu::Gpu;
@@ -1083,6 +1084,17 @@ impl LocalService {
             .unwrap_or_default()
     }
 
+    /// Whether a chat other than `chat_id` is working on `model` of `server` right now (on a
+    /// Strata server, which holds one model at a time, any chat on it counts).
+    fn others_working_on(&self, server: &Server, model: &str, chat_id: &str) -> bool {
+        self.busy_on(&server.id, chat_id)
+            .iter()
+            .any(|(_, m)| match server.kind {
+                LocalServerKind::Ollama => srv::norm(m) == srv::norm(model),
+                LocalServerKind::Strata => true,
+            })
+    }
+
     /// Unload the idle models on every enabled server except `except` (all of them when it is
     /// `None`). A model a chat is answering in (not counting `chat_id`) is left alone and named
     /// instead. Returns how many unloads went through, and the first model left alone.
@@ -1192,7 +1204,13 @@ impl LocalService {
     }
 
     /// The model's own script, before Helm checks memory for it. `Some(sentence)` when it failed.
-    fn run_before(&self, st: &LocalSettings, server: &Server, model: &str) -> Option<String> {
+    fn run_before(
+        &self,
+        st: &LocalSettings,
+        server: &Server,
+        model: &str,
+        chat_id: &str,
+    ) -> Option<String> {
         let runner = self.scripts.as_deref()?;
         let script = st
             .scripts_for(&server.id, model)
@@ -1204,26 +1222,29 @@ impl LocalService {
             Phase::Before,
             server,
             model,
+            chat_id,
             script,
         )
     }
 
     /// Run the model's "before" script, if it has one, telling the chat while it runs and when
-    /// it fails. Every turn runs it, ahead of Helm's own memory check (which still runs after):
-    /// a script that holds something open for the model (a lease on graphics memory) gets to
-    /// renew it each turn. `Some(sentence)` when it failed.
+    /// it fails. Only a turn that needs the model loaded runs it, ahead of Helm's own memory
+    /// check (which still runs after): a model that is already loaded has had its script, and a
+    /// script that holds something open for the model (a lease on graphics memory) is not asked
+    /// again. `Some(sentence)` when it failed.
     fn before_turn(
         &self,
         st: &LocalSettings,
         server: &Server,
         model: &str,
+        chat_id: &str,
         progress: &dyn Fn(&str),
     ) -> Option<String> {
         self.scripts.as_ref()?;
         st.scripts_for(&server.id, model)
             .filter(|s| !s.before.trim().is_empty())?;
         progress(&format!("Running the script for {model}…"));
-        let failed = self.run_before(st, server, model);
+        let failed = self.run_before(st, server, model, chat_id);
         if let Some(f) = &failed {
             progress(f);
         }
@@ -1239,7 +1260,6 @@ impl LocalService {
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
         let who = |e: CallError| e.say(&server.name, &server.base_url);
-        let script_failed = self.before_turn(st, server, &turn.model, progress);
         let tags = srv::ollama_tags(&self.http, conn).map_err(who)?;
         let base = tags
             .iter()
@@ -1278,6 +1298,7 @@ impl LocalService {
             .any(|r| srv::norm(&r.name) == srv::norm(&target));
         let _one_at_a_time;
         if !loaded {
+            let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             _one_at_a_time = lock(&self.loading);
             progress(&loading_text(&turn.model, script_failed));
             let need = lock(&self.vram)
@@ -1329,9 +1350,9 @@ impl LocalService {
         turn: &LocalTurn,
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
-        let script_failed = self.before_turn(st, server, &turn.model, progress);
         let loaded = self.strata_probe(server, conn, progress)?;
         if !loaded.iter().any(|l| l == "*" || l == &turn.model) {
+            let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             let _one_at_a_time = lock(&self.loading);
             // The model loads when the first request reaches the server; this line stays up until
             // its first words arrive.
@@ -1941,6 +1962,7 @@ fn run_model_script(
     phase: Phase,
     server: &Server,
     model: &str,
+    chat_id: &str,
     script: &str,
 ) -> Option<String> {
     let env = [
@@ -1956,6 +1978,7 @@ fn run_model_script(
         ("HELM_LOCAL_SERVER", server.id.clone()),
         ("HELM_LOCAL_SERVER_URL", server.base_url.clone()),
         ("HELM_LOCAL_MODEL", model.to_owned()),
+        ("HELM_LOCAL_CHAT", chat_id.to_owned()),
     ];
     let result = runner.run(script, &env, scripts::TIMEOUT);
     let (said, failed) = match (&result, phase) {
@@ -2102,12 +2125,14 @@ impl LocalModels for LocalService {
         out
     }
 
-    fn finished(&self, server_id: &str, model: &str) {
+    fn finished(&self, chat_id: &str, server_id: &str, model: &str) {
         if self.locked() {
             return;
         }
         let st = self.settings();
-        // The model's own "when finished" script, off this thread.
+        // The model's own "when finished" script, off this thread. It runs when the last chat
+        // working on the model has finished, so one chat's end never takes away what another
+        // chat's turn on the same model is still using.
         if let (Some(runner), Some(server)) = (
             self.scripts.clone(),
             st.servers.iter().find(|s| s.id == server_id && s.enabled),
@@ -2117,11 +2142,24 @@ impl LocalModels for LocalService {
                 .scripts_for(server_id, base)
                 .map(|s| s.after.trim().to_owned())
                 .filter(|s| !s.is_empty())
+                .filter(|_| !self.others_working_on(server, base, chat_id))
             {
-                let (server, base, notes) =
-                    (server.clone(), base.to_owned(), self.script_notes.clone());
+                let (server, base, notes, chat) = (
+                    server.clone(),
+                    base.to_owned(),
+                    self.script_notes.clone(),
+                    chat_id.to_owned(),
+                );
                 std::thread::spawn(move || {
-                    run_model_script(&*runner, &notes, Phase::After, &server, &base, &script);
+                    run_model_script(
+                        &*runner,
+                        &notes,
+                        Phase::After,
+                        &server,
+                        &base,
+                        &chat,
+                        &script,
+                    );
                 });
             }
         }

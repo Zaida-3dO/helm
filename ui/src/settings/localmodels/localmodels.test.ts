@@ -129,9 +129,9 @@ test('hiding and scripts: names come off and go on the list by any name the mode
   await ops.refresh();
   const row = (st: Awaited<ReturnType<typeof ops.state>>, id: string) => st.modelNames.find((x) => x.id === id)!;
   const start = await ops.state();
-  // The embedding model is hidden by itself; the small Qwen ships with its script and is shown.
+  // The embedding model is hidden by itself; the small Qwen is shown, and no model has a script until one is set.
   assert.deepEqual([row(start, 'local/ollama/nomic-embed-text').hiddenBy, row(start, 'local/ollama/qwen3.5:4b').hidden], ['cannot-chat', false]);
-  assert.match(row(start, 'local/ollama/qwen3.5:4b').beforeScript, /GPU wrapper/);
+  assert.equal(row(start, 'local/ollama/qwen3.5:4b').beforeScript, '');
   assert.equal(row(start, 'local/ollama/llama3.2:3b').beforeScript, '');
   assert.equal(fake.catalogue.local().find((x) => x.id === 'local/ollama/nomic-embed-text')?.hidden, true);
   // Hide saves the list; the catalogue rows follow; show takes the name off again.

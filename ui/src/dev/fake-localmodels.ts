@@ -60,9 +60,9 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   /** What each model works well up to (tokens), and which model to suggest when a chat outgrows it; both only as the user set them. */
   const comfort = new Map<string, number>();
   const stepUp = new Map<string, string>();
-  /** The hide list, and each model's two scripts (the host ships one for the small Qwen). */
+  /** The hide list, and each model's two scripts (none until one is set). */
   let hidden: string[] = [];
-  const scripts = new Map<string, { before: string; after: string }>([['local/ollama/qwen3.5:4b', { before: '# asks the GPU wrapper to make room', after: '# gives the lease back' }]]);
+  const scripts = new Map<string, { before: string; after: string }>();
   const norm = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '');
   const hiddenBy = (m: Shelved, name: string): 'list' | 'cannot-chat' | undefined =>
     hidden.some((h) => [m.id, m.model, name].some((n) => norm(n) === norm(h))) ? 'list' : m.embeddingOnly ? 'cannot-chat' : undefined;

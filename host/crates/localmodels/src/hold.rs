@@ -28,8 +28,9 @@ pub struct Hold {
     pub reason: String,
     /// When it ends by itself, in ms since the epoch.
     pub until: i64,
-    /// The chat that set the hold; `None` for one the person set from the app. Only the owner
-    /// (or the person) clears it, and a hold whose owner ended or was archived is dropped.
+    /// The chat that set the hold; `None` for one the person set from the app. Anyone in the
+    /// household (any chat, or the person from the app) may clear it, and a hold whose owner
+    /// ended or was archived is dropped.
     pub owner: Option<String>,
 }
 

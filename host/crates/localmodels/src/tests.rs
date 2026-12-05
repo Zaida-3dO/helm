@@ -358,11 +358,11 @@ impl Gpu for FakeGpu {
     }
 }
 
-/// The stand-in script runner: it records every run (the phase, the model and the script) and
-/// answers what the test has set.
+/// The stand-in script runner: it records every run (the phase, the model, the script and the
+/// chat) and answers what the test has set.
 #[derive(Default)]
 struct TestRunner {
-    runs: Mutex<Vec<(String, String, String)>>,
+    runs: Mutex<Vec<(String, String, String, String)>>,
     answer: Mutex<Option<String>>,
 }
 
@@ -378,6 +378,7 @@ impl crate::scripts::ScriptRunner for TestRunner {
             var("HELM_LOCAL_PHASE"),
             var("HELM_LOCAL_MODEL"),
             script.to_owned(),
+            var("HELM_LOCAL_CHAT"),
         ));
         match self.answer.lock().unwrap().clone() {
             Some(why) => Err(why),
@@ -1045,13 +1046,13 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         .loaded
         .push("qwen3:8b-helm-64k".into());
     let before = o.calls("POST", "/api/generate").len();
-    r.svc().finished("ollama", "qwen3:8b-helm-64k");
+    r.svc().finished("c-new", "ollama", "qwen3:8b-helm-64k");
     wait_for("the keep-alive reset", || {
         o.calls("POST", "/api/generate").len() > before
     });
     ollama.lock().unwrap().loaded.clear();
     let before = o.calls("POST", "/api/generate").len();
-    r.svc().finished("ollama", "qwen3:8b-helm-64k");
+    r.svc().finished("c-new", "ollama", "qwen3:8b-helm-64k");
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(
         o.calls("POST", "/api/generate").len(),
@@ -1294,7 +1295,7 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
     }
     assert_eq!(r.svc().queue("strata"), None);
     ollama.lock().unwrap().loaded = vec!["qwen3:8b-helm-64k".into()];
-    r.svc().finished("ollama", "qwen3:8b-helm-64k");
+    r.svc().finished("c-new", "ollama", "qwen3:8b-helm-64k");
     std::thread::sleep(Duration::from_millis(100));
     // A Strata that is down and would start when needed is not started.
     r.svc().save(&servers(&dead_url(), &o.base)).unwrap();
@@ -2070,21 +2071,41 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     let lines = Mutex::new(Vec::<String>::new());
     let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
 
-    // The shipped script is for the small Qwen only: a turn on it runs it, ahead of the load,
-    // with the model and the phase in its environment. Another model runs nothing.
+    // No model ships with a script. The user's script for the small Qwen runs when a turn needs
+    // it loaded, ahead of the load, with the model, the phase and the chat in its environment.
+    // Another model runs nothing, and a model that is already loaded does not run it again.
     r.svc().catalogue(true);
-    let state = r.svc().view();
-    let four = state
-        .model_names
-        .iter()
-        .find(|m| m.model == "qwen3.5:4b")
+    let user = |model: &str, before: &str, after: &str| Changes {
+        scripts: Some(
+            [(
+                format!("local/ollama/{model}"),
+                settings::ModelScripts {
+                    before: before.into(),
+                    after: after.into(),
+                },
+            )]
+            .into(),
+        ),
+        ..Default::default()
+    };
+    let scripts_of = |model: &str| {
+        r.svc()
+            .view()
+            .model_names
+            .iter()
+            .find(|m| m.model == model)
+            .map(|m| (m.before_script.clone(), m.after_script.clone()))
+            .unwrap()
+    };
+    assert_eq!(scripts_of("qwen3.5:4b"), (String::new(), String::new()));
+    r.svc()
+        .save(&user("qwen3.5:4b", "echo before", "echo after"))
         .unwrap();
-    assert!(four.before_script.contains("18970") && four.after_script.contains("Delete"));
-    assert!(state
-        .model_names
-        .iter()
-        .find(|m| m.model == "qwen3:8b")
-        .is_some_and(|m| m.before_script.is_empty() && m.after_script.is_empty()));
+    assert_eq!(
+        scripts_of("qwen3.5:4b"),
+        ("echo before".to_owned(), "echo after".to_owned())
+    );
+    assert_eq!(scripts_of("qwen3:8b"), (String::new(), String::new()));
     r.svc()
         .prepare(&turn("ollama", "qwen3:8b"), &progress)
         .unwrap();
@@ -2094,10 +2115,14 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
         .unwrap();
     let got = runs();
     assert_eq!(
-        (got.len(), got[0].0.as_str(), got[0].1.as_str()),
-        (1, "before", "qwen3.5:4b")
+        got,
+        [(
+            "before".to_owned(),
+            "qwen3.5:4b".to_owned(),
+            "echo before".to_owned(),
+            "c-new".to_owned()
+        )]
     );
-    assert!(got[0].2.contains("llm4b"));
     assert_eq!(
         lines.lock().unwrap().as_slice(),
         [
@@ -2113,9 +2138,15 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
         .iter()
         .any(|m| m.model == "qwen3.5:4b"
             && m.script_note.as_deref() == Some("Its script ran before the first message.")));
+    // A second chat's turn finds the model loaded: its script is not run again.
+    r.svc()
+        .prepare(&turn("ollama", "qwen3.5:4b"), &progress)
+        .unwrap();
+    assert_eq!(runs().len(), 1, "a loaded model does not run its script");
 
     // A script that fails says so on the loading line and the turn goes ahead on Helm's own
     // memory check.
+    ollama.lock().unwrap().loaded.clear();
     *r.runner.answer.lock().unwrap() = Some("exit code 3: boom".into());
     lines.lock().unwrap().clear();
     let name = r
@@ -2135,40 +2166,55 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     *r.runner.answer.lock().unwrap() = None;
 
     // The "when finished" script runs after a turn, named by the model's own name, not Helm's
-    // variant of it; the user's own script is added, and two empty ones clear a model's.
-    let user = |model: &str, before: &str, after: &str| Changes {
-        scripts: Some(
-            [(
-                format!("local/ollama/{model}"),
-                settings::ModelScripts {
-                    before: before.into(),
-                    after: after.into(),
-                },
-            )]
-            .into(),
-        ),
-        ..Default::default()
-    };
+    // variant of it, with the chat in its environment; the user's own script is added, and two
+    // empty ones clear a model's.
     r.svc()
         .save(&user("qwen3:8b", "echo before", "echo after"))
         .unwrap();
     let before = runs().len();
-    r.svc().finished("ollama", "qwen3:8b-helm-64k");
+    r.svc().finished("c-new", "ollama", "qwen3:8b-helm-64k");
     wait_for("the finished script", || runs().len() == before + 1);
     let last = runs().pop().unwrap();
     assert_eq!(
-        (last.0.as_str(), last.1.as_str(), last.2.as_str()),
-        ("after", "qwen3:8b", "echo after")
+        (
+            last.0.as_str(),
+            last.1.as_str(),
+            last.2.as_str(),
+            last.3.as_str()
+        ),
+        ("after", "qwen3:8b", "echo after", "c-new")
     );
-    r.svc().finished("ollama", "qwen3.5:4b-helm-64k");
-    wait_for("the shipped finished script", || runs().len() == before + 2);
+
+    // Two chats on one model: the first to finish leaves the script alone, because the other is
+    // still mid-turn; the last to finish runs it, once.
+    let before = runs().len();
+    busy_chat(&r.db, "c-other", "Other", "ollama", "qwen3.5:4b");
+    r.svc().finished("c-new", "ollama", "qwen3.5:4b-helm-64k");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        runs().len(),
+        before,
+        "another chat is still using the model"
+    );
+    r.db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = 'c-other'", []))
+        .unwrap();
+    r.svc().finished("c-other", "ollama", "qwen3.5:4b-helm-64k");
+    wait_for("the last chat's finished script", || {
+        runs().len() == before + 1
+    });
+    let last = runs().pop().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.3.as_str()),
+        ("after", "c-other"),
+        "run once, for the chat that finished last"
+    );
     r.svc().save(&user("qwen3.5:4b", "", " ")).unwrap();
     assert!(!r.svc().settings().scripts.contains_key(small));
     let before = runs().len();
     r.svc()
         .prepare(&turn("ollama", "qwen3.5:4b"), &progress)
         .unwrap();
-    r.svc().finished("ollama", "qwen3.5:4b-helm-64k");
+    r.svc().finished("c-new", "ollama", "qwen3.5:4b-helm-64k");
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(runs().len(), before, "an empty script runs nothing");
     assert!(r

@@ -4301,7 +4301,7 @@ mod tests {
         fn prepare(&self, _: &crate::local::LocalTurn, _: &dyn Fn(&str)) -> Result<String, String> {
             Err("not used".into())
         }
-        fn finished(&self, _: &str, _: &str) {}
+        fn finished(&self, _: &str, _: &str, _: &str) {}
         fn catalogue(&self, _: bool) -> Vec<crate::types::LocalModelInfo> {
             Vec::new()
         }

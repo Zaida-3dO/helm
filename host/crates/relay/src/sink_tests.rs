@@ -3053,7 +3053,7 @@ async fn a_saved_model_on_a_switched_off_server_is_left_out() {
         ) -> Result<String, String> {
             Err("off".into())
         }
-        fn finished(&self, _: &str, _: &str) {}
+        fn finished(&self, _: &str, _: &str, _: &str) {}
         fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
             vec![]
         }
