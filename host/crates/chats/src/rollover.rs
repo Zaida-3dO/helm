@@ -1195,6 +1195,22 @@ fn map_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<(StackSession, Option<
 /// the caller keeps using `old`. The checks run inside the write, before any link, so a refusal
 /// never leaves half the hand-over applied.
 pub fn link_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), String> {
+    link_checked(rt, old, new, None)
+}
+
+/// [`link_successor`], with one more look taken inside the write: `guard`, when given, answers
+/// whether `old` is still fit to be carried over. Anything a caller checked from a separate read
+/// may have changed by the time this write runs — the person may have sent into `old` in between,
+/// for instance, and archiving would mark that message Not sent under them. A guard re-running
+/// that check here, holding the same lock as the link writes, closes the gap: if anything moved,
+/// nothing moves. The refusal text names what the caller should try instead of this chat; every
+/// other rule is [`link_successor`]'s.
+fn link_checked(
+    rt: &ChatRuntime,
+    old: &str,
+    new: &str,
+    guard: Option<&dyn Fn(&rusqlite::Transaction<'_>) -> bool>,
+) -> Result<(), String> {
     if old == new {
         return Err("The chat cannot take over itself.".to_owned());
     }
@@ -1236,6 +1252,11 @@ pub fn link_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), Stri
                     return Ok(Err("The successor is already archived.".to_owned()));
                 }
                 Some((None, _)) => {}
+            }
+            if guard.is_some_and(|g| !g(tx)) {
+                return Ok(Err(
+                    "The chat was used or became busy after it was checked.".to_owned(),
+                ));
             }
             // The checks above leave nothing for the archive to refuse but a vanished chat,
             // which this same transaction has just ruled out — so links and archive cannot
@@ -1407,7 +1428,16 @@ pub fn chain_ready(
 /// agent for, because the fresh chat starts from its own first message. The same follow notice
 /// goes out as a finished roll over sends: the window comes along only while it is still on the
 /// old chat; otherwise the UI shows the successor's title as a notice with an Open button.
-pub fn chain_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), String> {
+/// `origin` and `expected_title` name the automation family (as [`chain_ready`] takes them): the
+/// link write re-runs readiness under them, so what the caller saw before the write cannot go
+/// stale while it runs.
+pub fn chain_successor(
+    rt: &ChatRuntime,
+    old: &str,
+    new: &str,
+    origin: &str,
+    expected_title: Option<&str>,
+) -> Result<(), String> {
     // The database cannot see what the chat's own worker still holds. A background job or a
     // running subagent would die with the worker an archive closes, so such a chat is nobody's
     // predecessor — `keeps_open` reads it as idle, this check covers what it cannot know.
@@ -1421,7 +1451,12 @@ pub fn chain_successor(rt: &ChatRuntime, old: &str, new: &str) -> Result<(), Str
         .flatten()
         .map(|c| c.title)
         .unwrap_or_default();
-    link_successor(rt, old, new)?;
+    // A caller that decided this chat was chainable did so from its own read; anything sent into
+    // it since would be marked Not sent by the archive. Re-running readiness inside the link's
+    // write, under the lock that writes the links, means the gap between look and link cannot
+    // swallow a message that landed in it.
+    let guard = |tx: &rusqlite::Transaction<'_>| chain_ready(tx, old, origin, expected_title);
+    link_checked(rt, old, new, Some(&guard))?;
     rt.sh.events.emit(
         AppEvent::new("shell_open_chat")
             .with("chatId", new.to_owned())
@@ -2013,14 +2048,14 @@ mod tests {
         };
         // One fresh chat chained onto one plain open chat: both rows linked, the old archived.
         let (old, new) = (mk(1), mk(2));
-        chain_successor(&rt, &old, &new).unwrap();
+        chain_successor(&rt, &old, &new, "schedule", None).unwrap();
         assert_eq!(row(&old), (Some(old.clone()), None, Some(new.clone()), 1));
         assert_eq!(row(&new), (Some(old.clone()), Some(old), None, 0));
 
         // A pile of three chains oldest to newest into one stack whose id is the eldest's.
         let (a, b, c) = (mk(3), mk(4), mk(5));
-        chain_successor(&rt, &a, &b).unwrap();
-        chain_successor(&rt, &b, &c).unwrap();
+        chain_successor(&rt, &a, &b, "schedule", None).unwrap();
+        chain_successor(&rt, &b, &c, "schedule", None).unwrap();
         assert_eq!(row(&a), (Some(a.clone()), None, Some(b.clone()), 1));
         assert_eq!(
             row(&b),
@@ -2028,11 +2063,53 @@ mod tests {
         );
         assert_eq!(row(&c), (Some(a), Some(b), None, 0));
 
+        // A send that lands after the caller's readiness look but before the link must not be
+        // marked "Not sent" under an archive: the link's own write re-runs the family check
+        // under its lock. Here the message is already in place when the call comes — what the
+        // race window looks like from the outside — and nothing moves. (Without the in-write
+        // re-check this would archive, and the send below would come back Not sent.)
+        let (gap_old, gap_new) = (mk(61), mk(62));
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO submissions(id, chat_id, text, state, created_at)
+                 VALUES ('gap-1', ?1, 'I typed this in the gap', 'queued', 5)",
+                [&gap_old],
+            )?;
+            tx.execute(
+                "INSERT INTO submission_meta(submission_id, origin) VALUES ('gap-1', 'typed')",
+                [],
+            )
+        })
+        .unwrap();
+        assert!(chain_successor(&rt, &gap_old, &gap_new, "schedule", None).is_err());
+        let (arch, state): (i64, String) = db
+            .snapshot(|tx| {
+                Ok::<_, rusqlite::Error>((
+                    tx.query_row(
+                        "SELECT archived FROM chats WHERE id = ?1",
+                        [&gap_old],
+                        |r| r.get(0),
+                    )?,
+                    tx.query_row(
+                        "SELECT state FROM submissions WHERE id = 'gap-1'",
+                        [],
+                        |r| r.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(
+            (arch, state.as_str()),
+            (0, "queued"),
+            "the chat stays open and the send keeps its state"
+        );
+        assert_eq!(row(&gap_new), (None, None, None, 0));
+
         // A chat already archived is nobody's predecessor: nothing moves.
         let (gone, fresh) = (mk(6), mk(7));
         db.write(|tx| tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [&gone]))
             .unwrap();
-        assert!(chain_successor(&rt, &gone, &fresh).is_err());
+        assert!(chain_successor(&rt, &gone, &fresh, "schedule", None).is_err());
         assert_eq!(
             row(&fresh),
             (None, None, None, 0),
@@ -2063,7 +2140,7 @@ mod tests {
         assert!(rt.holds_live_work(&busy), "a live job counts as held work");
         let plain = mk(8);
         assert!(
-            chain_successor(&rt, &busy, &plain).is_err(),
+            chain_successor(&rt, &busy, &plain, "schedule", None).is_err(),
             "the busy chat is refused as a predecessor"
         );
         assert_eq!(

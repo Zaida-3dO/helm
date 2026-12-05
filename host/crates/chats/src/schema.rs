@@ -400,7 +400,21 @@ fn rollover_stack(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         "CREATE INDEX IF NOT EXISTS chats_stack ON chats(stack_id)",
         [],
     )?;
-    link_old_rolls(tx)
+    link_old_rolls(tx)?;
+    clear_dead_links(tx)
+}
+
+/// A forward link to a session that no longer exists was made by deleting that session before
+/// deleting learned to clear the predecessor's pointer. Drop such links at start up, so every
+/// reader's "no successor means the stack's newest session" holds on an old profile as well.
+fn clear_dead_links(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE chats SET next_session_id = NULL
+         WHERE next_session_id IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM chats n WHERE n.id = chats.next_session_id)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// Walk every `chat_succession` chain and give its sessions one stack id and their links,
@@ -691,6 +705,44 @@ pub(crate) mod tests {
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn start_up_drops_forward_links_to_vanished_sessions() {
+        let (_d, db) = temp_db();
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 0);
+                 INSERT INTO chats(id, project_id, title, created_at, updated_at) VALUES
+                   ('a', 'p', 'A', 1, 1), ('gone', 'p', 'Gone', 2, 2),
+                   ('x', 'p', 'X', 3, 3), ('y', 'p', 'Y', 4, 4);",
+            )?;
+            tx.execute(
+                "UPDATE chats SET stack_id = 'a', next_session_id = 'gone' WHERE id = 'a'",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE chats SET stack_id = 'x', next_session_id = 'y' WHERE id = 'x'",
+                [],
+            )?;
+            // A delete as older versions made it: the row goes and its predecessor's forward
+            // pointer stays pointing at nothing.
+            tx.execute("DELETE FROM chats WHERE id = 'gone'", [])?;
+            clear_dead_links(tx)
+        })
+        .unwrap();
+        let next_of = |id: &str| -> Option<String> {
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT next_session_id FROM chats WHERE id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap()
+        };
+        assert_eq!(next_of("a"), None, "the dangling forward link is dropped");
+        assert_eq!(next_of("x"), Some("y".to_owned()), "a live one stays");
     }
 
     #[test]

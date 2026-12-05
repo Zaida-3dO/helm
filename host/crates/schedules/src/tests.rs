@@ -787,6 +787,39 @@ fn a_new_chat_run_plans_links_only_over_the_runs_it_may_chain_onto() {
         [(b.clone(), "n".to_owned())],
         "with the feeding schedule cancelled the run chat joins the stack again"
     );
+
+    // A receipt **marked** as having started its own chat is a run chat even when the wall clock
+    // says otherwise: if the machine's time was revised after the claim, that chat can read as
+    // created before its run began, and only the mark sees the truth. An unmarked receipt from
+    // before marks existed keeps the clock rule it was written under — which is exactly how the
+    // old destination chat `dest` above stayed out — so nothing about old data changes.
+    let skewed = db
+        .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, 65))
+        .unwrap();
+    sql(
+        &db,
+        "INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id, started_chat)
+         VALUES ('s-chain', 70, 80, 'started', ?1, 'sub-skew', 1)",
+        &[&skewed],
+    );
+    sql(
+        &db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('k-1', ?1, 'prompt', 'complete', 81)",
+        &[&skewed],
+    );
+    sql(
+        &db,
+        "INSERT INTO submission_meta(submission_id, origin) VALUES ('k-1', 'schedule')",
+        &[],
+    );
+    assert_eq!(
+        plan("n"),
+        [
+            (b.clone(), skewed.clone()),
+            (skewed.clone(), "n".to_owned())
+        ],
+        "a marked run chat joins the stack even though its created_at predates the claim"
+    );
 }
 
 /// A new-chat tick asks its sender to chain each fresh run chat onto the schedule's earlier open
@@ -815,7 +848,7 @@ fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
             )
         })
         .unwrap();
-    make(&db, &seed, interval(60));
+    let into = make(&db, &seed, interval(60));
     let (service, _sink) = svc(&db);
     let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
 
@@ -858,6 +891,29 @@ fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
         send.2.lock().unwrap()[1..],
         [(first.clone(), second.clone()), (second, third)],
         "the whole untouched pile threads oldest to newest"
+    );
+
+    // And every receipt now speaks for itself: one naming a chat the run created carries that
+    // mark; a run sent into an existing chat never does, however its clocks read.
+    let marks = |sched: &str| -> Vec<i64> {
+        db.snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT started_chat FROM schedule_runs WHERE schedule_id = ?1 ORDER BY scheduled_at",
+            )?;
+            let rows = st.query_map([sched], |r| r.get(0))?;
+            rows.collect::<Result<Vec<i64>, _>>()
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        marks(&fresh.id),
+        [1, 1, 1],
+        "every new-chat run marks its own chat"
+    );
+    assert_eq!(
+        marks(&into.id),
+        vec![0; 4],
+        "a run into an existing chat carries no mark"
     );
 }
 

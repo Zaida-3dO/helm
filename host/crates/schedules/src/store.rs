@@ -69,6 +69,7 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              chat_id        TEXT NOT NULL,
              submission_id  TEXT NOT NULL,
              error          TEXT,
+             started_chat   INTEGER NOT NULL DEFAULT 0,
              PRIMARY KEY (schedule_id, scheduled_at)
          );
          CREATE TABLE IF NOT EXISTS schedule_reminders (
@@ -87,7 +88,21 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              checked_slot  INTEGER,
              warned        INTEGER NOT NULL DEFAULT 0
          );",
-    )
+    )?;
+    // Receipts written before the mark existed carry no answer to "did this run start its own
+    // chat?" and keep being read by the clock rule they were written under (see `run_chats`).
+    let marked: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('schedule_runs') WHERE name = 'started_chat'",
+        [],
+        |r| r.get(0),
+    )?;
+    if marked == 0 {
+        tx.execute(
+            "ALTER TABLE schedule_runs ADD COLUMN started_chat INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// The submission id for one slot of one schedule: the same id every time it is asked for, so a
@@ -615,14 +630,18 @@ pub fn runs(tx: &Transaction<'_>, id: &str) -> Result<Vec<Run>, SErr> {
 
 /// The chats this schedule's runs started that are still open and not side chats, oldest first
 /// (`exclude` — the fresh chat of the run being chained — is never listed). Read through the
-/// run receipts, which carry the chat id of every new-chat run. `created_at >= started_at` keeps
-/// out a chat the schedule only ever **sent into**: an old Chat-destination receipt names a chat
-/// the person chose themselves, and that chat predates the claim — it must never be treated as a
-/// run chat and chained away or archived (a destination switched to New chat leaves such receipts
-/// behind). A run's own chat is created after its claim stamps `started_at`, so it always passes.
-/// A chat another schedule still sends into is never a run chat either: chaining it away would
-/// archive the chat that schedule feeds, so its runs go blocked and it gets paused. Such a
-/// destination stays open however old its receipt under this schedule reads.
+/// run receipts: a receipt **marked** `started_chat` (set by [`finish_in`] when the run created
+/// its chat) lists unconditionally; an unmarked one — written before the mark existed — keeps
+/// the clock rule it was written under, `created_at >= started_at`. That keeps out a chat the
+/// schedule only ever **sent into**: an old Chat-destination receipt names a chat the person
+/// chose themselves, and that chat predates the claim — it must never be treated as a run chat
+/// and chained away or archived (a destination switched to New chat leaves such receipts behind).
+/// The mark is what no clock correction can fake: if the machine's time was revised between a
+/// claim and a later read, a marked run chat stays a run chat even when its `created_at` then
+/// reads older than `started_at`. A chat another schedule still sends into is never a run chat
+/// either: chaining it away would archive the chat that schedule feeds, so its runs go blocked
+/// and it gets paused. Such a destination stays open however old its receipt under this
+/// schedule reads.
 pub fn run_chats(
     tx: &Transaction<'_>,
     schedule_id: &str,
@@ -632,7 +651,7 @@ pub fn run_chats(
         "SELECT DISTINCT r.chat_id FROM schedule_runs r JOIN chats c ON c.id = r.chat_id
          WHERE r.schedule_id = ?1 AND r.chat_id <> '' AND r.chat_id <> ?2
            AND c.archived = 0 AND c.side_source_id IS NULL
-           AND c.created_at >= r.started_at
+           AND (r.started_chat = 1 OR c.created_at >= r.started_at)
            AND NOT EXISTS (SELECT 1 FROM schedules s
                            WHERE s.id <> ?1 AND s.state IN ('active', 'paused')
                              AND json_valid(s.definition)
@@ -961,7 +980,10 @@ pub fn release(tx: &Transaction<'_>, zone: &dyn Zone, claim: &Claim) -> Result<(
     Ok(())
 }
 
-/// [`finish`], also recording the chat a new-chat run started.
+/// [`finish`], also recording the chat a new-chat run started. Naming a chat this way is also
+/// the receipt's mark that **the run created that chat** (`started_chat`) — the one fact
+/// [`run_chats`] needs, stated instead of inferred from wall clocks. An update that names no
+/// new chat leaves the existing mark alone.
 pub fn finish_in(
     tx: &Transaction<'_>,
     claim: &Claim,
@@ -971,7 +993,9 @@ pub fn finish_in(
 ) -> Result<(), SErr> {
     let error = error.map(|e| e.chars().take(MAX_ERROR).collect::<String>());
     tx.execute(
-        "UPDATE schedule_runs SET status = ?3, error = ?4, chat_id = COALESCE(?5, chat_id)          WHERE schedule_id = ?1 AND scheduled_at = ?2",
+        "UPDATE schedule_runs SET status = ?3, error = ?4, chat_id = COALESCE(?5, chat_id),
+         started_chat = CASE WHEN ?5 IS NULL THEN started_chat ELSE 1 END
+         WHERE schedule_id = ?1 AND scheduled_at = ?2",
         params![
             claim.schedule_id,
             claim.scheduled_at,

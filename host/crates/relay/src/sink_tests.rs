@@ -423,6 +423,16 @@ impl LiveWorker {
                    "models": [{"id": "fake-model", "name": "Fake"}]}),
         )
         .await;
+        self.answer_turn(mid).await;
+    }
+
+    /// A second or later turn on an already-started worker: no handshake, just the prompt, its
+    /// answer and the settle.
+    async fn run_turn_again(&mut self, mid: &str) {
+        self.answer_turn(mid).await;
+    }
+
+    async fn answer_turn(&mut self, mid: &str) {
         let p = self.expect("prompt").await;
         let sid = p["submissionId"].as_str().unwrap_or_default().to_owned();
         self.respond(&p, json!({"submissionId": &sid, "state": "accepted"}))
@@ -4954,4 +4964,376 @@ async fn a_kept_speaker_chat_archives_when_its_leftovers_clear_or_a_typed_messag
         "the typed message frees it"
     );
     assert!(!archived(&typed), "and it is never archived for that");
+}
+
+// ------------------------------------------------------ live-work guards on the speech channels
+
+/// Wait until the live actor of `chat` no longer holds a background job.
+async fn until_no_job(e: &Env, chat: &str) {
+    for _ in 0..600 {
+        if !e.ctx.rt.holds_live_work(chat) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("the live actor never let go of the job");
+}
+
+/// Give `chat` a live worker: an App task it answers to completion, deliveries settled, then a
+/// background job left running. Returns the worker so the test can end the job later.
+async fn start_work(e: &Env, sp: &Arc<LiveSpawner>, chat: &str) -> LiveWorker {
+    let sid = crate::telegram::submission_id(&format!("test/keep-job/{chat}"));
+    host_send(
+        &e.ctx.rt,
+        HostSend {
+            chat_id: chat,
+            submission_id: &sid,
+            text: "keep this running please",
+            origin: helm_chats::types::SubmissionOrigin::App,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    let mut w = next_worker(sp).await;
+    w.run_turn(&format!("m-job-{chat}")).await;
+    until_deliveries_settled(e, chat).await;
+    until_idle(e, chat).await;
+    w.start_job().await;
+    until_holds_job(e, chat).await;
+    w
+}
+
+/// A speaker talk whose chat has grown past its roll size does not roll over while its worker
+/// still runs a background job: that job would die with the worker an archive closes. The turn
+/// goes to the current chat, and once the work is done the next turn rolls as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_speaker_chat_past_its_roll_size_waits_for_a_live_job_to_roll() {
+    let sp = Arc::new(LiveSpawner::default());
+    let e = live_env(&sp);
+    let dir = e.dir.path().join("prof");
+    let paths = crate::speaker::paths(&dir, &e.ctx.profile_id);
+    crate::speaker::save_policy(
+        &paths.policy,
+        &crate::speaker::PolicyFile {
+            deep_roll_at: 4_000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let s = wired_speaker(&e);
+    s.attach_ops(e.ops.clone());
+    let wire = Arc::new(SpWire::default());
+    s.attach_line(wire.clone());
+    let creates = || {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(o, _)| o == "chat_create")
+            .count()
+    };
+    let links = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        e.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+
+    // The first turn opens the talk's chat; its worker answers and starts a job no query can see.
+    s.deliver(sturn("t1", "First thing.", "s-1")).await.unwrap();
+    let chat = crate::speaker::find(&paths.chats, "s-1").unwrap().chat_id;
+    let mut w = next_worker(&sp).await;
+    w.run_turn("m-spk-1").await;
+    until_deliveries_settled(&e, &chat).await;
+    until_idle(&e, &chat).await;
+    w.start_job().await;
+    until_holds_job(&e, &chat).await;
+
+    // Past its roll size now (first reading 100 tokens, latest 30,000 — clear of the floor room
+    // above the first). The next turn must still land in this chat: no successor opens and
+    // nothing links, because of the live job — every read alone says the chat is idle and due.
+    for (key, tokens, at) in [
+        ("m:seed-first", 100i64, 3_000),
+        ("m:seed-big", 30_000, 4_000),
+    ] {
+        let key = key.to_owned();
+        let details = format!(
+            "{{\"usage\":{{\"inputTokens\":{tokens},\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}}}"
+        );
+        sql(
+            &e.db,
+            "INSERT INTO messages(chat_id, source_key, role, text, status, timestamp, details)
+             VALUES (?1, ?2, 'assistant', 'Working.', 'complete', ?3, ?4)",
+            &[&chat, &key, &at, &details],
+        );
+    }
+    s.deliver(sturn("t2", "Second thing.", "s-1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::speaker::find(&paths.chats, "s-1").unwrap().chat_id,
+        chat,
+        "the talk stays in the job-holding chat"
+    );
+    assert_eq!(creates(), 1, "the held roll opened no successor");
+    assert_eq!(links(&chat), (None, None, None, 0), "and nothing linked");
+    assert_eq!(
+        subs(&e.db, &chat).len(),
+        2,
+        "the turn went to the current chat"
+    );
+
+    // The held turn is answered in its own chat: a delivery left pending would hold the next
+    // roll for a different reason than the job.
+    w.run_turn_again("m-spk-2").await;
+    until_deliveries_settled(&e, &chat).await;
+    until_idle(&e, &chat).await;
+
+    // The job ends: the next turn rolls for real — a fresh linked successor takes the talk over.
+    w.emit(json!({"type": "background_tasks", "tasks": []}))
+        .await;
+    until_no_job(&e, &chat).await;
+    s.deliver(sturn("t3", "Third thing.", "s-1")).await.unwrap();
+    let rolled = crate::speaker::find(&paths.chats, "s-1").unwrap().chat_id;
+    assert_ne!(rolled, chat, "the talk rolls once the work is done");
+    assert_eq!(creates(), 2, "the successor opened");
+    assert_eq!(
+        links(&chat),
+        (Some(chat.clone()), None, Some(rolled.clone()), 1)
+    );
+    assert_eq!(
+        links(&rolled),
+        (Some(chat.clone()), Some(chat), None, 0),
+        "the successor carries the stack on, open"
+    );
+}
+
+/// A voice chat grown past its roll size keeps working in place while its worker runs a job: the
+/// roll over that would archive it waits for the work, then completes on the next turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_voice_chat_past_its_roll_size_waits_for_a_live_job_to_roll() {
+    let sp = Arc::new(LiveSpawner::default());
+    let e = live_env(&sp);
+    let c = vctx(
+        &e,
+        voice::PolicyFile {
+            deep_roll_at: 4_000,
+            ..Default::default()
+        },
+    );
+    let t0 = helm_core::now_ms();
+    let creates = || {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(o, _)| o == "chat_create")
+            .count()
+    };
+    let links = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
+        e.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT stack_id, prev_session_id, next_session_id, archived FROM chats WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+            })
+            .unwrap()
+    };
+
+    let p = vplace(&c, vturn("t1", "One.", "conversation"), t0)
+        .await
+        .unwrap();
+    let chat = vchat(&p).0;
+    let mut w = next_worker(&sp).await;
+    w.run_turn("m-voice-1").await;
+    until_deliveries_settled(&e, &chat).await;
+    until_idle(&e, &chat).await;
+    w.start_job().await;
+    until_holds_job(&e, &chat).await;
+
+    // Grown past the roll size (first reading 100, latest 30,000); the job alone holds the roll.
+    for (key, tokens, at) in [
+        ("m:seed-first", 100i64, 3_000),
+        ("m:seed-big", 30_000, 4_000),
+    ] {
+        let key = key.to_owned();
+        let details = format!(
+            "{{\"usage\":{{\"inputTokens\":{tokens},\"cacheReadTokens\":0,\"cacheWriteTokens\":0}}}}"
+        );
+        sql(
+            &e.db,
+            "INSERT INTO messages(chat_id, source_key, role, text, status, timestamp, details)
+             VALUES (?1, ?2, 'assistant', 'Working.', 'complete', ?3, ?4)",
+            &[&chat, &key, &at, &details],
+        );
+    }
+    let p2 = vplace(&c, vturn("t2", "Two.", "conversation"), t0 + 1_000)
+        .await
+        .unwrap();
+    assert_eq!(vchat(&p2).0, chat, "the job-holding chat keeps the turn");
+    assert_eq!(creates(), 1, "no successor opened for it");
+    assert_eq!(links(&chat), (None, None, None, 0));
+
+    // Answer that held turn where it landed — a delivery left pending would hold the next roll
+    // for a different reason than the job.
+    w.run_turn_again("m-voice-2").await;
+    until_deliveries_settled(&e, &chat).await;
+    until_idle(&e, &chat).await;
+
+    // Job done: the next turn rolls.
+    w.emit(json!({"type": "background_tasks", "tasks": []}))
+        .await;
+    until_no_job(&e, &chat).await;
+    let p3 = vplace(&c, vturn("t3", "Three.", "conversation"), t0 + 2_000)
+        .await
+        .unwrap();
+    let rolled = vchat(&p3).0;
+    assert_ne!(rolled, chat, "the lane rolls once the work is done");
+    assert_eq!(creates(), 2);
+    assert_eq!(
+        links(&chat),
+        (Some(chat.clone()), None, Some(rolled.clone()), 1)
+    );
+}
+
+/// What only a live worker knows — a background job it started — holds a kept speaker chat open
+/// all the way through: not the close puts it away, not either sweep; Start over re-keeps it
+/// instead of archiving. And once the work ends, the ordinary quiet sweep takes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_job_holds_a_kept_speaker_chat_through_close_sweep_and_start_over() {
+    let sp = Arc::new(LiveSpawner::default());
+    let e = live_env(&sp);
+    let dir = e.dir.path().join("prof");
+    let paths = crate::speaker::paths(&dir, &e.ctx.profile_id);
+    let s = wired_speaker(&e);
+    s.attach_ops(e.ops.clone());
+    let wire = Arc::new(SpWire::default());
+    s.attach_line(wire.clone());
+    let archived = |chat: &str| {
+        e.ops
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(o, a)| o == "chat_archive" && a["chatId"] == chat)
+    };
+    let kept_ids = || -> Vec<String> {
+        crate::speaker::load_talks(&paths.chats)
+            .kept
+            .iter()
+            .map(|k| k.chat_id.clone())
+            .collect()
+    };
+    // A kept chat (leftover flag, closed) whose worker now runs a job: the flag goes and it sits
+    // quiet past the sweep's wait — still no archive while the job holds it.
+    s.record(srec("r9", "s-9", &["Check the front door"]))
+        .await
+        .unwrap();
+    let kept1 = crate::speaker::find(&paths.chats, "s-9").unwrap().chat_id;
+    s.talk_closed(None, "s-9".to_owned()).await;
+    assert_eq!(kept_ids(), [kept1.as_str()]);
+    let w1 = start_work(&e, &sp, &kept1).await;
+    sql(
+        &e.db,
+        "DELETE FROM chat_flags WHERE chat_id = ?1",
+        &[&kept1],
+    );
+
+    // A second talk closes over the live job alone (no flag): its chat is kept rather than put
+    // away — that hold counts exactly like a running turn for the close.
+    s.record(srec("r10", "s-10", &[])).await.unwrap();
+    let kept2 = crate::speaker::find(&paths.chats, "s-10").unwrap().chat_id;
+    let w2 = start_work(&e, &sp, &kept2).await;
+    s.talk_closed(None, "s-10".to_owned()).await;
+    assert!(
+        !archived(&kept2),
+        "the close does not archive a job-holding chat"
+    );
+    assert!(
+        kept_ids().contains(&kept2),
+        "it joins the kept list instead"
+    );
+
+    // Age both past the quiet wait and let a delivery sweep look: neither goes while the jobs run.
+    let old = helm_core::now_ms() - 31 * 60_000;
+    for id in [&kept1, &kept2] {
+        sql(
+            &e.db,
+            "UPDATE chats SET updated_at = ?2 WHERE id = ?1",
+            &[id, &old],
+        );
+        sql(
+            &e.db,
+            "UPDATE chat_activity SET last_activity_at = ?2 WHERE chat_id = ?1",
+            &[id, &old],
+        );
+    }
+    let mut talks = crate::speaker::load_talks(&paths.chats);
+    for k in talks.kept.iter_mut() {
+        k.closed_at = old;
+    }
+    crate::speaker::save_talks(&paths.chats, &talks).unwrap();
+    s.deliver(sturn("tt", "a new talk", "s-11")).await.unwrap();
+    assert!(!archived(&kept1) && !archived(&kept2), "the sweeps hold");
+
+    // Start over ends every talk but must not cut live work either: both chats are re-kept and
+    // neither archive goes.
+    let ended = s.reset(&e.ctx.profile_id).await.unwrap();
+    assert!(ended >= 1);
+    assert!(
+        !archived(&kept1) && !archived(&kept2),
+        "Start over archives neither"
+    );
+    let mut both_kept = kept_ids();
+    both_kept.sort();
+    let mut pair = vec![kept1.clone(), kept2.clone()];
+    pair.sort();
+    assert_eq!(both_kept, pair, "and re-keeps them for the sweep");
+
+    // The re-keep stamps a fresh close time; age it past the quiet wait again, as a chat that
+    // has truly sat idle would read.
+    let mut talks = crate::speaker::load_talks(&paths.chats);
+    for k in talks.kept.iter_mut() {
+        k.closed_at = old;
+    }
+    crate::speaker::save_talks(&paths.chats, &talks).unwrap();
+
+    // The jobs end; from here on every guard stands aside and the quiet sweep puts both away.
+    w1.emit(json!({"type": "background_tasks", "tasks": []}))
+        .await;
+    w2.emit(json!({"type": "background_tasks", "tasks": []}))
+        .await;
+    until_no_job(&e, &kept1).await;
+    until_no_job(&e, &kept2).await;
+    // The actor may have touched the chats' activity while it took the job's last news: age them
+    // again so the sweep reads long-quiet chats.
+    for id in [&kept1, &kept2] {
+        sql(
+            &e.db,
+            "UPDATE chats SET updated_at = ?2 WHERE id = ?1",
+            &[id, &old],
+        );
+        sql(
+            &e.db,
+            "UPDATE chat_activity SET last_activity_at = ?2 WHERE chat_id = ?1",
+            &[id, &old],
+        );
+    }
+    s.deliver(sturn("tt2", "last talk", "s-13")).await.unwrap();
+    assert!(
+        archived(&kept1) && archived(&kept2),
+        "the sweep puts them away"
+    );
+    assert_eq!(kept_ids(), Vec::<String>::new());
 }
