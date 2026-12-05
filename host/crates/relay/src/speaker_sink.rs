@@ -229,11 +229,14 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
         // Only work in flight holds the roll: a running turn, an undelivered message or an
         // approval waiting on the person. A flag, pin, draft or open window keeps the chat in
         // view but must not stop it rolling forever. A failed read counts as "holds": no roll
-        // without proof the chat is idle.
+        // without proof the chat is idle. What only the live worker knows — a background job or
+        // subagent it started — holds it too: a roll archives the chat, and closing its worker
+        // would end that work with it (the same check every chain-away already makes).
         let idle = c
             .db
             .snapshot(|tx| Ok::<_, rusqlite::Error>(!helm_chats::finished::holds_turn(tx, &old)?))
-            .unwrap_or(false);
+            .unwrap_or(false)
+            && !c.rt.holds_live_work(&old);
         if crate::voice::roll_due(size.map(|(n, _)| n), first, c.file.roll_at(talk_lane)) && idle {
             let (m2, e2) = c.file.new_chat(talk_lane);
             port.new_chat_model = m2.map(str::to_owned);
@@ -480,7 +483,11 @@ fn kept_ready(c: &Ctx, now: i64) -> Vec<String> {
             })
             .ok()
             .flatten();
-        if holding.is_some() {
+        // What only the live worker knows — a background job or subagent still running — is not
+        // in any query's view and would die with the worker an archive closes: it holds the chat
+        // open here exactly as `keeps_open` does for what the database can see. The next look
+        // finds it gone and sweeps normally.
+        if holding.is_some() || c.rt.holds_live_work(&k.chat_id) {
             continue;
         }
         let stamp =
@@ -847,14 +854,28 @@ impl HouseSpeaker {
 
     /// Start over, as Settings' speaker section asks: every talk this profile holds ends, its
     /// chat is put away, and its mirror stops — including the chats older talks left behind.
-    /// Returns how many talks ended.
+    /// Returns how many talks ended. A chat whose worker still runs a job or sub-agent is not
+    /// put away either — closing that worker would end them with it — so Start over never cuts
+    /// live work: such a chat goes back on the kept list and its own quiet sweep, which checks
+    /// the same thing, puts it away once the work is done.
     pub async fn reset(&self, profile_id: &str) -> Result<usize, String> {
         let c = self.ctx_for_profile(profile_id)?;
         // The kept list first: `take_all` clears the whole file.
         let kept = speaker::take_kept(&c.paths.chats);
         let talks = speaker::take_all(&c.paths.chats);
         let n = talks.len();
+        let held_live = |id: &str| {
+            if c.rt.holds_live_work(id) {
+                speaker::keep_chat(&c.paths.chats, id, helm_core::now_ms());
+                true
+            } else {
+                false
+            }
+        };
         for k in kept {
+            if held_live(&k.chat_id) {
+                continue;
+            }
             let _ = c
                 .ops
                 .invoke("chat_archive", json!({ "chatId": k.chat_id }))
@@ -862,6 +883,9 @@ impl HouseSpeaker {
         }
         for t in talks {
             self.stop_mirror(&t.chat_id);
+            if held_live(&t.chat_id) {
+                continue;
+            }
             let _ = c
                 .ops
                 .invoke("chat_archive", json!({ "chatId": t.chat_id }))
@@ -1008,6 +1032,7 @@ impl SpeakerSink for HouseSpeaker {
                 // it joins the kept list and its own quiet sweep puts it away later.
                 self.stop_mirror(&talk.chat_id);
                 let db3 = c.db.clone();
+                let rt3 = c.rt.clone();
                 let chat = talk.chat_id.clone();
                 let started = talk.started_at;
                 let (holding, typed) = tokio::task::spawn_blocking(move || {
@@ -1032,6 +1057,13 @@ impl SpeakerSink for HouseSpeaker {
                     {
                         std::thread::sleep(Duration::from_millis(150));
                         holding = ask();
+                    }
+                    // What only the live worker knows — a job it started or a subagent still
+                    // running — holds the chat too: archiving would close the worker and end
+                    // them with it. It joins the kept list like any other hold, and its own
+                    // quiet sweep puts the chat away once the work is done.
+                    if holding.is_none() && rt3.holds_live_work(&chat) {
+                        holding = Some("a job its worker still runs");
                     }
                     // Did the person type into this chat during the talk? Then it is theirs —
                     // an ordinary chat, not one the channel may archive or sweep.
