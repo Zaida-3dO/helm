@@ -1433,6 +1433,19 @@ pub struct ModelCatalogue {
     /// Models on the local model servers configured in Helm, listed after the Claude models.
     #[serde(default)]
     pub local: Vec<LocalModelInfo>,
+    /// Local model servers that are set up but switched off. They list no models, so the picker
+    /// shows one greyed row for each, pointing at Settings.
+    #[serde(default)]
+    pub off_servers: Vec<OffServer>,
+}
+
+/// A local model server that is switched off in Settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OffServer {
+    pub id: String,
+    /// The server's display name.
+    pub name: String,
 }
 
 /// Which kind of local model server a model lives on.
@@ -1481,6 +1494,11 @@ pub struct LocalModelInfo {
     /// True when the server did not answer but Helm can start it when a chat uses it: the picker
     /// keeps the row choosable.
     pub startable: bool,
+    /// True when the model is kept out of the pickers: it is on the hide list, or its server
+    /// says it cannot chat (an embedding model). The row stays so a chat already on it, and
+    /// Settings, still know it.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 // ---------------------------------------------------------------------------------------------

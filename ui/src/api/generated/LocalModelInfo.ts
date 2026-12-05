@@ -37,4 +37,10 @@ reachable: boolean,
  * True when the server did not answer but Helm can start it when a chat uses it: the picker
  * keeps the row choosable.
  */
-startable: boolean, };
+startable: boolean, 
+/**
+ * True when the model is kept out of the pickers: it is on the hide list, or its server
+ * says it cannot chat (an embedding model). The row stays so a chat already on it, and
+ * Settings, still know it.
+ */
+hidden: boolean, };

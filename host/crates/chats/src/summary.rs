@@ -437,6 +437,7 @@ mod tests {
             loaded,
             reachable,
             startable,
+            hidden: false,
         }
     }
 

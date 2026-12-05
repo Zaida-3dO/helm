@@ -13,11 +13,14 @@
 //! | `localGames` | the programs that unload local models while they run (a list of names like `game.exe`) |
 //! | `localRestartTask` | the Windows scheduled task Helm ends while local models are unloaded and starts after |
 //! | `localPauseFile` | the file Helm writes while local models are unloaded |
+//! | `localHiddenModels` | names kept out of every model picker (a list: a model's name, its name in the app, or its id) |
+//! | `localModelScripts` | **needs approval:** a script per model, run before Helm's memory check and when a turn ends (`{modelId: {before, after}}`) |
 //! | `localServers` | **needs approval:** the servers themselves: name, address, folder, preset (a list of records) |
 //!
-//! The first ten are changed by a chat itself: each is bounded and shows in "Changed by chats"
-//! with Undo. `localServers` is the one a chat stages (`app_stage_settings`) for the user to
-//! approve: a server's start folder and preset make Helm start a program. A server's key is a
+//! The first eleven are changed by a chat itself: each is bounded and shows in "Changed by chats"
+//! with Undo. `localServers` and `localModelScripts` are the two a chat stages
+//! (`app_stage_settings`) for the user to approve: a server's start folder and preset, and a
+//! model's script, make Helm start a program. A server's key is a
 //! secret and never passes through a chat: stage `credentials` for the local models page and the
 //! user types it there.
 
@@ -39,6 +42,8 @@ pub const GAMES: &str = "localGames";
 pub const RESTART_TASK: &str = "localRestartTask";
 pub const PAUSE_FILE: &str = "localPauseFile";
 pub const SERVERS: &str = "localServers";
+pub const HIDDEN: &str = "localHiddenModels";
+pub const SCRIPTS: &str = "localModelScripts";
 
 const PAGE: &str = "Settings > Local models";
 
@@ -59,6 +64,8 @@ fn value_of(s: &LocalSettings, key: &str) -> Value {
         GAME_LIFT => json!(s.game_lift_minutes),
         GAMES => json!(s.games),
         SERVERS => json!(s.servers),
+        HIDDEN => json!(s.hidden),
+        SCRIPTS => json!(s.scripts),
         // Empty text is "none".
         RESTART_TASK => json!(s.restart_task.clone().unwrap_or_default()),
         PAUSE_FILE => json!(s.pause_file.clone().unwrap_or_default()),
@@ -82,7 +89,18 @@ fn sql(e: rusqlite::Error) -> String {
 /// The change a value for `key` stands for, checked against the current settings.
 fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, String> {
     let v = if value.is_null() {
-        if key == ENABLED {
+        if key == SCRIPTS {
+            // Back to what Helm ships: every script cleared, then the example put back.
+            let mut all: serde_json::Map<String, Value> = cur
+                .scripts
+                .keys()
+                .map(|id| (id.clone(), json!({"before": "", "after": ""})))
+                .collect();
+            for (id, one) in &LocalSettings::default().scripts {
+                all.insert(id.clone(), json!(one));
+            }
+            Value::Object(all)
+        } else if key == ENABLED {
             json!(settings::enabled_map(&LocalSettings {
                 servers: cur
                     .servers
@@ -178,6 +196,27 @@ fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, Stri
                 c.pause_file = Some(text);
             }
         }
+        HIDDEN => {
+            let list = v
+                .as_array()
+                .ok_or_else(|| format!("{key} is a list of model names."))?;
+            c.hidden = Some(
+                list.iter()
+                    .map(|g| {
+                        g.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| format!("{key} is a list of model names."))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+        }
+        SCRIPTS => {
+            let map: std::collections::BTreeMap<String, settings::ModelScripts> =
+                serde_json::from_value(v).map_err(|e| {
+                    format!("{key} is an object of {{modelId: {{before, after}}}}, each a script as text: {e}")
+                })?;
+            c.scripts = Some(map);
+        }
         COMPARE => {
             c.compare_with = Some(
                 serde_json::from_value::<CompareModel>(v)
@@ -259,6 +298,8 @@ impl SettingsExtension for LocalKeys {
             GAMES,
             RESTART_TASK,
             PAUSE_FILE,
+            HIDDEN,
+            SCRIPTS,
             SERVERS,
         ]
     }
@@ -318,6 +359,20 @@ impl SettingsExtension for LocalKeys {
                 "maxItems": settings::MAX_SERVERS,
                 "default": d.servers,
                 "about": format!("{PAGE}: the model servers Helm uses, each {{id, name, kind (strata or ollama), baseUrl (an address on this computer), enabled, model, autoStart, folder (Strata's install folder), preset (Strata's launch preset), chatCap}}. A server's folder and preset make Helm start a program, so a change is staged with app_stage_settings for the user to approve; leave out id for a new server, and a server left out of the list is removed. A server's key is not here: stage credentials for the local models page."),
+            })),
+            HIDDEN => Some(json!({
+                "type": "array",
+                "valueType": "string",
+                "maxItems": settings::MAX_HIDDEN,
+                "default": [],
+                "about": format!("{PAGE}, Hidden models: names kept out of every model picker (a model's name as its server gives it, its name in the app, or its id). A hidden model stays listed on the Local models page, marked hidden, and chats already on it keep working. Models a server says only make embeddings are hidden without being listed here. The list is replaced whole."),
+            })),
+            SCRIPTS => Some(json!({
+                "type": "object",
+                "merge": true,
+                "valueType": "object",
+                "default": d.scripts,
+                "about": format!("{PAGE}, Scripts: per model id (local/<server>/<model>), {{before, after}} text for PowerShell: `before` runs ahead of Helm's own memory check at every turn on that model, `after` when a turn ends. A script that fails or runs out of time (90 seconds) only shows a notice; the chat carries on and Helm checks memory itself. Because a script runs a program, a change is staged with app_stage_settings for the user to approve. Send only the models to change; two empty scripts clear a model's. Helm ships one for the small Qwen on Ollama that asks the GPU wrapper to make room."),
             })),
             GAMES => Some(json!({
                 "type": "array",
@@ -386,7 +441,7 @@ mod tests {
                 .unwrap()
         };
         // The keys, their descriptions and their defaults.
-        assert_eq!(ext.keys().len(), 11);
+        assert_eq!(ext.keys().len(), 13);
         for k in ext.keys() {
             assert!(ext.describe(k).is_some(), "{k}");
         }
@@ -505,6 +560,42 @@ mod tests {
             .unwrap_err()
             .contains("full path"));
         assert_eq!(read(GAMES), json!(["Some.EXE", "other.exe"]));
+        // The hide list a chat changes itself; the scripts a chat only stages (the access table
+        // says so), and each is read and reset like the rest.
+        assert_eq!(read(HIDDEN), json!([]));
+        assert_eq!(
+            apply(
+                HIDDEN,
+                json!([" nomic-embed-text ", "NOMIC-EMBED-TEXT:latest", "llama3"])
+            )
+            .unwrap(),
+            (json!([]), json!(["nomic-embed-text", "llama3"]))
+        );
+        assert!(apply(HIDDEN, json!("llama3")).unwrap_err().contains("list"));
+        assert!(apply(HIDDEN, json!([1])).unwrap_err().contains("list"));
+        assert_eq!(apply(HIDDEN, Value::Null).unwrap().1, json!([]));
+        let shipped = read(SCRIPTS);
+        assert_eq!(shipped.as_object().unwrap().len(), 1);
+        let (before, after) = apply(
+            SCRIPTS,
+            json!({"local/ollama/llama3:latest": {"before": "echo hi"}}),
+        )
+        .unwrap();
+        assert_eq!((&before, after.as_object().unwrap().len()), (&shipped, 2));
+        assert_eq!(after["local/ollama/llama3:latest"]["before"], "echo hi");
+        assert!(apply(SCRIPTS, json!(["x"]))
+            .unwrap_err()
+            .contains("{modelId"));
+        assert!(apply(SCRIPTS, json!({"llama3": {"before": "x"}}))
+            .unwrap_err()
+            .contains("not a local model"));
+        // null puts back what Helm ships and nothing else.
+        assert_eq!(apply(SCRIPTS, Value::Null).unwrap().1, shipped);
+        assert!(
+            helm_hosttools::settings_allow::reason(SCRIPTS).is_some(),
+            "a script runs a program, so a chat stages it"
+        );
+        assert!(helm_hosttools::settings_allow::reason(HIDDEN).is_none());
         assert_eq!(ext.changed_event(CONTEXT).kind, "local_models");
     }
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { localModelsFakeOps } from '../../dev/fake-localmodels.ts';
 import { localModelsOps } from './api.ts';
-import { clampTo, draftProblem, gamesProblem, newDraft, parseGames, rangeText, reachText, sameDrafts, savePayload, toDraft, type ServerView } from './model.ts';
+import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, show, rangeText, reachText, sameDrafts, savePayload, toDraft, type ServerView } from './model.ts';
 
 const view = (p: Partial<ServerView> = {}): ServerView => ({ id: 's1', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, hasKey: false, ...p });
 
@@ -111,4 +111,44 @@ test('the game list: trimmed, blank lines and repeats dropped, too many or a pat
   await assert.rejects(ops.saveSettings({ gameLiftMinutes: 61 }), /between 1 and 60/);
   await assert.rejects(ops.saveSettings({ pauseFile: 'paused.flag' }), /full path/);
   assert.equal((await ops.saveSettings({ restartTask: '', pauseFile: '' })).restartTask, undefined);
+});
+
+test('hiding and scripts: names come off and go on the list by any name the model has, and the dev host keeps what the page saves', async () => {
+  assert.deepEqual(parseNames(' qwen3.5:4b \r\n\nQwen3.5:4B\nnomic-embed-text:latest\nnomic-embed-text'), ['qwen3.5:4b', 'nomic-embed-text:latest']);
+  const m = { id: 'local/ollama/qwen3.5:4b', model: 'qwen3.5:4b', alias: 'Small', defaultName: 'Qwen 3.5 4B' };
+  assert.deepEqual(hide(['a'], m), ['a', 'qwen3.5:4b']);
+  assert.deepEqual(hide(['QWEN3.5:4B:latest'], m), ['QWEN3.5:4B:latest'], 'already there, in any case');
+  assert.deepEqual(show(['a', 'Small', 'QWEN 3.5 4B', 'local/ollama/qwen3.5:4b', 'qwen3.5:4b:latest', 'b'], m), ['a', 'b'], 'every name that stands for the model goes');
+  assert.equal(hiddenText({ hidden: false }), null);
+  assert.match(hiddenText({ hidden: true, hiddenBy: 'cannot-chat' }) ?? '', /embeddings/);
+  assert.match(hiddenText({ hidden: true, hiddenBy: 'list' }) ?? '', /your list/);
+
+  const fake = localModelsFakeOps();
+  const api = async <T,>(op: string, args: unknown = {}): Promise<T> => fake.handler(op, args as Record<string, unknown>, { emit: () => undefined } as never) as T;
+  const ops = localModelsOps(api);
+  await ops.refresh();
+  const row = (st: Awaited<ReturnType<typeof ops.state>>, id: string) => st.modelNames.find((x) => x.id === id)!;
+  const start = await ops.state();
+  // The embedding model is hidden by itself; the small Qwen ships with its script and is shown.
+  assert.deepEqual([row(start, 'local/ollama/nomic-embed-text').hiddenBy, row(start, 'local/ollama/qwen3.5:4b').hidden], ['cannot-chat', false]);
+  assert.match(row(start, 'local/ollama/qwen3.5:4b').beforeScript, /GPU wrapper/);
+  assert.equal(row(start, 'local/ollama/llama3.2:3b').beforeScript, '');
+  assert.equal(fake.catalogue.local().find((x) => x.id === 'local/ollama/nomic-embed-text')?.hidden, true);
+  // Hide saves the list; the catalogue rows follow; show takes the name off again.
+  const hid = await ops.saveSettings({ hidden: hide(start.hidden, row(start, 'local/ollama/qwen3.5:4b')) });
+  assert.deepEqual([hid.hidden, row(hid, 'local/ollama/qwen3.5:4b').hiddenBy], [['qwen3.5:4b'], 'list']);
+  assert.equal(fake.catalogue.local().find((x) => x.id === 'local/ollama/qwen3.5:4b')?.hidden, true);
+  const shown = await ops.saveSettings({ hidden: show(hid.hidden, row(hid, 'local/ollama/qwen3.5:4b')) });
+  assert.deepEqual([shown.hidden, row(shown, 'local/ollama/qwen3.5:4b').hidden], [[], false]);
+  // Scripts save per model; two empty ones clear it; a script over the limit is refused.
+  const set = await ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: 'echo hi', after: '' } } });
+  assert.deepEqual([row(set, 'local/ollama/llama3.2:3b').beforeScript, row(set, 'local/ollama/llama3.2:3b').afterScript], ['echo hi', '']);
+  const cleared = await ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: '', after: '' }, 'local/ollama/qwen3.5:4b': { before: '', after: '' } } });
+  assert.deepEqual([row(cleared, 'local/ollama/llama3.2:3b').beforeScript, row(cleared, 'local/ollama/qwen3.5:4b').beforeScript], ['', '']);
+  await assert.rejects(ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: 'x'.repeat(4001), after: '' } } }), /up to 4000/);
+  // A server switched off lists no models and shows up once, by name, in the catalogue's off list.
+  const st = await ops.state();
+  const off = await ops.saveServers(st.servers.map((s) => ({ ...toDraft(s), enabled: s.id !== 'ollama' })));
+  assert.equal(off.modelNames.some((x) => x.id.startsWith('local/ollama/')), false);
+  assert.deepEqual(fake.catalogue.off(), [{ id: 'ollama', name: 'Ollama' }]);
 });

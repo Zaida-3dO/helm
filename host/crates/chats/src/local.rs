@@ -194,6 +194,11 @@ pub trait LocalModels: Send + Sync {
     /// The models on the servers as last seen. With `refresh`, asks the servers first.
     fn catalogue(&self, refresh: bool) -> Vec<LocalModelInfo>;
 
+    /// The servers that are set up but switched off, for the picker's "is off" rows.
+    fn off_servers(&self) -> Vec<crate::types::OffServer> {
+        Vec::new()
+    }
+
     /// Blocking. What the server says about requests waiting on it. Ask only while at least one
     /// chat has a request open against that server — never at start-up, never on a plain timer.
     /// `None` when the server reports no such thing, or does not answer.

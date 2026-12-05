@@ -21,6 +21,8 @@ export interface PickerOption<T extends string> {
   text?: string;
   subtitle?: ReactNode;
   disabled?: boolean;
+  /** Drawn greyed like a disabled option, yet still clickable (a row that only points elsewhere). */
+  muted?: boolean;
   /** A heading drawn before the first of a run of options that share it (the list stays in order). */
   group?: string;
   /** The option's tooltip, for saying why it is disabled. */
@@ -142,7 +144,7 @@ export function PickerPopover<T extends string>({
   useLayoutEffect(() => {
     pop.current?.querySelector('.ui-picker-option.active')?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
-  const choices = matches.filter((o) => !o.disabled).length;
+  const choices = matches.filter((o) => !o.disabled && !o.muted).length;
   const pick = (o: PickerOption<T> | undefined) => {
     if (o && !o.disabled) onPick(o.value, q);
   };
@@ -201,7 +203,7 @@ export function PickerPopover<T extends string>({
                 role="option"
                 aria-selected={o.value === value}
                 aria-disabled={o.disabled || undefined}
-                className={`ui-picker-option${i === active ? ' active' : ''}${o === extra ? ' extra' : ''}`}
+                className={`ui-picker-option${i === active ? ' active' : ''}${o === extra ? ' extra' : ''}${o.muted ? ' muted' : ''}`}
                 data-value={o.value}
                 title={o.hint}
                 onMouseEnter={() => setActive(i)}

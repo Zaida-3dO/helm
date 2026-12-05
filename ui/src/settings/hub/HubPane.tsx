@@ -3,10 +3,10 @@
 // each is set, so the fields always start empty and Save sends only what was typed.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { LocalModelInfo } from '../../api/types.ts';
+import type { LocalModelInfo, OffServer } from '../../api/types.ts';
 import { hubOps, type HubConnection, type HubConnectionSave, type LineState, type TelegramLink, type TelegramLinkOffer, type TelegramSettings } from '../../api/hub.ts';
 import { profilesOps, type ProfileSummary } from '../../api/profiles.ts';
-import { localModelChoices } from '../../composer/modelEffort.ts';
+import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, SettingRow, TextInput } from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
@@ -67,7 +67,7 @@ const FIELDS: { key: Field; title: string; description: string; placeholder: str
  *  model list (Claude's models and any local ones, as everywhere else). A saved model the list
  *  no longer carries still shows, so the picker never lies. */
 function modelChoices(
-  models: { id: string; name: string; description?: string }[],
+  models: ModelChoice[],
   saved: string | null,
 ): { value: string; title: string; subtitle?: string }[] {
   const out: { value: string; title: string; subtitle?: string }[] = [
@@ -75,7 +75,7 @@ function modelChoices(
   ];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
-    out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined });
+    out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined, ...(m.disabled ? { disabled: true } : {}) });
   }
   if (saved && !out.some((o) => o.value === saved)) out.push({ value: saved, title: saved });
   return out;
@@ -101,7 +101,7 @@ export function HubPane() {
   const [draft, setDraft] = useState<HubConnectionSave>({});
   const [tg, setTg] = useState<TelegramSettings | null>(null);
   const [limits, setLimits] = useState<{ hours: string; ktokens: string } | null>(null);
-  const [models, setModels] = useState<{ id: string; name: string; description?: string }[]>([]);
+  const [models, setModels] = useState<ModelChoice[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The Telegram and Voice sections speak for one profile at a time; every read and save below
@@ -192,8 +192,8 @@ export function HubPane() {
     read();
     const t = setInterval(read, POLL_MS);
     void shell
-      .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[] }>('model_catalogue', { harness: 'claude' })
-      .then((c) => live && setModels([...c.models, ...localModelChoices(c.local)]))
+      .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
+      .then((c) => live && setModels(catalogueChoices(c)))
       .catch(() => undefined);
     return () => {
       live = false;

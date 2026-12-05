@@ -8556,6 +8556,7 @@ impl crate::local::LocalModels for FakeLocal {
             loaded: Some(false),
             reachable: true,
             startable: false,
+            hidden: false,
         }]
     }
 }

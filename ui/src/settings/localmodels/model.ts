@@ -149,6 +149,38 @@ export function gamesProblem(games: readonly string[]): string | null {
   return null;
 }
 
+/** A model name compared the way the host does: any case, without a trailing `:latest`. */
+function sameName(a: string, b: string): boolean {
+  const n = (x: string) => x.trim().toLowerCase().replace(/:latest$/, '');
+  return n(a) === n(b);
+}
+
+/** The hide list as the text area shows it: one name per line, trimmed, repeats kept once. */
+export function parseNames(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const n = line.trim();
+    if (n && !out.some((x) => sameName(x, n))) out.push(n);
+  }
+  return out;
+}
+
+/** The hide list with this model added (nothing changes when it is on already). */
+export function hide(list: readonly string[], m: Pick<ModelNameView, 'model'>): string[] {
+  return list.some((x) => sameName(x, m.model)) ? [...list] : [...list, m.model];
+}
+
+/** The hide list without any name that stands for this model: its server's name, its id, the name it goes by in the app. */
+export function show(list: readonly string[], m: Pick<ModelNameView, 'id' | 'model' | 'alias' | 'defaultName'>): string[] {
+  return list.filter((x) => ![m.model, m.id, m.alias ?? '', m.defaultName].some((n) => n && sameName(x, n)));
+}
+
+/** What a model's row says about being hidden, or null when it is shown. */
+export function hiddenText(m: Pick<ModelNameView, 'hidden' | 'hiddenBy'>): string | null {
+  if (!m.hidden) return null;
+  return m.hiddenBy === 'cannot-chat' ? 'hidden: only makes embeddings (memory search still uses it)' : 'hidden: on your list';
+}
+
 /** "Between 8,192 and 262,144 (default 65,536)". */
 export function rangeText(range: Range, unit = ''): string {
   const f = (n: number) => `${n.toLocaleString('en-US')}${unit}`;

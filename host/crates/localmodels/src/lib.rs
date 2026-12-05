@@ -12,6 +12,7 @@
 //! | [`lock`] | the graphics-card lock: while it is on, nothing loads a local model |
 //! | [`hold`] | the graphics-card hold: a chat's note that the card is in use, which the composers warn about |
 //! | [`games`] | watching for a game from the user's list, which sets the lock while it runs |
+//! | [`scripts`] | the scripts a model may have, run before Helm's memory check and when a turn ends |
 //! | [`task`] | ending and starting the user's restart task around an unload |
 //! | `ops` | the `local_*` ops for Settings > Local models and the top bar's unload control |
 //! | [`ext`] | the settings chats may change through `app_update_settings` |
@@ -40,6 +41,7 @@ pub mod lock;
 pub mod names;
 pub mod net;
 mod ops;
+pub mod scripts;
 pub mod servers;
 pub mod service;
 pub mod settings;
@@ -104,7 +106,8 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
             profile.path("catalogue").join("local.json"),
         )
         .with_starter(std::sync::Arc::new(starter::ProcessStarter))
-        .with_task(Arc::new(task::Schtasks)),
+        .with_task(Arc::new(task::Schtasks))
+        .with_scripts(Arc::new(scripts::Shell)),
     );
     if let Some(rt) = services.get::<ChatRuntime>() {
         rt.set_local_models(svc.clone());

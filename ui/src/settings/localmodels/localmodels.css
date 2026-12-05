@@ -162,6 +162,19 @@
   resize: vertical;
 }
 
+.lm-scripts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lm-script {
+  width: 360px;
+  resize: vertical;
+  font-family: var(--font-mono, monospace);
+  font-size: calc(11 * var(--ui-unit));
+}
+
 .lm-wide {
   width: 260px;
 }

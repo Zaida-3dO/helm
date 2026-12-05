@@ -58,6 +58,7 @@ fn catalogue(models: Vec<ModelInfo>, source: CatalogueSource) -> ModelCatalogue 
         default_effort: DEFAULT_EFFORT.into(),
         source,
         local: Vec::new(),
+        off_servers: Vec::new(),
     }
 }
 

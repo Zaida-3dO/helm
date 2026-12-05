@@ -26,12 +26,18 @@
 //! mid-reply stand in the way, no turn starts and the message stays in the draft. Ollama also gets
 //! a Helm variant of the model with the chosen context window, loaded with the chosen keep-alive;
 //! nothing is changed on Ollama for any other use.
+//!
+//! **Scripts** ([`crate::scripts`]). A model may have a script that runs first thing in each turn
+//! on it, ahead of all of the above, and one that runs when the turn ends. A script that fails or
+//! runs out of time puts a sentence on the chat's loading line and changes nothing else: the check
+//! above still runs as if there were no script.
 
 use crate::games::{self, Action, ProcessNames, Watch};
 use crate::gpu::Gpu;
 use crate::lock::{self as gpulock, LockState};
 use crate::names;
 use crate::net::{self, Conn, Http};
+use crate::scripts::{self, ScriptRunner};
 use crate::servers::{self as srv, CallError};
 use crate::settings::{self, LocalSettings, Server, ToolsSetup};
 use crate::starter::{Stopped, StrataStarter};
@@ -153,6 +159,14 @@ struct SeenModel {
     context_tokens: Option<u64>,
     size_bytes: Option<u64>,
     loaded: Option<bool>,
+    /// False when the server says the model cannot chat (it only makes embeddings). A cache
+    /// written before this was known reads as able.
+    #[serde(default = "able")]
+    can_chat: bool,
+}
+
+fn able() -> bool {
+    true
 }
 
 /// How long the service waits for memory to come free after an unload, and how often it looks;
@@ -187,8 +201,8 @@ pub struct LocalService {
     seen: Mutex<Option<Seen>>,
     /// Memory each model took when last seen loaded, by base name.
     vram: Mutex<HashMap<String, u64>>,
-    /// A model's own context length by server, name and size, so `show` is asked once.
-    native: Mutex<HashMap<String, Option<u64>>>,
+    /// What `show` said of a model, by server, name and size, so it is asked once.
+    native: Mutex<HashMap<String, Option<srv::Shown>>>,
     /// One model is made ready at a time, so two chats cannot both count on the same free memory.
     loading: Mutex<()>,
     /// None means this service never launches a server: a stand-in can be installed for tests.
@@ -216,6 +230,10 @@ pub struct LocalService {
     chats: Mutex<Option<Arc<dyn ChatControl>>>,
     /// What the game watch remembers.
     watch: Mutex<Watch>,
+    /// Runs a model's scripts. None: no script is ever run (tests install a stand-in).
+    scripts: Option<Arc<dyn ScriptRunner>>,
+    /// What the last run of a model's script said, by `<server>/<model>`.
+    script_notes: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 /// Tells the service whether speech-to-text is set up, so the speech reserve is worth keeping.
@@ -278,6 +296,8 @@ impl LocalService {
             task: None,
             chats: Mutex::new(None),
             watch: Mutex::new(Watch::default()),
+            scripts: None,
+            script_notes: Arc::new(Mutex::new(BTreeMap::new())),
         };
         if let Some(h) = held {
             svc.hold.set(h);
@@ -315,6 +335,12 @@ impl LocalService {
     }
 
     /// Lets an unload end the user's restart task, and a turn back on start it.
+    /// Let the service run a model's scripts with `runner`.
+    pub fn with_scripts(mut self, runner: Arc<dyn ScriptRunner>) -> Self {
+        self.scripts = Some(runner);
+        self
+    }
+
     pub fn with_task(mut self, task: Arc<dyn RestartTask>) -> Self {
         self.task = Some(task);
         self
@@ -392,6 +418,19 @@ impl LocalService {
             max: hi,
             default,
         };
+        // Whether each listed model can chat, by id.
+        let chat: BTreeMap<String, bool> = s
+            .servers
+            .iter()
+            .filter(|x| x.enabled)
+            .flat_map(|x| {
+                seen.servers
+                    .get(&x.id)
+                    .into_iter()
+                    .flat_map(|l| &l.models)
+                    .map(move |m| (helm_chats::local::id(&x.id, &m.model), m.can_chat))
+            })
+            .collect();
         LocalModelsState {
             servers: s
                 .servers
@@ -447,17 +486,38 @@ impl LocalService {
             model_names: self
                 .listed(&s, &seen)
                 .into_iter()
-                .map(|(server, model, id, default_name)| ModelNameView {
-                    alias: s.aliases.get(&id).cloned(),
-                    comfort_tokens: s.comfort.get(&id).copied(),
-                    step_up: s.step_up.get(&id).cloned(),
-                    id,
-                    model,
-                    server,
-                    default_name,
+                .map(|(server, model, id, default_name)| {
+                    let can_chat = *chat.get(&id).unwrap_or(&true);
+                    let scripts = helm_chats::local::split(&id)
+                        .and_then(|(sv, m)| s.scripts_for(sv, m).cloned().map(|x| (sv, m, x)));
+                    let shown = s.aliases.get(&id).unwrap_or(&default_name);
+                    ModelNameView {
+                        hidden_by: hidden_by(&s, &id, &model, shown, can_chat).map(str::to_owned),
+                        hidden: hidden_by(&s, &id, &model, shown, can_chat).is_some(),
+                        before_script: scripts
+                            .as_ref()
+                            .map(|x| x.2.before.clone())
+                            .unwrap_or_default(),
+                        after_script: scripts
+                            .as_ref()
+                            .map(|x| x.2.after.clone())
+                            .unwrap_or_default(),
+                        script_note: scripts.as_ref().and_then(|(sv, m, _)| {
+                            lock(&self.script_notes).get(&script_key(sv, m)).cloned()
+                        }),
+                        alias: s.aliases.get(&id).cloned(),
+                        comfort_tokens: s.comfort.get(&id).copied(),
+                        step_up: s.step_up.get(&id).cloned(),
+                        id,
+                        model,
+                        server,
+                        default_name,
+                    }
                 })
                 .collect(),
             alias_max: settings::MAX_ALIAS as u32,
+            hidden: s.hidden.clone(),
+            script_max: settings::MAX_SCRIPT as u32,
             // Clearing a model's comfort size is not a number the field can hold; 0 in the state
             // just marks "no default": the app falls back to 70% of the window.
             comfort_range: range(
@@ -718,13 +778,14 @@ impl LocalService {
                 let models = base
                     .iter()
                     .zip(natives)
-                    .map(|(t, native)| SeenModel {
+                    .map(|(t, shown)| SeenModel {
                         model: t.name.clone(),
                         // The window Helm will ask for: its setting, held to what the model supports.
-                        context_tokens: Some(match native {
+                        context_tokens: Some(match shown.and_then(|x| x.context) {
                             Some(n) => n.min(u64::from(st.ollama_context)),
                             None => u64::from(st.ollama_context),
                         }),
+                        can_chat: shown.is_none_or(|x| x.can_chat),
                         size_bytes: (t.size > 0).then_some(t.size),
                         loaded: resident.as_ref().map(|ps| {
                             ps.iter().any(|r| {
@@ -776,6 +837,7 @@ impl LocalService {
                         loaded: Some(loaded.iter().any(|l| l == "*" || l == &m.id)),
                         model: m.id,
                         context_tokens: m.context.or(window),
+                        can_chat: true,
                         size_bytes: None,
                     })
                     .collect();
@@ -788,24 +850,28 @@ impl LocalService {
         }
     }
 
-    /// Each installed model's own context length, asked a few at a time and remembered.
-    fn natives(&self, s: &Server, conn: &Conn, models: &[&srv::Installed]) -> Vec<Option<u64>> {
+    /// What each installed model's `show` says (its own window, whether it can chat), asked a few
+    /// at a time and remembered.
+    fn natives(
+        &self,
+        s: &Server,
+        conn: &Conn,
+        models: &[&srv::Installed],
+    ) -> Vec<Option<srv::Shown>> {
         let key = |m: &srv::Installed| format!("{}\u{0}{}\u{0}{}", s.id, m.name, m.size);
-        let mut out: Vec<Option<Option<u64>>> = models
+        let mut out: Vec<Option<Option<srv::Shown>>> = models
             .iter()
             .map(|m| lock(&self.native).get(&key(m)).copied())
             .collect();
         let missing: Vec<usize> = (0..models.len()).filter(|i| out[*i].is_none()).collect();
         for chunk in missing.chunks(8) {
-            let found: Vec<(usize, Option<u64>)> = std::thread::scope(|sc| {
+            let found: Vec<(usize, Option<srv::Shown>)> = std::thread::scope(|sc| {
                 chunk
                     .iter()
                     .map(|&i| {
                         (
                             i,
-                            sc.spawn(move || {
-                                srv::ollama_context(&self.http, conn, &models[i].name)
-                            }),
+                            sc.spawn(move || srv::ollama_show(&self.http, conn, &models[i].name)),
                         )
                     })
                     .collect::<Vec<_>>()
@@ -871,13 +937,15 @@ impl LocalService {
                     .flat_map(move |l| l.models.iter())
                     .map(move |m| {
                         let id = helm_chats::local::id(&s.id, &m.model);
+                        let name = aliases
+                            .get(&id)
+                            .or_else(|| defaults.get(&id))
+                            .cloned()
+                            .unwrap_or_else(|| m.model.clone());
                         LocalModelInfo {
+                            hidden: hidden_by(st, &id, &m.model, &name, m.can_chat).is_some(),
                             id: id.clone(),
-                            name: aliases
-                                .get(&id)
-                                .or_else(|| defaults.get(&id))
-                                .cloned()
-                                .unwrap_or_else(|| m.model.clone()),
+                            name,
                             model: m.model.clone(),
                             server: s.name.clone(),
                             kind: s.kind,
@@ -893,6 +961,19 @@ impl LocalService {
                             startable: !reachable && self.can_start(s),
                         }
                     })
+            })
+            .collect()
+    }
+
+    /// The servers that are set up but switched off: the picker names each in one greyed row.
+    fn off(&self) -> Vec<helm_chats::types::OffServer> {
+        self.settings()
+            .servers
+            .iter()
+            .filter(|s| !s.enabled)
+            .map(|s| helm_chats::types::OffServer {
+                id: s.id.clone(),
+                name: s.name.clone(),
             })
             .collect()
     }
@@ -1110,6 +1191,45 @@ impl LocalService {
         }
     }
 
+    /// The model's own script, before Helm checks memory for it. `Some(sentence)` when it failed.
+    fn run_before(&self, st: &LocalSettings, server: &Server, model: &str) -> Option<String> {
+        let runner = self.scripts.as_deref()?;
+        let script = st
+            .scripts_for(&server.id, model)
+            .map(|s| s.before.trim())
+            .filter(|s| !s.is_empty())?;
+        run_model_script(
+            runner,
+            &self.script_notes,
+            Phase::Before,
+            server,
+            model,
+            script,
+        )
+    }
+
+    /// Run the model's "before" script, if it has one, telling the chat while it runs and when
+    /// it fails. Every turn runs it, ahead of Helm's own memory check (which still runs after):
+    /// a script that holds something open for the model (a lease on graphics memory) gets to
+    /// renew it each turn. `Some(sentence)` when it failed.
+    fn before_turn(
+        &self,
+        st: &LocalSettings,
+        server: &Server,
+        model: &str,
+        progress: &dyn Fn(&str),
+    ) -> Option<String> {
+        self.scripts.as_ref()?;
+        st.scripts_for(&server.id, model)
+            .filter(|s| !s.before.trim().is_empty())?;
+        progress(&format!("Running the script for {model}…"));
+        let failed = self.run_before(st, server, model);
+        if let Some(f) = &failed {
+            progress(f);
+        }
+        failed
+    }
+
     fn prepare_ollama(
         &self,
         st: &LocalSettings,
@@ -1119,6 +1239,7 @@ impl LocalService {
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
         let who = |e: CallError| e.say(&server.name, &server.base_url);
+        let script_failed = self.before_turn(st, server, &turn.model, progress);
         let tags = srv::ollama_tags(&self.http, conn).map_err(who)?;
         let base = tags
             .iter()
@@ -1158,7 +1279,7 @@ impl LocalService {
         let _one_at_a_time;
         if !loaded {
             _one_at_a_time = lock(&self.loading);
-            progress(&format!("Loading {}…", turn.model));
+            progress(&loading_text(&turn.model, script_failed));
             let need = lock(&self.vram)
                 .get(srv::norm(&turn.model))
                 .copied()
@@ -1208,12 +1329,13 @@ impl LocalService {
         turn: &LocalTurn,
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
+        let script_failed = self.before_turn(st, server, &turn.model, progress);
         let loaded = self.strata_probe(server, conn, progress)?;
         if !loaded.iter().any(|l| l == "*" || l == &turn.model) {
             let _one_at_a_time = lock(&self.loading);
             // The model loads when the first request reaches the server; this line stays up until
             // its first words arrive.
-            progress(&format!("Loading {}…", turn.model));
+            progress(&loading_text(&turn.model, script_failed));
             let need = u64::from(st.strata_need_gb) * GB;
             self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
         }
@@ -1773,6 +1895,91 @@ impl Drop for EndWork<'_> {
     }
 }
 
+/// Why a model is kept out of the pickers: it is on the hide list (`list`), or its server says it
+/// cannot chat (`cannot-chat`). `None` when it is shown.
+fn hidden_by(
+    st: &LocalSettings,
+    id: &str,
+    model: &str,
+    shown: &str,
+    can_chat: bool,
+) -> Option<&'static str> {
+    if st.hides(id, model, shown) {
+        Some("list")
+    } else if !can_chat {
+        Some("cannot-chat")
+    } else {
+        None
+    }
+}
+
+/// The line shown while a model loads, with the failure of its script in front when there was one.
+fn loading_text(model: &str, script_failed: Option<String>) -> String {
+    match script_failed {
+        Some(f) => format!("{f} Loading {model}…"),
+        None => format!("Loading {model}…"),
+    }
+}
+
+/// Which of a model's two scripts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Before,
+    After,
+}
+
+/// Where the last word on a model's script is kept.
+fn script_key(server_id: &str, model: &str) -> String {
+    format!("{server_id}/{}", settings::norm_name(model))
+}
+
+/// Run one script of a model and keep what came of it. `Some(sentence)` when it failed, for the
+/// chat's loading line; the chat goes on either way.
+fn run_model_script(
+    runner: &dyn ScriptRunner,
+    notes: &Mutex<BTreeMap<String, String>>,
+    phase: Phase,
+    server: &Server,
+    model: &str,
+    script: &str,
+) -> Option<String> {
+    let env = [
+        (
+            "HELM_LOCAL_PHASE",
+            if phase == Phase::Before {
+                "before"
+            } else {
+                "after"
+            }
+            .to_owned(),
+        ),
+        ("HELM_LOCAL_SERVER", server.id.clone()),
+        ("HELM_LOCAL_SERVER_URL", server.base_url.clone()),
+        ("HELM_LOCAL_MODEL", model.to_owned()),
+    ];
+    let result = runner.run(script, &env, scripts::TIMEOUT);
+    let (said, failed) = match (&result, phase) {
+        (Ok(()), Phase::Before) => ("Its script ran before the first message.".to_owned(), None),
+        (Ok(()), Phase::After) => ("Its script ran when the turn ended.".to_owned(), None),
+        (Err(why), Phase::Before) => {
+            let s = format!(
+                "The script that runs before {model} loads did not finish ({why}). Helm checks memory on its own instead."
+            );
+            (s.clone(), Some(s))
+        }
+        (Err(why), Phase::After) => {
+            let s =
+                format!("The script that runs when a turn on {model} ends did not finish ({why}).");
+            (s.clone(), Some(s))
+        }
+    };
+    if let Some(f) = &failed {
+        log::warn!("{f}");
+    }
+    lock(notes).insert(script_key(&server.id, model), said);
+    failed
+}
+
 /// What happened to a Strata server on an unload, in one sentence.
 fn strata_sentence(
     s: &Server,
@@ -1900,6 +2107,24 @@ impl LocalModels for LocalService {
             return;
         }
         let st = self.settings();
+        // The model's own "when finished" script, off this thread.
+        if let (Some(runner), Some(server)) = (
+            self.scripts.clone(),
+            st.servers.iter().find(|s| s.id == server_id && s.enabled),
+        ) {
+            let base = srv::variant_base(model);
+            if let Some(script) = st
+                .scripts_for(server_id, base)
+                .map(|s| s.after.trim().to_owned())
+                .filter(|s| !s.is_empty())
+            {
+                let (server, base, notes) =
+                    (server.clone(), base.to_owned(), self.script_notes.clone());
+                std::thread::spawn(move || {
+                    run_model_script(&*runner, &notes, Phase::After, &server, &base, &script);
+                });
+            }
+        }
         let Some(s) = st
             .servers
             .iter()
@@ -1932,6 +2157,10 @@ impl LocalModels for LocalService {
         } else {
             self.rows(&self.settings(), &self.seen())
         }
+    }
+
+    fn off_servers(&self) -> Vec<helm_chats::types::OffServer> {
+        self.off()
     }
 
     fn queue(&self, server_id: &str) -> Option<QueueInfo> {

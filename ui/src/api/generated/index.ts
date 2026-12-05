@@ -74,6 +74,7 @@ export type { ModelCatalogueArgs } from './ModelCatalogueArgs.ts';
 export type { ModelInfo } from './ModelInfo.ts';
 export type { MutedKind } from './MutedKind.ts';
 export type { MutedRow } from './MutedRow.ts';
+export type { OffServer } from './OffServer.ts';
 export type { QueueActionArgs } from './QueueActionArgs.ts';
 export type { QueueActive } from './QueueActive.ts';
 export type { QueueEntry } from './QueueEntry.ts';

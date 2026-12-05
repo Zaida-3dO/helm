@@ -47,6 +47,15 @@ pub const MAX_GAME_LIFT: u32 = 60;
 pub const DEFAULT_GAME_LIFT: u32 = 5;
 /// Names the user gave local models: at most this many, each 1 to 40 characters.
 pub const MAX_ALIASES: usize = 64;
+
+/// How many names the hide list holds.
+pub const MAX_HIDDEN: usize = 64;
+/// How many models may have a script, and how long one script may be (characters).
+pub const MAX_SCRIPTS: usize = 32;
+pub const MAX_SCRIPT: usize = 4_000;
+
+/// The model the shipped example script is for.
+pub const EXAMPLE_SCRIPT_MODEL: &str = "local/ollama/qwen3.5:4b";
 pub const MAX_ALIAS: usize = 40;
 /// The longest a model id may be, as a key of the names.
 const MAX_MODEL_ID: usize = 300;
@@ -165,6 +174,14 @@ pub struct LocalSettings {
     /// keeps Roll over only.
     #[serde(default)]
     pub step_up: BTreeMap<String, String>,
+    /// Names kept out of every model picker: a model's name as its server gives it, its name in
+    /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    /// A script to run before Helm checks memory for a model, and one when a turn on it ends,
+    /// by model id. Empty means none. Running a program is why a chat only stages a change.
+    #[serde(default)]
+    pub scripts: BTreeMap<String, ModelScripts>,
     /// Minutes after the last listed game closes before local models come back.
     pub game_lift_minutes: u32,
     /// A Windows scheduled task that restarts a model server: ended while local models are
@@ -173,6 +190,24 @@ pub struct LocalSettings {
     /// A file written while local models are unloaded, for the user's own restart script to
     /// check. A chat only stages it, for the user to approve.
     pub pause_file: Option<String>,
+}
+
+/// The two scripts of one model. Either may be empty: nothing runs for an empty one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelScripts {
+    /// Run before Helm's own memory check, when a chat's turn needs the model loaded.
+    #[serde(default)]
+    pub before: String,
+    /// Run when a turn on the model has ended.
+    #[serde(default)]
+    pub after: String,
+}
+
+impl ModelScripts {
+    pub fn is_empty(&self) -> bool {
+        self.before.trim().is_empty() && self.after.trim().is_empty()
+    }
 }
 
 pub fn kind_name(k: LocalServerKind) -> &'static str {
@@ -228,9 +263,65 @@ impl Default for LocalSettings {
             pause_file: None,
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
+            hidden: Vec::new(),
+            scripts: example_scripts(),
         }
     }
 }
+
+/// The one script Helm ships: for the small Qwen on Ollama, which shares the card with a big
+/// model server. It is an ordinary value, editable and clearable like any other.
+fn example_scripts() -> BTreeMap<String, ModelScripts> {
+    BTreeMap::from([(
+        EXAMPLE_SCRIPT_MODEL.to_owned(),
+        ModelScripts {
+            before: EXAMPLE_BEFORE.to_owned(),
+            after: EXAMPLE_AFTER.to_owned(),
+        },
+    )])
+}
+
+/// Asks the GPU wrapper (a small program that lends out graphics memory in leases) to make room
+/// for the small model while the big one is loaded. Does nothing, and says nothing, when the
+/// wrapper is not installed here or the big server has nothing loaded. The wrapper's token is
+/// read from its own file by the script and never printed.
+///
+/// Known costs of asking: a lease can cut a request the big server is working on, making room
+/// takes about 9 seconds, and when the lease ends the big server grows back to about 96% of its
+/// earlier size (once only 71%).
+const EXAMPLE_BEFORE: &str = r#"$ErrorActionPreference = 'Stop'
+# Make room for the small model: ask the GPU wrapper for a lease, but only when it is here and
+# the big model server has a model loaded. A lease can cut a request the big server is working
+# on, takes about 9 seconds to free the space, and the big server grows back to about 96% of its
+# size afterwards (once only 71%).
+$wrapper = 'http://127.0.0.1:18970'
+$tokenFile = if ($env:GPU_WRAPPER_TOKEN_FILE) { $env:GPU_WRAPPER_TOKEN_FILE } else { Join-Path $env:USERPROFILE 'Documents\Coding\gpu-wrapper\secrets\wrapper.token' }
+if (-not (Test-Path $tokenFile)) { exit 0 }
+try { Invoke-RestMethod "$wrapper/health" -TimeoutSec 2 | Out-Null } catch { exit 0 }
+try { $big = Invoke-RestMethod 'http://127.0.0.1:18731/health' -TimeoutSec 2 } catch { exit 0 }
+if (-not $big.loaded) { exit 0 }
+$headers = @{ Authorization = 'Bearer ' + (Get-Content -Raw $tokenFile).Trim() }
+$body = @{ holder = 'helm:chat'; want = @('llm4b'); ttl_s = 900; priority = 'now'; wait_s = 20 } | ConvertTo-Json
+$lease = Invoke-RestMethod -Method Post -Uri "$wrapper/v1/leases" -Headers $headers -ContentType 'application/json' -Body $body -TimeoutSec 40
+Set-Content -Path (Join-Path $env:TEMP 'helm-gpu-lease.txt') -Value $lease.lease_id
+for ($i = 0; $i -lt 3 -and $lease.state -notin @('ready', 'degraded', 'failed'); $i++) {
+  $lease = Invoke-RestMethod -Uri "$wrapper/v1/leases/$($lease.lease_id)?wait_s=20" -Headers $headers -TimeoutSec 40
+}
+if ($lease.state -eq 'failed') { throw "the GPU wrapper could not make room: $($lease.reason)" }
+"#;
+
+/// Gives the lease back, so the big server can grow again.
+const EXAMPLE_AFTER: &str = r#"$ErrorActionPreference = 'Stop'
+# Give the lease back so the big server can grow again.
+$file = Join-Path $env:TEMP 'helm-gpu-lease.txt'
+if (-not (Test-Path $file)) { exit 0 }
+$tokenFile = if ($env:GPU_WRAPPER_TOKEN_FILE) { $env:GPU_WRAPPER_TOKEN_FILE } else { Join-Path $env:USERPROFILE 'Documents\Coding\gpu-wrapper\secrets\wrapper.token' }
+if (-not (Test-Path $tokenFile)) { exit 0 }
+$headers = @{ Authorization = 'Bearer ' + (Get-Content -Raw $tokenFile).Trim() }
+$id = (Get-Content -Raw $file).Trim()
+Remove-Item $file
+try { Invoke-RestMethod -Method Delete -Uri "http://127.0.0.1:18970/v1/leases/$id" -Headers $headers -TimeoutSec 10 | Out-Null } catch { }
+"#;
 
 // ---- the address rule -----------------------------------------------------------------------
 
@@ -389,6 +480,65 @@ fn step_up_ok(id: &str, target: &str) -> bool {
     alias_key_ok(target) && target != id
 }
 
+/// A name for the hide list: one line, trimmed.
+fn hidden_name(raw: &str) -> Option<String> {
+    let n = raw.trim();
+    plain_text(n, MAX_MODEL_ID).then(|| n.to_owned())
+}
+
+/// The list with bad names and repeats (in any case, and with or without a trailing `:latest`)
+/// left out.
+fn hidden_list<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in names.filter_map(hidden_name) {
+        if !out.iter().any(|x| same_name(x, &n)) {
+            out.push(n);
+        }
+    }
+    out
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    norm_name(a) == norm_name(b)
+}
+
+pub(crate) fn norm_name(n: &str) -> String {
+    let n = n.trim().to_lowercase();
+    n.strip_suffix(":latest").map(str::to_owned).unwrap_or(n)
+}
+
+impl LocalSettings {
+    /// Whether the hide list names this model: by its id, the name its server gives it, or the
+    /// name the app shows for it.
+    pub fn hides(&self, id: &str, model: &str, shown: &str) -> bool {
+        self.hidden
+            .iter()
+            .any(|h| same_name(h, id) || same_name(h, model) || same_name(h, shown))
+    }
+
+    /// The scripts of a model, matched on its server and its name without `:latest`. `None`
+    /// when it has none, or both are empty.
+    pub fn scripts_for(&self, server_id: &str, model: &str) -> Option<&ModelScripts> {
+        self.scripts
+            .iter()
+            .find(|(id, _)| {
+                helm_chats::local::split(id)
+                    .is_some_and(|(s, m)| s == server_id && norm_name(m) == norm_name(model))
+            })
+            .map(|(_, v)| v)
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// A script's text: up to [`MAX_SCRIPT`] characters, line breaks and tabs allowed, no other
+/// control character.
+fn script_ok(t: &str) -> bool {
+    t.chars().count() <= MAX_SCRIPT
+        && !t
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 fn task_ok(t: &str) -> bool {
     plain_text(t, MAX_TASK) && !t.contains('"')
 }
@@ -526,6 +676,29 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect();
     }
+    if let Some(list) = o.get("hidden").and_then(Value::as_array) {
+        s.hidden = hidden_list(list.iter().filter_map(Value::as_str));
+        s.hidden.truncate(MAX_HIDDEN);
+    }
+    if let Some(map) = o.get("scripts").and_then(Value::as_object) {
+        // Present means the user's own: a cleared example stays cleared.
+        s.scripts = map
+            .iter()
+            .filter_map(|(k, v)| {
+                let text = |f: &str| v.get(f).and_then(Value::as_str).unwrap_or_default();
+                let one = ModelScripts {
+                    before: text("before").to_owned(),
+                    after: text("after").to_owned(),
+                };
+                (alias_key_ok(k)
+                    && script_ok(&one.before)
+                    && script_ok(&one.after)
+                    && !one.is_empty())
+                .then(|| (k.to_owned(), one))
+            })
+            .take(MAX_SCRIPTS)
+            .collect();
+    }
     if let Some(n) = o
         .get("gameLiftMinutes")
         .and_then(|v| int_in(v, MIN_GAME_LIFT, MAX_GAME_LIFT))
@@ -615,6 +788,10 @@ pub struct Changes {
     /// Model id to the other model suggested when a chat outgrows it: sets those and leaves the
     /// others. Empty text clears one.
     pub step_up: Option<BTreeMap<String, String>>,
+    /// Replaces the whole hide list.
+    pub hidden: Option<Vec<String>>,
+    /// Model id to its scripts: sets those and leaves the others. Two empty scripts clear one.
+    pub scripts: Option<BTreeMap<String, ModelScripts>>,
     pub game_lift_minutes: Option<u32>,
     /// Empty text clears it.
     pub restart_task: Option<String>,
@@ -859,6 +1036,41 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
             return Err(format!(
                 "At most {MAX_FIT} models can suggest a step-up model."
             ));
+        }
+    }
+    if let Some(list) = &changes.hidden {
+        let named = hidden_list(list.iter().map(String::as_str));
+        if list
+            .iter()
+            .any(|n| !n.trim().is_empty() && hidden_name(n).is_none())
+        {
+            return Err(format!(
+                "A hidden model's name must be one line of text, up to {MAX_MODEL_ID} characters."
+            ));
+        }
+        if named.len() > MAX_HIDDEN {
+            return Err(format!("At most {MAX_HIDDEN} names can be hidden."));
+        }
+        s.hidden = named;
+    }
+    if let Some(map) = &changes.scripts {
+        for (id, one) in map {
+            if !alias_key_ok(id) {
+                return Err("That is not a local model.".to_owned());
+            }
+            if !script_ok(&one.before) || !script_ok(&one.after) {
+                return Err(format!(
+                    "A script must be text of up to {MAX_SCRIPT} characters, without control characters other than line breaks."
+                ));
+            }
+            if one.is_empty() {
+                s.scripts.remove(id);
+            } else {
+                s.scripts.insert(id.clone(), one.clone());
+            }
+        }
+        if s.scripts.len() > MAX_SCRIPTS {
+            return Err(format!("At most {MAX_SCRIPTS} models can have a script."));
         }
     }
     if let Some(n) = changes.game_lift_minutes {
@@ -1464,7 +1676,78 @@ mod tests {
             "local/ollama/qwen".to_owned(),
             "local/strata/big".to_owned(),
         );
+        s.hidden = vec!["nomic-embed-text".to_owned()];
         db.write(|tx| store(tx, &s)).unwrap();
         assert_eq!(db.snapshot(load).unwrap(), s);
+
+        // The hide list and the scripts: a record from before they existed gets the shipped
+        // example script and an empty list; a stored list is the user's own, so a cleared example
+        // stays cleared; bad names and scripts drop.
+        let one = |before: &str, after: &str| ModelScripts {
+            before: before.to_owned(),
+            after: after.to_owned(),
+        };
+        let shipped = BTreeMap::from([(
+            EXAMPLE_SCRIPT_MODEL.to_owned(),
+            one(EXAMPLE_BEFORE, EXAMPLE_AFTER),
+        )]);
+        for (stored, hidden, scripts) in [
+            (json!({}), vec![], shipped.clone()),
+            (json!({"scripts": {}}), vec![], BTreeMap::new()),
+            (
+                json!({"hidden": ["Nomic-Embed-Text", " nomic-embed-text:latest ", "", "a\nb", 5, "llama3"]}),
+                vec!["Nomic-Embed-Text", "llama3"],
+                shipped,
+            ),
+            (
+                json!({"scripts": {
+                    "local/ollama/a": {"before": "line one\nline two\t", "after": ""},
+                    "local/ollama/empty": {"before": " ", "after": ""},
+                    "local/ollama/ctl": {"before": "bad\u{7}bell"},
+                    "local/ollama/long": {"after": "x".repeat(MAX_SCRIPT + 1)},
+                    "not-a-model": {"before": "x"},
+                }}),
+                vec![],
+                BTreeMap::from([("local/ollama/a".to_owned(), one("line one\nline two\t", ""))]),
+            ),
+        ] {
+            let got = read_lenient(&stored);
+            assert_eq!(got.hidden, hidden, "{stored}");
+            assert_eq!(got.scripts, scripts, "{stored}");
+        }
+        // Saves are strict: the hide list is replaced whole, scripts merge by model and two empty
+        // ones clear a model's.
+        let named = |hidden: &[&str]| Changes {
+            hidden: Some(hidden.iter().map(|h| (*h).to_owned()).collect()),
+            ..Default::default()
+        };
+        let got = apply_changes(&s, &named(&[" a ", "A", "b:latest", "B"])).unwrap();
+        assert_eq!(got.hidden, ["a", "b:latest"]);
+        assert!(apply_changes(&s, &named(&["a\nb"])).is_err());
+        let many = Changes {
+            hidden: Some((0..=MAX_HIDDEN).map(|i| format!("m{i}")).collect()),
+            ..Default::default()
+        };
+        assert!(apply_changes(&s, &many).is_err());
+        let with = |id: &str, before: &str, after: &str| Changes {
+            scripts: Some(BTreeMap::from([(id.to_owned(), one(before, after))])),
+            ..Default::default()
+        };
+        let got = apply_changes(&s, &with("local/ollama/x", "go", "")).unwrap();
+        assert_eq!(got.scripts["local/ollama/x"], one("go", ""));
+        let got = apply_changes(&got, &with("local/ollama/x", "", " ")).unwrap();
+        assert!(!got.scripts.contains_key("local/ollama/x"));
+        for bad in [
+            with("not-a-model", "x", ""),
+            with("local/ollama/x", &"x".repeat(MAX_SCRIPT + 1), ""),
+            with("local/ollama/x", "bell\u{7}", ""),
+        ] {
+            assert!(apply_changes(&s, &bad).is_err());
+        }
+        assert!(LocalSettings {
+            hidden: vec!["QWEN3.5:4b".into()],
+            ..Default::default()
+        }
+        .hides("local/ollama/qwen3.5:4b:latest", "qwen3.5:4b:latest", "x"));
     }
 }

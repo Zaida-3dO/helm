@@ -18,6 +18,10 @@ export interface SettingsPatch {
   comfort?: Record<string, number>;
   /** Model id to another local model id suggested when a chat outgrows it; an empty string clears one. */
   stepUp?: Record<string, string>;
+  /** Replaces the hide list: names kept out of every model picker. */
+  hidden?: string[];
+  /** Model id to its two scripts; two empty ones clear that model's. A program runs, so a chat's change needs approval; this page saves directly. */
+  scripts?: Record<string, { before: string; after: string }>;
   gameLiftMinutes?: number;
   /** An empty string clears the task or the file. */
   restartTask?: string;

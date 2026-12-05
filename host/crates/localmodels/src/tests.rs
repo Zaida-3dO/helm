@@ -173,10 +173,15 @@ fn fake_ollama(state: Arc<Mutex<OllamaState>>) -> Fake {
                 } else {
                     40_960
                 };
-                (
-                    200,
-                    json!({"model_info": {"general.architecture": "x", "x.context_length": ctx}}),
-                )
+                // What a model can do, as a recent Ollama lists it; an old model lists nothing.
+                let mut shown =
+                    json!({"model_info": {"general.architecture": "x", "x.context_length": ctx}});
+                if name.starts_with("nomic-embed") {
+                    shown["capabilities"] = json!(["embedding"]);
+                } else if !name.starts_with("old-") {
+                    shown["capabilities"] = json!(["completion", "tools"]);
+                }
+                (200, shown)
             }
             ("POST", "/api/create") => {
                 st.installed.push((name, 5 * GB));
@@ -353,6 +358,34 @@ impl Gpu for FakeGpu {
     }
 }
 
+/// The stand-in script runner: it records every run (the phase, the model and the script) and
+/// answers what the test has set.
+#[derive(Default)]
+struct TestRunner {
+    runs: Mutex<Vec<(String, String, String)>>,
+    answer: Mutex<Option<String>>,
+}
+
+impl crate::scripts::ScriptRunner for TestRunner {
+    fn run(&self, script: &str, env: &[(&str, String)], _limit: Duration) -> Result<(), String> {
+        let var = |k: &str| {
+            env.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        self.runs.lock().unwrap().push((
+            var("HELM_LOCAL_PHASE"),
+            var("HELM_LOCAL_MODEL"),
+            script.to_owned(),
+        ));
+        match self.answer.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     svc: Option<Arc<LocalService>>,
@@ -362,6 +395,7 @@ struct Rig {
     sink: Arc<RecordingSink>,
     starter: Arc<TestStarter>,
     task: Arc<TestTask>,
+    runner: Arc<TestRunner>,
     keychain: Arc<MemoryKeychain>,
     memory_wait: Duration,
 }
@@ -386,6 +420,7 @@ fn rig_waiting(memory_wait: Duration) -> Rig {
         sink: Arc::default(),
         starter: Arc::default(),
         task: Arc::default(),
+        runner: Arc::default(),
         keychain: Arc::default(),
         memory_wait,
     };
@@ -416,7 +451,8 @@ impl Rig {
                 start_poll: Duration::from_millis(20),
             })
             .with_starter(self.starter.clone())
-            .with_task(self.task.clone()),
+            .with_task(self.task.clone())
+            .with_scripts(self.runner.clone()),
         )
     }
 
@@ -1854,4 +1890,290 @@ fn a_gpu_hold_has_an_owner_survives_a_restart_and_lifts_on_its_own() {
         Some("Long render".to_owned()),
         "and the tidy agrees"
     );
+}
+
+#[test]
+fn models_that_cannot_chat_or_are_on_the_hide_list_stay_listed_but_hidden() {
+    let r = rig();
+    let ollama = Arc::new(Mutex::new(OllamaState {
+        installed: vec![
+            ("qwen3.5:4b".into(), 3 * GB),
+            ("nomic-embed-text".into(), GB / 4),
+            ("old-model:1b".into(), GB),
+            ("llama3:latest".into(), 4 * GB),
+        ],
+        loaded: vec![],
+    }));
+    let strata = Arc::new(Mutex::new(StrataState {
+        loaded: Some("qwen-flash".into()),
+    }));
+    let (o, s) = (
+        fake_ollama(ollama.clone()),
+        fake_strata(strata, r.free.clone()),
+    );
+    r.svc().save(&servers(&s.base, &o.base)).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    let hidden = |r: &Rig| -> Vec<(String, bool)> {
+        r.svc()
+            .catalogue(false)
+            .into_iter()
+            .map(|m| (m.model, m.hidden))
+            .collect()
+    };
+    let by = |r: &Rig| -> Vec<(String, Option<String>)> {
+        r.svc()
+            .view()
+            .model_names
+            .into_iter()
+            .map(|m| (m.model, m.hidden_by))
+            .collect()
+    };
+
+    // Every model of a server that is on is listed, the loaded and the not loaded alike. The
+    // embedding model says so in its capabilities and is hidden; one that says nothing is shown.
+    r.svc().catalogue(true);
+    let rows = r.svc().catalogue(false);
+    assert_eq!(
+        rows.iter()
+            .filter(|m| m.id.starts_with("local/ollama/"))
+            .map(|m| (m.model.as_str(), m.hidden, m.loaded))
+            .collect::<Vec<_>>(),
+        [
+            ("qwen3.5:4b", false, Some(false)),
+            ("nomic-embed-text", true, Some(false)),
+            ("old-model:1b", false, Some(false)),
+            ("llama3:latest", false, Some(false)),
+        ]
+    );
+    assert!(
+        rows.iter().any(|m| m.model == "qwen-flash" && !m.hidden),
+        "the other server's models are in the one list"
+    );
+    assert!(by(&r)
+        .iter()
+        .any(|(m, why)| m == "nomic-embed-text" && why.as_deref() == Some("cannot-chat")));
+
+    // The hide list takes a model's own name, the name the app shows, or its id, in any case and
+    // with or without `:latest`; a name on it wins over the capability reason.
+    let save = |names: &[&str]| {
+        r.svc()
+            .save(&Changes {
+                hidden: Some(names.iter().map(|n| (*n).to_owned()).collect()),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let state = save(&[
+        "QWEN3.5:4B",
+        "llama3",
+        "local/ollama/old-model:1b",
+        "nomic-embed-text",
+    ]);
+    assert_eq!(state.hidden.len(), 4);
+    assert!(hidden(&r)
+        .into_iter()
+        .filter(|(m, _)| !m.starts_with("qwen-"))
+        .all(|(_, h)| h));
+    assert_eq!(
+        by(&r)
+            .into_iter()
+            .find(|(m, _)| m == "nomic-embed-text")
+            .unwrap()
+            .1
+            .as_deref(),
+        Some("list")
+    );
+    let shown_name = r
+        .svc()
+        .view()
+        .model_names
+        .iter()
+        .find(|m| m.model == "qwen-flash")
+        .unwrap()
+        .default_name
+        .clone();
+    save(&[shown_name.as_str()]);
+    assert!(
+        hidden(&r).iter().any(|(m, h)| m == "qwen-flash" && *h),
+        "the name the app shows works too: {shown_name}"
+    );
+    // Clearing the list shows them again, except what the server says cannot chat.
+    save(&[]);
+    assert_eq!(
+        hidden(&r)
+            .into_iter()
+            .filter(|(_, h)| *h)
+            .map(|(m, _)| m)
+            .collect::<Vec<_>>(),
+        ["nomic-embed-text"]
+    );
+    assert!(r
+        .svc()
+        .save(&Changes {
+            hidden: Some(vec!["two\nlines".into()]),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .contains("one line"));
+
+    // Hidden or not, the embedding model still embeds and a chat can start on the small model.
+    let v = r
+        .svc()
+        .embed("ollama", "nomic-embed-text", &["a".to_owned()])
+        .unwrap();
+    assert_eq!(v.len(), 1);
+    save(&["qwen3.5:4b"]);
+    let name = r
+        .svc()
+        .prepare(&turn("ollama", "qwen3.5:4b"), &|_| {})
+        .unwrap();
+    assert_eq!(name, "qwen3.5:4b-helm-64k");
+    assert!(r.svc().available("ollama") && r.svc().server("ollama", &name).is_ok());
+
+    // A server that is switched off lists no models: the picker gets one row naming it.
+    assert!(r.svc().off_servers().is_empty());
+    let mut off = servers(&s.base, &o.base);
+    off.servers.as_mut().unwrap()[1].enabled = false;
+    r.svc().save(&off).unwrap();
+    assert_eq!(
+        r.svc()
+            .off_servers()
+            .into_iter()
+            .map(|s| (s.id, s.name))
+            .collect::<Vec<_>>(),
+        [("ollama".to_owned(), "Ollama".to_owned())]
+    );
+    assert!(r
+        .svc()
+        .catalogue(false)
+        .iter()
+        .all(|m| !m.id.starts_with("local/ollama/")));
+}
+
+#[test]
+fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
+    let r = rig();
+    let ollama = Arc::new(Mutex::new(OllamaState {
+        installed: vec![("qwen3.5:4b".into(), 3 * GB), ("qwen3:8b".into(), 5 * GB)],
+        loaded: vec![],
+    }));
+    let strata = Arc::new(Mutex::new(StrataState { loaded: None }));
+    let (o, s) = (
+        fake_ollama(ollama.clone()),
+        fake_strata(strata, r.free.clone()),
+    );
+    r.free.store(40 * GB, Ordering::SeqCst);
+    r.svc().save(&servers(&s.base, &o.base)).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    let small = "local/ollama/qwen3.5:4b";
+    let runs = || r.runner.runs.lock().unwrap().clone();
+    let lines = Mutex::new(Vec::<String>::new());
+    let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
+
+    // The shipped script is for the small Qwen only: a turn on it runs it, ahead of the load,
+    // with the model and the phase in its environment. Another model runs nothing.
+    r.svc().catalogue(true);
+    let state = r.svc().view();
+    let four = state
+        .model_names
+        .iter()
+        .find(|m| m.model == "qwen3.5:4b")
+        .unwrap();
+    assert!(four.before_script.contains("18970") && four.after_script.contains("Delete"));
+    assert!(state
+        .model_names
+        .iter()
+        .find(|m| m.model == "qwen3:8b")
+        .is_some_and(|m| m.before_script.is_empty() && m.after_script.is_empty()));
+    r.svc()
+        .prepare(&turn("ollama", "qwen3:8b"), &progress)
+        .unwrap();
+    assert!(runs().is_empty());
+    r.svc()
+        .prepare(&turn("ollama", "qwen3.5:4b"), &progress)
+        .unwrap();
+    let got = runs();
+    assert_eq!(
+        (got.len(), got[0].0.as_str(), got[0].1.as_str()),
+        (1, "before", "qwen3.5:4b")
+    );
+    assert!(got[0].2.contains("llm4b"));
+    assert_eq!(
+        lines.lock().unwrap().as_slice(),
+        [
+            "Loading qwen3:8b…",
+            "Running the script for qwen3.5:4b…",
+            "Loading qwen3.5:4b…"
+        ]
+    );
+    assert!(r
+        .svc()
+        .view()
+        .model_names
+        .iter()
+        .any(|m| m.model == "qwen3.5:4b"
+            && m.script_note.as_deref() == Some("Its script ran before the first message.")));
+
+    // A script that fails says so on the loading line and the turn goes ahead on Helm's own
+    // memory check.
+    *r.runner.answer.lock().unwrap() = Some("exit code 3: boom".into());
+    lines.lock().unwrap().clear();
+    let name = r
+        .svc()
+        .prepare(&turn("ollama", "qwen3.5:4b"), &progress)
+        .unwrap();
+    assert_eq!(name, "qwen3.5:4b-helm-64k");
+    let said = lines.lock().unwrap().join(" | ");
+    assert!(
+        said.contains("The script that runs before qwen3.5:4b loads did not finish (exit code 3: boom). Helm checks memory on its own instead."),
+        "{said}"
+    );
+    assert!(
+        !o.calls("POST", "/api/generate").is_empty(),
+        "the model still loaded"
+    );
+    *r.runner.answer.lock().unwrap() = None;
+
+    // The "when finished" script runs after a turn, named by the model's own name, not Helm's
+    // variant of it; the user's own script is added, and two empty ones clear a model's.
+    let user = |model: &str, before: &str, after: &str| Changes {
+        scripts: Some(
+            [(
+                format!("local/ollama/{model}"),
+                settings::ModelScripts {
+                    before: before.into(),
+                    after: after.into(),
+                },
+            )]
+            .into(),
+        ),
+        ..Default::default()
+    };
+    r.svc()
+        .save(&user("qwen3:8b", "echo before", "echo after"))
+        .unwrap();
+    let before = runs().len();
+    r.svc().finished("ollama", "qwen3:8b-helm-64k");
+    wait_for("the finished script", || runs().len() == before + 1);
+    let last = runs().pop().unwrap();
+    assert_eq!(
+        (last.0.as_str(), last.1.as_str(), last.2.as_str()),
+        ("after", "qwen3:8b", "echo after")
+    );
+    r.svc().finished("ollama", "qwen3.5:4b-helm-64k");
+    wait_for("the shipped finished script", || runs().len() == before + 2);
+    r.svc().save(&user("qwen3.5:4b", "", " ")).unwrap();
+    assert!(!r.svc().settings().scripts.contains_key(small));
+    let before = runs().len();
+    r.svc()
+        .prepare(&turn("ollama", "qwen3.5:4b"), &progress)
+        .unwrap();
+    r.svc().finished("ollama", "qwen3.5:4b-helm-64k");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(runs().len(), before, "an empty script runs nothing");
+    assert!(r
+        .svc()
+        .save(&user("qwen3:8b", &"x".repeat(settings::MAX_SCRIPT + 1), ""))
+        .unwrap_err()
+        .contains("script"));
 }
