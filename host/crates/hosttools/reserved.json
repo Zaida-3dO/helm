@@ -18,6 +18,7 @@
     "app_create_project",
     "app_create_schedule",
     "app_edit_mcp_server",
+    "app_end_schedule",
     "app_feedback",
     "app_feedback_summary",
     "app_flag_attention",

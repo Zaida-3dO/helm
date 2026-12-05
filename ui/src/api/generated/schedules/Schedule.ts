@@ -15,4 +15,13 @@ revision: number, createdAt: number,
  * The destination's name for the list: the chat's title, or the project's name for a new-chat
  * destination (empty when it is gone or there is none).
  */
-chatTitle: string, };
+chatTitle: string, 
+/**
+ * Why a finished schedule finished, in plain words ("reached its end time"); null for one
+ * that is still going or that simply ran out of times.
+ */
+endedReason: string | null, 
+/**
+ * How many runs have started since the schedule was made.
+ */
+runCount: number, };

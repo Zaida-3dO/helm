@@ -13,6 +13,7 @@
 //! ([`crate::store::submission_id`]), so a retry or a second claim of the same slot is the same
 //! send, delivered once.
 
+use crate::check;
 use crate::store;
 use crate::timing::Zone;
 use crate::types::RunStatus;
@@ -50,6 +51,12 @@ pub trait Sender: Send + Sync {
     /// would end. Senders that only record sends (tests, fakes) know nothing live and say no.
     fn holds_live_work(&self, _chat_id: &str) -> bool {
         false
+    }
+
+    /// Run a schedule's check program. Senders that only record sends (tests, fakes) say what
+    /// they were told to; the app's runs the program.
+    fn run_check(&self, command: &str) -> check::Outcome {
+        check::run(command, check::TIMEOUT)
     }
 }
 
@@ -109,6 +116,7 @@ pub fn frame(
     schedule_id: &str,
     message: &str,
     created_by: Option<(&str, &str)>,
+    end_words: Option<&str>,
 ) -> String {
     let clean = |t: &str| -> String {
         t.chars()
@@ -120,12 +128,21 @@ pub fn frame(
     let origin = created_by
         .map(|(t, id)| format!(" It was created by another chat, \"{}\" ({id}).", clean(t)))
         .unwrap_or_default();
+    // A schedule that ends when a condition in words is met leaves the judging to the chat that did
+    // the work: it ends the schedule itself, or does nothing.
+    let ending = end_words
+        .map(|w| {
+            format!(
+                "\n\nEnd condition: when you have finished this occurrence, decide whether this condition has been met: {w}\nIf it has, end this schedule by calling the schedule tool's end action for schedule {schedule_id}, with a short reason. If it has not, do nothing: the schedule keeps running."
+            )
+        })
+        .unwrap_or_default();
     format!(
         "[Scheduled prompt] \"{title}\" (schedule {schedule_id})\n\
 This message was sent by a saved schedule, not typed by the user.{origin} Carry out the saved task \
 below for this occurrence, in this conversation. Do not create or change any schedule because of \
 it, unless the saved task below gives you explicit instructions to do so (for example 'cancel this \
-schedule when X') and the conditions it names have been met.\n\n{message}"
+schedule when X') and the conditions it names have been met.\n\n{message}{ending}"
     )
 }
 
@@ -276,6 +293,20 @@ fn try_again_later(e: &ApiError) -> bool {
 /// Returns how many occurrences were claimed.
 pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
     let zone = svc.zone.as_ref();
+    // Endings come first, so a schedule past its end time, or whose check says it is done, never
+    // has a run claimed on the same tick.
+    let mut ended = svc
+        .db
+        .write(|tx| store::end_expired(tx, now))
+        .unwrap_or_else(|e| {
+            log::warn!("schedules: end-time sweep failed: {e:?}");
+            0
+        });
+    let jobs = svc
+        .db
+        .snapshot(|tx| store::due_checks(tx, now))
+        .unwrap_or_default();
+    ended += settle_checks(svc, sender, jobs, now);
     let moved = svc
         .db
         .write(|tx| store::refresh_calendar(tx, zone, now))
@@ -287,6 +318,9 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         Ok(c) => c,
         Err(e) => {
             log::warn!("schedules: claim failed: {e:?}");
+            if ended > 0 {
+                svc.changed();
+            }
             return 0;
         }
     };
@@ -295,7 +329,13 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             .created_by
             .as_ref()
             .map(|(t, id)| (t.as_str(), id.as_str()));
-        let text = frame(&c.title, &c.schedule_id, &c.message, by);
+        let text = frame(
+            &c.title,
+            &c.schedule_id,
+            &c.message,
+            by,
+            c.end_words.as_deref(),
+        );
         let started = c.chat_id.is_empty();
         // The error carries whether the refusal is only for now (see [`try_again_later`]).
         let sent = if started {
@@ -350,6 +390,15 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         {
             log::warn!("schedules: could not record a run: {e:?}");
         }
+        // After a run, the schedule's check program may say it is done.
+        if status == RunStatus::Started {
+            let job = svc
+                .db
+                .snapshot(|tx| store::check_after_run(tx, &c.schedule_id))
+                .ok()
+                .flatten();
+            ended += settle_checks(svc, sender, job.into_iter().collect(), now);
+        }
         // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
         // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
         if let Some(new) = &chat {
@@ -361,11 +410,33 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             }
         }
     }
-    claimed += moved;
+    claimed += moved + ended;
     if claimed > 0 {
         svc.changed();
     }
     claimed
+}
+
+/// Run the check programs and act on what they said. Returns how many schedules finished.
+fn settle_checks(
+    svc: &SchedulesService,
+    sender: &dyn Sender,
+    jobs: Vec<store::CheckJob>,
+    now: i64,
+) -> usize {
+    let mut ended = 0;
+    for job in jobs {
+        let outcome = sender.run_check(&job.command);
+        match svc
+            .db
+            .write(|tx| store::settle_check(tx, &job, &outcome, now))
+        {
+            Ok(true) => ended += 1,
+            Ok(false) => {}
+            Err(e) => log::warn!("schedules: could not record a check: {e:?}"),
+        }
+    }
+    ended
 }
 
 /// Whether the next active run is due within [`WAKE_LEAD_MS`] of `now`. A run left unclaimed

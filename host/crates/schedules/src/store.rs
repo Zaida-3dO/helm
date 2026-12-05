@@ -5,6 +5,7 @@
 //! write. A run is a *receipt*: one row per claimed slot, unique per (schedule, slot), so a slot
 //! is claimed once however many ticks or retries see it.
 
+use crate::check;
 use crate::timing::{self, Zone};
 use crate::types::*;
 use helm_ipc::ApiError;
@@ -77,6 +78,14 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              message       TEXT NOT NULL,
              chat_id       TEXT,
              created_at    INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS schedule_progress (
+             schedule_id   TEXT PRIMARY KEY REFERENCES schedules(id) ON DELETE CASCADE,
+             run_count     INTEGER NOT NULL DEFAULT 0,
+             ended_reason  TEXT,
+             ended_at      INTEGER,
+             checked_slot  INTEGER,
+             warned        INTEGER NOT NULL DEFAULT 0
          );",
     )
 }
@@ -181,7 +190,23 @@ fn project_name(tx: &Transaction<'_>, project_id: &str) -> String {
     .unwrap_or_default()
 }
 
+/// What a schedule has done so far: the runs that started and why it finished, if it did.
+fn progress(tx: &Transaction<'_>, id: &str) -> (u32, Option<String>) {
+    tx.query_row(
+        "SELECT run_count, ended_reason FROM schedule_progress WHERE schedule_id = ?1",
+        [id],
+        |r| Ok((r.get::<_, i64>(0)?.max(0) as u32, r.get(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or((0, None))
+}
+
 fn view(tx: &Transaction<'_>, r: Row) -> Schedule {
+    let (run_count, ended_reason) = progress(tx, &r.id);
+    // A reason belongs to a finished schedule only.
+    let ended_reason = ended_reason.filter(|_| r.state == ScheduleState::Completed);
     let dest_name = match (&r.def.destination, &r.def.project_id) {
         (Destination::NewChat, Some(p)) if r.def.kind == ScheduleKind::Prompt => {
             project_name(tx, p)
@@ -196,6 +221,8 @@ fn view(tx: &Transaction<'_>, r: Row) -> Schedule {
         next_run_at: r.next_run_at,
         revision: r.revision,
         created_at: r.created_at,
+        ended_reason,
+        run_count,
     }
 }
 
@@ -207,6 +234,47 @@ fn save(tx: &Transaction<'_>, r: &Row) -> Result<(), SErr> {
          revision = ?6 WHERE id = ?1",
         params![r.id, json, r.state.as_str(), r.next_run_at, r.calendar_offset, r.revision],
     )?;
+    Ok(())
+}
+
+/// The most runs a schedule may be limited to.
+const MAX_RUNS_LIMIT: u32 = 100_000;
+const MAX_END_WORDS: usize = 1000;
+
+/// Check and tidy the end fields. `new_end` is true when the end time is being set now, so it must
+/// still be ahead; an unchanged one that has passed is left for the next tick to act on.
+fn check_ends(def: &mut Definition, now: i64, new_end: bool) -> Result<(), SErr> {
+    if new_end && def.end_at.is_some_and(|t| t <= now) {
+        return Err(bad(
+            "The end time has already passed. Pick a time in the future.",
+        ));
+    }
+    if def.max_runs == Some(0) || def.max_runs.is_some_and(|n| n > MAX_RUNS_LIMIT) {
+        return Err(bad("The most runs must be between 1 and 100000."));
+    }
+    def.end_script = def
+        .end_script
+        .take()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    if let Some(m) = def.end_script.as_deref().and_then(check::problem) {
+        return Err(bad(m));
+    }
+    def.end_words = def
+        .end_words
+        .take()
+        .map(|w| w.trim().to_owned())
+        .filter(|w| !w.is_empty());
+    if let Some(w) = &def.end_words {
+        if w.len() > MAX_END_WORDS || w.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+            return Err(bad("The end condition must be 1 to 1000 bytes of text."));
+        }
+        if def.kind == ScheduleKind::Reminder {
+            return Err(bad(
+                "A reminder has no chat to judge a condition in words. Use an end time, a number of runs or a check program.",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -338,6 +406,7 @@ pub fn create(
     }
     settle_destination(tx, &mut def)?;
     check_pace(&def)?;
+    check_ends(&mut def, now, true)?;
     if live_count(tx)? >= MAX_SCHEDULES {
         return Err(bad("There are already 256 schedules. Cancel one first."));
     }
@@ -374,6 +443,11 @@ pub struct Update {
     pub project_id: Option<String>,
     pub created_by_chat: Option<String>,
     pub paused: Option<bool>,
+    /// For each end field: `None` leaves it, `Some(None)` clears it, `Some(Some(v))` sets it.
+    pub end_at: Option<Option<i64>>,
+    pub max_runs: Option<Option<u32>>,
+    pub end_script: Option<Option<String>>,
+    pub end_words: Option<Option<String>>,
 }
 
 /// Change a schedule. `revision` must be the one the caller read.
@@ -443,6 +517,21 @@ pub fn update(
         }
     }
     check_pace(&r.def)?;
+    let mut ends_moved = false;
+    if let Some(v) = u.end_at {
+        ends_moved |= v != r.def.end_at;
+        r.def.end_at = v;
+    }
+    if let Some(v) = u.max_runs {
+        r.def.max_runs = v;
+    }
+    if let Some(v) = u.end_script {
+        r.def.end_script = v;
+    }
+    if let Some(v) = u.end_words {
+        r.def.end_words = v;
+    }
+    check_ends(&mut r.def, now, ends_moved)?;
     match u.paused {
         Some(true) if r.state == ScheduleState::Active => r.state = ScheduleState::Paused,
         Some(false) if r.state != ScheduleState::Active => {
@@ -468,6 +557,10 @@ pub fn update(
     r.calendar_offset = r.next_run_at.map_or(0, |n| zone.offset_secs(n));
     r.revision += 1;
     save(tx, &r)?;
+    // Only a finished schedule carries a reason; one switched back on carries none.
+    if r.state != ScheduleState::Completed {
+        clear_reason(tx, &r.id)?;
+    }
     Ok(view(tx, r))
 }
 
@@ -565,6 +658,8 @@ pub struct Claim {
     pub submission_id: String,
     /// The title and id of the chat that made the schedule, when it was another chat.
     pub created_by: Option<(String, String)>,
+    /// The end condition in words the receiving chat judges, when the schedule has one.
+    pub end_words: Option<String>,
 }
 
 /// Whether a chat should not be sent a scheduled prompt right now: a turn is running, or it still
@@ -624,6 +719,9 @@ pub fn claim_due(
                 post_reminder(tx, &r, now)?;
             }
             advance(&mut r, slot, now, zone);
+            if fresh {
+                count_started(tx, &mut r, now)?;
+            }
             save(tx, &r)?;
             prune(tx, &r.id)?;
             claimed += 1;
@@ -648,6 +746,7 @@ pub fn claim_due(
                     message: r.def.message.clone(),
                     submission_id: sid,
                     created_by: created_by(tx, &r),
+                    end_words: r.def.end_words.clone(),
                 });
             }
             continue;
@@ -704,6 +803,7 @@ pub fn claim_due(
                 message: r.def.message.clone(),
                 submission_id: sid,
                 created_by: created_by(tx, &r),
+                end_words: r.def.end_words.clone(),
             });
         }
     }
@@ -731,13 +831,25 @@ const KEEP_REMINDERS: i64 = 200;
 
 fn post_reminder(tx: &Transaction<'_>, r: &Row, now: i64) -> Result<(), SErr> {
     let chat = Some(r.def.chat_id.as_str()).filter(|c| !c.is_empty());
+    post_note(tx, &r.id, &r.def.title, &r.def.message, chat, now)
+}
+
+/// A note for the user, kept with the reminders until dismissed.
+fn post_note(
+    tx: &Transaction<'_>,
+    schedule_id: &str,
+    title: &str,
+    message: &str,
+    chat: Option<&str>,
+    now: i64,
+) -> Result<(), SErr> {
     tx.execute(
         "INSERT INTO schedule_reminders(id, schedule_id, title, message, chat_id, created_at)          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             uuid::Uuid::new_v4().to_string(),
-            r.id,
-            r.def.title,
-            r.def.message,
+            schedule_id,
+            title,
+            message,
             chat,
             now
         ],
@@ -868,6 +980,11 @@ pub fn finish_in(
             chat_id
         ],
     )?;
+    if status == RunStatus::Started {
+        let mut r = load(tx, &claim.schedule_id)?;
+        count_started(tx, &mut r, helm_core::now_ms())?;
+        save(tx, &r)?;
+    }
     Ok(())
 }
 
@@ -903,6 +1020,12 @@ pub fn recover(tx: &Transaction<'_>) -> Result<usize, SErr> {
             "UPDATE schedule_runs SET status = ?3, error = ?4 WHERE schedule_id = ?1 AND scheduled_at = ?2",
             params![id, slot, status.as_str(), note],
         )?;
+        if status == RunStatus::Started {
+            if let Ok(mut r) = load(tx, id) {
+                count_started(tx, &mut r, helm_core::now_ms())?;
+                save(tx, &r)?;
+            }
+        }
     }
     Ok(stuck.len())
 }
@@ -945,4 +1068,298 @@ pub fn refresh_calendar(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Resu
         moved += 1;
     }
     Ok(moved)
+}
+
+// ---- Ending a schedule by itself -----------------------------------------------------------
+//
+// A schedule that finishes keeps the state `completed` (it never fires again) and carries a reason
+// in `schedule_progress`. A schedule that simply ran out of times is completed with no reason.
+
+pub const REASON_END_TIME: &str = "reached its end time";
+pub const REASON_CONDITION: &str = "its end condition was met";
+const REASON_AGENT: &str = "ended by the agent";
+
+fn ensure_progress(tx: &Transaction<'_>, id: &str) -> Result<(), SErr> {
+    tx.execute(
+        "INSERT OR IGNORE INTO schedule_progress(schedule_id) VALUES (?1)",
+        [id],
+    )?;
+    Ok(())
+}
+
+fn clear_reason(tx: &Transaction<'_>, id: &str) -> Result<(), SErr> {
+    tx.execute(
+        "UPDATE schedule_progress SET ended_reason = NULL, ended_at = NULL WHERE schedule_id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
+/// Finish a schedule with a reason. The row is changed in memory; the caller saves it.
+fn finish_row(tx: &Transaction<'_>, r: &mut Row, reason: &str, at: i64) -> Result<(), SErr> {
+    ensure_progress(tx, &r.id)?;
+    tx.execute(
+        "UPDATE schedule_progress SET ended_reason = ?2, ended_at = ?3 WHERE schedule_id = ?1",
+        params![r.id, reason, at],
+    )?;
+    r.state = ScheduleState::Completed;
+    r.next_run_at = None;
+    r.calendar_offset = 0;
+    r.revision += 1;
+    Ok(())
+}
+
+/// Count one run that started, and finish the schedule when that was its last. A run that was
+/// skipped, blocked, refused or failed never reaches here. The row is changed in memory; the
+/// caller saves it.
+fn count_started(tx: &Transaction<'_>, r: &mut Row, now: i64) -> Result<(), SErr> {
+    ensure_progress(tx, &r.id)?;
+    tx.execute(
+        "UPDATE schedule_progress SET run_count = run_count + 1 WHERE schedule_id = ?1",
+        [&r.id],
+    )?;
+    let (n, _) = progress(tx, &r.id);
+    if r.def.max_runs.is_some_and(|m| n >= m)
+        && matches!(r.state, ScheduleState::Active | ScheduleState::Completed)
+    {
+        let reason = format!("ran {n} {}", if n == 1 { "time" } else { "times" });
+        finish_row(tx, r, &reason, now)?;
+    }
+    Ok(())
+}
+
+/// Finish a schedule because its agent said so (idempotent: one that already finished is returned
+/// as it is). `why` is the agent's own short note, kept after the fixed words.
+pub fn end(tx: &Transaction<'_>, id: &str, why: Option<&str>, now: i64) -> Result<Schedule, SErr> {
+    let mut r = load(tx, id)?;
+    match r.state {
+        ScheduleState::Completed => return Ok(view(tx, r)),
+        ScheduleState::Cancelled => return Err(conflict("A cancelled schedule cannot be ended.")),
+        ScheduleState::Active | ScheduleState::Paused => {}
+    }
+    let note: String = why
+        .map(|w| {
+            w.chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let reason = if note.is_empty() {
+        REASON_AGENT.to_owned()
+    } else {
+        format!("{REASON_AGENT}: {note}")
+    };
+    finish_row(tx, &mut r, &reason, now)?;
+    save(tx, &r)?;
+    Ok(view(tx, r))
+}
+
+/// Finish every active or paused schedule whose end time has come, at that time and not at its next
+/// due run. A run that was due before the end time but not yet made is not made up. Returns how
+/// many finished.
+pub fn end_expired(tx: &Transaction<'_>, now: i64) -> Result<usize, SErr> {
+    let rows: Vec<Row> = {
+        let mut st = tx.prepare(&format!(
+            "SELECT {COLS} FROM schedules WHERE state IN ('active', 'paused') AND json_valid(definition) \
+             AND json_extract(definition, '$.endAt') IS NOT NULL AND json_extract(definition, '$.endAt') <= ?1"
+        ))?;
+        let rows = st
+            .query_map([now], row_of)?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let n = rows.len();
+    for mut r in rows {
+        let at = r.def.end_at.unwrap_or(now);
+        finish_row(tx, &mut r, REASON_END_TIME, at)?;
+        save(tx, &r)?;
+    }
+    Ok(n)
+}
+
+/// Switch a finished schedule back on (Undo of an ending). The cause of the ending is dropped so
+/// it does not end again at once; the answer says what was dropped. A schedule with no time left
+/// to run comes back paused.
+pub fn reopen(
+    tx: &Transaction<'_>,
+    zone: &dyn Zone,
+    now: i64,
+    id: &str,
+    revision: i64,
+) -> Result<Reopened, SErr> {
+    let mut r = load(tx, id)?;
+    let (n, reason) = progress(tx, id);
+    let reason = reason.filter(|_| r.state == ScheduleState::Completed);
+    let Some(reason) = reason else {
+        return Err(conflict("That schedule has not finished by itself."));
+    };
+    if r.revision != revision {
+        return Err(conflict("This schedule changed. Reload before editing."));
+    }
+    let mut note = None;
+    if reason == REASON_END_TIME {
+        r.def.end_at = None;
+        note = Some("Its end time is still in the past, so it was dropped.".to_owned());
+    } else if reason == REASON_CONDITION {
+        r.def.end_script = None;
+        note = Some("Its end condition was dropped so it does not end again at once.".to_owned());
+    } else if r.def.max_runs.is_some_and(|m| n >= m) {
+        r.def.max_runs = None;
+        note = Some(format!("Its limit of {n} runs was dropped."));
+    }
+    clear_reason(tx, id)?;
+    match timing::first_run(&r.def.timing, now, zone) {
+        Some(next) => {
+            r.next_run_at = Some(next);
+            r.state = ScheduleState::Active;
+        }
+        None => {
+            r.next_run_at = None;
+            r.state = ScheduleState::Paused;
+            let more = "It has no time left to run, so it is paused: choose a new time.";
+            note = Some(note.map_or_else(|| more.to_owned(), |n| format!("{n} {more}")));
+        }
+    }
+    r.calendar_offset = r.next_run_at.map_or(0, |n| zone.offset_secs(n));
+    r.revision += 1;
+    save(tx, &r)?;
+    Ok(Reopened {
+        schedule: view(tx, r),
+        note,
+    })
+}
+
+/// A check the scheduler should make: the schedule, the slot it is about to run (none for the check
+/// after a run) and the program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckJob {
+    pub schedule_id: String,
+    pub slot: Option<i64>,
+    pub command: String,
+}
+
+/// The checks to make before due runs: active schedules with a check program whose next run is due
+/// and whose slot has not been checked yet (so a run that waits for a busy chat is checked once).
+pub fn due_checks(tx: &Transaction<'_>, now: i64) -> Result<Vec<CheckJob>, SErr> {
+    let mut st = tx.prepare(
+        "SELECT s.id, s.next_run_at, json_extract(s.definition, '$.endScript') FROM schedules s \
+         LEFT JOIN schedule_progress p ON p.schedule_id = s.id \
+         WHERE s.state = 'active' AND s.next_run_at IS NOT NULL AND s.next_run_at <= ?1 \
+           AND json_valid(s.definition) AND json_extract(s.definition, '$.endScript') IS NOT NULL \
+           AND (p.checked_slot IS NULL OR p.checked_slot <> s.next_run_at) \
+         ORDER BY s.next_run_at, s.id",
+    )?;
+    let rows = st
+        .query_map([now], |r| {
+            Ok(CheckJob {
+                schedule_id: r.get(0)?,
+                slot: Some(r.get(1)?),
+                command: r.get(2)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// The check to make after a run, when the schedule is still going and has a check program.
+pub fn check_after_run(tx: &Transaction<'_>, id: &str) -> Result<Option<CheckJob>, SErr> {
+    let r = match load(tx, id) {
+        Ok(r) => r,
+        Err(SErr::Api(e)) if e.code == "not_found" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !matches!(r.state, ScheduleState::Active | ScheduleState::Paused) {
+        return Ok(None);
+    }
+    Ok(r.def.end_script.map(|command| CheckJob {
+        schedule_id: id.to_owned(),
+        slot: None,
+        command,
+    }))
+}
+
+/// Act on what a check said. A check that was met finishes the schedule. One that was not, or that
+/// could not be made, keeps it going; a check that could not be made posts one note (until a check
+/// is made again), because a broken program is something the person should hear of once.
+pub fn settle_check(
+    tx: &Transaction<'_>,
+    job: &CheckJob,
+    outcome: &check::Outcome,
+    now: i64,
+) -> Result<bool, SErr> {
+    let mut r = load(tx, &job.schedule_id)?;
+    ensure_progress(tx, &r.id)?;
+    if let Some(slot) = job.slot {
+        tx.execute(
+            "UPDATE schedule_progress SET checked_slot = ?2 WHERE schedule_id = ?1",
+            params![r.id, slot],
+        )?;
+    }
+    match outcome {
+        check::Outcome::Met if matches!(r.state, ScheduleState::Active | ScheduleState::Paused) => {
+            finish_row(tx, &mut r, REASON_CONDITION, now)?;
+            save(tx, &r)?;
+            Ok(true)
+        }
+        check::Outcome::Met => Ok(false),
+        check::Outcome::NotMet => {
+            tx.execute(
+                "UPDATE schedule_progress SET warned = 0 WHERE schedule_id = ?1",
+                [&r.id],
+            )?;
+            Ok(false)
+        }
+        check::Outcome::Failed(why) => {
+            let warned: i64 = tx.query_row(
+                "SELECT warned FROM schedule_progress WHERE schedule_id = ?1",
+                [&r.id],
+                |x| x.get(0),
+            )?;
+            if warned == 0 {
+                tx.execute(
+                    "UPDATE schedule_progress SET warned = 1 WHERE schedule_id = ?1",
+                    [&r.id],
+                )?;
+                let title = format!("Could not check \"{}\"", r.def.title);
+                let message = format!("{why} The schedule keeps running without it.");
+                post_note(tx, &r.id, &title, &message, None, now)?;
+            }
+            Ok(false)
+        }
+    }
+}
+
+/// The check programs of the schedules that have one, as (schedule id, program).
+pub fn end_scripts(tx: &Transaction<'_>) -> Result<Vec<(String, String)>, SErr> {
+    let mut st = tx.prepare(
+        "SELECT id, json_extract(definition, '$.endScript') FROM schedules \
+         WHERE state <> 'cancelled' AND json_valid(definition) \
+           AND json_extract(definition, '$.endScript') IS NOT NULL ORDER BY id",
+    )?;
+    let rows = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Set or clear one schedule's check program. This is the path an approved change takes; the
+/// program is checked the way an editor's is.
+pub fn set_end_script(tx: &Transaction<'_>, id: &str, script: Option<&str>) -> Result<(), SErr> {
+    let mut r = load(tx, id)?;
+    if r.state == ScheduleState::Cancelled {
+        return Err(conflict("A cancelled schedule cannot be changed."));
+    }
+    if r.def.end_script.as_deref() == script {
+        return Ok(());
+    }
+    r.def.end_script = script.map(str::to_owned);
+    let mut def = r.def.clone();
+    check_ends(&mut def, 0, false)?;
+    r.def = def;
+    r.revision += 1;
+    save(tx, &r)?;
+    Ok(())
 }

@@ -8,6 +8,9 @@
 //! - They are sent through `helm_chats::submit::host_send` with origin `schedule`, under a
 //!   fixed submission id per (schedule, slot). Never through `chat_send`: that records the send as
 //!   the user's own.
+//! - A schedule can finish by itself: at an end time, after a number of runs, when a check program
+//!   exits with 0, or when the chat that did a run says its condition in words is met. A finished
+//!   schedule keeps the state `completed` with a reason, never fires again, and can be reopened.
 //!
 //! | Module | What |
 //! |---|---|
@@ -15,13 +18,17 @@
 //! | [`timing`] | once / every N seconds / weekly next-run maths over an injectable timezone |
 //! | [`store`] | the tables, create / update / cancel, the claim, recovery |
 //! | [`scheduler`] | the 5 s tick, the prompt framing and the send |
+//! | [`check`] | running a schedule's check program: split, vetted, timed, judged by its exit code |
+//! | [`settings_key`] | the check programs as a setting a chat may remove but only stages to set |
 //! | [`templates`] | the 30-minute check-in and the noon digest, off until enabled |
-//! | `ops` | `schedule_list`, `schedule_runs`, `schedule_create`, `schedule_update`, `schedule_cancel`, `reminder_list`, `reminder_dismiss` |
+//! | `ops` | `schedule_list`, `schedule_runs`, `schedule_create`, `schedule_update`, `schedule_cancel`, `schedule_end`, `schedule_reopen`, `reminder_list`, `reminder_dismiss` |
 //! | [`bindings`] | generated TypeScript in `ui/src/api/generated/schedules/` |
 
 pub mod bindings;
+pub mod check;
 mod ops;
 pub mod scheduler;
+pub mod settings_key;
 pub mod store;
 pub mod templates;
 pub mod timing;

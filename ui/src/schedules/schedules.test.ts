@@ -6,6 +6,11 @@ import type { Reminder, Schedule, ScheduleList } from './api.ts';
 import {
   daysText,
   destinationText,
+  draftToEnd,
+  endedText,
+  endSummary,
+  endToDraft,
+  freshEnded,
   freshReminders,
   newChatPaceProblem,
   reminderText,
@@ -92,11 +97,12 @@ test('titles and messages are checked the way the host checks them', () => {
 });
 
 test('the status line says when it runs or why it does not', () => {
-  assert.equal(statusText({ state: 'paused', nextRunAt: NOW + 1 }, NOW), 'Paused');
-  assert.equal(statusText({ state: 'completed', nextRunAt: null }, NOW), 'Finished');
-  assert.equal(statusText({ state: 'cancelled', nextRunAt: null }, NOW), 'Cancelled');
-  assert.equal(statusText({ state: 'active', nextRunAt: NOW + 25 * 60_000 }, NOW), 'Next run in 25 min');
-  assert.match(statusText({ state: 'active', nextRunAt: NOW - 1 }, NOW), /waiting for the chat/);
+  assert.equal(statusText({ state: 'paused', nextRunAt: NOW + 1, endedReason: null }, NOW), 'Paused');
+  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: null }, NOW), 'Finished');
+  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: 'ran 3 times' }, NOW), 'Finished: ran 3 times');
+  assert.equal(statusText({ state: 'cancelled', nextRunAt: null, endedReason: null }, NOW), 'Cancelled');
+  assert.equal(statusText({ state: 'active', nextRunAt: NOW + 25 * 60_000, endedReason: null }, NOW), 'Next run in 25 min');
+  assert.match(statusText({ state: 'active', nextRunAt: NOW - 1, endedReason: null }, NOW), /waiting for the chat/);
   assert.equal(relativeFuture(NOW + 125 * 60_000, NOW), 'in 2h 5m');
   assert.equal(relativeFuture(NOW + 52 * 3_600_000, NOW), 'in 2d 4h');
 });
@@ -112,6 +118,8 @@ function sched(over: Partial<Schedule> = {}): Schedule {
     revision: 1,
     createdAt: NOW,
     chatTitle: 'Chat',
+    endedReason: null,
+    runCount: 0,
     ...over,
   };
 }
@@ -225,4 +233,60 @@ test('the store announces only reminders that arrive after the first read, and d
   assert.deepEqual(calls.find((c) => c[0] === 'reminder_dismiss'), ['reminder_dismiss', { reminderId: 'a' }]);
   assert.deepEqual(heard, ['b'], 'a reminder is announced once');
   assert.deepEqual(store.reminders.map((r) => r.id), ['b']);
+});
+
+test('the ways a schedule ends read in words, and the editor fields are checked', () => {
+  assert.equal(endSummary({}, 0), '');
+  assert.equal(endSummary({ maxRuns: 1 }, 0), 'Up to 1 run (0 so far)');
+  assert.equal(endSummary({ maxRuns: 5, endScript: 'node check.js' }, 2), 'Up to 5 runs (2 so far) · Ends when its check program succeeds');
+  assert.match(endSummary({ endAt: NOW, endWords: 'tests pass' }, 0), /^Ends .+ · Ends when the chat decides: tests pass$/);
+
+  const none = endToDraft(null);
+  assert.deepEqual(draftToEnd(none, NOW, 'prompt', null), { ok: true, value: { endAt: null, maxRuns: null, endScript: null, endWords: null } });
+  const fields = { endAt: '2026-10-20T09:00', maxRuns: ' 3 ', endScript: ' node check.js ', endWords: ' done ' };
+  const ok = draftToEnd(fields, NOW, 'prompt', null);
+  assert.deepEqual(ok, { ok: true, value: { endAt: new Date(2026, 9, 20, 9, 0).getTime(), maxRuns: 3, endScript: 'node check.js', endWords: 'done' } });
+  const err = (over: Partial<typeof fields>, kind: 'prompt' | 'reminder' = 'prompt') => {
+    const r = draftToEnd({ ...none, ...over }, NOW, kind, null);
+    return r.ok ? null : r.error;
+  };
+  assert.match(err({ endAt: '2026-10-19T08:00' }) ?? '', /future/);
+  assert.match(err({ maxRuns: '0' }) ?? '', /whole number/);
+  assert.match(err({ maxRuns: '1.5' }) ?? '', /whole number/);
+  assert.match(err({ endWords: 'when done' }, 'reminder') ?? '', /reminder/);
+  // An end time already set and left alone may be in the past: the schedule is about to end.
+  const before = { endAt: new Date(2026, 9, 19, 8, 0).getTime() };
+  assert.equal(draftToEnd(endToDraft(before as never), NOW, 'prompt', before).ok, true);
+  // The draft of a saved schedule gives its values back.
+  assert.deepEqual(endToDraft({ endAt: before.endAt, maxRuns: 2, endScript: 'a.exe', endWords: 'w' }), { endAt: '2026-10-19T08:00', maxRuns: '2', endScript: 'a.exe', endWords: 'w' });
+});
+
+test('the store announces a schedule once when it finishes, and Undo reopens it through the host', async () => {
+  const done = (reason: string | null) => sched({ state: reason ? 'completed' : 'active', endedReason: reason, nextRunAt: reason ? null : NOW });
+  assert.deepEqual(freshEnded(null, [done('ran 2 times')]), [], 'the first read announces nothing');
+  assert.deepEqual(freshEnded(new Map([['s1', null]]), [done('ran 2 times')]).map((x) => x.id), ['s1']);
+  assert.deepEqual(freshEnded(new Map([['s1', 'ran 2 times']]), [done('ran 2 times')]), [], 'announced once');
+  assert.equal(endedText(done('reached its end time')), 'Schedule "Check-in" finished: reached its end time');
+
+  const lists = [empty([done(null)]), empty([done('ran 2 times')]), empty([done('ran 2 times')]), empty([done(null)])];
+  let n = 0;
+  const calls: [string, unknown][] = [];
+  const api = (async (op: string, args?: unknown) => {
+    calls.push([op, args]);
+    if (op === 'schedule_list') return lists[Math.min(n++, lists.length - 1)];
+    if (op === 'reminder_list') return { reminders: [] };
+    return { schedule: sched(), note: 'Its limit of 2 runs was dropped.' };
+  }) as Api;
+  const store = new ScheduleStore({ api, bus: new EventBus() });
+  const heard: string[] = [];
+  store.onEnded((x) => heard.push(x.endedReason ?? ''));
+  await store.refresh();
+  assert.deepEqual(heard, []);
+  await store.refresh();
+  assert.deepEqual(heard, ['ran 2 times']);
+  await store.refresh();
+  assert.deepEqual(heard, ['ran 2 times'], 'a later read of the same ending says nothing');
+  const out = await store.reopen({ id: 's1', revision: 4 });
+  assert.equal(out.note, 'Its limit of 2 runs was dropped.');
+  assert.deepEqual(calls.find((c) => c[0] === 'schedule_reopen'), ['schedule_reopen', { scheduleId: 's1', revision: 4 }]);
 });

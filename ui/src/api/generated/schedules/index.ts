@@ -4,6 +4,7 @@ export type { Definition } from './Definition.ts';
 export type { Destination } from './Destination.ts';
 export type { Reminder } from './Reminder.ts';
 export type { ReminderList } from './ReminderList.ts';
+export type { Reopened } from './Reopened.ts';
 export type { Run } from './Run.ts';
 export type { RunList } from './RunList.ts';
 export type { RunStatus } from './RunStatus.ts';

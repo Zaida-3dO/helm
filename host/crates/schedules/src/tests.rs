@@ -1,6 +1,7 @@
 //! The schedule store and scheduler against a real database with the chats tables, and the send
 //! through a real chat runtime.
 
+use crate::check;
 use crate::scheduler::{self, SchedulesService, Sender};
 use crate::store::{self, NewSchedule, Update};
 use crate::timing::{FixedZone, Zone};
@@ -56,6 +57,10 @@ fn new(request: &str, chat: &str, timing: Timing) -> NewSchedule {
             project_id: None,
             created_by_chat: None,
             template: None,
+            end_at: None,
+            max_runs: None,
+            end_script: None,
+            end_words: None,
         },
     }
 }
@@ -516,12 +521,12 @@ fn the_submission_id_is_fixed_per_slot_and_shaped_like_a_uuid() {
 
 #[test]
 fn the_prompt_names_the_schedule_and_carries_the_message() {
-    let t = scheduler::frame("Morning [x]`", "abc", "Do the thing.", None);
+    let t = scheduler::frame("Morning [x]`", "abc", "Do the thing.", None, None);
     assert!(t.starts_with("[Scheduled prompt] \"Morning x\" (schedule abc)\n"));
     assert!(t.contains("not typed by the user"));
     assert!(t.contains("unless the saved task below gives you explicit instructions"));
     assert!(!t.contains("another chat"));
-    let from = scheduler::frame("T", "abc", "m", Some(("Planner [x]", "c9")));
+    let from = scheduler::frame("T", "abc", "m", Some(("Planner [x]", "c9")), None);
     assert!(from.contains("created by another chat, \"Planner x\" (c9)"));
     assert!(t.ends_with("\n\nDo the thing."));
 }
@@ -1369,4 +1374,507 @@ fn a_closed_folder_project_refuses_new_chats_only_without_an_open_board() {
         "an open board shows the chats"
     );
     assert!(!refuses(false, None));
+}
+
+// ---- Schedules that end themselves ---------------------------------------------------------
+
+/// A sender whose check program says what it was told to, and remembers every program it ran.
+struct Scripted {
+    send: Recording,
+    /// What the next checks say, then what every later one says.
+    says: Mutex<(std::collections::VecDeque<check::Outcome>, check::Outcome)>,
+    asked: Mutex<Vec<String>>,
+}
+impl Scripted {
+    fn new(says: check::Outcome) -> Self {
+        Self {
+            send: Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![])),
+            says: Mutex::new((Default::default(), says)),
+            asked: Mutex::new(vec![]),
+        }
+    }
+    fn sent(&self) -> usize {
+        self.send.0.lock().unwrap().len()
+    }
+    fn say(&self, o: check::Outcome) {
+        *self.says.lock().unwrap() = (Default::default(), o);
+    }
+    fn queue(&self, o: check::Outcome) {
+        self.says.lock().unwrap().0.push_back(o);
+    }
+}
+impl Sender for Scripted {
+    fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
+        self.send.send(chat, sub, text)
+    }
+    fn run_check(&self, command: &str) -> check::Outcome {
+        self.asked.lock().unwrap().push(command.to_owned());
+        let mut says = self.says.lock().unwrap();
+        says.0.pop_front().unwrap_or_else(|| says.1.clone())
+    }
+}
+
+/// Change a schedule's end fields the way an editor does.
+fn set_ends(db: &Database, id: &str, now: i64, u: Update) -> Result<Schedule, store::SErr> {
+    let rev = get(db, id).revision;
+    db.write(|tx| store::update(tx, &ZONE, now, id, rev, u))
+}
+
+fn ending(f: impl FnOnce(&mut Update)) -> Update {
+    let mut u = Update::default();
+    f(&mut u);
+    u
+}
+
+fn notes(db: &Database) -> Vec<Reminder> {
+    db.snapshot(store::reminders).unwrap()
+}
+
+/// Each way a schedule can finish: the schedule is finished with a plain reason, has no next run,
+/// and nothing more is sent however many later ticks come, including one long after a restart.
+#[test]
+fn a_schedule_finishes_itself_for_each_cause_and_never_fires_again() {
+    type Case<'a> = (
+        &'a str,
+        Box<dyn Fn(&Database, &str)>,
+        Box<dyn Fn(&Database, &Scripted, &SchedulesService, &str)>,
+        &'a str,
+        usize,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "an end time stops the run that is due after it, even when the app was closed past it",
+            Box::new(|db, id| {
+                set_ends(db, id, T0, ending(|u| u.end_at = Some(Some(T0 + 90_000)))).unwrap();
+            }),
+            Box::new(|_, send, svc, _| {
+                scheduler::tick(svc, send, T0 + MIN); // before the end: runs
+                                                      // The app wakes an hour later: the run due at T0+2min was before the end time but
+                                                      // is not made up, and the schedule ends at its end time, not at this tick.
+                scheduler::tick(svc, send, T0 + HR);
+            }),
+            "reached its end time",
+            1,
+        ),
+        (
+            "a number of runs ends it after the last one",
+            Box::new(|db, id| {
+                set_ends(db, id, T0, ending(|u| u.max_runs = Some(Some(2)))).unwrap();
+            }),
+            Box::new(|_, send, svc, _| {
+                for n in 1..=4 {
+                    scheduler::tick(svc, send, T0 + n * MIN);
+                }
+            }),
+            "ran 2 times",
+            2,
+        ),
+        (
+            "a check program that is met stops the next run before it is made",
+            Box::new(|db, id| {
+                set_ends(
+                    db,
+                    id,
+                    T0,
+                    ending(|u| u.end_script = Some(Some("done.exe".into()))),
+                )
+                .unwrap();
+            }),
+            Box::new(|_, send, svc, _| {
+                send.say(check::Outcome::Met);
+                scheduler::tick(svc, send, T0 + MIN);
+                scheduler::tick(svc, send, T0 + 2 * MIN);
+            }),
+            "its end condition was met",
+            0,
+        ),
+        (
+            "a check program that is met after a run ends it with that run counted",
+            Box::new(|db, id| {
+                set_ends(
+                    db,
+                    id,
+                    T0,
+                    ending(|u| u.end_script = Some(Some("done.exe".into()))),
+                )
+                .unwrap();
+            }),
+            Box::new(|_, send, svc, _| {
+                send.queue(check::Outcome::NotMet); // before the run
+                send.queue(check::Outcome::Met); // after it
+                scheduler::tick(svc, send, T0 + MIN);
+                scheduler::tick(svc, send, T0 + 2 * MIN);
+            }),
+            "its end condition was met",
+            1,
+        ),
+        (
+            "the agent ending it says so",
+            Box::new(|_, _| {}),
+            Box::new(|db, send, svc, id| {
+                scheduler::tick(svc, send, T0 + MIN);
+                db.write(|tx| store::end(tx, id, Some("all the work is in"), T0 + MIN))
+                    .unwrap();
+                scheduler::tick(svc, send, T0 + 2 * MIN);
+            }),
+            "ended by the agent: all the work is in",
+            1,
+        ),
+    ];
+    for (name, setup, act, reason, sent) in cases {
+        let (_d, db) = temp();
+        let c = chat(&db);
+        let s = make(&db, &c, interval(60));
+        let (svc, _sink) = svc(&db);
+        let send = Scripted::new(check::Outcome::NotMet);
+        setup(&db, &s.id);
+        act(&db, &send, &svc, &s.id);
+        let after = get(&db, &s.id);
+        assert_eq!(after.state, ScheduleState::Completed, "{name}");
+        assert_eq!(after.ended_reason.as_deref(), Some(reason), "{name}");
+        assert_eq!(after.next_run_at, None, "{name}");
+        assert_eq!(send.sent(), sent, "{name}: runs made");
+        // Later ticks, days later, never run it again; and it is not listed as active.
+        scheduler::tick(&svc, &send, T0 + 30 * 24 * HR);
+        assert_eq!(send.sent(), sent, "{name}: never fires again");
+        assert!(
+            db.snapshot(|tx| store::list(tx, false))
+                .unwrap()
+                .iter()
+                .all(|x| x.id != s.id),
+            "{name}: listed as finished, not active"
+        );
+    }
+}
+
+/// Only a run that started counts towards the limit: a refused send, a chat that has gone and a
+/// busy chat do not. A reminder that was shown counts.
+#[test]
+fn only_runs_that_started_count_towards_the_limit() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    set_ends(&db, &s.id, T0, ending(|u| u.max_runs = Some(Some(1)))).unwrap();
+    let (svc, _sink) = svc(&db);
+    let send = Scripted::new(check::Outcome::NotMet);
+
+    // A refused send is recorded as failed and does not use up the one run.
+    *send.send.1.lock().unwrap() = Some(ApiError::new("refused", "no"));
+    scheduler::tick(&svc, &send, T0 + MIN);
+    assert_eq!(get(&db, &s.id).run_count, 0);
+    assert_eq!(get(&db, &s.id).state, ScheduleState::Active);
+    // A busy chat waits and counts nothing.
+    *send.send.1.lock().unwrap() = None;
+    sql(
+        &db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&c],
+    );
+    scheduler::tick(&svc, &send, T0 + 2 * MIN);
+    assert_eq!(get(&db, &s.id).run_count, 0);
+    // Once it is free the run goes and is the last.
+    sql(&db, "UPDATE chats SET status = 'idle' WHERE id = ?1", &[&c]);
+    scheduler::tick(&svc, &send, T0 + 3 * MIN);
+    let done = get(&db, &s.id);
+    assert_eq!(
+        (done.run_count, done.ended_reason.as_deref()),
+        (1, Some("ran 1 time"))
+    );
+
+    // A reminder that came due counts as a run too.
+    let r = db
+        .write(|tx| {
+            store::create(
+                tx,
+                &ZONE,
+                T0,
+                kinds(&c, ScheduleKind::Reminder, Destination::Chat, None),
+            )
+        })
+        .unwrap();
+    set_ends(&db, &r.id, T0, ending(|u| u.max_runs = Some(Some(1)))).unwrap();
+    scheduler::tick(&svc, &send, T0 + 10 * MIN);
+    assert_eq!(get(&db, &r.id).ended_reason.as_deref(), Some("ran 1 time"));
+    assert_eq!(notes(&db).len(), 1);
+}
+
+/// A check that cannot be made keeps the schedule going and posts one note, not one per tick; a
+/// run waiting for a busy chat is checked once for its slot.
+#[test]
+fn a_check_that_fails_to_run_keeps_going_and_says_so_once() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    set_ends(
+        &db,
+        &s.id,
+        T0,
+        ending(|u| u.end_script = Some(Some("done.exe".into()))),
+    )
+    .unwrap();
+    let (svc, _sink) = svc(&db);
+    let send = Scripted::new(check::Outcome::Failed(
+        "The check program did not finish.".into(),
+    ));
+
+    scheduler::tick(&svc, &send, T0 + MIN);
+    assert_eq!(send.sent(), 1, "the run is made without the check");
+    assert_eq!(get(&db, &s.id).state, ScheduleState::Active);
+    scheduler::tick(&svc, &send, T0 + 2 * MIN);
+    assert_eq!(send.sent(), 2);
+    let said = notes(&db);
+    assert_eq!(said.len(), 1, "one note however many checks fail");
+    assert!(said[0].title.contains("Check-in") && said[0].message.contains("did not finish"));
+
+    // A check that runs again re-arms the note; a busy chat's due slot is checked once.
+    send.say(check::Outcome::NotMet);
+    sql(
+        &db,
+        "UPDATE chats SET status = 'running' WHERE id = ?1",
+        &[&c],
+    );
+    let before = send.asked.lock().unwrap().len();
+    scheduler::tick(&svc, &send, T0 + 3 * MIN);
+    scheduler::tick(&svc, &send, T0 + 3 * MIN + 5_000);
+    assert_eq!(
+        send.asked.lock().unwrap().len(),
+        before + 1,
+        "the same waiting slot is not checked again"
+    );
+}
+
+/// Undo of an ending switches the schedule back on and drops what ended it; a schedule with no
+/// time left comes back paused; one that has not finished cannot be reopened.
+#[test]
+fn undo_reopens_a_finished_schedule_and_drops_the_cause() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    let reopen = |id: &str, now: i64| {
+        let rev = get(&db, id).revision;
+        db.write(|tx| store::reopen(tx, &ZONE, now, id, rev))
+    };
+    assert!(
+        reopen(&s.id, T0).is_err(),
+        "an active schedule has nothing to reopen"
+    );
+
+    // Finished by its end time: reopening says the time is still in the past and drops it.
+    set_ends(&db, &s.id, T0, ending(|u| u.end_at = Some(Some(T0 + MIN)))).unwrap();
+    db.write(|tx| store::end_expired(tx, T0 + 2 * MIN)).unwrap();
+    assert_eq!(
+        get(&db, &s.id).ended_reason.as_deref(),
+        Some("reached its end time")
+    );
+    let stale = db.write(|tx| store::reopen(tx, &ZONE, T0 + 2 * MIN, &s.id, 1));
+    assert!(stale.is_err(), "a stale revision is refused");
+    let back = reopen(&s.id, T0 + 2 * MIN).unwrap();
+    assert_eq!(back.schedule.state, ScheduleState::Active);
+    assert_eq!(back.schedule.ended_reason, None);
+    assert_eq!(back.schedule.definition.end_at, None);
+    assert_eq!(back.schedule.next_run_at, Some(T0 + 3 * MIN));
+    assert!(back.note.unwrap().contains("end time"));
+    // It runs again, and the end time does not end it a second time.
+    let send = Scripted::new(check::Outcome::NotMet);
+    let (svc, _sink) = svc(&db);
+    scheduler::tick(&svc, &send, T0 + 3 * MIN);
+    assert_eq!(send.sent(), 1);
+
+    // Finished by its last run: the limit is dropped; a one-time schedule has no time left.
+    set_ends(
+        &db,
+        &s.id,
+        T0 + 3 * MIN,
+        ending(|u| u.max_runs = Some(Some(1))),
+    )
+    .unwrap();
+    scheduler::tick(&svc, &send, T0 + 4 * MIN);
+    assert_eq!(get(&db, &s.id).ended_reason.as_deref(), Some("ran 2 times"));
+    let again = reopen(&s.id, T0 + 4 * MIN).unwrap();
+    assert!(again.note.unwrap().contains("limit"));
+    assert_eq!(again.schedule.definition.max_runs, None);
+    let once = make(&db, &c, Timing::Once { at: T0 + MIN });
+    set_ends(&db, &once.id, T0, ending(|u| u.max_runs = Some(Some(1)))).unwrap();
+    scheduler::tick(&svc, &send, T0 + 5 * MIN);
+    assert_eq!(
+        get(&db, &once.id).ended_reason.as_deref(),
+        Some("ran 1 time")
+    );
+    let paused = reopen(&once.id, T0 + 5 * MIN).unwrap();
+    assert_eq!(paused.schedule.state, ScheduleState::Paused);
+    assert!(paused.note.unwrap().contains("no time left"));
+}
+
+/// The end fields are checked, an edit that switches a finished schedule back on clears its reason,
+/// and words are only for schedules that send a prompt.
+#[test]
+fn the_end_fields_are_checked_and_an_edit_clears_the_finished_mark() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    for (name, u) in [
+        (
+            "an end time already past",
+            ending(|u| u.end_at = Some(Some(T0 - 1))),
+        ),
+        ("zero runs", ending(|u| u.max_runs = Some(Some(0)))),
+        (
+            "a .cmd shim",
+            ending(|u| u.end_script = Some(Some("check.cmd /c".into()))),
+        ),
+        (
+            "an unclosed quote",
+            ending(|u| u.end_script = Some(Some("\"check.exe".into()))),
+        ),
+    ] {
+        assert!(set_ends(&db, &s.id, T0, u).is_err(), "{name}");
+    }
+    let r = db
+        .write(|tx| {
+            store::create(
+                tx,
+                &ZONE,
+                T0,
+                kinds(&c, ScheduleKind::Reminder, Destination::Chat, None),
+            )
+        })
+        .unwrap();
+    assert!(
+        set_ends(
+            &db,
+            &r.id,
+            T0,
+            ending(|u| u.end_words = Some(Some("when done".into())))
+        )
+        .is_err(),
+        "a reminder has no chat to judge words"
+    );
+    let ok = set_ends(
+        &db,
+        &s.id,
+        T0,
+        ending(|u| {
+            u.end_words = Some(Some("  the report is written ".into()));
+            u.end_script = Some(Some("  node check.js  ".into()));
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        ok.definition.end_words.as_deref(),
+        Some("the report is written")
+    );
+    assert_eq!(ok.definition.end_script.as_deref(), Some("node check.js"));
+    // null clears.
+    let cleared = set_ends(&db, &s.id, T0, ending(|u| u.end_words = Some(None))).unwrap();
+    assert_eq!(cleared.definition.end_words, None);
+
+    // Finished, then given a new time: it waits paused and no longer reads as finished.
+    db.write(|tx| store::end(tx, &s.id, None, T0)).unwrap();
+    assert_eq!(
+        get(&db, &s.id).ended_reason.as_deref(),
+        Some("ended by the agent")
+    );
+    let edited = set_ends(&db, &s.id, T0, ending(|u| u.timing = Some(interval(120)))).unwrap();
+    assert_eq!(
+        (edited.state, edited.ended_reason),
+        (ScheduleState::Paused, None)
+    );
+}
+
+/// The prompt of a schedule with an end condition in words tells the receiving chat how to end it;
+/// without one the prompt is as it was.
+#[test]
+fn a_prompt_with_an_end_condition_in_words_tells_the_chat_how_to_end_the_schedule() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    set_ends(
+        &db,
+        &s.id,
+        T0,
+        ending(|u| u.end_words = Some(Some("all tests pass".into()))),
+    )
+    .unwrap();
+    let (svc, _sink) = svc(&db);
+    let send = Scripted::new(check::Outcome::NotMet);
+    scheduler::tick(&svc, &send, T0 + MIN);
+    let text = send.send.0.lock().unwrap()[0].2.clone();
+    assert!(text.contains("all tests pass") && text.contains("end action"));
+    assert!(text.contains(&format!("schedule {}", s.id)));
+    assert!(!scheduler::frame("T", "x", "m", None, None).contains("End condition"));
+}
+
+/// The check program's own rules: a command line is split like a shell would for plain cases, a
+/// .cmd or .bat shim is refused, and a real program's exit code decides.
+#[test]
+fn a_check_program_is_split_vetted_and_judged_by_its_exit_code() {
+    assert_eq!(
+        check::split(r#"node "my check.js" --fast"#).unwrap(),
+        ["node", "my check.js", "--fast"]
+    );
+    for bad in ["", "   ", "\"open", "run.bat now", "RUN.CMD", "x.ps1 -a"] {
+        assert!(check::problem(bad).is_some(), "{bad:?}");
+    }
+    assert!(check::problem("python -c pass").is_none());
+
+    // This test program itself: listing its tests exits 0, an unknown flag exits non-zero.
+    let me = std::env::current_exe().unwrap();
+    let me = format!("\"{}\"", me.display());
+    let wait = std::time::Duration::from_secs(30);
+    assert_eq!(
+        check::run(&format!("{me} --list"), wait),
+        check::Outcome::Met
+    );
+    assert_eq!(
+        check::run(&format!("{me} --no-such-flag"), wait),
+        check::Outcome::NotMet
+    );
+    assert!(matches!(
+        check::run("definitely-not-a-program-xyz", wait),
+        check::Outcome::Failed(_)
+    ));
+    assert!(matches!(
+        check::run(&format!("{me} --list"), std::time::Duration::ZERO),
+        check::Outcome::Failed(why) if why.contains("did not finish")
+    ));
+}
+
+/// The check programs are a settings key: a chat sets one only by staging it (the key declares the
+/// part), removes one itself, and Undo puts a removed one back.
+#[test]
+fn check_programs_are_a_staged_setting_that_a_chat_may_remove_itself() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    let x = crate::settings_key::settings_extension();
+    let part = &x.staged_parts(crate::settings_key::KEY)[0];
+    let go = |patch: serde_json::Value| {
+        db.write(|tx| Ok::<_, rusqlite::Error>(x.apply(tx, crate::settings_key::KEY, &patch)))
+            .unwrap()
+    };
+
+    let (before, after) = go(serde_json::json!({ s.id.clone(): "node check.js" })).unwrap();
+    assert!(
+        part.staged_by(&before, &after),
+        "setting a program is staged"
+    );
+    assert_eq!(
+        get(&db, &s.id).definition.end_script.as_deref(),
+        Some("node check.js")
+    );
+    let (b2, a2) = go(serde_json::json!({ s.id.clone(): "node other.js" })).unwrap();
+    assert!(part.staged_by(&b2, &a2), "changing it is staged too");
+    let (b3, a3) = go(serde_json::json!({ s.id.clone(): null })).unwrap();
+    assert!(!part.staged_by(&b3, &a3), "removing it is the chat's own");
+    assert_eq!(get(&db, &s.id).definition.end_script, None);
+    // Undo of the removal puts it back; a bad program or an unknown schedule is refused.
+    db.write(|tx| Ok::<_, rusqlite::Error>(x.restore(tx, crate::settings_key::KEY, &b3)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        get(&db, &s.id).definition.end_script.as_deref(),
+        Some("node other.js")
+    );
+    assert!(go(serde_json::json!({ s.id.clone(): "run.bat" })).is_err());
+    assert!(go(serde_json::json!({ "no-such-schedule": "node a.js" })).is_err());
 }

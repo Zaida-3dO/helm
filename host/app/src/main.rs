@@ -663,6 +663,7 @@ mod tests {
             helm_skills::undo::settings_extension(&dir),
             helm_afk::settings_key::settings_extension_with(|| {}),
             helm_gatekeeper::settings_key::settings_extension(),
+            helm_schedules::settings_key::settings_extension(),
         ];
         let mut ext_keys: Vec<&str> = exts.iter().flat_map(|x| x.keys()).collect();
         // The extensions that need a live service to build: their keys by name.

@@ -7,6 +7,11 @@
 //! | `schedule_create` | maintenance | `{requestId, title, message, timing, kind?, destination?, chatId?, projectId?, createdByChat?, template?}` to [`Schedule`]; repeating a request id returns the saved schedule |
 //! | `schedule_update` | maintenance | `{scheduleId, revision, title?, message?, timing?, kind?, destination?, chatId?, projectId?, paused?}` to [`Schedule`] |
 //! | `schedule_cancel` | maintenance | `{scheduleId, revision}` to [`Schedule`] |
+//! | `schedule_end` | maintenance | `{scheduleId, reason?}` to [`Schedule`]; finishes the schedule (the agent's own call) |
+//! | `schedule_reopen` | maintenance | `{scheduleId, revision}` to [`Reopened`]; Undo of an ending |
+//!
+//! `schedule_create` and `schedule_update` also take the ways a schedule ends by itself: `endAt`,
+//! `maxRuns`, `endScript` (a check program) and `endWords` (a condition in words); on update, null clears one.
 //!
 //! | `reminder_list` | blocking | `{}` to [`ReminderList`] (reminders that came due and are not dismissed) |
 //! | `reminder_dismiss` | maintenance | `{reminderId?}` (all of them when absent) to `{dismissed}` |
@@ -53,6 +58,23 @@ struct CreateArgs {
     created_by_chat: Option<String>,
     #[serde(default)]
     template: Option<String>,
+    #[serde(default)]
+    end_at: Option<i64>,
+    #[serde(default)]
+    max_runs: Option<u32>,
+    #[serde(default)]
+    end_script: Option<String>,
+    #[serde(default)]
+    end_words: Option<String>,
+}
+
+/// A field where absent leaves the value, null clears it and a value sets it.
+fn set_or_clear<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -78,6 +100,22 @@ struct UpdateArgs {
     created_by_chat: Option<String>,
     #[serde(default)]
     paused: Option<bool>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    end_at: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    max_runs: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    end_script: Option<Option<String>>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    end_words: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EndArgs {
+    schedule_id: String,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,6 +150,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("schedule_create", OpClass::Maintenance, create)
         .blocking("schedule_update", OpClass::Maintenance, update)
         .blocking("schedule_cancel", OpClass::Maintenance, cancel)
+        .blocking("schedule_end", OpClass::Maintenance, end)
+        .blocking("schedule_reopen", OpClass::Maintenance, reopen)
         .blocking("reminder_list", OpClass::Blocking, reminder_list)
         .blocking("reminder_dismiss", OpClass::Maintenance, reminder_dismiss);
 }
@@ -177,6 +217,10 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                     project_id: a.project_id,
                     created_by_chat: a.created_by_chat,
                     template: a.template,
+                    end_at: a.end_at,
+                    max_runs: a.max_runs,
+                    end_script: a.end_script,
+                    end_words: a.end_words,
                 },
             },
         )
@@ -207,6 +251,10 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 project_id: a.project_id,
                 created_by_chat: a.created_by_chat,
                 paused: a.paused,
+                end_at: a.end_at,
+                max_runs: a.max_runs,
+                end_script: a.end_script,
+                end_words: a.end_words,
             },
         )
     })?;
@@ -222,6 +270,28 @@ fn cancel(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .write(|tx| store::cancel(tx, &a.schedule_id, a.revision))?;
     svc.changed();
     to_value(&s)
+}
+
+fn end(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: EndArgs = parse(args)?;
+    let svc = ctx.services.need::<SchedulesService>()?;
+    let now = helm_core::now_ms();
+    let s = svc
+        .db
+        .write(|tx| store::end(tx, &a.schedule_id, a.reason.as_deref(), now))?;
+    svc.changed();
+    to_value(&s)
+}
+
+fn reopen(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: CancelArgs = parse(args)?;
+    let svc = ctx.services.need::<SchedulesService>()?;
+    let now = helm_core::now_ms();
+    let out = svc
+        .db
+        .write(|tx| store::reopen(tx, svc.zone.as_ref(), now, &a.schedule_id, a.revision))?;
+    svc.changed();
+    to_value(&out)
 }
 
 fn reminder_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {

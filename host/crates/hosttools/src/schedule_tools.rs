@@ -7,6 +7,10 @@
 //!   change that raced with another.
 //! - A create carries a request id taken from the tool call, so a retried call returns the saved
 //!   schedule instead of making a second one.
+//! - A schedule can end itself: at an end time, after a number of runs, when a condition in words
+//!   is met (the chat that did the run decides and calls the end tool), or when a check program
+//!   exits with 0. The program makes Helm start something, so a chat never sets it directly: the
+//!   answer names the exact app_stage_settings call and the user approves it on one card.
 //! - The prompt a schedule sends later is framed as not typed by the user, and goes in as a
 //!   schedule-origin send (see the schedules crate); it cannot spend the user's consent.
 
@@ -32,6 +36,72 @@ fn timing_schema() -> Value {
         },
         "required": ["kind"],
         "additionalProperties": false
+    })
+}
+
+/// The fields that make a schedule end by itself, as the schedule ops take them. `clearable` is
+/// true for an update, where null removes one.
+fn end_fields(a: &Value, clearable: bool) -> Result<Map<String, Value>, ToolError> {
+    let mut out = Map::new();
+    let keep_null = |k: &str, out: &mut Map<String, Value>| {
+        if clearable {
+            out.insert(k.into(), Value::Null);
+        }
+    };
+    match a.get("endAt") {
+        None => {}
+        Some(Value::Null) => keep_null("endAt", &mut out),
+        Some(v) => {
+            out.insert("endAt".into(), json!(instant(v, "endAt")?));
+        }
+    }
+    match a.get("maxRuns") {
+        None => {}
+        Some(Value::Null) => keep_null("maxRuns", &mut out),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .filter(|n| *n >= 1)
+                .ok_or_else(|| refuse("maxRuns must be a whole number of 1 or more."))?;
+            out.insert("maxRuns".into(), json!(n));
+        }
+    }
+    match a.get("endWords") {
+        None => {}
+        Some(Value::Null) => keep_null("endWords", &mut out),
+        Some(Value::String(w)) => {
+            screen_label("The end condition", w)?;
+            out.insert("endWords".into(), json!(w));
+        }
+        Some(_) => return Err(refuse("endWords must be text.")),
+    }
+    // Removing a check program is a chat's own to do; setting one is staged (see `stage_script`).
+    if clearable && a.get("endScript") == Some(&Value::Null) {
+        out.insert("endScript".into(), Value::Null);
+    }
+    Ok(out)
+}
+
+/// The program a chat wants as a schedule's check, if it passed one.
+fn wanted_script(a: &Value) -> Result<Option<String>, ToolError> {
+    match a.get("endScript") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(c)) if !c.trim().is_empty() => Ok(Some(c.trim().to_owned())),
+        Some(_) => Err(refuse(
+            "endScript is a program and its arguments, as one line of text (null removes it).",
+        )),
+    }
+}
+
+/// What to tell the chat about a check program it asked for: it is not saved; the next call is.
+fn stage_script(id: &str, script: &str) -> Value {
+    json!({
+        "saved": false,
+        "why": "A check program makes Helm start a program, so it is not saved until the user approves it on one card.",
+        "nextCall": {
+            "tool": "app_stage_settings",
+            "changes": {"scheduleEndScripts": {id: script}}
+        }
     })
 }
 
@@ -123,6 +193,21 @@ fn summary(s: &Value) -> Value {
         "state": s["state"],
         "revision": s["revision"],
     });
+    for (k, from) in [
+        ("endAt", &d["endAt"]),
+        ("maxRuns", &d["maxRuns"]),
+        ("endWords", &d["endWords"]),
+        ("endScript", &d["endScript"]),
+        ("endedReason", &s["endedReason"]),
+        ("runCount", &s["runCount"]),
+    ] {
+        if !from.is_null() {
+            out[k] = from.clone();
+        }
+    }
+    if let Some(ms) = d["endAt"].as_i64() {
+        out["endAtUtc"] = iso(ms);
+    }
     if let Some(ms) = s["nextRunAt"].as_i64() {
         out["nextRunAt"] = json!(ms);
         out["nextRunAtUtc"] = iso(ms);
@@ -197,12 +282,20 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(p) = str_of("projectId") {
         args["projectId"] = json!(p);
     }
+    if let Some(o) = args.as_object_mut() {
+        o.extend(end_fields(&a, false)?);
+    }
+    let script = wanted_script(&a)?;
     // A prompt that lands somewhere other than this chat says which chat made it.
     if kind == "prompt" && (new_chat || chat != ctx.caller_chat_id) {
         args["createdByChat"] = json!(ctx.caller_chat_id);
     }
     let s = ctx.op("schedule_create", args).await?;
-    Ok(json!({"created": summary(&s)}))
+    let mut out = json!({"created": summary(&s)});
+    if let (Some(c), Some(id)) = (script, s["id"].as_str()) {
+        out["endScript"] = stage_script(id, &c);
+    }
+    Ok(out)
 }
 
 async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
@@ -238,13 +331,23 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(t) = a.get("timing").filter(|v| !v.is_null()) {
         args.insert("timing".into(), timing(t)?);
     }
+    args.extend(end_fields(&a, true)?);
+    let script = wanted_script(&a)?;
     if args.len() == 2 {
+        // Only a check program: nothing to save here, the answer is the call that asks for it.
+        if let Some(c) = script {
+            return Ok(json!({"unchanged": summary(&current), "endScript": stage_script(&id, &c)}));
+        }
         return Err(refuse(
-            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId or paused.",
+            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
-    Ok(json!({"updated": summary(&s)}))
+    let mut out = json!({"updated": summary(&s)});
+    if let Some(c) = script {
+        out["endScript"] = stage_script(&id, &c);
+    }
+    Ok(out)
 }
 
 async fn cancel(ctx: ToolCtx, a: Value) -> ToolResult {
@@ -257,6 +360,17 @@ async fn cancel(ctx: ToolCtx, a: Value) -> ToolResult {
         )
         .await?;
     Ok(json!({"cancelled": summary(&s)}))
+}
+
+async fn end(ctx: ToolCtx, a: Value) -> ToolResult {
+    let id = id_arg(&a)?;
+    let mut args = json!({"scheduleId": id});
+    if let Some(r) = a.get("reason").and_then(Value::as_str) {
+        screen_label("The reason", r)?;
+        args["reason"] = json!(r);
+    }
+    let s = ctx.op("schedule_end", args).await?;
+    Ok(json!({"ended": summary(&s)}))
 }
 
 pub fn register_host_tools(r: &mut HostToolRegistry) {
@@ -284,7 +398,11 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "kind": {"type": "string", "enum": ["prompt", "reminder"], "description": "prompt (default) sends the message to a chat; reminder shows it to the user as a note in Helm and sends nothing."},
                     "destination": {"type": "string", "enum": ["chat", "newChat"], "description": "For a prompt: chat (default) sends into chatId; newChat starts a fresh chat in projectId for each run, so it can repeat at most hourly."},
                     "chatId": {"type": "string", "description": "The chat to send into; defaults to this chat. For a reminder, the chat to open from the note."},
-                    "projectId": {"type": "string", "description": "The folder project a newChat destination starts its chats in."}
+                    "projectId": {"type": "string", "description": "The folder project a newChat destination starts its chats in."},
+                    "endAt": {"type": ["string", "integer"], "description": "When the schedule finishes by itself: an ISO 8601 time with an offset, or Unix milliseconds. A run due after it does not happen."},
+                    "maxRuns": {"type": "integer", "minimum": 1, "description": "Finish after this many runs have started."},
+                    "endWords": {"type": "string", "description": "A condition in plain words. Each run's chat is told to judge it at the end of its turn and to call the end action when it is met. Not for reminders."},
+                    "endScript": {"type": "string", "description": "A program and its arguments that Helm runs before each due run and after each run; exit code 0 finishes the schedule. It is not saved here: the answer is the app_stage_settings call that asks the user to approve it."}
                 },
                 "required": ["title", "message", "timing"],
                 "additionalProperties": false
@@ -298,7 +416,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_update_schedule",
             format!(
-                "Change a schedule's name, message, timing, kind, destination or chat, or pause (paused: true) or resume (paused: false) it. A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
+                "Change a schedule's name, message, timing, kind, destination or chat, or pause (paused: true) or resume (paused: false) it, or change how it ends by itself (endAt, maxRuns, endWords, endScript). A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
             ),
             json!({
                 "type": "object",
@@ -311,7 +429,11 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "destination": {"type": "string", "enum": ["chat", "newChat"]},
                     "chatId": {"type": "string"},
                     "projectId": {"type": "string"},
-                    "paused": {"type": "boolean"}
+                    "paused": {"type": "boolean"},
+                    "endAt": {"type": ["string", "integer", "null"], "description": "When the schedule finishes by itself (ISO 8601 with an offset, or Unix milliseconds); null removes it."},
+                    "maxRuns": {"type": ["integer", "null"], "minimum": 1, "description": "Finish after this many runs have started; null removes the limit."},
+                    "endWords": {"type": ["string", "null"], "description": "A condition in plain words each run's chat judges; null removes it."},
+                    "endScript": {"type": ["string", "null"], "description": "A program Helm runs to check whether the schedule is done (exit code 0 finishes it). A new one is staged for the user to approve (the answer names the call); null removes it."}
                 },
                 "required": ["scheduleId"],
                 "additionalProperties": false
@@ -334,6 +456,23 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         )
         .self_locking(),
         cancel,
+    )
+    .async_tool(
+        ToolSpec::write(
+            "app_end_schedule",
+            "Finish a schedule because its end condition has been met (a run's end-condition instruction tells you when). It stops running and the user sees a notice with Undo. Pass a short reason.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "scheduleId": {"type": "string"},
+                    "reason": {"type": "string", "description": "Why it is done, in a few words."}
+                },
+                "required": ["scheduleId"],
+                "additionalProperties": false
+            }),
+        )
+        .self_locking(),
+        end,
     );
 }
 
@@ -507,6 +646,87 @@ mod tests {
         .await
         .unwrap_err();
         assert!(e.public.contains("160 characters") && e.changed == crate::Changed::No);
+
+        // Ways to end: a time, a run limit and words go to the op as given; a check program never
+        // does. The answer names the staging call instead, so the user approves it on one card.
+        let c = call(
+            &fake,
+            "app_create_schedule",
+            make(json!({
+                "endAt": "2026-11-02T09:00:00+01:00", "maxRuns": 3,
+                "endWords": "all done", "endScript": "node check.js"
+            })),
+        )
+        .await
+        .unwrap();
+        let (_, a) = last(&fake);
+        assert_eq!(
+            (
+                a["endAt"].as_i64(),
+                a["maxRuns"].as_u64(),
+                a["endWords"].as_str()
+            ),
+            (Some(1_793_606_400_000), Some(3), Some("all done"))
+        );
+        assert!(
+            a.get("endScript").is_none(),
+            "a program is not saved through the tool"
+        );
+        let next = &c["endScript"]["nextCall"];
+        assert_eq!(c["endScript"]["saved"], false);
+        assert_eq!(next["tool"], "app_stage_settings");
+        assert_eq!(next["changes"]["scheduleEndScripts"]["s1"], "node check.js");
+        for bad in [
+            json!({"maxRuns": 0}),
+            json!({"endWords": 4}),
+            json!({"endAt": "soon"}),
+        ] {
+            assert!(call(&fake, "app_create_schedule", make(bad)).await.is_err());
+        }
+        // An update with only a program saves nothing; null removes an ending, and that is saved.
+        let calls = fake.0.lock().unwrap().len();
+        let only = call(
+            &fake,
+            "app_update_schedule",
+            json!({"scheduleId": "s1", "endScript": "node x.js"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            only["endScript"]["nextCall"]["changes"]["scheduleEndScripts"]["s1"],
+            "node x.js"
+        );
+        assert_eq!(
+            fake.0.lock().unwrap().len(),
+            calls + 1,
+            "only the read of the schedule"
+        );
+        call(
+            &fake,
+            "app_update_schedule",
+            json!({"scheduleId": "s1", "endAt": null, "maxRuns": null, "endWords": null, "endScript": null}),
+        )
+        .await
+        .unwrap();
+        let (op, a) = last(&fake);
+        assert_eq!(op, "schedule_update");
+        for k in ["endAt", "maxRuns", "endWords", "endScript"] {
+            assert!(a.get(k).is_some_and(Value::is_null), "{k} is cleared");
+        }
+        // The end tool passes the agent's short reason on.
+        call(
+            &fake,
+            "app_end_schedule",
+            json!({"scheduleId": "s1", "reason": "all done"}),
+        )
+        .await
+        .unwrap();
+        let (op, a) = last(&fake);
+        assert_eq!(op, "schedule_end");
+        assert_eq!(
+            (a["scheduleId"].as_str(), a["reason"].as_str()),
+            (Some("s1"), Some("all done"))
+        );
 
         // Update and cancel quote the revision they just read; an empty update is refused.
         call(

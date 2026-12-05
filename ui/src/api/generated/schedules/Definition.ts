@@ -24,4 +24,22 @@ createdByChat?: string,
 /**
  * The ready-made template this was enabled from, if any.
  */
-template?: string, };
+template?: string, 
+/**
+ * When the schedule finishes by itself (Unix ms). A run that comes due after it does not happen.
+ */
+endAt?: number, 
+/**
+ * How many runs the schedule makes before it finishes. Only runs that started count: a run
+ * that was skipped, blocked or refused does not.
+ */
+maxRuns?: number, 
+/**
+ * A program Helm runs before each due run and after each run; when it exits with 0 the
+ * schedule finishes.
+ */
+endScript?: string, 
+/**
+ * A condition in plain words that the chat receiving a run judges at the end of its turn.
+ */
+endWords?: string, };
