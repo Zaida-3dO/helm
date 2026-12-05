@@ -90,7 +90,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
   const [quickRoll, setQuickRoll] = useState('');
   const [deepRoll, setDeepRoll] = useState('');
   const [leanPrompt, setLeanPrompt] = useState('');
-  const [models, setModels] = useState<ModelChoice[]>([]);
+  const [catalogue, setCatalogue] = useState<Parameters<typeof catalogueChoices>[0] | null>(null);
   const [boards, setBoards] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,7 +114,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
     read();
     void shell
       .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
-      .then((c) => live && setModels(catalogueChoices(c)))
+      .then((c) => live && setCatalogue(c))
       .catch(() => undefined);
     void shell
       .api<ProjectNode[]>('project_list', {})
@@ -157,6 +157,11 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
   const hours = Number(previous);
   const previousValid = Number.isInteger(hours) && hours >= PREVIOUS_MIN && hours <= PREVIOUS_MAX;
   const previousChanged = speaker !== null && hours !== speaker.previousHours;
+  // A saved model that is hidden from the pickers elsewhere stays in these lists, by its name.
+  const models = useMemo(
+    () => (catalogue ? catalogueChoices(catalogue, [speaker?.model, speaker?.quickModel]) : []),
+    [catalogue, speaker?.model, speaker?.quickModel],
+  );
   const modelOptions = useMemo(() => modelChoices(models, speaker?.model ?? ''), [models, speaker?.model]);
   const boardOptions = useMemo(() => boardChoices(boards, speaker?.boardId ?? ''), [boards, speaker?.boardId]);
 

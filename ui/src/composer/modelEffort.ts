@@ -163,12 +163,16 @@ function offRow(s: OffServer): ModelRow {
  * its server says cannot chat), plus `keep`, the model a chat or a setting already holds, which
  * stays listed so the choice never vanishes. One place decides it, for every picker.
  */
-export function visibleLocal(local: readonly LocalModelInfo[] | undefined, keep?: string | null): LocalModelInfo[] {
-  return (local ?? []).filter((m) => !m.hidden || m.id === keep);
+export function visibleLocal(local: readonly LocalModelInfo[] | undefined, keep?: Keep): LocalModelInfo[] {
+  const kept: readonly (string | null | undefined)[] = typeof keep === 'object' && keep !== null ? keep : [keep];
+  return (local ?? []).filter((m) => !m.hidden || kept.includes(m.id));
 }
 
+/** The model (or models) a chat or setting already holds, which a list keeps even when hidden. */
+export type Keep = string | null | undefined | readonly (string | null | undefined)[];
+
 /** The local models as `{id, name, description}` choices, for a plain model list (Settings → Runtime's new-chat model). */
-export function localModelChoices(local: readonly LocalModelInfo[] | undefined, keep?: string | null): { id: string; name: string; description: string }[] {
+export function localModelChoices(local: readonly LocalModelInfo[] | undefined, keep?: Keep): { id: string; name: string; description: string }[] {
   return visibleLocal(local, keep).map((m) => ({ id: m.id, name: m.name, description: localRow(m).detail }));
 }
 
@@ -185,7 +189,7 @@ export interface ModelChoice {
  * then the visible local ones, then one greyed line per local server that is switched off. The
  * composer's picker reads the same catalogue the same way (`modelRows`).
  */
-export function catalogueChoices(c: { models: readonly { id: string; name: string; description?: string }[]; local?: readonly LocalModelInfo[]; offServers?: readonly OffServer[] }, keep?: string | null): ModelChoice[] {
+export function catalogueChoices(c: { models: readonly { id: string; name: string; description?: string }[]; local?: readonly LocalModelInfo[]; offServers?: readonly OffServer[] }, keep?: Keep): ModelChoice[] {
   return [
     ...c.models.map((m) => ({ id: m.id, name: m.name, description: m.description })),
     ...localModelChoices(c.local, keep),

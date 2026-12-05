@@ -101,7 +101,7 @@ export function HubPane() {
   const [draft, setDraft] = useState<HubConnectionSave>({});
   const [tg, setTg] = useState<TelegramSettings | null>(null);
   const [limits, setLimits] = useState<{ hours: string; ktokens: string } | null>(null);
-  const [models, setModels] = useState<ModelChoice[]>([]);
+  const [catalogue, setCatalogue] = useState<Parameters<typeof catalogueChoices>[0] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // The Telegram and Voice sections speak for one profile at a time; every read and save below
@@ -193,7 +193,7 @@ export function HubPane() {
     const t = setInterval(read, POLL_MS);
     void shell
       .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
-      .then((c) => live && setModels(catalogueChoices(c)))
+      .then((c) => live && setCatalogue(c))
       .catch(() => undefined);
     return () => {
       live = false;
@@ -224,7 +224,10 @@ export function HubPane() {
   const ktokens = Number(limits?.ktokens);
   const limitsValid = Number.isInteger(hours) && hours >= 1 && hours <= 720 && Number.isInteger(ktokens) && ktokens >= 10 && ktokens <= 5000;
   const limitsChanged = tg !== null && (hours !== tg.maxAgeHours || ktokens * 1000 !== tg.maxTokens);
-  const telegramModels = useMemo(() => modelChoices(models, tg?.model ?? null), [models, tg?.model]);
+  const telegramModels = useMemo(
+    () => modelChoices(catalogue ? catalogueChoices(catalogue, tg?.model) : [], tg?.model ?? null),
+    [catalogue, tg?.model],
+  );
   const current = people?.find((p) => p.id === profileId);
   const canLink = linkable(current);
 

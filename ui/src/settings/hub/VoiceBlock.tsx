@@ -60,7 +60,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
   const [idle, setIdle] = useState('');
   const [quickRoll, setQuickRoll] = useState('');
   const [deepRoll, setDeepRoll] = useState('');
-  const [models, setModels] = useState<ModelChoice[]>([]);
+  const [catalogue, setCatalogue] = useState<Parameters<typeof catalogueChoices>[0] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [pinNote, setPinNote] = useState<string | null>(null);
@@ -84,7 +84,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
     read();
     void shell
       .api<{ models: { id: string; name: string; description?: string }[]; local?: LocalModelInfo[]; offServers?: OffServer[] }>('model_catalogue', { harness: 'claude' })
-      .then((c) => live && setModels(catalogueChoices(c)))
+      .then((c) => live && setCatalogue(c))
       .catch(() => undefined);
     // A chat that changes the policy through its settings tools: re-read so the pickers follow.
     const off = shell.bus.on('relay_voice', read);
@@ -128,6 +128,11 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
   const minutes = Number(idle);
   const idleValid = Number.isInteger(minutes) && minutes >= IDLE_MIN && minutes <= IDLE_MAX;
   const idleChanged = voice !== null && minutes !== voice.idleMinutes;
+  // A saved model that is hidden from the pickers elsewhere stays in these lists, by its name.
+  const models = useMemo(
+    () => (catalogue ? catalogueChoices(catalogue, [voice?.model, voice?.quickModel]) : []),
+    [catalogue, voice?.model, voice?.quickModel],
+  );
   const modelOptions = useMemo(() => modelChoices(models, voice?.model ?? ''), [models, voice?.model]);
 
   return (
