@@ -53,10 +53,12 @@ pub trait Sender: Send + Sync {
         false
     }
 
-    /// Run a schedule's check program. Senders that only record sends (tests, fakes) say what
-    /// they were told to; the app's runs the program.
-    fn run_check(&self, command: &str) -> check::Outcome {
-        check::run(command, check::TIMEOUT)
+    /// Run a schedule's check program in `folder` (the home folder when it is none or gone).
+    /// Senders that only record sends (tests, fakes) say what they were told to; the app's runs
+    /// the program. The scheduler asks for several checks at once, so this must be safe to call
+    /// from several threads.
+    fn run_check(&self, command: &str, folder: Option<&str>) -> check::Outcome {
+        check::run(command, folder, check::TIMEOUT)
     }
 }
 
@@ -307,7 +309,10 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         .db
         .snapshot(|tx| store::due_checks(tx, now))
         .unwrap_or_default();
-    ended += settle_checks(svc, sender, jobs, now);
+    // The checks may take a while: the rest of the tick goes on from the time they ended.
+    let (done, waited) = settle_checks(svc, sender, jobs, now);
+    ended += done;
+    let now = now + waited;
     let moved = svc
         .db
         .write(|tx| store::refresh_calendar(tx, zone, now))
@@ -315,6 +320,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             log::warn!("schedules: calendar refresh failed: {e:?}");
             0
         });
+    let mut after_runs = Vec::new();
     let (claims, mut claimed) = match svc.db.write(|tx| store::claim_due(tx, zone, now)) {
         Ok(c) => c,
         Err(e) => {
@@ -391,14 +397,15 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         {
             log::warn!("schedules: could not record a run: {e:?}");
         }
-        // After a run, the schedule's check program may say it is done.
+        // After a run, the schedule's check program may say it is done; the checks of all the
+        // runs of this tick are made together once they are all sent.
         if status == RunStatus::Started {
-            let job = svc
-                .db
-                .snapshot(|tx| store::check_after_run(tx, &c.schedule_id))
-                .ok()
-                .flatten();
-            ended += settle_checks(svc, sender, job.into_iter().collect(), now);
+            after_runs.extend(
+                svc.db
+                    .snapshot(|tx| store::check_after_run(tx, &c.schedule_id))
+                    .ok()
+                    .flatten(),
+            );
         }
         // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
         // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
@@ -411,6 +418,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             }
         }
     }
+    ended += settle_checks(svc, sender, after_runs, now).0;
     claimed += moved + ended;
     if claimed > 0 {
         svc.changed();
@@ -418,26 +426,47 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
     claimed
 }
 
-/// Run the check programs and act on what they said. Returns how many schedules finished.
+/// Run the check programs and act on what they said. The programs run side by side, so the whole
+/// batch takes no longer than the slowest one (at most [`check::TIMEOUT`]) however many schedules
+/// have one, and the tick is not held up by one after another. Returns how many schedules finished
+/// and how long the batch took, in whole seconds as milliseconds (what a tick's clock must move on
+/// by; a fast batch moves it by nothing).
 fn settle_checks(
     svc: &SchedulesService,
     sender: &dyn Sender,
     jobs: Vec<store::CheckJob>,
     now: i64,
-) -> usize {
+) -> (usize, i64) {
+    if jobs.is_empty() {
+        return (0, 0);
+    }
+    let began = std::time::Instant::now();
+    let outcomes: Vec<check::Outcome> = std::thread::scope(|scope| {
+        jobs.iter()
+            .map(|job| scope.spawn(|| sender.run_check(&job.command, job.folder.as_deref())))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    check::Outcome::Failed("The check program could not be run.".into())
+                })
+            })
+            .collect()
+    });
+    let waited = i64::try_from(began.elapsed().as_secs()).unwrap_or(0) * 1000;
+    let now = now + waited;
     let mut ended = 0;
-    for job in jobs {
-        let outcome = sender.run_check(&job.command);
+    for (job, outcome) in jobs.iter().zip(&outcomes) {
         match svc
             .db
-            .write(|tx| store::settle_check(tx, &job, &outcome, now))
+            .write(|tx| store::settle_check(tx, job, outcome, now))
         {
             Ok(true) => ended += 1,
             Ok(false) => {}
             Err(e) => log::warn!("schedules: could not record a check: {e:?}"),
         }
     }
-    ended
+    (ended, waited)
 }
 
 /// Whether the next active run is due within [`WAKE_LEAD_MS`] of `now`. A run left unclaimed

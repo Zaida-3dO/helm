@@ -1257,19 +1257,43 @@ pub fn reopen(
 }
 
 /// A check the scheduler should make: the schedule, the slot it is about to run (none for the check
-/// after a run) and the program.
+/// after a run), the program and the folder to run it in (the schedule's chat's or project's; none
+/// when it has neither).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckJob {
     pub schedule_id: String,
     pub slot: Option<i64>,
     pub command: String,
+    pub folder: Option<String>,
+}
+
+/// The folder a schedule's check runs in: the folder of the chat it sends into, else its project's.
+fn check_folder(tx: &Transaction<'_>, chat_id: &str, project_id: Option<&str>) -> Option<String> {
+    let chat = (!chat_id.is_empty())
+        .then(|| helm_chats::store::get_chat(tx, chat_id, 0).ok().flatten())
+        .flatten()
+        .map(|c| c.cwd);
+    let project = || {
+        project_id.and_then(|p| {
+            tx.query_row("SELECT path FROM projects WHERE id = ?1", [p], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .ok()
+            .flatten()
+        })
+    };
+    chat.filter(|c| !c.is_empty())
+        .or_else(project)
+        .filter(|f| !f.is_empty())
 }
 
 /// The checks to make before due runs: active schedules with a check program whose next run is due
 /// and whose slot has not been checked yet (so a run that waits for a busy chat is checked once).
 pub fn due_checks(tx: &Transaction<'_>, now: i64) -> Result<Vec<CheckJob>, SErr> {
     let mut st = tx.prepare(
-        "SELECT s.id, s.next_run_at, json_extract(s.definition, '$.endScript') FROM schedules s \
+        "SELECT s.id, s.next_run_at, json_extract(s.definition, '$.endScript'), \
+                json_extract(s.definition, '$.chatId'), json_extract(s.definition, '$.projectId') \
+         FROM schedules s \
          LEFT JOIN schedule_progress p ON p.schedule_id = s.id \
          WHERE s.state = 'active' AND s.next_run_at IS NOT NULL AND s.next_run_at <= ?1 \
            AND json_valid(s.definition) AND json_extract(s.definition, '$.endScript') IS NOT NULL \
@@ -1278,14 +1302,25 @@ pub fn due_checks(tx: &Transaction<'_>, now: i64) -> Result<Vec<CheckJob>, SErr>
     )?;
     let rows = st
         .query_map([now], |r| {
-            Ok(CheckJob {
-                schedule_id: r.get(0)?,
-                slot: Some(r.get(1)?),
-                command: r.get(2)?,
-            })
+            Ok((
+                CheckJob {
+                    schedule_id: r.get(0)?,
+                    slot: Some(r.get(1)?),
+                    command: r.get(2)?,
+                    folder: None,
+                },
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(4)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    Ok(rows
+        .into_iter()
+        .map(|(job, chat, project)| CheckJob {
+            folder: check_folder(tx, &chat, project.as_deref()),
+            ..job
+        })
+        .collect())
 }
 
 /// The check to make after a run, when the schedule is still going and has a check program.
@@ -1298,10 +1333,12 @@ pub fn check_after_run(tx: &Transaction<'_>, id: &str) -> Result<Option<CheckJob
     if !matches!(r.state, ScheduleState::Active | ScheduleState::Paused) {
         return Ok(None);
     }
+    let folder = check_folder(tx, &r.def.chat_id, r.def.project_id.as_deref());
     Ok(r.def.end_script.map(|command| CheckJob {
         schedule_id: id.to_owned(),
         slot: None,
         command,
+        folder,
     }))
 }
 

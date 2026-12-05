@@ -1440,6 +1440,12 @@ struct Scripted {
     /// What the next checks say, then what every later one says.
     says: Mutex<(std::collections::VecDeque<check::Outcome>, check::Outcome)>,
     asked: Mutex<Vec<String>>,
+    /// The folder each program was asked to run in.
+    folders: Mutex<Vec<Option<String>>>,
+    /// How long each check takes, and how many ran at the same moment at most.
+    takes: Mutex<std::time::Duration>,
+    running: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
 }
 impl Scripted {
     fn new(says: check::Outcome) -> Self {
@@ -1447,6 +1453,10 @@ impl Scripted {
             send: Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![])),
             says: Mutex::new((Default::default(), says)),
             asked: Mutex::new(vec![]),
+            folders: Mutex::new(vec![]),
+            takes: Mutex::new(std::time::Duration::ZERO),
+            running: Default::default(),
+            peak: Default::default(),
         }
     }
     fn sent(&self) -> usize {
@@ -1463,8 +1473,15 @@ impl Sender for Scripted {
     fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
         self.send.send(chat, sub, text)
     }
-    fn run_check(&self, command: &str) -> check::Outcome {
+    fn run_check(&self, command: &str, folder: Option<&str>) -> check::Outcome {
+        use std::sync::atomic::Ordering::SeqCst;
         self.asked.lock().unwrap().push(command.to_owned());
+        self.folders.lock().unwrap().push(folder.map(str::to_owned));
+        let takes = *self.takes.lock().unwrap();
+        let now = self.running.fetch_add(1, SeqCst) + 1;
+        self.peak.fetch_max(now, SeqCst);
+        std::thread::sleep(takes);
+        self.running.fetch_sub(1, SeqCst);
         let mut says = self.says.lock().unwrap();
         says.0.pop_front().unwrap_or_else(|| says.1.clone())
     }
@@ -1689,6 +1706,11 @@ fn a_check_that_fails_to_run_keeps_going_and_says_so_once() {
         "UPDATE chats SET status = 'running' WHERE id = ?1",
         &[&c],
     );
+    assert_eq!(
+        send.folders.lock().unwrap().last(),
+        Some(&Some("C:/w".to_owned())),
+        "the check runs in the folder of the chat the schedule sends into"
+    );
     let before = send.asked.lock().unwrap().len();
     scheduler::tick(&svc, &send, T0 + 3 * MIN);
     scheduler::tick(&svc, &send, T0 + 3 * MIN + 5_000);
@@ -1697,6 +1719,38 @@ fn a_check_that_fails_to_run_keeps_going_and_says_so_once() {
         before + 1,
         "the same waiting slot is not checked again"
     );
+}
+
+/// Checks of several schedules run side by side, so one slow program does not hold the whole tick
+/// up, and every schedule is still checked and run.
+#[test]
+fn checks_run_side_by_side_so_a_slow_one_does_not_hold_up_the_tick() {
+    let (_d, db) = temp();
+    let ids: Vec<String> = (0..3)
+        .map(|_| {
+            let c = chat(&db);
+            let s = make(&db, &c, interval(60));
+            set_ends(
+                &db,
+                &s.id,
+                T0,
+                ending(|u| u.end_script = Some(Some("slow.exe".into()))),
+            )
+            .unwrap();
+            s.id
+        })
+        .collect();
+    let (svc, _sink) = svc(&db);
+    let send = Scripted::new(check::Outcome::NotMet);
+    *send.takes.lock().unwrap() = std::time::Duration::from_millis(200);
+    scheduler::tick(&svc, &send, T0 + MIN);
+    // Before and after each run: six checks, three at a time.
+    assert_eq!(send.asked.lock().unwrap().len(), 6);
+    assert_eq!(send.peak.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(send.sent(), 3, "every due schedule ran");
+    assert!(ids
+        .iter()
+        .all(|id| get(&db, id).state == ScheduleState::Active));
 }
 
 /// Undo of an ending switches the schedule back on and drops what ended it; a schedule with no
@@ -1873,24 +1927,40 @@ fn a_check_program_is_split_vetted_and_judged_by_its_exit_code() {
     }
     assert!(check::problem("python -c pass").is_none());
 
+    // A check runs in its folder while that is still a folder, else in the home folder.
+    let folder = tempfile::tempdir().unwrap();
+    let there = folder.path().to_str().unwrap();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from);
+    assert_eq!(check::working_dir(Some(there)), Some(folder.path().into()));
+    for gone in [Some("Z:/no/such/folder"), Some("  "), None] {
+        assert_eq!(check::working_dir(gone), home, "{gone:?}");
+    }
+    let parts = vec!["prog".to_owned()];
+    assert_eq!(
+        check::command_for(&parts, Some(there)).get_current_dir(),
+        Some(folder.path())
+    );
+
     // This test program itself: listing its tests exits 0, an unknown flag exits non-zero.
     let me = std::env::current_exe().unwrap();
     let me = format!("\"{}\"", me.display());
     let wait = std::time::Duration::from_secs(30);
     assert_eq!(
-        check::run(&format!("{me} --list"), wait),
+        check::run(&format!("{me} --list"), Some(there), wait),
         check::Outcome::Met
     );
     assert_eq!(
-        check::run(&format!("{me} --no-such-flag"), wait),
+        check::run(&format!("{me} --no-such-flag"), None, wait),
         check::Outcome::NotMet
     );
     assert!(matches!(
-        check::run("definitely-not-a-program-xyz", wait),
+        check::run("definitely-not-a-program-xyz", None, wait),
         check::Outcome::Failed(_)
     ));
     assert!(matches!(
-        check::run(&format!("{me} --list"), std::time::Duration::ZERO),
+        check::run(&format!("{me} --list"), None, std::time::Duration::ZERO),
         check::Outcome::Failed(why) if why.contains("did not finish")
     ));
 }

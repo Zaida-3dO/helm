@@ -286,11 +286,11 @@ export function ScheduleEditor({
           <TextInput
             value={end.endScript}
             onChange={(e) => setEndField({ endScript: e.target.value })}
-            placeholder="node check.js"
+            placeholder="node is-done.js"
             maxLength={500}
             data-testid="schedule-end-script"
           />
-          <span className="sched-fine">A program Helm runs before each run and after it. When it exits with 0 the schedule finishes.</span>
+          <span className="sched-fine">A program Helm runs before each run and after it, in the folder of the chat or project the schedule belongs to (your home folder when it has none). When it exits with 0 the schedule finishes.</span>
         </label>
         {!reminder && (
           <label className="sched-field">

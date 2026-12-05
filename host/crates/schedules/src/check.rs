@@ -4,10 +4,13 @@
 //! together). It is started directly, never through a shell, and it must be a real program, not a
 //! `.cmd` or `.bat` shim. It gets no window, no input and its output is dropped. The sign-in and
 //! model-key variables Helm hands its own processes are removed from its environment, as for every
-//! other program Helm starts for a chat. Exit code 0 means the condition is met; any other code
+//! other program Helm starts for a chat. It runs in the folder of the chat or project the schedule
+//! belongs to (the home folder when that is gone), so a relative path in the command means a file
+//! there. Exit code 0 means the condition is met; any other code
 //! means it is not. A program that cannot be started, or that is still running after
 //! [`TIMEOUT`], is a failure to check and says nothing about the condition.
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -91,13 +94,27 @@ pub fn problem(command: &str) -> Option<String> {
     None
 }
 
-/// Run the check and say what it found.
-pub fn run(command: &str, timeout: Duration) -> Outcome {
-    let parts = match split(command) {
-        Ok(p) => p,
-        Err(e) => return Outcome::Failed(e),
-    };
+/// Where a check runs: `folder` while it is still a folder, else the home folder.
+pub fn working_dir(folder: Option<&str>) -> Option<PathBuf> {
+    folder
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+        })
+}
+
+/// The process to start for a split command line: no window, no input, no output, no secrets, in
+/// the working folder of [`working_dir`].
+pub(crate) fn command_for(parts: &[String], folder: Option<&str>) -> Command {
     let mut cmd = Command::new(&parts[0]);
+    if let Some(dir) = working_dir(folder) {
+        cmd.current_dir(dir);
+    }
     cmd.args(&parts[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -111,7 +128,16 @@ pub fn run(command: &str, timeout: Duration) -> Outcome {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = match cmd.spawn() {
+    cmd
+}
+
+/// Run the check in `folder` (see [`working_dir`]) and say what it found.
+pub fn run(command: &str, folder: Option<&str>, timeout: Duration) -> Outcome {
+    let parts = match split(command) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Failed(e),
+    };
+    let mut child = match command_for(&parts, folder).spawn() {
         Ok(c) => c,
         Err(e) => return Outcome::Failed(format!("The check program could not be started: {e}.")),
     };
