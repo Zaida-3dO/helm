@@ -2,9 +2,9 @@
 // through api(op, args).
 
 import type { Api } from '../api/client.ts';
-import type { Destination, Reminder, ReminderList, RunList, Schedule, ScheduleKind, ScheduleList, Timing } from '../api/generated/schedules/index.ts';
+import type { Destination, Reminder, ReminderList, Reopened, RunList, Schedule, ScheduleKind, ScheduleList, Timing } from '../api/generated/schedules/index.ts';
 
-export type { Definition, Destination, Reminder, ReminderList, Run, RunList, RunStatus, Schedule, ScheduleKind, ScheduleList, ScheduleState, Template, Timing } from '../api/generated/schedules/index.ts';
+export type { Definition, Destination, Reminder, ReminderList, Reopened, Run, RunList, RunStatus, Schedule, ScheduleKind, ScheduleList, ScheduleState, Template, Timing } from '../api/generated/schedules/index.ts';
 
 export interface CreateArgs {
   requestId: string;
@@ -18,6 +18,11 @@ export interface CreateArgs {
   /** The folder project a new-chat destination starts its chats in. */
   projectId?: string;
   template?: string;
+  /** How it ends by itself: an end time (Unix ms), a most number of runs, a check program, a condition in words. */
+  endAt?: number;
+  maxRuns?: number;
+  endScript?: string;
+  endWords?: string;
 }
 
 export interface UpdateArgs {
@@ -31,6 +36,11 @@ export interface UpdateArgs {
   chatId?: string;
   projectId?: string;
   paused?: boolean;
+  /** For each: a value sets it, null removes it, absent leaves it. */
+  endAt?: number | null;
+  maxRuns?: number | null;
+  endScript?: string | null;
+  endWords?: string | null;
 }
 
 export function scheduleOps(api: Api) {
@@ -40,6 +50,8 @@ export function scheduleOps(api: Api) {
     create: (a: CreateArgs) => api<Schedule>('schedule_create', a),
     update: (a: UpdateArgs) => api<Schedule>('schedule_update', a),
     cancel: (scheduleId: string, revision: number) => api<Schedule>('schedule_cancel', { scheduleId, revision }),
+    /** Switch a finished schedule back on (Undo of an ending). */
+    reopen: (scheduleId: string, revision: number) => api<Reopened>('schedule_reopen', { scheduleId, revision }),
     reminders: () => api<ReminderList>('reminder_list', {}),
     /** One reminder, or every pending one when no id is given. */
     dismiss: (reminderId?: string) => api<{ dismissed: number }>('reminder_dismiss', reminderId ? { reminderId } : {}),

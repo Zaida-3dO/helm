@@ -2344,6 +2344,7 @@ dependencies = [
  "chrono",
  "helm-chats",
  "helm-core",
+ "helm-hosttools",
  "helm-ipc",
  "log",
  "rusqlite",

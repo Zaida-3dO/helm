@@ -5,7 +5,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Run, RunStatus, Schedule, Template } from '../../schedules/api.ts';
-import { destinationText, statusText, timingText } from '../../schedules/model.ts';
+import { destinationText, endSummary, statusText, timingText } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
 import { schedulesView } from '../../schedules/view.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
@@ -119,6 +119,7 @@ export function SchedulesPane() {
         chatId: patch.chatId,
         projectId: patch.projectId,
         ...(patch.timingChanged ? { timing: patch.timing } : {}),
+        ...patch.end,
       });
     } else {
       await store.create({
@@ -131,6 +132,10 @@ export function SchedulesPane() {
         chatId: patch.chatId,
         ...(patch.projectId ? { projectId: patch.projectId } : {}),
         ...(target.template ? { template: target.template } : {}),
+        ...(patch.end.endAt !== null ? { endAt: patch.end.endAt } : {}),
+        ...(patch.end.maxRuns !== null ? { maxRuns: patch.end.maxRuns } : {}),
+        ...(patch.end.endScript !== null ? { endScript: patch.end.endScript } : {}),
+        ...(patch.end.endWords !== null ? { endWords: patch.end.endWords } : {}),
       });
     }
     setEditing(null);
@@ -302,6 +307,9 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const inactive = s.state === 'completed' || s.state === 'cancelled';
+  // A schedule that finished by itself can be switched back on (the same as Undo on its notice).
+  const ended = s.state === 'completed' && !!s.endedReason;
+  const ends = endSummary(s.definition, s.runCount);
 
   useEffect(() => {
     if (!open) return;
@@ -340,6 +348,11 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
         <div className="sched-fine" data-testid={`schedule-${s.id}-status`}>
           {statusText(s, now)}
         </div>
+        {ends && (
+          <div className="sched-fine" data-testid={`schedule-${s.id}-ends`}>
+            {ends}
+          </div>
+        )}
       </div>
       <div className="sched-row-actions">
         {!inactive && (
@@ -365,6 +378,21 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
               {confirm ? 'Confirm cancel' : 'Cancel'}
             </Button>
           </>
+        )}
+        {ended && (
+          <Button
+            variant="text"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const out = await store.reopen(s);
+                if (out.note) toast.show({ kind: 'info', text: out.note });
+              })
+            }
+            data-testid={`schedule-${s.id}-reopen`}
+          >
+            Reopen
+          </Button>
         )}
         <Button variant="text" onClick={() => setOpen((o) => !o)} data-testid={`schedule-${s.id}-runs-toggle`}>
           {open ? 'Hide runs' : 'Runs'}

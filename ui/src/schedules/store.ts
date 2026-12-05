@@ -4,8 +4,8 @@
 
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
-import { scheduleOps, type CreateArgs, type Reminder, type Schedule, type ScheduleList, type UpdateArgs } from './api.ts';
-import { freshReminders } from './model.ts';
+import { scheduleOps, type CreateArgs, type Reminder, type Reopened, type Schedule, type ScheduleList, type UpdateArgs } from './api.ts';
+import { freshEnded, freshReminders } from './model.ts';
 
 type Listener = () => void;
 
@@ -15,6 +15,9 @@ export class ScheduleStore {
   /** Reminder ids already seen; null until the first read, which announces nothing. */
   private seen: Set<string> | null = null;
   private readonly reminderListeners = new Set<(r: Reminder) => void>();
+  /** Each schedule's finish reason (null while it goes on) at the last read; null until the first read, which announces nothing. */
+  private ended: Map<string, string | null> | null = null;
+  private readonly endedListeners = new Set<(s: Schedule) => void>();
   private failure: string | null = null;
   private readonly listeners = new Set<Listener>();
   private readonly ops: ReturnType<typeof scheduleOps>;
@@ -54,6 +57,14 @@ export class ScheduleStore {
     };
   };
 
+  /** Called once for each schedule that finishes after the first read (its end time came, its last run was made, a check said so, its agent ended it). */
+  onEnded = (l: (s: Schedule) => void): (() => void) => {
+    this.endedListeners.add(l);
+    return () => {
+      this.endedListeners.delete(l);
+    };
+  };
+
   get error(): string | null {
     return this.failure;
   }
@@ -82,6 +93,9 @@ export class ScheduleStore {
       if (n !== this.reads) return;
       this.data = list;
       this.failure = null;
+      const fresh = freshEnded(this.ended, list.schedules);
+      this.ended = new Map(list.schedules.map((x) => [x.id, x.endedReason ?? null]));
+      for (const x of fresh) for (const l of [...this.endedListeners]) l(x);
     } catch (e) {
       if (n !== this.reads) return;
       this.failure = String((e as Error)?.message ?? e);
@@ -117,6 +131,13 @@ export class ScheduleStore {
     const s = await this.ops.update(a);
     await this.refresh();
     return s;
+  }
+
+  /** Undo of an ending. The answer says what was dropped so it does not end again at once. */
+  async reopen(s: Pick<Schedule, 'id' | 'revision'>): Promise<Reopened> {
+    const out = await this.ops.reopen(s.id, s.revision);
+    await this.refresh();
+    return out;
   }
 
   async dismiss(reminderId?: string): Promise<void> {

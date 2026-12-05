@@ -2,7 +2,7 @@
 // into a Timing (and back), and the relative "next run" text. Times are Unix milliseconds; weekdays
 // count from Monday = 0, as the host does.
 
-import type { Definition, Reminder, Schedule, Timing } from './api.ts';
+import type { Definition, Reminder, Schedule, ScheduleKind, Timing } from './api.ts';
 
 export const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 export const MIN_INTERVAL_SECONDS = 60;
@@ -65,12 +65,12 @@ export function relativeFuture(at: number, now: number): string {
 }
 
 /** The status line of a schedule: when it next runs, or why it will not. */
-export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt'>, now: number): string {
+export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'>, now: number): string {
   switch (s.state) {
     case 'paused':
       return 'Paused';
     case 'completed':
-      return 'Finished';
+      return s.endedReason ? `Finished: ${s.endedReason}` : 'Finished';
     case 'cancelled':
       return 'Cancelled';
     case 'active':
@@ -85,6 +85,27 @@ export function destinationText(s: Pick<Schedule, 'chatTitle'> & { definition: P
   if (kind === 'reminder') return chatId ? `Reminder, opens ${s.chatTitle || 'a chat'}` : 'Reminder';
   if (destination === 'newChat') return `New chat in ${s.chatTitle || 'a project'}`;
   return s.chatTitle || 'Chat unavailable';
+}
+
+/** How a schedule ends by itself, in words ("Ends Mon 19 Oct, 12:00 · Up to 5 runs (2 so far)"); empty when it does not. */
+export function endSummary(d: Pick<Definition, 'endAt' | 'maxRuns' | 'endScript' | 'endWords'>, runCount: number): string {
+  const parts: string[] = [];
+  if (d.endAt != null) parts.push(`Ends ${dateTimeText(d.endAt)}`);
+  if (d.maxRuns != null) parts.push(`Up to ${d.maxRuns} ${d.maxRuns === 1 ? 'run' : 'runs'} (${runCount} so far)`);
+  if (d.endScript) parts.push('Ends when its check program succeeds');
+  if (d.endWords) parts.push(`Ends when the chat decides: ${d.endWords}`);
+  return parts.join(' · ');
+}
+
+/** The schedules in `next` that finished since `seen` (id to finish reason). The first read (`seen` is null) announces none. */
+export function freshEnded(seen: ReadonlyMap<string, string | null> | null, next: readonly Schedule[]): Schedule[] {
+  if (!seen) return [];
+  return next.filter((s) => s.endedReason && !seen.get(s.id));
+}
+
+/** The toast line for a schedule that finished by itself. */
+export function endedText(s: Pick<Schedule, 'definition' | 'endedReason'>): string {
+  return `Schedule "${s.definition.title}" finished: ${s.endedReason ?? 'it is done'}`;
 }
 
 /** The reminders in `next` that were not in `seen`. The first read (`seen` is null) announces none. */
@@ -191,4 +212,56 @@ export function textProblem(title: string, message: string): string | null {
   if (!message.trim()) return 'Write the message to send.';
   if (new TextEncoder().encode(message).length > MAX_MESSAGE) return 'The message is too long (8000 bytes at most).';
   return null;
+}
+
+// The editor's "ends by itself" fields.
+
+export interface EndDraft {
+  /** `datetime-local` text, or empty for no end time. */
+  endAt: string;
+  /** A whole number of runs, or empty for no limit. */
+  maxRuns: string;
+  /** A program and its arguments, or empty. */
+  endScript: string;
+  /** A condition in plain words, or empty. */
+  endWords: string;
+}
+
+export interface EndFields {
+  endAt: number | null;
+  maxRuns: number | null;
+  endScript: string | null;
+  endWords: string | null;
+}
+
+export const MAX_RUNS_LIMIT = 100_000;
+
+export function endToDraft(d: Pick<Definition, 'endAt' | 'maxRuns' | 'endScript' | 'endWords'> | null): EndDraft {
+  return {
+    endAt: d?.endAt != null ? toLocalInput(d.endAt) : '',
+    maxRuns: d?.maxRuns != null ? String(d.maxRuns) : '',
+    endScript: d?.endScript ?? '',
+    endWords: d?.endWords ?? '',
+  };
+}
+
+/** The end fields as the host takes them. An end time that was already set and not touched may be in the past (the schedule is about to end); a new one may not. */
+export function draftToEnd(d: EndDraft, now: number, kind: ScheduleKind, before: Pick<Definition, 'endAt'> | null): Parsed<EndFields> {
+  let endAt: number | null = null;
+  if (d.endAt.trim()) {
+    endAt = new Date(d.endAt).getTime();
+    if (Number.isNaN(endAt)) return { ok: false, error: 'Pick a date and time to end.' };
+    const untouched = before?.endAt != null && toLocalInput(before.endAt) === d.endAt;
+    if (endAt <= now && !untouched) return { ok: false, error: 'The end time must be in the future.' };
+    if (untouched) endAt = before?.endAt ?? endAt;
+  }
+  let maxRuns: number | null = null;
+  if (d.maxRuns.trim()) {
+    maxRuns = Number(d.maxRuns);
+    if (!Number.isInteger(maxRuns) || maxRuns < 1 || maxRuns > MAX_RUNS_LIMIT) return { ok: false, error: 'The most runs must be a whole number from 1 to 100000.' };
+  }
+  const endWords = d.endWords.trim() || null;
+  if (endWords && kind === 'reminder') return { ok: false, error: 'A reminder has no chat to judge a condition in words. Clear that field, or use an end time, a number of runs or a check program.' };
+  if (endWords && new TextEncoder().encode(endWords).length > 1000) return { ok: false, error: 'The end condition is too long (1000 bytes at most).' };
+  return { ok: true, value: { endAt, maxRuns, endScript: d.endScript.trim() || null, endWords } };
 }

@@ -7,7 +7,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { toast } from '../ui/index.ts';
-import { reminderText } from './model.ts';
+import { endedText, reminderText } from './model.ts';
 import { scheduleStoreFor } from './store.ts';
 import { schedulesView } from './view.ts';
 
@@ -19,7 +19,7 @@ export function useSchedulesEntry(api: Api, bus: EventBus, onOpenChat: (chatId: 
   const store = scheduleStoreFor(api, bus);
   useEffect(() => {
     store.start();
-    return store.onReminder((r) =>
+    const offReminders = store.onReminder((r) =>
       toast.show({
         kind: 'info',
         text: reminderText(r),
@@ -27,6 +27,26 @@ export function useSchedulesEntry(api: Api, bus: EventBus, onOpenChat: (chatId: 
         action: r.chatId ? { label: 'Open chat', run: () => onOpenChat(r.chatId as string) } : { label: 'Open', run: schedulesView.show },
       }),
     );
+    // A schedule that finished by itself: say why, and Undo switches it back on.
+    const offEnded = store.onEnded((s) =>
+      toast.show({
+        kind: 'info',
+        text: endedText(s),
+        ttlMs: REMINDER_TOAST_MS,
+        action: {
+          label: 'Undo',
+          run: () =>
+            void store.reopen(s).then(
+              (out) => out.note && toast.show({ kind: 'info', text: out.note, ttlMs: REMINDER_TOAST_MS }),
+              (e) => toast.show({ kind: 'error', text: String((e as Error)?.message ?? e) }),
+            ),
+        },
+      }),
+    );
+    return () => {
+      offReminders();
+      offEnded();
+    };
     // `onOpenChat` is stable enough for a notice that lasts seconds.
   }, [store]);
   const waiting = useSyncExternalStore(store.subscribe, () => store.reminders.length);

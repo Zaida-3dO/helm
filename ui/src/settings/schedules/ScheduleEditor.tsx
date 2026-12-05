@@ -7,12 +7,16 @@ import type { Destination, Schedule, ScheduleKind, Timing } from '../../schedule
 import {
   DAY_LABELS,
   defaultDraft,
+  draftToEnd,
   draftToTiming,
+  endToDraft,
   newChatPaceProblem,
   sameTiming,
   textProblem,
   timingToDraft,
   type Draft,
+  type EndDraft,
+  type EndFields,
   type Kind,
 } from '../../schedules/model.ts';
 import { Button, Checkbox, Dialog, Picker, Segmented, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
@@ -50,6 +54,8 @@ export interface SavePatch {
   timing: Timing;
   /** True when the timing differs from what the schedule had (an update then re-times it). */
   timingChanged: boolean;
+  /** How it ends by itself; each field is null when it does not. */
+  end: EndFields;
 }
 
 export function ScheduleEditor({
@@ -74,6 +80,7 @@ export function ScheduleEditor({
   const [destination, setDestination] = useState<Destination>(start.destination ?? 'chat');
   const [projectId, setProjectId] = useState<string | null>(start.projectId ?? projects[0]?.id ?? null);
   const [draft, setDraft] = useState<Draft>(() => (start.timing ? timingToDraft(start.timing, now) : defaultDraft(now)));
+  const [end, setEnd] = useState<EndDraft>(() => endToDraft(start.schedule?.definition ?? null));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -90,6 +97,7 @@ export function ScheduleEditor({
   const shown = reminder ? [{ value: '', title: 'No chat', text: '' }, ...withGone] : withGone;
 
   const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
+  const setEndField = (patch: Partial<EndDraft>) => setEnd((e) => ({ ...e, ...patch }));
 
   const save = async () => {
     const problem = textProblem(title, message);
@@ -100,6 +108,8 @@ export function ScheduleEditor({
     if (!t.ok) return setError(t.error);
     const pace = newChat ? newChatPaceProblem(t.value) : null;
     if (pace) return setError(pace);
+    const ends = draftToEnd(end, now, kind, start.schedule?.definition ?? null);
+    if (!ends.ok) return setError(ends.error);
     setBusy(true);
     setError(null);
     try {
@@ -112,6 +122,7 @@ export function ScheduleEditor({
         projectId: newChat ? (projectId ?? '') : '',
         timing: t.value,
         timingChanged: !start.schedule || !sameTiming(t.value, start.schedule.definition.timing),
+        end: ends.value,
       });
     } catch (e) {
       setError(String((e as Error)?.message ?? e));
@@ -259,6 +270,39 @@ export function ScheduleEditor({
               ))}
             </div>
           </>
+        )}
+        <div className="sched-field" data-testid="schedule-ends">
+          <span>Ends by itself (optional)</span>
+          <p className="sched-fine">The schedule finishes, with a notice you can undo, when the first of these happens.</p>
+        </div>
+        <SettingRow title="End time" description="Runs due after this do not happen. Your local time.">
+          <TextInput type="datetime-local" value={end.endAt} onChange={(e) => setEndField({ endAt: e.target.value })} data-testid="schedule-end-at" />
+        </SettingRow>
+        <SettingRow title="Most runs" description="Finishes after this many runs have started.">
+          <TextInput type="number" min={1} step={1} value={end.maxRuns} onChange={(e) => setEndField({ maxRuns: e.target.value })} data-testid="schedule-max-runs" />
+        </SettingRow>
+        <label className="sched-field">
+          <span>Check program</span>
+          <TextInput
+            value={end.endScript}
+            onChange={(e) => setEndField({ endScript: e.target.value })}
+            placeholder="node check.js"
+            maxLength={500}
+            data-testid="schedule-end-script"
+          />
+          <span className="sched-fine">A program Helm runs before each run and after it. When it exits with 0 the schedule finishes.</span>
+        </label>
+        {!reminder && (
+          <label className="sched-field">
+            <span>Finishes when (in words)</span>
+            <TextInput
+              value={end.endWords}
+              onChange={(e) => setEndField({ endWords: e.target.value })}
+              placeholder="All the tests pass"
+              data-testid="schedule-end-words"
+            />
+            <span className="sched-fine">The chat that gets each run decides at the end of its turn whether this is true, and finishes the schedule if it is.</span>
+          </label>
         )}
         {error && (
           <p className="sched-error" role="alert" data-testid="schedule-error">

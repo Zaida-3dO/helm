@@ -205,6 +205,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     }
     extensions.push(helm_gatekeeper::settings_key::settings_extension());
     extensions.push(helm_actions::settings_extension());
+    extensions.push(helm_schedules::settings_key::settings_extension());
     extensions.push(helm_devices::settings_key::settings_extension());
     extensions.extend(helm_projects::settings_keys::settings_extensions(services));
     extensions.extend(helm_profiles::settings_keys::settings_extensions(services));
@@ -740,6 +741,7 @@ mod host_tool_tests {
             "app_create_schedule",
             "app_update_schedule",
             "app_cancel_schedule",
+            "app_end_schedule",
             "app_feedback",
             "app_feedback_summary",
             "app_create_feedback",

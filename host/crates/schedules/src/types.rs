@@ -103,6 +103,24 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub template: Option<String>,
+    /// When the schedule finishes by itself (Unix ms). A run that comes due after it does not happen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub end_at: Option<i64>,
+    /// How many runs the schedule makes before it finishes. Only runs that started count: a run
+    /// that was skipped, blocked or refused does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_runs: Option<u32>,
+    /// A program Helm runs before each due run and after each run; when it exits with 0 the
+    /// schedule finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end_script: Option<String>,
+    /// A condition in plain words that the chat receiving a run judges at the end of its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end_words: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -122,6 +140,21 @@ pub struct Schedule {
     /// The destination's name for the list: the chat's title, or the project's name for a new-chat
     /// destination (empty when it is gone or there is none).
     pub chat_title: String,
+    /// Why a finished schedule finished, in plain words ("reached its end time"); null for one
+    /// that is still going or that simply ran out of times.
+    #[serde(default)]
+    pub ended_reason: Option<String>,
+    /// How many runs have started since the schedule was made.
+    #[serde(default)]
+    pub run_count: u32,
+}
+
+/// `schedule_reopen` answer: the schedule, and a sentence about an ending that was dropped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Reopened {
+    pub schedule: Schedule,
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
