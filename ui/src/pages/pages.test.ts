@@ -297,18 +297,19 @@ test('one Pages list: this PC first, other PCs as plain rows with a detail, dedu
     ...(profiles ? { profiles } : {}),
   });
   const l: DevicesList = { self: 'me', devices: [dev('me', 'Desk', [{ profileId: 'pa', name: 'Me', personId: 'per-1' }]), dev('lap', 'Laptop', [{ profileId: 'qa', name: 'Me there', personId: 'per-1' }, { profileId: 'qb', name: 'Other', personId: 'per-2' }])] };
-  const shape = (rows: { page: PinnedPage; device: { uid: string; name: string } | null }[]) => rows.map((r) => `${r.page.id}${r.device ? `@${r.device.name}` : ''}`);
+  const shape = (rows: { page: PinnedPage; device: { uid: string; name: string } | null; otherPerson: boolean }[]) =>
+    rows.map((r) => `${r.page.id}${r.device ? `@${r.device.name}` : ''}${r.otherPerson ? '*' : ''}`);
 
   // A local pin, then the other PC's in one list; a second pin of the same path on that PC is
   // dropped (the store keys pins by profile and path, and two profiles of one person can still
-  // pin the same file), and a pin of another person's profile is left out.
+  // pin the same file), and a pin of another person's profile is kept but marked with a star.
   const m1 = mergePages(
     [pin('l1', 'pa', 'C:/p/a.html')],
     [rem('lap', 'Laptop', [pin('r1', 'qa', 'H:/p/b.html'), pin('r2', 'qa', 'H:/p/b.html'), pin('r3', 'qb', 'H:/p/c.html')]), rem('tab', 'Tablet', [pin('t1', '', 'H:/p/d.html')])],
     l,
     'per-1',
   );
-  assert.deepEqual(shape(m1.rows), ['l1', 'r1@Laptop', 't1@Tablet'], 'legacy pins without a profile stay');
+  assert.deepEqual(shape(m1.rows), ['l1', 'r1@Laptop', 'r3@Laptop*', 't1@Tablet'], "another person's pin is marked, legacy pins without a profile are not");
   assert.deepEqual(m1.problems, []);
 
   // A PC that could not be read is one muted line, never an empty group.
@@ -317,11 +318,11 @@ test('one Pages list: this PC first, other PCs as plain rows with a detail, dedu
   assert.deepEqual(m2.problems.map((p) => `${p.name}: ${p.message}`), ['Laptop: Laptop is offline.']);
 
   // A PC this list does not know (an older peer whose hello named no profiles) keeps its pins; a
-  // known PC that does name its profiles still filters another person's.
+  // known PC that does name its profiles still marks another person's.
   const m3 = mergePages([], [rem('old', 'Desk 2', [pin('o1', 'zz', 'H:/p/e.html')]), rem('lap', 'Laptop', [pin('r3', 'qb', 'H:/p/c.html')])], l, 'per-1');
-  assert.deepEqual(shape(m3.rows), ['o1@Desk 2'], 'an older peer that says nothing about profiles keeps its pins');
+  assert.deepEqual(shape(m3.rows), ['o1@Desk 2', 'r3@Laptop*'], 'an older peer that says nothing about profiles marks none');
   const m4 = mergePages([], [rem('lap', 'Laptop', [pin('r3', 'qb', 'H:/p/c.html')])], l, null);
-  assert.deepEqual(shape(m4.rows), ['r3@Laptop'], 'every profile: nothing is filtered');
+  assert.deepEqual(shape(m4.rows), ['r3@Laptop'], 'every profile: nothing is marked');
 
   // Devices are ordered by name, regardless of the order they were answered in.
   const m5 = mergePages([], [rem('z', 'attic', [pin('a1', '', 'H:/a.html')]), rem('a', 'Desk PC', [pin('b1', '', 'H:/b.html')]), rem('m', 'Laptop', [pin('c1', '', 'H:/c.html')])], null, null);

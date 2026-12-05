@@ -2917,23 +2917,28 @@ async fn mode_commands_are_answered_to_the_phone_and_never_reach_a_chat() {
         .fail_workmode
         .store(false, std::sync::atomic::Ordering::SeqCst);
 
-    // A household person's phone: this PC may well take her Telegram, but the working mode
-    // belongs to the person whose profile this machine is home to. Her `/mode` gets one plain
-    // line, reaches no op, opens no chat, and changes nothing.
+    // A household person's phone: this PC may well take her Telegram, and the working mode is
+    // hers to read and change from there like anyone's. Her `/mode` reaches the same one set,
+    // is answered on her phone, and opens no chat.
     e.db.write(|tx| helm_profiles::store::create(tx, "Her", None, Some("hub-h"), 0))
         .unwrap();
     clear_calls();
     let mut hers = msg("wh1", "/mode run");
     hers.person = Some("hub-h".into());
     sink.deliver(hers).await.unwrap();
-    assert!(
-        e.ops.calls.lock().unwrap().is_empty(),
-        "a household person's /mode reached an op"
+    let calls = e.ops.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls.as_slice(),
+        [(
+            "workmode_set".to_owned(),
+            json!({ "scope": "app", "mode": "run" })
+        )],
+        "a household person's /mode did not reach the mode op"
     );
     let replies = said();
     assert_eq!(replies.len(), 1, "{replies:?}");
     assert!(
-        replies[0].contains("only its owner can change it from a phone"),
+        replies[0].starts_with("Working mode is now "),
         "{replies:?}"
     );
     assert_eq!(chat_count(&e.db), 0, "her /mode opened no chat");

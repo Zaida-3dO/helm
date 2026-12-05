@@ -4,7 +4,7 @@ import { ApiError, type Api } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import type { HubPerson, ProfilesView } from '../api/profiles.ts';
 import { profileChoices, shareChoices } from './menu.ts';
-import { belongsTo, initialOf, itemText, lastSeenMs, needsFirstRun, rowsForProfile, sharedFrom, sharedWithOf, stepTile, tileCounts } from './model.ts';
+import { allTileCounts, belongsTo, initialOf, itemText, lastSeenMs, needsFirstRun, rowsForProfile, sharedFrom, sharedWithOf, stepTile, tileCounts } from './model.ts';
 import { ProfilesStore } from './store.ts';
 
 const sum = (id: string, name: string, over: Partial<ProfilesView['profiles'][number]> = {}): ProfilesView['profiles'][number] => ({
@@ -62,6 +62,8 @@ test('the profile item, the first-run question, the tiles and the last-seen time
   assert.equal(itemText(view('h')), 'Home');
   assert.equal(itemText(view('o')), 'Other');
   assert.equal(itemText(view('gone')), 'Home', 'an unknown active profile reads as the home profile');
+  assert.equal(itemText(view(null)), 'All profiles', 'no active profile reads as all of them');
+  assert.equal(allTileCounts([sum('a', 'A', { chats: 3, running: 1 }), sum('b', 'B', { chats: 4, running: 2 })]), '7 chats · 3 running');
   assert.equal(itemText({ profiles: [], homeId: null, activeId: null }), 'Who uses this Helm?');
   const unnamed = { profiles: [sum('h', 'Me', { isHome: true, needsName: true })], homeId: 'h', activeId: 'h' };
   assert.deepEqual([itemText(unnamed), needsFirstRun(unnamed), needsFirstRun(view('h')), needsFirstRun({ profiles: [], homeId: null, activeId: null }), needsFirstRun(null)], ['Who uses this Helm?', true, false, true, false]);

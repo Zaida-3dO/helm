@@ -72,9 +72,11 @@ export function initialOf(name: string): string {
   return c ? c.toUpperCase() : '?';
 }
 
-/** The profile item's words: the active profile's name, or the question while the name is unset. */
+/** The profile item's words: the active profile's name, "All profiles" when none is chosen, or the
+ *  question while the name is unset. */
 export function itemText(view: ProfilesView | null): string {
   if (!view || view.homeId === null) return 'Who uses this Helm?';
+  if (view.activeId === null) return 'All profiles';
   const p = view.profiles.find((x) => x.id === view.activeId) ?? view.profiles.find((x) => x.id === view.homeId);
   if (!p || p.needsName === true) return 'Who uses this Helm?';
   return p.name;
@@ -90,6 +92,11 @@ export function needsFirstRun(view: ProfilesView | null): boolean {
 /** "3 chats · 1 running" under a profile's name on the profile screen. */
 export function tileCounts(p: { chats: number; running: number }): string {
   return `${p.chats} ${p.chats === 1 ? 'chat' : 'chats'} · ${p.running} running`;
+}
+
+/** The chat and running counts under the "All profiles" tile: every profile's, added up. */
+export function allTileCounts(profiles: readonly { chats: number; running: number }[]): string {
+  return tileCounts({ chats: profiles.reduce((n, p) => n + p.chats, 0), running: profiles.reduce((n, p) => n + p.running, 0) });
 }
 
 /** The tile after `from` in an arrow-key direction, wrapping; `from` -1 enters at the first (or last). */
