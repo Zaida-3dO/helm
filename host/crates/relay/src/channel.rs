@@ -87,7 +87,7 @@ pub const BATCH_MARK: &str = "[Helm · Telegram gate]";
 /// Appended after the Telegram prompt while the person keeps their phone gated: what their
 /// Telegram chat does with everything other chats and Helm want to send. Written in plain
 /// words, kept short enough to survive alongside a replaced default prompt.
-pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A message that starts with [Helm · Telegram gate] is not from the person: it lists items other chats and Helm want to send them. Do not answer it in chat. Decide every row with app_telegram_gate, then end the turn with no reply. Send only what the person must act on or decide, finished work they asked to hear about, or a real problem. Hold progress, 'still working' and in-between steps for the digest. Drop noise, repeats and anything already told or discussed here, with a reason. Merge rows about the same thing into one send and drop the rest as merged. If they are at the PC and it is not urgent, hold. Every send passes the out-loud test: would a person say this? A few short lines, no ids, hashes, file paths or jargon unless needed to act, numbered choices when an answer is needed. Questions and approvals are always sent: reword them so a non-technical reader knows what they approve, with the same number of options in the same order. A digest batch asks for one send covering the held items.";
+pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A message that starts with [Helm · Telegram gate] is not from the person: it lists items other chats and Helm want to send them. Do not answer it in chat. Decide every row with app_telegram_gate, then end the turn with no reply. Copy each row's id exactly as given; never retype or shorten it. Send only what the person must act on or decide, finished work they asked to hear about, or a real problem. Always send something the person asked for and any timer or reminder they set, however old its source chat looks: those are never held or dropped. Hold progress, 'still working' and in-between steps for the digest. Drop noise, repeats and anything already told or discussed here, with a reason. Merge rows about the same thing into one send and drop the rest as merged. If they are at the PC and it is only routine news, hold. Every send passes the out-loud test: would a person say this? A few short lines, no ids, hashes, file paths or jargon unless needed to act, numbered choices when an answer is needed. Options belong only to rows marked question; a plain message gets none. Questions and approvals are always sent: reword them so a non-technical reader knows what they approve, with the same number of options in the same order. A digest batch asks for one send covering the held items.";
 
 /// The gatekeeper section for one person's Telegram chats, `None` while their switch is off
 /// (read from their own Telegram settings file, on unless turned off).
@@ -361,6 +361,18 @@ mod tests {
         // The gatekeeper section follows one person's switch (on unless turned off) and names
         // the mark a delivered batch carries.
         assert!(GATEKEEPER.contains(BATCH_MARK));
+        // A small model only keeps these if they are said in so many words: ids copied whole,
+        // options for questions alone, asked-for results and timers never held, and the at-the-PC
+        // hold narrowed to routine news.
+        for rule in [
+            "Copy each row's id exactly as given",
+            "Options belong only to rows marked question",
+            "any timer or reminder they set",
+            "those are never held or dropped",
+            "only routine news, hold",
+        ] {
+            assert!(GATEKEEPER.contains(rule), "prompt keeps the rule: {rule}");
+        }
         assert_eq!(gatekeeper(p, "abc"), Some(GATEKEEPER), "on by default");
         let policy = crate::people::telegram_paths(p, "abc").policy;
         crate::telegram::write_private(
