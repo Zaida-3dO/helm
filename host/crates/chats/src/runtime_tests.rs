@@ -169,6 +169,10 @@ pub struct FakeSpawner {
     pub tree_at_launch: AtomicU32,
     /// Workers started from now on ignore `terminate`.
     pub survive_terminate: AtomicBool,
+    /// Launch contributors a test sets; each launch records what they say about restriction the
+    /// way the real spawner does.
+    pub contributors: Mutex<helm_workers::contrib::LaunchContributors>,
+    pub restricted: RestrictedChats,
 }
 
 impl Spawner for FakeSpawner {
@@ -176,6 +180,15 @@ impl Spawner for FakeSpawner {
         if let Some(e) = self.fail.lock().unwrap().clone() {
             return Err(e);
         }
+        let extras = self
+            .contributors
+            .lock()
+            .unwrap()
+            .collect(&helm_workers::contrib::LaunchCtx {
+                chat_id: &req.chat_id,
+                cwd: &req.cwd,
+            });
+        self.restricted.note_launch(&req.chat_id, &extras);
         let (ctx, crx) = mpsc::unbounded_channel();
         let (otx, orx) = mpsc::channel(256);
         let tree = Arc::new(AtomicU32::new(self.tree_at_launch.load(Ordering::SeqCst)));
@@ -214,6 +227,10 @@ impl Spawner for FakeSpawner {
     fn run_triage(&self, job: &Value) -> Result<(bool, String), String> {
         self.triage_jobs.lock().unwrap().push(job.clone());
         self.triage.lock().unwrap().clone()
+    }
+
+    fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
+        self.restricted.get(chat_id)
     }
 }
 
@@ -299,6 +316,8 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
         triage_jobs: Mutex::new(Vec::new()),
         tree_at_launch: AtomicU32::new(2),
         survive_terminate: AtomicBool::new(false),
+        contributors: Mutex::new(helm_workers::contrib::LaunchContributors::new()),
+        restricted: RestrictedChats::default(),
     });
     let rt = ChatRuntime::new(
         db.clone(),
@@ -7091,6 +7110,121 @@ async fn a_web_search_change_restarts_a_running_chat_at_its_next_turn() {
     let w3 = h.worker().await;
     assert!(!lists_search(&w3), "the tool is gone again");
     assert_eq!(w3.req.resume_session_id.as_deref(), Some("native-w2"));
+}
+
+/// A chat whose launch keeps it to its listed host tools (a lean launch saying `only_listed`) is
+/// refused every other host tool by the host itself, whichever way its worker asks, while its
+/// listed tools and the worker's own hook calls run. A chat in any other folder is not touched,
+/// and a later launch of the same chat that keeps it to no list lifts the restriction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
+    use helm_workers::contrib::{LaunchContributor, LaunchCtx, LaunchExtras, LeanLaunch};
+    struct KeepTo(String, Arc<AtomicBool>);
+    impl LaunchContributor for KeepTo {
+        fn contribute(&self, ctx: &LaunchCtx<'_>) -> LaunchExtras {
+            if ctx.cwd != self.0 || !self.1.load(Ordering::SeqCst) {
+                return LaunchExtras::default();
+            }
+            LaunchExtras {
+                lean: Some(LeanLaunch {
+                    system_prompt: "Lean.".into(),
+                    host_tools: vec!["app_telegram_group_send".into()],
+                    only_listed: true,
+                }),
+                ..LaunchExtras::default()
+            }
+        }
+    }
+    let mut h = harness();
+    let obj = json!({"type": "object"});
+    let mut reg = helm_hosttools::HostToolRegistry::new();
+    reg.blocking(
+        helm_hosttools::ToolSpec::read("app_read_chat", "Read.", obj.clone()),
+        |_, _| Ok(json!("read")),
+    )
+    .blocking(
+        helm_hosttools::ToolSpec::write("app_telegram_group_send", "Send.", obj.clone()),
+        |_, _| Ok(json!({"sent": true})),
+    )
+    .blocking(
+        helm_hosttools::ToolSpec::read("app_workflow_gate", "Hook.", obj)
+            .when(helm_hosttools::Condition::Worker),
+        |_, _| Ok(json!({"block": false})),
+    );
+    h.rt.attach_host(crate::hostcalls::HostSeam {
+        ctx: OpCtx {
+            services: Arc::new(Services::new()),
+            events: h.sink.clone(),
+        },
+        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(reg))),
+        lines: Arc::new(helm_hosttools::WorkerLines::new()),
+    });
+    let kept_dir = h.work.join("kept");
+    std::fs::create_dir_all(&kept_dir).unwrap();
+    let kept_cwd = kept_dir.to_string_lossy().into_owned();
+    let on = Arc::new(AtomicBool::new(true));
+    h.spawner
+        .contributors
+        .lock()
+        .unwrap()
+        .add(Arc::new(KeepTo(kept_cwd.clone(), on.clone())));
+    // One host call from the chat's worker, answered as the worker reads it.
+    let profile_dir = h.profile.path("");
+    let ask = |w: &FakeWorker, chat: &str, op: &str| {
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = crate::hostcalls::tools_dir(&profile_dir, chat).join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = json!({"type": "chat_request", "id": id, "operation": op, "args": {},
+                          "caller": {"child": false, "toolCallId": "tu"}});
+        let out = w.out.clone();
+        let op = op.to_owned();
+        async move {
+            let Value::Object(m) = line else { panic!() };
+            out.send(WorkerOutput::Record(m)).await.unwrap();
+            for _ in 0..500 {
+                if let Ok(b) = std::fs::read(dir.join("response.json")) {
+                    return serde_json::from_slice::<Value>(&b).unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no answer to {op}");
+        }
+    };
+    let kept = h
+        .call("chat_create", json!({"cwd": kept_cwd}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let w = first_turn(&mut h, &kept).await;
+    for (op, passes) in [
+        ("app_telegram_group_send", true),
+        ("app_workflow_gate", true),
+        ("app_read_chat", false),
+        ("app_mcp_call", false),
+    ] {
+        let r = ask(&w, &kept, op).await;
+        assert_eq!(r["ok"], passes, "{op}: {r}");
+        if !passes {
+            assert!(r["error"].as_str().unwrap().contains("restricted"), "{op}");
+        }
+    }
+    // A chat anywhere else is as it always was.
+    let free = h.create().await;
+    let wf = first_turn(&mut h, &free).await;
+    assert_eq!(ask(&wf, &free, "app_read_chat").await["ok"], true);
+    // The next launch of the kept chat keeps it to no list: the restriction goes with it.
+    on.store(false, Ordering::SeqCst);
+    w.exit().await;
+    h.until("the kept chat's exit noted", |h| {
+        std::fs::read_to_string(h.profile.path("diagnostics/worker-exits.log"))
+            .is_ok_and(|l| l.contains(&format!("\"chatId\":\"{kept}\"")))
+    })
+    .await;
+    h.send(&kept, "again", "default").await;
+    let w2 = h.worker().await;
+    assert_eq!(ask(&w2, &kept, "app_read_chat").await["ok"], true);
 }
 
 /// Past the idle-worker cap the least recently used idle worker is retired, and an idle chat

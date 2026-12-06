@@ -272,6 +272,45 @@ pub trait Spawner: Send + Sync {
 
     /// The app is quitting: end any gatekeeper helper still running, so none outlives it.
     fn close_helpers(&self) {}
+
+    /// The only host tools a chat may call, when its worker's launch kept it to a list
+    /// ([`RestrictedChats`]); `None` leaves it unrestricted. A spawner that runs no launch
+    /// contributors restricts nobody.
+    fn restricted(&self, _chat_id: &str) -> Option<Vec<String>> {
+        None
+    }
+}
+
+/// Which chats may call only the host tools their launch listed, recorded as each worker is
+/// launched. A lean launch that says `only_listed` keeps its chat to its own list; any other
+/// launch of that chat lifts what an earlier one recorded. The host's tool gate reads it for
+/// every call the chat's worker makes ([`crate::hostcalls`]).
+#[derive(Default)]
+pub struct RestrictedChats(Mutex<HashMap<String, Vec<String>>>);
+
+impl RestrictedChats {
+    /// Record what one launch of `chat_id` says. Called before the worker starts, so no call of
+    /// that worker can come in ahead of it.
+    pub fn note_launch(&self, chat_id: &str, extras: &contrib::LaunchExtras) {
+        let mut m = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        match extras.lean.as_ref().filter(|l| l.only_listed) {
+            Some(l) => {
+                m.insert(chat_id.to_owned(), l.host_tools.clone());
+            }
+            None => {
+                m.remove(chat_id);
+            }
+        }
+    }
+
+    /// The list `chat_id` is kept to, if its last launch kept it to one.
+    pub fn get(&self, chat_id: &str) -> Option<Vec<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(chat_id)
+            .cloned()
+    }
 }
 
 /// How long the gatekeeper helper gets for one job. It sits inside the actor's hold deadline
@@ -358,6 +397,8 @@ pub struct ProcessSpawner {
     staged: Mutex<Option<PathBuf>>,
     contributors: LaunchContributors,
     chat_token: Option<ChatTokenSource>,
+    /// The chats whose last launch kept them to their listed host tools.
+    restricted: RestrictedChats,
 }
 
 impl ProcessSpawner {
@@ -376,6 +417,7 @@ impl ProcessSpawner {
             staged: Mutex::new(None),
             contributors: LaunchContributors::new(),
             chat_token: None,
+            restricted: RestrictedChats::default(),
         }
     }
 
@@ -415,6 +457,9 @@ impl Spawner for ProcessSpawner {
             chat_id: &req.chat_id,
             cwd: &req.cwd,
         });
+        // First, before anything that can fail: a worker of a chat kept to its list must never
+        // run with the previous launch's answer.
+        self.restricted.note_launch(&req.chat_id, &extras);
         contrib::apply_env(&mut env, &extras);
         let node = resolve_node(&NodeLookup::for_worker(&env)).map_err(|e| e.to_string())?;
         let (runtime, problem) = ClaudeRuntime::load(&self.profile_dir);
@@ -642,6 +687,10 @@ impl Spawner for ProcessSpawner {
 
     fn close_helpers(&self) {
         self.closing.store(true, Ordering::SeqCst);
+    }
+
+    fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
+        self.restricted.get(chat_id)
     }
 }
 

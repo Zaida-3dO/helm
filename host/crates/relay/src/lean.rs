@@ -130,6 +130,8 @@ impl LaunchContributor for LeanSpeaker {
             lean: Some(LeanLaunch {
                 system_prompt: prompt,
                 host_tools: host_entries(&effective_tools(&file)),
+                // A speaker chat may still reach the rest on demand.
+                only_listed: false,
             }),
             ..LaunchExtras::default()
         }
