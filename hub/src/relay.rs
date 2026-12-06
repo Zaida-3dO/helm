@@ -19,6 +19,7 @@
 //! | hub → Helm | `call` | `id`, `client`, `tool`, `args`, `personId` (the hub person the call acts as, when the hub knows one). `client` names the caller: a client's name, or `peer:<person>` for a household member's call |
 //! | hub → Helm | `telegram` | `id`, `text`, `sentAt` (ms), `ageMinutes` (null when fresh), `bot`, `personId` (whose Telegram this is, when the hub knows). A voice note's `text` is `[Voice note] <transcript>`; a reply or quote puts `Replying to: "<quoted text>"` on the first line. With files: `images` (pictures Helm shows) and `files` (anything else), each a list of `name`, `mediaType` and base64 `data`; at most 10 files and 50 MB in all |
 //! | hub → Helm | `telegram_stop` | `personId` (optional): stop the running turn of that person's Telegram chat |
+//! | hub → Helm | `telegram_group` | `id`, `personId` (the person the group belongs to), `groupId` (the group's chat id, as text), `groupTitle`, `messageId`, `from` (`id`, `name`, `username` or null), `text` (the text or caption; a file is named by its label line and "(not passed on in groups)"), `sentAt` (ms), `ageMinutes` (null when fresh), `mentioned` (whether it is addressed to the bot), `replyTo` (`messageId`, `from`, `text` cut to 300 characters; or null): a message in a group the hub lists (see `tggroups.rs`). Sent again every 45 s until `telegram_group_ack`, dropped after the queue lifetime |
 //! | hub → Helm | `telegram_answer` | `id`, `index`, `personId` (whose Telegram this is, when the hub knows): the user tapped button `index` (from 0) of the ask `id`. Sent once per ask |
 //! | Helm → hub | `sharing` | `chats`, `transcripts`, `messages` (booleans, absent means false): what the household may do with this machine's chats. Sent on connect and whenever a switch changes; reset to all false when the line drops |
 //! | Helm → hub | `peer` | `id`, `op` (`people`, `list_chats`, `read_chat` or `send_message`), `args` (`personId`, optional `machineId`, and the op's own): a question about the household, answered with `peer_result` (see `peer.rs`) |
@@ -26,6 +27,9 @@
 //! | hub → Helm | `peer_call` | `id`, `person` (the asker's display name), `op` (`list_chats`, `read_chat` or `send_message`), `args` (`limit`, `offset` / `chatId`, `beforeMessageId`, `limit` / `chatId`, `message`): another person's Helm asking about this machine's chats. Answered with an ordinary `result` frame |
 //! | Helm → hub | `result` | `id`, `ok`, `result` or `error`, `changed` (`no` or `maybe`) |
 //! | Helm → hub | `telegram_ack` | `id`, `personId` (optional: the person whose Telegram this is for) |
+//! | Helm → hub | `telegram_group_ack` | `id`, `personId`: Helm has the group message `id` |
+//! | Helm → hub | `tg_group` | `id` (answered back on the result), `op` (`send` or `react`), `personId`, `groupId`, and for `send` `text` (1-4000 characters) and optional `replyTo` (a message number), for `react` `messageId` and `emoji` (one emoji, or empty to take the bot's reaction back): speak in a listed group. Only honoured for a PC that acts for the group's person; at most 20 calls a group a minute. Answered with `tg_group_result` |
+//! | hub → Helm | `tg_group_result` | `id`, `ok`, and for a send `messageId`; or `ok` false with `error` (a plain sentence, or the Bot API's own words) |
 //! | Helm → hub | `telegram_status` | `text`, `personId` (optional): the one live status message, edited in place |
 //! | Helm → hub | `telegram_final` | `text`, `personId` (optional): the turn's answer, sent as a new message |
 //! | Helm → hub | `telegram_notify` | `text`, `personId` (optional): a message Helm starts (an alert), sent as a new message; the live status is left alone |
@@ -192,6 +196,23 @@ pub enum Upstream {
         op: String,
         person_id: String,
     },
+    /// Helm has a group message (`telegram_group`). Named with its person like the other
+    /// Telegram frames, and routed by `telegram.rs` before any person's bridge.
+    TelegramGroupAck(String),
+    /// A profile asks the bot to speak in a listed group: `op` is `send` (`text`, `reply_to`) or
+    /// `react` (`message_id`, `emoji`). Answered by `telegram.rs` down the line that asked, with
+    /// `tg_group_result`. A `replyTo` or `messageId` that is not a whole number arrives as 0,
+    /// which is refused.
+    TgGroup {
+        id: Value,
+        op: String,
+        person_id: String,
+        group_id: String,
+        text: Option<String>,
+        reply_to: Option<i64>,
+        message_id: Option<i64>,
+        emoji: Option<String>,
+    },
     DevPush {
         to: String,
         sub: Value,
@@ -256,6 +277,7 @@ impl Upstream {
         matches!(
             self,
             Upstream::TelegramAck(_)
+                | Upstream::TelegramGroupAck(_)
                 | Upstream::TelegramStatus(_)
                 | Upstream::TelegramFinal(_)
                 | Upstream::TelegramNotify(_)
@@ -816,6 +838,13 @@ impl Line {
                 }
                 None => false,
             },
+            Some("telegram_group_ack") => match s("id") {
+                Some(id) => self
+                    .upstream
+                    .send((claimed, Upstream::TelegramGroupAck(id)))
+                    .is_ok(),
+                None => false,
+            },
             Some("telegram_status") => match s("text") {
                 Some(t) => {
                     self.bump();
@@ -1022,6 +1051,36 @@ impl Line {
                     _ => false,
                 }
             }
+            // Anything with an id is passed on, so a malformed ask is answered with why rather than
+            // left to time out.
+            Some("tg_group") => match v.get("id") {
+                Some(id) if id.is_string() || id.is_number() => {
+                    let num = |k: &str| match v.get(k) {
+                        None | Some(Value::Null) => None,
+                        Some(n) => Some(n.as_i64().unwrap_or(0)),
+                    };
+                    let group_id = match v.get("groupId") {
+                        Some(Value::Number(n)) => n.to_string(),
+                        _ => s("groupId").unwrap_or_default(),
+                    };
+                    self.upstream
+                        .send((
+                            None,
+                            Upstream::TgGroup {
+                                id: id.clone(),
+                                op: s("op").unwrap_or_default(),
+                                person_id: s("personId").unwrap_or_default(),
+                                group_id,
+                                text: s("text"),
+                                reply_to: num("replyTo"),
+                                message_id: num("messageId"),
+                                emoji: s("emoji"),
+                            },
+                        ))
+                        .is_ok()
+                }
+                _ => false,
+            },
             Some("dev") => match (v.get("id"), s("to"), s("op")) {
                 (Some(id), Some(to), Some(op)) if id.is_string() || id.is_number() => {
                     let args = match v.get("args") {
@@ -1386,6 +1445,64 @@ mod tests {
             up.try_recv().unwrap(),
             (Some("7".into()), Upstream::TelegramFinal("as Sam".into()))
         );
+        // The group frames: an acknowledgement named with its person, and an ask to speak, whose
+        // bad parts still come up so it can be answered with why.
+        assert!(line.receive(
+            gen,
+            r#"{"type":"telegram_group_ack","id":"g1","personId":"7"}"#
+        ));
+        assert_eq!(
+            up.try_recv().unwrap(),
+            (Some("7".into()), Upstream::TelegramGroupAck("g1".into()))
+        );
+        assert!(!line.receive(gen, r#"{"type":"telegram_group_ack"}"#));
+        for (frame, want) in [
+            (
+                json!({"type": "tg_group", "id": "r1", "op": "send", "personId": "7",
+                       "groupId": "-100200", "text": "hi", "replyTo": 12}),
+                ("send", "-100200", Some("hi"), Some(12), None, None),
+            ),
+            (
+                json!({"type": "tg_group", "id": 5, "op": "react", "personId": "7",
+                       "groupId": -100200, "messageId": 12, "emoji": ""}),
+                ("react", "-100200", None, None, Some(12), Some("")),
+            ),
+            (
+                json!({"type": "tg_group", "id": "r3", "messageId": "twelve"}),
+                ("", "", None, None, Some(0), None),
+            ),
+        ] {
+            assert!(line.receive(gen, &frame.to_string()), "{frame}");
+            let (claimed, got) = up.try_recv().unwrap();
+            assert_eq!(claimed, None, "{frame}");
+            let Upstream::TgGroup {
+                id,
+                op,
+                group_id,
+                text,
+                reply_to,
+                message_id,
+                emoji,
+                ..
+            } = got
+            else {
+                panic!("{frame} came up as {got:?}");
+            };
+            assert_eq!(id, frame["id"]);
+            assert_eq!(
+                (
+                    op.as_str(),
+                    group_id.as_str(),
+                    text.as_deref(),
+                    reply_to,
+                    message_id,
+                    emoji.as_deref()
+                ),
+                want,
+                "{frame}"
+            );
+        }
+        assert!(!line.receive(gen, r#"{"type":"tg_group","op":"send"}"#));
         assert!(up.try_recv().is_err(), "nothing malformed went upstream");
     }
 

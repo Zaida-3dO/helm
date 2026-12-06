@@ -607,6 +607,7 @@ async fn telegram_goes_to_each_persons_own_helm_and_replies_come_back_to_them_on
         queue_max: 5,
         receive: Receive::Off,
         stt: None,
+        groups: vec![],
     };
     let api = Arc::new(FakeApi::default());
     let mut resolve = |name: &str| -> Result<i64, String> {

@@ -35,9 +35,11 @@
 //!   dropped: nothing is forwarded to Helm and nothing is sent back, so the bot
 //!   does not even confirm it exists. The one exception is a private `/start <code>` whose code
 //!   is a live link code: that is how an account joins the allow-list.
-//! - **Private chats only.** A message in a group is dropped too, even from an
-//!   allowed user: replies and live status go to the chat the user last wrote
-//!   in, and in a group other members would read them.
+//! - **Private chats, and the groups the hub lists.** A message in a group is dropped too, even
+//!   from an allowed user: replies and live status go to the chat the user last wrote in, and in
+//!   a group other members would read them. The exception is a group `HUB_TELEGRAM_GROUPS` lists:
+//!   its messages go to that group's person's Helm by a path of their own, before any person's
+//!   bridge sees them (see `tggroups.rs`), and nothing on this page applies to them.
 //! - **Forwarding.** An allowed message goes down the relay line as a
 //!   `telegram` frame and is held until Helm acknowledges it. Line down: the
 //!   message is queued in order and the sender is told at once. A queued
@@ -106,6 +108,7 @@ use crate::stt::{
     agent_with, blocking, retry_transcribing, Stt, SttHealed, SttHealth, Transcribe,
     STT_RETRY_AFTER,
 };
+use crate::tggroups::{parse_groups, GroupConfig, GroupEntry, Groups};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -233,13 +236,16 @@ pub const LINKED: &str = "Linked to Helm as ";
 /// Why a link question cannot be answered here at all.
 pub const NO_BOT: &str = "this hub has no Telegram bot";
 
-/// The answer to a `tg_link` / `tg_unlink` / `tg_status` from a hub that has no bot. It carries
-/// the id the question was asked with and the matching result type, so the profile can say why
-/// rather than wait for its own timeout.
+/// The answer to a `tg_link` / `tg_unlink` / `tg_status` / `tg_group` from a hub that has no bot.
+/// It carries the id the question was asked with and the matching result type, so the profile can
+/// say why rather than wait for its own timeout.
 pub fn no_bot_answer(u: &Upstream) -> Value {
     match u {
         Upstream::TgAdmin { id, op, .. } => json!({
             "type": format!("tg_{op}_result"), "id": id.clone(), "ok": false, "error": NO_BOT,
+        }),
+        Upstream::TgGroup { id, .. } => json!({
+            "type": "tg_group_result", "id": id.clone(), "ok": false, "error": NO_BOT,
         }),
         _ => json!({}),
     }
@@ -306,11 +312,14 @@ pub struct TelegramConfig {
     pub receive: Receive,
     /// `None`: recordings are passed on without a transcript.
     pub stt: Option<SttConfig>,
+    /// The groups the bot takes part in: `(group chat id, person, label)`. Empty: none.
+    pub groups: Vec<GroupEntry>,
 }
 
 impl TelegramConfig {
     /// Reads `HUB_TELEGRAM_BOT_TOKEN`, `HUB_TELEGRAM_ALLOWED_USERS` (comma-separated numeric
-    /// ids), `HUB_TELEGRAM_API` (default the public Bot API), `HUB_TELEGRAM_QUEUE_MINUTES`
+    /// ids), `HUB_TELEGRAM_GROUPS` (`<group chat id>:<person>[:<label>]`, comma-separated; unset:
+    /// no groups), `HUB_TELEGRAM_API` (default the public Bot API), `HUB_TELEGRAM_QUEUE_MINUTES`
     /// (default 120), `HUB_TELEGRAM_QUEUE_MAX` (default 50), `HUB_TELEGRAM_RECEIVE`
     /// (`poll`, the default, or `off`) and, for voice notes, `HUB_TELEGRAM_STT_URL` (unset:
     /// off), `HUB_TELEGRAM_STT_MODEL` (default `large-v3-turbo`), `HUB_TELEGRAM_STT_LANGUAGE`
@@ -320,6 +329,7 @@ impl TelegramConfig {
         let (allowed, people) =
             parse_allowed_people(&var("HUB_TELEGRAM_ALLOWED_USERS").unwrap_or_default())?;
         let receive = parse_receive(var("HUB_TELEGRAM_RECEIVE").as_deref())?;
+        let groups = parse_groups(&var("HUB_TELEGRAM_GROUPS").unwrap_or_default())?;
         let minutes = match var("HUB_TELEGRAM_QUEUE_MINUTES") {
             Some(m) => m
                 .trim()
@@ -376,6 +386,7 @@ impl TelegramConfig {
             queue_max,
             receive,
             stt,
+            groups,
         })
     }
 
@@ -701,6 +712,8 @@ pub enum Handled {
     Button,
     /// An `update_id` already handled: dropped.
     Duplicate,
+    /// A message in a group the hub lists: on its way to the group's person's Helm.
+    Group,
 }
 
 impl Handled {
@@ -715,6 +728,7 @@ impl Handled {
             Handled::File => "file",
             Handled::Button => "button",
             Handled::Duplicate => "duplicate",
+            Handled::Group => "group",
         }
     }
 }
@@ -897,6 +911,19 @@ fn media_of(msg: &Value) -> Option<Job> {
             Media::Document
         },
     ))
+}
+
+/// The line that names the file a message carries, as a forwarded message's text names it
+/// (`[Photo]`, `[Voice note]`, `[File] report.pdf, 1.2 MB`), from the message alone: nothing is
+/// fetched. `None`: it carries no file.
+pub(crate) fn file_line(msg: &Value) -> Option<String> {
+    let job = media_of(msg)?;
+    let label = job.media.label();
+    Some(match job.name.as_deref().and_then(clean_name) {
+        Some(name) if job.size > 0 => format!("{label} {name}, {}", size_text(job.size)),
+        Some(name) => format!("{label} {name}"),
+        None => label.to_owned(),
+    })
 }
 
 /// The picture type of `bytes` when Helm can show it (its own bytes decide, never what Telegram
@@ -2903,6 +2930,8 @@ impl Bridge {
             | Upstream::PersonEnsure { .. }
             | Upstream::RoutePin { .. }
             | Upstream::TgAdmin { .. }
+            | Upstream::TgGroup { .. }
+            | Upstream::TelegramGroupAck(_)
             | Upstream::SpeechBeat { .. } => {}
         }
     }
@@ -3134,6 +3163,9 @@ pub struct Telegram {
     codes: Mutex<HashMap<[u8; 32], (i64, i64)>>,
     /// The bot's own username (`getMe`), for the address a link is offered on.
     bot_name: Mutex<Option<String>>,
+    /// The groups the hub lists, and their queues (see `tggroups.rs`). Empty: every group
+    /// message is dropped.
+    groups: Arc<Groups>,
 }
 
 /// Everything a new bridge needs, kept so the bot can grow.
@@ -3163,6 +3195,7 @@ impl Telegram {
             make: None,
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
+            groups: Arc::new(Groups::none()),
         }
     }
 
@@ -3175,6 +3208,7 @@ impl Telegram {
             make: None,
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
+            groups: Arc::new(Groups::none()),
         }
     }
 
@@ -3193,6 +3227,25 @@ impl Telegram {
         decorate: &dyn Fn(Bridge) -> Bridge,
     ) -> Result<Telegram, String> {
         let links = Self::seed_links(lines, cfg, owner, resolve)?;
+        // Each group's messages go down its person's routed line: the PC that takes their
+        // Telegram.
+        let mut listed: Vec<(GroupConfig, Arc<dyn Route>)> = Vec::new();
+        for (id, name, label) in &cfg.groups {
+            let person = resolve(name)?;
+            let route: Arc<dyn Route> = Arc::new(PersonRoute::new(lines.clone(), person));
+            listed.push((
+                GroupConfig {
+                    id: *id,
+                    person,
+                    label: label.clone(),
+                },
+                route,
+            ));
+        }
+        let listed = Groups::new(listed, cfg.queue_lifetime, cfg.queue_max);
+        if !listed.is_empty() {
+            eprintln!("telegram: groups on: {}", listed.names().join(", "));
+        }
         let siblings = Arc::new(Mutex::new(Vec::new()));
         let mut groups: HashMap<i64, Vec<i64>> = HashMap::new();
         for link in &links {
@@ -3235,7 +3288,22 @@ impl Telegram {
             }),
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
+            groups: Arc::new(listed),
         })
+    }
+
+    /// The bot with `groups` as its listed groups, in place of the ones it was built with. For
+    /// tests: a hub lists its groups in `HUB_TELEGRAM_GROUPS`.
+    pub fn with_groups(mut self, groups: Arc<Groups>) -> Self {
+        self.groups = groups;
+        self
+    }
+
+    /// The answer to a `tg_group` from the machine `client_id`, for the line that asked.
+    pub async fn answer_group(&self, lines: &Lines, client_id: i64, u: &Upstream) -> Value {
+        self.groups
+            .answer(self.api.as_ref(), lines, client_id, u, now_ms())
+            .await
     }
 
     /// Write what the environment lists into the hub's table of Telegram accounts (the listed ids
@@ -3308,6 +3376,13 @@ impl Telegram {
             }
             if let Some(name) = b.st().bot_name.clone() {
                 *self.bot_name.lock().unwrap_or_else(|p| p.into_inner()) = Some(name);
+            }
+        }
+        // In a group the bot has to know itself to see that it is mentioned; asked only when there
+        // are groups, so a hub without them makes the same calls as before.
+        if !self.groups.is_empty() {
+            if let Err(e) = self.groups.identify(self.api.as_ref(), now_ms()).await {
+                eprintln!("telegram: getMe for the groups failed: {e}");
             }
         }
     }
@@ -3560,6 +3635,11 @@ impl Telegram {
     /// One update, from `getUpdates` or posted to `/telegram/update`. A sender nobody allows gets
     /// nothing, as before — unless they arrive with a link code, which is how an account joins.
     pub async fn on_update(&self, update: &Value, now: i64) -> Handled {
+        // A group's update takes the group path and never reaches a person's bridge: a listed
+        // group's message goes to its person's Helm, and anything else in a group is dropped.
+        if let Some(done) = self.groups.on_update(update, now) {
+            return done;
+        }
         if let Some(done) = self.try_link(update).await {
             return done;
         }
@@ -3575,6 +3655,12 @@ impl Telegram {
 
     /// Handle one frame a person's machine sent up.
     pub async fn on_upstream(&self, person: i64, client: i64, u: Upstream) {
+        // A group's acknowledgement needs no bridge: a person may have groups and no linked
+        // account of their own.
+        if let Upstream::TelegramGroupAck(id) = &u {
+            self.groups.on_ack(person, id);
+            return;
+        }
         let bridge = self
             .bridges
             .lock()
@@ -3603,6 +3689,16 @@ impl Telegram {
         self.prime().await;
         for (_, b) in self.all_bridges() {
             b.start_ticks();
+        }
+        if !self.groups.is_empty() {
+            let (groups, api) = (self.groups.clone(), self.api.clone());
+            tokio::spawn(async move {
+                let mut iv = tokio::time::interval(TICK);
+                loop {
+                    iv.tick().await;
+                    groups.tick(api.as_ref(), now_ms()).await;
+                }
+            });
         }
         let me = self.clone();
         tokio::spawn(async move {

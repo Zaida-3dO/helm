@@ -307,6 +307,20 @@ impl Lines {
                             own_line.send(&crate::telegram::no_bot_answer(&up));
                         }
                     },
+                    // A profile asking the bot to speak in one of its groups. Answered on the line
+                    // that asked, on a task of its own: it waits for the Bot API.
+                    up @ Upstream::TgGroup { .. } => match lines.telegram() {
+                        Some(bot) => {
+                            let (lines, line) = (lines.clone(), own_line.clone());
+                            tokio::spawn(async move {
+                                let frame = bot.answer_group(&lines, client_id, &up).await;
+                                line.send(&frame);
+                            });
+                        }
+                        None => {
+                            own_line.send(&crate::telegram::no_bot_answer(&up));
+                        }
+                    },
                     Upstream::Dev {
                         id,
                         to,

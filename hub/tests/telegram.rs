@@ -10,7 +10,7 @@ use helm_hub::launcher::Launchers;
 use helm_hub::lines::Lines;
 use helm_hub::mcp::Options;
 use helm_hub::registry::Registry;
-use helm_hub::relay::{Channel, Line, Upstream, OFFLINE};
+use helm_hub::relay::{Channel, Line, Route, Upstream, OFFLINE};
 use helm_hub::server::{router, AppState};
 use helm_hub::store::Store;
 use helm_hub::stt::{SttError, SttFailure, SttFuture, SttHealed, SttHealth};
@@ -20,6 +20,9 @@ use helm_hub::telegram::{
     VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED, JOIN_LIMIT, JOIN_WINDOW, LONG_PART, MAX_JOINED,
     POLL_SECONDS, QUEUED, STILL_TRANSCRIBING, STT_DOWN, STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT,
     TAP_STALE, TEXT_ONLY, VOICE_OFF,
+};
+use helm_hub::tggroups::{
+    mentioned, parse_groups, BotIdentity, GroupConfig, Groups, NOT_LISTED, NOT_YOURS, TOO_MANY,
 };
 use helm_hub::wake::Wake;
 use http_body_util::BodyExt;
@@ -31,6 +34,8 @@ use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 const OWNER: i64 = 1001;
+/// The bot's own Telegram id, as the fake `getMe` gives it.
+const BOT_ID: i64 = 777;
 const STRANGER: i64 = 2002;
 const T0: i64 = 1_800_000_000_000;
 const MIN: i64 = 60_000;
@@ -86,7 +91,10 @@ impl TelegramApi for FakeApi {
                 code: Some(429),
                 description: "Too Many Requests".into(),
             }),
-            "getMe" => Ok(json!({ "username": "helm_test_bot" })),
+            "getMe" => Ok(
+                json!({ "id": BOT_ID, "is_bot": true, "first_name": "Skipper",
+                                  "username": "helm_test_bot" }),
+            ),
             "getFile" => Ok(match body["file_id"].as_str() {
                 Some("huge") => json!({ "file_id": "huge", "file_size": 21 * 1024 * 1024,
                                         "file_path": "voice/huge.oga" }),
@@ -205,6 +213,7 @@ fn cfg() -> TelegramConfig {
         queue_max: 3,
         receive: Receive::Poll,
         stt: None,
+        groups: vec![],
     }
 }
 
@@ -2956,4 +2965,654 @@ async fn the_settings_seed_the_allow_list_and_cut_off_an_id_they_no_longer_list(
         (owner, "env"),
         "the settings did not take over the id they now list"
     );
+}
+
+// ----- groups -----
+
+/// A group the tests list, and one they do not. Made up: no real group has these ids.
+const GROUP: i64 = -100_200_300;
+const ELSEWHERE: i64 = -100_999;
+
+/// A message in group `chat` from `from`, sent now, with `fields` set on it. A `text` of null
+/// leaves the text out.
+fn group_update(chat: i64, from: i64, text: &str, fields: Value) -> Value {
+    let u = json!({ "update_id": NEXT_UPDATE.fetch_add(1, Ordering::Relaxed), "message": {
+        "message_id": 40, "date": now_ms() / 1000, "text": text,
+        "from": { "id": from, "is_bot": false, "first_name": "Ana", "last_name": "Lee",
+                  "username": "ana" },
+        "chat": { "id": chat, "type": "supergroup", "title": "Team room" } } });
+    let mut u = with_fields(u, fields);
+    if u["message"]["text"].is_null() {
+        u["message"].as_object_mut().unwrap().remove("text");
+    }
+    u
+}
+
+/// The groups of a bot whose one listed group, `GROUP`, belongs to person 0 and goes down `line`.
+fn listed(line: &Arc<Line>, max: usize) -> Arc<Groups> {
+    let route: Arc<dyn Route> = line.clone();
+    let cfg = GroupConfig {
+        id: GROUP,
+        person: 0,
+        label: Some("team".into()),
+    };
+    Arc::new(Groups::new(
+        vec![(cfg, route)],
+        Duration::from_secs(30 * 60),
+        max,
+    ))
+}
+
+#[test]
+fn group_settings_parse_and_mentions_of_the_bot_are_seen() {
+    let ok = |id: i64, p: &str, l: Option<&str>| (id, p.to_owned(), l.map(str::to_owned));
+    let long_label = format!("-1:Sam:{}", "a".repeat(41));
+    let cases: Vec<(&str, Result<Vec<_>, &str>)> = vec![
+        ("", Ok(vec![])),
+        ("  ", Ok(vec![])),
+        (
+            " -100200300:Sam:team room , -42:Ann",
+            Ok(vec![
+                ok(-100200300, "Sam", Some("team room")),
+                ok(-42, "Ann", None),
+            ]),
+        ),
+        ("-100200300:Sam,-100200300:Ann", Err("listed twice")),
+        ("100200300:Sam", Err("negative")),
+        ("abc:Sam", Err("negative")),
+        ("-100200300", Err("needs a person")),
+        ("-100200300: ", Err("needs a person")),
+        ("-100200300:Sa\u{7}m", Err("needs a person")),
+        ("-100200300:Sam:", Err("label")),
+        ("-100200300:Sam:no!", Err("label")),
+        (long_label.as_str(), Err("label")),
+    ];
+    for (list, want) in cases {
+        match (parse_groups(list), want) {
+            (Ok(got), Ok(want)) => assert_eq!(got, want, "{list:?}"),
+            (Err(e), Err(part)) => assert!(e.contains(part), "{list:?}: {e}"),
+            (got, want) => panic!("{list:?}: {got:?}, wanted {want:?}"),
+        }
+    }
+
+    let bot = BotIdentity {
+        id: BOT_ID,
+        username: Some("helm_test_bot".into()),
+        first_name: Some("Skipper".into()),
+    };
+    let m = |text: &str, entities: Value| json!({ "text": text, "entities": entities });
+    let ent = |kind: &str, offset: usize, length: usize| json!({ "type": kind, "offset": offset, "length": length });
+    let named = |offset: usize, length: usize, user: i64| {
+        json!([{ "type": "text_mention", "offset": offset, "length": length,
+                 "user": { "id": user } }])
+    };
+    let rows: Vec<(&str, Value, bool)> = vec![
+        ("nothing addressed", m("good morning all", json!([])), false),
+        (
+            "an @ mention, in any case",
+            m("hi @HELM_TEST_BOT", json!([ent("mention", 3, 14)])),
+            true,
+        ),
+        (
+            "someone else's @ mention",
+            m("hi @other_bot", json!([ent("mention", 3, 10)])),
+            false,
+        ),
+        (
+            "a longer handle is not the bot",
+            m("hi @helm_test_bot2", json!([ent("mention", 3, 15)])),
+            false,
+        ),
+        (
+            "a mention placed in UTF-16 units after emoji",
+            m("😀😀@helm_test_botx", json!([ent("mention", 4, 14)])),
+            true,
+        ),
+        (
+            "a name mention that links the bot",
+            m("hey you", named(4, 3, BOT_ID)),
+            true,
+        ),
+        (
+            "a name mention of someone else",
+            m("hey you", named(4, 3, 5)),
+            false,
+        ),
+        (
+            "a command for this bot",
+            m("/note@helm_test_bot", json!([ent("bot_command", 0, 19)])),
+            true,
+        ),
+        (
+            "a command for every bot",
+            m("/note", json!([ent("bot_command", 0, 5)])),
+            false,
+        ),
+        (
+            "a reply to the bot",
+            json!({ "text": "yes", "reply_to_message": { "from": { "id": BOT_ID } } }),
+            true,
+        ),
+        (
+            "a reply to someone else",
+            json!({ "text": "yes", "reply_to_message": { "from": { "id": 5 } } }),
+            false,
+        ),
+        (
+            "the first name as a word",
+            m("Ask SKIPPER, please", json!([])),
+            true,
+        ),
+        (
+            "the username as a word",
+            m("is helm_test_bot here?", json!([])),
+            true,
+        ),
+        (
+            "the first name inside a longer word",
+            m("the skippers met", json!([])),
+            false,
+        ),
+        (
+            "a caption's @ mention",
+            json!({ "caption": "look @helm_test_bot",
+                    "caption_entities": [ent("mention", 5, 14)] }),
+            true,
+        ),
+        (
+            "a caption's name mention",
+            json!({ "caption": "look", "caption_entities": named(0, 4, BOT_ID) }),
+            true,
+        ),
+        (
+            "a caption with nothing",
+            json!({ "caption": "look at this" }),
+            false,
+        ),
+    ];
+    for (name, msg, want) in rows {
+        assert_eq!(mentioned(&msg, &bot), want, "{name}");
+    }
+}
+
+/// A listed group's messages go to its person's Helm, whoever wrote them; everything else in a
+/// group (an unlisted group, a bot, a post in a chat's name, a tap) is dropped with nothing sent
+/// at all. Private messages and taps get exactly what they got before groups existed.
+#[tokio::test]
+async fn group_messages_take_their_own_path_and_private_ones_are_unchanged() {
+    let make = |groups: bool| {
+        let e = env();
+        let mut tel = Telegram::single(e.bridge.clone());
+        if groups {
+            tel = tel.with_groups(listed(&e.line, 5));
+        }
+        (e, tel)
+    };
+    let (with, tel) = make(true);
+    let (without, plain) = make(false);
+    tel.prime().await;
+    plain.prime().await;
+    with.api.clear();
+    without.api.clear();
+    let mut rx = line_up(&with);
+    let mut plain_rx = line_up(&without);
+    let now = now_ms();
+
+    let tap = |chat: i64, kind: &str| {
+        json!({ "update_id": NEXT_UPDATE.fetch_add(1, Ordering::Relaxed), "callback_query": {
+            "id": "q1", "chat_instance": "c", "data": "a:0123456789abcdef:0",
+            "from": { "id": OWNER, "is_bot": false, "first_name": "x" },
+            "message": { "message_id": 5, "date": 0, "chat": { "id": chat, "type": kind } } } })
+    };
+    let strip = |fs: Vec<Value>| -> Vec<Value> {
+        fs.into_iter()
+            .map(|mut f| {
+                f.as_object_mut().unwrap().remove("id");
+                f
+            })
+            .collect()
+    };
+    for u in [
+        update(OWNER, "status?", now / 1000),
+        update(OWNER, "/start", now / 1000),
+        update(OWNER, "/stop", now / 1000),
+        update(STRANGER, "hello", now / 1000),
+        tap(OWNER, "private"),
+    ] {
+        assert_eq!(
+            tel.on_update(&u, now).await,
+            plain.on_update(&u, now).await,
+            "{u}"
+        );
+        assert_eq!(strip(frames(&mut rx)), strip(frames(&mut plain_rx)), "{u}");
+        assert_eq!(with.api.calls(), without.api.calls(), "{u}");
+        with.api.clear();
+        without.api.clear();
+    }
+
+    let first = group_update(GROUP, STRANGER, "morning all", json!({}));
+    let bot_from = |id: i64| json!({ "from": { "id": id, "is_bot": true, "first_name": "B" } });
+    let rows: Vec<(&str, Value, Handled, Option<Value>)> = vec![
+        (
+            "a member who is not on the allow-list",
+            first.clone(),
+            Handled::Group,
+            Some(json!({
+                "type": "telegram_group", "personId": "0", "groupId": GROUP.to_string(),
+                "groupTitle": "Team room", "messageId": 40, "text": "morning all",
+                "mentioned": false, "replyTo": null, "ageMinutes": null,
+                "from": { "id": STRANGER, "name": "Ana Lee", "username": "ana" },
+            })),
+        ),
+        ("the same update again", first, Handled::Duplicate, None),
+        (
+            "an @ mention",
+            group_update(
+                GROUP,
+                OWNER,
+                "@helm_test_bot what's up?",
+                json!({ "entities": [{ "type": "mention", "offset": 0, "length": 14 }] }),
+            ),
+            Handled::Group,
+            Some(json!({ "text": "@helm_test_bot what's up?", "mentioned": true })),
+        ),
+        (
+            "a reply to the bot",
+            group_update(
+                GROUP,
+                STRANGER,
+                "yes please",
+                json!({ "reply_to_message": { "message_id": 39, "text": "Shall I  note\nthat?",
+                        "from": { "id": BOT_ID, "is_bot": true, "first_name": "Skipper" } } }),
+            ),
+            Handled::Group,
+            Some(json!({ "mentioned": true,
+                         "replyTo": { "messageId": 39, "from": "Skipper",
+                                      "text": "Shall I note that?" } })),
+        ),
+        (
+            "a photo with a caption: the caption goes, the photo does not",
+            group_update(
+                GROUP,
+                STRANGER,
+                "",
+                json!({ "text": null, "caption": "the board",
+                        "photo": [{ "file_id": "img-1", "width": 10, "height": 10 }] }),
+            ),
+            Handled::Group,
+            Some(json!({ "text": "the board\n[Photo] (not passed on in groups)" })),
+        ),
+        (
+            "a command travels as text",
+            group_update(GROUP, OWNER, "/stop", json!({})),
+            Handled::Group,
+            Some(json!({ "text": "/stop", "mentioned": false })),
+        ),
+        (
+            "a group not listed",
+            group_update(ELSEWHERE, OWNER, "hello", json!({})),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "another bot",
+            group_update(GROUP, 4242, "beep", bot_from(4242)),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "the bot itself, mentioning itself",
+            group_update(GROUP, BOT_ID, "Skipper here", bot_from(BOT_ID)),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "a post in a channel's name",
+            group_update(
+                GROUP,
+                STRANGER,
+                "news",
+                json!({ "sender_chat": { "id": -100_500, "type": "channel" } }),
+            ),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "a sticker",
+            group_update(
+                GROUP,
+                STRANGER,
+                "",
+                json!({ "text": null, "sticker": { "file_id": "s1" } }),
+            ),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "a tap in the group",
+            tap(GROUP, "group"),
+            Handled::Ignored,
+            None,
+        ),
+        (
+            "an edit",
+            json!({ "update_id": NEXT_UPDATE.fetch_add(1, Ordering::Relaxed),
+                    "edited_message": group_update(GROUP, OWNER, "fixed", json!({}))["message"] }),
+            Handled::Ignored,
+            None,
+        ),
+    ];
+    for (name, u, handled, want) in rows {
+        assert_eq!(tel.on_update(&u, now).await, handled, "{name}");
+        let got = frames(&mut rx);
+        match want {
+            Some(want) => {
+                assert_eq!(got.len(), 1, "{name}: {got:?}");
+                for (k, v) in want.as_object().unwrap() {
+                    assert_eq!(&got[0][k], v, "{name}: {k} in {}", got[0]);
+                }
+            }
+            None => assert!(got.is_empty(), "{name}: {got:?}"),
+        }
+        assert!(
+            with.api.calls().is_empty(),
+            "{name}: the hub spoke: {:?}",
+            with.api.calls()
+        );
+    }
+}
+
+/// A group's message waits while the line is down, goes when it is up, is sent again until its
+/// person's Helm acknowledges it, and is dropped without a word once it is too old. A full queue
+/// lets its oldest message go.
+#[tokio::test]
+async fn a_group_message_is_held_until_acknowledged_and_dropped_silently_when_stale() {
+    let e = env();
+    let groups = listed(&e.line, 3);
+    let tel = Telegram::single(e.bridge.clone()).with_groups(groups.clone());
+    let msg = |text: &str| group_update(GROUP, STRANGER, text, json!({ "date": T0 / 1000 }));
+
+    assert_eq!(tel.on_update(&msg("one"), T0).await, Handled::Group);
+    assert_eq!(groups.queued(), 1, "held while Helm is offline");
+    let mut rx = line_up(&e);
+    assert_eq!(groups.flush(T0 + MIN), 1);
+    let f = frames(&mut rx);
+    assert_eq!(
+        (f[0]["text"].as_str(), f[0]["ageMinutes"].as_i64()),
+        (Some("one"), Some(1))
+    );
+    let id = f[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(groups.flush(T0 + MIN + 10_000), 0, "not due again yet");
+    assert_eq!(groups.flush(T0 + MIN + 45_000), 1, "resent after 45 s");
+    assert_eq!(frames(&mut rx)[0]["id"].as_str(), Some(id.as_str()));
+    tel.on_upstream(5, 0, Upstream::TelegramGroupAck(id.clone()))
+        .await;
+    assert_eq!(groups.queued(), 1, "another person's acknowledgement");
+    tel.on_upstream(0, 0, Upstream::TelegramGroupAck(id)).await;
+    assert_eq!(groups.queued(), 0);
+
+    // A full queue drops its oldest; a stale message goes without a word.
+    let e = env();
+    let groups = listed(&e.line, 3);
+    let tel = Telegram::single(e.bridge.clone()).with_groups(groups.clone());
+    for text in ["a", "b", "c", "d"] {
+        assert_eq!(tel.on_update(&msg(text), T0).await, Handled::Group);
+    }
+    assert_eq!(groups.queued(), 3);
+    let mut rx = line_up(&e);
+    assert_eq!(groups.flush(T0 + MIN), 3);
+    let texts: Vec<String> = frames(&mut rx)
+        .iter()
+        .map(|f| f["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(texts, ["b", "c", "d"]);
+    assert_eq!(groups.flush(T0 + 31 * MIN), 0);
+    assert_eq!(groups.queued(), 0, "past the queue lifetime");
+    assert!(
+        e.api.calls().is_empty(),
+        "nothing was said in the group: {:?}",
+        e.api.calls()
+    );
+}
+
+/// The next `tg_group_result` down a line, waiting for the Bot API's answer over loopback.
+async fn group_result(rx: &mut mpsc::UnboundedReceiver<String>) -> Value {
+    for _ in 0..500 {
+        while let Ok(f) = rx.try_recv() {
+            let v: Value = serde_json::from_str(&f).unwrap();
+            if v["type"] == "tg_group_result" {
+                return v;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no tg_group_result arrived");
+}
+
+/// `Ok` with fields of the result, or `Err` with a part of its error; and the call the bot made
+/// into the group, if any.
+type GroupWant = (Result<Value, &'static str>, Option<(&'static str, Value)>);
+
+/// Speaking in a group: a send (with or without a reply), a reaction and taking it back, each
+/// only for a PC that acts for the group's person, only in a listed group, at most 20 calls a
+/// minute, and a Bot API error comes back without the token in it.
+#[tokio::test]
+async fn the_bot_speaks_in_a_listed_group_only_for_its_person() {
+    const TOKEN: &str = "123456:fake-bot-token-for-groups";
+    let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let seen = calls.clone();
+    let app = axum::Router::new().route(
+        "/{bot}/{method}",
+        axum::routing::post(
+            move |axum::extract::Path((bot, method)): axum::extract::Path<(String, String)>,
+                  axum::Json(body): axum::Json<Value>| async move {
+                seen.lock().unwrap().push((method.clone(), body.clone()));
+                let ok = |r: Value| axum::Json(json!({ "ok": true, "result": r }));
+                match method.as_str() {
+                    "getMe" => ok(json!({ "id": BOT_ID, "is_bot": true,
+                                          "first_name": "Skipper", "username": "helm_test_bot" })),
+                    "sendMessage" if body["text"] == "fail" => axum::Json(json!({
+                        "ok": false, "error_code": 400,
+                        "description": format!("Bad Request: {bot} may not post here"),
+                    })),
+                    "sendMessage" => ok(json!({ "message_id": 900 })),
+                    _ => ok(json!(true)),
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let scopes = Scopes::parse_list("relay,peer").unwrap();
+    let mut reg = Registry::open_in_memory().unwrap();
+    let owner = reg.ensure_person("Owner").unwrap().id;
+    let kim = reg.ensure_person("Kim").unwrap().id;
+    let own_pc = reg.add_client("Owner", "desk", &scopes).unwrap().client.id;
+    let kim_pc = reg.add_client("Kim", "laptop", &scopes).unwrap().client.id;
+    let registry = Arc::new(Mutex::new(reg));
+    let (lines, _up) = Lines::new(registry.clone());
+    let lines = Arc::new(lines);
+    let c = TelegramConfig {
+        api_base: base.clone(),
+        receive: Receive::Off,
+        groups: vec![(GROUP, "Owner".into(), Some("team".into()))],
+        ..cfg()
+    };
+    let mut resolve = |name: &str| -> Result<i64, String> {
+        let mut r = registry.lock().unwrap();
+        r.ensure_person(name)
+            .map(|p| p.id)
+            .map_err(|e| e.to_string())
+    };
+    let api = Arc::new(helm_hub::telegram::HttpApi::new(&base, TOKEN));
+    let tel = Arc::new(Telegram::build(api, &lines, &c, owner, &mut resolve, &|b| b).unwrap());
+    tel.clone().attach();
+    tel.prime().await;
+
+    let client = |id: i64, person: i64, name: &str, machine: &str| Client {
+        id,
+        name: machine.into(),
+        person_id: person,
+        person: name.into(),
+        machine: machine.into(),
+        scopes: scopes.clone(),
+    };
+    let dline = lines.line_for(&client(own_pc, owner, "Owner", "desk"));
+    let (dtx, mut drx) = mpsc::unbounded_channel();
+    let dgen = dline.attach(dtx);
+    let kline = lines.line_for(&client(kim_pc, kim, "Kim", "laptop"));
+    let (ktx, mut krx) = mpsc::unbounded_channel();
+    let kgen = kline.attach(ktx);
+
+    let group_calls = || -> Vec<(String, Value)> {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m != "getMe")
+            .cloned()
+            .collect()
+    };
+    let ask = |fields: Value| {
+        let mut f = json!({ "type": "tg_group", "id": "r1", "op": "send",
+                            "personId": owner.to_string(), "groupId": GROUP.to_string() });
+        f.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        f
+    };
+    let rows: Vec<(&str, bool, Value, GroupWant)> = vec![
+        (
+            "a send",
+            true,
+            ask(json!({ "text": "Noted." })),
+            (
+                Ok(json!({ "messageId": 900 })),
+                Some(("sendMessage", json!({ "chat_id": GROUP, "text": "Noted." }))),
+            ),
+        ),
+        (
+            "a send that replies",
+            true,
+            ask(json!({ "text": "On it.", "replyTo": 41 })),
+            (
+                Ok(json!({ "messageId": 900 })),
+                Some((
+                    "sendMessage",
+                    json!({ "chat_id": GROUP, "text": "On it.",
+                            "reply_parameters": { "message_id": 41,
+                                                  "allow_sending_without_reply": true } }),
+                )),
+            ),
+        ),
+        (
+            "a reaction",
+            true,
+            ask(json!({ "op": "react", "messageId": 41, "emoji": "👍" })),
+            (
+                Ok(json!({})),
+                Some((
+                    "setMessageReaction",
+                    json!({ "chat_id": GROUP, "message_id": 41,
+                            "reaction": [{ "type": "emoji", "emoji": "👍" }] }),
+                )),
+            ),
+        ),
+        (
+            "taking the reaction back",
+            true,
+            ask(json!({ "op": "react", "messageId": 41, "emoji": "" })),
+            (
+                Ok(json!({})),
+                Some((
+                    "setMessageReaction",
+                    json!({ "chat_id": GROUP, "message_id": 41, "reaction": [] }),
+                )),
+            ),
+        ),
+        (
+            "a group the hub does not list",
+            true,
+            ask(json!({ "text": "hi", "groupId": ELSEWHERE.to_string() })),
+            (Err(NOT_LISTED), None),
+        ),
+        (
+            "the wrong person",
+            true,
+            ask(json!({ "text": "hi", "personId": kim.to_string() })),
+            (Err(NOT_YOURS), None),
+        ),
+        (
+            "a PC that does not act for the group's person",
+            false,
+            ask(json!({ "text": "hi" })),
+            (Err(NOT_YOURS), None),
+        ),
+        (
+            "an empty message",
+            true,
+            ask(json!({ "text": "  " })),
+            (Err("empty"), None),
+        ),
+        (
+            "an unknown operation",
+            true,
+            ask(json!({ "op": "pin" })),
+            (Err("send or react"), None),
+        ),
+        (
+            "the Bot API refuses, and its words come back without the token",
+            true,
+            ask(json!({ "text": "fail" })),
+            (
+                Err("Bad Request: bot<token> may not post here"),
+                Some(("sendMessage", json!({ "chat_id": GROUP, "text": "fail" }))),
+            ),
+        ),
+    ];
+    for (name, own, frame, (want, call)) in rows {
+        let before = group_calls().len();
+        let (line, gen, rx) = if own {
+            (&dline, dgen, &mut drx)
+        } else {
+            (&kline, kgen, &mut krx)
+        };
+        assert!(line.receive(gen, &frame.to_string()), "{name}");
+        let got = group_result(rx).await;
+        assert_eq!(got["id"], "r1", "{name}");
+        match want {
+            Ok(fields) => {
+                assert_eq!(got["ok"], true, "{name}: {got}");
+                for (k, v) in fields.as_object().unwrap() {
+                    assert_eq!(&got[k], v, "{name}: {got}");
+                }
+            }
+            Err(part) => {
+                assert_eq!(got["ok"], false, "{name}: {got}");
+                let error = got["error"].as_str().unwrap();
+                assert!(error.contains(part), "{name}: {error}");
+                assert!(!error.contains(TOKEN), "{name}: the token leaked: {error}");
+            }
+        }
+        let made = group_calls();
+        match call {
+            Some((method, body)) => {
+                assert_eq!(made.len(), before + 1, "{name}: {made:?}");
+                assert_eq!(made[before], (method.to_owned(), body), "{name}");
+            }
+            None => assert_eq!(made.len(), before, "{name}: {made:?}"),
+        }
+    }
+
+    // Telegram lets a bot make 20 calls into a group a minute; the 21st is refused unsent.
+    while group_calls().len() < 20 {
+        assert!(dline.receive(dgen, &ask(json!({ "text": "again" })).to_string()));
+        assert_eq!(group_result(&mut drx).await["ok"], true);
+    }
+    assert!(dline.receive(dgen, &ask(json!({ "text": "one more" })).to_string()));
+    let refused = group_result(&mut drx).await;
+    assert_eq!(refused["error"], TOO_MANY);
+    assert_eq!(group_calls().len(), 20, "the 21st call reached Telegram");
 }
