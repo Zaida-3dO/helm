@@ -291,6 +291,7 @@ again with `baseSeq` 0.
 |---|---|
 | `HUB_TELEGRAM_BOT_TOKEN` | The bot's token from BotFather. Without it the bot is off |
 | `HUB_TELEGRAM_ALLOWED_USERS` | Comma-separated numeric Telegram user ids, each optionally followed by `:person` (`123456:Sam`). A person's messages go to that person's Helm and the replies, status and approval buttons go back to that Telegram user only; an id with no person belongs to `HUB_LEGACY_PERSON`. Empty: the bot is off (it denies everyone) |
+| `HUB_TELEGRAM_GROUPS` | The groups the bot takes part in, comma-separated `<group chat id>:<person>[:<label>]` (`-1001234567890:Sam:team`): the group's chat id (negative, listed once), the person whose Helm answers it (written as in `HUB_TELEGRAM_ALLOWED_USERS`), and an optional label for the hub's log (1-40 letters, digits, spaces, `-` or `_`). Unset or empty: no groups. Malformed: the hub refuses to start. See "Groups" below |
 | `HUB_TELEGRAM_API` | Bot API base, default the public API (tests point it at `fakes/telegram`) |
 | `HUB_TELEGRAM_QUEUE_MINUTES` | How long a message waits while Helm is offline (default 120) |
 | `HUB_TELEGRAM_QUEUE_MAX` | How many messages wait (default 50) |
@@ -306,6 +307,9 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
 `HUB_TELEGRAM_STT_TIMEOUT_MINUTES` is new and optional; nothing else in the env file changes.
 
 - A sender not on the allow-list gets nothing: no forward and no reply.
+- Private chats only, except the groups `HUB_TELEGRAM_GROUPS` lists ("Groups" below). A message in
+  any other group is dropped, even from an allowed user: replies and live status would be read by
+  the other members.
 - With several machines, a person's message goes to their most recently active connected line (it
   attached, or handled a Telegram frame, last). A message that line has not acknowledged stays with
   it, and is sent again only there, while that line is up, so two machines never both answer it;
@@ -393,6 +397,49 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
     forwarder, and the hub can only trust what it posts: who tapped and which button. Approving
     from Telegram then trusts that forwarder as much as the bot's own token.
 
+### Groups
+
+The bot takes part in the groups `HUB_TELEGRAM_GROUPS` lists, and only those. Each listed group
+belongs to one person, and its messages go to that person's Helm, which answers the group from a
+chat of its own. Nothing about groups changes the private chats above.
+
+- **What is taken.** A `message` in a listed group (`group` or `supergroup`), from any member: the
+  group itself is what was allowed, so a member need not be on the allow-list. Dropped silently,
+  with no forward and no reply: a message from any bot (`from.is_bot`, which covers this bot's own
+  messages, so it never answers itself), a post made in a chat's name (`sender_chat`: a channel, or
+  an anonymous admin), any message in a group that is not listed, and a button tap in any group
+  (the bot never posts buttons in a group; asks stay private). Commands in a group (`/stop`, `/pc`
+  and the rest) are never honoured: they travel as plain text.
+- **Text only.** The text or caption goes. A file is named by its label line with "(not passed on
+  in groups)" (`[Photo] (not passed on in groups)`); nothing is downloaded or transcribed, and long
+  messages are not joined. A reply carries the number, sender and text of the message it answers,
+  cut to 300 characters.
+- **Mentions.** Each message goes with `mentioned`: true when it `@`-mentions the bot (in the text
+  or a caption), mentions it by name with a link to its account, is a command addressed to it
+  (`/note@<bot>`), replies to one of its messages, or has the bot's username or first name in it as
+  a whole word. Letter case never matters. The bot learns its own id and names from `getMe`; until
+  that answers, nothing counts as a mention (it is tried again once a minute).
+- **Helm applies the mode.** The hub forwards every message of a listed group; which ones start a
+  turn (only mentions, everything, or capture) is set in Helm, so changing it needs no redeploy.
+- **Privacy mode.** With Telegram's group privacy on (BotFather's default), a bot only receives
+  commands, mentions and replies to it. A group whose every message Helm should read needs it off.
+  It is bot-wide: the hub then receives every message of every group the bot is in, and still
+  drops those of groups it does not list.
+- **Queue.** Each group has its own queue in memory, sent down the person's routed line (the PC
+  that takes their Telegram) as `telegram_group` frames, held until `telegram_group_ack`, sent
+  again every 45 s and dropped after `HUB_TELEGRAM_QUEUE_MINUTES`. At most `HUB_TELEGRAM_QUEUE_MAX`
+  messages wait per group; past that the oldest is dropped. Nothing is ever said in a group about
+  Helm being offline, and no PC is started or woken for a group. The log names a group by its
+  label (else its id) and gives counts, never text.
+- **Speaking in a group.** Helm sends `tg_group` (`send` with `text` and an optional `replyTo`, or
+  `react` with `messageId` and one `emoji`, empty to take the bot's reaction back) and is answered
+  with `tg_group_result` on the line that asked. The hub checks that the group is listed, that the
+  frame's person is the group's and the asking PC acts for them, the arguments, and that no more
+  than 20 calls have gone into that group in the last minute (Telegram's own group limit). A Bot API
+  error comes back in its own words, with the token taken out.
+- **Upgrading.** An older Helm ignores `telegram_group`, so the hub resends each message until it
+  expires. Update Helm on the PCs before listing groups.
+
 ### Receiving updates: polling or a shared bot
 
 Only one process may consume a bot's updates. With `HUB_TELEGRAM_RECEIVE=poll` (the default) the
@@ -412,15 +459,16 @@ Content-Type: application/json
 The answer is `200 {"ok":true,"handled":[...]}`, one entry per update: `forwarded`, `queued`,
 `command`, `voice` (a recording now being fetched and transcribed; it is forwarded or queued once
 it has its text), `image` (a picture now being fetched, likewise), `file` (any other file, likewise),
-`button` (a tap on one of Helm's buttons), `ignored` (not a private message or tap from an allowed
-user) or `duplicate`. No token or an
+`button` (a tap on one of Helm's buttons), `group` (a message in a listed group, on its way to
+Helm), `ignored` (not a private message or tap from an allowed user, nor a message the group path
+takes) or `duplicate`. No token or an
 unknown one: 401; any other scope: 403; the bot off on this hub: 503; a body that is not an
 Update or an array of them: 400. The endpoint exists in both modes.
 
 - The hub reads two kinds of update: `message` and `callback_query` (a button tap). Polling asks
   for just those, and a forwarder should post both.
-- Posted and polled updates take the same path: the allow-list, private chats only, and the
-  commands. Each `update_id` is handled once (the last 256 are remembered), so a forwarder's
+- Posted and polled updates take the same path: the allow-list, private chats only (and the listed
+  groups), and the commands. Each `update_id` is handled once (the last 256 are remembered), so a forwarder's
   retry, or an update that arrives both ways, is dropped as `duplicate`.
 - `/helm <text>` (also `/helm@<botname> <text>`) is read as `<text>`, including when `<text>` is
   itself a command such as `/helm /stop`, so a forwarder can route Helm's messages by that one
