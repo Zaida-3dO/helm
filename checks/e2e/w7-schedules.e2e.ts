@@ -171,6 +171,38 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
     }
   });
 
+  test("S2b: a monthly schedule made in the editor reads 'on the 1st' and is stored as monthly", async () => {
+    try {
+      await openSchedulesPane();
+      await page().click(tid("schedule-new"));
+      await page().waitForSelector(tid("schedule-editor"), { timeout: 10_000 });
+      await page().fill(tid("schedule-title"), "Monthly made");
+      await page().fill(tid("schedule-message"), "Say hello.");
+      await page().click(`${tid("schedule-kind")} [data-value="monthly"]`);
+      await page().fill(tid("schedule-time"), "10:00");
+      // A day that cannot be picked is named, and nothing is created.
+      await page().fill(tid("schedule-month-days"), "32");
+      await page().click(tid("schedule-save"));
+      assert.match((await page().textContent(tid("schedule-error"))) ?? "", /between 1 and 31/);
+      await page().fill(tid("schedule-month-days"), "1");
+      await page().click(tid("schedule-save"));
+      await page().waitForSelector(tid("schedule-editor"), { state: "detached", timeout: 10_000 });
+      const made = (await list()).schedules.find((s) => s.definition.title === "Monthly made")!;
+      assert.ok(made);
+      assert.deepEqual(made.definition.timing, { kind: "monthly", hour: 10, minute: 0, days: [1] });
+      assert.ok(made.nextRunAt! > Date.now(), "the first run is ahead");
+      await page().waitForFunction(
+        (id) => /on the 1st/.test(document.querySelector(`[data-testid="schedule-row"][data-schedule-id="${id}"]`)?.textContent ?? ""),
+        made.id,
+        { timeout: 10_000 },
+      );
+      // Cancel it so it stays out of the later steps.
+      await api(page(), "schedule_cancel", { scheduleId: made.id, revision: made.revision });
+    } finally {
+      await shot(page(), OUT, "w7-schedules-monthly");
+    }
+  });
+
   test("S3: a schedule that comes due while its chat is busy waits, then fires once for the slot that was waiting", async () => {
     chatB = await newChat(page(), work);
     const startAt = Date.now() + 8_000;
