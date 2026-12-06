@@ -13,6 +13,7 @@ import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { EFFORT_OPTIONS } from '../runtime/model.ts';
 import { compactCount } from '../../transcript/rowMeta.ts';
 import { defaultProfileId, linkLine, linkable, profileChoices } from './channelScope.ts';
+import { GroupsBlock } from './GroupsBlock.tsx';
 import { HubPairing } from './HubPairing.tsx';
 import { LauncherBlock } from './LauncherBlock.tsx';
 import { PromptsBlock } from './PromptsBlock.tsx';
@@ -557,6 +558,7 @@ export function HubPane() {
           )}
         </SettingRow>
       )}
+      <GroupsBlock profileId={profileId} />
       <VoiceBlock profileId={profileId} />
       <SpeakerBlock profileId={profileId} />
       <PromptsBlock profileId={profileId} />

@@ -1,9 +1,10 @@
 // The dev fake host's hub ops (Settings → Hub in a plain browser): a connection that goes
 // "connecting" then "connected" once an address and token are saved, and a Telegram chat and a
-// voice chat with the default limits. Pairing with the code ABCD2345 works. Dev builds only.
+// voice chat with the default limits, and a Telegram groups list kept in memory. Pairing with the code ABCD2345 works. Dev builds only.
 
 import { ApiError } from '../api/client.ts';
-import type { HubConnection, SpeakerSettings, TelegramSettings, VoiceSettings } from '../api/hub.ts';
+import type { GroupChat, GroupsView, HubConnection, SeenGroup, SpeakerSettings, TelegramGroup, TelegramSettings, VoiceSettings } from '../api/hub.ts';
+import { GROUPS_MAX, groupProblem } from '../settings/hub/groups.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
 /** `?household=` in the page URL starts the fake already paired to a hub (see fake-profiles.ts). */
@@ -27,6 +28,9 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
     linked: boolean;
     pinned: string[];
     prompts: Record<string, string>;
+    groups: TelegramGroup[];
+    seen: SeenGroup[];
+    groupChats: GroupChat[];
   }
   const profiles = new Map<string, ProfileState>();
   const state = (id: string): ProfileState => {
@@ -39,11 +43,20 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         linked: false,
         pinned: [],
         prompts: {},
+        groups: [],
+        // One group the hub has sent that is not set up yet, so the offer shows.
+        seen: [{ groupId: '-100555000111', title: 'Weekend plans', lastAt: Date.now() - 600_000 }],
+        groupChats: [],
       };
       profiles.set(id, p);
     }
     return p;
   };
+  const groupsView = (st: ProfileState): GroupsView => ({
+    groups: st.groups,
+    seen: st.seen.filter((x) => !st.groups.some((g) => g.groupId === x.groupId)),
+    chats: st.groupChats,
+  });
   const view = (): HubConnection => ({
     hasAddress: set.lanUrl,
     hasFallback: set.fallbackUrl,
@@ -202,6 +215,34 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         const st = state(scope(a));
         st.voice.chat = null;
         return st.voice;
+      }
+      case 'relay_groups_get':
+        return groupsView(state(scope(a)));
+      case 'relay_groups_save': {
+        const st = state(scope(a));
+        if (!Array.isArray(a.groups)) throw new ApiError('bad_args', 'Expected groups to be a list.');
+        const list = a.groups as TelegramGroup[];
+        if (list.length > GROUPS_MAX) throw new ApiError('bad_args', `At most ${GROUPS_MAX} groups.`);
+        list.forEach((g, i) => {
+          const problem = groupProblem(g, list.filter((_, j) => j !== i));
+          if (problem) throw new ApiError('bad_args', problem);
+        });
+        st.groups = list.map((g) => ({ ...g }));
+        // A group that is on gets its chat once; one that is gone loses it.
+        st.groupChats = st.groupChats.filter((c) => st.groups.some((g) => g.groupId === c.groupId));
+        const first = (ctx.call('chat_list', {}) as { id: string }[])[0];
+        for (const g of st.groups) {
+          if (first && g.enabled && !st.groupChats.some((c) => c.groupId === g.groupId))
+            st.groupChats.push({ groupId: g.groupId, chatId: first.id, title: `${g.name} · Telegram group` });
+        }
+        ctx.emit({ kind: 'relay_telegram_groups' });
+        return groupsView(st);
+      }
+      case 'relay_groups_reset': {
+        const st = state(scope(a));
+        st.groupChats = st.groupChats.filter((c) => c.groupId !== a.groupId);
+        ctx.emit({ kind: 'relay_telegram_groups' });
+        return groupsView(st);
       }
       case 'relay_tg_link': {
         const st = state(scope(a));
