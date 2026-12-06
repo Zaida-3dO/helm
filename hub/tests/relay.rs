@@ -290,6 +290,7 @@ async fn a_message_for_a_closed_helm_starts_it_through_the_launcher_and_goes_whe
         queue_max: 5,
         receive: Receive::Poll,
         stt: None,
+        groups: vec![],
     };
     let route = Arc::new(helm_hub::lines::PersonRoute::new(hub.lines.clone(), OWNER));
     let bridge = Arc::new(
