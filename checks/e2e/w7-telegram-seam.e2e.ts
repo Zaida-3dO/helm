@@ -21,7 +21,12 @@
 //       here too, so the buttons go out direct);
 // - T8  with screening on, that away alert first lands in the person's Telegram chat as a batch
 //       to decide; the fake claude answers it without deciding anything, so when the row's wait
-//       runs out the phone gets the alert unfiltered.
+//       runs out the phone gets the alert unfiltered;
+// - T9  a Telegram group the hub lists and Helm has set up in mention mode, posted through the
+//       forwarder: a message that does not mention the bot opens no chat, a bot's message is
+//       ignored by the hub, a mention opens the group's own chat with the earlier message in its
+//       context block, a second mention lands in the same chat, and nothing is ever said in the
+//       group unless the chat calls the group tools.
 //
 // Origin `telegram` and "never consent" are pinned in Rust (helm-relay sink tests) through the
 // real send path. Run: `npm run build:debug` at the root and `cargo build` in hub/, then
@@ -41,6 +46,9 @@ const HUB_EXE =
 const LINE = "e2e-line-token-0123456789abcdefgh";
 const FORWARDER = "e2e-forwarder-token-0123456789abcd";
 const ALLOWED_USER = 4242;
+// A made-up group the hub lists for that person, and another member of it.
+const GROUP = -100777;
+const MEMBER = 5151;
 
 const profile = scratchDir("helm-e2e-profile-");
 let app: App | undefined;
@@ -120,6 +128,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
         HUB_TOKENS: `helm-line:${LINE}:relay,forwarder:${FORWARDER}:telegram`,
         HUB_TELEGRAM_BOT_TOKEN: tg.token,
         HUB_TELEGRAM_ALLOWED_USERS: String(ALLOWED_USER),
+        HUB_TELEGRAM_GROUPS: `${GROUP}:${ALLOWED_USER}:e2e`,
         HUB_TELEGRAM_API: tg.url,
         HUB_TELEGRAM_STT_URL: stt.url,
       },
@@ -323,5 +332,65 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
       await api(page, "afk_set", { on: false });
       await saveTelegram(saved);
     }
+  });
+
+  test("T9: a group in mention mode: one chat, the mention carries what came before", async () => {
+    const page = app!.page;
+    await page.keyboard.press("Escape");
+    const saved = (await api(page, "relay_groups_save", {
+      groups: [{ groupId: String(GROUP), name: "E2E team", mode: "mention", instructions: "Answer in one line.", enabled: true }],
+    })) as Json;
+    assert.equal(saved.groups.length, 1);
+    let nextId = 9_200;
+    const post = async (text: string, from: Json, extra: Json = {}): Promise<string[]> => {
+      const id = nextId++;
+      const update = {
+        update_id: 9_100_000 + id,
+        message: { message_id: id, date: Math.floor(Date.now() / 1000), text, from, chat: { id: GROUP, type: "supergroup", title: "E2E team" }, ...extra },
+      };
+      const r = await fetch(`${hubUrl}/telegram/update`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${FORWARDER}`, "content-type": "application/json" },
+        body: JSON.stringify(update),
+      });
+      assert.equal(r.status, 200);
+      return ((await r.json()) as Json).handled as string[];
+    };
+    const member = { id: MEMBER, is_bot: false, first_name: "Ana" };
+    const groupChats = async () => ((await api(page, "chat_list", {})) as Json[]).filter((c) => c.title === "E2E team · Telegram group");
+    const userRows = async (chatId: string) =>
+      (((await api(page, "transcript_page", { chatId })) as Json).messages as Json[]).filter((r) => r.role === "user").map((r) => String(r.text ?? ""));
+
+    // Not addressed to the bot: the hub forwards it, and Helm keeps it as context only.
+    assert.deepEqual(await post("we meet at noon on the roof", member), ["group"]);
+    // Another bot's message never leaves the hub.
+    assert.deepEqual(await post("I am a bot", { id: 777, is_bot: true, first_name: "Other" }), ["ignored"]);
+    await new Promise((r) => setTimeout(r, 4_000));
+    assert.equal((await groupChats()).length, 0, "no chat for a message that does not mention the bot");
+
+    // A mention: the group's own chat, carrying the earlier message first.
+    const mention = "@helm_fake_bot where do we meet?";
+    assert.deepEqual(await post(mention, member, { entities: [{ type: "mention", offset: 0, length: 14 }] }), ["group"]);
+    const chats = await until("the group's chat", async () => {
+      const c = await groupChats();
+      return c.length ? c : undefined;
+    });
+    assert.equal(chats.length, 1);
+    const first = await until("the mention in the group's chat", async () => (await userRows(chats[0].id)).find((t) => t.includes(mention)));
+    assert.match(first, /\[Earlier in the group, not addressed to you:\n\d\d:\d\d Ana: we meet at noon on the roof\]/);
+    assert.match(first, /\[Telegram group "E2E team" · Ana · .* · message \d+ · mentions you\]/);
+    assert.doesNotMatch(first, /I am a bot/);
+    const view = (await api(page, "relay_groups_get", {})) as Json;
+    assert.equal(view.chats[0]?.chatId, chats[0].id, "Settings names the group's chat");
+
+    // A second mention lands in the same chat, without the context it already had.
+    assert.deepEqual(await post("thanks helm_fake_bot", member), ["group"]);
+    const second = await until("the second mention", async () => (await userRows(chats[0].id)).find((t) => t.includes("thanks helm_fake_bot")));
+    assert.doesNotMatch(second, /Earlier in the group/);
+    assert.equal((await groupChats()).length, 1, "one chat for the group");
+
+    // The chat's own answers stay in Helm: nothing reached the group.
+    await new Promise((r) => setTimeout(r, 3_000));
+    assert.equal(tg!.sent.filter((c) => c.chatId === GROUP).length, 0, `nothing said in the group: ${JSON.stringify(tg!.chat(GROUP))}`);
   });
 });

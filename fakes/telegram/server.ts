@@ -1,8 +1,9 @@
 // A fake Telegram Bot API. It answers the methods the Helm hub's bot
 // calls, under `/bot<token>/<method>` with JSON bodies, in the Bot API's `{ok, result}` shape:
 // getMe, getUpdates (long poll with offset and timeout), sendMessage, editMessageText,
-// editMessageReplyMarkup, deleteMessage, answerCallbackQuery and getFile, plus file downloads
-// under `/file/bot<token>/<file_path>`. A wrong token is answered 401 like the real API. Tests
+// editMessageReplyMarkup, deleteMessage, answerCallbackQuery, setMessageReaction and getFile,
+// plus file downloads under `/file/bot<token>/<file_path>`. A wrong token is answered 401 like
+// the real API. Tests
 // inject incoming messages, voice notes, pictures, any other file (alone or in an album) and
 // button taps, and read back everything the bot sent:
 //
@@ -28,7 +29,7 @@ export const FAKE_TRANSCRIPT = 'This is a fake transcript.';
 const MAX_TEXT = 4096;
 
 export interface SentCall {
-  method: 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup' | 'deleteMessage' | 'answerCallbackQuery';
+  method: 'sendMessage' | 'editMessageText' | 'editMessageReplyMarkup' | 'deleteMessage' | 'answerCallbackQuery' | 'setMessageReaction';
   /** For answerCallbackQuery: the chat and message whose button was tapped. */
   chatId: number;
   messageId: number;
@@ -38,6 +39,8 @@ export interface SentCall {
   replyMarkup?: unknown;
   /** answerCallbackQuery: the tap it answers. */
   callbackQueryId?: string;
+  /** setMessageReaction: the reactions set (an empty list takes the bot's back). */
+  reaction?: unknown;
 }
 
 export interface ChatMessage {
@@ -264,6 +267,12 @@ export async function startFakeTelegram(opts: { port?: number; token?: string } 
         q.answered = true;
         const text = body.text === undefined ? undefined : String(body.text);
         sent.push({ method: 'answerCallbackQuery', chatId: q.chatId, messageId: q.messageId, text, callbackQueryId: id });
+        return ok(res, true);
+      }
+      case 'setMessageReaction': {
+        const messageId = Number(body.message_id);
+        if (!Number.isInteger(messageId) || messageId <= 0) return bad(res, 400, 'Bad Request: message to react not found');
+        sent.push({ method: 'setMessageReaction', chatId, messageId, reaction: body.reaction ?? [] });
         return ok(res, true);
       }
       case 'getFile': {
