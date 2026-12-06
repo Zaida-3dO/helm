@@ -1064,8 +1064,9 @@ pub fn soonest_next_run(tx: &Transaction<'_>) -> Result<Option<i64>, SErr> {
     )?)
 }
 
-/// Weekly schedules follow the clock: when the UTC offset at the next run no longer matches the
-/// one remembered (a daylight-saving change, a new timezone), the next run is worked out again.
+/// Weekly, monthly and whole-day schedules follow the clock: when the UTC offset at the next run
+/// no longer matches the one remembered (a daylight-saving change, a new timezone), the next run
+/// is worked out again.
 /// Returns how many were moved.
 pub fn refresh_calendar(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Result<usize, SErr> {
     let rows: Vec<Row> = {
@@ -1079,13 +1080,16 @@ pub fn refresh_calendar(tx: &Transaction<'_>, zone: &dyn Zone, now: i64) -> Resu
     };
     let mut moved = 0;
     for mut r in rows {
-        let (Timing::Weekly { .. }, Some(next)) = (&r.def.timing, r.next_run_at) else {
+        let Some(next) = r
+            .next_run_at
+            .filter(|_| timing::follows_clock(&r.def.timing))
+        else {
             continue;
         };
         if zone.offset_secs(next) == r.calendar_offset {
             continue;
         }
-        r.next_run_at = timing::first_run(&r.def.timing, now, zone);
+        r.next_run_at = timing::replan(&r.def.timing, now, zone);
         r.calendar_offset = r.next_run_at.map_or(0, |n| zone.offset_secs(n));
         r.revision += 1;
         save(tx, &r)?;

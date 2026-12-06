@@ -23,16 +23,16 @@ const EXPLICIT: &str = " Act only when the user explicitly asked; report what ch
 fn timing_schema() -> Value {
     json!({
         "type": "object",
-        "description": "When it fires. once: {kind:'once', at} where at is an ISO 8601 time with an offset (2026-11-02T09:00:00+00:00) or Unix milliseconds, or {kind:'once', inSeconds} for a delay from now. interval: {kind:'interval', seconds (60 to a year), startAt?}. weekly: {kind:'weekly', hour, minute, days} in the user's local time, days 0 = Monday to 6 = Sunday.",
+        "description": "When it fires. once: {kind:'once', at} where at is an ISO 8601 time with an offset (2026-11-02T09:00:00+00:00) or Unix milliseconds, or {kind:'once', inSeconds} for a delay from now. interval: {kind:'interval', seconds (60 to a year), startAt?}; for every N days at a fixed time use seconds = N * 86400 and startAt = the first run, and it keeps that local time across clock changes. weekly: {kind:'weekly', hour, minute, days} in the user's local time, days 0 = Monday to 6 = Sunday. monthly: {kind:'monthly', hour, minute, days} in the user's local time, days 1 to 31 of the month; in a month without that day it runs on the last day.",
         "properties": {
-            "kind": {"type": "string", "enum": ["once", "interval", "weekly"]},
+            "kind": {"type": "string", "enum": ["once", "interval", "weekly", "monthly"]},
             "at": {"type": ["string", "integer"]},
             "inSeconds": {"type": "integer", "minimum": 1},
             "seconds": {"type": "integer", "minimum": 60},
             "startAt": {"type": ["string", "integer"]},
             "hour": {"type": "integer", "minimum": 0, "maximum": 23},
             "minute": {"type": "integer", "minimum": 0, "maximum": 59},
-            "days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}}
+            "days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 31}}
         },
         "required": ["kind"],
         "additionalProperties": false
@@ -156,17 +156,21 @@ fn timing(v: &Value) -> Result<Value, ToolError> {
                 out.insert("startAt".into(), json!(instant(start, "startAt")?));
             }
         }
-        "weekly" => {
+        "weekly" | "monthly" => {
             for k in ["hour", "minute", "days"] {
                 out.insert(
                     k.into(),
                     o.get(k)
                         .cloned()
-                        .ok_or_else(|| refuse(format!("A weekly timing needs {k}.")))?,
+                        .ok_or_else(|| refuse(format!("A {kind} timing needs {k}.")))?,
                 );
             }
         }
-        _ => return Err(refuse("timing.kind must be once, interval or weekly.")),
+        _ => {
+            return Err(refuse(
+                "timing.kind must be once, interval, weekly or monthly.",
+            ))
+        }
     }
     Ok(Value::Object(out))
 }
@@ -624,6 +628,10 @@ mod tests {
             json!({"kind": "weekly", "hour": 9, "minute": 0, "days": [0, 4]})
         );
         assert_eq!(
+            timing(&json!({"kind": "monthly", "hour": 10, "minute": 0, "days": [1, 15]})).unwrap(),
+            json!({"kind": "monthly", "hour": 10, "minute": 0, "days": [1, 15]})
+        );
+        assert_eq!(
             timing(&json!({"kind": "interval", "seconds": 600, "startAt": 5})).unwrap(),
             json!({"kind": "interval", "seconds": 600, "startAt": 5})
         );
@@ -631,6 +639,7 @@ mod tests {
             json!({"kind": "once"}),
             json!({"kind": "once", "at": "tomorrow"}),
             json!({"kind": "weekly", "hour": 9}),
+            json!({"kind": "monthly", "hour": 9, "minute": 0}),
             json!({"kind": "yearly"}),
         ] {
             let e = timing(&bad).unwrap_err();
