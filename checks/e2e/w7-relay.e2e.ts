@@ -9,6 +9,8 @@
 // - R4b a photo with a caption reaches the Telegram chat as an image the chat can see; an album
 //       of other files (a PDF and a GIF) arrives as one message with both saved where the agent
 //       can read them; a file over the Bot API's 20 MB download limit is refused in plain words;
+// - R4c Settings → Hub → Groups: a bad id is refused in words, a good group is saved with its
+//       mode, still listed when Settings is reopened, and Remove takes it away;
 // - R5  with Helm gone, a call answers "Helm offline, nothing sent or changed", and with no
 //       launcher a Telegram message is queued with the steps to let the hub start Helm next time;
 // - R6  (Windows) the always-on launcher, started against the test hub with the same scratch
@@ -251,6 +253,42 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
       tg!.chat(ALLOWED_USER).find((m) => m.text.startsWith("big.zip was not sent to Helm: ")),
     );
     assert.match(told.text, /larger than 20 MB, the most a Telegram bot can download/);
+  });
+
+  test("R4c: Settings → Hub → Groups saves a group, lists it after the pane is reopened, and refuses a bad id", async () => {
+    const page = app!.page;
+    const openHub = async () => {
+      await page.keyboard.press("Control+Comma");
+      await page.click('.settings-group-tab[data-group="Machine & updates"]');
+      await page.click('.settings-tab[data-tab="hub"]');
+      await page.waitForSelector(tid("hub-groups"), { timeout: 15_000 });
+    };
+    await openHub();
+    // A bad id is refused with a plain sentence, and nothing is saved.
+    await page.click(tid("hub-group-add"));
+    await page.fill(tid("hub-group-id"), "12");
+    await page.fill(tid("hub-group-name"), "Test group");
+    await page.click(tid("hub-group-save"));
+    assert.match(String(await page.textContent(tid("hub-groups-error"))), /negative whole number/);
+    await page.fill(tid("hub-group-id"), "-100200300400");
+    await page.click(`${tid("hub-group-mode")} [data-value="listen"]`);
+    await page.fill(tid("hub-group-instructions"), "Keep a short note of each decision.");
+    await page.click(tid("hub-group-save"));
+    const row = tid("hub-group-row--100200300400");
+    await page.waitForSelector(row, { timeout: 10_000 });
+    // Close and reopen Settings: the pane re-reads the list from the host.
+    await page.keyboard.press("Escape");
+    await openHub();
+    await page.waitForSelector(`${row} ${tid("hub-group-row-mode", '[data-mode="listen"]')}`, { timeout: 10_000 });
+    const list = (await api(page, "relay_groups_get", {})) as Json;
+    assert.deepEqual(
+      (list.groups as Json[]).map((g) => [g.groupId, g.name, g.mode, g.enabled]),
+      [["-100200300400", "Test group", "listen", true]],
+    );
+    // Remove it again so later steps start from no groups.
+    await page.click(`${row} ${tid("hub-group-remove")}`);
+    await page.waitForSelector(row, { state: "detached", timeout: 10_000 });
+    await page.keyboard.press("Escape");
   });
 
   test("R5: with Helm gone, a call answers offline and nothing is sent", async () => {

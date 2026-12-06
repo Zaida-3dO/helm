@@ -211,6 +211,42 @@ export interface ChannelPrompts {
   maxChars: number;
 }
 
+/** How the bot takes part in one Telegram group: only when addressed, reading everything and
+ * speaking when it should, or reading everything and recording what it should. */
+export type GroupMode = 'mention' | 'listen' | 'capture';
+
+/** One Telegram group the profile's chat takes part in. */
+export interface TelegramGroup {
+  /** Telegram's id for the group: a negative whole number, as text. */
+  groupId: string;
+  name: string;
+  mode: GroupMode;
+  /** The private text that tells the group's chat how to behave there. */
+  instructions: string;
+  enabled: boolean;
+}
+
+/** A group the hub forwarded a message from that is not set up here. */
+export interface SeenGroup {
+  groupId: string;
+  title: string;
+  /** Epoch milliseconds of its latest message. */
+  lastAt: number;
+}
+
+/** The long-lived chat that answers one group. */
+export interface GroupChat {
+  groupId: string;
+  chatId: string;
+  title: string;
+}
+
+export interface GroupsView {
+  groups: TelegramGroup[];
+  seen: SeenGroup[];
+  chats: GroupChat[];
+}
+
 /** The profile a channel op acts on; absent: the home profile (the host's own default). */
 export interface ChannelScope {
   profileId?: string | null;
@@ -302,6 +338,12 @@ export function hubOps(api: Api) {
     tgStatus: (s: ChannelScope = {}) => api<TelegramLink>('relay_tg_status', scope(s)),
     /** Drop the profile's person's Telegram link from the hub. */
     tgUnlink: (s: ChannelScope = {}) => api<{ unlinked: number }>('relay_tg_unlink', scope(s)),
+    /** The Telegram groups this profile's person has set up, the unlisted ones the hub has sent, and each group's chat. */
+    groups: (s: ChannelScope = {}) => api<GroupsView>('relay_groups_get', scope(s)),
+    /** Replace the whole list; a bad entry refuses everything. */
+    saveGroups: (s: ChannelScope & { groups: TelegramGroup[] }) => api<GroupsView>('relay_groups_save', { ...scope(s), groups: s.groups }),
+    /** Drop one group's chat tag, so the group's next message starts a new chat. */
+    resetGroup: (s: ChannelScope & { groupId: string }) => api<GroupsView>('relay_groups_reset', { ...scope(s), groupId: s.groupId }),
     /** Ask the hub to send this profile's person's channel to this PC ("Use this PC"). */
     routePin: (s: ChannelScope & { channel: 'telegram' | 'voice' }) => api<{ pinned: boolean }>('relay_route_pin', { ...scope(s), channel: s.channel }),
   };
