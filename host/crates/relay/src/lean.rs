@@ -163,7 +163,8 @@ pub fn allowed_servers(servers: &[McpServer], entries: &[String]) -> Vec<String>
 
 /// The servers of Helm's MCP client a chat may reach. An ordinary chat gets whatever the filter
 /// before this one says; a lean speaker chat gets only the servers its list names — by default
-/// the Home Assistant server and, when connected, the shared-memory server.
+/// the Home Assistant server and, when connected, the shared-memory server; and a Telegram
+/// group's chat only [`crate::tg_groups::GROUP_SERVERS`].
 pub struct LeanServers {
     pub inner: Option<Arc<dyn McpServerFilter>>,
     pub db: Arc<Database>,
@@ -197,6 +198,13 @@ impl LeanServers {
 
 impl McpServerFilter for LeanServers {
     fn allowed(&self, chat_id: &str) -> Option<Vec<String>> {
+        // A Telegram group's chat first: whatever else would apply, it reaches only the memories
+        // and the board.
+        if let Some(group) =
+            crate::tg_groups::servers_for(&self.db, &self.section.profile_dir, &self.store, chat_id)
+        {
+            return Some(group);
+        }
         let lean = self
             .cwd_of(chat_id)
             .and_then(|cwd| lean_policy(&self.section, chat_id, &cwd));
@@ -217,7 +225,10 @@ impl McpServerFilter for LeanServers {
             .any(|p| {
                 speaker::load_file(&speaker::paths(&self.section.profile_dir, &p.id).policy).lean
             });
-        lean_profile || self.inner.as_ref().is_some_and(|f| f.any())
+        // So does a group chat, which reaches only its own few servers.
+        lean_profile
+            || crate::tg_groups::any_group_chats(&self.section.profile_dir)
+            || self.inner.as_ref().is_some_and(|f| f.any())
     }
 }
 

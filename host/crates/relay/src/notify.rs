@@ -9,8 +9,9 @@
 //!   person's ledger and their Telegram chat decides whether and when it reaches the phone.
 //! - **Away alerts.** While the user is away (AFK) and the line is up, a chat that newly needs
 //!   them (a question, an approval, a plan, a stall) or newly finished a reply they have not read
-//!   gets one line on Telegram. What already needed them when they went away is not repeated, and
-//!   the Telegram chat is left to its own mirror. Settings → Hub turns them off.
+//!   gets one line on Telegram. What already needed them when they went away is not repeated, the
+//!   Telegram chat is left to its own mirror, and a Telegram group's chat is never alerted.
+//!   Settings → Hub turns them off.
 //!
 //! Both go up as `telegram_notify`, which the hub sends as a new message without touching a live
 //! status message, and both are written into the Telegram chat: a line in its transcript, and a
@@ -779,9 +780,17 @@ fn look(
     let summary = (away && (any_alerts || any_approvals) || any_approvals)
         .then(|| rt.attention().ok())
         .flatten();
-    // A failed read is no look at all, not "nothing waits".
+    // A failed read is no look at all, not "nothing waits". A Telegram group's chat is never
+    // alerted: what happens in a group is not the owner's to answer, and it must not ping them.
     let rows = (away && any_alerts)
-        .then(|| summary.as_ref().map(alertable))
+        .then(|| {
+            summary.as_ref().map(|s| {
+                alertable(s)
+                    .into_iter()
+                    .filter(|r| !crate::tg_groups::in_group_area(db, dir, &r.chat_id))
+                    .collect()
+            })
+        })
         .flatten();
     let waiting = any_approvals
         .then(|| {

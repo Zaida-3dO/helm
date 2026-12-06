@@ -42,7 +42,8 @@
 //! continued turn's answer is the one that goes up.
 
 use crate::client::{
-    BoxFut, LineHandle, ServiceOutage, ServiceRecovered, TelegramMessage, TelegramSink,
+    BoxFut, GroupMessage, LineHandle, ServiceOutage, ServiceRecovered, TelegramMessage,
+    TelegramSink,
 };
 use crate::exec::AppExecutor;
 use crate::telegram::{self, ChatFacts, ChatPort, TagPolicy, TELEGRAM_ORIGIN};
@@ -2139,6 +2140,8 @@ pub struct ChatSink {
     /// clears the gate and stands chats down), nor with the quiet watcher's looks (which put a
     /// stood-down chat away). Shared as an `Arc` so the watcher holds the same lock.
     repair_serial: Arc<tokio::sync::Mutex<()>>,
+    /// Each Telegram group's held context and recent turns ([`crate::tg_groups`]).
+    groups: crate::tg_groups::Inbox,
 }
 
 /// A path the worker can be started in: without Windows' verbatim prefix.
@@ -2165,6 +2168,7 @@ impl ChatSink {
             repair: Mutex::new(HashMap::new()),
             waved_off: Mutex::new(HashMap::new()),
             repair_serial: Arc::new(tokio::sync::Mutex::new(())),
+            groups: crate::tg_groups::Inbox::default(),
         }
     }
 
@@ -2517,6 +2521,56 @@ impl TelegramSink for ChatSink {
                 }
             };
             self.watch(&c, &chat, baseline);
+            Ok(())
+        })
+    }
+
+    /// A Telegram group's message, under the same one-at-a-time lock as private messages, so two
+    /// quick messages of a group with no chat yet make one chat. It never says anything back:
+    /// nothing reaches a group unless its chat calls the group tools.
+    fn deliver_group<'a>(&'a self, msg: GroupMessage) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let _turn = self.serial.lock().await;
+            let c = self.ctx(msg.person.as_deref())?;
+            // Stored already (the acknowledgement was lost): nothing more to do.
+            if crate::tg_groups::already_stored(&c.db, &msg.id) {
+                return Ok(());
+            }
+            let now = helm_core::now_ms();
+            let taken =
+                crate::tg_groups::take(&self.groups, &self.profile_dir, &c.profile_id, &msg, now);
+            let (group, text) = match taken {
+                crate::tg_groups::Take::Turn { group, text } => (group, text),
+                crate::tg_groups::Take::Held => return Ok(()),
+                crate::tg_groups::Take::Drop => {
+                    // Settings lists the groups the hub sent that are not set up here.
+                    if let Some(w) = self.exec.wiring() {
+                        w.events
+                            .emit(helm_ipc::AppEvent::new(crate::tg_groups::EVENT));
+                    }
+                    return Ok(());
+                }
+            };
+            let (c2, dir, hub_id) = (c.clone(), self.profile_dir.clone(), msg.id.clone());
+            let g2 = group.clone();
+            tokio::task::spawn_blocking(move || {
+                let p = crate::tg_groups::Placing {
+                    db: &c2.db,
+                    rt: &c2.rt,
+                    ops: &*c2.ops,
+                    handle: &c2.handle,
+                    profile_dir: &dir,
+                    profile_id: &c2.profile_id,
+                    new_chat_model: c2.new_chat_model.clone(),
+                    new_chat_effort: c2.new_chat_effort.clone(),
+                    board_id: c2.board_id.clone(),
+                };
+                crate::tg_groups::place_group(&p, &g2, &hub_id, &text, now)
+            })
+            .await
+            .map_err(|_| "The delivery did not finish.".to_owned())??;
+            self.groups
+                .turn_taken(&c.profile_id, &group.group_id, helm_core::now_ms());
             Ok(())
         })
     }

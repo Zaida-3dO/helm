@@ -13,6 +13,7 @@
 //! | [`speech_beat`] | this PC's own look at the speech server it hosts, said up the line about once a minute |
 //! | [`telegram`] | the telegram origin, the active Telegram chat tag, its rotation and the phone renderer |
 //! | [`sink`] | Telegram messages into the active chat, and the status and answer mirrored back |
+//! | [`tg_groups`] | Telegram groups: their settings, one lean chat per group, what reaches it, and the two tools that speak in the group |
 //! | [`notify`] | Helm speaking first: the `app_telegram_send` tool and alerts while the user is away |
 //! | [`approve`] | approving from Telegram: buttons for permission prompts and plan approvals, off by default |
 //! | [`remote`] | the hub's Remote page: the prompts that wait, and answering them (off by default) |
@@ -63,6 +64,13 @@
 //! `relay_prompts_get` and `relay_prompts_save` ([`channel`]): each channel's prompt for a
 //! profile and its default; blank puts the default back.
 //!
+//! Telegram groups (Settings → Hub → Groups, [`tg_groups`]): `relay_groups_get {profileId?}` →
+//! [`tg_groups::GroupsView`] (the groups, the groups the hub sent that are not set up here, and
+//! each group's chat), `relay_groups_save {profileId?, groups}` (the whole list; one bad entry
+//! refuses all of it) and `relay_groups_reset {profileId?, groupId}` (drop the group's tag, so its
+//! next message starts a new chat). Each answers the view, and every change, a chat's through the
+//! `telegramGroups` settings key included, raises `relay_telegram_groups`.
+//!
 //! Identity and the household (Settings → Hub, the sidebar's profile popover). All of these are
 //! the user's own; no agent tool reaches them, except that a chat may stage a pairing with
 //! `app_stage_settings` ([`setup`]) for the user to approve.
@@ -107,6 +115,7 @@ pub mod speaker_sink;
 pub mod speech_beat;
 pub mod telegram;
 pub mod tg_gate;
+pub mod tg_groups;
 pub mod tg_ledger;
 pub mod voice;
 pub mod voice_heard;
@@ -205,8 +214,9 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     let index = index_line::IndexLine::new(client.handle());
     client.attach_index(Arc::new(index_line::IndexSinkHandle(index.clone())));
     services.insert(index);
-    // A lean speaker chat reaches Helm's MCP client's Home Assistant server alone; every other
-    // chat keeps the filter that was there.
+    // A lean speaker chat reaches Helm's MCP client's Home Assistant server alone, and a
+    // Telegram group's chat only the memories and the board; every other chat keeps the filter
+    // that was there.
     if let (Some(db), Some(store)) = (
         services.get::<helm_core::db::Database>(),
         services.get::<helm_mcp::McpStore>(),
@@ -281,11 +291,12 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 }
 
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
-/// `app_telegram_gate` ([`tg_gate`]), `app_voice_show` ([`voice_show`]) and
-/// `app_stage_settings` ([`setup`]).
+/// `app_telegram_gate` ([`tg_gate`]), `app_telegram_group_send` and `app_telegram_group_react`
+/// ([`tg_groups`]), `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
     tg_gate::register_host_tools(r);
+    tg_groups::register_host_tools(r);
     voice_show::register_host_tools(r);
     setup::register_host_tools(r);
 }
@@ -334,6 +345,9 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("relay_speaker_reset", speaker_reset)
         .blocking("relay_prompts_get", OpClass::Blocking, prompts_get)
         .blocking("relay_prompts_save", OpClass::Blocking, prompts_save)
+        .blocking("relay_groups_get", OpClass::Blocking, groups_get)
+        .blocking("relay_groups_save", OpClass::Blocking, groups_save)
+        .blocking("relay_groups_reset", OpClass::Blocking, groups_reset)
         .async_op("relay_tg_link", tg_link)
         .async_op("relay_tg_status", tg_status)
         .async_op("relay_tg_unlink", tg_unlink)
@@ -594,6 +608,66 @@ fn prompts_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .ok_or_else(|| ApiError::bad_args("Expected text."))?;
     channel::save_override(&profile.dir, &pid, which, text).map_err(ApiError::bad_args)?;
     prompts_get(ctx, args)
+}
+
+fn groups_view(ctx: &OpCtx, args: &Value) -> Result<Value, ApiError> {
+    let profile = ctx.services.need::<Profile>()?;
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let pid = channel_profile(ctx, args)?;
+    to_value(&tg_groups::view(&db, &profile.dir, &pid))
+}
+
+/// `relay_groups_get {profileId?}`: the person's Telegram groups, as Settings shows them.
+fn groups_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    groups_view(ctx, &args)
+}
+
+/// `relay_groups_save {profileId?, groups}`: replace the person's whole list. A group whose mode,
+/// instructions or switch changed takes it at its chat's next worker launch, so an idle worker of
+/// that chat is closed now.
+fn groups_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let groups: Vec<tg_groups::TelegramGroup> = args
+        .get("groups")
+        .cloned()
+        .ok_or_else(|| ApiError::bad_args("Expected groups, the whole list."))
+        .and_then(|g| {
+            serde_json::from_value(g).map_err(|_| {
+                ApiError::bad_args(
+                    "Expected groups: each with groupId, name, mode (mention, listen or capture), instructions and enabled.",
+                )
+            })
+        })?;
+    tg_groups::check(&groups).map_err(ApiError::bad_args)?;
+    let profile = ctx.services.need::<Profile>()?;
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let pid = channel_profile(ctx, &args)?;
+    let path = tg_groups::groups_path(&profile.dir, &pid);
+    let before = tg_groups::load_groups(&path);
+    tg_groups::save_groups(&path, &groups)
+        .map_err(|_| ApiError::internal("The Telegram groups could not be saved."))?;
+    if let Some(rt) = ctx.services.get::<helm_chats::ChatRuntime>() {
+        for chat in tg_groups::changed_chats(&db, &profile.dir, &pid, &before, &groups) {
+            rt.retire(&chat);
+        }
+    }
+    ctx.events.emit(helm_ipc::AppEvent::new(tg_groups::EVENT));
+    groups_view(ctx, &args)
+}
+
+/// `relay_groups_reset {profileId?, groupId}`: drop the group's tag, so its next message starts a
+/// new chat. The old chat stays as it is.
+fn groups_reset(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let group = args
+        .get("groupId")
+        .and_then(Value::as_str)
+        .filter(|g| tg_groups::valid_group_id(g))
+        .ok_or_else(|| ApiError::bad_args("Expected groupId, a group's Telegram id."))?;
+    let profile = ctx.services.need::<Profile>()?;
+    let pid = channel_profile(ctx, &args)?;
+    telegram::save_tag(&tg_groups::tag_path(&profile.dir, &pid, group), None)
+        .map_err(|_| ApiError::internal("The group's chat tag could not be removed."))?;
+    ctx.events.emit(helm_ipc::AppEvent::new(tg_groups::EVENT));
+    groups_view(ctx, &args)
 }
 
 fn voice_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
