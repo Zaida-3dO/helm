@@ -5337,3 +5337,117 @@ async fn a_live_job_holds_a_kept_speaker_chat_through_close_sweep_and_start_over
     );
     assert_eq!(kept_ids(), Vec::<String>::new());
 }
+
+// ------------------------------------------------------------------ Telegram groups
+
+fn group_msg(id: &str, group: &str, n: i64, text: &str, mentioned: bool) -> GroupMessage {
+    GroupMessage {
+        id: id.into(),
+        person: None,
+        group_id: group.into(),
+        group_title: "The team".into(),
+        message_id: n,
+        from: crate::client::GroupSender {
+            id: 42,
+            name: "Sam".into(),
+            username: None,
+        },
+        text: text.into(),
+        sent_at: T0,
+        age_minutes: None,
+        mentioned,
+        reply_to: None,
+    }
+}
+
+/// A group's messages through the real sink: an unmentioned one in mention mode opens nothing;
+/// the mention opens the group's own chat, named for it and in its folder, as a Telegram message
+/// that carries what was said before; the next lands in the same chat, a resend is stored once,
+/// two quick first messages of another group make one chat, and a group that is not set up is
+/// only remembered.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_messages_reach_one_chat_per_group_through_the_sink() {
+    use crate::tg_groups::{self, GroupMode, TelegramGroup};
+    let e = env();
+    let prof = e.dir.path().join("prof");
+    let pid = e.ctx.profile_id.clone();
+    let sink = wired_sink(&e);
+    sink.attach_ops(e.ops.clone());
+    let g = |id: &str, mode: GroupMode| TelegramGroup {
+        group_id: id.into(),
+        name: "Team".into(),
+        mode,
+        instructions: String::new(),
+        enabled: true,
+    };
+    tg_groups::save_groups(
+        &tg_groups::groups_path(&prof, &pid),
+        &[g("-100", GroupMode::Mention), g("-200", GroupMode::Listen)],
+    )
+    .unwrap();
+    let chats_in = |gid: &str| -> Vec<(String, String)> {
+        let folder = plain_path(&tg_groups::folder(&prof, &pid, gid));
+        e.db.snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT c.id, COALESCE(c.title, '') FROM chats c JOIN projects p ON p.id = c.project_id
+                 WHERE p.path = ?1",
+            )?;
+            let rows = st
+                .query_map([&folder], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok::<_, rusqlite::Error>(rows)
+        })
+        .unwrap()
+    };
+
+    sink.deliver_group(group_msg("a", "-100", 1, "lunch at noon?", false))
+        .await
+        .unwrap();
+    assert!(chats_in("-100").is_empty(), "no turn without a mention");
+    sink.deliver_group(group_msg("b", "-100", 2, "@helm_bot what did I miss", true))
+        .await
+        .unwrap();
+    let chats = chats_in("-100");
+    assert_eq!(chats.len(), 1);
+    let (chat, title) = chats[0].clone();
+    assert_eq!(title, "Team · Telegram group");
+    let s = subs(&e.db, &chat);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].1, "telegram", "never typed, never consent");
+    assert!(s[0].4.contains("Sam: lunch at noon?"), "{}", s[0].4);
+    assert!(s[0].4.ends_with("@helm_bot what did I miss"), "{}", s[0].4);
+    sink.deliver_group(group_msg("c", "-100", 3, "@helm_bot thanks", true))
+        .await
+        .unwrap();
+    sink.deliver_group(group_msg("c", "-100", 3, "@helm_bot thanks", true))
+        .await
+        .unwrap();
+    assert_eq!(chats_in("-100").len(), 1, "the same chat");
+    assert_eq!(subs(&e.db, &chat).len(), 2, "a resend is stored once");
+
+    // Two first messages at once: one chat.
+    let (x, y) = tokio::join!(
+        sink.deliver_group(group_msg("d", "-200", 1, "one", false)),
+        sink.deliver_group(group_msg("e", "-200", 2, "two", false)),
+    );
+    x.unwrap();
+    y.unwrap();
+    let chats = chats_in("-200");
+    assert_eq!(chats.len(), 1);
+    assert_eq!(subs(&e.db, &chats[0].0).len(), 2);
+
+    // Not set up here: acknowledged, no chat, and offered in Settings.
+    sink.deliver_group(group_msg("f", "-300", 1, "hello?", true))
+        .await
+        .unwrap();
+    assert!(chats_in("-300").is_empty());
+    let view = tg_groups::view(&e.db, &prof, &pid);
+    assert_eq!(
+        view.seen
+            .iter()
+            .map(|s| s.group_id.as_str())
+            .collect::<Vec<_>>(),
+        ["-300"]
+    );
+    assert_eq!(view.chats.len(), 2);
+}

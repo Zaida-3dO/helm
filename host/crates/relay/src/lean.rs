@@ -486,7 +486,7 @@ mod tests {
             store,
             section: ChannelSection {
                 db: db.clone(),
-                profile_dir,
+                profile_dir: profile_dir.clone(),
             },
         };
         // Chat `c-9` has no row here at all, so it is certainly not a lean speaker chat.
@@ -495,6 +495,27 @@ mod tests {
             servers.any(),
             "the inner filter says one list fits every chat"
         );
+        // A chat in a Telegram group's folder is answered here, before the inner filter: only
+        // the memory and board servers, and with neither set up, none at all.
+        let folder = crate::tg_groups::folder(&profile_dir, "p1", "-100200");
+        let group_chat = db
+            .write(|tx| {
+                helm_chats::store::create_chat(tx, &folder.to_string_lossy(), None, None, 1)
+            })
+            .unwrap();
+        assert_eq!(servers.allowed(&group_chat), Some(vec![]));
+        let alone = LeanServers {
+            inner: None,
+            db: db.clone(),
+            store: servers.store.clone(),
+            section: ChannelSection {
+                db: db.clone(),
+                profile_dir: profile_dir.clone(),
+            },
+        };
+        assert!(!alone.any(), "no group chat yet: one list fits");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(alone.any(), "a group chat narrows its own list");
     }
 
     /// A chat's id rides in the pointer line of a new talk — and only when the rooms match. The
