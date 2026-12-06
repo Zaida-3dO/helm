@@ -69,9 +69,11 @@ pub(crate) fn on_request(
         }
     };
     let dir = tools_dir(&sh.cfg.profile_dir, chat_id);
+    // A chat whose launch kept it to its listed tools (a lean launch with `only_listed`) is
+    // refused every other host tool here, however the worker asks for it.
     let caller = Caller {
         chat_id: chat_id.to_owned(),
-        restricted: None, // no restricted chats yet
+        restricted: sh.spawner.restricted(chat_id),
     };
     let seam = sh.host.get().cloned();
     let id = req.id.clone();

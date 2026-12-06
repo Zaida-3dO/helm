@@ -150,9 +150,14 @@ impl HostTools {
                 crate::spec::MAX_TOOL_NAME_BYTES
             )));
         }
-        // 1. Restricted gate (authoritative, default deny).
+        // 1. Restricted gate (authoritative, default deny). The worker's own hook calls pass: they
+        // are never listed to an agent, and a turn cannot run without them.
         if let Some(allowed) = &caller.restricted {
-            if !allowed.iter().any(|a| a == name) {
+            let worker_own = self
+                .registry
+                .get(name)
+                .is_some_and(|t| t.spec.availability.when == crate::spec::Condition::Worker);
+            if !worker_own && !allowed.iter().any(|a| a == name) {
                 return Err(ToolError::refused(format!(
                     "This chat is restricted and cannot use {name}."
                 )));
@@ -390,6 +395,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 Ok(json!("late"))
             },
+        )
+        .blocking(
+            ToolSpec::read("app_workflow_gate", "The worker's own.", obj())
+                .when(crate::spec::Condition::Worker),
+            |_, _| Ok(json!({"block": false})),
         );
         HostTools::new(Arc::new(r))
     }
@@ -470,6 +480,26 @@ mod tests {
         let r = call(&t, &c, &req("app_nope", json!({}), false)).await;
         assert!(r["error"].as_str().unwrap().contains("restricted"));
         let r = call(&t, &c, &req("app_mcp_tools", json!({}), false)).await;
+        assert_eq!(r["ok"], true);
+        // Whatever name a restricted chat asks for, through `app_mcp_call` or straight: only its
+        // list passes, and the worker's own hook calls, which no agent is ever shown.
+        for (name, passes) in [
+            ("app_read_chat", false),
+            ("app_mcp_call", false),
+            ("app_update_settings", false),
+            ("app_workflow_gate", true),
+        ] {
+            let r = call(&t, &c, &req(name, json!({}), false)).await;
+            assert_eq!(r["ok"], passes, "{name}: {r}");
+            if !passes {
+                assert!(
+                    r["error"].as_str().unwrap().contains("restricted"),
+                    "{name}"
+                );
+            }
+        }
+        // An unrestricted chat is not affected by any of this.
+        let r = call(&t, &me(), &req("app_list_chats", json!({}), false)).await;
         assert_eq!(r["ok"], true);
     }
 

@@ -27,6 +27,10 @@ pub struct LeanLaunch {
     pub system_prompt: String,
     /// The host tools the chat keeps (by name); every other host tool is left out of its list.
     pub host_tools: Vec<String>,
+    /// The chat may call only the host tools in `host_tools`, not just see only those: every
+    /// other one is refused when called, even on demand through `app_mcp_call`. Off, the rest
+    /// stay hidden but callable. The worker's own hook calls are never affected.
+    pub only_listed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -181,6 +185,7 @@ mod tests {
             lean: Some(LeanLaunch {
                 system_prompt: "Lean.".into(),
                 host_tools: vec!["app_telegram_send".into()],
+                only_listed: true,
             }),
         })));
         let extras = list.collect(&ctx());
@@ -197,9 +202,9 @@ mod tests {
         assert_eq!(system_prompt(&extras).as_deref(), Some("one\n\ntwo"));
         assert!(extras.orchestrator_on, "any contributor may mark the chat");
         assert_eq!(
-            extras.lean.map(|l| l.host_tools),
-            Some(vec!["app_telegram_send".to_owned()]),
-            "so may any say the chat runs lean"
+            extras.lean.map(|l| (l.host_tools, l.only_listed)),
+            Some((vec!["app_telegram_send".to_owned()], true)),
+            "so may any say the chat runs lean, and only on its list"
         );
     }
 }

@@ -45,6 +45,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("telegram", Access::Direct),
     ("voice", Access::Direct),
     ("speaker", Access::Direct),
+    ("telegramGroups", Access::Direct),
     ("localOllamaContext", Access::Direct),
     ("localKeepAliveMinutes", Access::Direct),
     ("localServersEnabled", Access::Direct),

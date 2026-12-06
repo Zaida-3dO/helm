@@ -679,6 +679,11 @@ pub fn launch_contributors(
             db.clone(),
             profile_dir.to_path_buf(),
         )));
+        // A Telegram group's chat runs lean and is kept to its group's few tools. The last
+        // contributor to say a chat runs lean wins, so this one comes after the speaker's.
+        c.add(Arc::new(helm_relay::tg_groups::GroupLaunch::new(
+            profile_dir.to_path_buf(),
+        )));
     }
     // The workflow's dispatch and edit gates: a launch variable, only for chats they may act in.
     c.add(Arc::new(helm_workflow::GateLaunch { db: db.clone() }));
@@ -777,6 +782,8 @@ mod host_tool_tests {
             "app_telegram_ask",
             "app_telegram_send",
             "app_telegram_gate",
+            "app_telegram_group_send",
+            "app_telegram_group_react",
             "app_voice_show",
             "app_stage_settings",
             "app_wait_for",
@@ -938,6 +945,22 @@ mod launch_tests {
             prompt.contains("Helm shows your links in a side panel"),
             "the fragment teaches the clickable link forms"
         );
+        assert_eq!(extras.lean, None, "an ordinary chat does not run lean");
+        // A chat in a Telegram group's folder runs lean whatever else the list says, and is kept
+        // to the group tools.
+        let group = dir.join("tg-groups").join("someone").join("g100");
+        let lean = list
+            .collect(&helm_workers::contrib::LaunchCtx {
+                chat_id: "c",
+                cwd: &group.to_string_lossy(),
+            })
+            .lean
+            .expect("a group chat runs lean");
+        assert!(lean.only_listed);
+        assert_eq!(
+            lean.host_tools,
+            ["app_telegram_group_send", "app_telegram_group_react"]
+        );
     }
 }
 
@@ -978,8 +1001,10 @@ mod surface_tests {
     fn a_chats_own_tool_list_stays_small_and_every_description_stays_short() {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
-            ("default", LaunchKeys::default(), 12_000, 53),
-            ("everything on", everything_on(), 13_000, 65),
+            // Two more for the Telegram group tools: never core, found on demand, and the only
+            // tools a group's own chat may call.
+            ("default", LaunchKeys::default(), 12_000, 55),
+            ("everything on", everything_on(), 13_000, 67),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

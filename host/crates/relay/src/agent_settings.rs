@@ -1,5 +1,5 @@
-//! Settings → Hub for chats: the `telegram`, `voice` and `speaker` keys of `app_get_settings` and
-//! `app_update_settings`.
+//! Settings → Hub for chats: the `telegram`, `voice`, `speaker` and `telegramGroups` keys of
+//! `app_get_settings` and `app_update_settings`.
 //!
 //! Each key is the policy file of the person who owns the chat asking: a chat of any person reads
 //! and changes its own person's copy, and Undo goes back to the copy the change came from. A call
@@ -18,6 +18,11 @@
 //! whether approval prompts can be answered from Telegram, whether waiting prompts can be
 //! answered from the hub's Remote page, what sends to the person go through their Telegram chat
 //! first (gate, digest and its time), and the model and effort a new Telegram chat opens with.
+//!
+//! The `telegramGroups` value is `{groups: [...]}`, the person's Telegram groups as Settings →
+//! Hub → Groups saves them ([`crate::tg_groups`]). An update replaces the whole list and goes
+//! through the same check as the Settings page. A group's own chat never reaches this key: it is
+//! kept to its group tools.
 //!
 //! An update names only the fields to change; the merged file goes through the same checks as
 //! the Settings page (`PolicyFile::check` and the effort set), so a bad value refuses the whole
@@ -60,8 +65,8 @@ const TELEGRAM_STAGED: &[StagedPart] = &[
     ),
 ];
 
-/// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. It owns the three
-/// channel keys: `telegram`, `voice` and `speaker`.
+/// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. It owns the
+/// channel keys: `telegram`, `voice`, `speaker` and `telegramGroups`.
 pub fn settings_extension(profile_dir: &std::path::Path) -> std::sync::Arc<dyn SettingsExtension> {
     std::sync::Arc::new(Both::new(profile_dir, None))
 }
@@ -71,6 +76,7 @@ struct Both {
     telegram: TelegramPolicy,
     voice: VoicePolicy,
     speaker: SpeakerPolicy,
+    groups: GroupsPolicy,
 }
 
 impl Both {
@@ -87,6 +93,10 @@ impl Both {
             },
             speaker: SpeakerPolicy {
                 dir: dir.to_path_buf(),
+                profile: profile.clone(),
+            },
+            groups: GroupsPolicy {
+                dir: dir.to_path_buf(),
                 profile,
             },
         }
@@ -96,6 +106,7 @@ impl Both {
         match key {
             VOICE_KEY => &self.voice,
             SPEAKER_KEY => &self.speaker,
+            GROUPS_KEY => &self.groups,
             _ => &self.telegram,
         }
     }
@@ -103,7 +114,7 @@ impl Both {
 
 impl SettingsExtension for Both {
     fn keys(&self) -> Vec<&'static str> {
-        vec![KEY, VOICE_KEY, SPEAKER_KEY]
+        vec![KEY, VOICE_KEY, SPEAKER_KEY, GROUPS_KEY]
     }
     fn describe(&self, key: &str) -> Option<Value> {
         self.owner(key).describe(key)
@@ -757,6 +768,129 @@ fn speaker_io_err(e: std::io::Error) -> String {
     format!("The speaker policy could not be saved: {e}")
 }
 
+// ---- the Telegram groups -------------------------------------------------------------------
+
+pub const GROUPS_KEY: &str = "telegramGroups";
+
+pub struct GroupsPolicy {
+    dir: PathBuf,
+    /// Whose groups: a profile id, or `None` for the home person's.
+    profile: Option<String>,
+}
+
+fn groups_json(groups: &[crate::tg_groups::TelegramGroup]) -> Value {
+    json!({ "groups": groups })
+}
+
+/// The list in a value, or a sentence naming what is wrong with it.
+fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, String> {
+    let list = v.get("groups").filter(|_| v.is_object()).ok_or_else(|| {
+        format!(
+            "{GROUPS_KEY} must be {{groups: [...]}}, the whole list (see options.{GROUPS_KEY})."
+        )
+    })?;
+    serde_json::from_value(list.clone()).map_err(|e| {
+        format!(
+            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen or capture), instructions and enabled: {e}"
+        )
+    })
+}
+
+fn groups_options() -> Value {
+    json!({
+        "type": "object",
+        "about": "Settings > Hub > Groups: the Telegram groups the hub's bot takes part in for this person, each answered by one chat of its own. Send the whole list; it replaces the one saved. A change to a group's mode or instructions applies from its chat's next start.",
+        "default": groups_json(&[]),
+        "merge": false,
+        "fields": {
+            "groups": {"type": "array", "max": crate::tg_groups::MAX_GROUPS, "items": {
+                "groupId": {"type": "string", "rule": "the group's Telegram id: a minus sign and digits, once in the list"},
+                "name": {"type": "string", "rule": "1 to 40 characters on one line"},
+                "mode": {"type": "enum", "allowed": ["mention", "listen", "capture"], "about": "mention: answers only when someone mentions the bot or replies to it; listen: reads everything and speaks when addressed or useful; capture: reads everything, records what it should and acknowledges with a reaction."},
+                "instructions": {"type": "string", "rule": "at most 8000 characters", "about": "The owner's instructions for the group's chat."},
+                "enabled": {"type": "boolean", "about": "Off: the group's messages are dropped."},
+            }},
+        },
+    })
+}
+
+impl GroupsPolicy {
+    fn path(&self, tx: &Transaction<'_>) -> Option<PathBuf> {
+        if let Some(who) = &self.profile {
+            return Some(crate::tg_groups::groups_path(&self.dir, who));
+        }
+        helm_profiles::store::home(tx)
+            .ok()
+            .flatten()
+            .map(|h| crate::tg_groups::groups_path(&self.dir, &h.id))
+    }
+
+    /// Check `value`, and store it when `store` is set; answers the list before and after.
+    fn put(
+        &self,
+        tx: &Transaction<'_>,
+        value: &Value,
+        store: bool,
+    ) -> Result<(Value, Value), String> {
+        let path = self.path(tx).ok_or("Helm has no home profile yet.")?;
+        let before = groups_json(&crate::tg_groups::load_groups(&path));
+        let groups = groups_from_json(value)?;
+        crate::tg_groups::check(&groups)?;
+        if store {
+            crate::tg_groups::save_groups(&path, &groups)
+                .map_err(|e| format!("The Telegram groups could not be saved: {e}"))?;
+        }
+        Ok((before, groups_json(&groups)))
+    }
+}
+
+impl SettingsExtension for GroupsPolicy {
+    fn staged_parts(&self, _key: &str) -> &'static [StagedPart] {
+        &[]
+    }
+
+    fn keys(&self) -> Vec<&'static str> {
+        vec![GROUPS_KEY]
+    }
+
+    fn describe(&self, key: &str) -> Option<Value> {
+        (key == GROUPS_KEY).then(groups_options)
+    }
+
+    fn read(&self, tx: &Transaction<'_>, _key: &str) -> Value {
+        match self.path(tx) {
+            Some(p) => groups_json(&crate::tg_groups::load_groups(&p)),
+            None => groups_json(&[]),
+        }
+    }
+
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        _key: &str,
+        value: &Value,
+    ) -> Result<(Value, Value), String> {
+        self.put(tx, value, true)
+    }
+
+    fn check_approved(
+        &self,
+        tx: &Transaction<'_>,
+        _key: &str,
+        value: &Value,
+    ) -> Result<(Value, Value), String> {
+        self.put(tx, value, false)
+    }
+
+    fn restore(&self, tx: &Transaction<'_>, _key: &str, value: &Value) -> Result<(), String> {
+        self.put(tx, value, true).map(|_| ())
+    }
+
+    fn changed_event(&self, _key: &str) -> AppEvent {
+        AppEvent::new(crate::tg_groups::EVENT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -986,7 +1120,7 @@ mod tests {
         };
         // One registration owns both keys, and each goes to its own policy.
         let both = settings_extension(&e.dir.path().join("prof"));
-        assert_eq!(both.keys(), vec![KEY, VOICE_KEY, SPEAKER_KEY]);
+        assert_eq!(both.keys(), vec![KEY, VOICE_KEY, SPEAKER_KEY, GROUPS_KEY]);
         assert!(both.describe(VOICE_KEY).is_some() && both.describe(KEY).is_some());
         assert!(both.describe(SPEAKER_KEY).is_some());
         assert!(both.describe("theme").is_none());
@@ -1060,6 +1194,62 @@ mod tests {
         assert_eq!(read()["model"], json!(""));
         voice_ext_restore(&e, &voice_ext, &after);
         assert_eq!(read()["model"], json!("claude-sonnet-5-5"));
+    }
+
+    /// A chat replaces the whole list of Telegram groups itself, checked as Settings checks it,
+    /// and Undo puts the list back. Nothing about it needs the user's click.
+    #[test]
+    fn a_chat_sets_the_telegram_groups_and_undo_puts_them_back() {
+        let e = env();
+        let prof = e.dir.path().join("prof");
+        let ext = GroupsPolicy {
+            dir: prof.clone(),
+            profile: Some("p1".into()),
+        };
+        let apply = |v: Value| {
+            e.db.write(|tx| Ok::<_, rusqlite::Error>(ext.apply(tx, GROUPS_KEY, &v)))
+                .unwrap()
+        };
+        let read = || {
+            e.db.snapshot(|tx| Ok::<_, rusqlite::Error>(ext.read(tx, GROUPS_KEY)))
+                .unwrap()
+        };
+        let both = settings_extension(&prof);
+        assert!(both.staged_parts(GROUPS_KEY).is_empty());
+        assert_eq!(both.changed_event(GROUPS_KEY).kind, crate::tg_groups::EVENT);
+        assert!(both.describe(GROUPS_KEY).is_some());
+        assert_eq!(read(), json!({"groups": []}));
+        let one = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "mention",
+                                     "instructions": "Be brief.", "enabled": true}]});
+        let (before, after) = apply(one.clone()).unwrap();
+        assert_eq!(before, json!({"groups": []}));
+        assert_eq!(after, one);
+        assert_eq!(read(), one);
+        // A bad list stores nothing: each refusal names what is wrong.
+        for (bad, says) in [
+            (
+                json!({"groups": [{"groupId": "100", "name": "T", "mode": "listen"}]}),
+                "groupId",
+            ),
+            (
+                json!({"groups": [{"groupId": "-1", "name": "T", "mode": "shout"}]}),
+                "mode",
+            ),
+            (
+                json!({"groups": [{"groupId": "-1", "name": "", "mode": "listen"}]}),
+                "name",
+            ),
+            (json!([]), "whole list"),
+        ] {
+            let err = apply(bad.clone()).unwrap_err();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+        assert_eq!(read(), one);
+        // Undo: the list before the change comes back.
+        e.db.write(|tx| Ok::<_, rusqlite::Error>(ext.restore(tx, GROUPS_KEY, &before)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read(), json!({"groups": []}));
     }
 
     fn voice_ext_restore(e: &Env, ext: &VoicePolicy, v: &Value) {

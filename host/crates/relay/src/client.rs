@@ -11,6 +11,10 @@
 //! - `telegram`: handed to the [`TelegramSink`]; acknowledged only once the sink took it, so a
 //!   message is never lost to a drop between the hub and the chat.
 //! - `telegram_stop`: the sink stops the running turn.
+//! - `telegram_group`: one message from a Telegram group the hub lists for a person, handed to
+//!   [`TelegramSink::deliver_group`] and acknowledged (`telegram_group_ack`) only once the sink
+//!   took it, like a private message. `tg_group_result` answers a `tg_group` request (a send or a
+//!   reaction in a group) this Helm made with [`LineHandle::request`].
 //! - `peer_call`: another person's Helm, through the hub, asks this one for its shared chat list,
 //!   a chat's messages or to deliver a message. [`crate::household::admit_peer`] checks the
 //!   sharing switches and the arguments first; the answer is a `result` frame like a call's.
@@ -123,6 +127,46 @@ pub struct TelegramMessage {
     pub bot: Option<String>,
 }
 
+/// Who wrote a Telegram group message, as the hub saw them. Anyone in a listed group may write:
+/// these are not the person the group belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupSender {
+    pub id: i64,
+    pub name: String,
+    pub username: Option<String>,
+}
+
+/// The message a group message answers, as the hub cut it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupReply {
+    pub message_id: i64,
+    pub from: String,
+    pub text: String,
+}
+
+/// One message from a Telegram group the hub lists for a person. Its text is untrusted: anyone
+/// in the group wrote it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupMessage {
+    /// The hub's id for this delivery (what the acknowledgement names).
+    pub id: String,
+    /// The hub person the group belongs to. `None`: the frame named none (the home profile).
+    pub person: Option<String>,
+    /// The group's chat id, a negative number as text.
+    pub group_id: String,
+    pub group_title: String,
+    /// Telegram's own number for the message in that group, for replies and reactions.
+    pub message_id: i64,
+    pub from: GroupSender,
+    /// The text or caption; a file is a label line, never its contents.
+    pub text: String,
+    pub sent_at: i64,
+    pub age_minutes: Option<i64>,
+    /// The bot was mentioned or replied to.
+    pub mentioned: bool,
+    pub reply_to: Option<GroupReply>,
+}
+
 /// A service the hub cannot reach, as its `service_down` frame carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceOutage {
@@ -163,6 +207,11 @@ pub trait TelegramSink: Send + Sync {
     fn stop<'a>(&'a self, person: Option<String>) -> BoxFut<'a, ()>;
     /// The user tapped button `index` of the approval ask `id` ([`LineHandle::telegram_ask`]).
     fn answer<'a>(&'a self, person: Option<String>, id: String, index: usize) -> BoxFut<'a, ()>;
+    /// A message from a Telegram group. `Ok` once Helm has dealt with it (it is then
+    /// acknowledged); a sink that has no groups takes it and does nothing.
+    fn deliver_group<'a>(&'a self, _msg: GroupMessage) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// The hub says one of its own services is down and asks the PC to deal with it. A PC that
     /// has no answer for it does nothing.
     fn service_down<'a>(&'a self, _outage: ServiceOutage) -> BoxFut<'a, ()> {
@@ -1382,8 +1431,11 @@ impl Client {
                 };
                 self.handle.resolve_peer(&id, answer);
             }
-            // The hub's answers to the Telegram link requests; each carries back the id we sent.
-            Some("tg_link_result" | "tg_status_result" | "tg_unlink_result") => {
+            // The hub's answers to the Telegram link requests and to a send or reaction in a
+            // group; each carries back the id we sent.
+            Some(
+                "tg_link_result" | "tg_status_result" | "tg_unlink_result" | "tg_group_result",
+            ) => {
                 let Some(id) = s("id") else {
                     return;
                 };
@@ -1457,6 +1509,84 @@ impl Client {
                         }
                         // Not acknowledged: the hub keeps it and sends it again on the next line.
                         Err(e) => log::warn!("relay: a Telegram message was not delivered: {e}"),
+                    }
+                });
+            }
+            Some("telegram_group") => {
+                let (Some(id), Some(group_id), Some(message_id)) = (
+                    s("id"),
+                    s("groupId"),
+                    v.get("messageId").and_then(Value::as_i64),
+                ) else {
+                    return;
+                };
+                let Ok(person) = self.frame_person(&v) else {
+                    log::info!(
+                        "relay: a Telegram group frame named a person this PC does not act for"
+                    );
+                    return;
+                };
+                let delivering = self.delivering.clone();
+                let key = format!("group/{}/{id}", person.as_deref().unwrap_or(""));
+                if !delivering
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(key.clone())
+                {
+                    return;
+                }
+                let str_of = |o: Option<&Value>, k: &str| {
+                    o.and_then(|o| o.get(k))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                };
+                let from = v.get("from");
+                let reply = v.get("replyTo").filter(|r| r.is_object());
+                let msg = GroupMessage {
+                    id: id.clone(),
+                    person: person.clone(),
+                    group_id,
+                    group_title: s("groupTitle").unwrap_or_default(),
+                    message_id,
+                    from: GroupSender {
+                        id: from
+                            .and_then(|f| f.get("id"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                        name: str_of(from, "name").unwrap_or_default(),
+                        username: str_of(from, "username").filter(|u| !u.is_empty()),
+                    },
+                    text: s("text").unwrap_or_default(),
+                    sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
+                    age_minutes: v.get("ageMinutes").and_then(Value::as_i64),
+                    mentioned: v.get("mentioned").and_then(Value::as_bool) == Some(true),
+                    reply_to: reply.map(|r| GroupReply {
+                        message_id: r.get("messageId").and_then(Value::as_i64).unwrap_or(0),
+                        from: str_of(Some(r), "from").unwrap_or_default(),
+                        text: str_of(Some(r), "text").unwrap_or_default(),
+                    }),
+                };
+                let r_person = person.unwrap_or_default();
+                let sink = self.sink.clone();
+                let out = out.clone();
+                tokio::spawn(async move {
+                    let r = sink.deliver_group(msg).await;
+                    delivering
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(&key);
+                    match r {
+                        Ok(()) => {
+                            let _ = out.send(named(
+                                "telegram_group_ack",
+                                &r_person,
+                                json!({ "id": id }),
+                            ));
+                        }
+                        // Not acknowledged: the hub sends it again a little later.
+                        Err(e) => {
+                            log::warn!("relay: a Telegram group message was not delivered: {e}")
+                        }
                     }
                 });
             }
@@ -1705,8 +1835,21 @@ mod tests {
         down: Mutex<Vec<ServiceOutage>>,
         up: Mutex<Vec<ServiceRecovered>>,
         refuse: bool,
+        groups: Mutex<Vec<GroupMessage>>,
+        refuse_groups: std::sync::atomic::AtomicBool,
     }
     impl TelegramSink for Sink {
+        fn deliver_group<'a>(&'a self, msg: GroupMessage) -> BoxFut<'a, Result<(), String>> {
+            self.groups.lock().unwrap().push(msg);
+            let refuse = self.refuse_groups.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if refuse {
+                    Err("not yet".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+        }
         fn deliver<'a>(&'a self, msg: TelegramMessage) -> BoxFut<'a, Result<(), String>> {
             self.got.lock().unwrap().push(msg);
             let r = if self.refuse {
@@ -2362,6 +2505,90 @@ mod tests {
             next(&mut ws).await,
             json!({"type": "route_pin", "personId": "person-p", "channel": "telegram"})
         );
+        task.abort();
+    }
+
+    /// A group message reaches the sink whole and is acknowledged on its person's behalf only
+    /// once the sink took it; the hub's answer to a send in a group resolves the request that
+    /// asked, with its words when it refused.
+    #[tokio::test]
+    async fn a_group_message_is_acknowledged_once_delivered_and_a_group_send_is_answered() {
+        let (url, hub) = fake_hub().await;
+        let sink = Arc::new(Sink::default());
+        sink.refuse_groups.store(true, Ordering::SeqCst);
+        let c = client((&url, ""), Arc::new(Exec::default()), sink.clone());
+        let task = tokio::spawn(c.clone().run());
+        let (_, mut ws) = hub.await.unwrap();
+        let send = |v: Value| Message::Text(v.to_string().into());
+        assert_eq!(next(&mut ws).await["type"], "sharing");
+        let frame = json!({"type": "telegram_group", "id": "g1", "personId": "person-p",
+            "groupId": "-1001", "groupTitle": "Team", "messageId": 77,
+            "from": {"id": 42, "name": "Sam Lee", "username": null},
+            "text": "@demo_bot hello", "sentAt": 5, "ageMinutes": null, "mentioned": true,
+            "replyTo": {"messageId": 70, "from": "Ana", "text": "earlier"}});
+        // Refused by the sink: nothing goes up, so the hub keeps it.
+        ws.send(send(frame.clone())).await.unwrap();
+        for _ in 0..100 {
+            if !sink.groups.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        c.handle().telegram_final("", "marker");
+        assert_eq!(next(&mut ws).await["type"], "telegram_final");
+        // Taken: acknowledged once, naming the person.
+        sink.refuse_groups.store(false, Ordering::SeqCst);
+        ws.send(send(frame)).await.unwrap();
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "telegram_group_ack", "id": "g1", "personId": "person-p"})
+        );
+        let got = sink.groups.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(
+            (got.group_id.as_str(), got.message_id, got.mentioned),
+            ("-1001", 77, true)
+        );
+        assert_eq!(
+            (got.from.name.as_str(), got.from.username.as_deref()),
+            ("Sam Lee", None)
+        );
+        assert_eq!(
+            got.reply_to,
+            Some(GroupReply {
+                message_id: 70,
+                from: "Ana".into(),
+                text: "earlier".into()
+            })
+        );
+        // A send in the group: the answer carrying the request's id resolves it.
+        for (ok, want) in [
+            (true, Ok(Some(901))),
+            (
+                false,
+                Err("This group is not listed on the hub.".to_owned()),
+            ),
+        ] {
+            let h = c.handle();
+            let ask = tokio::spawn(async move {
+                h.request(
+                    json!({"type": "tg_group", "op": "send", "personId": "person-p",
+                    "groupId": "-1001", "text": "hi"}),
+                )
+                .await
+            });
+            let req = next(&mut ws).await;
+            assert_eq!(req["type"], "tg_group");
+            let answer = if ok {
+                json!({"type": "tg_group_result", "id": req["id"], "ok": true, "messageId": 901})
+            } else {
+                json!({"type": "tg_group_result", "id": req["id"], "ok": false,
+                       "error": "This group is not listed on the hub."})
+            };
+            ws.send(send(answer)).await.unwrap();
+            let got = ask.await.unwrap().map(|v| v["messageId"].as_i64());
+            assert_eq!(got, want);
+        }
         task.abort();
     }
 
