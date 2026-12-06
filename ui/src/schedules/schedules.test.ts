@@ -24,6 +24,7 @@ import {
   timingText,
   timingToDraft,
   toLocalInput,
+  withKind,
 } from './model.ts';
 import { ScheduleStore } from './store.ts';
 
@@ -42,6 +43,18 @@ test('timings read in plain words', () => {
   assert.equal(daysText([2, 0]), 'Mon, Wed');
   assert.equal(timingText({ kind: 'weekly', hour: 12, minute: 5, days: [0, 1, 2, 3, 4, 5, 6] }), 'At 12:05, every day');
   assert.match(timingText({ kind: 'once', at: NOW }), /^Once, /);
+  for (const [days, text] of [
+    [[1], '1st'],
+    [[15, 1], '1st and 15th'],
+    [[31, 2, 22], '2nd, 22nd and 31st'],
+    [[11, 12, 13, 23], '11th, 12th, 13th and 23rd'],
+  ] as const) {
+    assert.equal(timingText({ kind: 'monthly', hour: 10, minute: 0, days: [...days] }), `At 10:00 on the ${text} of each month`);
+  }
+  const at2200 = new Date(2026, 9, 19, 22, 0, 0).getTime();
+  assert.equal(timingText({ kind: 'interval', seconds: 4 * 86_400, startAt: at2200 }), 'Every 4 days at 22:00');
+  assert.equal(timingText({ kind: 'interval', seconds: 86_400, startAt: at2200 }), 'Every day at 22:00');
+  assert.equal(timingText({ kind: 'interval', seconds: 7200, startAt: at2200 }), 'Every 2 hours');
 });
 
 test('the editor defaults are 30 minutes, 09:00 on weekdays, and an hour from now', () => {
@@ -68,6 +81,57 @@ test('fields become a timing, and a timing becomes the same fields', () => {
   const once = draftToTiming({ ...defaultDraft(NOW), kind: 'once' }, NOW);
   assert.equal(once.ok && once.value.kind === 'once' && once.value.at, NOW + 3_600_000);
   assert.equal(toLocalInput(NOW + 3_600_000), '2026-10-19T10:00');
+});
+
+test('monthly and every-N-days fields round-trip and refuse what cannot run', () => {
+  const base = defaultDraft(NOW);
+  // Monthly: "15, 1" is sorted, and reads back the same way.
+  const monthly = draftToTiming({ ...base, kind: 'monthly', at: '10:00', monthDays: '15, 1' }, NOW);
+  assert.deepEqual(monthly, { ok: true, value: { kind: 'monthly', hour: 10, minute: 0, days: [1, 15] } });
+  if (monthly.ok) {
+    const back = timingToDraft(monthly.value, NOW);
+    assert.deepEqual([back.kind, back.at, back.monthDays], ['monthly', '10:00', '1, 15']);
+    assert.deepEqual(draftToTiming(back, NOW), monthly);
+  }
+  for (const [monthDays, problem] of [
+    ['0', /between 1 and 31/],
+    ['32', /between 1 and 31/],
+    ['1, x', /between 1 and 31/],
+    ['1,1', /once/],
+    ['', /days of the month/],
+    ['  ,', /days of the month/],
+  ] as const) {
+    const r = draftToTiming({ ...base, kind: 'monthly', monthDays }, NOW);
+    assert.equal(r.ok, false, monthDays);
+    if (!r.ok) assert.match(r.error, problem, monthDays);
+  }
+  assert.equal(draftToTiming({ ...base, kind: 'monthly', at: '24:00' }, NOW).ok, false);
+  assert.equal(draftToTiming({ ...base, kind: 'monthly', monthDays: '29, 30, 31' }, NOW).ok, true);
+
+  // Every N days: the first run is the next local occurrence of the time.
+  const days = draftToTiming({ ...base, kind: 'days', everyDays: '4', at: '22:00' }, NOW);
+  const at2200 = new Date(2026, 9, 19, 22, 0, 0).getTime();
+  assert.deepEqual(days, { ok: true, value: { kind: 'interval', seconds: 4 * 86_400, startAt: at2200 } });
+  // A time already gone today starts tomorrow.
+  const early = draftToTiming({ ...base, kind: 'days', everyDays: '1', at: '08:30' }, NOW);
+  assert.deepEqual(early, { ok: true, value: { kind: 'interval', seconds: 86_400, startAt: new Date(2026, 9, 20, 8, 30, 0).getTime() } });
+  // An existing schedule reads back into the same fields, and unchanged fields give the same
+  // timing even when its start is long past; a new N or time starts over from the next time.
+  const old = { kind: 'interval' as const, seconds: 4 * 86_400, startAt: new Date(2026, 8, 1, 22, 0, 0).getTime() };
+  const draft = timingToDraft(old, NOW);
+  assert.deepEqual([draft.kind, draft.everyDays, draft.at], ['days', '4', '22:00']);
+  assert.deepEqual(draftToTiming(draft, NOW), { ok: true, value: old });
+  assert.deepEqual(draftToTiming({ ...draft, everyDays: '3' }, NOW), { ok: true, value: { kind: 'interval', seconds: 3 * 86_400, startAt: at2200 } });
+  assert.deepEqual(draftToTiming({ ...draft, at: '07:00' }, NOW), { ok: true, value: { kind: 'interval', seconds: 4 * 86_400, startAt: new Date(2026, 9, 20, 7, 0, 0).getTime() } });
+  // An interval of whole days with no start, or of other lengths, is still "every N minutes".
+  assert.equal(timingToDraft({ kind: 'interval', seconds: 86_400 }, NOW).kind, 'interval');
+  assert.equal(timingToDraft({ kind: 'interval', seconds: 7200, startAt: at2200 }, NOW).kind, 'interval');
+  // Leaving "every N days" drops its start, so it cannot leak into a minutes interval.
+  assert.equal(withKind(draft, 'interval').startAt, null);
+  assert.equal(withKind(draft, 'days').startAt, draft.startAt);
+  for (const everyDays of ['0', '366', '', '1.5', 'x']) {
+    assert.equal(draftToTiming({ ...base, kind: 'days', everyDays }, NOW).ok, false, everyDays);
+  }
 });
 
 test('bad fields name what to fix', () => {

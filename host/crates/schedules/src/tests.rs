@@ -461,20 +461,32 @@ impl Zone for Switch {
 }
 
 #[test]
-fn a_weekly_schedule_follows_a_clock_change() {
-    let (_d, db) = temp();
-    let c = chat(&db);
+fn a_weekly_or_monthly_schedule_follows_a_clock_change() {
+    // T0 is the 15th, so both of these are next due at 12:00 the same day.
     let weekly = Timing::Weekly {
         hour: 12,
         minute: 0,
         days: vec![0, 1, 2, 3, 4, 5, 6],
     };
+    let monthly = Timing::Monthly {
+        hour: 12,
+        minute: 0,
+        days: vec![15],
+    };
+    for timing in [weekly, monthly] {
+        let (_d, db) = temp();
+        let c = chat(&db);
+        follows_a_clock_change(&db, &c, timing);
+    }
+}
+
+fn follows_a_clock_change(db: &Database, c: &str, timing: Timing) {
     // Created in winter time (+0). Daylight-saving starts a few hours from now (+1h).
     let now = T0;
     let flip = now + 3 * 3_600_000;
     let before = Switch(i64::MAX);
     let s = db
-        .write(|tx| store::create(tx, &before, now, new("w", &c, weekly)))
+        .write(|tx| store::create(tx, &before, now, new("w", c, timing)))
         .unwrap();
     let old_next = s.next_run_at.unwrap();
     assert_eq!(
@@ -495,13 +507,13 @@ fn a_weekly_schedule_follows_a_clock_change() {
             .unwrap(),
         1
     );
-    let moved = get(&db, &s.id).next_run_at.unwrap();
+    let moved = get(db, &s.id).next_run_at.unwrap();
     assert_eq!(
         moved % 86_400_000,
         11 * 3_600_000,
         "12:00 at +1 is 11:00 UTC"
     );
-    // Intervals are never re-timed by the clock.
+    // Once moved, it stays put.
     assert_eq!(
         db.write(|tx| store::refresh_calendar(tx, &after, now))
             .unwrap(),

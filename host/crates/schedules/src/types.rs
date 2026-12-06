@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// When a schedule fires. Times are Unix milliseconds; weekdays count from Monday = 0.
+/// When a schedule fires. Times are Unix milliseconds; weekdays count from Monday = 0 and days of
+/// the month from 1.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Timing {
@@ -23,6 +24,9 @@ pub enum Timing {
     },
     /// At a local time of day on chosen weekdays.
     Weekly { hour: u8, minute: u8, days: Vec<u8> },
+    /// At a local time of day on chosen days of the month (1 to 31). In a month too short for a
+    /// chosen day, that day is the month's last day.
+    Monthly { hour: u8, minute: u8, days: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

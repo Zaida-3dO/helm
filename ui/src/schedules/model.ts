@@ -1,6 +1,6 @@
 // Pure helpers for the Schedules pane: describing a timing in words, turning the editor's fields
 // into a Timing (and back), and the relative "next run" text. Times are Unix milliseconds; weekdays
-// count from Monday = 0, as the host does.
+// count from Monday = 0 and days of the month from 1, as the host does.
 
 import type { Definition, Reminder, Schedule, ScheduleKind, Timing } from './api.ts';
 
@@ -28,6 +28,20 @@ export function intervalText(seconds: number): string {
   return `Every ${plural(seconds, 'second', 'seconds')}`;
 }
 
+/** 1 to "1st", 22 to "22nd", 13 to "13th". */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th';
+  return `${n}${suffix}`;
+}
+
+/** "1st", "1st and 15th", "1st, 15th and 31st". */
+export function monthDaysText(days: number[]): string {
+  const words = [...days].sort((a, b) => a - b).map(ordinal);
+  if (words.length <= 1) return words.join('');
+  return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+}
+
 export function daysText(days: number[]): string {
   const sorted = [...days].sort((a, b) => a - b);
   if (sorted.length === 7) return 'every day';
@@ -46,10 +60,18 @@ export function timingText(t: Timing): string {
     case 'once':
       return `Once, ${dateTimeText(t.at)}`;
     case 'interval':
-      return intervalText(t.seconds);
+      return t.startAt != null && t.seconds % 86_400 === 0 ? `${intervalText(t.seconds)} at ${clockOf(t.startAt)}` : intervalText(t.seconds);
     case 'weekly':
       return `At ${clock(t.hour, t.minute)}, ${daysText(t.days)}`;
+    case 'monthly':
+      return `At ${clock(t.hour, t.minute)} on the ${monthDaysText(t.days)} of each month`;
   }
+}
+
+/** The local time of day of an instant, as HH:mm. */
+export function clockOf(ms: number): string {
+  const d = new Date(ms);
+  return clock(d.getHours(), d.getMinutes());
 }
 
 /** "in 25 min", "in 2h 5m", "in 3d 4h", "now". */
@@ -123,7 +145,7 @@ export function reminderText(r: Pick<Reminder, 'title' | 'message'>): string {
 
 // The editor's fields.
 
-export type Kind = 'once' | 'interval' | 'weekly';
+export type Kind = 'once' | 'interval' | 'days' | 'weekly' | 'monthly';
 
 export interface Draft {
   kind: Kind;
@@ -134,8 +156,14 @@ export interface Draft {
   /** `time` text: HH:mm. */
   at: string;
   days: boolean[];
-  /** An interval's first run, when it has one; the editor has no field for it, so editing keeps it. */
+  /** The days of the month a monthly schedule runs on, e.g. "1, 15". */
+  monthDays: string;
+  /** Days between runs of an "every N days" schedule. */
+  everyDays: string;
+  /** An interval's first run, when it has one; editing keeps it while it still fits the fields. */
   startAt: number | null;
+  /** The `everyDays` that `startAt` was read with, so a start in the past is kept only while it still fits. */
+  startEvery: string;
 }
 
 /** A `datetime-local` value for an instant, in the machine's local time. */
@@ -144,9 +172,9 @@ export function toLocalInput(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** Defaults when a kind is picked: one-time = an hour from now, every 30 minutes, 09:00 Monday to Friday. */
+/** Defaults when a kind is picked: one-time = an hour from now, every 30 minutes, 09:00 Monday to Friday, the 1st of the month, every 2 days. */
 export function defaultDraft(now: number): Draft {
-  return { kind: 'interval', onceAt: toLocalInput(now + 3_600_000), everyMinutes: '30', at: '09:00', days: [true, true, true, true, true, false, false], startAt: null };
+  return { kind: 'interval', onceAt: toLocalInput(now + 3_600_000), everyMinutes: '30', at: '09:00', days: [true, true, true, true, true, false, false], monthDays: '1', everyDays: '2', startAt: null, startEvery: '' };
 }
 
 export function timingToDraft(t: Timing, now: number): Draft {
@@ -155,10 +183,41 @@ export function timingToDraft(t: Timing, now: number): Draft {
     case 'once':
       return { ...d, kind: 'once', onceAt: toLocalInput(t.at) };
     case 'interval':
+      if (t.startAt != null && t.seconds % 86_400 === 0) {
+        const everyDays = String(t.seconds / 86_400);
+        return { ...d, kind: 'days', everyDays, at: clockOf(t.startAt), startAt: t.startAt, startEvery: everyDays };
+      }
       return { ...d, kind: 'interval', everyMinutes: String(Math.round((t.seconds / 60) * 1000) / 1000), startAt: t.startAt ?? null };
     case 'weekly':
       return { ...d, kind: 'weekly', at: clock(t.hour, t.minute), days: DAY_LABELS.map((_, i) => t.days.includes(i)) };
+    case 'monthly':
+      return { ...d, kind: 'monthly', at: clock(t.hour, t.minute), monthDays: [...t.days].sort((a, b) => a - b).join(', ') };
   }
+}
+
+/** The draft with another kind picked. A start that belongs to an "every N days" schedule does not carry over. */
+export function withKind(d: Draft, kind: Kind): Draft {
+  return { ...d, kind, startAt: d.kind === 'days' && kind !== 'days' ? null : d.startAt };
+}
+
+/** The first moment after `now` that the local clock reads `time` (HH:mm), or null for a bad time. */
+export function nextLocalTime(time: string, now: number): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  const at = new Date(now);
+  at.setHours(Number(m[1]), Number(m[2]), 0, 0);
+  if (at.getTime() <= now) at.setDate(at.getDate() + 1);
+  return at.getTime();
+}
+
+/** The days of the month in a text such as "1, 15", or a plain sentence about what is wrong. */
+export function parseMonthDays(text: string): Parsed<number[]> {
+  const parts = text.split(/[\s,]+/).filter(Boolean);
+  if (parts.length === 0) return { ok: false, error: 'Enter the days of the month, such as 1, 15.' };
+  const days = parts.map((p) => (/^\d{1,2}$/.test(p) ? Number(p) : NaN));
+  if (days.some((n) => !(n >= 1 && n <= 31))) return { ok: false, error: 'Pick days of the month between 1 and 31.' };
+  if (new Set(days).size !== days.length) return { ok: false, error: 'Each day can be picked once.' };
+  return { ok: true, value: [...days].sort((a, b) => a - b) };
 }
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -177,6 +236,22 @@ export function draftToTiming(d: Draft, now: number): Parsed<Timing> {
       const seconds = Math.round(minutes * 60);
       if (seconds < MIN_INTERVAL_SECONDS || seconds > MAX_INTERVAL_SECONDS) return { ok: false, error: 'Repeat between every 1 minute and every 525,600 minutes.' };
       return { ok: true, value: d.startAt === null ? { kind: 'interval', seconds } : { kind: 'interval', seconds, startAt: d.startAt } };
+    }
+    case 'days': {
+      if (!/^\d{1,3}$/.test(d.everyDays.trim())) return { ok: false, error: 'Enter how many days between runs.' };
+      const n = Number(d.everyDays);
+      if (n < 1 || n > 365) return { ok: false, error: 'Repeat between every 1 day and every 365 days.' };
+      const first = nextLocalTime(d.at, now);
+      if (first === null) return { ok: false, error: 'Pick a time of day.' };
+      const keep = d.startAt !== null && clockOf(d.startAt) === d.at && (d.startAt > now || d.everyDays === d.startEvery);
+      return { ok: true, value: { kind: 'interval', seconds: n * 86_400, startAt: keep && d.startAt !== null ? d.startAt : first } };
+    }
+    case 'monthly': {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(d.at);
+      if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return { ok: false, error: 'Pick a time of day.' };
+      const days = parseMonthDays(d.monthDays);
+      if (!days.ok) return days;
+      return { ok: true, value: { kind: 'monthly', hour: Number(m[1]), minute: Number(m[2]), days: days.value } };
     }
     case 'weekly': {
       const m = /^(\d{1,2}):(\d{2})$/.exec(d.at);

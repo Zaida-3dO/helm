@@ -14,6 +14,7 @@ import {
   sameTiming,
   textProblem,
   timingToDraft,
+  withKind,
   type Draft,
   type EndDraft,
   type EndFields,
@@ -228,10 +229,12 @@ export function ScheduleEditor({
             label="How often"
             testId="schedule-kind"
             value={draft.kind}
-            onChange={(kind) => set({ kind })}
+            onChange={(kind) => setDraft((d) => withKind(d, kind))}
             options={[
               { value: 'interval', label: 'Every N minutes' },
+              { value: 'days', label: 'Every N days' },
               { value: 'weekly', label: 'Daily or weekly' },
+              { value: 'monthly', label: 'Monthly' },
               { value: 'once', label: 'Once' },
             ]}
           />
@@ -247,6 +250,16 @@ export function ScheduleEditor({
               data-testid="schedule-every"
             />
           </SettingRow>
+        )}
+        {draft.kind === 'days' && (
+          <>
+            <SettingRow title="Days between runs" description="From 1 up to 365. It starts at the next time of day below.">
+              <TextInput type="number" min={1} max={365} step={1} value={draft.everyDays} onChange={(e) => set({ everyDays: e.target.value })} data-testid="schedule-every-days" />
+            </SettingRow>
+            <SettingRow title="Time of day" description="Your local time. It stays the same when the clocks change.">
+              <TextInput type="time" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="schedule-time" />
+            </SettingRow>
+          </>
         )}
         {draft.kind === 'once' && (
           <SettingRow title="Date and time" description="Your local time.">
@@ -269,6 +282,18 @@ export function ScheduleEditor({
                 />
               ))}
             </div>
+          </>
+        )}
+        {draft.kind === 'monthly' && (
+          <>
+            <SettingRow title="Time of day" description="Your local time.">
+              <TextInput type="time" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="schedule-time" />
+            </SettingRow>
+            <label className="sched-field">
+              <span>Days of the month</span>
+              <TextInput value={draft.monthDays} onChange={(e) => set({ monthDays: e.target.value })} placeholder="1, 15" data-testid="schedule-month-days" />
+              <span className="sched-fine">In a shorter month, days 29-31 run on its last day.</span>
+            </label>
           </>
         )}
         <div className="sched-field" data-testid="schedule-ends">
