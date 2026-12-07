@@ -34,9 +34,11 @@ export interface ContextMenuProps {
   onClose: () => void;
   label?: string;
   testId?: string;
+  /** Opened over a dialog: the menu and its dismiss layer sit above the dialog's backdrop. */
+  overDialog?: boolean;
 }
 
-export function ContextMenu({ x, y, items, onClose, label, testId }: ContextMenuProps) {
+export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }: ContextMenuProps) {
   const el = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
   const [active, setActive] = useState(-1);
@@ -62,10 +64,10 @@ export function ContextMenu({ x, y, items, onClose, label, testId }: ContextMenu
   const hint = (it: MenuItem) => (it.command !== undefined ? keys.chordFor(it.command) : it.shortcut);
   return createPortal(
     <>
-      <div className="ui-dismiss" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
+      <div className={`ui-dismiss${overDialog ? ' over-dialog' : ''}`} onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
       <div
         ref={el}
-        className="ui-menu"
+        className={`ui-menu${overDialog ? ' over-dialog' : ''}`}
         role="menu"
         aria-label={label}
         tabIndex={-1}

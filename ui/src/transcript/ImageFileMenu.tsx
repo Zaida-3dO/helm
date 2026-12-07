@@ -56,6 +56,6 @@ export function useImageFileMenu(): { open: OpenMenu; menu: ReactNode } {
   const run = (file: ImageFile) => (what: 'reveal' | 'open') => {
     (what === 'reveal' ? ops.imageFileReveal(file.target) : ops.imageFileOpen(file.target)).catch((e: unknown) => toast.show({ kind: 'error', text: words(e) }));
   };
-  const menu = at ? <ContextMenu x={at.x} y={at.y} items={imageFileItems(at.file, run(at.file))} label="Picture" testId="image-file-menu" onClose={() => setAt(null)} /> : null;
+  const menu = at ? <ContextMenu x={at.x} y={at.y} items={imageFileItems(at.file, run(at.file))} label="Picture" testId="image-file-menu" overDialog onClose={() => setAt(null)} /> : null;
   return { open, menu };
 }

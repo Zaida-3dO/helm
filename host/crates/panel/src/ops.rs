@@ -246,16 +246,26 @@ struct ImageFileArgs {
 /// path the caller names) and checked afresh as a real picture file.
 fn image_file(ctx: &OpCtx, args: Value) -> Result<(std::path::PathBuf, &'static str), ApiError> {
     let a: ImageFileArgs = parse(args)?;
+    let named = matches!(
+        (&a.gallery_id, a.index, &a.attachment_id),
+        (Some(_), Some(_), None) | (None, None, Some(_))
+    );
+    if !named {
+        return Err(ApiError::bad_args(
+            "Name a shown picture (galleryId and index) or a sent one (attachmentId).",
+        ));
+    }
+    // Explorer and the default picture app are only reachable on Windows, so nothing is looked up
+    // or copied out anywhere else.
+    if !cfg!(windows) {
+        return Err(refused("Showing a picture's file is Windows-only."));
+    }
     match (a.gallery_id, a.index, a.attachment_id) {
-        (Some(gallery), Some(index), None) => {
+        (Some(gallery), Some(index), _) => {
             helm_chats::shown_images::source_file(ctx, &a.chat_id, &gallery, index)
         }
-        (None, None, Some(id)) => {
-            helm_chats::message_images::attachment_view_file(ctx, &a.chat_id, &id)
-        }
-        _ => Err(ApiError::bad_args(
-            "Name a shown picture (galleryId and index) or a sent one (attachmentId).",
-        )),
+        (_, _, Some(id)) => helm_chats::message_images::attachment_view_file(ctx, &a.chat_id, &id),
+        _ => unreachable!("checked above"),
     }
 }
 

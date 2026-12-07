@@ -72,7 +72,7 @@ export function RecapCard({ recap, row, ctx }: { recap: Recap; row: MessageRow; 
           {s.render(row, ctx)}
         </div>
       ))}
-      {viewing && <ShownViewer chatId={recapPictureChat(ctx)} galleryId={viewing.galleryId} pictures={pictures} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} />}
+      {viewing && <ShownViewer chatId={recapPictureChat(ctx)} galleryId={viewing.galleryId} pictures={pictures} index={viewing.index} onIndex={(index) => setViewing({ ...viewing, index })} onClose={() => setViewing(null)} remote={!!ctx.remote} />}
     </div>
   );
 }

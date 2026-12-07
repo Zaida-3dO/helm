@@ -12,6 +12,9 @@
 //!   shows its staged pictures too); no other chat's image ever is. A chat that rolled over is
 //!   one window over several sessions, and each picture stays with the session that sent it, so
 //!   the transcript asks under the row's own session, not the window's.
+//! - To let the user find a sent picture on disk, [`attachment_view_file`] copies it out, named like
+//!   the original, to a folder of the computer's temporary files; [`sweep_view_copies`] removes those
+//!   copies when the host starts once they are a day old or their picture is gone.
 //! - A chat that carries a message over from another one (a fork copies the history, an edit sends
 //!   the message again) gets its own copy of the message's images, made by [`copy_file`] and
 //!   [`insert_copy`]: a new attachment row owned by the new chat, and a hard link to the stored file
@@ -75,6 +78,12 @@ fn local_image_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 /// device paths, reserved names or alternate streams: opening a share would offer the user's
 /// credentials to that server), then no links along the path, then the app's own folders.
 pub(crate) fn admit_path(ctx: &OpCtx, raw: &str) -> Result<std::path::PathBuf, ApiError> {
+    admit_path_kind(ctx, raw).map_err(|(e, _)| e)
+}
+
+/// [`admit_path`], also saying whether the refusal is only that the path is gone (the gate found
+/// nothing there, and no link on the way), so a deleted picture can be told from a refused one.
+fn admit_path_kind(ctx: &OpCtx, raw: &str) -> Result<std::path::PathBuf, (ApiError, bool)> {
     let mut private = Vec::new();
     if let Some(p) = ctx.services.get::<Profile>() {
         private.push(p.dir.clone());
@@ -82,19 +91,34 @@ pub(crate) fn admit_path(ctx: &OpCtx, raw: &str) -> Result<std::path::PathBuf, A
     if let Ok(d) = helm_core::profile::default_profile_dir() {
         private.push(d);
     }
-    admit_local_path(raw, &helm_platform::private::PrivateRoots::new(&private))
+    admit_local_path_kind(raw, &helm_platform::private::PrivateRoots::new(&private))
 }
 
+#[cfg(test)]
 fn admit_local_path(
     raw: &str,
     roots: &helm_platform::private::PrivateRoots,
 ) -> Result<std::path::PathBuf, ApiError> {
-    let path =
-        helm_platform::pathgate::check(raw).map_err(|r| ApiError::new("refused", r.message()))?;
-    helm_platform::fs::refuse_links_along(&path)
-        .map_err(|e| ApiError::new("refused", e.to_string()))?;
+    admit_local_path_kind(raw, roots).map_err(|(e, _)| e)
+}
+
+fn admit_local_path_kind(
+    raw: &str,
+    roots: &helm_platform::private::PrivateRoots,
+) -> Result<std::path::PathBuf, (ApiError, bool)> {
+    let path = helm_platform::pathgate::check(raw)
+        .map_err(|r| (ApiError::new("refused", r.message()), false))?;
+    helm_platform::fs::refuse_links_along(&path).map_err(|e| {
+        (
+            ApiError::new("refused", e.to_string()),
+            e.kind() == std::io::ErrorKind::NotFound,
+        )
+    })?;
     if roots.contains(&path) {
-        return Err(ApiError::new("refused", "Helm's own data is not shown."));
+        return Err((
+            ApiError::new("refused", "Helm's own data is not shown."),
+            false,
+        ));
     }
     Ok(path)
 }
@@ -130,18 +154,19 @@ pub fn checked_picture_file(
     ctx: &OpCtx,
     raw: &str,
 ) -> Result<(std::path::PathBuf, &'static str), ApiError> {
-    // The lexical gate comes first, so no disk (or share) is asked about a path it refuses; a
-    // path that passes it and is gone is "not found", not a refusal.
-    let gated = helm_platform::pathgate::check(raw.trim())
-        .map_err(|r| ApiError::new("refused", r.message()))?;
-    if matches!(std::fs::symlink_metadata(&gated), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Err(ApiError::new(
-            "not_found",
-            "That picture is no longer at its place on disk.",
-        ));
-    }
-    let path = admit_path(ctx, raw.trim())?;
+    // The gate (lexical, then no links along the way, then Helm's own folders) runs before any
+    // other look at the disk, so a link swapped in after the picture was shown can never make
+    // this contact a share; a path the gate found nothing at is "not found", not a refusal.
+    let path = admit_path_kind(ctx, raw.trim()).map_err(|(e, gone)| {
+        if gone {
+            ApiError::new(
+                "not_found",
+                "That picture is no longer at its place on disk.",
+            )
+        } else {
+            e
+        }
+    })?;
     if !path.is_absolute() {
         return Err(ApiError::bad_args("The path must be absolute."));
     }
@@ -193,18 +218,89 @@ pub fn attachment_view_file(
         })
         .map_err(sql)?;
     let from = profile.path("attachments").join(&id);
-    let dir = std::env::temp_dir().join("Helm-images").join(&id);
+    let root = view_copies_dir();
+    let dir = root.join(&id);
     let to = dir.join(view_name(&name, &mime));
-    let same = |a: &Path, b: &Path| match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.len() == b.len(),
-        _ => false,
+    let taken = || {
+        ApiError::new(
+            "refused",
+            "The place for that picture's copy is not usable.",
+        )
     };
-    if !same(&from, &to) {
-        std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::copy(&from, &to))
+    // Nothing on the way to the copy may be a link, and the copy itself is only ever made as a new
+    // file, so a folder or link put there by someone else is never written through.
+    for p in [&root, &dir, &to] {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if helm_platform::fs::is_link_like(&m) => return Err(taken()),
+            Ok(m) if p == &to && !m.is_file() => return Err(taken()),
+            _ => {}
+        }
+    }
+    // A copy made earlier is kept as it is (the user may have the file open or have edited it),
+    // so only a missing one is made.
+    if !to.exists() {
+        helm_core::privfs::create_private_dir_all(&dir)
+            .and_then(|()| {
+                let mut src = std::fs::File::open(&from)?;
+                let mut dst = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&to)?;
+                std::io::copy(&mut src, &mut dst).map(|_| ())
+            })
             .map_err(|_| ApiError::new("unavailable", "That picture could not be copied out."))?;
     }
     checked_picture_file(ctx, &to.to_string_lossy())
+}
+
+/// The folder in the computer's temporary files that holds the copies of sent pictures.
+fn view_copies_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("Helm-images")
+}
+
+/// A copy lives at most this long.
+const VIEW_COPY_LIFE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Remove the copies of sent pictures that are no longer wanted: those older than a day, and those
+/// whose picture is gone from the database (its chat was deleted), so deleting a chat leaves none
+/// of its pictures behind. Run when the host starts; failures are skipped, never reported.
+pub fn sweep_view_copies(db: &Database) {
+    sweep_view_copies_in(db, &view_copies_dir(), VIEW_COPY_LIFE);
+}
+
+fn sweep_view_copies_in(db: &Database, root: &Path, life: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Only plain folders named by an attachment id are ours; a link is never followed.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() || helm_platform::fs::is_link_like(&meta) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let known = db
+            .snapshot(|t| {
+                t.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_attachments WHERE id = ?1)",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .unwrap_or(true);
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= life);
+        if old || !known {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 /// A file name for a sent picture: the original's name without folders or characters Windows
@@ -662,6 +758,20 @@ mod tests {
             attachment_view_file(&ctx, &other, &id).unwrap_err().code,
             "not_found"
         );
+        // The sweep keeps a wanted copy, removes one whose picture is gone and anything past its
+        // life, and leaves loose files alone.
+        let root = copy.parent().unwrap().parent().unwrap().to_path_buf();
+        let gone = root.join("not-an-attachment");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(gone.join("x.png"), png(1, 1)).unwrap();
+        let db = ctx.services.need::<Database>().unwrap();
+        sweep_view_copies_in(&db, &root, std::time::Duration::from_secs(3600));
+        assert!(copy.exists() && !gone.exists());
+        sweep_view_copies_in(&db, &root, std::time::Duration::ZERO);
+        assert!(!copy.exists());
+        // A swept copy is made again when it is asked for.
+        let (again, _) = attachment_view_file(&ctx, &chat, &id).unwrap();
+        assert_eq!(again, copy);
         std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
 }

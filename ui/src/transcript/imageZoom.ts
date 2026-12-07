@@ -89,24 +89,30 @@ export function padFrac(frac: number): number {
   return Math.min(1, Math.max(0, f));
 }
 
-/** An anchor this close to either end of the pan range is treated as this far in, so both runs of the pan keep a usable length. */
-const ANCHOR_INSET = 0.1;
+/** An anchor closer than this to a margin line runs that side of the pan from the frame's own edge instead, so each run keeps a usable length. */
+const MIN_RUN = 0.05;
 
 /**
  * The shift while panning: `frac` is how far across the frame the pointer sits (0..1). Between the
  * margin lines the pan runs proportionally, and at or beyond a margin line that edge of the picture
  * shows. With an `anchor` (the view as the last click or wheel step pinned it) the shift passes
- * through the anchor's own shift at the anchor's pointer position and reaches each edge at its
- * margin line, in a straight run either side, so the view does not jump when panning begins.
+ * through the anchor's own shift at the anchor's pointer position and runs straight to each edge
+ * from there, reaching it at the margin line; when the anchor sits in (or next to) a margin, that
+ * side runs from the frame's own edge instead, so the view starts exactly where the zoom left it
+ * and never jumps when panning begins.
  */
 export function panAxis(frac: number, scale: number, axis: Axis, anchor?: Anchor): number {
   const b = panBounds(scale, axis);
   if (!b) return centeredShift(scale, axis);
-  const f = padFrac(frac);
-  if (!anchor) return b.max + f * (b.min - b.max);
-  const a = Math.min(1 - ANCHOR_INSET, Math.max(ANCHOR_INSET, padFrac(anchor.frac)));
+  if (!anchor) return b.max + padFrac(frac) * (b.min - b.max);
+  const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
+  const p = clamp01(frac);
+  const r = clamp01(anchor.frac);
   const s = Math.min(b.max, Math.max(b.min, anchor.shift));
-  return f <= a ? b.max + (f / a) * (s - b.max) : s + ((f - a) / (1 - a)) * (b.min - s);
+  const near = r - PAN_PAD >= MIN_RUN ? PAN_PAD : 0;
+  const far = 1 - PAN_PAD - r >= MIN_RUN ? 1 - PAN_PAD : 1;
+  if (p <= r) return r > near ? b.max + clamp01((p - near) / (r - near)) * (s - b.max) : s;
+  return far > r ? s + clamp01((p - r) / (far - r)) * (b.min - s) : s;
 }
 
 /** A pointer position as a fraction across the frame, clamped to its ends. */

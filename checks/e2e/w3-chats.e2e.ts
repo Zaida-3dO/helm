@@ -130,6 +130,25 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       // ... and the first session's picture, scrolled back to, loads like any other.
       await page().waitForSelector(tid("message-image", '[data-state="ready"]'), { timeout: 20_000 });
       assert.equal(await page().locator(tid("message-image", '[data-state="failed"]')).count(), 0, "no picture is unavailable");
+      // The file menu on the picture in the image viewer opens above the viewer, not behind it, and
+      // Escape closes the menu first, then the viewer.
+      await page().locator(tid("message-image", '[data-state="ready"]')).first().click();
+      await page().waitForSelector(tid("message-image-full"), { timeout: 20_000 });
+      await page().locator(tid("message-image-full")).dispatchEvent("contextmenu");
+      await page().waitForSelector(tid("image-file-menu"), { timeout: 5_000 });
+      const menuOnTop = await page().evaluate(() => {
+        const m = document.querySelector('[data-testid="image-file-menu"]');
+        if (!m) return false;
+        const r = m.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && m.contains(hit);
+      });
+      assert.ok(menuOnTop, "the file menu is the element at its own centre, above the viewer");
+      await page().keyboard.press("Escape");
+      await page().waitForSelector(tid("image-file-menu"), { state: "detached", timeout: 5_000 });
+      assert.equal(await page().locator(tid("message-image-viewer")).count(), 1, "the viewer is still open");
+      await page().keyboard.press("Escape");
+      await page().waitForSelector(tid("message-image-viewer"), { state: "detached", timeout: 5_000 });
       await shot(page(), OUT, "C4");
     } catch (e) {
       await shot(page(), OUT, "C4-FAILED");

@@ -227,7 +227,7 @@ export function ToolCard({ row, canStop, onStop, remoteDevice, action }: ToolCar
         )}
       </div>
       {/* Pictures the tool returned stay in view, open or not. */}
-      <MessageImages chatId={row.chatId} images={row.details?.images} />
+      <MessageImages chatId={row.chatId} images={row.details?.images} remote={!!remoteDevice} />
       {open && <ToolBody row={row} kind={kind} status={status} source={id.source} rawName={rawName} />}
     </div>
   );

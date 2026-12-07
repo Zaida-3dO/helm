@@ -433,6 +433,13 @@ button.ui-chip-main:hover {
 .ui-dismiss.clear {
   z-index: calc(var(--z-picker) - 1);
 }
+/* A menu opened over a dialog (the image viewer): above the dialog's backdrop. */
+.ui-dismiss.over-dialog {
+  z-index: calc(var(--z-dialog-popover) - 1);
+}
+.ui-menu.over-dialog {
+  z-index: var(--z-dialog-popover);
+}
 .ui-menu {
   position: fixed;
   z-index: var(--z-menu);

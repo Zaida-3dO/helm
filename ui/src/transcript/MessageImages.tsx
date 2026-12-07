@@ -22,11 +22,11 @@ function useImageUrl(chatId: string, id: string, thumb: boolean): Loaded {
 }
 
 /** The viewer over a message's images: the full-size picture, with its thumbnail standing in while it loads. */
-function MessageImageViewer({ chatId, images, index, onIndex, onClose }: { chatId: string; images: MessageImage[]; index: number; onIndex: (i: number) => void; onClose: () => void }) {
+function MessageImageViewer({ chatId, images, index, onIndex, onClose, remote }: { chatId: string; images: MessageImage[]; index: number; onIndex: (i: number) => void; onClose: () => void; remote: boolean }) {
   const image = images[index]!;
   const full = useImageUrl(chatId, image.id, false);
   const thumb = thumbUrls.peek(`${chatId}/${image.id}`) ?? null;
-  const viewerImages = useMemo(() => images.map((im) => ({ key: im.id, name: im.name, width: im.width, height: im.height, file: { target: { chatId, attachmentId: im.id } } })), [chatId, images]);
+  const viewerImages = useMemo(() => images.map((im) => ({ key: im.id, name: im.name, width: im.width, height: im.height, file: remote ? undefined : { target: { chatId, attachmentId: im.id } } })), [chatId, images, remote]);
   return (
     <ImageViewer
       images={viewerImages}
@@ -41,7 +41,7 @@ function MessageImageViewer({ chatId, images, index, onIndex, onClose }: { chatI
   );
 }
 
-function Thumb({ chatId, image, label, onOpen, onContextMenu }: { chatId: string; image: MessageImage; label: string; onOpen: () => void; onContextMenu: (e: MouseEvent) => void }) {
+function Thumb({ chatId, image, label, onOpen, onContextMenu }: { chatId: string; image: MessageImage; label: string; onOpen: () => void; onContextMenu?: (e: MouseEvent) => void }) {
   const loaded = useImageUrl(chatId, image.id, true);
   const size = thumbSize(image.width, image.height);
   const box = { width: size.width, height: size.height };
@@ -62,17 +62,17 @@ function Thumb({ chatId, image, label, onOpen, onContextMenu }: { chatId: string
   );
 }
 
-/** Thumbnails for a user row's images; nothing when it has none. */
-export function MessageImages({ chatId, images }: { chatId: string; images: MessageImage[] | undefined }) {
+/** Thumbnails for a user row's images; nothing when it has none. A chat that runs on another PC offers no file menu: its files are there, not here. */
+export function MessageImages({ chatId, images, remote = false }: { chatId: string; images: MessageImage[] | undefined; remote?: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
   const fileMenu = useImageFileMenu();
   if (!images || images.length === 0) return null;
   return (
     <div className="msg-images" data-testid="message-images">
       {images.map((image, i) => (
-        <Thumb key={image.id} chatId={chatId} image={image} label={imageLabel(image.name, i, images.length)} onOpen={() => setOpen(i)} onContextMenu={fileMenu.open({ target: { chatId, attachmentId: image.id } })} />
+        <Thumb key={image.id} chatId={chatId} image={image} label={imageLabel(image.name, i, images.length)} onOpen={() => setOpen(i)} onContextMenu={remote ? undefined : fileMenu.open({ target: { chatId, attachmentId: image.id } })} />
       ))}
-      {open !== null && images[open] && <MessageImageViewer chatId={chatId} images={images} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />}
+      {open !== null && images[open] && <MessageImageViewer chatId={chatId} images={images} index={open} onIndex={setOpen} onClose={() => setOpen(null)} remote={remote} />}
       {fileMenu.menu}
     </div>
   );

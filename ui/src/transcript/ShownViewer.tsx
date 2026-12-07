@@ -20,6 +20,7 @@ export function ShownViewer({
   index,
   onIndex,
   onClose,
+  remote = false,
 }: {
   chatId: string;
   galleryId: string;
@@ -27,10 +28,12 @@ export function ShownViewer({
   index: number;
   onIndex: (i: number) => void;
   onClose: () => void;
+  /** The chat runs on another PC: its files are there, so no file menu is offered. */
+  remote?: boolean;
 }) {
   const full = useShownImage(chatId, galleryId, index, false);
   const thumb = peekShownThumb(chatId, galleryId, index);
-  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height, file: { target: { chatId, galleryId, index: i }, hasFile: p.hasFile } })), [chatId, galleryId, pictures]);
+  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height, file: remote ? undefined : { target: { chatId, galleryId, index: i }, hasFile: p.hasFile } })), [chatId, galleryId, pictures, remote]);
   return (
     <ImageViewer
       images={images}

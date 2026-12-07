@@ -302,7 +302,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
           <NoteCard note={note} ctx={ctx} rowId={row.id} sessionId={row.chatId} />
         ) : (
           <div className="bubble" title={messageTimeLabel(row.timestamp, Date.now())} data-testid="user-bubble">
-            <MessageImages chatId={row.chatId} images={row.details?.images} />
+            <MessageImages chatId={row.chatId} images={row.details?.images} remote={!!ctx.remoteDevice} />
             <MessageRefs refs={row.details?.refs} />
             <Markdown text={bubbleText(row)} onLink={(t) => ctx.onLink(t, row.chatId)} />
           </div>
@@ -336,7 +336,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     if (gallery || board) {
       return (
         <div className={`row row-card${place}`} {...common}>
-          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
+          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
         </div>
       );
     }

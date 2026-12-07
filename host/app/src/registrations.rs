@@ -439,6 +439,12 @@ pub fn attach_host_tools(
         lock.set(dispatcher.maintenance());
     }
     start_consent_upkeep(runtime, dispatcher.ctx());
+    // Copies of sent pictures made for Explorer and the picture app: remove the stale ones.
+    if let Some(db) = dispatcher.ctx().services.get::<helm_core::db::Database>() {
+        runtime
+            .handle()
+            .spawn_blocking(move || helm_chats::message_images::sweep_view_copies(&db));
+    }
     // Send the workflow's Agent Standup stage records every minute.
     helm_workflow::start_standup_upkeep(runtime.handle(), dispatcher.ctx());
     // The land step (merges and draft lands of handed-off changes).

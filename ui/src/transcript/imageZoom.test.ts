@@ -116,14 +116,29 @@ test('an anchored pan starts exactly where the click or wheel step left the view
   ] as const) {
     assert.ok(Math.abs(panAxis(frac, 2, axis, mid) - want) < 1e-9, `pointer at ${frac}`);
   }
-  // Pinned out in the margin (the edge itself): the far run keeps a usable length, and the near
-  // margin shows the edge.
+  // Pinned out in the margin: that side runs from the frame's own edge, so the view starts where
+  // the zoom left it, and the far edge is still reached at its margin line.
   const edge = { frac: 0.02, shift: -200 };
   assert.equal(panAxis(0.02, 2, axis, edge), -200);
-  assert.equal(panAxis(PAN_PAD, 2, axis, edge), -200);
+  assert.equal(panAxis(0, 2, axis, edge), -200);
   assert.ok(Math.abs(panAxis(1 - PAN_PAD, 2, axis, edge) + 400) < 1e-9);
   const halfway = panAxis(0.5, 2, axis, edge);
   assert.ok(halfway < -200 && halfway > -400, `${halfway}`);
+  // A picture that fills the frame, clicked or wheeled in the margin with the shift pinned off the
+  // edge: the first pointer reading equals the pin and moves smoothly either way.
+  const full = { fit: 1000, frame: 1000 };
+  for (const [scale, frac, shift] of [
+    [2.5, 0.05, -75],
+    [8, 0.15, -1050],
+    [8, 0.95, -6650],
+  ] as const) {
+    const pin = { frac, shift };
+    assert.ok(Math.abs(panAxis(frac, scale, full, pin) - shift) < 1e-9, `${scale}x at ${frac}`);
+    for (const d of [-0.01, 0.01]) {
+      const step = Math.abs(panAxis(frac + d, scale, full, pin) - shift);
+      assert.ok(step <= 0.01 * 1000 * scale * 4, `${scale}x at ${frac}: ${step} for ${d}`);
+    }
+  }
   // No jump: at the pinned pointer position the anchored pan equals the pin, over the range where
   // the pin is not in a margin.
   for (let frac = 0.25; frac <= 0.75; frac += 0.05) {

@@ -45,7 +45,7 @@ export function ShownThumb({ chatId, galleryId, index, label, className, onClick
   );
 }
 
-export function GalleryCard({ chatId, galleryId }: { chatId: string; galleryId: string }) {
+export function GalleryCard({ chatId, galleryId, remote = false }: { chatId: string; galleryId: string; remote?: boolean }) {
   const fetched = useGallery(chatId, galleryId);
   if (fetched.state === 'loading') return <div className="gallery-card gallery-card-wait" data-testid="gallery-card" data-state="loading" aria-busy="true" />;
   if (fetched.state === 'failed' || fetched.gallery.images.length === 0) {
@@ -55,10 +55,10 @@ export function GalleryCard({ chatId, galleryId }: { chatId: string; galleryId: 
       </div>
     );
   }
-  return <Gallery chatId={chatId} gallery={fetched.gallery} />;
+  return <Gallery chatId={chatId} gallery={fetched.gallery} remote={remote} />;
 }
 
-function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery }) {
+function Gallery({ chatId, gallery, remote }: { chatId: string; gallery: ShownGallery; remote: boolean }) {
   const { images } = gallery;
   const count = images.length;
   const [index, setIndex] = useState(0);
@@ -73,7 +73,7 @@ function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery })
   const src = full.state === 'ready' ? full.url : thumb.state === 'ready' ? thumb.url : null;
   const pictures = useMemo(() => images.map((im, i) => ({ name: im.caption || im.name || `Picture ${i + 1}`, width: im.width, height: im.height, hasFile: im.hasFile })), [images]);
   const fileMenu = useImageFileMenu();
-  const fileOf = (i: number): ImageFile => ({ target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: images[i]?.hasFile });
+  const fileOf = (i: number): ImageFile | undefined => (remote ? undefined : { target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: images[i]?.hasFile });
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (count < 2 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'ArrowLeft') step(-1);
@@ -134,7 +134,7 @@ function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery })
           ))}
         </div>
       )}
-      {viewing && <ShownViewer chatId={chatId} galleryId={gallery.galleryId} pictures={pictures} index={at} onIndex={setIndex} onClose={() => setViewing(false)} />}
+      {viewing && <ShownViewer chatId={chatId} galleryId={gallery.galleryId} pictures={pictures} index={at} onIndex={setIndex} onClose={() => setViewing(false)} remote={remote} />}
       {fileMenu.menu}
     </div>
   );
