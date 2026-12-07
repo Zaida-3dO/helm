@@ -227,7 +227,8 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
           const problem = groupProblem(g, list.filter((_, j) => j !== i));
           if (problem) throw new ApiError('bad_args', problem);
         });
-        st.groups = list.map((g) => ({ ...g }));
+        // As the host reads it: the memory and board switch is off unless it was sent on.
+        st.groups = list.map((g) => ({ ...g, memoryAndBoard: g.memoryAndBoard === true }));
         // A group that is on gets its chat once; one that is gone loses it.
         st.groupChats = st.groupChats.filter((c) => st.groups.some((g) => g.groupId === c.groupId));
         const first = (ctx.call('chat_list', {}) as { id: string }[])[0];

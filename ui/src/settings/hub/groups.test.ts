@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TelegramGroup } from '../../api/hub.ts';
-import { blankGroup, groupFromSeen, groupProblem, modeText, tidyGroup, unsetSeen, withGroup, withoutGroup } from './groups.ts';
+import { blankGroup, groupFromSeen, groupProblem, mayUseMemoryAndBoard, modeText, tidyGroup, unsetSeen, withGroup, withoutGroup } from './groups.ts';
 
-const group = (p: Partial<TelegramGroup> = {}): TelegramGroup => ({ groupId: '-100123', name: 'Team', mode: 'mention', instructions: '', enabled: true, ...p });
+const group = (p: Partial<TelegramGroup> = {}): TelegramGroup => ({ groupId: '-100123', name: 'Team', mode: 'mention', instructions: '', enabled: true, memoryAndBoard: false, ...p });
 
 test('a group entry: what is refused before the host is asked', () => {
   assert.equal(groupProblem(group(), []), null);
@@ -43,8 +43,16 @@ test('the list edits: add, replace by id, remove, and the offers for groups not 
   assert.equal(groupFromSeen(seen[2]!).name, 'Newerone', 'control characters are dropped from an offered title');
 });
 
-test('each mode has its own one-line text', () => {
+test('each mode has its own one-line text, and only listen and capture may use memory and the board', () => {
   const texts = (['mention', 'listen', 'capture'] as const).map(modeText);
   assert.equal(new Set(texts).size, 3);
   assert.match(texts[0]!, /mentions the bot or replies/);
+  assert.equal(blankGroup().memoryAndBoard, false, 'off by default');
+  const rows: [Partial<TelegramGroup>, boolean][] = [
+    [{ mode: 'mention', memoryAndBoard: true }, false],
+    [{ mode: 'listen', memoryAndBoard: false }, false],
+    [{ mode: 'listen', memoryAndBoard: true }, true],
+    [{ mode: 'capture', memoryAndBoard: true }, true],
+  ];
+  for (const [patch, want] of rows) assert.equal(mayUseMemoryAndBoard(group(patch)), want, JSON.stringify(patch));
 });

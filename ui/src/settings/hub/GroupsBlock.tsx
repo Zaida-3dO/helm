@@ -8,7 +8,7 @@ import { hubOps, type GroupMode, type GroupsView, type TelegramGroup } from '../
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Segmented, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
-import { GROUPS_MAX, GROUP_INSTRUCTIONS_MAX, GROUP_NAME_MAX, MODES, blankGroup, groupFromSeen, groupProblem, modeLabel, modeText, tidyGroup, unsetSeen, withGroup, withoutGroup } from './groups.ts';
+import { GROUPS_MAX, GROUP_INSTRUCTIONS_MAX, GROUP_NAME_MAX, MODES, blankGroup, groupFromSeen, groupProblem, mayUseMemoryAndBoard, modeLabel, modeText, tidyGroup, unsetSeen, withGroup, withoutGroup } from './groups.ts';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -111,6 +111,7 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
                   {modeLabel(g.mode)}
                 </span>
                 {` · ${g.groupId} · ${modeText(g.mode)}`}
+                {mayUseMemoryAndBoard(g) && ' · may use memory and the board'}
               </>
             }
           >
@@ -161,7 +162,8 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
               testId="hub-group-mode"
               value={editing.draft.mode}
               options={MODES.map((m) => ({ value: m, label: modeLabel(m) }))}
-              onChange={(m) => patch({ mode: m })}
+              // Mention mode never has memory and the board, so the switch goes off with it.
+              onChange={(m) => patch(m === 'mention' ? { mode: m, memoryAndBoard: false } : { mode: m })}
             />
           </SettingRow>
           <SettingRow
@@ -175,6 +177,22 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
               value={editing.draft.instructions}
               disabled={busy}
               onChange={(e) => patch({ instructions: e.target.value })}
+            />
+          </SettingRow>
+          <SettingRow
+            title="May use memory and the board"
+            description={
+              editing.draft.mode === 'mention'
+                ? 'Never in mention mode, where people outside your household address the bot.'
+                : 'The chat can search and save shared memories and use the board. Anyone in the group can ask it to, so turn this on only for a group you trust.'
+            }
+          >
+            <Checkbox
+              checked={mayUseMemoryAndBoard(editing.draft)}
+              disabled={busy || editing.draft.mode === 'mention'}
+              aria-label="Group may use memory and the board"
+              data-testid="hub-group-memory"
+              onChange={(on) => patch({ memoryAndBoard: on })}
             />
           </SettingRow>
           <SettingRow title="On" description="Off, the group's messages are set aside without a reply.">

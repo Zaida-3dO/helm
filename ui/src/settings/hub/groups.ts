@@ -26,6 +26,12 @@ export function modeText(mode: GroupMode): string {
   return MODE_TEXT[mode];
 }
 
+/** Whether the group's chat reaches the shared memories and the board, as the host decides it:
+ * only a listen or capture group with the switch on. */
+export function mayUseMemoryAndBoard(g: TelegramGroup): boolean {
+  return g.memoryAndBoard && g.mode !== 'mention';
+}
+
 /** Characters as the host counts them: a pair of UTF-16 units that make one character count once. */
 function chars(s: string): number {
   return [...s].length;
@@ -62,7 +68,7 @@ export function tidyGroup(g: TelegramGroup): TelegramGroup {
 }
 
 export function blankGroup(): TelegramGroup {
-  return { groupId: '', name: '', mode: 'mention', instructions: '', enabled: true };
+  return { groupId: '', name: '', mode: 'mention', instructions: '', enabled: true, memoryAndBoard: false };
 }
 
 /** A group the hub sent, as a form to fill in: its id and its title (cut to the name length). */

@@ -224,6 +224,9 @@ export interface TelegramGroup {
   /** The private text that tells the group's chat how to behave there. */
   instructions: string;
   enabled: boolean;
+  /** Whether a listen or capture group's chat may use the shared memories and the board (off by
+   * default). A mention group's chat never may, whatever this says. */
+  memoryAndBoard: boolean;
 }
 
 /** A group the hub forwarded a message from that is not set up here. */
