@@ -60,6 +60,8 @@ ENVIRONMENT:
   HUB_TELEGRAM_ALLOWED_USERS  numeric Telegram user ids, each optionally followed by :person
                               (123456:Sam) to route that user to that person's Helm;
                               empty denies everyone
+  HUB_TELEGRAM_GROUPS         the groups the bot takes part in, comma-separated
+                              <group chat id>:<person>[:<label>]; unset: none
   HUB_TELEGRAM_API            Bot API base (default the public API; a fake in tests)
   HUB_TELEGRAM_QUEUE_MINUTES  how long an offline message waits (default 120)
   HUB_TELEGRAM_QUEUE_MAX      how many offline messages wait (default 50)

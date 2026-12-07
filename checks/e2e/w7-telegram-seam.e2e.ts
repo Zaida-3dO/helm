@@ -128,7 +128,8 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
         HUB_TOKENS: `helm-line:${LINE}:relay,forwarder:${FORWARDER}:telegram`,
         HUB_TELEGRAM_BOT_TOKEN: tg.token,
         HUB_TELEGRAM_ALLOWED_USERS: String(ALLOWED_USER),
-        HUB_TELEGRAM_GROUPS: `${GROUP}:${ALLOWED_USER}:e2e`,
+        // The group belongs to the owner, the person the line is paired as (people are named).
+        HUB_TELEGRAM_GROUPS: `${GROUP}:owner:e2e`,
         HUB_TELEGRAM_API: tg.url,
         HUB_TELEGRAM_STT_URL: stt.url,
       },
