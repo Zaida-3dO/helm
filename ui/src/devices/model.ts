@@ -147,7 +147,13 @@ export function remoteShareChoices(device: DeviceInfo, chat: RemoteChatRecord): 
 export function shownRemoteGroups(projects: readonly ProjectNode[], rows: readonly SidebarRow[], selectedChatId: string | null): ProjectNode[] {
   const groups = new Set(rows.map((r) => r.groupProjectId));
   const selectedGroup = selectedChatId ? rows.find((r) => r.chatId === selectedChatId)?.groupProjectId : undefined;
-  return projects.filter((p) => p.chatCount > 0 || groups.has(p.id) || p.id === selectedGroup || (p.pinned && p.kind === 'board'));
+  const shown = projects.filter((p) => p.chatCount > 0 || groups.has(p.id) || p.id === selectedGroup || (p.pinned && p.kind === 'board'));
+  // A shown board keeps the folder it starts its chats in, even when that folder holds no chat here:
+  // without it the board reads as having no folder, and its header offers "Set folder". An empty
+  // folder group is not drawn, by the sidebar's own rule.
+  const kept = new Set(shown.map((p) => p.id));
+  const folders = new Set(shown.map((p) => (p.kind === 'board' ? p.primaryFolderProjectId : null)).filter((id): id is string => !!id));
+  return projects.filter((p) => kept.has(p.id) || folders.has(p.id));
 }
 
 /**

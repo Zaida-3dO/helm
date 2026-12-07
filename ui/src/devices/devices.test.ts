@@ -145,6 +145,10 @@ test("another PC's groups: those holding a chat in the view plus pinned boards, 
   // the other PC's pinned empty board joins too — the sidebar's own rules then hide it there.
   const arc = [remoteRow(record('c4', { projectId: 'pa', archived: true }), false)];
   assert.deepEqual(shownRemoteGroups([rp('pa', { pinned: true }), rp('pb', { pinned: true })], arc, 'c4').map((p) => p.id), ['pa', 'pb']);
+  // A shown board brings the folder it starts its chats in, even an empty one, so it does not read as
+  // having no folder (its header would offer "Set folder"); a folder nothing shown points at stays out.
+  const withFolder = [rp('b1', { folderId: 'f1' }, 1), rp('f1', { kind: 'folder', path: 'C:/w/f1' }), rp('f2', { kind: 'folder', path: 'C:/w/f2' }), rp('b2', { folderId: 'f2' })];
+  assert.deepEqual(shownRemoteGroups(withFolder, [], null).map((p) => p.id), ['b1', 'f1']);
 });
 
 test('the devices store follows the choice, falls back to this PC when that device leaves the hub, and puts the choice back if it is not saved', async () => {
