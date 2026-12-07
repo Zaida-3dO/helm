@@ -66,6 +66,9 @@ export type ContextItem =
   | { kind: 'diff'; repoTop: string; path: string; side: DiffSide; startLine: number; endLine: number; rows: Array<{ sign: '+' | '-' | ' '; text: string }> }
   | { kind: 'reviewComment'; id: string; path: string; side: 'left' | 'right'; startLine: number; endLine: number; quote: string; body: string };
 
+/** A picture Helm shows, named the way the host stored it: one an agent showed (its gallery and position) or one the user sent. */
+export type ImageFileTarget = { chatId: string; galleryId: string; index: number } | { chatId: string; attachmentId: string };
+
 export function panelOps(api: Api) {
   return {
     fileRead: (path: string, chatId?: string | null) =>
@@ -79,6 +82,10 @@ export function panelOps(api: Api) {
     defaultHandler: (path: string) => api<DefaultHandlerResult>('default_handler', { path }),
     openDefault: (path: string) => api<null>('file_open_default', { path }),
     reveal: (path: string) => api<null>('file_reveal', { path }),
+    /** Explorer with the picture's file selected; the host finds the file, no path travels. */
+    imageFileReveal: (target: ImageFileTarget) => api<null>('image_file_reveal', { ...target }),
+    /** The picture in the PC's default picture app. */
+    imageFileOpen: (target: ImageFileTarget) => api<null>('image_file_open', { ...target }),
     chatFolder: (chatId: string) => api<{ path: string | null }>('chat_folder', { chatId }),
     pathResolve: (path: string, chatId?: string | null) =>
       api<{ path: string; kind: 'file' | 'dir' }>('path_resolve', chatId ? { chatId, path } : { path }),

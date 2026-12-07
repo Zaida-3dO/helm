@@ -213,6 +213,8 @@ export interface ShownImageMeta {
   mime: string;
   width: number;
   height: number;
+  /** Whether the file the picture was read from is known, so it can be shown in Explorer. Absent on an older host. */
+  hasFile?: boolean;
 }
 
 export interface ShownGallery {

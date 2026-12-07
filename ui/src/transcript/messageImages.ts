@@ -109,6 +109,32 @@ export function stepImage(index: number, count: number, delta: 1 | -1): number {
   return (((index + delta) % count) + count) % count;
 }
 
+/** The parts of a key press that decide whether it steps the viewer. */
+export interface StepKey {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}
+
+/** Whether a key press landed where the user is typing (a text field, a select or an editable area). */
+export function isTypingTarget(t: { tagName?: string; isContentEditable?: boolean; type?: string } | null): boolean {
+  if (!t) return false;
+  if (t.isContentEditable) return true;
+  const tag = (t.tagName ?? '').toUpperCase();
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return tag === 'INPUT' && !['button', 'submit', 'checkbox', 'radio', 'range', 'reset', 'image', 'file', 'color'].includes((t.type ?? 'text').toLowerCase());
+}
+
+/** The step a key makes in the viewer: -1 previous, 1 next, 0 none. Left and Up go back, Right and Down forward; never with a modifier or while typing. */
+export function stepForKey(e: StepKey, typing: boolean): -1 | 0 | 1 {
+  if (typing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return 0;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') return -1;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') return 1;
+  return 0;
+}
+
 /** A byte count as Windows Explorer writes it (1024-based): "812 bytes", "48 KB", "2.4 MB". */
 export function imageBytes(n: number): string {
   if (n < 1024) return `${n} bytes`;

@@ -9,6 +9,8 @@ export interface ShownPicture {
   name: string;
   width?: number;
   height?: number;
+  /** Whether the file the picture came from is known (see the right-click menu). */
+  hasFile?: boolean;
 }
 
 export function ShownViewer({
@@ -28,7 +30,7 @@ export function ShownViewer({
 }) {
   const full = useShownImage(chatId, galleryId, index, false);
   const thumb = peekShownThumb(chatId, galleryId, index);
-  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height })), [galleryId, pictures]);
+  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height, file: { target: { chatId, galleryId, index: i }, hasFile: p.hasFile } })), [chatId, galleryId, pictures]);
   return (
     <ImageViewer
       images={images}

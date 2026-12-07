@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { THUMB_MAX_HEIGHT, THUMB_MAX_WIDTH, THUMB_MIN_SIDE, UrlCache, VIEWER_MAX_WIDTH, bytesFromBase64, fitImage, imageFacts, imageLabel, stepImage, thumbSize, viewerFrame } from './messageImages.ts';
+import { THUMB_MAX_HEIGHT, THUMB_MAX_WIDTH, THUMB_MIN_SIDE, UrlCache, VIEWER_MAX_WIDTH, bytesFromBase64, fitImage, imageFacts, imageLabel, isTypingTarget, stepForKey, stepImage, thumbSize, viewerFrame } from './messageImages.ts';
 
 test('a small image is shown at its own size, never scaled up', () => {
   assert.deepEqual(thumbSize(100, 60), { width: 100, height: 60 });
@@ -139,5 +139,37 @@ test('every aspect ratio fits inside the one fixed box, and small pictures are n
   for (const [w, h] of mixed) {
     const box = fitImage(w, h, f.width, f.height);
     assert.ok(box.width <= f.width && box.height <= f.height, `${w}x${h} fits the same box`);
+  }
+});
+
+test('arrow keys step the viewer unless a modifier is held or the user is typing', () => {
+  const press = (key: string, mods: Partial<Record<'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey', boolean>> = {}) => ({ key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...mods });
+  for (const [e, typing, want] of [
+    [press('ArrowLeft'), false, -1],
+    [press('ArrowRight'), false, 1],
+    [press('ArrowUp'), false, -1],
+    [press('ArrowDown'), false, 1],
+    [press('ArrowRight'), true, 0],
+    [press('ArrowRight', { ctrlKey: true }), false, 0],
+    [press('ArrowLeft', { shiftKey: true }), false, 0],
+    [press('ArrowLeft', { altKey: true }), false, 0],
+    [press('Escape'), false, 0],
+    [press('a'), false, 0],
+  ] as const) {
+    assert.equal(stepForKey(e, typing), want, `${e.key} typing=${typing}`);
+  }
+  for (const [target, want] of [
+    [null, false],
+    [{ tagName: 'TEXTAREA' }, true],
+    [{ tagName: 'input', type: 'text' }, true],
+    [{ tagName: 'INPUT' }, true],
+    [{ tagName: 'INPUT', type: 'search' }, true],
+    [{ tagName: 'INPUT', type: 'checkbox' }, false],
+    [{ tagName: 'SELECT' }, true],
+    [{ tagName: 'DIV', isContentEditable: true }, true],
+    [{ tagName: 'BUTTON' }, false],
+    [{ tagName: 'DIV' }, false],
+  ] as const) {
+    assert.equal(isTypingTarget(target), want, JSON.stringify(target));
   }
 });

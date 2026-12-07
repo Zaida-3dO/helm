@@ -10,7 +10,7 @@
 //! | Table | Holds |
 //! |---|---|
 //! | `shown_galleries` | one row per `app_show_images` call: id, title, picture count |
-//! | `shown_images` | the pictures of a gallery **or** of an option board (`set_id`), by position: bytes, a cached thumbnail, caption |
+//! | `shown_images` | the pictures of a gallery **or** of an option board (`set_id`), by position: bytes, a cached thumbnail, caption, and the path the file was read from (`source_path`, so the user can find it on disk; null for pictures stored before it was kept) |
 //! | `option_boards` | one row per `app_offer_options` call: question, options, switches, and the recorded answer |
 //!
 //! A gallery or board id is a UUID the host made; the chat's transcript names it in the tool's
@@ -25,7 +25,7 @@
 //! |---|---|---|
 //! | `shown_images_add` | `{chatId, title?, images: [{path, caption?}]}` | `{galleryId, count}` |
 //! | `option_board_create` | `{chatId, question, options: [{label, detail?, image?}], multiSelect?, allowOther?}` | `{boardId}` |
-//! | `shown_gallery_get` | `{chatId, galleryId}` | `{galleryId, title, createdAt, images: [{index, name, caption, mime, width, height}]}` |
+//! | `shown_gallery_get` | `{chatId, galleryId}` | `{galleryId, title, createdAt, images: [{index, name, caption, mime, width, height, hasFile}]}` |
 //! | `shown_image_get` | `{chatId, galleryId, index}` | `{mime, bytes}` (base64, the stored picture); `galleryId` may also be a board id |
 //! | `shown_image_thumb` | same | `{mime, bytes}` (a small copy, or the picture itself when already small) |
 //! | `option_board_state` | `{chatId, boardId}` | the board: see [`board_json`] |
@@ -108,7 +108,17 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              created_at   INTEGER NOT NULL,
              PRIMARY KEY (chat_id, id)
          );",
-    )
+    )?;
+    // Pictures stored before the source path was kept have none.
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('shown_images') WHERE name = 'source_path'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute("ALTER TABLE shown_images ADD COLUMN source_path TEXT", [])?;
+    }
+    Ok(())
 }
 
 /// One picture, read and checked, ready to store.
@@ -120,6 +130,8 @@ struct Picture {
     height: u32,
     data: Vec<u8>,
     thumb: Option<(&'static str, Vec<u8>)>,
+    /// The file the picture was read from.
+    source: String,
 }
 
 /// Text without control characters, trimmed and cut to `max` characters.
@@ -191,6 +203,7 @@ fn load(ctx: &OpCtx, raw: &str, caption: String, which: &str) -> Result<Picture,
         height,
         data,
         thumb,
+        source: path.to_string_lossy().into_owned(),
     })
 }
 
@@ -231,8 +244,8 @@ fn insert_pictures(
     for (idx, p) in pics {
         let idx = *idx as i64;
         tx.execute(
-            "INSERT INTO shown_images(chat_id, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO shown_images(chat_id, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb, source_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 chat_id,
                 set_id,
@@ -245,6 +258,7 @@ fn insert_pictures(
                 p.data,
                 p.thumb.as_ref().map(|t| t.0),
                 p.thumb.as_ref().map(|t| t.1.as_slice()),
+                p.source,
             ],
         )?;
     }
@@ -407,7 +421,7 @@ fn gallery_json(t: &Connection, chat_id: &str, id: &str) -> rusqlite::Result<Opt
         return Ok(None);
     };
     let mut st = t.prepare(
-        "SELECT idx, name, caption, mime, width, height FROM shown_images
+        "SELECT idx, name, caption, mime, width, height, COALESCE(source_path, '') != '' FROM shown_images
          WHERE chat_id = ?1 AND set_id = ?2 ORDER BY idx",
     )?;
     let images = st
@@ -419,6 +433,7 @@ fn gallery_json(t: &Connection, chat_id: &str, id: &str) -> rusqlite::Result<Opt
                 "mime": r.get::<_, String>(3)?,
                 "width": r.get::<_, i64>(4)?,
                 "height": r.get::<_, i64>(5)?,
+                "hasFile": r.get::<_, bool>(6)?,
             }))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -485,6 +500,34 @@ fn shown_image_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 
 fn shown_image_thumb(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     image_op(ctx, args, true)
+}
+
+/// The file a stored picture was read from, checked afresh: still there, still a regular file
+/// outside Helm's own folders, still a PNG, JPEG, GIF or WebP by its first bytes. This is how the
+/// user finds a shown picture on disk; the path is looked up here by (chat, set, position) and is
+/// never taken from a caller. A picture stored before the path was kept answers `no_file`.
+pub fn source_file(
+    ctx: &OpCtx,
+    chat_id: &str,
+    set_id: &str,
+    index: i64,
+) -> Result<(std::path::PathBuf, &'static str), ApiError> {
+    let db = ctx.services.need::<Database>()?;
+    let source: Option<String> = db
+        .snapshot(|t| {
+            t.query_row(
+                "SELECT source_path FROM shown_images WHERE chat_id = ?1 AND set_id = ?2 AND idx = ?3",
+                params![chat_id, set_id, index],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .map_err(sql)?
+        .ok_or_else(not_found)?;
+    let source = source
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::new("no_file", "This picture has no file on disk."))?;
+    message_images::checked_picture_file(ctx, &source)
 }
 
 /// A board as the card reads it:
@@ -671,8 +714,8 @@ pub fn copy_pictures_for_fork(db: &Database, from: &str, to: &str, sets: &[Strin
         for idx in 0..=count {
             let copied = db.write(|tx| {
                 tx.execute(
-                    "INSERT OR IGNORE INTO shown_images(chat_id, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb)
-                     SELECT ?2, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb
+                    "INSERT OR IGNORE INTO shown_images(chat_id, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb, source_path)
+                     SELECT ?2, set_id, idx, name, caption, mime, width, height, data, thumb_mime, thumb, source_path
                      FROM shown_images WHERE chat_id = ?1 AND set_id = ?3 AND idx = ?4",
                     params![from, to, id, idx],
                 )
@@ -753,7 +796,20 @@ mod tests {
             .unwrap();
         assert_eq!(made["count"], 2);
         let id = made["galleryId"].as_str().unwrap().to_owned();
+        // The file each picture came from is remembered, so the user can find it on disk; it is
+        // checked afresh each time and refused once it is gone.
+        let listed = r.call(shown_gallery_get, json!({"galleryId": id})).unwrap();
+        assert_eq!(listed["images"][0]["hasFile"], true);
+        let found = source_file(&r.ctx, &r.chat, &id, 0).unwrap();
+        assert_eq!(
+            (found.0.to_string_lossy().into_owned(), found.1),
+            (a.clone(), "image/png")
+        );
         std::fs::remove_file(&a).unwrap();
+        assert_eq!(
+            source_file(&r.ctx, &r.chat, &id, 0).unwrap_err().code,
+            "not_found"
+        );
         let g = r.call(shown_gallery_get, json!({"galleryId": id})).unwrap();
         assert_eq!(g["title"], "Banner");
         assert_eq!(g["images"][0]["caption"], "First");
@@ -838,6 +894,27 @@ mod tests {
             shown_image_get(&r.ctx, json!({"chatId": fork, "galleryId": id, "index": 1})).unwrap()
                 ["mime"],
             "image/png"
+        );
+        // The fork keeps the file's place too; a picture stored before places were kept has none.
+        assert_eq!(
+            source_file(&r.ctx, &fork, &id, 1)
+                .unwrap()
+                .0
+                .to_string_lossy(),
+            b.as_str()
+        );
+        r.db.write(|tx| {
+            tx.execute(
+                "UPDATE shown_images SET source_path = NULL WHERE chat_id = ?1",
+                [&fork],
+            )
+        })
+        .unwrap();
+        let legacy = shown_gallery_get(&r.ctx, json!({"chatId": fork, "galleryId": id})).unwrap();
+        assert_eq!(legacy["images"][1]["hasFile"], false);
+        assert_eq!(
+            source_file(&r.ctx, &fork, &id, 1).unwrap_err().code,
+            "no_file"
         );
         // Deleting the chat takes its pictures with it.
         r.db.write(|tx| tx.execute("DELETE FROM chats WHERE id = ?1", [&r.chat]))

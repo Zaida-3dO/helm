@@ -26,6 +26,7 @@ use helm_core::profile::Profile;
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::io::Read as _;
 use std::path::Path;
 
 pub fn register(reg: &mut OpRegistry) {
@@ -96,6 +97,153 @@ fn admit_local_path(
         return Err(ApiError::new("refused", "Helm's own data is not shown."));
     }
     Ok(path)
+}
+
+/// The file name endings that name each picture type, the first being the one Helm writes.
+const PICTURE_EXTENSIONS: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("jpe", "image/jpeg"),
+    ("jfif", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+];
+
+/// Whether the file's name ends the way a picture of type `mime` does (case does not matter), so
+/// the PC's default app for that ending is a picture app.
+pub fn has_picture_extension(path: &Path, mime: &str) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    PICTURE_EXTENSIONS
+        .iter()
+        .any(|(e, m)| *e == ext && *m == mime)
+}
+
+/// A picture file on this computer that Helm itself knows about, checked afresh and with the same
+/// gate as the other local-picture reads ([`admit_path`]): an absolute path, no shares, devices or
+/// links, outside Helm's own folders, a regular file whose first bytes are a PNG, JPEG, GIF or
+/// WebP. Answers the path and the type; nothing but the first bytes is read.
+pub fn checked_picture_file(
+    ctx: &OpCtx,
+    raw: &str,
+) -> Result<(std::path::PathBuf, &'static str), ApiError> {
+    // The lexical gate comes first, so no disk (or share) is asked about a path it refuses; a
+    // path that passes it and is gone is "not found", not a refusal.
+    let gated = helm_platform::pathgate::check(raw.trim())
+        .map_err(|r| ApiError::new("refused", r.message()))?;
+    if matches!(std::fs::symlink_metadata(&gated), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err(ApiError::new(
+            "not_found",
+            "That picture is no longer at its place on disk.",
+        ));
+    }
+    let path = admit_path(ctx, raw.trim())?;
+    if !path.is_absolute() {
+        return Err(ApiError::bad_args("The path must be absolute."));
+    }
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::new(
+                "not_found",
+                "That picture is no longer at its place on disk.",
+            )
+        } else {
+            ApiError::new("unavailable", "That picture could not be read.")
+        }
+    })?;
+    if !meta.is_file() {
+        return Err(ApiError::new("refused", "That is not a picture file."));
+    }
+    let mut head = Vec::with_capacity(16);
+    helm_platform::fs::open_regular_no_follow(&path)
+        .and_then(|f| f.take(16).read_to_end(&mut head))
+        .map_err(|_| ApiError::new("unavailable", "That picture could not be read."))?;
+    let mime =
+        sniff(&head).ok_or_else(|| ApiError::new("refused", "That file is not a picture."))?;
+    Ok((path, mime))
+}
+
+/// A readable copy of a picture the user sent, named like the original with the ending its type
+/// needs, in a folder of the computer's temporary files (outside Helm's own data, which no other
+/// app is shown). The stored file has only an id for a name, which neither Explorer nor a picture
+/// app could do anything with. The attachment is found by chat and id, never by a path from the
+/// caller; a copy made earlier is reused.
+pub fn attachment_view_file(
+    ctx: &OpCtx,
+    chat_id: &str,
+    attachment_id: &str,
+) -> Result<(std::path::PathBuf, &'static str), ApiError> {
+    let db = ctx.services.need::<Database>()?;
+    let profile = ctx.services.need::<Profile>()?;
+    let (id, mime) = db
+        .snapshot(|t| sent_image(t, chat_id, attachment_id))
+        .map_err(sql)?
+        .ok_or_else(not_found)?;
+    let name: String = db
+        .snapshot(|t| {
+            t.query_row(
+                "SELECT name FROM chat_attachments WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+        })
+        .map_err(sql)?;
+    let from = profile.path("attachments").join(&id);
+    let dir = std::env::temp_dir().join("Helm-images").join(&id);
+    let to = dir.join(view_name(&name, &mime));
+    let same = |a: &Path, b: &Path| match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.len() == b.len(),
+        _ => false,
+    };
+    if !same(&from, &to) {
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::copy(&from, &to))
+            .map_err(|_| ApiError::new("unavailable", "That picture could not be copied out."))?;
+    }
+    checked_picture_file(ctx, &to.to_string_lossy())
+}
+
+/// A file name for a sent picture: the original's name without folders or characters Windows
+/// refuses or reserves, ending the way its type does.
+fn view_name(name: &str, mime: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !"<>:\"|?*".contains(*c))
+        .collect();
+    let clean = clean.trim().trim_end_matches('.').trim().to_owned();
+    let path = Path::new(&clean);
+    let mut stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.ends_with(|c: char| c.is_ascii_digit()));
+    if stem.is_empty() {
+        stem = "image".to_owned();
+    } else if reserved {
+        stem = format!("image-{stem}");
+    }
+    let stem: String = stem.chars().take(80).collect();
+    let ext = if has_picture_extension(path, mime) {
+        path.extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        PICTURE_EXTENSIONS
+            .iter()
+            .find(|(_, m)| *m == mime)
+            .map_or("png", |(e, _)| *e)
+            .to_owned()
+    };
+    format!("{stem}.{ext}")
 }
 
 fn read_local_image(path: &Path) -> Result<(&'static str, Vec<u8>), ApiError> {
@@ -363,6 +511,69 @@ mod tests {
         assert!(codes[2] == "unavailable" || codes[2] == "bad_args");
     }
 
+    /// A picture file is found for the user only when it is an absolute path to a real regular
+    /// picture (by its first bytes, not its name), and a sent picture's copy gets a safe name that
+    /// ends the way its type does.
+    #[test]
+    fn a_picture_file_is_checked_afresh_and_a_sent_name_is_made_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = OpCtx {
+            services: std::sync::Arc::new(helm_ipc::Services::new()),
+            events: std::sync::Arc::new(helm_ipc::NullSink),
+        };
+        let write = |name: &str, b: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, b).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let png_named_png = write("a.png", &png(4, 4));
+        let png_named_dat = write("b.dat", &png(4, 4));
+        let text_named_png = write("c.png", b"hello, not a picture at all");
+        let missing = dir.path().join("none.png").to_string_lossy().into_owned();
+        let folder = dir.path().to_string_lossy().into_owned();
+        for (raw, want) in [
+            (png_named_png.as_str(), Ok("image/png")),
+            (png_named_dat.as_str(), Ok("image/png")),
+            (text_named_png.as_str(), Err("refused")),
+            (missing.as_str(), Err("not_found")),
+            (folder.as_str(), Err("refused")),
+            ("relative/a.png", Err("refused")),
+            ("", Err("refused")),
+        ] {
+            let got = checked_picture_file(&ctx, raw)
+                .map(|(_, mime)| mime)
+                .map_err(|e| e.code);
+            assert_eq!(got, want.map_err(str::to_owned), "{raw}");
+        }
+        // Only a name that ends like the picture's own type opens in a picture app.
+        for (name, mime, opens) in [
+            ("a.PNG", "image/png", true),
+            ("a.jpeg", "image/jpeg", true),
+            ("a.jfif", "image/jpeg", true),
+            ("a.png", "image/jpeg", false),
+            ("b.dat", "image/png", false),
+            ("noext", "image/gif", false),
+        ] {
+            assert_eq!(
+                has_picture_extension(Path::new(name), mime),
+                opens,
+                "{name}"
+            );
+        }
+        for (name, mime, made) in [
+            ("shot.png", "image/png", "shot.png"),
+            ("My Photo.JPG", "image/jpeg", "My Photo.JPG"),
+            ("image", "image/png", "image.png"),
+            ("pasted.png", "image/webp", "pasted.webp"),
+            ("..\\..\\evil/x:y?.png", "image/png", "xy.png"),
+            ("nul.png", "image/png", "image-nul.png"),
+            ("", "image/gif", "image.gif"),
+            ("dots...", "image/png", "dots.png"),
+        ] {
+            assert_eq!(view_name(name, mime), made, "{name:?}");
+        }
+    }
+
     #[test]
     fn a_sent_image_is_listed_and_read_back_and_nothing_else_is() {
         let (dir, db) = crate::schema::tests::temp_db();
@@ -429,5 +640,28 @@ mod tests {
                 .is_none(),
             "another chat cannot read it"
         );
+        // The user can find it on disk: a copy named like the original, outside the profile folder,
+        // for the chat that sent it only.
+        let mut services = helm_ipc::Services::new();
+        services.insert(std::sync::Arc::new(db));
+        services.insert(std::sync::Arc::new(Profile {
+            dir: dir.path().to_path_buf(),
+            hash: String::new(),
+        }));
+        let ctx = OpCtx {
+            services: std::sync::Arc::new(services),
+            events: std::sync::Arc::new(helm_ipc::NullSink),
+        };
+        let (copy, mime) = attachment_view_file(&ctx, &chat, &id).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(copy.file_name().unwrap(), "shot.png");
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        assert!(!copy.starts_with(dir.path()));
+        assert_eq!(attachment_view_file(&ctx, &chat, &id).unwrap().0, copy);
+        assert_eq!(
+            attachment_view_file(&ctx, &other, &id).unwrap_err().code,
+            "not_found"
+        );
+        std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
     }
 }

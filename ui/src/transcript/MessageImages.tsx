@@ -3,10 +3,11 @@
 // is on screen (freed when it leaves); the full image is fetched only when a click opens it in the
 // image viewer, which steps through the message's other images too.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent } from 'react';
 import type { MessageImage } from '../api/generated/MessageImage.ts';
 import { useShell } from '../shell/context.ts';
 import { ImageViewer } from './ImageViewer.tsx';
+import { useImageFileMenu } from './ImageFileMenu.tsx';
 import { UrlCache, imageLabel, thumbSize } from './messageImages.ts';
 import { useBlobUrl, type Loaded } from './useBlobUrl.ts';
 import './messageImages.css';
@@ -25,7 +26,7 @@ function MessageImageViewer({ chatId, images, index, onIndex, onClose }: { chatI
   const image = images[index]!;
   const full = useImageUrl(chatId, image.id, false);
   const thumb = thumbUrls.peek(`${chatId}/${image.id}`) ?? null;
-  const viewerImages = useMemo(() => images.map((im) => ({ key: im.id, name: im.name, width: im.width, height: im.height })), [images]);
+  const viewerImages = useMemo(() => images.map((im) => ({ key: im.id, name: im.name, width: im.width, height: im.height, file: { target: { chatId, attachmentId: im.id } } })), [chatId, images]);
   return (
     <ImageViewer
       images={viewerImages}
@@ -40,7 +41,7 @@ function MessageImageViewer({ chatId, images, index, onIndex, onClose }: { chatI
   );
 }
 
-function Thumb({ chatId, image, label, onOpen }: { chatId: string; image: MessageImage; label: string; onOpen: () => void }) {
+function Thumb({ chatId, image, label, onOpen, onContextMenu }: { chatId: string; image: MessageImage; label: string; onOpen: () => void; onContextMenu: (e: MouseEvent) => void }) {
   const loaded = useImageUrl(chatId, image.id, true);
   const size = thumbSize(image.width, image.height);
   const box = { width: size.width, height: size.height };
@@ -55,7 +56,7 @@ function Thumb({ chatId, image, label, onOpen }: { chatId: string; image: Messag
     return <span className="msg-image msg-image-loading" style={box} aria-busy="true" aria-label={`Loading ${label}`} data-testid="message-image" data-state="loading" />;
   }
   return (
-    <button type="button" className="msg-image" style={box} title={`${label}: open full size`} aria-label={`Open ${label} full size`} data-testid="message-image" data-state="ready" onClick={onOpen}>
+    <button type="button" className="msg-image" style={box} title={`${label}: open full size`} aria-label={`Open ${label} full size`} data-testid="message-image" data-state="ready" onClick={onOpen} onContextMenu={onContextMenu}>
       <img src={loaded.url} alt={label} width={size.width} height={size.height} draggable={false} />
     </button>
   );
@@ -64,13 +65,15 @@ function Thumb({ chatId, image, label, onOpen }: { chatId: string; image: Messag
 /** Thumbnails for a user row's images; nothing when it has none. */
 export function MessageImages({ chatId, images }: { chatId: string; images: MessageImage[] | undefined }) {
   const [open, setOpen] = useState<number | null>(null);
+  const fileMenu = useImageFileMenu();
   if (!images || images.length === 0) return null;
   return (
     <div className="msg-images" data-testid="message-images">
       {images.map((image, i) => (
-        <Thumb key={image.id} chatId={chatId} image={image} label={imageLabel(image.name, i, images.length)} onOpen={() => setOpen(i)} />
+        <Thumb key={image.id} chatId={chatId} image={image} label={imageLabel(image.name, i, images.length)} onOpen={() => setOpen(i)} onContextMenu={fileMenu.open({ target: { chatId, attachmentId: image.id } })} />
       ))}
       {open !== null && images[open] && <MessageImageViewer chatId={chatId} images={images} index={open} onIndex={setOpen} onClose={() => setOpen(null)} />}
+      {fileMenu.menu}
     </div>
   );
 }

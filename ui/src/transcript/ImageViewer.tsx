@@ -1,25 +1,37 @@
 // The image viewer: one picture fitted to the window at its own aspect ratio, with its name, size
 // and pixel dimensions, and Previous / Next (or the arrow keys) when there are several. The images
 // attached in the composer, the images in sent messages and the pictures an agent showed open in
-// this same viewer. A sideways drag or touchpad swipe steps too. Escape, the close button or a
-// click anywhere but the picture closes it. On the picture itself a click zooms to the cursor,
-// moving the pointer pans the magnified view, clicking again returns to fit and the wheel scales;
-// the maths for that lives in imageZoom.ts.
+// this same viewer. A sideways drag or touchpad swipe steps too, and so do the arrow keys wherever
+// focus is in the window (unless the user is typing). Escape, the close button or a click anywhere
+// but the picture closes it. On the picture itself a click zooms to the cursor, moving the pointer
+// pans the magnified view (the whole picture is reachable with the pointer kept inside a margin
+// of the frame), clicking again returns to fit and the wheel scales; the maths for that lives in
+// imageZoom.ts. A right-click on the picture offers its file (ImageFileMenu).
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '../ui/index.ts';
 import { IconChevronLeft, IconChevronRight } from '../ui/icons.tsx';
-import { fitImage, imageFacts, stepImage, viewerFrame } from './messageImages.ts';
-import { MIN_ZOOM, clickZoom, fracIn, panAxis, wheelScale, zoomAxis, type Axis } from './imageZoom.ts';
+import { fitImage, imageFacts, isTypingTarget, stepForKey, stepImage, viewerFrame } from './messageImages.ts';
+import { MIN_ZOOM, clickZoom, fracIn, panAxis, wheelScale, zoomAxis, type Anchor, type Axis } from './imageZoom.ts';
+import { useImageFileMenu, type ImageFile } from './ImageFileMenu.tsx';
 import { useSwipe } from './swipe.ts';
 import './messageImages.css';
 
-/** A magnified picture: its scale and the shift of each axis away from the centred fit position. */
+/**
+ * A magnified picture: its scale, the shift of each axis away from the centred fit position, and
+ * the anchor of each axis: where the pointer was and what the shift was when the scale last
+ * changed, so panning starts from exactly that view.
+ */
 interface ZoomState {
   scale: number;
   tx: number;
   ty: number;
+  ax: Anchor;
+  ay: Anchor;
 }
+
+/** After a scale change the picture eases for this long; the pointer does not pan until it has settled. */
+const SETTLE_MS = 140;
 
 export interface ViewerImage {
   key: string;
@@ -29,6 +41,8 @@ export interface ViewerImage {
   /** Pixels, when known before the picture loads (0 when not). */
   width?: number;
   height?: number;
+  /** Where the picture's file is, for the right-click menu; none when the picture has no such thing. */
+  file?: ImageFile;
 }
 
 export interface ImageViewerProps {
@@ -55,6 +69,13 @@ function useWindowSize(): { width: number; height: number } {
   return size;
 }
 
+/** The view at scale `to` with the point under the pointer `p` kept in place, and the anchors that pin panning to it. */
+function anchored(to: number, p: { x: number; y: number }, from: number, tx: number, ty: number, axes: { x: Axis; y: Axis }): ZoomState {
+  const ax = { frac: fracIn(p.x, axes.x.frame), shift: zoomAxis(p.x, from, to, tx, axes.x) };
+  const ay = { frac: fracIn(p.y, axes.y.frame), shift: zoomAxis(p.y, from, to, ty, axes.y) };
+  return { scale: to, ax, ay, tx: panAxis(ax.frac, to, axes.x, ax), ty: panAxis(ay.frac, to, axes.y, ay) };
+}
+
 export function ImageViewer({ images, index, onIndex, onClose, src, state = 'ready', testId = 'image-viewer', imageTestId = 'image-viewer-image' }: ImageViewerProps) {
   const image = images[index] ?? images[0];
   const count = images.length;
@@ -67,6 +88,8 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
   const [zoom, setZoom] = useState<ZoomState | null>(null);
   const [panning, setPanning] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const settleUntil = useRef(0);
+  const fileMenu = useImageFileMenu();
   const step = (delta: 1 | -1) => {
     // Stepping to another picture, by button, key or swipe, always starts back at fit.
     setZoom(null);
@@ -75,6 +98,25 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
   };
   // Dragging steps only while the picture is at fit: once magnified, moving pans instead.
   const swipe = useSwipe(step, count > 1 && !zoom);
+  // The arrow keys step wherever focus is (a click on the picture leaves it on the page, not in the
+  // dialog), but never while the user types and never while a menu is open. Listening before the
+  // page's own handlers keeps whatever opened the viewer from stepping its own pictures too.
+  const stepRef = useRef(step);
+  stepRef.current = step;
+  useEffect(() => {
+    if (count < 2) return;
+    const on = (e: globalThis.KeyboardEvent) => {
+      const t = e.target as Element | null;
+      if (e.defaultPrevented || t?.closest?.('[role="menu"]')) return;
+      const delta = stepForKey(e, isTypingTarget(t as { tagName?: string; isContentEditable?: boolean; type?: string } | null));
+      if (delta === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      stepRef.current(delta);
+    };
+    window.addEventListener('keydown', on, true);
+    return () => window.removeEventListener('keydown', on, true);
+  }, [count]);
   if (!image) return null;
   const known = image.width && image.height ? { width: image.width, height: image.height } : null;
   const loaded = natural?.key === image.key ? natural : null;
@@ -91,23 +133,14 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
     const r = stageRef.current?.getBoundingClientRect();
     return r ? { x: e.clientX - r.left, y: e.clientY - r.top } : null;
   };
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (count < 2 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') step(-1);
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') step(1);
-    else return;
-    e.preventDefault();
-    // The dialog is portalled, but React still bubbles its keys to whatever opened it.
-    e.stopPropagation();
-  };
   const name = image.name.trim() === '' ? 'Image' : image.name;
   return (
+    <>
     <Dialog
       title={name}
       className="image-viewer"
       testId={testId}
       onClose={onClose}
-      onKeyDown={onKeyDown}
       headerActions={
         count > 1 && (
           <>
@@ -136,18 +169,19 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
           className="image-viewer-stage"
           style={{ width: frame.width, height: frame.height }}
           onPointerMove={(e) => {
-            // While magnified, moving the pointer pans proportionally: near an edge of the frame
-            // brings that edge of the picture into view, no drag needed.
-            if (!zoom || !axes) return;
+            // While magnified, moving the pointer pans proportionally: reaching a margin line of
+            // the frame brings that edge of the picture into view, no drag needed.
+            if (!zoom || !axes || performance.now() < settleUntil.current) return;
             const p = framePoint(e);
             if (!p) return;
             setZoom({
-              scale: zoom.scale,
-              tx: panAxis(fracIn(p.x, axes.x.frame), zoom.scale, axes.x),
-              ty: panAxis(fracIn(p.y, axes.y.frame), zoom.scale, axes.y),
+              ...zoom,
+              tx: panAxis(fracIn(p.x, axes.x.frame), zoom.scale, axes.x, zoom.ax),
+              ty: panAxis(fracIn(p.y, axes.y.frame), zoom.scale, axes.y, zoom.ay),
             });
             if (!panning) setPanning(true);
           }}
+          onContextMenu={fileMenu.open(image.file)}
           {...swipe}
         >
           {src && state !== 'failed' ? (
@@ -170,8 +204,9 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
                 if (zoom) setZoom(null);
                 else {
                   const s = clickZoom(dims.width, axes.x.fit);
-                  setZoom({ scale: s, tx: zoomAxis(p.x, MIN_ZOOM, s, 0, axes.x), ty: zoomAxis(p.y, MIN_ZOOM, s, 0, axes.y) });
+                  setZoom(anchored(s, p, MIN_ZOOM, 0, 0, axes));
                 }
+                settleUntil.current = performance.now() + SETTLE_MS;
                 setPanning(false);
               }}
               onWheel={(e) => {
@@ -183,9 +218,10 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
                 const from = zoom?.scale ?? MIN_ZOOM;
                 const s = wheelScale(from, e.deltaY);
                 if (s === from && !zoom) return; // already at fit and scrolling out: nothing to do
+                settleUntil.current = performance.now() + SETTLE_MS;
                 setPanning(false);
                 if (s <= MIN_ZOOM) setZoom(null);
-                else setZoom({ scale: s, tx: zoomAxis(p.x, from, s, zoom?.tx ?? 0, axes.x), ty: zoomAxis(p.y, from, s, zoom?.ty ?? 0, axes.y) });
+                else setZoom(anchored(s, p, from, zoom?.tx ?? 0, zoom?.ty ?? 0, axes));
               }}
               onLoad={(e) => {
                 if (state === 'ready') setNatural({ key: image.key, width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight });
@@ -204,5 +240,7 @@ export function ImageViewer({ images, index, onIndex, onClose, src, state = 'rea
         )}
       </div>
     </Dialog>
+    {fileMenu.menu}
+    </>
   );
 }

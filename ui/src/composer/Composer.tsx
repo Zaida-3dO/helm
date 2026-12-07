@@ -427,7 +427,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // The attached image open in the viewer, by id, so a removal or a send closes it cleanly.
   const [viewing, setViewing] = useState<string | null>(null);
   const viewingAt = viewing === null ? -1 : attached.findIndex((a) => a.id === viewing);
-  const viewerImages = useMemo(() => attached.map((a) => ({ key: a.id, name: a.name, size: a.size })), [attached]);
+  const viewerImages = useMemo(() => attached.map((a) => ({ key: a.id, name: a.name, size: a.size, file: remote !== null ? undefined : { target: { chatId: chat.id, attachmentId: a.id } } })), [attached, chat.id, remote !== null]);
 
   // Taking one out also drops it on the host, or it would be staged again the next time this chat
   // opens and go out with the next send.

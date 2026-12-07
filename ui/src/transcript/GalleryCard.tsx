@@ -2,10 +2,11 @@
 // swipe (drag or touchpad), arrow keys, dots and a strip of thumbnails. A click opens the picture
 // full size. The host keeps its own copy of the bytes, so the card outlives the files it came from.
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { cardOps, type ShownGallery } from '../api/ops.ts';
 import { useShell } from '../shell/context.ts';
 import { IconChevronLeft, IconChevronRight } from '../ui/icons.tsx';
+import { useImageFileMenu, type ImageFile } from './ImageFileMenu.tsx';
 import { stepImage } from './messageImages.ts';
 import { ShownViewer } from './ShownViewer.tsx';
 import { useShownImage } from './shownImages.ts';
@@ -32,13 +33,13 @@ function useGallery(chatId: string, galleryId: string): Fetched {
 }
 
 /** One picture as a small thumbnail, a button when it has a click to give. */
-export function ShownThumb({ chatId, galleryId, index, label, className, onClick }: { chatId: string; galleryId: string; index: number; label: string; className: string; onClick?: () => void }) {
+export function ShownThumb({ chatId, galleryId, index, label, className, onClick, onContextMenu }: { chatId: string; galleryId: string; index: number; label: string; className: string; onClick?: () => void; onContextMenu?: (e: MouseEvent) => void }) {
   const loaded = useShownImage(chatId, galleryId, index, true);
   const inner =
     loaded.state === 'ready' ? <img src={loaded.url} alt="" draggable={false} /> : <span className="gc-thumb-wait">{loaded.state === 'failed' ? '!' : ''}</span>;
   if (!onClick) return <span className={className}>{inner}</span>;
   return (
-    <button type="button" className={className} aria-label={label} title={label} onClick={onClick}>
+    <button type="button" className={className} aria-label={label} title={label} onClick={onClick} onContextMenu={onContextMenu}>
       {inner}
     </button>
   );
@@ -70,7 +71,9 @@ function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery })
   const full = useShownImage(chatId, gallery.galleryId, at, false);
   const thumb = useShownImage(chatId, gallery.galleryId, at, true);
   const src = full.state === 'ready' ? full.url : thumb.state === 'ready' ? thumb.url : null;
-  const pictures = useMemo(() => images.map((im, i) => ({ name: im.caption || im.name || `Picture ${i + 1}`, width: im.width, height: im.height })), [images]);
+  const pictures = useMemo(() => images.map((im, i) => ({ name: im.caption || im.name || `Picture ${i + 1}`, width: im.width, height: im.height, hasFile: im.hasFile })), [images]);
+  const fileMenu = useImageFileMenu();
+  const fileOf = (i: number): ImageFile => ({ target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: images[i]?.hasFile });
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (count < 2 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'ArrowLeft') step(-1);
@@ -93,7 +96,7 @@ function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery })
       </div>
       <div className="gc-stage" role="group" aria-roledescription="carousel" aria-label={title} tabIndex={0} onKeyDown={onKeyDown} {...swipe}>
         {src ? (
-          <button type="button" className="gc-open" title="Open full size" aria-label={`Open ${pictures[at]!.name} full size`} data-testid="gallery-open" onClick={() => setViewing(true)}>
+          <button type="button" className="gc-open" title="Open full size" aria-label={`Open ${pictures[at]!.name} full size`} data-testid="gallery-open" onClick={() => setViewing(true)} onContextMenu={fileMenu.open(fileOf(at))}>
             <img className={`gc-image${full.state === 'ready' ? '' : ' gc-image-pending'}`} src={src} alt={current.caption || current.name} draggable={false} data-testid="gallery-image" />
           </button>
         ) : (
@@ -127,11 +130,12 @@ function Gallery({ chatId, gallery }: { chatId: string; gallery: ShownGallery })
       {count > 1 && (
         <div className="gc-strip" data-testid="gallery-strip">
           {images.map((im, i) => (
-            <ShownThumb key={im.index} chatId={chatId} galleryId={gallery.galleryId} index={i} label={`Show picture ${i + 1}`} className={`gc-thumb${i === at ? ' on' : ''}`} onClick={() => go(i)} />
+            <ShownThumb key={im.index} chatId={chatId} galleryId={gallery.galleryId} index={i} label={`Show picture ${i + 1}`} className={`gc-thumb${i === at ? ' on' : ''}`} onClick={() => go(i)} onContextMenu={fileMenu.open(fileOf(i))} />
           ))}
         </div>
       )}
       {viewing && <ShownViewer chatId={chatId} galleryId={gallery.galleryId} pictures={pictures} index={at} onIndex={setIndex} onClose={() => setViewing(false)} />}
+      {fileMenu.menu}
     </div>
   );
 }

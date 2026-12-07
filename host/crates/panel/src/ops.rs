@@ -8,6 +8,7 @@
 //! | `default_handler` | blocking | `{path}` → `{handler: {name, appPath} \| null, refusal: {step, reason} \| null}` |
 //! | `file_open_default` | maintenance | `{path}` → `null`: re-runs every check, then opens |
 //! | `file_reveal` | maintenance | `{path}` → `null`: Explorer with the item selected |
+//! | `image_file_reveal` / `image_file_open` | blocking | `{chatId, galleryId, index}` (a picture an agent showed) or `{chatId, attachmentId}` (a picture the user sent) → `null`: Explorer with the picture's file selected / the PC's default picture app. The host finds the file from what it stored, never from a path the caller names; a shown picture with no remembered file answers `no_file` |
 //! | `chat_folder` | blocking | `{chatId}` → `{path \| null}`: the chat's project folder |
 //! | `path_resolve` | blocking | `{chatId?, path}` → `{path, kind: "file" \| "dir"}`: a path written in a reply |
 //! | `quick_open` | heavy | `{chatId?, query, reload?}` → `{mode: "path" \| "files", items, partial}` |
@@ -49,6 +50,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("default_handler", OpClass::Blocking, default_handler)
         .blocking("file_open_default", OpClass::Maintenance, file_open_default)
         .blocking("file_reveal", OpClass::Maintenance, file_reveal)
+        .blocking("image_file_reveal", OpClass::Blocking, image_file_reveal)
+        .blocking("image_file_open", OpClass::Blocking, image_file_open)
         .blocking("chat_folder", OpClass::Blocking, chat_folder)
         .blocking("path_resolve", OpClass::Blocking, path_resolve)
         .blocking("quick_open", OpClass::Heavy, quick_open)
@@ -222,6 +225,64 @@ fn file_reveal(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         return Err(ApiError::new("not_found", "The file was not found."));
     }
     handler::reveal(&path).map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Value::Null)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ImageFileArgs {
+    chat_id: String,
+    /// A picture an agent showed: its gallery (or option board) and position.
+    #[serde(default)]
+    gallery_id: Option<String>,
+    #[serde(default)]
+    index: Option<i64>,
+    /// A picture the user sent with a message.
+    #[serde(default)]
+    attachment_id: Option<String>,
+}
+
+/// The file behind a picture Helm shows, found from what the host stored about it (never from a
+/// path the caller names) and checked afresh as a real picture file.
+fn image_file(ctx: &OpCtx, args: Value) -> Result<(std::path::PathBuf, &'static str), ApiError> {
+    let a: ImageFileArgs = parse(args)?;
+    match (a.gallery_id, a.index, a.attachment_id) {
+        (Some(gallery), Some(index), None) => {
+            helm_chats::shown_images::source_file(ctx, &a.chat_id, &gallery, index)
+        }
+        (None, None, Some(id)) => {
+            helm_chats::message_images::attachment_view_file(ctx, &a.chat_id, &id)
+        }
+        _ => Err(ApiError::bad_args(
+            "Name a shown picture (galleryId and index) or a sent one (attachmentId).",
+        )),
+    }
+}
+
+fn image_file_reveal(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let (path, _) = image_file(ctx, args)?;
+    handler::reveal(&path).map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Value::Null)
+}
+
+fn image_file_open(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let (path, mime) = image_file(ctx, args)?;
+    // The shell picks the app from the file's name, so a name that does not end like a picture
+    // would open whatever owns that ending, not a picture app.
+    if !helm_chats::message_images::has_picture_extension(&path, mime) {
+        return Err(refused(
+            "This file's name does not end like a picture, so it is not opened. Show it in File Explorer instead.",
+        ));
+    }
+    let trusted = handler::trusted_roots();
+    let decision = handler::check(
+        &path.to_string_lossy(),
+        &private_roots(ctx),
+        &trusted,
+        &handler::os_lookup,
+    )
+    .map_err(|r| refused(r.reason().to_owned()))?;
+    handler::open(&decision).map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(Value::Null)
 }
 
@@ -797,6 +858,34 @@ fn review_turns_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         })
         .map_err(db_err)?;
     serde_json::to_value(out).map_err(|e| ApiError::internal(e.to_string()))
+}
+
+#[cfg(test)]
+mod image_file_tests {
+    use super::*;
+
+    /// Which picture is meant must be named exactly one way, and nothing else is accepted: a path
+    /// from the caller is not a way.
+    #[test]
+    fn a_picture_is_named_by_gallery_or_attachment_and_never_by_path() {
+        let ctx = OpCtx {
+            services: std::sync::Arc::new(helm_ipc::Services::new()),
+            events: std::sync::Arc::new(helm_ipc::NullSink),
+        };
+        for args in [
+            json!({"chatId": "c"}),
+            json!({"chatId": "c", "galleryId": "g"}),
+            json!({"chatId": "c", "index": 0}),
+            json!({"chatId": "c", "galleryId": "g", "index": 0, "attachmentId": "a"}),
+            json!({"chatId": "c", "path": "C:\\x\\a.png"}),
+            json!({"galleryId": "g", "index": 0}),
+        ] {
+            for op in [image_file_reveal, image_file_open] {
+                let e = op(&ctx, args.clone()).unwrap_err();
+                assert_eq!(e.code, "bad_args", "{args}: {e:?}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

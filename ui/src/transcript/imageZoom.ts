@@ -71,14 +71,42 @@ export function zoomAxis(cursor: number, from: number, to: number, shift: number
 }
 
 /**
- * The shift while panning: `frac` is how far across the frame the pointer sits (0..1); at either
- * edge that edge of the picture shows, and between them the pan runs proportionally.
+ * How much of the frame, at each side, is a margin that maps to the picture's edge: the pointer
+ * reaching that line already shows the very edge, so the whole picture can be panned with the
+ * pointer kept in the middle of the frame.
  */
-export function panAxis(frac: number, scale: number, axis: Axis): number {
+export const PAN_PAD = 0.18;
+
+/** Where the view was last pinned to the point under the pointer: the pointer's place across the frame and the shift then. */
+export interface Anchor {
+  frac: number;
+  shift: number;
+}
+
+/** The pointer's place across the frame as its place across the pan range: 0 at the near margin line, 1 at the far one. */
+export function padFrac(frac: number): number {
+  const f = (frac - PAN_PAD) / (1 - 2 * PAN_PAD);
+  return Math.min(1, Math.max(0, f));
+}
+
+/** An anchor this close to either end of the pan range is treated as this far in, so both runs of the pan keep a usable length. */
+const ANCHOR_INSET = 0.1;
+
+/**
+ * The shift while panning: `frac` is how far across the frame the pointer sits (0..1). Between the
+ * margin lines the pan runs proportionally, and at or beyond a margin line that edge of the picture
+ * shows. With an `anchor` (the view as the last click or wheel step pinned it) the shift passes
+ * through the anchor's own shift at the anchor's pointer position and reaches each edge at its
+ * margin line, in a straight run either side, so the view does not jump when panning begins.
+ */
+export function panAxis(frac: number, scale: number, axis: Axis, anchor?: Anchor): number {
   const b = panBounds(scale, axis);
   if (!b) return centeredShift(scale, axis);
-  const f = Math.min(1, Math.max(0, frac));
-  return b.max + f * (b.min - b.max);
+  const f = padFrac(frac);
+  if (!anchor) return b.max + f * (b.min - b.max);
+  const a = Math.min(1 - ANCHOR_INSET, Math.max(ANCHOR_INSET, padFrac(anchor.frac)));
+  const s = Math.min(b.max, Math.max(b.min, anchor.shift));
+  return f <= a ? b.max + (f / a) * (s - b.max) : s + ((f - a) / (1 - a)) * (b.min - s);
 }
 
 /** A pointer position as a fraction across the frame, clamped to its ends. */

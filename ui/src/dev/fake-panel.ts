@@ -221,6 +221,8 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
           : { handler: null, refusal: { step: 'noHandler', reason: 'No default app' } };
       case 'file_open_default':
       case 'file_reveal':
+      case 'image_file_open':
+      case 'image_file_reveal':
         return null;
       case 'chat_folder':
         return { path: FAKE_ROOT };
@@ -294,5 +296,5 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         throw new ApiError('refused', 'This operation is not available here.');
     }
   };
-  return { prefixes: ['file_', 'archive_list', 'dir_list', 'default_handler', 'chat_folder', 'panel_tabs_', 'path_resolve', 'quick_open', 'changes', 'diff', 'vault_', 'panel_context_', 'review_comment_', 'review_turns', 'review_turn_diff', 'page_'], handler };
+  return { prefixes: ['file_', 'archive_list', 'dir_list', 'default_handler', 'chat_folder', 'panel_tabs_', 'path_resolve', 'quick_open', 'changes', 'diff', 'vault_', 'panel_context_', 'review_comment_', 'review_turns', 'review_turn_diff', 'page_', 'image_file_'], handler };
 }

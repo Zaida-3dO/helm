@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CLICK_ZOOM, MAX_ZOOM, MIN_ZOOM, clampZoom, clickZoom, fracIn, panAxis, panBounds, wheelScale, zoomAxis } from './imageZoom.ts';
+import { CLICK_ZOOM, MAX_ZOOM, MIN_ZOOM, PAN_PAD, clampZoom, clickZoom, fracIn, padFrac, panAxis, panBounds, wheelScale, zoomAxis } from './imageZoom.ts';
 
 // The worked example throughout: a picture 600 px wide at fit inside a frame 1000 px wide, so it
 // starts centred with 200 px of room either side.
@@ -74,26 +74,66 @@ test('clicking or wheeling keeps the point under the cursor in place, clamped at
   }
 });
 
-test('while magnified the pointer pans proportionally, edges for edges', () => {
+test('while magnified the pointer pans proportionally, reaching each edge at its margin line', () => {
   const axis = { fit: 600, frame: 1000 };
-  // At 2x the pan range is [-400, -200]: left end shows the picture's left edge flush at frame 0,
-  // the right end its right edge flush at frame 1000, and the middle sits in between.
+  // At 2x the pan range is [-400, -200]: the margin line at each side already shows that edge flush
+  // with the frame, the middle of the frame is the middle of the range, and anywhere past a
+  // margin line stays at the edge.
   for (const [frac, want] of [
     [0, -200],
+    [PAN_PAD, -200],
+    [0.34, -250],
     [0.5, -300],
+    [1 - PAN_PAD, -400],
     [1, -400],
     [-0.5, -200],
     [3, -400],
   ] as const) {
-    assert.equal(panAxis(frac, 2, axis), want, `pointer at ${frac}`);
+    assert.ok(Math.abs(panAxis(frac, 2, axis) - want) < 1e-9, `pointer at ${frac}`);
   }
-  // Edges lined up: the picture's near edge lands on frame 0 and its far edge on the frame end.
-  assert.equal(200 + panAxis(0, 2, axis), 0);
-  assert.equal(200 + panAxis(1, 2, axis) + 2 * 600, 1000);
+  assert.equal(padFrac(0.5), 0.5);
+  assert.ok(Math.abs(200 + panAxis(PAN_PAD, 2, axis)) < 1e-9, 'near edge flush at frame 0');
+  assert.ok(Math.abs(200 + panAxis(1 - PAN_PAD, 2, axis) + 2 * 600 - 1000) < 1e-9, 'far edge flush at the frame end');
   // Too small to cover the frame even magnified: it stays centred however far the pointer strays.
   for (const frac of [0, 0.5, 1]) {
     assert.ok(Math.abs(panAxis(frac, 1.2, axis) + 60) < 1e-9, 'centred at 720 px in a 1000 px frame');
   }
+});
+
+test('an anchored pan starts exactly where the click or wheel step left the view and still reaches both edges', () => {
+  const axis = { fit: 600, frame: 1000 };
+  // Pinned at the middle but shifted off centre (-250): the view stays there until the pointer
+  // moves, then runs straight to each edge at its margin line.
+  const mid = { frac: 0.5, shift: -250 };
+  for (const [frac, want] of [
+    [0.5, -250],
+    [0.34, -225],
+    [0.66, -325],
+    [PAN_PAD, -200],
+    [1 - PAN_PAD, -400],
+    [0, -200],
+    [1, -400],
+  ] as const) {
+    assert.ok(Math.abs(panAxis(frac, 2, axis, mid) - want) < 1e-9, `pointer at ${frac}`);
+  }
+  // Pinned out in the margin (the edge itself): the far run keeps a usable length, and the near
+  // margin shows the edge.
+  const edge = { frac: 0.02, shift: -200 };
+  assert.equal(panAxis(0.02, 2, axis, edge), -200);
+  assert.equal(panAxis(PAN_PAD, 2, axis, edge), -200);
+  assert.ok(Math.abs(panAxis(1 - PAN_PAD, 2, axis, edge) + 400) < 1e-9);
+  const halfway = panAxis(0.5, 2, axis, edge);
+  assert.ok(halfway < -200 && halfway > -400, `${halfway}`);
+  // No jump: at the pinned pointer position the anchored pan equals the pin, over the range where
+  // the pin is not in a margin.
+  for (let frac = 0.25; frac <= 0.75; frac += 0.05) {
+    for (const shift of [-200, -250, -330, -400]) {
+      assert.ok(Math.abs(panAxis(frac, 2, axis, { frac, shift }) - shift) < 1e-9, `${frac}/${shift}`);
+    }
+  }
+  // A shift outside the range is held to it; a picture too small to pan stays centred.
+  assert.equal(panAxis(0.5, 2, axis, { frac: 0.5, shift: -900 }), -400);
+  assert.ok(Math.abs(panAxis(0.9, 1.2, axis, { frac: 0.5, shift: 0 }) + 60) < 1e-9);
 });
 
 test('a pointer position becomes a fraction of the frame, clamped to its ends', () => {
@@ -113,11 +153,13 @@ test('a whole click-pan-wheel sequence stays consistent on one axis', () => {
   // right edge...
   const s = clickZoom(1500, 600);
   assert.equal(s, CLICK_ZOOM);
-  let shift = zoomAxis(700, MIN_ZOOM, s, 0, axis);
-  assert.equal(shift, -700);
-  // ...then moving the pointer to 900 across pans proportionally...
-  shift = panAxis(fracIn(900, 1000), s, axis);
-  assert.equal(shift, -650);
+  const pin = { frac: fracIn(700, 1000), shift: zoomAxis(700, MIN_ZOOM, s, 0, axis) };
+  assert.equal(pin.shift, -700);
+  // ...the first pan reading is the click's own view (no jump), moving the pointer to the margin
+  // line brings the near edge to the frame start, and the far side stays at the far edge...
+  assert.equal(panAxis(pin.frac, s, axis, pin), -700);
+  assert.ok(Math.abs(200 + panAxis(PAN_PAD, s, axis, pin)) < 1e-9);
+  assert.equal(panAxis(0.9, s, axis, pin), -700);
   // ...and wheeling well past fit returns it to fit (the component clears the zoom itself).
   assert.equal(wheelScale(s, 5000), MIN_ZOOM);
 });
