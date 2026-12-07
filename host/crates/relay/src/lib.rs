@@ -123,7 +123,7 @@ pub mod voice_show;
 pub mod voice_sink;
 pub mod voice_watch;
 
-pub use agent_settings::settings_extension;
+pub use agent_settings::{settings_extension, settings_extension_with};
 
 /// The gate ledger tables ([`tg_ledger`]), registered with the app's migrations.
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {

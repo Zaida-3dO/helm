@@ -21,8 +21,9 @@
 //!
 //! The `telegramGroups` value is `{groups: [...]}`, the person's Telegram groups as Settings →
 //! Hub → Groups saves them ([`crate::tg_groups`]). An update replaces the whole list and goes
-//! through the same check as the Settings page. A group's own chat never reaches this key: it is
-//! kept to its group tools.
+//! through the same check as the Settings page, and, as there, the idle worker of each group chat
+//! the change touched is closed once it is stored, so the chat takes it at its next turn. A
+//! group's own chat never reaches this key: it is kept to its group tools.
 //!
 //! An update names only the fields to change; the merged file goes through the same checks as
 //! the Settings page (`PolicyFile::check` and the effort set), so a bad value refuses the whole
@@ -68,7 +69,22 @@ const TELEGRAM_STAGED: &[StagedPart] = &[
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. It owns the
 /// channel keys: `telegram`, `voice`, `speaker` and `telegramGroups`.
 pub fn settings_extension(profile_dir: &std::path::Path) -> std::sync::Arc<dyn SettingsExtension> {
-    std::sync::Arc::new(Both::new(profile_dir, None))
+    settings_extension_with(profile_dir, None)
+}
+
+/// [`settings_extension`] with what runs once a change to a person's Telegram groups is
+/// committed (`None`: nothing), given the person and their list before and after.
+pub fn settings_extension_with(
+    profile_dir: &std::path::Path,
+    groups_changed: Option<GroupsChanged>,
+) -> std::sync::Arc<dyn SettingsExtension> {
+    let hook = groups_changed.map(|on_change| {
+        Arc::new(GroupsHook {
+            on_change,
+            pending: std::sync::Mutex::new(Vec::new()),
+        })
+    });
+    std::sync::Arc::new(Both::new(profile_dir, None, hook))
 }
 
 /// The channel keys behind one registration: each call goes to the policy that owns the key.
@@ -80,8 +96,8 @@ struct Both {
 }
 
 impl Both {
-    /// The three policies of one person (`None`: the home person's).
-    fn new(dir: &std::path::Path, profile: Option<String>) -> Self {
+    /// The policies of one person (`None`: the home person's).
+    fn new(dir: &std::path::Path, profile: Option<String>, hook: Option<Arc<GroupsHook>>) -> Self {
         Both {
             telegram: TelegramPolicy {
                 dir: dir.to_path_buf(),
@@ -98,6 +114,7 @@ impl Both {
             groups: GroupsPolicy {
                 dir: dir.to_path_buf(),
                 profile,
+                hook,
             },
         }
     }
@@ -130,11 +147,16 @@ impl SettingsExtension for Both {
         Some(Arc::new(Both::new(
             &self.telegram.dir,
             Some(profile.to_owned()),
+            self.groups.hook.clone(),
         )))
     }
     fn for_chat(&self, tx: &Transaction<'_>, chat: &str) -> Option<Arc<dyn SettingsExtension>> {
         let profile = helm_hosttools::settings_ext::chat_profile(tx, chat)?;
-        Some(Arc::new(Both::new(&self.telegram.dir, Some(profile))))
+        Some(Arc::new(Both::new(
+            &self.telegram.dir,
+            Some(profile),
+            self.groups.hook.clone(),
+        )))
     }
     fn read(&self, tx: &Transaction<'_>, key: &str) -> Value {
         self.owner(key).read(tx, key)
@@ -772,10 +794,32 @@ fn speaker_io_err(e: std::io::Error) -> String {
 
 pub const GROUPS_KEY: &str = "telegramGroups";
 
+/// What runs once a change to a person's Telegram groups is committed, given the person's
+/// profile id and their list before and after (an Undo included).
+pub type GroupsChanged = Arc<
+    dyn Fn(&str, &[crate::tg_groups::TelegramGroup], &[crate::tg_groups::TelegramGroup])
+        + Send
+        + Sync,
+>;
+
+/// The changes stored but not yet committed, shared by every copy of the extension: the change is
+/// stored by the copy bound to the person, and the commit is told to the registered one.
+struct GroupsHook {
+    on_change: GroupsChanged,
+    pending: std::sync::Mutex<Vec<GroupsChange>>,
+}
+
+type GroupsChange = (
+    String,
+    Vec<crate::tg_groups::TelegramGroup>,
+    Vec<crate::tg_groups::TelegramGroup>,
+);
+
 pub struct GroupsPolicy {
     dir: PathBuf,
     /// Whose groups: a profile id, or `None` for the home person's.
     profile: Option<String>,
+    hook: Option<Arc<GroupsHook>>,
 }
 
 fn groups_json(groups: &[crate::tg_groups::TelegramGroup]) -> Value {
@@ -791,7 +835,7 @@ fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, S
     })?;
     serde_json::from_value(list.clone()).map_err(|e| {
         format!(
-            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen or capture), instructions and enabled: {e}"
+            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen or capture), instructions, enabled and memoryAndBoard: {e}"
         )
     })
 }
@@ -799,7 +843,7 @@ fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, S
 fn groups_options() -> Value {
     json!({
         "type": "object",
-        "about": "Settings > Hub > Groups: the Telegram groups the hub's bot takes part in for this person, each answered by one chat of its own. Send the whole list; it replaces the one saved. A change to a group's mode or instructions applies from its chat's next start.",
+        "about": "Settings > Hub > Groups: the Telegram groups the hub's bot takes part in for this person, each answered by one chat of its own. Send the whole list; it replaces the one saved. A change to a group applies from its chat's next turn.",
         "default": groups_json(&[]),
         "merge": false,
         "fields": {
@@ -809,20 +853,24 @@ fn groups_options() -> Value {
                 "mode": {"type": "enum", "allowed": ["mention", "listen", "capture"], "about": "mention: answers only when someone mentions the bot or replies to it; listen: reads everything and speaks when addressed or useful; capture: reads everything, records what it should and acknowledges with a reaction."},
                 "instructions": {"type": "string", "rule": "at most 8000 characters", "about": "The owner's instructions for the group's chat."},
                 "enabled": {"type": "boolean", "about": "Off: the group's messages are dropped."},
+                "memoryAndBoard": {"type": "boolean", "default": false, "about": "On: a listen or capture group's chat may search and save shared memories and use the board. A mention group's chat never may."},
             }},
         },
     })
 }
 
 impl GroupsPolicy {
-    fn path(&self, tx: &Transaction<'_>) -> Option<PathBuf> {
+    /// The person whose groups these are: the one named, else the home person.
+    fn profile_id(&self, tx: &Transaction<'_>) -> Option<String> {
         if let Some(who) = &self.profile {
-            return Some(crate::tg_groups::groups_path(&self.dir, who));
+            return Some(who.clone());
         }
-        helm_profiles::store::home(tx)
-            .ok()
-            .flatten()
-            .map(|h| crate::tg_groups::groups_path(&self.dir, &h.id))
+        helm_profiles::store::home(tx).ok().flatten().map(|h| h.id)
+    }
+
+    fn path(&self, tx: &Transaction<'_>) -> Option<PathBuf> {
+        self.profile_id(tx)
+            .map(|pid| crate::tg_groups::groups_path(&self.dir, &pid))
     }
 
     /// Check `value`, and store it when `store` is set; answers the list before and after.
@@ -832,15 +880,23 @@ impl GroupsPolicy {
         value: &Value,
         store: bool,
     ) -> Result<(Value, Value), String> {
-        let path = self.path(tx).ok_or("Helm has no home profile yet.")?;
-        let before = groups_json(&crate::tg_groups::load_groups(&path));
+        let pid = self.profile_id(tx).ok_or("Helm has no home profile yet.")?;
+        let path = crate::tg_groups::groups_path(&self.dir, &pid);
+        let was = crate::tg_groups::load_groups(&path);
         let groups = groups_from_json(value)?;
         crate::tg_groups::check(&groups)?;
         if store {
             crate::tg_groups::save_groups(&path, &groups)
                 .map_err(|e| format!("The Telegram groups could not be saved: {e}"))?;
+            if let Some(h) = &self.hook {
+                h.pending.lock().unwrap_or_else(|p| p.into_inner()).push((
+                    pid,
+                    was.clone(),
+                    groups.clone(),
+                ));
+            }
         }
-        Ok((before, groups_json(&groups)))
+        Ok((groups_json(&was), groups_json(&groups)))
     }
 }
 
@@ -888,6 +944,16 @@ impl SettingsExtension for GroupsPolicy {
 
     fn changed_event(&self, _key: &str) -> AppEvent {
         AppEvent::new(crate::tg_groups::EVENT)
+    }
+
+    fn after_commit(&self, _key: &str) {
+        let Some(h) = &self.hook else {
+            return;
+        };
+        let done = std::mem::take(&mut *h.pending.lock().unwrap_or_else(|p| p.into_inner()));
+        for (pid, before, after) in done {
+            (h.on_change)(&pid, &before, &after);
+        }
     }
 }
 
@@ -1205,6 +1271,7 @@ mod tests {
         let ext = GroupsPolicy {
             dir: prof.clone(),
             profile: Some("p1".into()),
+            hook: None,
         };
         let apply = |v: Value| {
             e.db.write(|tx| Ok::<_, rusqlite::Error>(ext.apply(tx, GROUPS_KEY, &v)))
@@ -1220,7 +1287,8 @@ mod tests {
         assert!(both.describe(GROUPS_KEY).is_some());
         assert_eq!(read(), json!({"groups": []}));
         let one = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "mention",
-                                     "instructions": "Be brief.", "enabled": true}]});
+                                     "instructions": "Be brief.", "enabled": true,
+                                     "memoryAndBoard": false}]});
         let (before, after) = apply(one.clone()).unwrap();
         assert_eq!(before, json!({"groups": []}));
         assert_eq!(after, one);
@@ -1250,6 +1318,38 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read(), json!({"groups": []}));
+
+        // Registered with a hook, a change a chat makes to its person's list, and its Undo, are
+        // told once each after the commit, with the list before and after, so the group chats
+        // it touched close their idle workers.
+        let told: Arc<std::sync::Mutex<Vec<(String, usize, usize)>>> = Arc::default();
+        let t = told.clone();
+        let both = settings_extension_with(
+            &prof,
+            Some(Arc::new(move |pid: &str, before: &[_], after: &[_]| {
+                t.lock()
+                    .unwrap()
+                    .push((pid.to_owned(), before.len(), after.len()))
+            })),
+        );
+        let bound =
+            e.db.snapshot(|tx| Ok::<_, rusqlite::Error>(both.for_person(tx, "p1")))
+                .unwrap()
+                .unwrap();
+        e.db.write(|tx| Ok::<_, rusqlite::Error>(bound.apply(tx, GROUPS_KEY, &one)))
+            .unwrap()
+            .unwrap();
+        assert!(told.lock().unwrap().is_empty(), "nothing before the commit");
+        both.after_commit(GROUPS_KEY);
+        e.db.write(|tx| Ok::<_, rusqlite::Error>(bound.restore(tx, GROUPS_KEY, &before)))
+            .unwrap()
+            .unwrap();
+        both.after_commit(GROUPS_KEY);
+        both.after_commit(GROUPS_KEY);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [("p1".to_owned(), 0, 1), ("p1".to_owned(), 1, 0)]
+        );
     }
 
     fn voice_ext_restore(e: &Env, ext: &VoicePolicy, v: &Value) {

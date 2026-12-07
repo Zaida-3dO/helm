@@ -5379,6 +5379,7 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
         mode,
         instructions: String::new(),
         enabled: true,
+        memory_and_board: false,
     };
     tg_groups::save_groups(
         &tg_groups::groups_path(&prof, &pid),
@@ -5450,4 +5451,22 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
         ["-300"]
     );
     assert_eq!(view.chats.len(), 2);
+    // Each group's chat was muted once, when it was made, so its turns raise no toasts.
+    let mut muted: Vec<Value> = e
+        .ops
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(op, _)| op == "chat_mute")
+        .map(|(_, a)| a.clone())
+        .collect();
+    muted.sort_by_key(|a| a["chatId"].as_str().unwrap_or_default().to_owned());
+    let mut want: Vec<Value> = view
+        .chats
+        .iter()
+        .map(|c| json!({ "chatId": c.chat_id, "muted": true }))
+        .collect();
+    want.sort_by_key(|a| a["chatId"].as_str().unwrap_or_default().to_owned());
+    assert_eq!(muted, want);
 }

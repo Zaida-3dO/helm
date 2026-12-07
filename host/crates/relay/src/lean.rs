@@ -164,7 +164,7 @@ pub fn allowed_servers(servers: &[McpServer], entries: &[String]) -> Vec<String>
 /// The servers of Helm's MCP client a chat may reach. An ordinary chat gets whatever the filter
 /// before this one says; a lean speaker chat gets only the servers its list names — by default
 /// the Home Assistant server and, when connected, the shared-memory server; and a Telegram
-/// group's chat only [`crate::tg_groups::GROUP_SERVERS`].
+/// group's chat none, or [`crate::tg_groups::GROUP_SERVERS`] when its group allows them.
 pub struct LeanServers {
     pub inner: Option<Arc<dyn McpServerFilter>>,
     pub db: Arc<Database>,
@@ -198,8 +198,8 @@ impl LeanServers {
 
 impl McpServerFilter for LeanServers {
     fn allowed(&self, chat_id: &str) -> Option<Vec<String>> {
-        // A Telegram group's chat first: whatever else would apply, it reaches only the memories
-        // and the board.
+        // A Telegram group's chat first: whatever else would apply, it reaches at most the
+        // memories and the board, and nothing when the chats cannot be read while groups exist.
         if let Some(group) =
             crate::tg_groups::servers_for(&self.db, &self.section.profile_dir, &self.store, chat_id)
         {
@@ -495,8 +495,8 @@ mod tests {
             servers.any(),
             "the inner filter says one list fits every chat"
         );
-        // A chat in a Telegram group's folder is answered here, before the inner filter: only
-        // the memory and board servers, and with neither set up, none at all.
+        // A chat in a Telegram group's folder is answered here, before the inner filter: a group
+        // that is not set up reaches no server at all.
         let folder = crate::tg_groups::folder(&profile_dir, "p1", "-100200");
         let group_chat = db
             .write(|tx| {
@@ -516,6 +516,71 @@ mod tests {
         assert!(!alone.any(), "no group chat yet: one list fits");
         std::fs::create_dir_all(&folder).unwrap();
         assert!(alone.any(), "a group chat narrows its own list");
+
+        // With the memory and board servers set up: only a listening or capturing group whose
+        // switch is on reaches them, and a mention group never does.
+        use helm_mcp::types::{Transport, TransportKind};
+        let server = |id: &str, preset: Option<&str>, port: u16| McpServer {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            transport: Transport {
+                kind: TransportKind::Http,
+                command: None,
+                args: vec![],
+                env: Default::default(),
+                url: Some(format!("http://127.0.0.1:{port}/mcp")),
+                headers: Default::default(),
+                oauth: None,
+            },
+            allow_private_http: false,
+            preset: preset.map(str::to_owned),
+        };
+        servers
+            .store
+            .mutate(None, |list| {
+                list.push(server("helm_hub", Some("helm_hub"), 7001));
+                list.push(server("agent_standup", None, 7002));
+                list.push(server("mail", None, 7003));
+                Ok(())
+            })
+            .unwrap();
+        let groups = crate::tg_groups::groups_path(&profile_dir, "p1");
+        let set = |mode: crate::tg_groups::GroupMode, memory_and_board: bool| {
+            crate::tg_groups::save_groups(
+                &groups,
+                &[crate::tg_groups::TelegramGroup {
+                    group_id: "-100200".into(),
+                    name: "Team".into(),
+                    mode,
+                    instructions: String::new(),
+                    enabled: true,
+                    memory_and_board,
+                }],
+            )
+            .unwrap();
+        };
+        use crate::tg_groups::GroupMode::{Capture, Listen, Mention};
+        let both = vec!["helm_hub".to_owned(), "agent_standup".to_owned()];
+        for (mode, on, want) in [
+            (Mention, true, vec![]),
+            (Mention, false, vec![]),
+            (Listen, false, vec![]),
+            (Listen, true, both.clone()),
+            (Capture, true, both.clone()),
+        ] {
+            set(mode, on);
+            assert_eq!(servers.allowed(&group_chat), Some(want), "{mode:?} {on}");
+        }
+
+        // The database cannot be read: while any group chat may exist, a chat reaches no server
+        // rather than every one; with no group chats at all, the filter before is asked as ever.
+        db.write(|tx| tx.execute("ALTER TABLE projects RENAME TO projects_gone", []))
+            .unwrap();
+        assert_eq!(servers.allowed(&group_chat), Some(vec![]));
+        assert_eq!(servers.allowed("c-9"), Some(vec![]));
+        std::fs::remove_dir_all(profile_dir.join(crate::tg_groups::AREA)).unwrap();
+        assert_eq!(servers.allowed("c-9"), Some(vec!["any".into()]));
     }
 
     /// A chat's id rides in the pointer line of a new talk — and only when the rooms match. The

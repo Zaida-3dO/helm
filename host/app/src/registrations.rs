@@ -186,7 +186,15 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     }
     // The Telegram new-chat defaults: chats read the whole policy, change only model and effort.
     if let Some(profile) = services.get::<helm_core::profile::Profile>() {
-        extensions.push(helm_relay::settings_extension(&profile.dir));
+        // A change to the Telegram groups closes the idle workers of the group chats it touched.
+        let groups_changed = services
+            .get::<helm_core::db::Database>()
+            .zip(services.get::<helm_chats::ChatRuntime>())
+            .map(|(db, rt)| helm_relay::tg_groups::retire_changed(db, rt, profile.dir.clone()));
+        extensions.push(helm_relay::settings_extension_with(
+            &profile.dir,
+            groups_changed,
+        ));
         // The Claude Code launch switches kept in claude-runtime.json.
         extensions.push(helm_chats::runtime_ext::settings_extension(
             profile.dir.clone(),
