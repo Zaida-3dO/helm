@@ -134,7 +134,7 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       // Escape closes the menu first, then the viewer.
       await page().locator(tid("message-image", '[data-state="ready"]')).first().click();
       await page().waitForSelector(tid("message-image-full"), { timeout: 20_000 });
-      await page().locator(tid("message-image-full")).dispatchEvent("contextmenu");
+      await page().locator(tid("message-image-full")).click({ button: "right" });
       await page().waitForSelector(tid("image-file-menu"), { timeout: 5_000 });
       const menuOnTop = await page().evaluate(() => {
         const m = document.querySelector('[data-testid="image-file-menu"]');
