@@ -1,6 +1,7 @@
 // The side panel end to end in the real debug app: the Changes slot on a real temporary git
 // repository (sections, a stage click), the path gate and private roots on the host, a vault note
-// through HELM_TEST_OBSIDIAN_CONFIG, the file viewer at a line, quick-open on Ctrl+P, and no CSP
+// through HELM_TEST_OBSIDIAN_CONFIG, the file viewer at a line, quick-open on Ctrl+P, a tab's
+// right-click menu dismissing on any outside press and on Escape, and no CSP
 // violation. Also a hostile HTML page run with "Run page": it must stay sealed (no IPC, no parent
 // page, no storage, no network while offline, no other page's state) and still keep its own state.
 //
@@ -137,6 +138,45 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       void chatId;
     } finally {
       await shot(page(), OUT, "P4");
+    }
+  });
+
+  test("P4b: a tab's context menu dismisses on any outside press and on Escape", async () => {
+    try {
+      // A second file tab, so there is another tab to aim a press at.
+      await page().locator(tid("chat-view")).click({ position: { x: 5, y: 5 } }).catch(() => undefined);
+      await page().keyboard.press("Control+P");
+      await page().waitForSelector(tid("quick-open"), { timeout: 10_000 });
+      await page().keyboard.type("staged");
+      await page().waitForSelector(tid("quick-open-row"), { timeout: 15_000 });
+      await page().keyboard.press("Enter");
+      const fileTabs = page().locator(tid("panel-tab", '[data-kind="file"]'));
+      await page().waitForFunction(() => document.querySelectorAll('[data-testid="panel-tab"][data-kind="file"]').length >= 2, undefined, { timeout: 15_000 });
+      const box = await fileTabs.first().boundingBox();
+      const other = await fileTabs.nth(1).boundingBox();
+      if (!box || !other) throw new Error("the two file tabs are not both in the strip");
+      // Right-click a tab: its menu opens at the pointer.
+      await page().mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+      await page().waitForSelector(tid("tab-menu"), { timeout: 5_000 });
+      // A press anywhere else dismisses it — aimed at the other tab, with raw mouse events at those
+      // coordinates rather than an actionability-filtered click, so it tests what a hand does.
+      await page().mouse.click(other.x + other.width / 2, other.y + other.height / 2);
+      await page().waitForFunction(() => !document.querySelector('[data-testid="tab-menu"]'), undefined, { timeout: 5_000 });
+      // It stays gone: no invisible layer left floating for later clicks to trip over.
+      await page().waitForTimeout(400);
+      assert.equal(await page().locator(tid("tab-menu")).count(), 0, "the menu does not stick open");
+      // With nothing over the panel, a click on that tab lands: it becomes selected.
+      await fileTabs.nth(1).click();
+      assert.equal(await fileTabs.nth(1).getAttribute("aria-selected"), "true", "the aimed click landed");
+      // Escape closes it too.
+      const first = await fileTabs.first().boundingBox();
+      if (!first) throw new Error("the first tab is still in the strip");
+      await page().mouse.click(first.x + first.width / 2, first.y + first.height / 2, { button: "right" });
+      await page().waitForSelector(tid("tab-menu"), { timeout: 5_000 });
+      await page().keyboard.press("Escape");
+      await page().waitForFunction(() => !document.querySelector('[data-testid="tab-menu"]'), undefined, { timeout: 5_000 });
+    } finally {
+      await shot(page(), OUT, "P4b");
     }
   });
 
