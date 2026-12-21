@@ -5,8 +5,10 @@ import {
   messageActionsFor,
   registerMessageAction,
   registerRowFooter,
+  registerRowMenuItem,
   registerSelectionAction,
   rowFootersFor,
+  rowMenuItemsFor,
   selectionActionsFor,
 } from './slots.ts';
 import {
@@ -24,7 +26,13 @@ test('message actions and footers apply by their predicates; a throwing slot is 
   const offA = registerMessageAction({ id: 'save', label: 'Save', appliesTo: (r) => r.role === 'assistant', run: () => undefined });
   const offB = registerMessageAction({ id: 'boom', label: 'Boom', appliesTo: () => { throw new Error('x'); }, run: () => undefined });
   const offF = registerRowFooter({ id: 'opts', appliesTo: (_r, c) => c.isLatestAssistant, render: () => null });
+  const offM2 = registerRowMenuItem({ id: 'second', label: 'Second', order: 20, appliesTo: () => true, run: () => undefined });
+  const offM1 = registerRowMenuItem({ id: 'first', label: 'First', order: 10, appliesTo: (r) => r.role === 'assistant', run: () => undefined });
+  const offM3 = registerRowMenuItem({ id: 'boom', label: 'Boom', appliesTo: () => { throw new Error('x'); }, run: () => undefined });
   try {
+    // Menu items come in their order; one that applies to nothing, or throws, is left out.
+    assert.deepEqual(rowMenuItemsFor(row({ role: 'assistant' }), sctx).map((i) => i.id), ['first', 'second']);
+    assert.deepEqual(rowMenuItemsFor(row({ role: 'user' }), sctx).map((i) => i.id), ['second']);
     assert.deepEqual(messageActionsFor(row({ role: 'assistant' })).map((a) => a.id), ['save']);
     assert.deepEqual(messageActionsFor(row({ role: 'user' })), []);
     // An action that can only run here is left out on a chat that runs on another device.
@@ -38,6 +46,9 @@ test('message actions and footers apply by their predicates; a throwing slot is 
     offA();
     offB();
     offF();
+    offM1();
+    offM2();
+    offM3();
   }
   assert.deepEqual(messageActionsFor(row({ role: 'assistant' })), [], 'unregistered');
 });

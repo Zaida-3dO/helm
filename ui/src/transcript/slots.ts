@@ -4,6 +4,8 @@
 //
 // - registerMessageAction: a button in a row's hover actions (Save for later, Explain
 //   plainly).
+// - registerRowMenuItem: an item in the menu a right-click on a message opens (Show original,
+//   Translate again; nothing else adds one yet). The menu opens only when an item applies.
 // - registerRowFooter: content drawn under a row (the turn change card after a completed turn).
 // - registerRecapSection: a part of the recap card under a turn's final reply.
 // - registerSelectionAction: a button in the selected-text toolbar (Side
@@ -50,6 +52,15 @@ export interface MessageAction {
   run: (row: MessageRow, ctx: SlotContext) => void;
 }
 
+export interface RowMenuItem {
+  id: string;
+  label: string;
+  /** Place in the menu, lowest first; default 100. */
+  order?: number;
+  appliesTo: (row: MessageRow, ctx: SlotContext) => boolean;
+  run: (row: MessageRow, ctx: SlotContext) => void;
+}
+
 export interface RowFooter {
   id: string;
   appliesTo: (row: MessageRow, ctx: SlotContext) => boolean;
@@ -78,6 +89,7 @@ export interface SelectionAction {
 }
 
 const messageActions: MessageAction[] = [];
+const rowMenuItems: RowMenuItem[] = [];
 const rowFooters: RowFooter[] = [];
 const selectionActions: SelectionAction[] = [];
 const recapSections: RecapSection[] = [];
@@ -97,6 +109,10 @@ export function registerMessageAction(a: MessageAction): () => void {
   return upsert(messageActions, a);
 }
 
+export function registerRowMenuItem(i: RowMenuItem): () => void {
+  return upsert(rowMenuItems, i);
+}
+
 export function registerRowFooter(f: RowFooter): () => void {
   return upsert(rowFooters, f);
 }
@@ -111,6 +127,12 @@ export function registerSelectionAction(a: SelectionAction): () => void {
 
 export function messageActionsFor(row: MessageRow, ctx?: Pick<SlotContext, 'remote'>): MessageAction[] {
   return messageActions.filter((a) => !(a.localOnly && ctx?.remote) && safe(() => a.appliesTo(row)));
+}
+
+export function rowMenuItemsFor(row: MessageRow, ctx: SlotContext): RowMenuItem[] {
+  return rowMenuItems
+    .filter((i) => safe(() => i.appliesTo(row, ctx)))
+    .sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 }
 
 export function rowFootersFor(row: MessageRow, ctx: SlotContext): RowFooter[] {

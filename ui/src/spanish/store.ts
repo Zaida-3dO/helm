@@ -1,0 +1,404 @@
+// The UI store for the Spanish layer: each chat's state, each shown row's rendering, the reader's
+// per-row toggles, and the batched asking. The host's `spanish` events are signals; this store
+// re-reads through the ops. Nothing here is ever written into a chat: a rendering is display only.
+
+import type { Api } from '../api/client.ts';
+import type { EventBus } from '../api/events.ts';
+import { esOps, type EsActive, type EsChatMode, type EsOps, type EsRendering, type EsSettings, type SpanishEvent } from './api.ts';
+import { NO_FLAGS, nextFourAm, wantsRendering, type RowFlags } from './model.ts';
+import { ViewTracker, runTracker } from './views.ts';
+
+type Listener = () => void;
+
+export const BATCH_MS = 150;
+export const BATCH_MAX = 20;
+
+/** What one batch of ids is asked with: the options go to the host as given. */
+export interface AskOptions {
+  force?: boolean;
+  again?: boolean;
+  mode?: 'full';
+}
+
+export interface Timers {
+  set: (fn: () => void, ms: number) => unknown;
+  clear: (handle: unknown) => void;
+}
+
+const REAL_TIMERS: Timers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+};
+
+/**
+ * Collects the rows that want a rendering and sends them in one call per chat and option set:
+ * 150 ms after the first, at most 20 ids a call, each id once.
+ */
+export class RequestBatcher {
+  private readonly groups = new Map<string, { chatId: string; opts: AskOptions; ids: Set<number> }>();
+  private handle: unknown = null;
+  private readonly send: (chatId: string, ids: number[], opts: AskOptions) => void;
+  private readonly timers: Timers;
+  private readonly delayMs: number;
+  private readonly cap: number;
+
+  constructor(send: (chatId: string, ids: number[], opts: AskOptions) => void, timers: Timers = REAL_TIMERS, delayMs: number = BATCH_MS, cap: number = BATCH_MAX) {
+    this.send = send;
+    this.timers = timers;
+    this.delayMs = delayMs;
+    this.cap = cap;
+  }
+
+  add(chatId: string, id: number, opts: AskOptions = {}): void {
+    const key = `${chatId}|${opts.force ? 'f' : ''}${opts.again ? 'a' : ''}${opts.mode ?? ''}`;
+    let g = this.groups.get(key);
+    if (!g) this.groups.set(key, (g = { chatId, opts, ids: new Set() }));
+    g.ids.add(id);
+    if (this.handle === null) this.handle = this.timers.set(() => this.flush(), this.delayMs);
+  }
+
+  flush(): void {
+    if (this.handle !== null) this.timers.clear(this.handle);
+    this.handle = null;
+    const groups = [...this.groups.values()];
+    this.groups.clear();
+    for (const g of groups) {
+      const ids = [...g.ids];
+      for (let i = 0; i < ids.length; i += this.cap) this.send(g.chatId, ids.slice(i, i + this.cap), g.opts);
+    }
+  }
+}
+
+export interface StoreDeps {
+  api: Api;
+  bus: EventBus;
+  timers?: Timers;
+  now?: () => number;
+}
+
+export class SpanishStore {
+  readonly ops: EsOps;
+  readonly bus: EventBus;
+  readonly views: ViewTracker;
+  private readonly now: () => number;
+  private readonly states = new Map<string, EsActive>();
+  private readonly asked = new Set<string>();
+  private settingsNow: EsSettings | null = null;
+  private readonly renderings = new Map<number, EsRendering>();
+  /** The session each shown row belongs to: the host looks a message up in its own session. */
+  private readonly rowChat = new Map<number, string>();
+  /** The chat in the window each shown row sits in: its state decides whether to ask. */
+  private readonly windowChat = new Map<number, string>();
+  private readonly mounted = new Map<number, number>();
+  private readonly original = new Set<number>();
+  private readonly forcedRows = new Set<number>();
+  private readonly rowRevs = new Map<number, number>();
+  private readonly chatRevs = new Map<string, number>();
+  private readonly listeners = new Set<Listener>();
+  private readonly batcher: RequestBatcher;
+  private started = false;
+  private stopTracker: (() => void) | null = null;
+  /** Bumped on every change so a React snapshot read sees a new value. */
+  version = 0;
+  private settingsRev = 0;
+
+  constructor(deps: StoreDeps) {
+    this.ops = esOps(deps.api);
+    this.bus = deps.bus;
+    this.now = deps.now ?? Date.now;
+    this.batcher = new RequestBatcher((chatId, ids, opts) => this.send(chatId, ids, opts), deps.timers);
+    this.views = new ViewTracker((e) => void this.ops.events(e).catch(() => undefined), this.now);
+  }
+
+  subscribe = (l: Listener): (() => void) => {
+    this.listeners.add(l);
+    return () => {
+      this.listeners.delete(l);
+    };
+  };
+
+  private bump(): void {
+    this.version++;
+    for (const l of [...this.listeners]) l();
+  }
+
+  private bumpRow(id: number): void {
+    this.rowRevs.set(id, (this.rowRevs.get(id) ?? 0) + 1);
+  }
+
+  private bumpChat(chatId: string): void {
+    this.chatRevs.set(chatId, (this.chatRevs.get(chatId) ?? 0) + 1);
+  }
+
+  /** A string that changes when anything this row or its chat shows changes (a React snapshot). */
+  rowKey(rowId: number, windowChatId: string): string {
+    return `${this.chatRevs.get(windowChatId) ?? 0}.${this.settingsRev}.${this.rowRevs.get(rowId) ?? 0}`;
+  }
+
+  state(chatId: string): EsActive | undefined {
+    return this.states.get(chatId);
+  }
+
+  settings(): EsSettings | null {
+    return this.settingsNow;
+  }
+
+  rendering(rowId: number): EsRendering | undefined {
+    return this.renderings.get(rowId);
+  }
+
+  flags(rowId: number): RowFlags {
+    return this.original.has(rowId) || this.forcedRows.has(rowId)
+      ? { showOriginal: this.original.has(rowId), forced: this.forcedRows.has(rowId) }
+      : NO_FLAGS;
+  }
+
+  // ---- Reading state ----
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    this.bus.on('spanish', (e) => this.onEvent(e as unknown as SpanishEvent));
+    if (typeof window !== 'undefined') this.stopTracker = runTracker(this.views);
+  }
+
+  /** Ask for a chat's state (and the person's settings) once; the composer chip and every row call this. */
+  watch(chatId: string): void {
+    this.start();
+    if (this.asked.has(chatId)) return;
+    this.asked.add(chatId);
+    if (!this.settingsNow) void this.loadSettings();
+    void this.loadState(chatId);
+  }
+
+  private async loadSettings(): Promise<void> {
+    try {
+      this.settingsNow = await this.ops.settingsGet();
+      this.settingsRev++;
+      this.bump();
+    } catch {
+      // The layer is absent in this build, or the host refused: the chip stays hidden.
+    }
+  }
+
+  private async loadState(chatId: string): Promise<void> {
+    try {
+      const was = this.states.get(chatId);
+      const now = await this.ops.state(chatId);
+      this.states.set(chatId, now);
+      this.bumpChat(chatId);
+      // A view that just came on should ask again for rows that were told "off" a moment ago.
+      if (!was?.active && now.active) this.forgetUnanswered(chatId);
+      this.bump();
+      if (now.active) this.askMounted(chatId);
+    } catch {
+      // No such chat, or the layer is absent: the rows stay English.
+    }
+  }
+
+  private rowsOf(windowChatId: string): number[] {
+    return [...this.mounted.keys()].filter((id) => this.windowOf(id) === windowChatId);
+  }
+
+  private windowOf(rowId: number): string | undefined {
+    return this.windowChat.get(rowId);
+  }
+
+  private forgetUnanswered(chatId: string): void {
+    for (const id of this.rowsOf(chatId)) {
+      const r = this.renderings.get(id);
+      if (r && (r.state === 'off' || r.state === 'waiting' || r.state === 'failed')) {
+        this.renderings.delete(id);
+        this.bumpRow(id);
+      }
+    }
+  }
+
+  private askMounted(chatId: string): void {
+    for (const id of this.rowsOf(chatId)) this.want(id, this.rowChat.get(id) ?? chatId, chatId);
+  }
+
+  private onEvent(e: SpanishEvent): void {
+    if (e.what === 'state') {
+      void this.loadSettings();
+      for (const id of this.asked) if (!e.chatId || e.chatId === id) void this.loadState(id);
+    } else if (e.what === 'rendering') {
+      for (const id of e.ids) {
+        if (this.rowChat.has(id)) this.refresh(id);
+      }
+    } else if (e.what === 'words') {
+      // Strengths changed (a word was marked): underlines are worked out at answer time, so ask again.
+      for (const id of this.windowChat.keys()) {
+        const chat = this.rowChat.get(id);
+        if (this.mounted.has(id) && chat && this.renderings.get(id)?.state === 'ready') this.refresh(id);
+      }
+    }
+  }
+
+  // ---- Asking ----
+
+  /** Ask again without dropping what is shown: the new answer replaces it when it comes. */
+  private refresh(rowId: number): void {
+    const chat = this.rowChat.get(rowId);
+    if (chat) this.batcher.add(chat, rowId, this.forcedRows.has(rowId) ? { force: true } : {});
+  }
+
+  /**
+   * A row that may show Spanish was drawn: ask for its rendering unless one is already known.
+   * `chatId` is the row's own session (what the host looks the message up in); `windowChatId` the
+   * chat in the window (whose state decides whether to ask at all).
+   */
+  want(rowId: number, chatId: string, windowChatId: string): void {
+    this.rowChat.set(rowId, chatId);
+    this.windowChat.set(rowId, windowChatId);
+    if (this.renderings.has(rowId)) return;
+    if (!wantsRendering(this.states.get(windowChatId), this.flags(rowId))) return;
+    this.batcher.add(chatId, rowId, this.forcedRows.has(rowId) ? { force: true } : {});
+  }
+
+  /** The row is drawn (true) or gone (false); only drawn rows are asked again after an event. */
+  track(rowId: number, chatId: string, windowChatId: string): () => void {
+    this.mounted.set(rowId, (this.mounted.get(rowId) ?? 0) + 1);
+    this.rowChat.set(rowId, chatId);
+    this.windowChat.set(rowId, windowChatId);
+    return () => {
+      const n = (this.mounted.get(rowId) ?? 1) - 1;
+      if (n <= 0) this.mounted.delete(rowId);
+      else this.mounted.set(rowId, n);
+    };
+  }
+
+  private send(chatId: string, ids: number[], opts: AskOptions): void {
+    this.ops
+      .render({ chatId, ids, ...opts })
+      .then((rs) => this.receive(rs))
+      .catch((err: unknown) => {
+        console.error('the Spanish layer could not be asked', err);
+        // Remember "no answer" so the rows do not ask again in a loop.
+        this.receive(ids.map((id) => ({ messageId: id, state: 'off', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null })));
+      });
+  }
+
+  private receive(rs: EsRendering[]): void {
+    for (const r of rs) {
+      const old = this.renderings.get(r.messageId);
+      // A rendering that is ready stays on screen while a newer one for the same row is made, or fails to be.
+      if (old?.state === 'ready' && (r.state === 'pending' || r.state === 'waiting' || r.state === 'failed')) continue;
+      this.renderings.set(r.messageId, r);
+      this.bumpRow(r.messageId);
+    }
+    this.bump();
+  }
+
+  // ---- The reader's choices ----
+
+  /** The reader translated a selection that touches these rows: their views carry it. */
+  noteSpan(rowIds: number[], text: string): void {
+    for (const id of rowIds) {
+      const chat = this.rowChat.get(id);
+      if (chat) this.views.span(chat, id, text);
+    }
+  }
+
+  /** "Show original": the English, until the chat is closed. */
+  showOriginal(rowId: number): void {
+    this.original.add(rowId);
+    this.bumpRow(rowId);
+    this.bump();
+  }
+
+  /** "Show in Spanish": back from the original, or a one-off when the view is off for the chat. */
+  showSpanish(rowId: number, chatId: string, windowChatId: string): void {
+    this.original.delete(rowId);
+    if (!wantsRendering(this.states.get(windowChatId), NO_FLAGS)) {
+      this.forcedRows.add(rowId);
+      const r = this.renderings.get(rowId);
+      if (r?.state === 'off') this.renderings.delete(rowId);
+    }
+    this.bumpRow(rowId);
+    this.want(rowId, chatId, windowChatId);
+    this.bump();
+  }
+
+  /** "Translate again": a fresh rendering whatever is cached; the old one stays on screen meanwhile. */
+  again(rowId: number, chatId: string, windowChatId: string, opts: { mode?: 'full' } = {}): void {
+    this.original.delete(rowId);
+    const forced = this.forcedRows.has(rowId) || !wantsRendering(this.states.get(windowChatId), NO_FLAGS);
+    if (forced) this.forcedRows.add(rowId);
+    const r = this.renderings.get(rowId);
+    if (r?.state !== 'ready') {
+      this.renderings.set(rowId, { messageId: rowId, state: 'pending', reason: null, mode: null, spanish: null, words: [], fixes: [], version: 0, band: null, check: null });
+    }
+    this.rowChat.set(rowId, chatId);
+    this.windowChat.set(rowId, windowChatId);
+    const ask: AskOptions = opts.mode ? { mode: opts.mode } : { again: true };
+    if (forced) ask.force = true;
+    this.batcher.add(chatId, rowId, ask);
+    this.bumpRow(rowId);
+    this.bump();
+  }
+
+  /** "Translate all": the whole reply rather than the summary. */
+  translateAll(rowId: number, chatId: string, windowChatId: string): void {
+    this.again(rowId, chatId, windowChatId, { mode: 'full' });
+  }
+
+  copySpanish(rowId: number): void {
+    const text = this.renderings.get(rowId)?.spanish;
+    if (text) void navigator.clipboard?.writeText(text);
+  }
+
+  /** The chat was closed: the toggles of its rows go, and its open views end. */
+  chatClosed(windowChatId: string): void {
+    for (const [id, win] of this.windowChat) {
+      if (win !== windowChatId) continue;
+      const a = this.original.delete(id);
+      const b = this.forcedRows.delete(id);
+      if (a || b) this.bumpRow(id);
+    }
+    this.views.endChat(windowChatId);
+    this.bump();
+  }
+
+  // ---- The chip's switches ----
+
+  async setChatMode(chatId: string, mode: EsChatMode): Promise<void> {
+    const s = await this.ops.chatSet(chatId, mode);
+    this.states.set(chatId, s);
+    this.bumpChat(chatId);
+    this.bump();
+  }
+
+  /** "Off for today" (until the next 04:00) or "Back on". */
+  async setOffToday(off: boolean): Promise<void> {
+    const cur = this.settingsNow ?? (await this.ops.settingsGet());
+    this.settingsNow = await this.ops.settingsSave({ ...cur, offUntil: off ? nextFourAm(this.now()) : null });
+    this.settingsRev++;
+    this.bump();
+    for (const id of this.asked) void this.loadState(id);
+  }
+
+  dispose(): void {
+    this.stopTracker?.();
+    this.stopTracker = null;
+  }
+}
+
+const stores = new WeakMap<object, SpanishStore>();
+let latest: SpanishStore | null = null;
+
+/** One store per event bus (the app's). */
+export function spanishStoreFor(api: Api, bus: EventBus): SpanishStore {
+  let s = stores.get(bus);
+  if (!s) {
+    s = new SpanishStore({ api, bus });
+    stores.set(bus, s);
+  }
+  latest = s;
+  return s;
+}
+
+/** The app's store, once a component has made it; for the slots that run outside React. */
+export function currentSpanishStore(): SpanishStore | null {
+  return latest;
+}

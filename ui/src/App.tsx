@@ -61,6 +61,7 @@ import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
 import { SettingsToast } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './hosttools/index.ts'; // the Allow cards
+import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
 import { SchedulesViewHost } from './schedules/SchedulesView.tsx';
