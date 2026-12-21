@@ -2658,6 +2658,23 @@ async fn a_person_links_their_own_telegram_and_their_bridge_takes_their_messages
         "an unlinked account was still written to: {:?}",
         api.calls()
     );
+
+    // A file ask naming a person this PC may not act for is answered at once, not left to time
+    // out, and nothing is uploaded.
+    assert!(kline.receive(
+        kgen,
+        &json!({"type": "tg_file", "id": "f1", "personId": owner.to_string(),
+            "kind": "document", "name": "x.txt", "mediaType": "", "data": "aGk=", "caption": ""})
+        .to_string()
+    ));
+    let refused = wait_frame(&mut krx, "telegram_file_result").await;
+    assert_eq!(refused["id"], "f1");
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("nothing was sent"),
+        "{refused}"
+    );
+    assert!(api.calls().is_empty(), "{:?}", api.calls());
 }
 
 /// Poll for up to five seconds for something the hub's own tick does (it runs twice a second).

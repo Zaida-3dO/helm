@@ -284,6 +284,20 @@ pub fn file_busy_answer(u: &Upstream) -> Value {
     })
 }
 
+/// The answer to a `tg_file` that names a person the asking machine may not act for: nothing was
+/// sent, and the PC hears so at once instead of waiting out its whole timeout.
+pub fn file_not_yours_answer(u: &Upstream) -> Value {
+    let Upstream::TgFile { id, .. } = u else {
+        return json!({});
+    };
+    json!({
+        "type": "telegram_file_result",
+        "id": id.clone(),
+        "ok": false,
+        "error": "This computer may not send files for that person; nothing was sent.",
+    })
+}
+
 pub type ApiFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>>;
 
 /// One Bot API method call. The real one is [`HttpApi`]; tests use a recording fake.

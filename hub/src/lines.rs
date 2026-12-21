@@ -32,11 +32,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
-/// How many `tg_file` uploads may be in flight across the whole hub at once. Each one holds its
-/// base64 frame (~67 MB at most) plus the decoded bytes (up to 50 MB); a task that merely waits
-/// still carries the frame, so an uncapped burst of them would bury a home hub. Unlike a device
-/// call an over-cap upload is refused now — with `telegram_file_result ok:false` — rather than
-/// queued: nothing was sent, and the asking PC can retry shortly.
+/// How many `tg_file` uploads may be in flight across the whole hub at once, whichever lines
+/// they came in on: one semaphore on [`Lines`], shared by every line. Each one holds its base64
+/// frame (~67 MB at most), the decoded bytes (up to 50 MB) and the request body built from them,
+/// three to four times the file; a task that merely waits still carries the frame, so an
+/// uncapped burst of them would bury a home hub. Unlike a device call an over-cap upload is
+/// refused now — with `telegram_file_result ok:false` — rather than queued: nothing was sent,
+/// and the asking PC can retry shortly. Only a `tg_file` frame may be that big at all; any
+/// other type over the ordinary limit ends its line before it is parsed (`relay::oversize`).
 const MAX_FILE_UPLOADS: usize = 2;
 
 #[derive(Clone)]
@@ -77,6 +80,8 @@ pub struct Lines {
     speech: Mutex<Option<(Arc<SttHealth>, u16)>>,
     /// Each machine's launcher line, and what the hub has done to start or wake it.
     launchers: Arc<Launchers>,
+    /// The hub-wide cap on file uploads in flight ([`MAX_FILE_UPLOADS`]).
+    file_uploads: Arc<tokio::sync::Semaphore>,
 }
 
 impl Lines {
@@ -136,6 +141,7 @@ impl Lines {
                 speech: Mutex::new(None),
                 state: Mutex::new(None),
                 sticky: Mutex::new(HashMap::new()),
+                file_uploads: Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS)),
             },
             rx,
         )
@@ -244,7 +250,7 @@ impl Lines {
         let (lines, own_line) = (self.clone(), line.clone());
         let dev_calls = Arc::new(tokio::sync::Semaphore::new(devices::MAX_DEV_CALLS));
         let ix_calls = Arc::new(tokio::sync::Semaphore::new(4));
-        let file_uploads = Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS));
+        let file_uploads = self.file_uploads.clone();
         tokio::spawn(async move {
             while let Some((claimed, u)) = rx.recv().await {
                 match u {
@@ -352,8 +358,10 @@ impl Lines {
                                         // length; the log line keeps a bounded copy.
                                         let shown: String = p.chars().take(60).collect();
                                         eprintln!(
-                                            "relay: dropped a file ask from {machine} naming person {shown:?}"
+                                            "relay: refused a file ask from {machine} naming person {shown:?}"
                                         );
+                                        own_line
+                                            .send(&crate::telegram::file_not_yours_answer(&up));
                                         continue;
                                     }
                                 },
