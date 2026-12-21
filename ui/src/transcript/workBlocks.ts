@@ -25,6 +25,13 @@
 // as a thought-style row; when the person speaks mid-turn, the line that was current at that
 // moment stays in the flow above their message, as the mark of where the agent was.
 //
+// While the work group is closed and it holds delivered notes (messages from other chats, saved
+// schedules or the app), a compact summary tile sits just above the group header, however many
+// there are: one quiet line each — who sent it, what for, and the first sentence. The reader
+// sees that news arrived without unfolding the turn's work; opening the group still shows the full
+// cards, and then the tile steps aside. This holds mid-turn as much as after it settles: a steer
+// or a schedule note landing while the agent works is never invisible.
+//
 // The chat's first message is never folded, whoever sent it: an opener written by another chat, a
 // schedule or the app stands in the flow as its card, so the reader can always see what the chat
 // was asked to do. Only the first one: later messages of that kind fold as above.
@@ -33,7 +40,7 @@
 // all, closed or opened: hidden tool activity takes no space rather than leaving an empty gap.
 
 import type { MessageRow } from '../api/types.ts';
-import { isCardRow, progressText } from './cards.ts';
+import { isCardRow, isSentCardRow, progressText } from './cards.ts';
 import { buildRecap, type Recap } from './recap.ts';
 import { agentNote } from './agentNote.ts';
 import { isHelmNote, isQuietReply, isUserAction } from './origin.ts';
@@ -83,6 +90,9 @@ export type Item =
     }
   // Agent calls that follow one another, drawn as one header over a grid of subagent cards.
   | { kind: 'agents'; key: string; rows: MessageRow[]; flags: RowFlags[] }
+  // The delivered notes folded in a closed work group, summarised above its header: one short line
+  // each, so incoming messages are never invisible behind the fold. Absent while the group is open.
+  | { kind: 'notes'; key: string; turnKey: string; rows: MessageRow[] }
   // A declared progress line (an app_progress call): one short line on what the agent is doing.
   // The newest one stands under the turn's work group, the newest thing in the turn; `pinned`
   // marks one kept in the flow above the person's mid-turn message, as the mark of where the
@@ -167,12 +177,13 @@ function isStubNote(r: MessageRow): boolean {
  * calls (passed and failed alike), the blank messages tool calls are saved under, thinking blocks
  * with no text of their own, short aside notes, and the compact cards of messages that came from
  * another chat, a schedule or the app. The person's own rows (a typed or action-button send,
- * Telegram, a mid-turn steer, a relayed user action), gallery and option cards, subagent calls,
- * notes, context rows, stopped calls and failures stay visible.
+ * Telegram, a mid-turn steer, a relayed user action), gallery and option cards, the card an
+ * app_send_message call shows on this side, subagent calls, notes, context rows, stopped calls and
+ * failures stay visible.
  */
 function groupable(r: MessageRow): boolean {
   if (r.role === 'user') return !!agentNote(r) && !isHelmNote(r) && !isUserAction(r);
-  if (r.role === 'toolResult') return r.status !== 'interrupted' && !isCardRow(r) && !isAgentRow(r);
+  if (r.role === 'toolResult') return r.status !== 'interrupted' && !isCardRow(r) && !isSentCardRow(r) && !isAgentRow(r);
   if (r.role === 'assistant') return !alwaysShown(r) && !isQuietReply(r) && (isBlank(r) || (!!r.thinking.trim() && !isNote(r)) || isStubNote(r));
   return false;
 }
@@ -375,6 +386,14 @@ export function layout(
     }
     if (hasWork) {
       const grp = group.map((j) => work[j]!);
+      // A closed group holding delivered notes gets a summary tile above its header, live or
+      // settled: who sent what, one line each. Opened, the full cards follow below and no tile is
+      // needed; opened turns never get one. (Every user row in the group is such a note — see
+      // `groupable`.)
+      const noteRows = grp.filter((r) => r.role === 'user');
+      if (!groupOpen && noteRows.length > 0) {
+        items.push({ kind: 'notes', key: `nt:${turnKey}:${noteRows[0]!.id}`, turnKey, rows: noteRows });
+      }
       items.push({
         kind: 'fold',
         key: groupKey,
@@ -448,6 +467,8 @@ export function estimateItem(item: Item | undefined): number {
   if (!item) return ESTIMATE;
   if (item.kind === 'fold') return estimateHeight({ kind: 'fold', chars: 0, lines: 0 });
   if (item.kind === 'divider') return 34;
+  // One quiet line per note (three at most shown, the rest folded into a "+N more" line).
+  if (item.kind === 'notes') return 16 + 26 * Math.min(item.rows.length, 3);
   // A single muted line, capped short by the tool.
   if (item.kind === 'progress') return 36;
   // A header and two cards a line.

@@ -230,6 +230,78 @@ button.danger {
   margin-top: 6px;
 }
 
+/* The summary tile for the delivered notes a closed work group holds, sitting just above its
+ * header: one quiet line each — sender, kind tag, first sentence. Same left rule as the cards it
+ * stands in for, so it reads as part of the same grammar. */
+.notes-tile {
+  display: grid;
+  gap: 3px;
+  margin: 6px 0 2px;
+  padding: 7px 8px 8px 10px;
+  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+}
+.notes-tile-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+.notes-tile-glyph {
+  flex: none;
+  color: var(--muted);
+}
+.notes-tile-sender {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.notes-tile-digest {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.notes-tile-more {
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+/* What a finished app_send_message looks like on the sender's side: who it went to (linked), the
+ * kind tag, and the first line of the message. The same left-rule language as the note card reads
+ * back at you that you get. */
+.sent-card {
+  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+}
+.sent-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  min-width: 0;
+}
+.sent-card-glyph {
+  flex: none;
+  color: var(--muted);
+}
+.sent-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sent-card-line {
+  font-size: 13px;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A message a page wrote: the page's card. Collapsed it shows the page's name and a summary;
  * it expands to the whole text the agent received. */
 .page-card {
