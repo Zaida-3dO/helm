@@ -321,6 +321,38 @@ impl Lines {
                             own_line.send(&crate::telegram::no_bot_answer(&up));
                         }
                     },
+                    // A profile asking the bot to put one file on a phone. Answered on the line
+                    // that asked, on a task of its own: it waits for the Bot API upload. Whose
+                    // phone is checked before the bridge sees it: an unnamed ask goes to this
+                    // machine's own person, and one naming someone else only lands if this
+                    // machine may act for them.
+                    up @ Upstream::TgFile { .. } => match lines.telegram() {
+                        Some(bot) => {
+                            let target = match &claimed {
+                                None => person_id,
+                                Some(p) => match p.trim().parse::<i64>() {
+                                    Ok(pid) if lines.may_act_as(client_id, pid) => pid,
+                                    _ => {
+                                        // The named person is machine-controlled text of any
+                                        // length; the log line keeps a bounded copy.
+                                        let shown: String = p.chars().take(60).collect();
+                                        eprintln!(
+                                            "relay: dropped a file ask from {machine} naming person {shown:?}"
+                                        );
+                                        continue;
+                                    }
+                                },
+                            };
+                            let (lines, line) = (lines.clone(), own_line.clone());
+                            tokio::spawn(async move {
+                                let frame = bot.answer_file(target, &up).await;
+                                line.send(&frame);
+                            });
+                        }
+                        None => {
+                            own_line.send(&crate::telegram::no_bot_answer(&up));
+                        }
+                    },
                     Upstream::Dev {
                         id,
                         to,

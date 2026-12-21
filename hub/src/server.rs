@@ -13,7 +13,7 @@ use crate::embed::{self, QueryEmbedder};
 use crate::lines::Lines;
 use crate::mcp::{self, Options};
 use crate::registry::{Registry, RegistryError};
-use crate::relay::{Line, MAX_FRAME};
+use crate::relay::{Line, MAX_FILE_FRAME};
 use crate::remote;
 use crate::speaker::SpeakerBridge;
 use crate::speaker_http;
@@ -435,8 +435,11 @@ async fn relay(
             .into_response();
     }
     let line = state.lines.line_for(&client);
-    ws.max_message_size(MAX_FRAME)
-        .max_frame_size(MAX_FRAME)
+    // Sized for the largest `tg_file` frame: a chat's file is at most 50 MiB, and as base64 that
+    // needs this much. Every other frame type is held to `MAX_FRAME` by `Line::receive` itself;
+    // the launcher's socket keeps its own small limit.
+    ws.max_message_size(MAX_FILE_FRAME)
+        .max_frame_size(MAX_FILE_FRAME)
         .on_upgrade(move |socket| run_line(socket, state, line, client))
 }
 
