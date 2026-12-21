@@ -177,9 +177,10 @@ for (const [lemma, e] of lemmas) {
 // shares its count between them.
 const weight = new Map();
 for (const [w, c] of freq) {
-  const candidates = new Set(formOf.get(w) ?? []);
-  if (lemmas.has(w)) candidates.add(w);
-  // Only when nothing points at the word, fall back on the forms the lemma entries list.
+  // A word that is a dictionary form itself (casa) keeps all its count, even when it is also a
+  // conjugated form of something else (casar). Otherwise the count is shared between the
+  // lemmas that point at it, and failing that the ones whose own entries list it.
+  const candidates = new Set(lemmas.has(w) ? [w] : (formOf.get(w) ?? []));
   if (candidates.size === 0) for (const l of listed.get(w) ?? []) candidates.add(l);
   const keep = [...candidates].filter((l) => lemmas.has(l));
   if (keep.length === 0) continue;
