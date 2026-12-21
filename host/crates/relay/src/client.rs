@@ -1446,7 +1446,10 @@ impl Client {
             // The hub's answers to the Telegram link requests, to a send or reaction in a group
             // and to uploading a file to someone's phone; each carries back the id we sent.
             Some(
-                "tg_link_result" | "tg_status_result" | "tg_unlink_result" | "tg_group_result"
+                "tg_link_result"
+                | "tg_status_result"
+                | "tg_unlink_result"
+                | "tg_group_result"
                 | "telegram_file_result",
             ) => {
                 let Some(id) = s("id") else {
@@ -2531,7 +2534,10 @@ mod tests {
         ))
         .await
         .unwrap();
-        assert_eq!(ask.await.unwrap(), Err("Telegram refused the upload.".to_owned()));
+        assert_eq!(
+            ask.await.unwrap(),
+            Err("Telegram refused the upload.".to_owned())
+        );
 
         // A hub that stays quiet ends the wait with its own sentence.
         let h = c.handle();
@@ -2543,7 +2549,10 @@ mod tests {
             .await
         });
         next(&mut ws).await;
-        assert_eq!(ask.await.unwrap(), Err("The hub did not answer in time.".to_owned()));
+        assert_eq!(
+            ask.await.unwrap(),
+            Err("The hub did not answer in time.".to_owned())
+        );
 
         // "Use this PC": the pin is fire and forget, and it names the person and the channel.
         assert!(c.handle().route_pin("person-p", "telegram"));

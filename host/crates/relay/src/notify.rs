@@ -47,6 +47,7 @@ use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec}
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -295,18 +296,26 @@ fn profile_dir(ctx: &ToolCtx) -> Option<PathBuf> {
         .map(|p| p.dir.clone())
 }
 
+/// The sentence for a file over the cap, naming the path, the actual bytes and the cap.
+fn too_big(path: &Path, size: u64) -> String {
+    format!(
+        "{} is {size} bytes; a Telegram file is at most {MAX_FILE_BYTES_HOST} bytes, so nothing was sent.",
+        path.display()
+    )
+}
+
 /// What kind of message an attached file becomes on the phone: images up to [`PHOTO_MAX_BYTES`]
 /// as photos, common videos as videos, everything else — a bigger image included — as a
 /// document. Over [`MAX_FILE_BYTES_HOST`] it is refused before anything is read, naming the
 /// path, the actual bytes and the cap.
 fn classify(path: &Path, size: u64) -> Result<&'static str, String> {
     if size > MAX_FILE_BYTES_HOST {
-        return Err(format!(
-            "{} is {size} bytes; a Telegram file is at most {MAX_FILE_BYTES_HOST} bytes, so nothing was sent.",
-            path.display()
-        ));
+        return Err(too_big(path, size));
     }
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase);
     Ok(match ext.as_deref() {
         Some("jpg" | "jpeg" | "png" | "webp") if size <= PHOTO_MAX_BYTES => "photo",
         Some("mp4" | "m4v" | "mov") => "video",
@@ -334,12 +343,22 @@ fn media_type(path: &Path) -> &'static str {
 }
 
 /// The chat's attached file as its kind and bytes: the path must be absolute, the file must
-/// exist, be one, and fit under the cap — which is checked on the stat, before any of it is
-/// read. Every refusal names the path in its sentence.
+/// exist, be one, and fit under the cap. Files where sign-in keys and other credentials live
+/// ([`helm_core::secrets::secret_path`]) are refused whole — their contents never leave this PC.
+/// The cap is checked on the stat before any of it is read, and again on the read itself: a file
+/// that grows in between (a live log) is read only one byte past the cap and refused with the
+/// same sentence. Every refusal names the path and states why; none sends the chat to ask the
+/// user.
 fn read_attached(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
     if !path.is_absolute() {
         return Err(format!(
             "attachment path {} is not absolute; give the whole path to the file, so nothing was sent.",
+            path.display()
+        ));
+    }
+    if helm_core::secrets::secret_path(path) {
+        return Err(format!(
+            "{} is a place where sign-in keys or other credentials live; Helm never hands such a file to Telegram, so nothing was sent.",
             path.display()
         ));
     }
@@ -356,9 +375,30 @@ fn read_attached(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
         ));
     }
     let kind = classify(path, meta.len())?;
-    let bytes = std::fs::read(path).map_err(|_| {
-        format!("{} could not be read, so nothing was sent.", path.display())
-    })?;
+    let mut bytes: Vec<u8> = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            if file
+                .take(MAX_FILE_BYTES_HOST + 1)
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
+                return Err(format!(
+                    "{} could not be read, so nothing was sent.",
+                    path.display()
+                ));
+            }
+        }
+        Err(_) => {
+            return Err(format!(
+                "{} could not be read, so nothing was sent.",
+                path.display()
+            ))
+        }
+    }
+    if bytes.len() as u64 > MAX_FILE_BYTES_HOST {
+        return Err(too_big(path, bytes.len() as u64));
+    }
     Ok((kind, bytes))
 }
 
@@ -372,15 +412,21 @@ fn tg_file_frame(
     data: &str,
     caption: &str,
 ) -> Value {
-    json!({
+    let mut frame = json!({
         "type": "tg_file",
-        "personId": person,
         "kind": kind,
         "name": name,
         "mediaType": media,
         "data": data,
         "caption": caption,
-    })
+    });
+    // An empty person claims nothing — the hub uses this machine's own person. Like every other
+    // frame (client's `named_from`), an unlinked profile sends no `personId` at all: an empty one
+    // the hub would try to read as a person id and drop the frame whole.
+    if !person.is_empty() {
+        frame["personId"] = json!(person);
+    }
+    frame
 }
 
 async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
@@ -397,7 +443,9 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     // the line are known; nothing costs anything here.
     let attach = match a.get("attachment") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(PathBuf::from(v.get("path").and_then(Value::as_str).unwrap_or(""))),
+        Some(v) => Some(PathBuf::from(
+            v.get("path").and_then(Value::as_str).unwrap_or(""),
+        )),
     };
     let dir = profile_dir(&ctx).ok_or_else(|| ToolError::refused("Helm is still starting."))?;
     let db = ctx
@@ -457,12 +505,33 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             )
         })?;
     // A handover reads its file before the hour's slot is spent: a plain local refusal costs no
-    // budget and asks nothing of the hub.
+    // budget and asks nothing of the hub. The read and the base64 encode are too big a job for
+    // the runtime's threads (up to 50 MiB of bytes become ~67 MB of text), so both run together
+    // on the blocking pool; only the kind, size and encoded form come back to this task.
     let hand = match &attach {
         None => None,
         Some(path) => {
-            let (kind, bytes) = read_attached(path).map_err(ToolError::refused)?;
-            Some((path.clone(), kind, bytes))
+            let read_path = path.clone();
+            let (kind, size, b64) = tokio::task::spawn_blocking(
+                move || -> Result<(&'static str, usize, String), String> {
+                    let (kind, bytes) = read_attached(&read_path)?;
+                    let size = bytes.len();
+                    Ok((
+                        kind,
+                        size,
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    ))
+                },
+            )
+            .await
+            .map_err(|_| {
+                ToolError::refused(format!(
+                    "{} could not be read, so nothing was sent.",
+                    path.display()
+                ))
+            })?
+            .map_err(ToolError::refused)?;
+            Some((path.clone(), kind, size, b64))
         }
     };
     if !BUDGET.take(helm_core::now_ms()) {
@@ -476,7 +545,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     } else {
         title.trim()
     };
-    let Some((path, kind, bytes)) = hand else {
+    let Some((path, kind, size, b64)) = hand else {
         // Text only: exactly the path it has always taken.
         if !line.telegram_notify(&ch.person, &compose(&title, text)) {
             return Err(ToolError::refused(
@@ -487,10 +556,13 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         record_sent(rt.as_deref(), &ch, from, text, Some(&ctx.caller_chat_id));
         return Ok(json!({ "sent": true }));
     };
-    // The caption rule: at most 1024 characters ride with the file as its caption; a longer text
-    // comes after the file as its own message. A composed caption past 1024 is cut by the hub.
+    // The caption rule: the caption as the phone will see it — the chat's title ahead of the
+    // text — must fit Telegram's 1024 characters to ride with the file; measuring the bare text
+    // would let a long title push the composed caption past the cap, where the hub cuts the end
+    // off the user's message. Over it the file goes without one and the whole text follows as
+    // its own message: nothing lost either way.
     let composed = compose(&title, text);
-    let (caption, follow) = if text.chars().count() <= MAX_CAPTION {
+    let (caption, follow) = if composed.chars().count() <= MAX_CAPTION {
         (composed, None)
     } else {
         (String::new(), Some(composed))
@@ -499,14 +571,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let frame = tg_file_frame(
-        &ch.person,
-        kind,
-        &name,
-        media_type(&path),
-        &base64::engine::general_purpose::STANDARD.encode(&bytes),
-        &caption,
-    );
+    let frame = tg_file_frame(&ch.person, kind, &name, media_type(&path), &b64, &caption);
     // The upload itself is the hub's (it holds the bot token); its answer is the verdict.
     let delivered = match line.request_with(frame, FILE_WAIT).await {
         Ok(_) => true,
@@ -517,21 +582,39 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         {
             return Err(ToolError::maybe(format!("upload of {name}: no answer ({e})")))
         }
+        // The line was already down when the frame went to be sent: nothing crossed at all, so
+        // this is a plain refusal — as in [`crate::tg_groups`] — not "sent but undelivered".
+        Err(e) if e == "Helm is not connected to the hub." => {
+            return Err(ToolError::refused(format!(
+                "Helm's line to the hub dropped before the file reached it, so {name} was never sent (Settings → Hub)."
+            )))
+        }
         // The hub refused, in its own words and with no token in them.
         Err(e) => return Ok(json!({ "sent": true, "delivered": false, "error": e })),
     };
     let mut out = json!({ "sent": true, "delivered": delivered });
+    // What the chat should know beyond "sent": that a file send skipped its person's queue when
+    // that switch is on (the ledger carries text only), and if the follow-up text did not go.
+    let mut notes: Vec<String> = Vec::new();
+    if ch.policy.gate && !ch.person.is_empty() {
+        notes.push("the file went straight to the hub: file sends do not wait in the queue".into());
+    }
     if let Some(rest) = follow {
         if !line.telegram_notify(&ch.person, &rest) {
-            out["note"] = json!("the file went out; its long text after it did not");
+            notes.push("the file went out; its long text after it did not".into());
         }
     }
+    if !notes.is_empty() {
+        out["note"] = json!(notes.join("; "));
+    }
     let rt = ctx.services.get::<ChatRuntime>();
+    // The Telegram chat's note carries the text with the file's name and size, so a reply to it
+    // there makes sense even when the caption went on the phone. Never the file's content.
     record_sent(
         rt.as_deref(),
         &ch,
         from,
-        &format!("sent {name} ({} bytes)", bytes.len()),
+        &format!("{text} [file: {name}, {size} bytes]"),
         Some(&ctx.caller_chat_id),
     );
     Ok(out)
@@ -741,8 +824,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
                  .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, \
                  everything else — bigger images included — as a document; files at most 50 MiB. \
-                 text of at most 1024 characters becomes the file's caption in one message; \
-                 longer text arrives as a second message after the file. A send with an \
+                 The title and text together, up to 1024 characters, go as the file's caption \
+                 in one message; longer text arrives as a second message after the file. Files \
+                 where sign-in keys or other credentials live (sign-in stores, ssh and key \
+                 folders, .env files) are never handed over. A send with an \
                  attachment never waits in the queue: it goes straight to the hub, which uploads \
                  it and reports back; delivered is true only once Telegram accepted it, and a \
                  refusal, timeout or drop says so plainly. Refused, with nothing sent, when \
@@ -1489,7 +1574,11 @@ mod tests {
             ("C:/no/extension", 5, "document"),
         ];
         for (name, size, want) in kinds {
-            assert_eq!(classify(Path::new(name), size), Ok(want), "{name} at {size}");
+            assert_eq!(
+                classify(Path::new(name), size),
+                Ok(want),
+                "{name} at {size}"
+            );
         }
         // Over the cap: refused before anything is read, naming the path, the actual bytes and
         // the cap in the sentence.
@@ -1519,7 +1608,20 @@ mod tests {
         let note = dir.path().join("note.txt");
         std::fs::write(&note, b"hi").unwrap();
         let got = read_attached(&note).unwrap();
-        assert_eq!((got.0, got.1.as_slice()), ("document", b"hi"));
+        assert_eq!((got.0, got.1.as_slice()), ("document", &b"hi"[..]));
+        // Places credentials live are refused whole with the reason in the sentence — even when
+        // the file is right there and perfectly readable. Sign-in store under a dot-claude
+        // folder, ssh directory, an .env file: none of them goes anywhere near the line.
+        for secret in [".claude/.credentials.json", ".ssh/id_ed25519", "app/.env"] {
+            let p = dir.path().join(secret);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"do not send me").unwrap();
+            let e = read_attached(&p).unwrap_err();
+            assert!(
+                e.contains(&p.display().to_string()) && e.contains("credentials"),
+                "the secret-path refusal names the path and says why: {e}"
+            );
+        }
     }
 
     #[test]
@@ -1532,6 +1634,17 @@ mod tests {
         assert_eq!(f["mediaType"], "video/mp4");
         assert_eq!(f["data"], "aGk=");
         assert_eq!(f["caption"], "");
-        assert!(f.get("id").is_none(), "the line makes the id, not the frame");
+        assert!(
+            f.get("id").is_none(),
+            "the line makes the id, not the frame"
+        );
+        // A profile the hub does not know sends no claim at all: an empty personId would be read
+        // as a claimed person and the hub would drop the frame whole, like every other frame
+        // that leaves the person out (`named_from`).
+        let anon = tg_file_frame("", "document", "n.txt", "", "aGk=", "");
+        assert!(
+            anon.get("personId").is_none(),
+            "an unlinked profile claims no person: {anon}"
+        );
     }
 }
