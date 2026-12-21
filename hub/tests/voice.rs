@@ -425,8 +425,9 @@ fn link(reply: &str, n: u32) -> Value {
 async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
     let hub = start(Opts::default()).await;
     let body_heard = br#"{"reports":[{"reply":"reply-0001","state":"all"}]}"#.to_vec();
+    let body_es = br#"{"events":[{"id":"reply-0001","seen":true,"taps":["casa"]}]}"#.to_vec();
     // (method, target, content type, body, what a voice token gets)
-    let routes: [(&str, &str, &str, Vec<u8>, u16); 4] = [
+    let routes: [(&str, &str, &str, Vec<u8>, u16); 5] = [
         (
             "POST",
             "/voice/turn?turn=turn-0001&mode=chat",
@@ -435,6 +436,13 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
             202,
         ),
         ("POST", "/voice/heard", "application/json", body_heard, 200),
+        (
+            "POST",
+            "/voice/es",
+            "application/json",
+            body_es.clone(),
+            409,
+        ),
         ("GET", "/voice/status", "", vec![], 200),
         ("POST", "/voice/fresh", "", vec![], 409),
     ];
@@ -510,6 +518,16 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
         Some(404)
     );
     let r = post_turn(&off, "turn-0001", "", "application/json", &typed("hi")).await;
+    assert_eq!(r.status, 404);
+    let r = http(
+        &off,
+        "POST",
+        "/voice/es",
+        Some(PHONE),
+        "application/json",
+        &body_es,
+    )
+    .await;
     assert_eq!(r.status, 404);
 }
 
@@ -1643,4 +1661,264 @@ async fn the_live_socket_wants_a_hello_first() {
     send(&mut me, json!({"type": "sing"})).await;
     send(&mut me, json!({"type": "ack", "seq": -1})).await;
     assert!(drain(&mut me, 300).await.is_empty());
+}
+
+/// A rendering as Helm sends it (the hub carries it as it is).
+fn rendering(word: &str) -> Value {
+    json!({ "mode": "full", "spanish": format!("Hola, {word}."),
+            "words": [{"s": word, "l": word, "g": "synthetic", "w": 30}],
+            "fixes": [], "version": 1 })
+}
+
+#[tokio::test]
+async fn the_spanish_view_reaches_the_phone_replayed_and_its_reports_reach_helm() {
+    let hub = start(Opts::default()).await;
+    let post = |body: Value| {
+        let bytes = body.to_string().into_bytes();
+        let hub = &hub;
+        async move {
+            http(
+                hub,
+                "POST",
+                "/voice/es",
+                Some(PHONE),
+                "application/json",
+                &bytes,
+            )
+            .await
+        }
+    };
+    let events = json!([{"id": "reply-0001", "seen": true, "taps": ["casa"], "spans": ["la casa"], "at": 7}]);
+
+    // Helm offline: nothing is kept, the phone is told and keeps its events.
+    let r = post(json!({ "events": events })).await;
+    assert_eq!(
+        (r.status, r.body["error"].clone(), r.body["pc"].clone()),
+        (409, json!("Helm is offline."), pc_unknown())
+    );
+
+    // A body that is neither events nor a selection, or has a bad part, is refused.
+    let many: Vec<Value> = (0..51).map(|_| json!({"id": "reply-0001"})).collect();
+    let long = "a".repeat(2001);
+    for (name, bad) in [
+        ("nothing", json!({})),
+        ("no events", json!({"events": []})),
+        ("events that are not a list", json!({"events": {}})),
+        ("a short message id", json!({"events": [{"id": "x"}]})),
+        ("51 events", json!({ "events": many })),
+        (
+            "seen as text",
+            json!({"events": [{"id": "reply-0001", "seen": "yes"}]}),
+        ),
+        (
+            "taps as text",
+            json!({"events": [{"id": "reply-0001", "taps": "casa"}]}),
+        ),
+        (
+            "a bad direction",
+            json!({"translate": {"request": "q1", "text": "casa", "to": "fr"}}),
+        ),
+        (
+            "a blank selection",
+            json!({"translate": {"request": "q1", "text": "  ", "to": "en"}}),
+        ),
+        (
+            "a selection over 2000",
+            json!({"translate": {"request": "q1", "text": long, "to": "en"}}),
+        ),
+        (
+            "a request with a space",
+            json!({"translate": {"request": "q 1", "text": "casa", "to": "en"}}),
+        ),
+        (
+            "no request",
+            json!({"translate": {"text": "casa", "to": "en"}}),
+        ),
+    ] {
+        assert_eq!(post(bad).await.status, 400, "{name}");
+    }
+    let not_json = http(
+        &hub,
+        "POST",
+        "/voice/es",
+        Some(PHONE),
+        "application/json",
+        b"nope",
+    )
+    .await;
+    assert_eq!(not_json.status, 400);
+    let huge = vec![b' '; 65 * 1024];
+    let r = http(
+        &hub,
+        "POST",
+        "/voice/es",
+        Some(PHONE),
+        "application/json",
+        &huge,
+    )
+    .await;
+    assert_eq!(r.status, 413);
+
+    // Helm online: events, a selection, or both are passed on, for this phone's person.
+    let mut helm = pc(&hub).await;
+    let r = post(json!({ "events": events })).await;
+    assert_eq!(
+        (r.status, r.body),
+        (202, json!({"ok": true, "forwarded": 1}))
+    );
+    let sent = next_where(&mut helm, "events", is("voice_es_events")).await;
+    let person = sent["personId"].as_str().unwrap().to_owned();
+    assert!(!person.is_empty());
+    assert_eq!(sent["events"], events);
+
+    let ask = json!({"request": "sel-0001", "text": " la casa ", "to": "en"});
+    let r = post(json!({ "translate": ask })).await;
+    assert_eq!(
+        (r.status, r.body),
+        (202, json!({"ok": true, "forwarded": 1}))
+    );
+    let sent = next_where(&mut helm, "a selection", is("voice_es_translate")).await;
+    assert_eq!(
+        (
+            sent["personId"].as_str(),
+            sent["request"].as_str(),
+            sent["text"].as_str(),
+            sent["to"].as_str()
+        ),
+        (
+            Some(person.as_str()),
+            Some("sel-0001"),
+            Some("la casa"),
+            Some("en")
+        )
+    );
+
+    // Too many taps are cut, an event with no `at` gets one, and both parts go in one call.
+    let taps: Vec<String> = (0..120).map(|n| format!("w{n}")).collect();
+    let r = post(json!({
+        "events": [{"id": "turn-0001", "taps": taps}],
+        "translate": {"request": "sel-0002", "text": "casa", "to": "es"},
+    }))
+    .await;
+    assert_eq!((r.status, r.body["forwarded"].clone()), (202, json!(2)));
+    let sent = next_where(&mut helm, "events", is("voice_es_events")).await;
+    let event = &sent["events"][0];
+    assert_eq!(event["taps"].as_array().unwrap().len(), 100);
+    assert_eq!(
+        (event["seen"].clone(), event["spans"].clone()),
+        (json!(false), json!([]))
+    );
+    assert!(event["at"].as_i64().unwrap() > 0);
+    next_where(&mut helm, "a selection", is("voice_es_translate")).await;
+
+    // Helm's frames wait in the outbox for a phone that is not there. The ones that are not well
+    // formed, too big, or for a room speaker are dropped; a newer rendering of the same message
+    // and a newer state replace the older ones.
+    let (r1, r2) = (id("reply", 1), id("turn", 2));
+    let es =
+        |id: &str, word: &str| json!({"type": "voice_es", "id": id, "rendering": rendering(word)});
+    send(&mut helm, es(&r1, "uno")).await;
+    send(
+        &mut helm,
+        json!({"type": "voice_es_state", "active": true, "until": 1_900_000_000_000i64}),
+    )
+    .await;
+    send(&mut helm, es(&r2, "dos")).await;
+    send(
+        &mut helm,
+        json!({"type": "voice_es_state", "active": false, "until": null}),
+    )
+    .await;
+    send(
+        &mut helm,
+        json!({"type": "voice_es_span", "request": "sel-0001", "text": "the house"}),
+    )
+    .await;
+    send(
+        &mut helm,
+        json!({"type": "voice_es_span", "request": "sel-0002", "error": "No local model."}),
+    )
+    .await;
+    send(&mut helm, es(&r1, "tres")).await;
+    let too_big = json!({"type": "voice_es", "id": id("reply", 3),
+                         "rendering": {"spanish": "a".repeat(64 * 1024)}});
+    let mut speaker = es(&id("reply", 6), "uno");
+    speaker["lane"] = json!("speaker");
+    for bad in [
+        too_big,
+        es("x", "uno"),
+        json!({"type": "voice_es", "id": id("reply", 4), "rendering": "text"}),
+        json!({"type": "voice_es", "id": id("reply", 5)}),
+        speaker,
+        json!({"type": "voice_es_state", "until": 5}),
+        json!({"type": "voice_es_state", "active": "yes"}),
+        json!({"type": "voice_es_span", "request": "sel-0003"}),
+        json!({"type": "voice_es_span", "request": "sel-0003", "text": "  "}),
+        json!({"type": "voice_es_span", "request": "a b", "text": "x"}),
+    ] {
+        send(&mut helm, bad).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // The phone connects with nothing: it gets what is left, in order, with `seq` set.
+    let (mut me, welcome) = phone(&hub, PHONE, 0, false).await;
+    assert_eq!(welcome["seq"], 7);
+    let got = frames(&drain(&mut me, 400).await);
+    let shape: Vec<(u64, &str, Option<&str>)> = got
+        .iter()
+        .map(|f| {
+            (
+                f["seq"].as_u64().unwrap(),
+                f["type"].as_str().unwrap(),
+                f["id"].as_str().or(f["request"].as_str()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            (3, "es", Some(r2.as_str())),
+            (4, "es_state", None),
+            (5, "es_span", Some("sel-0001")),
+            (6, "es_span", Some("sel-0002")),
+            (7, "es", Some(r1.as_str())),
+        ]
+    );
+    assert_eq!(got[0]["rendering"], rendering("dos"));
+    assert_eq!(
+        (got[1]["active"].clone(), got[1]["until"].clone()),
+        (json!(false), Value::Null)
+    );
+    assert_eq!(got[2]["text"], "the house");
+    assert_eq!(got[3]["error"], "No local model.");
+    assert_eq!(
+        got[4]["rendering"],
+        rendering("tres"),
+        "the newer rendering replaced the older"
+    );
+
+    // An ack is cumulative: a reconnect above it replays only what is newer.
+    send(&mut me, json!({"type": "ack", "seq": 5})).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut again, _) = phone(&hub, PHONE, 5, false).await;
+    let replay = frames(&drain(&mut again, 400).await);
+    assert_eq!(
+        replay
+            .iter()
+            .map(|f| f["seq"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [6, 7]
+    );
+
+    // A phone that is connected is sent a frame at once.
+    send(
+        &mut helm,
+        json!({"type": "voice_es_state", "active": true, "until": null}),
+    )
+    .await;
+    let live = next_where(&mut again, "a state", is("es_state")).await;
+    assert_eq!(
+        (live["seq"].clone(), live["active"].clone()),
+        (json!(8), json!(true))
+    );
 }

@@ -42,6 +42,7 @@ import { fakeGateAddDecided, fakeGateAddStop, gatekeeperFakeOps } from './fake-g
 import { localModelsFakeOps } from './fake-localmodels.ts';
 import { memindexFakeOps } from './fake-memindex.ts';
 import { gpuFakeOps } from './fake-gpu.ts';
+import { spanishFakeOps } from './fake-spanish.ts';
 import { orchestratorFakeOps } from './fake-orchestrator.ts';
 import { newChatFakeOps } from '../newchat/fake.ts';
 import { runFakeSubagents } from '../transcript/subagents/fake.ts';
@@ -95,6 +96,7 @@ const localModels = localModelsFakeOps();
 registerFakeOps(localModels.prefixes, localModels.handler);
 { const gpu = gpuFakeOps(localModels.gpu); registerFakeOps(gpu.prefixes, gpu.handler); }
 { const mi = memindexFakeOps(); registerFakeOps(mi.prefixes, mi.handler); }
+{ const es = spanishFakeOps(); registerFakeOps(es.prefixes, es.handler); }
 
 export function fakeOpFor(op: string): FakeOpHandler | undefined {
   return extraOps.find((r) => r.prefixes.some((p) => op.startsWith(p)))?.handler;

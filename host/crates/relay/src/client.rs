@@ -24,7 +24,8 @@
 //! - `voice`: one turn from the phone's voice screen, handed to the [`VoiceSink`] and acknowledged
 //!   (`voice_ack`) only once the sink took it, like Telegram's. `voice_stop`, `voice_heard`,
 //!   `voice_presence` and `voice_fresh` reach the same sink; an old Helm never sees them and the
-//!   hub never needs them answered.
+//!   hub never needs them answered. So do `voice_es_events` and `voice_es_translate`, which carry
+//!   what the phone's reader did with Spanish messages and a selection to translate.
 //! - `devices`, `dev_call`, `dev_result` and `dev_push`: the household's devices (`crate::devlink`).
 //!   They are handed to the [`DeviceSink`] as they came, and ignored until one is attached.
 //! - `ix_*` answers, `ix_embed` and `ix_trace`: the hub's search index (`crate::index_line`),
@@ -268,6 +269,23 @@ pub trait VoiceSink: Send + Sync {
     fn fresh<'a>(&'a self, _person: Option<String>) -> BoxFut<'a, ()> {
         Box::pin(async {})
     }
+    /// What the phone's reader did with Spanish messages: `{id, seen, taps, spans, at}` each.
+    fn es_events<'a>(&'a self, _person: Option<String>, _events: Vec<Value>) -> BoxFut<'a, ()> {
+        Box::pin(async {})
+    }
+    /// A selection the phone wants translated (`to` is `en` or `es`); the answer goes back up as
+    /// `voice_es_span` with the same `request`.
+    fn es_translate<'a>(
+        &'a self,
+        _person: Option<String>,
+        _request: String,
+        _text: String,
+        _to: String,
+    ) -> BoxFut<'a, ()> {
+        Box::pin(async {})
+    }
+    /// A new line to the hub is up: whatever the phone should be told again is sent now.
+    fn line_up(&self) {}
 }
 
 /// One turn heard on a room speaker, as the hub forwarded it. It arrives as a `voice` frame
@@ -681,6 +699,47 @@ impl LineHandle {
     /// One attachment, sent just before the reply it belongs to. `false` when it was not sent.
     pub fn voice_attachment(&self, person: &str, frame: Value) -> bool {
         self.push_voice(named_from(person, frame))
+    }
+
+    /// The Spanish view of the phone message `id` (`voice_es`). Sent only while the line is up;
+    /// `false` when it was not, so the layer can send it again when the line comes back.
+    pub fn voice_es(&self, person: &str, id: &str, rendering: &Value) -> bool {
+        self.state() == LineState::Online
+            && self.push(
+                ANY_LINE,
+                named(
+                    "voice_es",
+                    person,
+                    json!({ "id": id, "rendering": rendering }),
+                ),
+            )
+    }
+
+    /// Whether the phone should show Spanish now, and until when (`voice_es_state`). It means
+    /// nothing on any other line, so it is dropped with this one.
+    pub fn voice_es_state(&self, person: &str, active: bool, until: Option<i64>) -> bool {
+        self.state() == LineState::Online
+            && self.push(
+                self.this_line(),
+                named(
+                    "voice_es_state",
+                    person,
+                    json!({ "active": active, "until": until }),
+                ),
+            )
+    }
+
+    /// The answer to a selection the phone asked to translate (`voice_es_span`): `answer` is
+    /// `{"text"}` or `{"error"}`.
+    pub fn voice_es_span(&self, person: &str, request: &str, answer: &Value) -> bool {
+        let mut fields = json!({ "request": request });
+        for key in ["text", "error"] {
+            if let Some(v) = answer.get(key).and_then(Value::as_str) {
+                fields[key] = json!(v);
+            }
+        }
+        self.state() == LineState::Online
+            && self.push(ANY_LINE, named("voice_es_span", person, fields))
     }
 
     /// The speaker lane's working line: the same frame as the phone's, marked so the hub gives
@@ -1265,6 +1324,9 @@ impl Client {
         if let Some(i) = self.index.get() {
             i.line_up();
         }
+        if let Some(v) = self.voice.get() {
+            v.line_up();
+        }
         // Answers sent lately may have been lost with the old line; the hub stores each once.
         for v in self.handle.voice_to_reoffer() {
             let _ = out_tx.send(v);
@@ -1765,6 +1827,29 @@ impl Client {
                 };
                 tokio::spawn(async move { voice.fresh(person).await });
             }
+            Some("voice_es_events") => {
+                let (Some(events), Some(voice)) = (
+                    v.get("events").and_then(Value::as_array).cloned(),
+                    self.voice.get().cloned(),
+                ) else {
+                    return;
+                };
+                let Ok(person) = self.frame_person(&v) else {
+                    return;
+                };
+                tokio::spawn(async move { voice.es_events(person, events).await });
+            }
+            Some("voice_es_translate") => {
+                let (Some(request), Some(text), Some(to), Some(voice)) =
+                    (s("request"), s("text"), s("to"), self.voice.get().cloned())
+                else {
+                    return;
+                };
+                let Ok(person) = self.frame_person(&v) else {
+                    return;
+                };
+                tokio::spawn(async move { voice.es_translate(person, request, text, to).await });
+            }
             Some("devices" | "dev_call" | "dev_result" | "dev_push") => {
                 if let Some(d) = self.devices.get() {
                     d.frame(v.clone());
@@ -1921,6 +2006,9 @@ mod tests {
         }
     }
 
+    /// A selection to translate as the sink saw it: person, request, text, direction.
+    type Ask = (Option<String>, String, String, String);
+
     #[derive(Default)]
     struct Voice {
         got: Mutex<Vec<VoiceTurn>>,
@@ -1928,6 +2016,9 @@ mod tests {
         heard: Mutex<Vec<Value>>,
         presence: Mutex<Vec<(Option<String>, bool, String)>>,
         fresh: Mutex<usize>,
+        es_events: Mutex<Vec<(Option<String>, Vec<Value>)>>,
+        es_asks: Mutex<Vec<Ask>>,
+        line_ups: Mutex<usize>,
         refuse: std::sync::atomic::AtomicBool,
         hold: std::sync::atomic::AtomicBool,
         release: tokio::sync::Notify,
@@ -1965,6 +2056,26 @@ mod tests {
         fn fresh<'a>(&'a self, _person: Option<String>) -> BoxFut<'a, ()> {
             *self.fresh.lock().unwrap() += 1;
             Box::pin(async {})
+        }
+        fn es_events<'a>(&'a self, person: Option<String>, events: Vec<Value>) -> BoxFut<'a, ()> {
+            self.es_events.lock().unwrap().push((person, events));
+            Box::pin(async {})
+        }
+        fn es_translate<'a>(
+            &'a self,
+            person: Option<String>,
+            request: String,
+            text: String,
+            to: String,
+        ) -> BoxFut<'a, ()> {
+            self.es_asks
+                .lock()
+                .unwrap()
+                .push((person, request, text, to));
+            Box::pin(async {})
+        }
+        fn line_up(&self) {
+            *self.line_ups.lock().unwrap() += 1;
         }
     }
 
@@ -2892,15 +3003,42 @@ mod tests {
             json!({"type": "voice_heard", "reports": [{"reply": "r1", "state": "all", "at": 1}]}),
             json!({"type": "voice_presence", "live": true, "mode": "chat"}),
             json!({"type": "voice_fresh"}),
+            json!({"type": "voice_es_events", "personId": "7", "events": [{"id": "r1", "taps": ["casa"]}]}),
+            json!({"type": "voice_es_translate", "personId": "7", "request": "q1", "text": "la casa", "to": "en"}),
+            // Without their fields these are dropped.
+            json!({"type": "voice_es_events", "personId": "7"}),
+            json!({"type": "voice_es_translate", "request": "q2", "text": "casa"}),
         ] {
             ws.send(send(f)).await.unwrap();
         }
         for _ in 0..200 {
-            if *voice.fresh.lock().unwrap() == 1 && !voice.heard.lock().unwrap().is_empty() {
+            if *voice.fresh.lock().unwrap() == 1
+                && !voice.heard.lock().unwrap().is_empty()
+                && !voice.es_asks.lock().unwrap().is_empty()
+                && !voice.es_events.lock().unwrap().is_empty()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*voice.line_ups.lock().unwrap(), 1);
+        assert_eq!(
+            *voice.es_events.lock().unwrap(),
+            [(
+                Some("7".to_owned()),
+                vec![json!({"id": "r1", "taps": ["casa"]})]
+            )]
+        );
+        assert_eq!(
+            *voice.es_asks.lock().unwrap(),
+            [(
+                Some("7".to_owned()),
+                "q1".to_owned(),
+                "la casa".to_owned(),
+                "en".to_owned()
+            )]
+        );
         assert_eq!(*voice.stops.lock().unwrap(), [(None, "t3".to_owned())]);
         assert_eq!(voice.heard.lock().unwrap()[0]["reply"], "r1");
         assert_eq!(
@@ -2936,6 +3074,34 @@ mod tests {
         reply.turn = None;
         assert!(h.voice_reply("", &reply));
         assert_eq!(next(&mut ws).await["type"], "voice_notify");
+
+        // The Spanish view goes up in the shape the hub expects, naming the person when it can.
+        let rendering = json!({"mode": "full", "spanish": "Hecho.", "words": [], "version": 2});
+        assert!(h.voice_es("7", "r1", &rendering));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_es", "id": "r1", "rendering": rendering, "personId": "7"})
+        );
+        assert!(h.voice_es_state("", true, Some(99)));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_es_state", "active": true, "until": 99})
+        );
+        assert!(h.voice_es_state("", false, None));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_es_state", "active": false, "until": null})
+        );
+        assert!(h.voice_es_span("7", "q1", &json!({"text": "the house"})));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_es_span", "request": "q1", "text": "the house", "personId": "7"})
+        );
+        assert!(h.voice_es_span("", "q2", &json!({"error": "No local model."})));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_es_span", "request": "q2", "error": "No local model."})
+        );
         task.abort();
     }
 

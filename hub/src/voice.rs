@@ -94,6 +94,15 @@ pub const MAX_AUDIO_SECONDS: f64 = 130.0;
 /// Frames from the phone. Frames to it have no cap of their own: the phone takes frames far
 /// larger than a reply with four attachments.
 pub const MAX_PHONE_FRAME: usize = 16 * 1024;
+/// The Spanish view. A rendering frame from Helm, whole, and the text of one answered selection;
+/// the events one `POST /voice/es` carries, the taps and selections of each, and the longest
+/// selection the phone may ask to translate.
+pub const MAX_ES_FRAME: usize = 64 * 1024;
+pub const MAX_ES_SPAN_CHARS: usize = 8000;
+pub const MAX_ES_EVENTS: usize = 50;
+pub const MAX_ES_TAPS: usize = 100;
+pub const MAX_ES_SELECTIONS: usize = 20;
+pub const MAX_ES_SELECTION_CHARS: usize = 2000;
 
 /// What the phone is told when the speech-to-text server fails; the reason goes to the log only.
 pub const STT_FAILED: &str = "The speech-to-text server didn't answer.";
@@ -474,6 +483,88 @@ impl Report {
             r["replay"] = json!(true);
         }
         r
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The Spanish view
+// ---------------------------------------------------------------------------------------------
+
+/// A selection request id made by the phone: 1 to 64 letters, digits, `_` or `-`.
+pub fn valid_request(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// What `POST /voice/es` carries: what the reader did with Spanish messages, and a selection to
+/// translate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EsPost {
+    /// One per message: `{id, seen, taps, spans, at}`, cleaned.
+    pub events: Vec<Value>,
+    /// `(request, text, to)`.
+    pub translate: Option<(String, String, String)>,
+}
+
+impl EsPost {
+    /// A well-formed body, or `None`: at least one of `events` (1 to 50, each naming a message
+    /// by a valid id) and `translate` (a request id, 1 to 2000 characters, `to` `en` or `es`).
+    /// Over-long lists of taps and selections are cut, not refused.
+    pub fn parse(v: &Value, now: i64) -> Option<EsPost> {
+        let events = match v.get("events") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(list)) if list.len() <= MAX_ES_EVENTS => list
+                .iter()
+                .map(|e| Self::event(e, now))
+                .collect::<Option<Vec<_>>>()?,
+            Some(_) => return None,
+        };
+        let translate = match v.get("translate") {
+            None | Some(Value::Null) => None,
+            Some(t) => {
+                let request = str_of(t, "request").filter(|r| valid_request(r))?;
+                let text = str_of(t, "text")?;
+                let text = text.trim();
+                let to = str_of(t, "to").filter(|l| l == "en" || l == "es")?;
+                if text.is_empty() || text.chars().count() > MAX_ES_SELECTION_CHARS {
+                    return None;
+                }
+                Some((request, text.to_owned(), to))
+            }
+        };
+        if events.is_empty() && translate.is_none() {
+            return None;
+        }
+        Some(EsPost { events, translate })
+    }
+
+    fn event(e: &Value, now: i64) -> Option<Value> {
+        let id = str_of(e, "id").filter(|i| valid_id(i))?;
+        let words = |key: &str, most: usize, long: usize| -> Option<Vec<String>> {
+            match e.get(key) {
+                None | Some(Value::Null) => Some(Vec::new()),
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .take(most)
+                    .map(|w| w.as_str().map(|w| clamp(w, long)))
+                    .collect(),
+                Some(_) => None,
+            }
+        };
+        let seen = match e.get("seen") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return None,
+        };
+        Some(json!({
+            "id": id,
+            "seen": seen,
+            "taps": words("taps", MAX_ES_TAPS, 64)?,
+            "spans": words("spans", MAX_ES_SELECTIONS, MAX_ES_SELECTION_CHARS)?,
+            "at": e.get("at").and_then(Value::as_i64).unwrap_or(now),
+        }))
     }
 }
 
@@ -985,6 +1076,38 @@ impl Person {
         // An answer proves Helm took the turn, whether or not its ack got through.
         if let Some(turn) = &r.turn {
             self.ack(turn, now);
+        }
+        self.keep(frame, now);
+    }
+
+    /// A Spanish rendering of a phone message (a reply, or the reader's own turn). A newer one for
+    /// the same message replaces the older still waiting in the outbox.
+    fn es(&mut self, id: String, rendering: Value, now: i64) {
+        self.outbox
+            .retain(|e| !(e.frame["type"] == "es" && e.frame["id"] == id.as_str()));
+        self.keep(
+            json!({ "type": "es", "id": id, "rendering": rendering }),
+            now,
+        );
+    }
+
+    /// Whether the phone should show Spanish now. Only the latest matters, so it replaces the
+    /// older states waiting in the outbox.
+    fn es_state(&mut self, active: bool, until: Option<i64>, now: i64) {
+        self.outbox.retain(|e| e.frame["type"] != "es_state");
+        self.keep(
+            json!({ "type": "es_state", "active": active, "until": until }),
+            now,
+        );
+    }
+
+    /// The answer to a selection the phone asked to translate.
+    fn es_span(&mut self, request: String, text: Option<String>, error: Option<String>, now: i64) {
+        let mut frame = json!({ "type": "es_span", "request": request });
+        if let Some(t) = text {
+            frame["text"] = json!(t);
+        } else if let Some(e) = error {
+            frame["error"] = json!(e);
         }
         self.keep(frame, now);
     }
@@ -1700,6 +1823,29 @@ impl VoiceBridge {
             })
     }
 
+    /// `POST /voice/es`: hand what the reader did with Spanish messages, and a selection to
+    /// translate, to Helm as `voice_es_events` and `voice_es_translate`. False when no line is up
+    /// (nothing is kept: the phone keeps its events and tries again).
+    pub fn forward_es(&self, person: i64, post: &EsPost) -> bool {
+        let Some(line) = self.lines.route_for(person, Channel::Voice) else {
+            return false;
+        };
+        let person = person.to_string();
+        let mut sent = true;
+        if !post.events.is_empty() {
+            sent &= line.send(&json!({
+                "type": "voice_es_events", "personId": person, "events": post.events,
+            }));
+        }
+        if let Some((request, text, to)) = &post.translate {
+            sent &= line.send(&json!({
+                "type": "voice_es_translate", "personId": person,
+                "request": request, "text": text, "to": to,
+            }));
+        }
+        sent
+    }
+
     // ----- the live socket -----
 
     /// A phone opens the live socket: it gets `welcome` and then everything above its `lastSeq`.
@@ -1808,6 +1954,13 @@ impl VoiceBridge {
             Upstream::VoiceAttachment(a) => p.hold(a, now),
             Upstream::VoiceFinal(r) => p.reply(r, false, now),
             Upstream::VoiceNotify(r) => p.reply(r, true, now),
+            Upstream::VoiceEs { id, rendering } => p.es(id, rendering, now),
+            Upstream::VoiceEsState { active, until } => p.es_state(active, until, now),
+            Upstream::VoiceEsSpan {
+                request,
+                text,
+                error,
+            } => p.es_span(request, text, error, now),
             _ => {}
         });
     }

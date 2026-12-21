@@ -39,6 +39,7 @@ import './settings/data/index.tsx';
 import './settings/localmodels/index.tsx';
 import './settings/memory/index.tsx';
 import './settings/gatekeeper/index.tsx';
+import './settings/spanish/index.tsx';
 import './saved/SavedPane.tsx';
 import './orchestrator/index.ts'; // the composer's Orchestrator switch
 import './gather/index.ts'; // the composer's Gather only switch
@@ -61,6 +62,7 @@ import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
 import { SettingsToast } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './hosttools/index.ts'; // the Allow cards
+import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
 import { SchedulesViewHost } from './schedules/SchedulesView.tsx';

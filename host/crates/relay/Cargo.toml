@@ -21,6 +21,7 @@ helm-skills = { path = "../skills" }
 helm-consent = { path = "../consent" }
 helm-updates = { path = "../updates" }
 helm-memindex = { path = "../memindex" }
+helm-spanish = { path = "../spanish" }
 tokio.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

@@ -166,6 +166,22 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("board_working_modes", Tool),
     // Gather only per chat: the user's composer switch, or the chat's own agent via app_gather_mode.
     ("chat_gather_modes", Tool),
+    // The Spanish layer: the word list copy, what each person knows and did, their settings and
+    // each chat's own switch. A person's words change only through the layer's own ops.
+    ("es_lemma", Data),
+    ("es_strength", Data),
+    ("es_event", Data),
+    ("es_grammar", Data),
+    ("es_written", Data),
+    ("es_profile", Data),
+    ("es_settings", Tool),
+    ("es_chat", Tool),
+    ("es_meta", Data),
+    // The Spanish layer's renderings, translated selections and the phone messages they went to: a
+    // cache beside the chats, kept by the layer alone.
+    ("es_rendering", Data),
+    ("es_span", Data),
+    ("es_phone", Data),
     // Local model servers: the addresses, switches and numbers around them.
     ("local_model_settings", Tool),
     // Which Ollama variants Helm made for chat windows; written and pruned by Helm alone.

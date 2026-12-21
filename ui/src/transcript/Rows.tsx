@@ -24,6 +24,8 @@ import { SignInAgain } from './SignInAgain.tsx';
 import { isSignInError } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
 import { GatekeeperReviewLink } from '../gatekeeper/ReviewLink.tsx';
+import { useRowMenu } from '../spanish/RowContextMenu.tsx';
+import { SpanishBody } from '../spanish/SpanishBody.tsx';
 import { stopCheckLine, stopClass, stopKindLabel } from '../gatekeeper/model.ts';
 import { usePacedText, useThinkingPreview } from './usePaced.ts';
 import { foldLabel, type RowFlags } from './workBlocks.ts';
@@ -333,13 +335,24 @@ function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContex
       {/* A note's own thinking sits with the note, behind its own collapsed toggle: never hidden
           outright, just folded until the reader opens it. */}
       <Thinking text={row.thinking} streaming={streaming} onLink={link} />
-      {text && !hideText && <Markdown text={text} streaming={streaming} interactive mentionRepo={ctx.mentionRepo} onLink={link} />}
+      {text && !hideText && (
+        <SpanishBody
+          row={row}
+          chatId={ctx.chatId}
+          kind="reply"
+          streaming={streaming}
+          mentionRepo={ctx.mentionRepo}
+          onLink={link}
+          english={<Markdown text={text} streaming={streaming} interactive mentionRepo={ctx.mentionRepo} onLink={link} />}
+        />
+      )}
     </>
   );
 }
 
 export const Row = memo(function Row({ row, ctx, final, afterTool, indent, afterFold, beforeTool, noticeLive, recap, turnMs, skills }: { row: MessageRow; ctx: RowContext; turnMs?: number; skills?: string } & RowFlags) {
   const retry = row.details?.retry;
+  const rowMenu = useRowMenu(row, slotContext(row, ctx));
   const common = { 'data-testid': 'transcript-row', 'data-status': row.status, 'data-role': row.role, 'data-row-id': row.id };
   const place = `${afterTool ? ' after-tool' : ''}${final ? ' final-answer' : ''}${indent ? ' indented' : ''}${afterFold ? ' after-fold' : ''}${beforeTool ? ' before-tool' : ''}`;
   if (row.role === 'user') {
@@ -365,12 +378,20 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         ) : note ? (
           <NoteCard note={note} ctx={ctx} rowId={row.id} sessionId={row.chatId} />
         ) : (
-          <div className="bubble" title={messageTimeLabel(row.timestamp, Date.now())} data-testid="user-bubble">
+          <div className="bubble" title={messageTimeLabel(row.timestamp, Date.now())} data-testid="user-bubble" onContextMenu={rowMenu.onContextMenu}>
             <MessageImages chatId={row.chatId} images={row.details?.images} remote={!!ctx.remoteDevice} />
             <MessageRefs refs={row.details?.refs} />
-            <Markdown text={bubbleText(row)} onLink={(t) => ctx.onLink(t, row.chatId)} />
+            <SpanishBody
+              row={row}
+              chatId={ctx.chatId}
+              kind="own"
+              original={bubbleText(row)}
+              onLink={(t) => ctx.onLink(t, row.chatId)}
+              english={<Markdown text={bubbleText(row)} onLink={(t) => ctx.onLink(t, row.chatId)} />}
+            />
           </div>
         )}
+        {rowMenu.menu}
         {row.status !== 'complete' && <div className="row-meta muted">{row.status}</div>}
         {ctx.editing?.rowId !== row.id && (
           <UserActions
@@ -448,7 +469,8 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     );
   }
   return (
-    <div className={`row row-assistant status-${row.status}${place}`} {...common} data-final={final ? 'true' : undefined}>
+    <div className={`row row-assistant status-${row.status}${place}`} {...common} data-final={final ? 'true' : undefined} onContextMenu={rowMenu.onContextMenu}>
+      {rowMenu.menu}
       {/* An old error row wrote its error into the reply text as well; showing both reads as the
           same line twice, so a body that repeats the error below is hidden. */}
       <AssistantBody

@@ -343,3 +343,29 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `newchat-device` / `newchat-device-note` | The new-chat page aimed at another device: "New chat on <device>", and the line saying it is offline, read-only, reconnecting or has no project | `newchat-device`: `data-tone`; `newchat-project` lists that device's boards first, then its folders, and ends with a New project… row |
 | `device-project`, `device-project-title`, `device-project-description`, `device-project-folder`, `device-project-submit`, `device-project-error` | New project on another device (from the new-chat page aimed at it): title, description, one of its folders, submit and error line | |
 | `usage-card-asked` | The usage card's line saying when Helm last asked for the plan figures ("Asked <time> ago") | |
+| `es-chip` / `es-chip-menu` | The composer toolbar's ES chip (drawn only when the person has the Spanish view enabled or the chat is set to always; never on a chat of another PC) and its menu: this chat's own switch, Off for today / Back on, Spanish settings and Progress | `es-chip`: `data-on` (`true` while the view is on for the chat) |
+| `es-body` / `es-details` / `es-own-original` | A message shown in Spanish: its body (the message's text, with weak words marked), the English fold under a summary, and the card on the reader's own bubble showing what they typed | `es-body`: `data-mode` (`full` `summary` `own` `ownSpanish`) |
+| `es-word` / `es-fix` / `es-gloss` | A marked word of a message shown in Spanish (dotted underline; hover shows its meaning), a word of the reader's own Spanish that was put right (wavy underline) and the hover card | `es-word`: `data-lemma`, `data-key`, `data-gloss`; `es-fix`: `data-written`, `data-fixed` |
+| `es-wrap` / `es-pending` / `es-note` | A message kept in English while Spanish is on the way: its wrapper, the wheel in its corner while the Spanish is made, and the small ES mark that says why there is none | `es-wrap`: `data-es-note` (`pending` `waiting` `failed`) |
+| `row-menu` | The menu a right-click on a message opens (Show original, Translate again, Copy Spanish, Translate all, Show in Spanish) | |
+| `es-span` / `es-span-pending` / `es-span-text` / `es-span-reason` | The card under a selection after Translate: the card, the wheel while it is made, the translation and the reason when there is none | `es-span`: `data-state` (`pending` `ready` `waiting` `failed`) |
+
+## Settings: Spanish
+
+| Hook | Element | Attributes |
+|---|---|---|
+| `settings-spanish` / `es-pane-tabs` | Settings → Spanish: the pane and its two tabs (Settings, Progress) | pane: `data-tab` (`settings` `progress`); tabs are `[data-tab]` |
+| `es-settings` / `es-settings-error` | The Settings tab and a refused save's message | |
+| `es-enabled` / `es-window-all-day` / `es-window-from` / `es-window-to` / `es-window-problem` | The on switch, the All day box, the two time fields (shown when All day is off) and the sentence that says why the hours cannot be saved | |
+| `es-off-today` | The Off for today / Back on button | `data-paused` (`true` while off for today) |
+| `es-dialect` / `es-strictness` | The Spain / Latin America and Gentle / Normal / Stretch choices | |
+| `es-level` / `es-long-replies` / `es-model` | The level, long-reply and model drop-downs (the model's first choice is Automatic) | |
+| `es-phone` | Show Spanish on the phone | |
+| `es-import` / `es-import-candidate` / `es-import-file` / `es-import-paste` / `es-import-pasted` / `es-import-basics` / `es-import-result` / `es-import-error` / `es-check-starter` | Known words: the block, a word file found among the person's own files and its Import button, the paste box with its Add button, Add basic words, the result sentence, a refusal, and the "Check your starter words" line shown after an import | `es-import-candidate`: `data-path` |
+| `es-progress` / `es-progress-error` / `es-starter-banner` / `es-starter-review` | The Progress tab, its error line, the banner that asks the reader to look over an imported list, and its Review button (opens the Starter list filter) | |
+| `es-level-card` / `es-band` / `es-band-reason` / `es-known-count` / `es-active-line` | The level card: the band, the one line saying why, the count of known words and tenses written, and whether the view is on now | |
+| `es-strength` / `es-bar` | The strength distribution and one of its five columns | `es-bar`: `data-count` |
+| `es-week` / `es-week-learned-count` / `es-week-lookups` / `es-week-written` / `es-week-messages` / `es-learned-word` | This week: the block, its four figures and a word learned this week | |
+| `es-looked-up` / `es-looked-up-row` | The most-looked-up list and a row of it | row: `data-lemma` |
+| `es-words` / `es-words-filter` / `es-words-search` / `es-word-add-input` / `es-word-add` / `es-words-error` / `es-words-empty` / `es-words-total` / `es-words-more` | Words I know: the block, the All / Starter list / Learned here filter, the search field, the Add a word I know field and button, an error line, the empty line, the count and Show more | filter tabs are `[data-tab]` (`all` `starter` `learned`) |
+| `es-word-row` / `es-word-unknown` | One known word and its "I don't know this" button | row: `data-lemma` |

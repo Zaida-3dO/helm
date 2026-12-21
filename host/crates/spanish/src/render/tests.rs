@@ -1,0 +1,1200 @@
+//! The rendering part, as tables: each test is one table of cases or one flow.
+
+use super::check::{choose, hard_words, judge, Aim, Facts, Verdict};
+use super::phone::PhoneOut;
+use super::plan::{chunks, clip, own_text, plan, Kind};
+use super::protect::{placeholders, protect, restore, RestoreError, Span, SpanKind};
+use super::service::{Config, RenderOpts, Renderer};
+use super::translator::{FixtureTranslator, Translator, NO_LOCAL_MODEL};
+use super::types::{EsFix, EsMode, EsRenderState};
+use crate::learner::types::{Analysis, Band, EsChatMode, Lang, LongReplies, Token};
+use crate::learner::{load_cell, Learner};
+use crate::settings::{self, FixedZone};
+use helm_core::db::{Database, MigrationRegistry};
+use helm_ipc::{EventSink, RecordingSink};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+// ---- Taking pieces out and putting them back ----
+
+#[test]
+fn pieces_that_must_stay_are_taken_out_and_put_back() {
+    type Row = (&'static str, &'static str, &'static str, Vec<&'static str>);
+    let rows: Vec<Row> = vec![
+        (
+            "a fenced block",
+            "Run this:\n\n```rust\nfn main() {}\n```\n\nThen wait.",
+            "Run this:\n\n⟦1⟧\n\nThen wait.",
+            vec!["```rust\nfn main() {}\n```"],
+        ),
+        (
+            "a tilde fence",
+            "~~~\nx = 1\n~~~",
+            "⟦1⟧",
+            vec!["~~~\nx = 1\n~~~"],
+        ),
+        (
+            "inline code",
+            "Use `cargo test` now",
+            "Use ⟦1⟧ now",
+            vec!["`cargo test`"],
+        ),
+        (
+            "a link keeps its text for the translator and its address for us",
+            "See [the docs](https://example.com/a) here",
+            "See [the docs](⟦1⟧) here",
+            vec!["https://example.com/a"],
+        ),
+        (
+            "a bare address, without the comma after it",
+            "Open https://example.com/x?y=1, then go.",
+            "Open ⟦1⟧, then go.",
+            vec!["https://example.com/x?y=1"],
+        ),
+        (
+            "an autolink",
+            "Mail <https://example.com> now",
+            "Mail ⟦1⟧ now",
+            vec!["<https://example.com>"],
+        ),
+        (
+            "a Windows path",
+            "Edit C:\\Users\\me\\a.txt please",
+            "Edit ⟦1⟧ please",
+            vec!["C:\\Users\\me\\a.txt"],
+        ),
+        (
+            "slash paths, two segments with an extension and three segments",
+            "Look in src/main.rs and host/crates/spanish now.",
+            "Look in ⟦1⟧ and ⟦2⟧ now.",
+            vec!["src/main.rs", "host/crates/spanish"],
+        ),
+        (
+            "a slash between plain words is not a path",
+            "Use this and/or that.",
+            "Use this and/or that.",
+            vec![],
+        ),
+        (
+            "file names with a known extension, not the full stop after",
+            "Open Cargo.toml and README.md.",
+            "Open ⟦1⟧ and ⟦2⟧.",
+            vec!["Cargo.toml", "README.md"],
+        ),
+        (
+            "a uuid",
+            "id 123e4567-e89b-12d3-a456-426614174000 ok",
+            "id ⟦1⟧ ok",
+            vec!["123e4567-e89b-12d3-a456-426614174000"],
+        ),
+        (
+            "a short hash",
+            "commit a1b2c3d fixed it",
+            "commit ⟦1⟧ fixed it",
+            vec!["a1b2c3d"],
+        ),
+        (
+            "an issue number",
+            "Fixes #12 today",
+            "Fixes ⟦1⟧ today",
+            vec!["#12"],
+        ),
+        (
+            "a mention",
+            "Ask @sam about it",
+            "Ask ⟦1⟧ about it",
+            vec!["@sam"],
+        ),
+        (
+            "a version",
+            "Upgrade to v1.2.3 soon",
+            "Upgrade to ⟦1⟧ soon",
+            vec!["v1.2.3"],
+        ),
+        (
+            "numbers with their unit or percent sign",
+            "It took 30ms and 5 GB and 80%.",
+            "It took ⟦1⟧ and ⟦2⟧ and ⟦3⟧.",
+            vec!["30ms", "5 GB", "80%"],
+        ),
+        (
+            "a list marker stays, a number in the sentence goes",
+            "1. First step\n2. Second step with 3 retries",
+            "1. First step\n2. Second step with ⟦1⟧ retries",
+            vec!["3"],
+        ),
+        (
+            "html tags",
+            "Use <b>bold</b> text",
+            "Use ⟦1⟧bold⟦2⟧ text",
+            vec!["<b>", "</b>"],
+        ),
+        (
+            "a table, whole",
+            "Results:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone",
+            "Results:\n\n⟦1⟧\n\nDone",
+            vec!["| a | b |\n|---|---|\n| 1 | 2 |"],
+        ),
+        (
+            "the placeholder brackets in the original are themselves protected",
+            "x ⟦1⟧ y",
+            "x ⟦1⟧⟦2⟧⟦3⟧ y",
+            vec!["⟦", "1", "⟧"],
+        ),
+        (
+            "plain words are left alone",
+            "No code here, just words.",
+            "No code here, just words.",
+            vec![],
+        ),
+    ];
+    for (name, input, want_text, want_spans) in rows {
+        let p = protect(input);
+        assert_eq!(p.text, want_text, "{name}: the text sent");
+        let spans: Vec<&str> = p.spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(spans, want_spans, "{name}: what was taken out");
+        assert_eq!(
+            restore(&p.text, &p.spans, false).unwrap(),
+            input,
+            "{name}: put back as it was"
+        );
+    }
+}
+
+#[test]
+fn a_rendering_that_loses_repeats_or_makes_up_a_placeholder_is_refused() {
+    let spans = vec![
+        Span {
+            text: "a".into(),
+            kind: SpanKind::Inline,
+        },
+        Span {
+            text: "b".into(),
+            kind: SpanKind::Inline,
+        },
+    ];
+    let rows: Vec<(&str, &str, bool, Result<&str, RestoreError>)> = vec![
+        ("in order", "⟦1⟧ ⟦2⟧", false, Ok("a b")),
+        ("in another order", "⟦2⟧ y ⟦1⟧", false, Ok("b y a")),
+        ("spaces inside the brackets", "⟦ 2 ⟧⟦1⟧", false, Ok("ba")),
+        ("one lost", "⟦1⟧", false, Err(RestoreError::Lost(2))),
+        ("one left out, allowed", "⟦1⟧", true, Ok("a")),
+        (
+            "one repeated",
+            "⟦1⟧ ⟦1⟧ ⟦2⟧",
+            false,
+            Err(RestoreError::Duplicated(1)),
+        ),
+        (
+            "one repeated, left out allowed",
+            "⟦1⟧ ⟦1⟧",
+            true,
+            Err(RestoreError::Duplicated(1)),
+        ),
+        (
+            "one made up",
+            "⟦1⟧ ⟦2⟧ ⟦3⟧",
+            false,
+            Err(RestoreError::Invented(3)),
+        ),
+        (
+            "number zero",
+            "⟦0⟧ ⟦1⟧ ⟦2⟧",
+            false,
+            Err(RestoreError::Invented(0)),
+        ),
+        (
+            "not a number",
+            "⟦x⟧ ⟦1⟧ ⟦2⟧",
+            false,
+            Err(RestoreError::Mangled),
+        ),
+        ("never closed", "⟦1 ⟦2⟧", false, Err(RestoreError::Mangled)),
+        (
+            "a stray closing bracket",
+            "1⟧ ⟦1⟧ ⟦2⟧",
+            false,
+            Err(RestoreError::Mangled),
+        ),
+    ];
+    for (name, rendered, allow, want) in rows {
+        let want: Result<String, RestoreError> = want.map(str::to_owned);
+        assert_eq!(restore(rendered, &spans, allow), want, "{name}");
+    }
+    // A block goes on lines of its own, whatever the translator put around it.
+    let block = vec![Span {
+        text: "```\nx\n```".into(),
+        kind: SpanKind::Fence,
+    }];
+    assert_eq!(
+        restore("Código:⟦1⟧fin", &block, false).unwrap(),
+        "Código:\n\n```\nx\n```\n\nfin"
+    );
+    assert_eq!(placeholders("a ⟦2⟧ b ⟦1⟧"), Some(vec![2, 1]));
+    assert_eq!(placeholders("a ⟦x"), None);
+}
+
+// ---- Which messages, and in which mode ----
+
+#[test]
+fn only_his_plain_messages_and_finished_replies_are_shown_in_spanish() {
+    let none = Value::Null;
+    let kind_note = json!({"kind": "nudge"});
+    let origin = |o: &str| json!({ "origin": o });
+    type Row<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        &'a str,
+        Value,
+        Option<(Kind, &'a str)>,
+    );
+    let rows: Vec<Row> = vec![
+        ("a finished reply", "assistant", "complete", "Done.", none.clone(), Some((Kind::Reply, "Done."))),
+        ("a reply still streaming", "assistant", "streaming", "Do", none.clone(), None),
+        ("an empty reply", "assistant", "complete", "  ", none.clone(), None),
+        ("a quiet reply", "assistant", "complete", " [ quiet ] ", none.clone(), None),
+        ("a tool result", "toolResult", "complete", "ok", none.clone(), None),
+        ("a context row", "context", "complete", "ok", none.clone(), None),
+        ("his message", "user", "complete", " Hello there ", none.clone(), Some((Kind::Own, "Hello there"))),
+        ("typed", "user", "complete", "Hello", origin("typed"), Some((Kind::Own, "Hello"))),
+        (
+            "telegram, notes taken off",
+            "user",
+            "complete",
+            "[Sent from Telegram: Ann, 10:00]\n[Sent to the user on Telegram by other chats: x]\nHi",
+            origin("telegram"),
+            Some((Kind::Own, "Hi")),
+        ),
+        (
+            "voice, primer and notes taken off",
+            "user",
+            "complete",
+            "[Voice chat: you are a helper. If not, answer exactly [quiet].]\n[Voice · phone]\n[Not heard by the user: a]\nHi there",
+            origin("voice"),
+            Some((Kind::Own, "Hi there")),
+        ),
+        (
+            "speaker",
+            "user",
+            "complete",
+            "[Speaker · kitchen]\nTurn on the light",
+            origin("speaker"),
+            Some((Kind::Own, "Turn on the light")),
+        ),
+        (
+            "typed on another PC",
+            "user",
+            "complete",
+            "[Typed on Laptop]\nHello",
+            origin("remote"),
+            Some((Kind::Own, "Hello")),
+        ),
+        ("another chat", "user", "complete", "Hello", origin("other_chat"), None),
+        ("a page", "user", "complete", "Hello", origin("page"), None),
+        ("the app itself", "user", "complete", "Hello", origin("app"), None),
+        ("a schedule", "user", "complete", "Hello", origin("schedule"), None),
+        ("a note with a kind", "user", "complete", "Hello", kind_note, None),
+    ];
+    for (name, role, status, text, details, want) in rows {
+        let got = own_text(role, status, text, &details);
+        let want = want.map(|(k, t)| (k, t.to_owned()));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn the_mode_follows_the_length_the_code_and_who_wrote_it() {
+    let long = "word ".repeat(300);
+    let two_blocks = "Here:\n\n```\na\n```\n\nand\n\n```\nb\n```\n";
+    let table = "See:\n\n| a | b |\n|---|---|\n| x | y |\n";
+    let technical = "text `code` ".repeat(40);
+    let huge = "word ".repeat(8000);
+    let own_long = "word ".repeat(2500);
+    use Kind::{Own, Reply};
+    use Lang::{English, Mixed, Spanish};
+    use LongReplies::{Full, Summary};
+    type Row<'a> = (
+        &'a str,
+        Kind,
+        &'a str,
+        Lang,
+        LongReplies,
+        bool,
+        Option<EsMode>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "a short reply",
+            Reply,
+            "Done. I fixed the bug in the parser.",
+            English,
+            Summary,
+            false,
+            Some(EsMode::Full),
+        ),
+        (
+            "a long reply",
+            Reply,
+            long.as_str(),
+            English,
+            Summary,
+            false,
+            Some(EsMode::Summary),
+        ),
+        (
+            "a long reply, the reader wants it whole",
+            Reply,
+            long.as_str(),
+            English,
+            Full,
+            false,
+            Some(EsMode::Full),
+        ),
+        (
+            "a long reply, translate all",
+            Reply,
+            long.as_str(),
+            English,
+            Summary,
+            true,
+            Some(EsMode::Full),
+        ),
+        (
+            "two code blocks",
+            Reply,
+            two_blocks,
+            English,
+            Summary,
+            false,
+            Some(EsMode::Summary),
+        ),
+        (
+            "a table",
+            Reply,
+            table,
+            English,
+            Summary,
+            false,
+            Some(EsMode::Summary),
+        ),
+        (
+            "a short sentence with one command",
+            Reply,
+            "Run `cargo test` and tell me.",
+            English,
+            Summary,
+            false,
+            Some(EsMode::Full),
+        ),
+        (
+            "mostly code",
+            Reply,
+            technical.as_str(),
+            English,
+            Summary,
+            false,
+            Some(EsMode::Summary),
+        ),
+        (
+            "only code",
+            Reply,
+            "```\nx\n```",
+            English,
+            Summary,
+            false,
+            None,
+        ),
+        (
+            "far too long to translate whole",
+            Reply,
+            huge.as_str(),
+            English,
+            Full,
+            true,
+            Some(EsMode::Summary),
+        ),
+        (
+            "his English",
+            Own,
+            "Please fix the bug",
+            English,
+            Summary,
+            false,
+            Some(EsMode::Own),
+        ),
+        (
+            "his Spanish",
+            Own,
+            "Quiero comer una manzana",
+            Spanish,
+            Summary,
+            false,
+            Some(EsMode::OwnSpanish),
+        ),
+        (
+            "his mixed words",
+            Own,
+            "Quiero fix the bug",
+            Mixed,
+            Summary,
+            false,
+            Some(EsMode::Own),
+        ),
+        (
+            "his message, too long",
+            Own,
+            own_long.as_str(),
+            English,
+            Summary,
+            false,
+            None,
+        ),
+    ];
+    for (name, kind, text, lang, long_replies, all, want) in rows {
+        let got = plan(kind, text, lang, long_replies, all).map(|p| p.mode);
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
+fn long_texts_are_cut_at_paragraphs_and_a_huge_one_keeps_its_start_and_end() {
+    let (a, b, c) = ("a".repeat(1000), "b".repeat(1000), "c".repeat(1000));
+    let text = format!("{a}\n\n{b}\n\n{c}");
+    assert_eq!(chunks(&text, 1800), vec![a.clone(), b.clone(), c.clone()]);
+    assert_eq!(chunks("one\n\ntwo", 1800), vec!["one\n\ntwo".to_owned()]);
+    let one_line = "w ".repeat(2000);
+    let pieces = chunks(&one_line, 1800);
+    assert!(pieces.len() >= 3);
+    assert!(pieces
+        .iter()
+        .all(|p| !p.is_empty() && p.chars().count() <= 1800));
+    let big = "line\n".repeat(5000);
+    let cut = clip(&big, 12_000);
+    assert!(cut.contains('…') && cut.starts_with("line") && cut.chars().count() <= 12_010);
+    assert_eq!(clip("short", 12_000), "short");
+}
+
+// ---- The self-check ----
+
+fn facts(known: f32, new: u32, ratio: Option<f32>, placeholders_ok: bool) -> Facts {
+    Facts {
+        placeholders_ok,
+        known,
+        new,
+        length_ratio: ratio,
+    }
+}
+
+#[test]
+fn a_rendering_passes_when_it_is_known_enough_and_whole() {
+    let aim = Aim {
+        coverage: 0.95,
+        max_new: 3,
+    };
+    let rows = vec![
+        ("on target", facts(0.96, 2, Some(1.0), true), true),
+        (
+            "a little under, inside the margin",
+            facts(0.93, 4, Some(1.0), true),
+            true,
+        ),
+        ("too hard", facts(0.91, 1, Some(1.0), true), false),
+        (
+            "one new word too many",
+            facts(0.97, 5, Some(1.0), true),
+            false,
+        ),
+        (
+            "far shorter than the English",
+            facts(0.97, 1, Some(0.4), true),
+            false,
+        ),
+        (
+            "far longer than the English",
+            facts(0.97, 1, Some(3.0), true),
+            false,
+        ),
+        (
+            "length does not matter for a summary",
+            facts(0.97, 1, None, true),
+            true,
+        ),
+        (
+            "a placeholder lost",
+            facts(0.99, 0, Some(1.0), false),
+            false,
+        ),
+    ];
+    for (name, f, want) in rows {
+        assert_eq!(judge(f, aim).passed, want, "{name}");
+    }
+}
+
+#[test]
+fn the_better_attempt_is_kept_and_broken_ones_never() {
+    let v = |known: f32, passed: bool, ok: bool| Verdict {
+        placeholders_ok: ok,
+        passed,
+        known,
+        new: 0,
+    };
+    let rows: Vec<(&str, Vec<Verdict>, Option<usize>)> = vec![
+        ("the first passes", vec![v(0.97, true, true)], Some(0)),
+        (
+            "the second passes",
+            vec![v(0.8, false, true), v(0.96, true, true)],
+            Some(1),
+        ),
+        (
+            "both pass, the first stays",
+            vec![v(0.96, true, true), v(0.99, true, true)],
+            Some(0),
+        ),
+        (
+            "neither passes, the more known",
+            vec![v(0.85, false, true), v(0.9, false, true)],
+            Some(1),
+        ),
+        (
+            "neither passes, the first is better",
+            vec![v(0.9, false, true), v(0.85, false, true)],
+            Some(0),
+        ),
+        (
+            "a tie goes to the later",
+            vec![v(0.9, false, true), v(0.9, false, true)],
+            Some(1),
+        ),
+        (
+            "a better one with a placeholder lost is not kept",
+            vec![v(0.9, false, true), v(0.99, false, false)],
+            Some(0),
+        ),
+        (
+            "both broken",
+            vec![v(0.9, false, false), v(0.99, false, false)],
+            None,
+        ),
+        ("nothing", vec![], None),
+    ];
+    for (name, verdicts, want) in rows {
+        assert_eq!(choose(&verdicts), want, "{name}");
+    }
+}
+
+#[test]
+fn the_second_try_names_the_weakest_words_first() {
+    let t = |lemma: &str, strength: u8, counted: bool| Token {
+        surface: lemma.to_owned(),
+        key: lemma.to_owned(),
+        lemma: lemma.to_owned(),
+        strength,
+        weak: strength < 60,
+        new: strength < 20,
+        counted,
+        gloss: None,
+        variant: None,
+    };
+    let analysis = Analysis {
+        tokens: vec![
+            t("casa", 90, true),
+            t("perro", 59, true),
+            t("zorro", 5, true),
+            t("gato", 30, true),
+            t("zorro", 5, true),
+            t("Madrid", 0, false),
+        ],
+        known_share: 0.5,
+        new_lemmas: vec![],
+        counted: 5,
+    };
+    assert_eq!(hard_words(&analysis), ["zorro", "gato", "perro"]);
+}
+
+// ---- The test translator ----
+
+#[test]
+fn the_test_translator_answers_from_its_rules_and_contacts_nothing() {
+    let t = FixtureTranslator::from_json(
+        r#"{"rules": [
+            {"contains": "hello", "answer": {"spanish": "hola", "words": []}},
+            {"contains": "x", "task": "check", "answer": {"fixed": "y"}}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        t.run(&json!({"task": "render", "text": "say hello"}))
+            .unwrap(),
+        json!({"spanish": "hola", "words": []})
+    );
+    assert!(t.run(&json!({"task": "render", "text": "x"})).is_err());
+    assert_eq!(
+        t.run(&json!({"task": "check", "text": "x"})).unwrap(),
+        json!({"fixed": "y"})
+    );
+    assert!(FixtureTranslator::from_json("nope").is_err());
+}
+
+// ---- The whole service, with a scripted translator ----
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A translator that answers from the text of the job and remembers what it was asked.
+#[derive(Default)]
+struct Script {
+    calls: Mutex<Vec<Value>>,
+    no_model: AtomicBool,
+}
+
+impl Script {
+    fn calls(&self) -> Vec<Value> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn asked(&self, needle: &str) -> usize {
+        self.calls()
+            .iter()
+            .filter(|j| j["text"].as_str().is_some_and(|t| t.contains(needle)))
+            .count()
+    }
+}
+
+impl Translator for Script {
+    fn route(&self, _preferred: Option<&str>) -> Result<Value, String> {
+        if self.no_model.load(Ordering::SeqCst) {
+            return Err(NO_LOCAL_MODEL.into());
+        }
+        Ok(json!({"model": "m", "localBaseUrl": "http://127.0.0.1:1"}))
+    }
+
+    fn run(&self, job: &Value) -> Result<Value, String> {
+        self.calls.lock().unwrap().push(job.clone());
+        let text = job["text"].as_str().unwrap_or("");
+        match job["task"].as_str().unwrap_or("") {
+            "span" => Ok(json!({"text": "la casa"})),
+            "check" => Ok(json!({
+                "fixed": "¿Yo quiero café, por favor?",
+                "words": [
+                    {"written": "Yo", "lemma": "yo", "ok": true, "correct": "Yo"},
+                    {"written": "quiro", "lemma": "querer", "ok": false, "correct": "quiero"},
+                    {"written": "cafe", "lemma": "café", "ok": false, "correct": "café"},
+                    {"written": "por", "lemma": "por", "ok": true, "correct": "por"},
+                    {"written": "favor", "lemma": "favor", "ok": true, "correct": "favor"}
+                ],
+                "grammar": ["present"]
+            })),
+            _ if text.contains("cargo build") => {
+                if job.get("feedback").is_some() {
+                    Ok(json!({"spanish": "Hola, gracias. Hoy bueno ⟦1⟧ grande ⟦2⟧.", "words": []}))
+                } else {
+                    Ok(json!({
+                        "spanish": "Hoy gracias ⟦1⟧ psicolingüística epistemológica ⟦2⟧.",
+                        "words": []
+                    }))
+                }
+            }
+            _ if text.contains("BROKEN") => Ok(json!({"spanish": "Hola ⟦1⟧", "words": []})),
+            _ => Ok(json!({"spanish": "Hola, gracias.", "words": []})),
+        }
+    }
+}
+
+#[derive(Default)]
+struct FakePhone {
+    up: AtomicBool,
+    frames: Mutex<Vec<(String, Value)>>,
+    states: Mutex<Vec<(bool, Option<i64>)>>,
+    spans: Mutex<Vec<(String, Value)>>,
+}
+
+impl PhoneOut for FakePhone {
+    fn rendering(&self, _hub: Option<&str>, phone_id: &str, frame: &Value) -> bool {
+        let up = self.up.load(Ordering::SeqCst);
+        if up {
+            self.frames
+                .lock()
+                .unwrap()
+                .push((phone_id.to_owned(), frame.clone()));
+        }
+        up
+    }
+
+    fn state(&self, _hub: Option<&str>, active: bool, until: Option<i64>) -> bool {
+        let up = self.up.load(Ordering::SeqCst);
+        if up {
+            self.states.lock().unwrap().push((active, until));
+        }
+        up
+    }
+
+    fn span(&self, _hub: Option<&str>, request: &str, answer: &Value) -> bool {
+        self.spans
+            .lock()
+            .unwrap()
+            .push((request.to_owned(), answer.clone()));
+        true
+    }
+}
+
+struct World {
+    _dir: tempfile::TempDir,
+    db: Arc<Database>,
+    r: Arc<Renderer>,
+    script: Arc<Script>,
+    events: Arc<RecordingSink>,
+    pid: String,
+    /// The chat's five messages, oldest first: a reply with code, a reply that cannot be put
+    /// into Spanish whole, a short reply, his English and his Spanish.
+    ids: [i64; 5],
+}
+
+impl World {
+    fn wait(&self) -> bool {
+        self.r.wait_idle(WAIT)
+    }
+
+    fn render(&self, id: i64, opts: RenderOpts) -> super::types::EsRendering {
+        self.r.render(&self.pid, "c1", &[id], opts).remove(0)
+    }
+
+    fn events_of(&self, what: &str) -> Vec<Value> {
+        self.events
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| e.to_value())
+            .filter(|e| e["kind"] == "spanish" && e["what"] == what)
+            .collect()
+    }
+
+    fn set(&self, settings: Value) {
+        let s = settings::parse_strict(&settings).unwrap();
+        self.db
+            .write(|tx| settings::save(tx, &self.pid, &s))
+            .unwrap();
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.db
+            .snapshot(|tx| tx.query_row(sql, [], |r| r.get::<_, i64>(0)))
+            .unwrap()
+    }
+
+    /// What the chat holds: the number of rows and all their text.
+    fn history(&self) -> (i64, String) {
+        self.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COUNT(*), COALESCE(group_concat(text, '|'), '') FROM messages",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+    }
+}
+
+fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = MigrationRegistry::new();
+    helm_chats::register_migrations(&mut reg);
+    helm_profiles::register_migrations(&mut reg);
+    reg.initializer("spanish", crate::learner::schema::init);
+    reg.initializer("spanish-render", super::schema::init);
+    let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
+    let pid = db
+        .write(|tx| helm_profiles::store::ensure_home(tx, 0))
+        .unwrap()
+        .id;
+    let texts: [(&str, &str); 5] = [
+        (
+            "assistant",
+            "The tests passed. Please run `cargo build` in src/main.rs now.",
+        ),
+        ("assistant", "Check `x` and `y` BROKEN"),
+        ("assistant", "Hello again"),
+        ("user", "Hello there"),
+        ("user", "¿Yo quiro cafe por favor?"),
+    ];
+    let mut ids = [0i64; 5];
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 0)",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES ('c1', 'p', 0, 0)",
+            [],
+        )?;
+        for (i, (role, text)) in texts.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO messages (chat_id, source_key, role, text, timestamp)
+                 VALUES ('c1', ?1, ?2, ?3, ?4)",
+                rusqlite::params![format!("k{i}"), role, text, i as i64 + 1],
+            )?;
+            ids[i] = tx.last_insert_rowid();
+        }
+        let on = settings::parse_strict(&json!({"enabled": true, "window": null})).unwrap();
+        settings::save(tx, &pid, &on)?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let script = Arc::new(Script::default());
+    let events = Arc::new(RecordingSink::default());
+    let sink: Arc<dyn EventSink> = events.clone();
+    let translator: Arc<dyn Translator> = script.clone();
+    let r = Renderer::with_config(
+        db.clone(),
+        sink,
+        Arc::new(Learner::new(db.clone())),
+        Arc::new(FixedZone(0)),
+        translator,
+        Config {
+            busy_every: Duration::from_millis(5),
+            busy_max: Duration::from_millis(60),
+            snapshot_ttl_ms: 0,
+        },
+    );
+    World {
+        _dir: dir,
+        db,
+        r,
+        script,
+        events,
+        pid,
+        ids,
+    }
+}
+
+#[test]
+fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
+    let w = world();
+    let [code_reply, broken, _short_reply, his_english, his_spanish] = w.ids;
+    let history = w.history();
+    let opts = RenderOpts::default();
+
+    // Asking never waits: the answer is "pending", and an event says when the Spanish is there.
+    let first = w.render(code_reply, opts);
+    assert_eq!(
+        (first.state, first.mode),
+        (EsRenderState::Pending, Some(EsMode::Full))
+    );
+    assert!(w.wait());
+    assert!(w
+        .events_of("rendering")
+        .iter()
+        .any(|e| e["chatId"] == "c1" && e["ids"] == json!([code_reply])));
+
+    // Too hard the first time: asked again naming the hard words; the better one is kept, and
+    // the code and the path are exactly as written.
+    let ready = w.render(code_reply, opts);
+    assert_eq!(ready.state, EsRenderState::Ready);
+    assert_eq!(
+        ready.spanish.as_deref(),
+        Some("Hola, gracias. Hoy bueno `cargo build` grande src/main.rs.")
+    );
+    let check = ready.check.clone().unwrap();
+    assert_eq!((check.attempts, check.passed), (2, true));
+    assert!(ready.words.is_empty(), "every word is one he knows");
+    let calls = w.script.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls
+        .iter()
+        .all(|j| j["localBaseUrl"] == "http://127.0.0.1:1" && j["model"] == "m"));
+    assert!(calls[0].get("feedback").is_none());
+    assert_eq!(calls[1]["feedback"]["knownPct"], 50);
+    assert!(calls[1]["feedback"]["hard"]
+        .to_string()
+        .contains("psicoling"));
+    assert!(calls[0]["known"].as_array().is_some_and(|k| !k.is_empty()));
+
+    // Asked again, it comes from the cache: no new call.
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Ready);
+    assert_eq!(w.script.calls().len(), 2);
+
+    // Placeholders lost in every attempt: the message stays in English, and it is not asked
+    // again at once.
+    assert_eq!(w.render(broken, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let before = w.script.calls().len();
+    assert_eq!(w.script.asked("BROKEN"), 2);
+    let lost = w.render(broken, opts);
+    assert_eq!(lost.state, EsRenderState::Failed);
+    assert!(lost.spanish.is_none() && lost.reason.is_some());
+    assert_eq!(w.script.calls().len(), before);
+
+    // His English message is shown as Spanish.
+    assert_eq!(w.render(his_english, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let own = w.render(his_english, opts);
+    assert_eq!(
+        (own.state, own.mode),
+        (EsRenderState::Ready, Some(EsMode::Own))
+    );
+    assert_eq!(own.spanish.as_deref(), Some("Hola, gracias."));
+
+    // His own Spanish: accents restored, the wrong word marked, the right ones scored. A word
+    // that differs only by its accent is right.
+    assert_eq!(w.render(his_spanish, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let spanish = w.render(his_spanish, opts);
+    assert_eq!(spanish.mode, Some(EsMode::OwnSpanish));
+    assert_eq!(
+        spanish.spanish.as_deref(),
+        Some("¿Yo quiero café, por favor?")
+    );
+    assert_eq!(
+        spanish.fixes,
+        vec![EsFix {
+            written: "quiro".into(),
+            fixed: "quiero".into()
+        }]
+    );
+    let wrong = w.count("SELECT COUNT(*) FROM es_event WHERE kind LIKE 'produced%wrong'");
+    let right = w.count(
+        "SELECT COUNT(*) FROM es_event WHERE kind LIKE 'produced%' AND kind NOT LIKE '%wrong'",
+    );
+    assert_eq!(wrong, 1);
+    assert!(right >= 1);
+    // Translate again does not score the same message twice.
+    let again = RenderOpts {
+        again: true,
+        ..opts
+    };
+    assert_eq!(w.render(his_spanish, again).state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM es_event WHERE kind LIKE 'produced%wrong'"),
+        wrong
+    );
+    assert_eq!(
+        w.count(
+            "SELECT COUNT(*) FROM es_event WHERE kind LIKE 'produced%' AND kind NOT LIKE '%wrong'"
+        ),
+        right
+    );
+
+    // The reader's level moves: the newest messages are made again for the new level, while
+    // the old Spanish stays on screen.
+    let v1 = ready.version;
+    w.set(json!({"enabled": true, "window": null, "level": "A2"}));
+    let stale = w.render(code_reply, opts);
+    assert_eq!((stale.state, stale.version), (EsRenderState::Ready, v1));
+    assert!(w.wait());
+    let fresh = w.render(code_reply, opts);
+    assert!(fresh.version > v1);
+    assert_eq!(fresh.band, Some(Band::A2));
+
+    // What he did with it is learned from: a lookup of a word that is in the message counts, a
+    // word that is not in it does not.
+    let hovered = vec!["hola".to_owned(), "zebra".to_owned()];
+    w.r.view(
+        &w.pid,
+        "c1",
+        code_reply,
+        true,
+        &hovered,
+        &[],
+        crate::learner::types::Source::Desktop,
+    )
+    .unwrap();
+    let hola =
+        w.db.snapshot(|tx| load_cell(tx, &w.pid, "hola"))
+            .unwrap()
+            .unwrap();
+    assert_eq!(hola.looked_up, 1);
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM es_strength WHERE lemma = 'zebra'"),
+        0
+    );
+
+    // Nothing of any of it is in the chat.
+    assert_eq!(w.history(), history);
+}
+
+#[test]
+fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
+    let w = world();
+    let [code_reply, _broken, short_reply, ..] = w.ids;
+    let opts = RenderOpts::default();
+    let force = RenderOpts {
+        force: true,
+        ..opts
+    };
+    let history = w.history();
+
+    // Off: nothing is asked of the model, unless it is forced for one look.
+    w.set(json!({"enabled": false}));
+    let off = w.render(code_reply, opts);
+    assert_eq!(off.state, EsRenderState::Off);
+    assert!(off.reason.is_some() && w.script.calls().is_empty());
+    assert_eq!(w.render(code_reply, force).state, EsRenderState::Pending);
+    assert!(w.wait());
+    assert_eq!(w.render(code_reply, force).state, EsRenderState::Ready);
+    // A chat can switch it on or off for itself.
+    let set_chat = |mode| {
+        w.db.write(|tx| {
+            settings::set_chat_mode(tx, "c1", mode).map_err(rusqlite::Error::InvalidParameterName)
+        })
+        .unwrap()
+    };
+    set_chat(EsChatMode::On);
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Ready);
+    set_chat(EsChatMode::Off);
+    assert_eq!(
+        w.render(code_reply, force).state,
+        EsRenderState::Ready,
+        "forced, from the cache"
+    );
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Off);
+    set_chat(EsChatMode::On);
+    w.set(json!({"enabled": true, "window": null}));
+
+    // No local model: the message stays in English with the reason, and the model is not asked.
+    w.script.no_model.store(true, Ordering::SeqCst);
+    let calls = w.script.calls().len();
+    assert_eq!(w.render(short_reply, opts).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let waiting = w.render(short_reply, opts);
+    assert_eq!(waiting.state, EsRenderState::Waiting);
+    assert_eq!(waiting.reason.as_deref(), Some(NO_LOCAL_MODEL));
+    assert_eq!(w.script.calls().len(), calls);
+
+    // A local chat answering a turn goes first: the job waits a while, then gives up.
+    w.script.no_model.store(false, Ordering::SeqCst);
+    w.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO chats(id, project_id, created_at, updated_at, provider, model, status)
+             VALUES ('loc', 'p', 0, 0, 'ollama', 'm', 'running')",
+            [],
+        )
+    })
+    .unwrap();
+    let again = RenderOpts {
+        again: true,
+        ..opts
+    };
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let busy = w.render(short_reply, opts);
+    assert_eq!(busy.state, EsRenderState::Waiting);
+    assert!(busy.reason.as_deref().is_some_and(|r| r.contains("busy")));
+    assert_eq!(w.script.calls().len(), calls);
+
+    // Once it is free, a new ask goes through.
+    w.db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = 'loc'", []))
+        .unwrap();
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
+    assert!(w.wait());
+    let done = w.render(short_reply, opts);
+    assert_eq!(
+        (done.state, done.spanish.as_deref()),
+        (EsRenderState::Ready, Some("Hola, gracias."))
+    );
+    assert_eq!(w.history(), history);
+}
+
+#[test]
+fn selections_and_the_phone_ride_the_same_cache() {
+    let w = world();
+    let history = w.history();
+
+    // A selection: pending, then its answer, then from the cache.
+    let first = w.r.span(&w.pid, "the house", "es", None).unwrap();
+    assert_eq!(first.state, EsRenderState::Pending);
+    assert!(w.wait());
+    let got = w.r.span_get(&w.pid, first.id).unwrap();
+    assert_eq!(
+        (got.state, got.text.as_deref()),
+        (EsRenderState::Ready, Some("la casa"))
+    );
+    assert!(w.events_of("span").iter().any(|e| e["id"] == first.id));
+    let cached = w.r.span(&w.pid, "the house", "es", None).unwrap();
+    assert_eq!((cached.id, cached.state), (first.id, EsRenderState::Ready));
+    assert_eq!(w.script.asked("the house"), 1);
+    for (name, text, to) in [
+        ("empty", "  ", "es"),
+        ("too long", &"x".repeat(2001)[..], "es"),
+        ("a language", "hola", "fr"),
+    ] {
+        assert!(w.r.span(&w.pid, text, to, None).is_err(), "{name}");
+    }
+    // No model: the answer says so.
+    w.script.no_model.store(true, Ordering::SeqCst);
+    let lost = w.r.span(&w.pid, "a dog", "en", None).unwrap();
+    assert!(w.wait());
+    let lost = w.r.span_get(&w.pid, lost.id).unwrap();
+    assert_eq!(
+        (lost.state, lost.reason.as_deref()),
+        (EsRenderState::Waiting, Some(NO_LOCAL_MODEL))
+    );
+    w.script.no_model.store(false, Ordering::SeqCst);
+
+    // The phone: a reply is rendered and sent once, only while the layer is on for the person.
+    let phone = Arc::new(FakePhone::default());
+    phone.up.store(true, Ordering::SeqCst);
+    w.r.set_phone_out(phone.clone());
+    w.r.phone_span(None, "req1", "the house", "es");
+    assert_eq!(
+        phone.spans.lock().unwrap().clone(),
+        vec![("req1".to_owned(), json!({"text": "la casa"}))]
+    );
+    w.r.note_phone_message(None, "ph1", Kind::Reply, None, None, "Hello phone friend");
+    assert!(w.wait());
+    let frames = phone.frames.lock().unwrap().clone();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].0, "ph1");
+    assert_eq!(frames[0].1["mode"], "full");
+    assert_eq!(frames[0].1["spanish"], "Hola, gracias.");
+    assert!(frames[0].1["version"].is_number() && frames[0].1["words"].is_array());
+    w.r.note_phone_message(None, "ph1", Kind::Reply, None, None, "Hello phone friend");
+    assert!(w.wait());
+    assert_eq!(phone.frames.lock().unwrap().len(), 1, "sent once");
+
+    // What the phone reports is learned from, like the desktop's.
+    let looked = |w: &World| {
+        w.db.snapshot(|tx| load_cell(tx, &w.pid, "hola"))
+            .unwrap()
+            .map_or(0, |c| c.looked_up)
+    };
+    let before = looked(&w);
+    w.r.phone_events(
+        None,
+        &[json!({"id": "ph1", "seen": true, "taps": ["hola"], "spans": [], "at": 1})],
+    );
+    assert!(looked(&w) > before);
+
+    // The line is down while a message is shown; it is sent when the line comes back.
+    phone.up.store(false, Ordering::SeqCst);
+    w.r.note_phone_message(None, "ph3", Kind::Reply, None, None, "Hello third friend");
+    assert!(w.wait());
+    assert_eq!(phone.frames.lock().unwrap().len(), 1);
+    phone.up.store(true, Ordering::SeqCst);
+    w.r.phone_state_now(None);
+    assert_eq!(phone.frames.lock().unwrap().len(), 2);
+    assert_eq!(
+        phone.states.lock().unwrap().last().copied(),
+        Some((true, None))
+    );
+
+    // Switched off: nothing is queued for the phone and its state says so.
+    w.set(json!({"enabled": false}));
+    let calls = w.script.calls().len();
+    w.r.note_phone_message(None, "ph4", Kind::Reply, None, None, "Hello fourth friend");
+    assert!(w.wait());
+    assert_eq!(w.script.calls().len(), calls);
+    assert_eq!(
+        w.count("SELECT COUNT(*) FROM es_phone WHERE phone_id = 'ph4'"),
+        0
+    );
+    w.r.phone_state_now(None);
+    assert_eq!(
+        phone.states.lock().unwrap().last().copied(),
+        Some((false, None))
+    );
+    assert_eq!(w.history(), history);
+}

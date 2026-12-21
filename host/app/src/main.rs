@@ -684,6 +684,8 @@ mod tests {
             helm_projects::settings_keys::BOARD_KEY,
             helm_profiles::settings_keys::KEY,
             helm_profiles::settings_keys::DELETE_KEY,
+            helm_spanish::settings_key::KEY,
+            helm_spanish::settings_key::CHAT_KEY,
         ]);
         let _ = std::fs::remove_dir_all(&dir);
         for k in &ext_keys {

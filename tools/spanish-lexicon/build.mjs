@@ -1,0 +1,239 @@
+// Builds the Spanish word-form lexicon the app embeds (host/crates/spanish/data/es-lexicon.tsv.gz)
+// and its NOTICE.md. Run by hand when the list should change; it is not part of any build.
+//
+//   node tools/spanish-lexicon/build.mjs [--cache <folder>] [--top 10000]
+//
+// Sources (downloaded into the cache folder when not already there):
+//   - the English Wiktionary Spanish extract from kaikki.org (CC BY-SA 4.0): forms, lemmas, glosses;
+//   - the Spanish subtitle frequency list of the FrequencyWords project (CC BY-SA 4.0): ranking.
+//
+// Output rows: form <TAB> lemma <TAB> rank <TAB> gloss. The gloss is only on the lemma's own row.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import zlib from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dataDir = path.resolve(here, '../../host/crates/spanish/data');
+
+const args = process.argv.slice(2);
+const opt = (name, fallback) => {
+  const i = args.indexOf(`--${name}`);
+  return i >= 0 ? args[i + 1] : fallback;
+};
+const cache = opt('cache', path.join(os.tmpdir(), 'helm-es-lexicon'));
+const TOP = Number(opt('top', '10000'));
+
+const SOURCES = {
+  kaikki: {
+    url: 'https://kaikki.org/dictionary/Spanish/kaikki.org-dictionary-Spanish.jsonl',
+    file: 'kaikki-es.jsonl',
+  },
+  freq: {
+    url: 'https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/es/es_50k.txt',
+    file: 'es_50k.txt',
+  },
+};
+
+async function fetchTo(src) {
+  const file = path.join(cache, src.file);
+  if (fs.existsSync(file)) return file;
+  fs.mkdirSync(cache, { recursive: true });
+  console.log(`downloading ${src.url}`);
+  const res = await fetch(src.url);
+  if (!res.ok || !res.body) throw new Error(`${src.url}: ${res.status}`);
+  const part = `${file}.part`;
+  await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(part));
+  fs.renameSync(part, file);
+  return file;
+}
+
+const WORD = /^[\p{L}]+$/u;
+// Parts of speech that are not words a learner reads in a chat.
+const SKIP_POS = new Set([
+  'name', 'prefix', 'suffix', 'infix', 'circumfix', 'phrase', 'proverb', 'symbol',
+  'character', 'punct', 'abbrev', 'contraction', 'letter',
+]);
+// Tags on a `forms` entry or a sense that mark something a learner should not be taught as a form:
+// old, rare, regional or misspelt variants.
+const SKIP_FORM_TAGS = new Set([
+  'romanization', 'table-tags', 'inflection-template', 'class', 'multiword-construction',
+  'obsolete', 'archaic', 'rare', 'dialectal', 'nonstandard', 'misspelling',
+  'alternative', 'with-voseo', 'voseo', 'vos-form', 'proscribed',
+]);
+
+function shortGloss(text) {
+  if (!text) return '';
+  let g = text.split(/[;\n]/)[0].replace(/\s+/g, ' ').trim();
+  g = g.replace(/^\([^)]*\)\s*/, '').replace(/\.$/, '');
+  if (g.length > 40) {
+    const cut = g.slice(0, 40);
+    const sp = cut.lastIndexOf(' ');
+    g = sp > 20 ? cut.slice(0, sp) : cut;
+  }
+  // Never leave a bracket open.
+  if ((g.match(/\(/g) ?? []).length > (g.match(/\)/g) ?? []).length) g = g.slice(0, g.lastIndexOf('(')).trim();
+  g = g.replace(/[,\s]+$/, '');
+  return g.replace(/\t/g, ' ');
+}
+
+// Which part of speech gives a word its gloss when it has several (small words first).
+const POS_ORDER = ['article', 'det', 'pron', 'prep', 'conj', 'num', 'intj', 'adv', 'noun', 'verb', 'adj', 'particle'];
+const posRank = (p, word) => {
+  // A word that looks like an infinitive is a verb first.
+  if (p === 'verb' && /[aeiíá]r$/.test(word)) return -1;
+  const i = POS_ORDER.indexOf(p);
+  return i < 0 ? POS_ORDER.length : i;
+};
+
+const lemmas = new Map(); // lemma -> { gloss, pos, forms: Set }
+const formOf = new Map(); // form -> Set(lemma), from entries that only say "form of X"
+
+function addForm(form, lemma) {
+  if (form === lemma || !WORD.test(form)) return;
+  let set = formOf.get(form);
+  if (!set) formOf.set(form, (set = new Set()));
+  set.add(lemma);
+}
+
+async function readKaikki(file) {
+  const rl = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+  let n = 0;
+  for await (const line of rl) {
+    if (!line) continue;
+    n++;
+    if (n % 200000 === 0) console.log(`  ${n} entries read`);
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e.lang_code !== 'es' || typeof e.word !== 'string' || SKIP_POS.has(e.pos)) continue;
+    const word = e.word;
+    if (!WORD.test(word) || word !== word.toLowerCase()) continue;
+    const senses = e.senses ?? [];
+    // Forms with an attached pronoun (dámelo) are left to the app, which strips pronouns itself.
+    const usable = senses.filter(
+      (s) => !(s.tags ?? []).some((t) => SKIP_FORM_TAGS.has(t)) && !/combined with/.test((s.glosses ?? []).join(' ')),
+    );
+    const pointers = usable.flatMap((s) => (s.form_of ?? []).concat(s.alt_of ?? [])).map((f) => f.word);
+    // Senses that define the word itself, leaving out the sense that names a letter.
+    const own = senses.filter(
+      (s) => !s.form_of && !s.alt_of && !/^The (name of the|\w+ letter)/.test(s.glosses?.[0] ?? ''),
+    );
+    if (own.length === 0) {
+      for (const lemma of pointers) if (typeof lemma === 'string') addForm(word, lemma.toLowerCase());
+      continue;
+    }
+    let entry = lemmas.get(word);
+    if (!entry) lemmas.set(word, (entry = { gloss: '', pos: '', forms: new Set() }));
+    const gloss = shortGloss(own[0].glosses?.[0] ?? '');
+    if (gloss && (!entry.gloss || posRank(e.pos, word) < posRank(entry.pos, word))) {
+      entry.gloss = gloss;
+      entry.pos = e.pos;
+    }
+    for (const f of e.forms ?? []) {
+      const tags = f.tags ?? [];
+      // Forms with a pronoun attached (dámelo) are left to the app, which strips pronouns itself.
+      if (tags.some((t) => SKIP_FORM_TAGS.has(t) || t.startsWith('object-'))) continue;
+      if (typeof f.form === 'string') entry.forms.add(f.form.toLowerCase());
+    }
+  }
+  console.log(`  ${n} entries read, ${lemmas.size} lemmas, ${formOf.size} form pointers`);
+}
+
+function readFrequencies(file) {
+  const out = [];
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const [w, c] = line.trim().split(/\s+/);
+    if (w && c && WORD.test(w)) out.push([w.toLowerCase(), Number(c)]);
+  }
+  return out;
+}
+
+const kaikkiFile = await fetchTo(SOURCES.kaikki);
+const freqFile = await fetchTo(SOURCES.freq);
+await readKaikki(kaikkiFile);
+const freq = readFrequencies(freqFile);
+
+// The forms each lemma's own entry lists, by form (conjugations the pointer entries may not name).
+const listed = new Map();
+for (const [lemma, e] of lemmas) {
+  for (const f of e.forms) {
+    if (f === lemma || !WORD.test(f)) continue;
+    let s = listed.get(f);
+    if (!s) listed.set(f, (s = new Set()));
+    s.add(lemma);
+  }
+}
+
+// A lemma's weight is the frequency of all its forms; a form that could belong to several lemmas
+// shares its count between them.
+const weight = new Map();
+for (const [w, c] of freq) {
+  // A word that is a dictionary form itself (casa) keeps all its count, even when it is also a
+  // conjugated form of something else (casar). Otherwise the count is shared between the
+  // lemmas that point at it, and failing that the ones whose own entries list it.
+  const candidates = new Set(lemmas.has(w) ? [w] : (formOf.get(w) ?? []));
+  if (candidates.size === 0) for (const l of listed.get(w) ?? []) candidates.add(l);
+  const keep = [...candidates].filter((l) => lemmas.has(l));
+  if (keep.length === 0) continue;
+  for (const l of keep) weight.set(l, (weight.get(l) ?? 0) + c / keep.length);
+}
+
+const ranked = [...weight.entries()]
+  .sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+  .slice(0, TOP);
+const rankOf = new Map(ranked.map(([l], i) => [l, i + 1]));
+
+const rows = [];
+const seen = new Set();
+const push = (form, lemma, gloss = '') => {
+  const key = `${form}\t${lemma}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  rows.push(`${form}\t${lemma}\t${rankOf.get(lemma)}\t${gloss}`);
+};
+for (const [lemma] of ranked) push(lemma, lemma, lemmas.get(lemma).gloss);
+for (const [form, set] of formOf) for (const l of set) if (rankOf.has(l)) push(form, l);
+for (const [lemma] of ranked) for (const f of lemmas.get(lemma).forms) if (WORD.test(f)) push(f, lemma);
+rows.sort((a, b) => {
+  const [fa, , ra] = a.split('\t');
+  const [fb, , rb] = b.split('\t');
+  return Number(ra) - Number(rb) || (fa < fb ? -1 : fa > fb ? 1 : 0);
+});
+
+fs.mkdirSync(dataDir, { recursive: true });
+const text = `${rows.join('\n')}\n`;
+fs.writeFileSync(path.join(dataDir, 'es-lexicon.tsv.gz'), zlib.gzipSync(Buffer.from(text, 'utf8'), { level: 9 }));
+
+const today = new Date().toISOString().slice(0, 10);
+const notice = `# Spanish word list: sources and licences
+
+\`es-lexicon.tsv.gz\` maps Spanish word forms to their dictionary form, with a frequency rank and a short
+English gloss for each dictionary form. It is generated by \`tools/spanish-lexicon/build.mjs\` (${today}) and
+holds ${ranked.length} dictionary forms and ${rows.length} rows.
+
+It is built from two sources, both licensed under Creative Commons Attribution-ShareAlike 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/):
+
+- **English Wiktionary**, Spanish entries, as extracted by the wiktextract project and published at
+  https://kaikki.org/dictionary/Spanish/ . The forms, the dictionary forms and the glosses come from it.
+  Text (c) Wiktionary contributors.
+- **FrequencyWords** (https://github.com/hermitdave/FrequencyWords), the Spanish list built from the
+  OpenSubtitles corpus. It only decides the order (the rank) of the dictionary forms.
+
+The share-alike condition applies to this data file and to files derived from it, not to the rest of the
+application. The glosses were shortened and the entries filtered and re-ordered; nothing else was changed.
+
+\`es-variants.tsv\`, \`es-basics.txt\` and \`english-common.txt\` are written by hand and are not derived from
+the sources above.
+`;
+fs.writeFileSync(path.join(dataDir, 'NOTICE.md'), notice);
+console.log(`wrote ${rows.length} rows for ${ranked.length} lemmas`);

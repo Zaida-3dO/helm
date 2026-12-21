@@ -50,6 +50,7 @@ use helm_chats::types::{ChatStatus, SubmissionOrigin};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::OpInvoker;
+use helm_spanish::{PhoneKind, Spanish};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -108,6 +109,20 @@ impl VoiceUpstream for LineHandle {
     }
     fn attachment(&self, person: &str, frame: &Value) -> bool {
         self.voice_attachment(person, frame.clone())
+    }
+}
+
+/// Where the messages the phone shows are told to the Spanish layer, so it can make their Spanish
+/// view. `person` is the hub person whose phone it is (`""`: none named).
+pub trait PhoneNotes: Send + Sync {
+    /// An answer, sent up as `id`, that the phone shows. `chat` and `row` name where it came from.
+    fn reply(&self, person: &str, id: &str, chat: &str, row: Option<i64>, text: &str);
+}
+
+impl PhoneNotes for Spanish {
+    fn reply(&self, person: &str, id: &str, chat: &str, row: Option<i64>, text: &str) {
+        let person = Some(person).filter(|p| !p.is_empty());
+        self.note_phone_message(person, id, PhoneKind::Reply, Some(chat), row, text);
     }
 }
 
@@ -591,6 +606,8 @@ pub struct Outbox {
     finals: Arc<Mutex<VecDeque<String>>>,
     /// The voice chat's title, for an answer that goes up as news about it.
     title: Option<String>,
+    /// Told of each answer that went up with words in it, for the phone's Spanish view.
+    notes: Option<Arc<dyn PhoneNotes>>,
 }
 
 impl Outbox {
@@ -609,7 +626,14 @@ impl Outbox {
             heard: None,
             finals: Arc::default(),
             title: None,
+            notes: None,
         }
+    }
+
+    /// Tell `notes` of every answer that goes up with the agent's words in it.
+    pub fn with_notes(mut self, notes: Arc<dyn PhoneNotes>) -> Self {
+        self.notes = Some(notes);
+        self
     }
 
     /// Share the record of turns that had their `voice_final` with other mirrors.
@@ -712,6 +736,10 @@ impl Outbox {
             self.claimed = None;
             if let Some(turn) = &final_for {
                 self.note_final(turn);
+            }
+            // Only the agent's own words get a Spanish view, not "Done." or a waiting sentence.
+            if let (Some(notes), What::Answer(_)) = (&self.notes, &owed.what) {
+                notes.reply(&self.person, &reply.id, &self.chat, owed.row, &reply.text);
             }
         }
         sent
@@ -1101,6 +1129,9 @@ pub struct ChatVoice {
     /// Each profile's voice chat id as its tag file last said, and when it was read; the event
     /// tap asks on every busy chat, so a file is read at most every [`TAG_RECHECK`].
     tagged: Mutex<HashMap<String, TagEntry>>,
+    /// The Spanish layer, once it is attached: told of what the phone shows, and of what its
+    /// reader does with it.
+    spanish: OnceLock<Arc<Spanish>>,
 }
 
 /// One profile's voice chat id as its tag file last said, and when that was read.
@@ -1166,7 +1197,13 @@ impl ChatVoice {
             finals: Mutex::new(HashMap::new()),
             shown: Arc::default(),
             tagged: Mutex::new(HashMap::new()),
+            spanish: OnceLock::new(),
         }
+    }
+
+    /// Hand the Spanish layer what the phone shows and what its reader does with it.
+    pub fn attach_spanish(&self, spanish: Arc<Spanish>) {
+        let _ = self.spanish.set(spanish);
     }
 
     /// The queue `app_voice_show` fills.
@@ -1486,12 +1523,16 @@ impl ChatVoice {
             w.remove(0).task.abort();
         }
         let next = Arc::new(Mutex::new(Next::default()));
+        let mut outbox = Outbox::new(up, c.person.clone(), self.shown.clone(), chat.to_owned())
+            .with_heard(HeardStore::new(c.heard_path.clone()))
+            .with_finals(self.finals_for(&c.profile_id));
+        if let Some(spanish) = self.spanish.get() {
+            outbox = outbox.with_notes(spanish.clone());
+        }
         let task = c.handle.spawn(mirror(
             c.rt.clone(),
             c.db.clone(),
-            Outbox::new(up, c.person.clone(), self.shown.clone(), chat.to_owned())
-                .with_heard(HeardStore::new(c.heard_path.clone()))
-                .with_finals(self.finals_for(&c.profile_id)),
+            outbox,
             baseline,
             self.live_for(&c.profile_id),
             vec![c.tag_path.clone(), c.quick_tag_path.clone()],
@@ -1540,6 +1581,26 @@ impl VoiceSink for ChatVoice {
             else {
                 return Ok(());
             };
+            // What the reader wrote is shown on the phone too, so the Spanish view gets it.
+            if let Some(spanish) = self.spanish.get().cloned() {
+                let (person, id, chat, text) = (
+                    c.person.clone(),
+                    turn.id.clone(),
+                    chat.clone(),
+                    turn.text.clone(),
+                );
+                tokio::task::spawn_blocking(move || {
+                    let person = Some(person.as_str()).filter(|p| !p.is_empty());
+                    spanish.note_phone_message(
+                        person,
+                        &id,
+                        PhoneKind::Own,
+                        Some(&chat),
+                        None,
+                        &text,
+                    );
+                });
+            }
             let live = {
                 let cell = self.live_for(&c.profile_id);
                 let mut l = cell.lock().unwrap_or_else(|p| p.into_inner());
@@ -1633,6 +1694,63 @@ impl VoiceSink for ChatVoice {
                 .entry(c.profile_id)
                 .or_insert((None, Vec::new())) = (None, Vec::new());
         })
+    }
+
+    fn es_events<'a>(&'a self, person: Option<String>, events: Vec<Value>) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            let Some(spanish) = self.spanish.get().cloned() else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                spanish.phone_events(person.as_deref(), &events)
+            })
+            .await;
+        })
+    }
+
+    fn es_translate<'a>(
+        &'a self,
+        person: Option<String>,
+        request: String,
+        text: String,
+        to: String,
+    ) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            let Some(spanish) = self.spanish.get().cloned() else {
+                return;
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                spanish.phone_span(person.as_deref(), &request, &text, &to)
+            })
+            .await;
+        })
+    }
+
+    /// The people this PC speaks for are told whether to show Spanish, and anything the phone
+    /// missed while no line was up is sent again.
+    fn line_up(&self) {
+        let (Some(spanish), Some(db)) = (
+            self.spanish.get().cloned(),
+            self.exec
+                .wiring()
+                .and_then(|w| w.services.get::<Database>()),
+        ) else {
+            return;
+        };
+        let linked = db
+            .snapshot(|tx| helm_profiles::store::linked_claims(tx))
+            .unwrap_or_default();
+        // A home profile that is not linked to a hub person is the line's own person.
+        let home_linked = linked.iter().any(|(_, _, home)| *home);
+        let mut people: Vec<Option<String>> = linked.into_iter().map(|(_, p, _)| Some(p)).collect();
+        if !home_linked {
+            people.push(None);
+        }
+        tokio::task::spawn_blocking(move || {
+            for person in people {
+                spanish.phone_state_now(person.as_deref());
+            }
+        });
     }
 }
 

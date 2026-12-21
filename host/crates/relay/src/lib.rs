@@ -19,6 +19,7 @@
 //! | [`remote`] | the hub's Remote page: the prompts that wait, and answering them (off by default) |
 //! | [`voice`] | the voice chat: its tag and limits, the notes it is given, and the replies sent up for the phone |
 //! | [`voice_sink`] | voice turns into the voice chat, and the working line and answers mirrored back |
+//! | [`voice_es`] | the Spanish view of the phone's messages: renderings, the on/off state and selection answers carried up the line |
 //! | [`speakable`] | an answer cleaned, split and cut so it is good to hear |
 //! | [`voice_watch`] | the voice chat watching the other chats: attention notes, coalesced and rate-limited, and telling the sink when the chat wakes |
 //! | [`voice_show`] | the `app_voice_show` tool: pictures, tables, lists, links, text and files queued for the phone's screen |
@@ -118,6 +119,7 @@ pub mod tg_gate;
 pub mod tg_groups;
 pub mod tg_ledger;
 pub mod voice;
+pub mod voice_es;
 pub mod voice_heard;
 pub mod voice_show;
 pub mod voice_sink;
@@ -183,6 +185,12 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     );
     sink.attach_line(client.handle());
     voice.attach_line(client.handle());
+    // The Spanish layer (registered before this line) sends its renderings to the phone through
+    // it, and hears from the phone through the voice sink.
+    if let Some(spanish) = services.get::<helm_spanish::Spanish>() {
+        spanish.set_phone_out(Arc::new(voice_es::LineEs(client.handle())));
+        voice.attach_spanish(spanish);
+    }
     speaker.attach_line(client.handle());
     client.attach_voice(voice.clone());
     client.attach_speaker(speaker.clone());

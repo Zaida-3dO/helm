@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, launchApp, newChat, scratchDir, send, shot, tid, waitRowText, waitStatus, type App } from "./harness.ts";
+import path from "node:path";
+import { api, dispose, launchApp, newChat, REPO, scratchDir, send, shot, tid, waitRowText, waitStatus, type App } from "./harness.ts";
 
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
 const profile = scratchDir("helm-e2e-profile-");
@@ -153,6 +154,77 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
     } catch (e) {
       await shot(page(), OUT, "C4-FAILED");
       throw new Error(`${(e as Error).message}\n--- app log tail ---\n${app?.log().slice(-3000)}`);
+    }
+  });
+});
+
+// The Spanish view: the reply and the reader's own message are shown in Spanish, a marked word has
+// a meaning on hover, "Show original" brings the English back, a selection translates, and what the
+// agent holds stays exactly what was typed. A fixture stands in for the translator.
+describe("chats: the Spanish view", { timeout: 10 * 60_000 }, () => {
+  const spanishProfile = scratchDir("helm-e2e-es-profile-");
+  let es: App | undefined;
+  const esPage = () => es!.page;
+  before(async () => {
+    es = await launchApp(spanishProfile, { env: { HELM_TEST_TRANSLATOR: path.join(REPO, "checks", "e2e", "fixtures", "w3-spanish.json") } });
+  });
+  after(async () => {
+    await dispose(es);
+  });
+
+  test("S1: Spanish reply and own bubble, hover, Show original, Translate, and the history is unchanged", async () => {
+    const typed = "hello there my friend";
+    try {
+      const chat = await newChat(esPage(), scratchDir("helm-e2e-chat-"));
+      const current = (await api(esPage(), "es_settings_get", {})) as Record<string, unknown>;
+      await api(esPage(), "es_settings_save", { settings: { ...current, enabled: true, window: null, offUntil: null } });
+      await send(esPage(), typed);
+      await waitStatus(esPage(), "idle");
+      const reply = esPage().locator(tid("transcript-row", '[data-role="assistant"]')).last();
+      const bubble = esPage().locator(tid("transcript-row", '[data-role="user"]')).first();
+      // The reply and the reader's own message are in Spanish.
+      await reply.locator(tid("es-body")).waitFor({ timeout: 30_000 });
+      assert.match((await reply.locator(tid("es-body")).textContent()) ?? "", /Tú dijiste/);
+      await bubble.locator(tid("es-body")).waitFor({ timeout: 30_000 });
+      assert.match((await bubble.locator(tid("es-body")).textContent()) ?? "", /Hola, mi amigo/);
+      assert.ok(await esPage().locator(tid("es-chip")).count(), "the chip is in the composer");
+      // The word the reader may not know is marked; resting on it shows its meaning.
+      const marked = reply.locator(tid("es-word"));
+      await marked.first().waitFor({ timeout: 10_000 });
+      assert.equal((await marked.first().textContent())?.toLowerCase(), "ordenador");
+      await marked.first().hover();
+      await esPage().waitForSelector(tid("es-gloss"), { timeout: 5_000 });
+      assert.match((await esPage().locator(tid("es-gloss")).textContent()) ?? "", /comput/i);
+      // Right-click, Show original: the English comes back for this message only.
+      await esPage().mouse.move(5, 5);
+      await reply.locator(tid("es-body")).click({ button: "right" });
+      await esPage().waitForSelector(tid("row-menu"), { timeout: 5_000 });
+      await esPage().locator(tid("row-menu")).getByText("Show original").click();
+      await reply.locator(tid("es-body")).waitFor({ state: "detached", timeout: 5_000 });
+      assert.match((await reply.textContent()) ?? "", /You said: hello there my friend/);
+      await reply.click({ button: "right", position: { x: 40, y: 12 } });
+      await esPage().locator(tid("row-menu")).getByText("Show in Spanish").click();
+      await reply.locator(tid("es-body")).waitFor({ timeout: 5_000 });
+      // A selection inside the Spanish translates into English.
+      await esPage().evaluate(() => {
+        const body = document.querySelector('[data-role="assistant"] [data-testid="es-body"]');
+        if (body) document.getSelection()?.selectAllChildren(body);
+      });
+      await esPage().waitForSelector(tid("selection-toolbar"), { timeout: 5_000 });
+      await esPage().waitForTimeout(450);
+      await esPage().locator(`${tid("selection-toolbar")} [data-action="es-translate"]`).click();
+      await esPage().waitForSelector(tid("es-span-text"), { timeout: 20_000 });
+      assert.match((await esPage().locator(tid("es-span-text")).textContent()) ?? "", /You said: hello/);
+      // The history is exactly what was typed and what the agent said: no Spanish in it.
+      const page = (await api(esPage(), "transcript_page", { chatId: chat })) as { messages: { role: string; text: string }[] };
+      assert.equal(page.messages.find((m) => m.role === "user")?.text, typed);
+      assert.ok(page.messages.every((m) => !/Tú dijiste|Hola, mi amigo/.test(m.text)), "no Spanish in any stored message");
+      await shot(esPage(), OUT, "S1");
+    } catch (e) {
+      await shot(esPage(), OUT, "S1-FAILED");
+      throw new Error(`${(e as Error).message}
+--- app log tail ---
+${es?.log().slice(-3000)}`);
     }
   });
 });

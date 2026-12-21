@@ -3945,6 +3945,79 @@ fn things_to_show_go_up_before_the_answer_and_stay_claimed_until_it_is_sent() {
     assert!(heard.pending(Some("c2"), 20).lines.is_empty());
 }
 
+/// What the Spanish layer was told of the answers that went up: person, reply id, chat, row, text.
+type Note = (String, String, String, Option<i64>, String);
+
+#[derive(Default)]
+struct Told(Mutex<Vec<Note>>);
+
+impl vs::PhoneNotes for Told {
+    fn reply(&self, person: &str, id: &str, chat: &str, row: Option<i64>, text: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((person.into(), id.into(), chat.into(), row, text.into()));
+    }
+}
+
+#[test]
+fn an_answer_is_told_to_the_spanish_layer_once_it_is_up_and_only_when_it_has_words() {
+    use vs::Route::{Phone, Silent};
+    let wire = Arc::new(Wire::default());
+    let told = Arc::new(Told::default());
+    let mut out = vs::Outbox::new(
+        wire.clone(),
+        "4".into(),
+        Arc::new(Shown::default()),
+        "chat1".into(),
+    )
+    .with_notes(told.clone());
+    let live = vs::Live {
+        turn: Some("t1".into()),
+        conversation: "c1".into(),
+        ..Default::default()
+    };
+    let mut m = vs::Mirror::new(0, T0);
+    let mut done = busy(&[], &[]);
+    done.turn_done = Some((7, "It passed.".into()));
+    let owed = owed_of(&m.step(&done, T0 + 10_000));
+
+    // The line is down: it did not go up, so the layer is told nothing.
+    assert!(!out.send(&Phone, &live, None, &owed, 5));
+    assert!(told.0.lock().unwrap().is_empty());
+    // Up: told once, with the row it answers and the text the phone shows.
+    wire.up.store(true, AtomicOrdering::SeqCst);
+    assert!(out.send(&Phone, &live, None, &owed, 6));
+    let row = (
+        "4".to_owned(),
+        owed.id.clone(),
+        "chat1".to_owned(),
+        Some(7),
+        "It passed.".to_owned(),
+    );
+    assert_eq!(*told.0.lock().unwrap(), std::slice::from_ref(&row));
+
+    // Not told: the working sentences, an answer that goes nowhere, and one that says nothing.
+    let waiting = vs::Owed::unrowed("w1", vs::What::Waiting);
+    let nothing = vs::Owed::unrowed("w2", vs::What::Nothing);
+    let words = vs::Owed::unrowed("w3", vs::What::Answer("Typed in Helm.".into()));
+    assert!(out.send(&Phone, &live, None, &waiting, 7));
+    assert!(out.send(&Phone, &live, None, &nothing, 8));
+    assert!(out.send(&Silent, &live, None, &words, 9));
+    assert_eq!(told.0.lock().unwrap().len(), 1);
+
+    // News with words in it is shown on the phone too; with no row it names none.
+    let route = vs::Route::News { about: None };
+    let news = vs::Owed::unrowed("n1", vs::What::Answer("Build finished.".into()));
+    assert!(out.send(&route, &live, Some("c1"), &news, 10));
+    let got = told.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 2);
+    assert_eq!(
+        (got[1].1.as_str(), got[1].3, got[1].4.as_str()),
+        ("n1", None, "Build finished.")
+    );
+}
+
 fn a_note(chat: &str) -> voice_watch::Note {
     let empty = AttentionSummary {
         badge: 0,
