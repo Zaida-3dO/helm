@@ -2661,9 +2661,10 @@ async fn a_person_links_their_own_telegram_and_their_bridge_takes_their_messages
 
     // A file ask naming a person this PC may not act for is answered at once, not left to time
     // out, and nothing is uploaded.
+    let sam = registry.lock().unwrap().ensure_person("Sam").unwrap().id;
     assert!(kline.receive(
         kgen,
-        &json!({"type": "tg_file", "id": "f1", "personId": owner.to_string(),
+        &json!({"type": "tg_file", "id": "f1", "personId": sam.to_string(),
             "kind": "document", "name": "x.txt", "mediaType": "", "data": "aGk=", "caption": ""})
         .to_string()
     ));
