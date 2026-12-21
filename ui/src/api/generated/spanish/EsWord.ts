@@ -9,7 +9,8 @@ export type EsWord = {
  */
 surface: string, 
 /**
- * The surface with case and accents folded: what to match words against.
+ * The surface in lower case, accents kept: what to match words against. `esta` and `está`
+ * are different words, so each has its own entry.
  */
 key: string, 
 /**

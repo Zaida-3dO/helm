@@ -120,7 +120,7 @@ export function fixLines(f: EsFix): string[] {
   return [`You wrote: ${f.written}`];
 }
 
-/** The word a marked span stands for, found among the rendering's words by its folded key. */
+/** The word a marked span stands for, found among the rendering's words by its key. */
 export function wordForKey(words: readonly EsWord[], key: string): EsWord | undefined {
   return words.find((w) => w.key === key);
 }

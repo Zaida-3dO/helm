@@ -514,7 +514,7 @@ pub struct Glossed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Token {
     pub surface: String,
-    /// The surface with case and accents folded.
+    /// The surface in lower case, accents kept: `esta` and `está` are different words.
     pub key: String,
     pub lemma: String,
     pub strength: u8,

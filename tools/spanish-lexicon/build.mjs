@@ -8,6 +8,11 @@
 //   - the Spanish subtitle frequency list of the FrequencyWords project (CC BY-SA 4.0): ranking.
 //
 // Output rows: form <TAB> lemma <TAB> rank <TAB> gloss. The gloss is only on the lemma's own row.
+//
+// The hand-written host/crates/spanish/data/es-overrides.tsv (form <TAB> lemma <TAB> gloss) is read
+// too: a form it names counts only towards its lemma when the lemmas are ranked, and a lemma it names
+// is kept even when the dictionary only lists it as a form of another word. The app applies the same
+// file again when it reads the list, so a fix to a form or a gloss needs no rebuild.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,7 +62,7 @@ const WORD = /^[\p{L}]+$/u;
 // Parts of speech that are not words a learner reads in a chat.
 const SKIP_POS = new Set([
   'name', 'prefix', 'suffix', 'infix', 'circumfix', 'phrase', 'proverb', 'symbol',
-  'character', 'punct', 'abbrev', 'contraction', 'letter',
+  'character', 'punct', 'abbrev', 'letter',
 ]);
 // Tags on a `forms` entry or a sense that mark something a learner should not be taught as a form:
 // old, rare, regional or misspelt variants.
@@ -82,8 +87,12 @@ function shortGloss(text) {
   return g.replace(/\t/g, ' ');
 }
 
-// Which part of speech gives a word its gloss when it has several (small words first).
-const POS_ORDER = ['article', 'det', 'pron', 'prep', 'conj', 'num', 'intj', 'adv', 'noun', 'verb', 'adj', 'particle'];
+// Senses that describe how a word is used rather than what it means: never a gloss.
+const NOT_A_GLOSS = /^(used |form of|apocopic|(\w+ )?senses\b|substitutes|prepositional form)/i;
+
+// Which part of speech gives a word its gloss when it has several (small words first; an adverb
+// before the rarer conjunction or interjection reading of the same word, as in "bien").
+const POS_ORDER = ['article', 'det', 'pron', 'prep', 'contraction', 'adv', 'conj', 'num', 'intj', 'noun', 'verb', 'adj', 'particle'];
 const posRank = (p, word) => {
   // A word that looks like an infinitive is a verb first.
   if (p === 'verb' && /[aeiíá]r$/.test(word)) return -1;
@@ -118,6 +127,8 @@ async function readKaikki(file) {
     const word = e.word;
     if (!WORD.test(word) || word !== word.toLowerCase()) continue;
     const senses = e.senses ?? [];
+    // Contractions are kept for "al" and "del"; the old and rare ones are not words to learn.
+    if (e.pos === 'contraction' && senses.every((s) => (s.tags ?? []).some((t) => SKIP_FORM_TAGS.has(t)))) continue;
     // Forms with an attached pronoun (dámelo) are left to the app, which strips pronouns itself.
     const usable = senses.filter(
       (s) => !(s.tags ?? []).some((t) => SKIP_FORM_TAGS.has(t)) && !/combined with/.test((s.glosses ?? []).join(' ')),
@@ -133,7 +144,8 @@ async function readKaikki(file) {
     }
     let entry = lemmas.get(word);
     if (!entry) lemmas.set(word, (entry = { gloss: '', pos: '', forms: new Set() }));
-    const gloss = shortGloss(own[0].glosses?.[0] ?? '');
+    const meaning = own.find((s) => !NOT_A_GLOSS.test(s.glosses?.[0] ?? ''));
+    const gloss = shortGloss(meaning?.glosses?.[0] ?? '');
     if (gloss && (!entry.gloss || posRank(e.pos, word) < posRank(entry.pos, word))) {
       entry.gloss = gloss;
       entry.pos = e.pos;
@@ -157,10 +169,24 @@ function readFrequencies(file) {
   return out;
 }
 
+function readOverrides() {
+  const out = new Map(); // form -> { lemma, gloss }
+  for (const line of fs.readFileSync(path.join(dataDir, 'es-overrides.tsv'), 'utf8').split(/\r?\n/)) {
+    if (!line || line.startsWith('#')) continue;
+    const [form, lemma, gloss = ''] = line.split('\t');
+    if (form && lemma) out.set(form, { lemma, gloss });
+  }
+  return out;
+}
+
 const kaikkiFile = await fetchTo(SOURCES.kaikki);
 const freqFile = await fetchTo(SOURCES.freq);
 await readKaikki(kaikkiFile);
 const freq = readFrequencies(freqFile);
+const overrides = readOverrides();
+for (const { lemma } of overrides.values()) {
+  if (!lemmas.has(lemma)) lemmas.set(lemma, { gloss: '', pos: '', forms: new Set() });
+}
 
 // The forms each lemma's own entry lists, by form (conjugations the pointer entries may not name).
 const listed = new Map();
@@ -180,7 +206,8 @@ for (const [w, c] of freq) {
   // A word that is a dictionary form itself (casa) keeps all its count, even when it is also a
   // conjugated form of something else (casar). Otherwise the count is shared between the
   // lemmas that point at it, and failing that the ones whose own entries list it.
-  const candidates = new Set(lemmas.has(w) ? [w] : (formOf.get(w) ?? []));
+  const override = overrides.get(w)?.lemma;
+  const candidates = new Set(override ? [override] : lemmas.has(w) ? [w] : (formOf.get(w) ?? []));
   if (candidates.size === 0) for (const l of listed.get(w) ?? []) candidates.add(l);
   const keep = [...candidates].filter((l) => lemmas.has(l));
   if (keep.length === 0) continue;
@@ -203,6 +230,7 @@ const push = (form, lemma, gloss = '') => {
 for (const [lemma] of ranked) push(lemma, lemma, lemmas.get(lemma).gloss);
 for (const [form, set] of formOf) for (const l of set) if (rankOf.has(l)) push(form, l);
 for (const [lemma] of ranked) for (const f of lemmas.get(lemma).forms) if (WORD.test(f)) push(f, lemma);
+for (const [form, { lemma }] of overrides) if (rankOf.has(lemma)) push(form, lemma);
 rows.sort((a, b) => {
   const [fa, , ra] = a.split('\t');
   const [fb, , rb] = b.split('\t');
@@ -232,8 +260,9 @@ It is built from two sources, both licensed under Creative Commons Attribution-S
 The share-alike condition applies to this data file and to files derived from it, not to the rest of the
 application. The glosses were shortened and the entries filtered and re-ordered; nothing else was changed.
 
-\`es-variants.tsv\`, \`es-basics.txt\` and \`english-common.txt\` are written by hand and are not derived from
-the sources above.
+\`es-overrides.tsv\`, \`es-variants.tsv\`, \`es-basics.txt\` and \`english-common.txt\` are written by hand and
+are not derived from the sources above. \`es-overrides.tsv\` corrects the dictionary form and the gloss of the
+most common words (articles, pronouns, possessives, demonstratives, contractions, common verb forms).
 `;
 fs.writeFileSync(path.join(dataDir, 'NOTICE.md'), notice);
 console.log(`wrote ${rows.length} rows for ${ranked.length} lemmas`);

@@ -1,0 +1,223 @@
+# Corrections to the bundled word list for the most common words, written by hand.
+# form<TAB>lemma<TAB>gloss. A form named here belongs only to that dictionary form, whatever the
+# list says; a gloss given here replaces the list's gloss of the dictionary form. Read when the
+# list is loaded, so a fix here needs no rebuild of es-lexicon.tsv.gz.
+# Articles and contractions
+el	el	the
+la	el
+los	el
+las	el
+lo	lo	it; the (neuter)
+un	un	a, an
+una	un
+unos	un
+unas	un
+uno	uno	one
+al	al	to the
+del	del	of the, from the
+# Personal pronouns
+yo	yo	I
+tú	tú	you
+él	él	he, him
+ella	ella	she, her
+ello	ello	it
+nosotros	nosotros	we, us
+nosotras	nosotros
+nos	nosotros
+vosotros	vosotros	you (plural)
+vosotras	vosotros
+os	vosotros
+ellos	ellos	they, them
+ellas	ellos
+usted	usted	you (formal)
+ustedes	ustedes	you (plural)
+me	me	me, myself
+te	te	you, yourself
+se	se	himself, herself, itself (reflexive)
+le	le	to him, to her, to you
+les	le
+mí	mí	me
+ti	ti	you
+conmigo	conmigo	with me
+contigo	contigo	with you
+# Possessives
+mi	mi	my
+mis	mi
+tu	tu	your
+tus	tu
+su	su	his, her, its, their, your
+sus	su
+mío	mío	mine
+mía	mío
+tuyo	tuyo	yours
+tuya	tuyo
+suyo	suyo	his, hers, theirs, yours
+suya	suyo
+nuestro	nuestro	our, ours
+nuestra	nuestro
+nuestros	nuestro
+nuestras	nuestro
+vuestro	vuestro	your, yours (plural)
+vuestra	vuestro
+# Demonstratives
+este	este	this
+esta	este
+estos	este
+estas	este
+ese	ese	that
+esa	ese
+esos	ese
+esas	ese
+esto	esto	this (thing)
+eso	eso	that (thing)
+aquel	aquel	that (over there)
+aquella	aquel
+aquellos	aquel
+aquellas	aquel
+aquello	aquello	that (thing over there)
+# ser
+ser	ser	to be
+soy	ser
+eres	ser
+es	ser
+somos	ser
+sois	ser
+son	ser
+era	ser
+eras	ser
+éramos	ser
+eran	ser
+sea	ser
+sido	ser
+# estar
+estar	estar	to be (a state, a place)
+estoy	estar
+estás	estar
+está	estar
+estamos	estar
+estáis	estar
+están	estar
+estaba	estar
+estaban	estar
+esté	estar
+# ir
+ir	ir	to go
+voy	ir
+vas	ir
+va	ir
+vamos	ir
+vais	ir
+van	ir
+iba	ir
+iban	ir
+# haber
+haber	haber	to have (done); there is
+he	haber
+has	haber
+ha	haber
+hemos	haber
+han	haber
+había	haber
+hay	haber
+# tener
+tener	tener	to have
+tengo	tener
+tienes	tener
+tiene	tener
+tenemos	tener
+tienen	tener
+tenía	tener
+# saber
+saber	saber	to know (a fact)
+sé	saber
+sabes	saber
+sabe	saber
+sabemos	saber
+saben	saber
+sabía	saber
+# hacer, poder, querer, decir, ver, venir, mirar, pasar
+hacer	hacer	to do, to make
+hago	hacer
+haces	hacer
+hace	hacer
+hacemos	hacer
+hacen	hacer
+poder	poder	can, to be able to
+puedo	poder
+puedes	poder
+puede	poder
+podemos	poder
+pueden	poder
+querer	querer	to want
+quiero	querer
+quieres	querer
+quiere	querer
+decir	decir	to say, to tell
+digo	decir
+dices	decir
+dice	decir
+ver	ver	to see
+veo	ver
+venir	venir	to come
+vengo	venir
+viene	venir
+mirar	mirar	to look at, to watch
+mira	mirar
+pasar	pasar	to pass, to happen, to spend (time)
+pasa	pasar
+# Glosses of other common words
+que	que	that, which, who
+qué	qué	what
+no	no	no, not
+sí	sí	yes
+si	si	if
+bien	bien	well, fine
+como	como	like, as
+cómo	cómo	how
+ya	ya	already, now
+ahora	ahora	now
+bueno	bueno	good; well, okay
+deber	deber	must, should; to owe
+ni	ni	nor, not even
+entonces	entonces	then, so
+verdad	verdad	truth; right?
+hombre	hombre	man
+favor	favor	favour
+gustar	gustar	to like (to please)
+noche	noche	night
+mismo	mismo	same; self
+esperar	esperar	to wait, to hope
+encontrar	encontrar	to find
+amigo	amigo	friend
+grande	grande	big, great
+quedar	quedar	to stay, to remain
+seguro	seguro	sure, safe
+conocer	conocer	to know (a person, a place)
+dejar	dejar	to leave, to let
+llevar	llevar	to carry, to take
+hecho	hecho	fact; done
+muy	muy	very
+o	o	or
+mientras	mientras	while
+nombre	nombre	name
+policía	policía	police
+malo	malo	bad
+listo	listo	ready; clever
+viejo	viejo	old
+chica	chica	girl
+muerto	muerto	dead
+señora	señora	lady, Mrs
+ojo	ojo	eye
+genial	genial	great
+cierto	cierto	true, certain
+estado	estado	state
+# Forms the list puts under a rarer word
+buena	bueno
+primera	primero
+nueva	nuevo
+dije	decir
+veces	vez
+deja	dejar
+espera	esperar
+haciendo	hacer
+cosas	cosa

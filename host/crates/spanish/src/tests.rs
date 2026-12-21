@@ -469,10 +469,35 @@ fn words_become_their_dictionary_form() {
         ("hacerlo", "hacer", true),
         ("dármelo", "dar", true),
         ("zzzqx", "zzzqx", false),
+        // The most common words keep their own dictionary form, whatever a more frequent word
+        // shares a spelling with.
+        ("el", "el", true),
+        ("los", "el", true),
+        ("nos", "nosotros", true),
+        ("sé", "saber", true),
+        ("al", "al", true),
+        ("del", "del", true),
+        ("ese", "ese", true),
+        ("muy", "muy", true),
+        // The exact form wins over the same letters with other accents.
+        ("esta", "este", true),
+        ("está", "estar", true),
     ];
     for (word, lemma, found) in rows {
         let l = lex.lemmatize(word);
         assert_eq!((l.lemma.as_str(), l.found), (*lemma, *found), "{word}");
+    }
+    for (lemma, gloss) in [("mi", "my"), ("bien", "well, fine"), ("sí", "yes"), ("al", "to the")] {
+        assert_eq!(lex.gloss(lemma).as_deref(), Some(gloss), "{lemma}");
+    }
+    // Every correction names a dictionary form the bundled list has, so none is skipped.
+    for row in include_str!("../data/es-overrides.tsv").lines() {
+        if row.is_empty() || row.starts_with('#') {
+            continue;
+        }
+        let mut f = row.split('\t');
+        let (form, lemma) = (f.next().unwrap(), f.next().unwrap());
+        assert_eq!(lex.lemmatize(form).lemma, lemma, "{row}");
     }
     let unknown = lex.lemmatize("zzzqx");
     assert_eq!((unknown.rank, unknown.band), (99_999, Band::C1));
@@ -604,6 +629,22 @@ fn import_pitch_and_rotation() {
         .unwrap();
     assert_eq!(ana.tokens[1].lemma, "coffee-lemma");
     assert_eq!(ana.tokens[1].gloss.as_deref(), Some("the drink"));
+    // Words are told apart by their exact form: a hint for `está` (is) leaves `esta` (this) alone.
+    let said = [Glossed {
+        surface: "está".into(),
+        lemma: "estar".into(),
+        gloss: Some("is".into()),
+    }];
+    let ana = learner
+        .analyse("p1", "Esta casa está bien.", "This house is fine.", &said, now + 30)
+        .unwrap();
+    let read: Vec<(&str, &str, Option<&str>)> = ana
+        .tokens
+        .iter()
+        .map(|t| (t.key.as_str(), t.lemma.as_str(), t.gloss.as_deref()))
+        .collect();
+    assert_eq!(read[0], ("esta", "este", Some("this")));
+    assert_eq!(read[2], ("está", "estar", Some("is")));
     learner.note_targets(
         "p1",
         &snap.targets,

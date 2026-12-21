@@ -720,7 +720,7 @@ impl Renderer {
             .map(|text| {
                 let mut found: Vec<String> = Vec::new();
                 for tok in tokenize(text) {
-                    let key = fold(tok.text);
+                    let key = tok.text.to_lowercase();
                     if let Some(t) = counted.iter().find(|t| t.key == key) {
                         if !found.contains(&t.lemma) {
                             found.push(t.lemma.clone());

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
-import { fold, splitWords } from './decorate.ts';
+import { fold, splitWords, wordKey } from './decorate.ts';
 import { chipModel, clockText, nextFourAm, noteFor, NO_FLAGS, rowMenuIds, showsSpanish, wordLines, type RowFlags } from './model.ts';
 import { spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
@@ -11,7 +11,7 @@ import type { EsViewEvent } from './api.ts';
 
 const word = (surface: string, over: Partial<EsWord> = {}): EsWord => ({
   surface,
-  key: fold(surface),
+  key: wordKey(surface),
   lemma: surface.toLowerCase(),
   gloss: 'meaning',
   strength: 30,
@@ -49,11 +49,11 @@ const settings = (over: Partial<EsSettings> = {}): EsSettings => ({
   ...over,
 });
 
-test('splitWords marks the weak words, whatever the accents, case and punctuation, and each repeat', () => {
+test('splitWords marks the weak words, whatever the case and punctuation, and each repeat; accents count', () => {
   const words = [word('canción'), word('ordenador')];
   const rows: { text: string; marked: string[]; plain: string }[] = [
     { text: 'La canción es buena.', marked: ['canción'], plain: 'La  es buena.' },
-    { text: 'CANCION, cancion y Canción', marked: ['CANCION', 'cancion', 'Canción'], plain: ', ' + ' y ' },
+    { text: 'CANCIÓN, cancion y Canción', marked: ['CANCIÓN', 'Canción'], plain: ', cancion y ' },
     { text: '¿El ordenador? Sí, el ordenador.', marked: ['ordenador', 'ordenador'], plain: '¿El ? Sí, el .' },
     { text: 'Sin palabras raras.', marked: [], plain: 'Sin palabras raras.' },
     { text: '', marked: [], plain: '' },
@@ -68,6 +68,8 @@ test('splitWords marks the weak words, whatever the accents, case and punctuatio
   // The ñ is a letter of its own: ano is not año.
   assert.equal(fold('Año'), 'año');
   assert.deepEqual(splitWords('ano año', [word('año')]).filter((s) => s.word).map((s) => s.text), ['año']);
+  // A form without its accent is another word: a weak `está` (is) never marks `esta` (this).
+  assert.deepEqual(splitWords('Esta casa está bien.', [word('está')]).filter((s) => s.word).map((s) => s.text), ['está']);
   // A corrected word of the reader's own Spanish is marked as a fix, and wins over a weak word.
   const fixed = splitWords('Yo quiero café', [word('quiero')], [{ written: 'quiro', fixed: 'quiero' }]);
   assert.deepEqual(fixed.filter((s) => s.fix).map((s) => [s.text, s.fix?.written]), [['quiero', 'quiro']]);

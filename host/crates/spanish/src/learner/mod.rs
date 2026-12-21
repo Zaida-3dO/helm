@@ -722,9 +722,16 @@ pub(crate) fn analyse_text(
         .iter()
         .map(|t| t.text.to_lowercase())
         .collect();
+    // The translator's own reading of a word: matched on the exact form, and on the form with
+    // accents folded only for a word the list does not know as written, so a hint for `está`
+    // never re-reads `esta`.
     let named: HashMap<String, &Glossed> = context
         .iter()
-        .map(|g| (lexicon::fold(&g.surface), g))
+        .map(|g| (g.surface.trim().to_lowercase(), g))
+        .collect();
+    let named_folded: HashMap<String, &Glossed> = context
+        .iter()
+        .map(|g| (lexicon::fold(g.surface.trim()), g))
         .collect();
     let toks = lexicon::tokenize(spanish);
     let mut tokens = Vec::with_capacity(toks.len());
@@ -732,7 +739,7 @@ pub(crate) fn analyse_text(
     let mut new_lemmas: Vec<String> = Vec::new();
     let (mut counted, mut known) = (0usize, 0usize);
     for t in &toks {
-        let key = lexicon::fold(t.text);
+        let key = t.text.to_lowercase();
         let initial = match prev_end {
             None => true,
             Some(end) => spanish[end..t.start]
@@ -740,7 +747,11 @@ pub(crate) fn analyse_text(
                 .any(|c| matches!(c, '.' | '!' | '?' | '¿' | '¡' | '\n' | ':')),
         };
         prev_end = Some(t.end);
-        let hint = named.get(&key);
+        let hint = named.get(&key).or_else(|| {
+            (!lex.knows_exact(t.text))
+                .then(|| named_folded.get(&lexicon::fold(t.text)))
+                .flatten()
+        });
         let lemma = match hint {
             Some(g) if !g.lemma.trim().is_empty() => g.lemma.trim().to_lowercase(),
             _ => lex.lemmatize(t.text).lemma,

@@ -62,7 +62,8 @@ impl EsMode {
 pub struct EsWord {
     /// As written in the Spanish.
     pub surface: String,
-    /// The surface with case and accents folded: what to match words against.
+    /// The surface in lower case, accents kept: what to match words against. `esta` and `está`
+    /// are different words, so each has its own entry.
     pub key: String,
     /// The dictionary form.
     pub lemma: String,

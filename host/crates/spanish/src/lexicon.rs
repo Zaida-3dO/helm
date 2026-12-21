@@ -3,8 +3,10 @@
 //! America and the most common English words.
 //!
 //! The list is compressed inside the binary and read into memory the first time something asks
-//! for it, never at start-up. Lookups fold case and accents; an unknown word comes back as itself
-//! with the highest rank, in the highest band.
+//! for it, never at start-up. Lookups try the exact form first and then fold case and accents; an
+//! unknown word comes back as itself with the highest rank, in the highest band. A short
+//! hand-written table corrects the dictionary form and gloss of the most common words (articles,
+//! pronouns, common verb forms), which a list ranked by frequency alone gets wrong.
 
 use crate::learner::types::{Band, Dialect, Lang, Lemma};
 use flate2::read::GzDecoder;
@@ -14,6 +16,7 @@ use std::io::Read;
 
 const LEXICON_GZ: &[u8] = include_bytes!("../data/es-lexicon.tsv.gz");
 const VARIANTS: &str = include_str!("../data/es-variants.tsv");
+const OVERRIDES: &str = include_str!("../data/es-overrides.tsv");
 const BASICS: &str = include_str!("../data/es-basics.txt");
 const ENGLISH_COMMON: &str = include_str!("../data/english-common.txt");
 
@@ -126,19 +129,25 @@ impl Lexicon {
             .read_to_string(&mut text)
             .map_err(|e| format!("the bundled word list is unreadable: {e}"))?;
         let version = {
-            let digest = Sha256::digest(LEXICON_GZ);
+            let digest = Sha256::new()
+                .chain_update(LEXICON_GZ)
+                .chain_update(OVERRIDES)
+                .finalize();
             let mut s = String::new();
             for b in &digest[..6] {
                 s.push_str(&format!("{b:02x}"));
             }
             s
         };
-        Self::from_tsv(&text, VARIANTS, ENGLISH_COMMON, version)
+        Self::from_tsv(&text, OVERRIDES, VARIANTS, ENGLISH_COMMON, version)
     }
 
-    /// Build from the list's text (tests use their own).
+    /// Build from the list's text (tests use their own). `overrides` rows are
+    /// `form<TAB>lemma<TAB>gloss`: the form belongs only to that dictionary form, and a gloss
+    /// replaces the list's. A row naming a dictionary form the list does not have is skipped.
     pub fn from_tsv(
         tsv: &str,
+        overrides: &str,
         variants: &str,
         english: &str,
         version: String,
@@ -199,6 +208,26 @@ impl Lexicon {
         for (form, lemma) in &form_rows {
             if let Some(&idx) = by_lemma.get(lemma) {
                 add(form, idx);
+            }
+        }
+        for line in overrides.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut f = line.split('\t');
+            let (Some(form), Some(lemma)) = (f.next(), f.next()) else {
+                continue;
+            };
+            let Some(&idx) = by_lemma.get(lemma) else {
+                continue;
+            };
+            exact.insert(form.to_lowercase(), vec![idx]);
+            let v = folded.entry(fold(form)).or_default();
+            if !v.contains(&idx) {
+                v.push(idx);
+            }
+            if let Some(gloss) = f.next().filter(|g| !g.is_empty()) {
+                lemmas[idx as usize].gloss = Some(gloss.to_owned());
             }
         }
         // Spain/Latin America pairs: each side learns the other's word.
@@ -283,6 +312,12 @@ impl Lexicon {
     /// Whether the word (any form, accents and case ignored) is in the list.
     pub fn knows(&self, word: &str) -> bool {
         self.lookup(&word.to_lowercase()).is_some()
+    }
+
+    /// Whether the word is in the list exactly as written (case ignored, accents counted): then
+    /// `esta` is its own word and never a misspelt `está`.
+    pub fn knows_exact(&self, word: &str) -> bool {
+        self.exact.contains_key(&word.to_lowercase())
     }
 
     /// The dictionary form of a word: the exact form first, then with accents folded; among

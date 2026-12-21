@@ -12,7 +12,15 @@ export interface Segment {
   fix?: EsFix;
 }
 
-/** Lower case, accents and diaeresis removed, ñ kept: what words are matched on. */
+/**
+ * Lower case with accents kept: what words are matched on. `esta` (this) and `está` (is) are
+ * different words, so a weak `está` never marks `esta`; the host sends one entry per form.
+ */
+export function wordKey(word: string): string {
+  return word.normalize('NFC').toLowerCase();
+}
+
+/** Lower case, accents and diaeresis removed, ñ kept. */
 export function fold(word: string): string {
   return word
     .toLowerCase()
@@ -28,16 +36,16 @@ const WORD = /\p{L}[\p{L}\p{M}]*/gu;
 /** Cuts `text` into pieces; a word that matches a rendering word or a fix becomes its own piece. */
 export function splitWords(text: string, words: readonly EsWord[], fixes: readonly EsFix[] = []): Segment[] {
   const byKey = new Map<string, EsWord>();
-  for (const w of words) byKey.set(w.key || fold(w.surface), w);
+  for (const w of words) byKey.set(wordKey(w.key || w.surface), w);
   const fixKey = new Map<string, EsFix>();
-  for (const f of fixes) for (const t of f.fixed.match(WORD) ?? []) fixKey.set(fold(t), f);
+  for (const f of fixes) for (const t of f.fixed.match(WORD) ?? []) fixKey.set(wordKey(t), f);
   const out: Segment[] = [];
   let last = 0;
   const plain = (to: number) => {
     if (to > last) out.push({ text: text.slice(last, to) });
   };
   for (const m of text.matchAll(WORD)) {
-    const key = fold(m[0]);
+    const key = wordKey(m[0]);
     const fix = fixKey.get(key);
     const word = byKey.get(key);
     if (!fix && !word) continue;
@@ -99,7 +107,7 @@ export function decorate(root: HTMLElement, words: readonly EsWord[], fixes: rea
       } else if (p.word) {
         span.className = p.word.isNew ? 'es-w es-new' : 'es-w';
         span.setAttribute('data-testid', 'es-word');
-        span.setAttribute('data-key', fold(p.text));
+        span.setAttribute('data-key', p.word.key || wordKey(p.text));
         span.setAttribute('data-lemma', p.word.lemma);
         span.setAttribute('data-gloss', p.word.gloss ?? '');
       }
