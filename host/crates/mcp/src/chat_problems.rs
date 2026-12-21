@@ -10,6 +10,7 @@ use crate::config::McpStore;
 use crate::lines::{chat_person, config_line_for_chat, ServicesCell};
 use crate::status::{McpStatusStore, ServerState};
 use helm_ipc::Services;
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -90,7 +91,70 @@ pub fn problems(services: &Services, chat_id: &str) -> Vec<ChatMcpProblem> {
             _ => {}
         }
     }
+    out.extend(own_broker_problems(services, &store, chat_id));
     out
+}
+
+/// A chat's folder that starts a browser broker of its own (a `.mcp.json` entry), while Helm
+/// runs a shared one: a copy pinned to an older release refuses a store newer than itself, and
+/// the chat would only see its calls fail. Said once, with the file and the way out, so the
+/// chat never has to guess whose problem it is.
+fn own_broker_problems(
+    services: &Services,
+    store: &McpStore,
+    chat_id: &str,
+) -> Vec<ChatMcpProblem> {
+    let (Some(db), Some(gate)) = (
+        services.get::<helm_core::db::Database>(),
+        services.get::<crate::repo_gate::RepoGate>(),
+    ) else {
+        return Vec::new();
+    };
+    let shared = store.load().ok().is_some_and(|l| {
+        l.iter().any(|s| {
+            s.enabled
+                && (s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID)
+                    || s.id == crate::presets::BROKER_PRESET_ID)
+        })
+    });
+    if !shared {
+        return Vec::new();
+    }
+    let folder: Option<String> = db
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?1",
+                [chat_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|p| !p.is_empty());
+    let Some(folder) = folder else {
+        return Vec::new();
+    };
+    gate.own_brokers(std::path::Path::new(&folder))
+        .into_iter()
+        .map(|b| {
+            let copy = match &b.pinned {
+                Some(v) => format!("its own copy of the browser broker (release {v})"),
+                None => "its own copy of the browser broker".to_owned(),
+            };
+            problem(
+                &format!("repo:{}", b.name),
+                &b.name,
+                ServerState::Failed,
+                format!(
+                    "{} starts {copy} next to Helm's shared browser server. A copy older than the shared store refuses every call (the answer names the store's and the copy's versions). Remove the \"{}\" entry from that file so chats use Helm's browser server, or edit it to start the current release.",
+                    b.file.display(),
+                    b.name
+                ),
+            )
+        })
+        .collect()
 }
 
 fn problem(id: &str, name: &str, state: ServerState, reason: String) -> ChatMcpProblem {

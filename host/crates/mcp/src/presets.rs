@@ -139,7 +139,7 @@ fn browser_broker() -> McpPreset {
             .iter()
             .map(|s| s.to_string())
             .collect(),
-        guidance: "The browser tools: browser_claim (take a tab; one lease per tab), browser_status (where your lease stands), browser_release, browser_navigate, browser_read, browser_evaluate, browser_capture, browser_act, browser_sign_in and browser_doctor. Claim one lease at a time and release it when you are done. Never place an order, pay, or type a password, a one-time code or card details: the person browsing does those themselves. A refusal that says a step needs the owner (attached.needs_owner) is not yours to work around. For a step on one control, Helm may show the user an Approve card itself and say so in the answer: then end your turn, and Helm makes that one step when they approve and sends you the browser's answer as a note. When Helm says no card was shown, call browser_sign_in with action \"request\" naming what they should do, then end your turn; when Helm notes that they answered, call browser_sign_in with action \"done\" on the same lease and carry on. A checkout, an order, a payment or a transfer is never asked for: stop there and tell the user it is ready for them. Never send owner_grant: only Helm can. The sites acting is allowed on and the broker's settings live only in Settings > MCP.".into(),
+        guidance: "The browser tools: browser_claim (take a tab; one lease per tab), browser_status (where your lease stands), browser_release, browser_navigate, browser_read, browser_evaluate, browser_capture, browser_act, browser_sign_in and browser_doctor. Claim one lease at a time and release it when you are done. Never place an order, pay, or type a password, a one-time code or card details: the person browsing does those themselves. A refusal that says a step needs the owner (attached.needs_owner) is not yours to work around. A refusal that says the broker did not start (a rule beginning startup., a store version newer than the build, or a service that is not built) is a setup fault, not an owner step: the answer names the versions and the build. Look for a .mcp.json in the chat's folder or its parents that starts its own browser-broker (often pinned to an old release with npx) and remove that entry so this server is used, then say what you changed. If the broker still cannot run, carry on another way, such as app_web_search for public pages, and tell the user plainly what was refused; do not park the task as waiting for the owner. For a step on one control, Helm may show the user an Approve card itself and say so in the answer: then end your turn, and Helm makes that one step when they approve and sends you the browser's answer as a note. When Helm says no card was shown, call browser_sign_in with action \"request\" naming what they should do, then end your turn; when Helm notes that they answered, call browser_sign_in with action \"done\" on the same lease and carry on. A checkout, an order, a payment or a transfer is never asked for: stop there and tell the user it is ready for them. Never send owner_grant: only Helm can. The sites acting is allowed on and the broker's settings live only in Settings > MCP.".into(),
         command: Some(program.into()),
         args: vec![entry.into()],
         secret_env: vec!["BROKER_ATTACHED_TOKEN".into()],
@@ -301,6 +301,10 @@ mod tests {
         assert!(b.expect_tools.contains(&"browser_act".to_string()));
         let bg = guidance_for(Some(BROKER_PRESET_ID)).unwrap();
         assert!(bg.contains("attached.needs_owner"));
+        assert!(
+            bg.contains("setup fault, not an owner step"),
+            "a broker that did not start is never parked as an owner step"
+        );
         assert!(
             bg.contains("Never place an order"),
             "the browsing rule is in the guidance"
