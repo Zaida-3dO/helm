@@ -9,24 +9,47 @@
 /// A file like this is refused wherever its bytes may leave this PC — over a device line or to
 /// an outside service.
 pub fn secret_path(path: &std::path::Path) -> bool {
-    const DIRS: [&str; 7] = [
-        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
+    const DIRS: [&str; 8] = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config", ".gcloud",
     ];
-    const FILES: [&str; 8] = [
+    const FILES: [&str; 18] = [
         ".credentials.json",
         "credentials.json",
         ".netrc",
+        "_netrc",
         ".npmrc",
         ".pypirc",
+        ".pgpass",
+        ".git-credentials",
         "auth.json",
         "token.json",
         "secrets.json",
+        // The browsers' saved passwords and sign-in cookies.
+        "login data",
+        "login data for account",
+        "cookies",
+        "web data",
+        "logins.json",
+        "key4.db",
+        "cookies.sqlite",
     ];
+    // Windows ignores a name's trailing dots and spaces and everything from a stream's `:`, so
+    // `.credentials.json.` and `.credentials.json::$DATA` open the same file and must match too.
     let parts: Vec<String> = path
         .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .map(|c| {
+            let p = c.as_os_str().to_string_lossy().to_lowercase();
+            let p = match c {
+                std::path::Component::Normal(_) => p.split(':').next().unwrap_or("").to_owned(),
+                _ => p,
+            };
+            p.trim_end_matches(['.', ' ']).to_owned()
+        })
         .collect();
+    let n = parts.len();
     parts.iter().any(|p| DIRS.contains(&p.as_str()))
+        // The GitHub CLI keeps its sign-in in `gh\hosts.yml` (`GitHub CLI\hosts.yml` on Windows).
+        || (n >= 2 && parts[n - 1] == "hosts.yml" && matches!(parts[n - 2].as_str(), "gh" | "github cli"))
         || parts.last().is_some_and(|n| {
             FILES.contains(&n.as_str())
                 || n == ".env"
@@ -36,7 +59,60 @@ pub fn secret_path(path: &std::path::Path) -> bool {
                 || n.starts_with("id_ecdsa")
                 || n.ends_with(".pem")
                 || n.ends_with(".ppk")
+                || n.ends_with(".pfx")
+                || n.ends_with(".p12")
+                || n.ends_with(".kdbx")
         })
+}
+
+/// Why a file may not leave this PC.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OutboundRefusal {
+    /// Not a plain local file path; says which rule it broke.
+    NotPlain(&'static str),
+    /// A place where sign-in keys or other credentials live, as written or once resolved.
+    Secret,
+    /// Nothing the file system can resolve is there.
+    Missing,
+}
+
+/// The path a file may be read from to send off this PC, or why not. Only a plain local drive
+/// path passes: no network share (opening one offers the user's sign-in to that server), no
+/// `\\?\` or `\\.\` namespace, no alternate data stream, no `.` or `..`, and no name ending in a
+/// dot or a space (Windows drops those, so `x.json.` opens `x.json`). The path as written and the
+/// path the file system resolves it to (a short 8.3 name, a link, a junction) must both be clear
+/// of [`secret_path`], and the resolved one must still be a local drive path. Returns the
+/// resolved path, which is what should be read.
+pub fn admit_outbound_file(path: &std::path::Path) -> Result<std::path::PathBuf, OutboundRefusal> {
+    let raw = path.to_string_lossy();
+    let checked = helm_platform::pathgate::check(&raw).map_err(|r| OutboundRefusal::NotPlain(r.message()))?;
+    if checked
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(s) if s.to_string_lossy().ends_with(['.', ' '])))
+    {
+        return Err(OutboundRefusal::NotPlain(
+            "A name in the path ends in a dot or a space.",
+        ));
+    }
+    if secret_path(&checked) {
+        return Err(OutboundRefusal::Secret);
+    }
+    let resolved = std::fs::canonicalize(&checked).map_err(|_| OutboundRefusal::Missing)?;
+    // `canonicalize` answers in the `\\?\` form on Windows; a local drive keeps its letter after
+    // it, anything else (`\\?\UNC\…`, a volume name) is not a plain local path.
+    let plain = {
+        let s = resolved.to_string_lossy();
+        match s.strip_prefix(r"\\?\") {
+            Some(rest) => std::path::PathBuf::from(rest),
+            None => resolved.clone(),
+        }
+    };
+    helm_platform::pathgate::check(&plain.to_string_lossy())
+        .map_err(|r| OutboundRefusal::NotPlain(r.message()))?;
+    if secret_path(&plain) {
+        return Err(OutboundRefusal::Secret);
+    }
+    Ok(plain)
 }
 
 /// Words that name a secret; a name that ends with one of them, followed by `=` or `:` and a
@@ -326,5 +402,87 @@ mod tests {
         for (text, secret) in rows {
             assert_eq!(looks_like_secret(&text), secret, "{text}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_plain_local_files_clear_of_credential_stores_may_leave() {
+        use std::path::Path;
+        // The places themselves, by name: any spelling Windows opens as the same file matches.
+        for (path, secret) in [
+            (r"C:\Users\a\.claude\.credentials.json", true),
+            (r"C:\Users\a\.claude\.credentials.json.", true),
+            (r"C:\Users\a\.claude\.credentials.json ", true),
+            (r"C:\Users\a\.claude\.credentials.json::$DATA", true),
+            (r"C:\Users\a\.git-credentials", true),
+            (r"C:\Users\a\AppData\Roaming\GitHub CLI\hosts.yml", true),
+            (r"C:\Users\a\.config\gh\hosts.yml", true),
+            (r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data", true),
+            (r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies", true),
+            (r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\logins.json", true),
+            (r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\key4.db", true),
+            (r"C:\Users\a\.ssh.\id_ed25519", true),
+            (r"C:\Users\a\vault.kdbx", true),
+            (r"C:\Users\a\Pictures\cat.png", false),
+            (r"C:\Users\a\site\hosts.yml", false),
+            (r"C:\Users\a\notes\cookies.md", false),
+            (r"C:\Users\a\notes\credentials-howto.md", false),
+        ] {
+            assert_eq!(secret_path(Path::new(path)), secret, "{path}");
+        }
+
+        // Only a plain local drive path passes, before anything touches the disk.
+        for path in [
+            r"\\server\share\cat.png",
+            "//server/share/cat.png",
+            r"\\?\C:\Users\a\cat.png",
+            r"\\?\UNC\server\share\cat.png",
+            r"\\.\C:\Users\a\cat.png",
+            r"C:\Users\a\cat.png:hidden",
+            r"C:\Users\a\cat.png.",
+            r"C:\Users\a\cat.png ",
+            r"C:\Users\a\..\b\cat.png",
+            "cat.png",
+            r"C:cat.png",
+        ] {
+            assert!(
+                matches!(admit_outbound_file(Path::new(path)), Err(OutboundRefusal::NotPlain(_))),
+                "{path}: {:?}",
+                admit_outbound_file(Path::new(path))
+            );
+        }
+
+        // On disk: a plain file passes and comes back resolved; a secret is refused as written,
+        // and also when only the resolved path shows it (a junction into a key folder).
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("cat.png");
+        std::fs::write(&plain, b"png").unwrap();
+        let got = admit_outbound_file(&plain).unwrap();
+        assert_eq!(std::fs::read(&got).unwrap(), b"png");
+        assert!(!got.to_string_lossy().starts_with(r"\\"), "{got:?}");
+        assert_eq!(
+            admit_outbound_file(&dir.path().join("gone.png")),
+            Err(OutboundRefusal::Missing)
+        );
+        let keys = dir.path().join(".aws");
+        std::fs::create_dir(&keys).unwrap();
+        std::fs::write(keys.join("config.txt"), b"key").unwrap();
+        assert_eq!(
+            admit_outbound_file(&keys.join("config.txt")),
+            Err(OutboundRefusal::Secret)
+        );
+        let alias = dir.path().join("photos");
+        let out = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&alias)
+            .arg(&keys)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mklink /J needs no privilege: {out:?}");
+        assert!(!secret_path(&alias.join("config.txt")));
+        assert_eq!(
+            admit_outbound_file(&alias.join("config.txt")),
+            Err(OutboundRefusal::Secret)
+        );
     }
 }

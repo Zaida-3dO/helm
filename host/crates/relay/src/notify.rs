@@ -342,9 +342,11 @@ fn media_type(path: &Path) -> &'static str {
     }
 }
 
-/// The chat's attached file as its kind and bytes: the path must be absolute, the file must
-/// exist, be one, and fit under the cap. Files where sign-in keys and other credentials live
-/// ([`helm_core::secrets::secret_path`]) are refused whole — their contents never leave this PC.
+/// The chat's attached file as its kind and bytes: the path must be a plain local file path
+/// ([`helm_core::secrets::admit_outbound_file`]: no share, device path or alternate stream), the
+/// file must exist, be one, and fit under the cap. Files where sign-in keys and other
+/// credentials live ([`helm_core::secrets::secret_path`]) are refused whole, as written and
+/// once resolved (a short name, a link) — their contents never leave this PC.
 /// The cap is checked on the stat before any of it is read, and again on the read itself: a file
 /// that grows in between (a live log) is read only one byte past the cap and refused with the
 /// same sentence. Every refusal names the path and states why; none sends the chat to ask the
@@ -356,13 +358,30 @@ fn read_attached(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
             path.display()
         ));
     }
-    if helm_core::secrets::secret_path(path) {
-        return Err(format!(
-            "{} is a place where sign-in keys or other credentials live; Helm never hands such a file to Telegram, so nothing was sent.",
-            path.display()
-        ));
-    }
-    let meta = std::fs::metadata(path).map_err(|_| {
+    use helm_core::secrets::{admit_outbound_file, OutboundRefusal};
+    // What is read is the resolved file; every sentence names the path as the chat gave it.
+    let resolved = match admit_outbound_file(path) {
+        Ok(resolved) => resolved,
+        Err(OutboundRefusal::Secret) => {
+            return Err(format!(
+                "{} is a place where sign-in keys or other credentials live; Helm never hands such a file to Telegram, so nothing was sent.",
+                path.display()
+            ))
+        }
+        Err(OutboundRefusal::NotPlain(why)) => {
+            return Err(format!(
+                "{} is not a plain file path on this PC ({why}); give the file's own full path, so nothing was sent.",
+                path.display()
+            ))
+        }
+        Err(OutboundRefusal::Missing) => {
+            return Err(format!(
+                "{} could not be read: there is no readable file there, so nothing was sent.",
+                path.display()
+            ))
+        }
+    };
+    let meta = std::fs::metadata(&resolved).map_err(|_| {
         format!(
             "{} could not be read: there is no readable file there, so nothing was sent.",
             path.display()
@@ -376,7 +395,7 @@ fn read_attached(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
     }
     let kind = classify(path, meta.len())?;
     let mut bytes: Vec<u8> = Vec::new();
-    match std::fs::File::open(path) {
+    match std::fs::File::open(&resolved) {
         Ok(file) => {
             if file
                 .take(MAX_FILE_BYTES_HOST + 1)
@@ -827,12 +846,14 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  The title and text together, up to 1024 characters, go as the file's caption \
                  in one message; longer text arrives as a second message after the file. Files \
                  where sign-in keys or other credentials live (sign-in stores, ssh and key \
-                 folders, .env files) are never handed over. A send with an \
+                 folders, .env files, browsers' saved passwords) are never handed over. A send \
+                 with an \
                  attachment never waits in the queue: it goes straight to the hub, which uploads \
                  it and reports back; delivered is true only once Telegram accepted it, and a \
                  refusal, timeout or drop says so plainly. Refused, with nothing sent, when \
                  Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were sent in \
-                 the last hour, or the attachment path is relative, missing, unreadable or over \
+                 the last hour, or the attachment path is relative, not a plain local path (a \
+                 network share, device path or alternate stream), missing, unreadable or over \
                  the cap."
             ),
             json!({
@@ -1609,6 +1630,15 @@ mod tests {
         std::fs::write(&note, b"hi").unwrap();
         let got = read_attached(&note).unwrap();
         assert_eq!((got.0, got.1.as_slice()), ("document", &b"hi"[..]));
+        // Another name for the same file (a stream, a trailing dot) is not a plain path.
+        #[cfg(windows)]
+        for alias in [format!("{}::$DATA", note.display()), format!("{}.", note.display())] {
+            let e = read_attached(Path::new(&alias)).unwrap_err();
+            assert!(
+                e.contains(&alias) && e.contains("not a plain file path"),
+                "the alias refusal names the path and says why: {e}"
+            );
+        }
         // Places credentials live are refused whole with the reason in the sentence — even when
         // the file is right there and perfectly readable. Sign-in store under a dot-claude
         // folder, ssh directory, an .env file: none of them goes anywhere near the line.
