@@ -884,6 +884,19 @@ fn held_bytes(held: &[Held]) -> usize {
         .sum()
 }
 
+/// The most Spanish renderings (`es` frames) a person's outbox keeps; older ones go first. Each
+/// may be up to the frame limit, and they are a view of the replies, never the replies.
+const MAX_ES_ENTRIES: usize = 50;
+
+/// Whether an outbox entry is part of the Spanish view (a rendering, the show-Spanish state or a
+/// translated selection) rather than a reply, a turn or news.
+fn is_es(e: &OutEntry) -> bool {
+    matches!(
+        e.frame["type"].as_str(),
+        Some("es" | "es_state" | "es_span")
+    )
+}
+
 /// Base64 bytes of attachments in a reply frame.
 fn attachment_bytes(frame: &Value) -> usize {
     frame
@@ -1293,6 +1306,30 @@ impl Person {
                 }
             }
             bytes -= own;
+        }
+        // The Spanish view gives way first: past its own cap, and whenever the outbox is over
+        // its size, its oldest entries go before any reply or news does.
+        let mut renderings = self
+            .outbox
+            .iter()
+            .filter(|e| e.frame["type"] == "es")
+            .count();
+        while renderings > MAX_ES_ENTRIES {
+            match self.outbox.iter().position(|e| e.frame["type"] == "es") {
+                Some(i) => {
+                    self.outbox.remove(i);
+                    renderings -= 1;
+                }
+                None => break,
+            }
+        }
+        while self.outbox.len() > cfg.outbox_max {
+            match self.outbox.iter().position(is_es) {
+                Some(i) => {
+                    self.outbox.remove(i);
+                }
+                None => break,
+            }
         }
         while self.outbox.len() > cfg.outbox_max {
             self.outbox.pop_front();
@@ -3026,6 +3063,50 @@ mod tests {
         }
         assert!(frames(&mut live).is_empty());
         assert_eq!(flips.tries.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn spanish_frames_give_way_to_replies_and_are_capped() {
+        let es = |n: u32| Upstream::VoiceEs {
+            id: id(n),
+            rendering: json!({"mode": "full", "spanish": "Hola."}),
+        };
+        let kinds = |fs: Vec<Value>| -> Vec<(String, String)> {
+            fs.iter()
+                .skip(1)
+                .map(|f| {
+                    let k = f["type"].as_str().unwrap_or("").to_owned();
+                    (k, f["id"].as_str().unwrap_or("").to_owned())
+                })
+                .collect()
+        };
+        // A full outbox drops the Spanish view of older replies, not the replies.
+        let r = rig(VoiceConfig {
+            outbox_max: 5,
+            ..VoiceConfig::default()
+        });
+        for reply in 1..=4u32 {
+            r.bridge
+                .on_upstream(PERSON, answer(reply, 50 + reply), T0 + i64::from(reply));
+        }
+        for n in 1..=3u32 {
+            r.bridge.on_upstream(PERSON, es(n), T0 + 10);
+        }
+        let (_g, mut live) = phone(&r, 0, false, T0 + 20);
+        let got = kinds(frames(&mut live));
+        assert_eq!(got.len(), 5, "{got:?}");
+        assert!(got[..4].iter().all(|(k, _)| k != "es"), "{got:?}");
+        assert_eq!(got[4], ("es".to_owned(), id(3)));
+
+        // However roomy the outbox, it keeps at most so many renderings, the newest.
+        let r = rig(VoiceConfig::default());
+        for n in 1..=(MAX_ES_ENTRIES as u32 + 5) {
+            r.bridge.on_upstream(PERSON, es(n), T0 + i64::from(n));
+        }
+        let (_g, mut live) = phone(&r, 0, false, T0 + 100);
+        let got = kinds(frames(&mut live));
+        assert_eq!(got.len(), MAX_ES_ENTRIES);
+        assert_eq!(got[0].1, id(6));
     }
 
     #[tokio::test]
