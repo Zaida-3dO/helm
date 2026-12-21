@@ -51,7 +51,11 @@ pub fn register_services(services: &mut Services, _events: &Arc<dyn EventSink>) 
     let Some(spanish) = services.get::<Spanish>() else {
         return;
     };
-    let translator = translator::choose(services.get::<helm_chats::ChatRuntime>().map(|r| (*r).clone()));
+    let translator = translator::choose(
+        services
+            .get::<helm_chats::ChatRuntime>()
+            .map(|r| (*r).clone()),
+    );
     let renderer = Renderer::new(
         spanish.db().clone(),
         spanish.events().clone(),

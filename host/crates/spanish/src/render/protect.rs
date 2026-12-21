@@ -137,10 +137,9 @@ impl Text {
     }
 
     fn starts_with_ci(&self, i: usize, s: &str) -> bool {
-        s.chars().enumerate().all(|(k, c)| {
-            self.at(i + k)
-                .is_some_and(|x| x.to_ascii_lowercase() == c.to_ascii_lowercase())
-        })
+        s.chars()
+            .enumerate()
+            .all(|(k, c)| self.at(i + k).is_some_and(|x| x.eq_ignore_ascii_case(&c)))
     }
 
     /// The start of each line (character index) and where its text ends (before the newline).
@@ -331,14 +330,12 @@ fn rule_autolinks(t: &Text) -> Found {
             }
             if j < n && t.cs[j] == '>' && j > i + 1 {
                 let body = t.slice(i + 1, j);
-                let scheme = body
-                    .split_once(':')
-                    .is_some_and(|(s, rest)| {
-                        !rest.is_empty()
-                            && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-                            && s.chars()
-                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-                    });
+                let scheme = body.split_once(':').is_some_and(|(s, rest)| {
+                    !rest.is_empty()
+                        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+                });
                 let mail = body.contains('@') && body.contains('.') && !body.contains(':');
                 if scheme || mail {
                     out.push((i, j + 1));
@@ -572,7 +569,11 @@ const FILE_EXTENSIONS: [&str; 44] = [
 ];
 
 fn path_chars(c: char) -> bool {
-    !c.is_whitespace() && !matches!(c, '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | ',' | ';' | '`' | '*')
+    !c.is_whitespace()
+        && !matches!(
+            c,
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | ',' | ';' | '`' | '*'
+        )
 }
 
 fn looks_like_slash_path(token: &str) -> bool {
@@ -598,11 +599,17 @@ fn looks_like_slash_path(token: &str) -> bool {
     }
     let slashes = token.matches('/').count();
     let last = *named[named.len() - 1];
-    let has_ext = last
-        .rsplit_once('.')
-        .is_some_and(|(stem, ext)| !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()));
+    let has_ext = last.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=5).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
     let first = *named[0];
-    slashes >= 2 || has_ext || first.chars().any(|c| matches!(c, '.' | '_' | '-') || c.is_ascii_digit())
+    slashes >= 2
+        || has_ext
+        || first
+            .chars()
+            .any(|c| matches!(c, '.' | '_' | '-') || c.is_ascii_digit())
 }
 
 fn rule_slash_paths(t: &Text) -> Found {
@@ -651,9 +658,9 @@ fn rule_file_names(t: &Text) -> Found {
         }
         let word = t.slice(i, end);
         let lower = word.to_ascii_lowercase();
-        let known_ext = lower
-            .rsplit_once('.')
-            .is_some_and(|(stem, ext)| stem.chars().any(|c| c.is_ascii_alphanumeric()) && FILE_EXTENSIONS.contains(&ext));
+        let known_ext = lower.rsplit_once('.').is_some_and(|(stem, ext)| {
+            stem.chars().any(|c| c.is_ascii_alphanumeric()) && FILE_EXTENSIONS.contains(&ext)
+        });
         let dotfile = lower.starts_with('.')
             && lower.len() >= 3
             && !lower[1..].contains('.')
@@ -704,7 +711,8 @@ fn rule_issue_numbers(t: &Text) -> Found {
     let n = t.cs.len();
     let mut i = 0;
     while i < n {
-        if t.cs[i] == '#' && t.boundary_before(i) && t.at(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+        if t.cs[i] == '#' && t.boundary_before(i) && t.at(i + 1).is_some_and(|c| c.is_ascii_digit())
+        {
             let mut j = i + 1;
             while j < n && t.cs[j].is_ascii_digit() {
                 j += 1;
@@ -728,10 +736,13 @@ fn rule_mentions(t: &Text) -> Found {
     while i < n {
         if t.cs[i] == '@'
             && t.boundary_before(i)
-            && t.at(i + 1).is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && t.at(i + 1)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         {
             let mut j = i + 1;
-            while j < n && (t.cs[j].is_ascii_alphanumeric() || matches!(t.cs[j], '_' | '-' | '.' | '/')) {
+            while j < n
+                && (t.cs[j].is_ascii_alphanumeric() || matches!(t.cs[j], '_' | '-' | '.' | '/'))
+            {
                 j += 1;
             }
             while j > i + 1 && matches!(t.cs[j - 1], '.' | '-' | '/') {
@@ -775,7 +786,10 @@ fn rule_versions(t: &Text) -> Found {
                 // A pre-release tail: `-beta2`, `-rc.1`.
                 if t.at(j) == Some('-') && t.at(j + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
                     let mut k = j + 1;
-                    while t.at(k).is_some_and(|c| c.is_ascii_alphanumeric() || c == '.') {
+                    while t
+                        .at(k)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '.')
+                    {
                         k += 1;
                     }
                     while k > j + 1 && t.cs[k - 1] == '.' {
@@ -829,12 +843,15 @@ fn rule_numbers(t: &Text, text_start: bool) -> Found {
         }
         let mut j = digits_from(t, i);
         // 1,200 and 3.5 and 10:30.
-        while matches!(t.at(j), Some('.' | ',' | ':')) && t.at(j + 1).is_some_and(|c| c.is_ascii_digit()) {
+        while matches!(t.at(j), Some('.' | ',' | ':'))
+            && t.at(j + 1).is_some_and(|c| c.is_ascii_digit())
+        {
             j = digits_from(t, j + 1);
         }
         // A list marker.
         let marker = matches!(t.at(j), Some('.' | ')'))
-            && t.at(j + 1).is_none_or(|c| c == ' ' || c == '\t' || c == '\n')
+            && t.at(j + 1)
+                .is_none_or(|c| c == ' ' || c == '\t' || c == '\n')
             && line_start_before(t, i, text_start);
         if marker {
             i = j;
@@ -867,7 +884,11 @@ fn rule_numbers(t: &Text, text_start: bool) -> Found {
                 end = u;
             }
         }
-        let start = if i > 0 && matches!(t.cs[i - 1], '$' | '£' | '€') { i - 1 } else { i };
+        let start = if i > 0 && matches!(t.cs[i - 1], '$' | '£' | '€') {
+            i - 1
+        } else {
+            i
+        };
         out.push((start, end));
         i = end.max(i + 1);
     }
@@ -1003,7 +1024,11 @@ fn read_placeholder(cs: &[char], open: usize) -> Option<(usize, usize)> {
 /// Put the pieces back. Every placeholder of `spans` must appear exactly once, none may be made
 /// up, and no bracket may be left over; with `allow_missing`, a placeholder may be left out (a
 /// summary has no room for them all) but is never repeated or made up.
-pub fn restore(rendered: &str, spans: &[Span], allow_missing: bool) -> Result<String, RestoreError> {
+pub fn restore(
+    rendered: &str,
+    spans: &[Span],
+    allow_missing: bool,
+) -> Result<String, RestoreError> {
     let cs: Vec<char> = rendered.chars().collect();
     let mut seen = vec![false; spans.len()];
     let mut out = String::with_capacity(rendered.len());

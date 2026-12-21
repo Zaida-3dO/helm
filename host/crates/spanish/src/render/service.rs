@@ -12,9 +12,7 @@ use super::protect::{self, protect};
 use super::queue::{Class, Job, Pushed, Queue};
 use super::schema::{self, Row, SpanRow};
 use super::translator::Translator;
-use super::types::{
-    EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord,
-};
+use super::types::{EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord};
 use crate::learner::types::{
     Analysis, Band, Glossed, Lang, LongReplies, Snapshot, Source, View, Writing,
 };
@@ -366,13 +364,8 @@ impl Renderer {
     ) -> Vec<EsRendering> {
         let now = helm_core::now_ms();
         let active = self.active(profile, Some(chat_id), now);
-        let off = if active.reason == crate::learner::types::EsActiveReason::Remote {
-            Some(active.reason)
-        } else if !active.active && !opts.force {
-            Some(active.reason)
-        } else {
-            None
-        };
+        let remote = active.reason == crate::learner::types::EsActiveReason::Remote;
+        let off = (remote || (!active.active && !opts.force)).then_some(active.reason);
         let long_replies = self
             .db
             .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, profile).long_replies))
@@ -452,7 +445,11 @@ impl Renderer {
                     && row.band != snap.band.as_str()
                     && self.in_newest(chat_id, id);
                 if stale {
-                    self.enqueue(self.render_job(profile, &plan, chat_id, id, false, true), Class::Rerender, now);
+                    self.enqueue(
+                        self.render_job(profile, &plan, chat_id, id, false, true),
+                        Class::Rerender,
+                        now,
+                    );
                 }
                 self.to_rendering(&row, id, profile, now)
             }
@@ -489,8 +486,8 @@ impl Renderer {
         self.db
             .snapshot(|tx| {
                 if plan.mode == EsMode::Summary && !translate_all {
-                    if let Some(full) =
-                        schema::find(tx, profile, kind, EsMode::Full, &plan.sha)?.filter(|r| r.ready)
+                    if let Some(full) = schema::find(tx, profile, kind, EsMode::Full, &plan.sha)?
+                        .filter(|r| r.ready)
                     {
                         return Ok(Some(full));
                     }
@@ -836,7 +833,9 @@ impl Renderer {
         let Some(out) = self.phone_out() else { return };
         let body = match (&answer.text, &answer.reason) {
             (Some(t), _) => json!({ "text": t }),
-            (None, why) => json!({ "error": why.clone().unwrap_or_else(|| "Translating did not work.".into()) }),
+            (None, why) => {
+                json!({ "error": why.clone().unwrap_or_else(|| "Translating did not work.".into()) })
+            }
         };
         let _ = out.span(hub, request, &body);
     }
@@ -919,8 +918,11 @@ impl Renderer {
         let _ = self
             .db
             .write(|tx| schema::span_finish(tx, job.id, state, text, reason));
-        self.events
-            .emit(AppEvent::new("spanish").with("what", "span").with("id", job.id));
+        self.events.emit(
+            AppEvent::new("spanish")
+                .with("what", "span")
+                .with("id", job.id),
+        );
         let answer = self
             .db
             .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
@@ -1268,7 +1270,10 @@ impl Renderer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                Done::Paused(EsRenderState::Failed, "The translator gave no answer.".into())
+                Done::Paused(
+                    EsRenderState::Failed,
+                    "The translator gave no answer.".into(),
+                )
             })?
             .to_owned();
         if protect::restore(&fixed, &protected.spans, false).is_err() {
@@ -1313,7 +1318,11 @@ impl Renderer {
                 });
             }
             glossed.push(Glossed {
-                surface: if right { w.written.clone() } else { w.correct.trim().to_owned() },
+                surface: if right {
+                    w.written.clone()
+                } else {
+                    w.correct.trim().to_owned()
+                },
                 lemma,
                 gloss: None,
             });
@@ -1512,7 +1521,8 @@ impl Renderer {
 
     fn phone_frame(&self, profile: &str, row: &Row, now: i64) -> Option<Value> {
         let analysis = self.analyse_row(profile, row, now).ok()?;
-        let spanish = protect::restore(&row.spanish, &row.spans, row.mode == EsMode::Summary).ok()?;
+        let spanish =
+            protect::restore(&row.spanish, &row.spans, row.mode == EsMode::Summary).ok()?;
         let spanish: String = spanish.chars().take(PHONE_MAX_CHARS).collect();
         let words: Vec<Value> = words_of(&analysis)
             .into_iter()

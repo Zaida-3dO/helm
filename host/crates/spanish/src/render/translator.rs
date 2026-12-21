@@ -149,7 +149,9 @@ pub fn choose(rt: Option<ChatRuntime>) -> std::sync::Arc<dyn Translator> {
             .and_then(|t| FixtureTranslator::from_json(&t))
         {
             Ok(f) => return std::sync::Arc::new(f),
-            Err(e) => log::warn!("the test translator file could not be read ({e}); using the helper"),
+            Err(e) => {
+                log::warn!("the test translator file could not be read ({e}); using the helper")
+            }
         }
     }
     match rt {

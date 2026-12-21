@@ -14,6 +14,9 @@ pub const LONG_PROSE_CHARS: usize = 1_200;
 pub const TECHNICAL_SHARE: f32 = 0.4;
 /// This many code blocks make a reply a summary.
 pub const CODE_BLOCKS_FOR_SUMMARY: usize = 2;
+/// The share of code and links only counts for a text longer than this: a short sentence with
+/// one command in it is still a sentence.
+pub const TECHNICAL_MIN_CHARS: usize = 300;
 /// A reply longer than this is only ever summarised.
 pub const MAX_FULL_CHARS: usize = 36_000;
 /// The longest text of the reader's own that is rendered.
@@ -107,7 +110,10 @@ fn strip_speaker(text: &str) -> &str {
     let Some(mut rest) = drop_note(text, "[Speaker · ") else {
         return text;
     };
-    for prefix in ["[Previous conversation ended:", "[Said on the speaker just before:"] {
+    for prefix in [
+        "[Previous conversation ended:",
+        "[Said on the speaker just before:",
+    ] {
         if let Some(next) = drop_note(rest, prefix) {
             rest = next;
         }
@@ -196,7 +202,8 @@ pub fn plan(
         }
         Kind::Reply => {
             let heavy = protected.prose_chars() > LONG_PROSE_CHARS
-                || protected.protected_share(text.len()) >= TECHNICAL_SHARE
+                || (text.len() > TECHNICAL_MIN_CHARS
+                    && protected.protected_share(text.len()) >= TECHNICAL_SHARE)
                 || protected.count(SpanKind::Fence) >= CODE_BLOCKS_FOR_SUMMARY
                 || protected.count(SpanKind::Table) >= 1;
             let too_long = text.chars().count() > MAX_FULL_CHARS;

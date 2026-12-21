@@ -177,6 +177,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("es_settings", Tool),
     ("es_chat", Tool),
     ("es_meta", Data),
+    // The Spanish layer's renderings, translated selections and the phone messages they went to: a
+    // cache beside the chats, kept by the layer alone.
+    ("es_rendering", Data),
+    ("es_span", Data),
+    ("es_phone", Data),
     // Local model servers: the addresses, switches and numbers around them.
     ("local_model_settings", Tool),
     // Which Ollama variants Helm made for chat windows; written and pruned by Helm alone.

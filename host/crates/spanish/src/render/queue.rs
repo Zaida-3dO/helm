@@ -58,6 +58,12 @@ pub enum Pushed<J> {
     Displaced(String, J),
 }
 
+impl<J: Job> Default for Queue<J> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<J: Job> Queue<J> {
     pub fn new() -> Self {
         Queue {
