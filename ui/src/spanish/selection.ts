@@ -16,5 +16,15 @@ export function spanRequest(selected: string, inSpanishBody: boolean): SpanReque
 /** Whether a node of the page sits inside a message body shown in Spanish. */
 export function inSpanishBody(node: Node | null): boolean {
   const el = node instanceof Element ? node : (node?.parentElement ?? null);
-  return !!el?.closest('[data-es-body]');
+  return readsAsSpanish(el);
+}
+
+/**
+ * Whether an element shows Spanish: inside a Spanish body, but not inside the English it
+ * carries along (the "Detalles (en inglés)" fold, marked `data-es-original`), which translates
+ * into Spanish like any other English on the page.
+ */
+export function readsAsSpanish(el: Pick<Element, 'closest'> | null): boolean {
+  if (!el || el.closest('[data-es-original]')) return false;
+  return !!el.closest('[data-es-body]');
 }

@@ -4,7 +4,7 @@ import { EventBus } from '../api/events.ts';
 import type { EsActive, EsRendering, EsSettings, EsWord } from './api.ts';
 import { fold, splitWords, wordKey } from './decorate.ts';
 import { chipModel, clockText, nextFourAm, noteFor, NO_FLAGS, rowMenuIds, showsSpanish, wordLines, type RowFlags } from './model.ts';
-import { spanRequest } from './selection.ts';
+import { readsAsSpanish, spanRequest } from './selection.ts';
 import { RequestBatcher, SpanishStore, type Timers } from './store.ts';
 import { SEEN_MS, ViewTracker, VIEW_MAX_MS } from './views.ts';
 import type { EsViewEvent } from './api.ts';
@@ -229,6 +229,12 @@ test('small rules: the next 04:00, clock text, the hover card lines, the selecti
     ['x'.repeat(2001), false, { ok: false, error: 'Select at most 2,000 characters at a time.' }],
   ];
   for (const [text, spanishBody, want] of rows) assert.deepEqual(spanRequest(text, spanishBody), want, text.slice(0, 20));
+  // Where the selection sits decides the direction: the English fold inside a Spanish body is English.
+  const at = (...marks: string[]) => ({ closest: (sel: string) => (marks.some((m) => sel === `[${m}]`) ? {} : null) }) as unknown as Element;
+  assert.equal(readsAsSpanish(at('data-es-body')), true, 'the Spanish');
+  assert.equal(readsAsSpanish(at('data-es-body', 'data-es-original')), false, 'the English fold');
+  assert.equal(readsAsSpanish(at()), false, 'the rest of the page');
+  assert.equal(readsAsSpanish(null), false);
 });
 
 test('the store asks only when the view is on, batches, keeps a ready rendering, and a toggle never touches the row', async () => {

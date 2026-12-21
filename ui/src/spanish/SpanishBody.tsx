@@ -158,7 +158,7 @@ function SpanishView({ store, r, row, kind, english, original, mentionRepo, onLi
       >
         <Markdown text={r.spanish ?? ''} interactive={kind === 'reply'} mentionRepo={mentionRepo} onLink={onLink} decorate={mark} />
         {r.mode === 'summary' && (
-          <details className="es-details" data-testid="es-details">
+          <details className="es-details" data-testid="es-details" data-es-original="">
             <summary>Detalles (en inglés)</summary>
             {english}
           </details>
