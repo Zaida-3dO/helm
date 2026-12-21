@@ -201,6 +201,74 @@ fn scan_mcp_json(file: &Path, found: &mut Vec<Found>) -> Result<(), Scan> {
     Ok(())
 }
 
+/// A `.mcp.json` entry that starts a browser broker of its own, next to the shared one Helm
+/// runs. A copy pinned to an older release refuses a store newer than itself, so a chat in that
+/// folder is told about it instead of finding out call by call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnBroker {
+    pub file: PathBuf,
+    pub name: String,
+    /// The release the entry pins (`browser-broker@0.7.0` gives `0.7.0`), when it names one.
+    pub pinned: Option<String>,
+}
+
+/// Whether a server entry starts a browser broker: its command or an argument names the
+/// `browser-broker` package or folder, or the broker's tool entry file. `Some(pin)` when it does.
+pub fn own_broker_launch(entry: &Value) -> Option<Option<String>> {
+    let mut words: Vec<&str> = entry
+        .get("command")
+        .and_then(Value::as_str)
+        .into_iter()
+        .collect();
+    words.extend(
+        entry
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str),
+    );
+    let hit = words.iter().any(|w| {
+        let w = w.to_ascii_lowercase();
+        w.contains("browser-broker") || w.contains("broker-tool")
+    });
+    if !hit {
+        return None;
+    }
+    let pin = words.iter().find_map(|w| {
+        let at = w.to_ascii_lowercase().rfind("browser-broker@")? + "browser-broker@".len();
+        let v: String = w[at..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+            .collect();
+        (!v.is_empty()).then_some(v)
+    });
+    Some(pin)
+}
+
+fn own_brokers_in(file: &Path, out: &mut Vec<OwnBroker>) {
+    let Ok(Some(bytes)) = read_regular(file, MCP_JSON_MAX) else {
+        return;
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return;
+    };
+    for (name, entry) in v
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(pinned) = own_broker_launch(entry) {
+            out.push(OwnBroker {
+                file: file.to_owned(),
+                name: name.clone(),
+                pinned,
+            });
+        }
+    }
+}
+
 /// The `mcpServers` blocks of an agent file's frontmatter: name → block text.
 pub fn frontmatter_servers(text: &str) -> Result<BTreeMap<String, String>, &'static str> {
     let mut out = BTreeMap::new();
@@ -548,6 +616,16 @@ impl RepoGate {
         }
     }
 
+    /// The `.mcp.json` entries governing `folder` that start a browser broker of their own.
+    /// Unreadable files are skipped here: [`Self::for_launch`] already reports them.
+    pub fn own_brokers(&self, folder: &Path) -> Vec<OwnBroker> {
+        let mut out = Vec::new();
+        for d in governing_dirs(folder, self.home.as_deref()) {
+            own_brokers_in(&d.join(".mcp.json"), &mut out);
+        }
+        out
+    }
+
     /// Every repository server seen since launch, for Settings → MCP.
     pub fn seen(&self) -> Vec<RepoServer> {
         self.seen
@@ -801,6 +879,36 @@ mcpServers:
         assert!(
             !g.for_launch(r.path(), true).native,
             "flow style fails closed"
+        );
+    }
+
+    #[test]
+    fn an_entry_that_starts_its_own_broker_is_found_with_its_pin() {
+        let r = repo();
+        let prof = tempfile::tempdir().unwrap();
+        mcp_json(
+            r.path(),
+            json!({
+                "pinned": {"command": "npx", "args": ["-y", "browser-broker@0.7.0", "--tool"]},
+                "unpinned": {"command": "node", "args": ["/opt/tools/browser-broker/dist/src/bin/broker-tool.js"]},
+                "other": {"command": "npx", "args": ["-y", "some-other-server@1.0.0"]},
+                "web": {"type": "http", "url": "https://a.example/mcp"}
+            }),
+        );
+        let sub = r.path().join("a");
+        std::fs::create_dir_all(&sub).unwrap();
+        let g = RepoGate::new(prof.path(), None);
+        let found: Vec<(String, Option<String>)> = g
+            .own_brokers(&sub)
+            .into_iter()
+            .map(|b| (b.name, b.pinned))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("pinned".to_owned(), Some("0.7.0".to_owned())),
+                ("unpinned".to_owned(), None)
+            ]
         );
     }
 
