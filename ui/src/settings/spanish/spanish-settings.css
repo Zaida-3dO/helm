@@ -1,0 +1,290 @@
+/* Settings → Spanish: the Settings tab and the Progress tab. Design-system tokens only; the bars are plain CSS. */
+
+.es-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text);
+}
+
+.es-note,
+.es-muted,
+.es-empty {
+  margin: 0;
+  font-size: calc(11 * var(--ui-unit));
+  color: var(--secondary);
+}
+
+.es-error {
+  margin: 0;
+  font-size: calc(11 * var(--ui-unit));
+  color: var(--error);
+}
+
+.es-result {
+  margin: 0;
+  font-size: calc(11 * var(--ui-unit));
+  color: var(--text);
+}
+
+.es-window {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.es-window-times {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.es-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.es-field > span {
+  font-size: calc(11 * var(--ui-unit));
+  font-weight: 600;
+  color: var(--secondary);
+}
+
+.es-field textarea {
+  width: 100%;
+}
+
+.es-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.es-import-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.es-import-name {
+  font-size: calc(12 * var(--ui-unit));
+}
+
+.es-import-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Progress. */
+
+.es-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.es-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.es-card h3 {
+  margin: 0;
+  font-size: calc(12 * var(--ui-unit));
+  font-weight: 600;
+}
+
+.es-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  font-size: calc(12 * var(--ui-unit));
+}
+
+.es-level {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+}
+
+.es-level-band {
+  min-width: 56px;
+  font-size: 26px;
+  font-weight: 650;
+  text-align: center;
+  color: var(--accent);
+}
+
+.es-level-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: calc(12 * var(--ui-unit));
+}
+
+/* The strength distribution: one column per range, the tallest fills the height. */
+
+.es-bars {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+  align-items: end;
+}
+
+.es-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: calc(11 * var(--ui-unit));
+}
+
+.es-bar-count {
+  color: var(--secondary);
+}
+
+.es-bar-col {
+  display: flex;
+  align-items: flex-end;
+  width: 100%;
+  height: 80px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.es-bar-col-fill {
+  display: block;
+  width: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.es-bar-label {
+  color: var(--muted);
+}
+
+.es-week-figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: calc(12 * var(--ui-unit));
+}
+
+.es-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.es-chip-word {
+  padding: 2px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: calc(11 * var(--ui-unit));
+}
+
+/* Word rows: the word and its meaning, where it came from, a strength bar, the figure, an action. */
+
+.es-word-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.es-word-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px 90px 28px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: calc(12 * var(--ui-unit));
+}
+
+.es-looked-row {
+  grid-template-columns: minmax(0, 1fr) 96px 90px 28px;
+}
+
+.es-word-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.es-word-lemma {
+  font-weight: 560;
+}
+
+.es-word-gloss,
+.es-word-source {
+  color: var(--secondary);
+  font-size: calc(11 * var(--ui-unit));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.es-word-strength {
+  text-align: right;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.es-bar-track {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  overflow: hidden;
+}
+
+.es-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.es-words-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.es-words-search {
+  width: 200px;
+}
+
+.es-words-add {
+  display: flex;
+  gap: 8px;
+}
+
+.es-words-add input {
+  flex: 1;
+}
+
+.es-words-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: calc(11 * var(--ui-unit));
+  color: var(--secondary);
+}
