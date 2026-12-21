@@ -270,6 +270,13 @@ pub trait Spawner: Send + Sync {
         Err("the summarize helper is not available".into())
     }
 
+    /// Run the translate helper on one job (the Spanish layer: a rendering, a check of the
+    /// reader's own Spanish, or a selection) and answer its JSON line as it is. The job always
+    /// names a local model server; the caller reads the answer.
+    fn run_translate(&self, _job: &Value) -> Result<Value, String> {
+        Err("the translate helper is not available".into())
+    }
+
     /// The app is quitting: end any gatekeeper helper still running, so none outlives it.
     fn close_helpers(&self) {}
 
@@ -316,6 +323,9 @@ impl RestrictedChats {
 /// How long the gatekeeper helper gets for one job. It sits inside the actor's hold deadline
 /// ([`Limits::gate_deadline`], 75 s), so a helper that hangs fails the hold quietly.
 pub const GATEKEEPER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the translate helper gets for one job: a render makes at most two attempts of 35 s.
+pub const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(80);
 
 /// The title-job limits: at most 2 helper runs at once, 8 jobs in all.
 pub(crate) struct TitleQueue {
@@ -671,6 +681,13 @@ impl Spawner for ProcessSpawner {
             return Err("Helm is quitting".into());
         }
         self.run_helper_job("gatekeeper", job, GATEKEEPER_TIMEOUT, Some(&self.closing))
+    }
+
+    fn run_translate(&self, job: &Value) -> Result<Value, String> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("Helm is quitting".into());
+        }
+        self.run_helper_job("translate", job, TRANSLATE_TIMEOUT, Some(&self.closing))
     }
 
     fn run_summarize(&self, job: &Value) -> Result<String, String> {
