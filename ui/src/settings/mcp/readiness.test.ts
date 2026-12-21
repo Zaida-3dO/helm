@@ -312,6 +312,13 @@ test('the chat notice names the broken server, keeps the reason words, and point
     chatMcpNoticeText([problem('Local files', 'failed', 'The last connection failed.'), problem('Example CRM', 'signin_required', 'Needs you to sign in.')]),
     'Local files and 1 more are not connected on this PC: The last connection failed. Fix it in Settings → MCP.',
   );
+  // A warning gives way to a broken server and is never counted with them; alone it says so in its own words.
+  const copy = problem('bb', 'warning', 'The folder starts its own copy');
+  assert.equal(
+    chatMcpNoticeText([problem('Local files', 'failed', 'Connection refused'), copy]),
+    'Local files is not connected on this PC: Connection refused. Fix it in Settings → MCP.',
+  );
+  assert.equal(chatMcpNoticeText([copy]), 'bb may not work in this chat: The folder starts its own copy.');
 });
 
 test('a copied server keeps its shape but not its secret, and an id already kept is skipped', () => {

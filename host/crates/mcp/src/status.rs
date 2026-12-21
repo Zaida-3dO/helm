@@ -18,6 +18,9 @@ pub enum ServerState {
     SigninRequired,
     /// Claude Code loads this server natively, so Helm's client leaves it alone.
     Native,
+    /// It runs, but something about it may not work as the chat expects (a chat's own copy of a
+    /// server Helm also runs, say). Only a chat's problem list uses it.
+    Warning,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -145,11 +145,19 @@ export function serverReadiness(s: McpServer, status: ServerStatus | undefined, 
 
 /** The chat view's one line: a server this chat was given that it cannot use on this PC. The
  * reason is the host's own words (its fallback text when the worker sent none); the line says
- * where to fix it. One row whatever the count: the first name carries it, "and N more" follows. */
+ * where to fix it. One row whatever the count: the first name carries it, "and N more" follows.
+ * A warning (a server that runs but may not work as expected) is said only when nothing is
+ * broken, in its own words: its way out is in the reason, not in Settings. */
 export function chatMcpNoticeText(problems: ChatMcpProblem[]): string | null {
-  const first = problems[0];
-  if (!first) return null;
-  const rest = problems.slice(1);
+  const broken = problems.filter((p) => p.state !== 'warning');
+  const first = broken[0];
+  if (!first) {
+    const warned = problems[0];
+    if (!warned) return null;
+    const reason = warned.reason.trim();
+    return `${warned.name} may not work in this chat: ${reason}${/[.!?…]$/.test(reason) ? '' : '.'}`;
+  }
+  const rest = broken.slice(1);
   const who = rest.length ? `${first.name} and ${rest.length} more` : first.name;
   const reason = first.reason.trim();
   const period = /[.!?…]$/.test(reason) ? '' : '.';

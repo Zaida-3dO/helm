@@ -97,8 +97,10 @@ pub fn problems(services: &Services, chat_id: &str) -> Vec<ChatMcpProblem> {
 
 /// A chat's folder that starts a browser broker of its own (a `.mcp.json` entry), while Helm
 /// runs a shared one: a copy pinned to an older release refuses a store newer than itself, and
-/// the chat would only see its calls fail. Said once, with the file and the way out, so the
-/// chat never has to guess whose problem it is.
+/// the chat would only see its calls fail. Said once, as a warning (the copy may well be
+/// current), with the file and the way out, so the chat never has to guess whose problem it is.
+/// Only an entry that will really start is named: Claude Code's own servers must be on for the
+/// chat, and the repository gate must have let that entry through.
 fn own_broker_problems(
     services: &Services,
     store: &McpStore,
@@ -117,7 +119,7 @@ fn own_broker_problems(
                     || s.id == crate::presets::BROKER_PRESET_ID)
         })
     });
-    if !shared {
+    if !shared || !crate::repo_gate::native_on(&db) || !crate::repo_gate::all_on(&db) {
         return Vec::new();
     }
     let folder: Option<String> = db
@@ -136,8 +138,17 @@ fn own_broker_problems(
     let Some(folder) = folder else {
         return Vec::new();
     };
+    let started = gate.seen();
     gate.own_brokers(std::path::Path::new(&folder))
         .into_iter()
+        .filter(|b| {
+            let file = b.file.to_string_lossy();
+            started.iter().any(|s| {
+                s.file == file
+                    && s.name == b.name
+                    && s.state == crate::repo_gate::RepoServerState::Approved
+            })
+        })
         .map(|b| {
             let copy = match &b.pinned {
                 Some(v) => format!("its own copy of the browser broker (release {v})"),
@@ -146,9 +157,9 @@ fn own_broker_problems(
             problem(
                 &format!("repo:{}", b.name),
                 &b.name,
-                ServerState::Failed,
+                ServerState::Warning,
                 format!(
-                    "{} starts {copy} next to Helm's shared browser server. A copy older than the shared store refuses every call (the answer names the store's and the copy's versions). Remove the \"{}\" entry from that file so chats use Helm's browser server, or edit it to start the current release.",
+                    "{} starts {copy} next to Helm's shared browser server. A copy older than the shared store refuses every call (the answer names the store's and the copy's versions). If its calls fail that way, remove the \"{}\" entry from that file so chats use Helm's browser server, or edit it to start the current release.",
                     b.file.display(),
                     b.name
                 ),
@@ -271,6 +282,77 @@ mod tests {
         fn any(&self) -> bool {
             true
         }
+    }
+
+    #[test]
+    fn a_chats_own_broker_is_a_warning_only_when_it_would_start() {
+        use crate::repo_gate::RepoGate;
+        use helm_core::db::{Database, MigrationRegistry};
+        let d = tempfile::tempdir().unwrap();
+        let st = store(d.path());
+        st.mutate(None, |l| {
+            l.push(crate::config::tests::browser_server("browser_broker"));
+            Ok(())
+        })
+        .unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        std::fs::write(
+            repo.path().join(".mcp.json"),
+            serde_json::json!({"mcpServers": {"bb": {"command": "npx", "args": ["browser-broker@0.7.0"]}}})
+                .to_string(),
+        )
+        .unwrap();
+        let db =
+            Arc::new(Database::open(&d.path().join("t.db"), &MigrationRegistry::new()).unwrap());
+        let folder = repo.path().to_string_lossy().into_owned();
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO projects (id, kind, name, path, created_at) VALUES ('p', 'folder', 'P', ?1, 1)",
+                [&folder],
+            )?;
+            tx.execute(
+                "INSERT INTO chats (id, project_id, created_at, updated_at) VALUES ('c', 'p', 1, 1)",
+                [],
+            )
+        })
+        .unwrap();
+        let gate = Arc::new(RepoGate::new(d.path(), None));
+        let mut services = Services::new();
+        services.insert(Arc::new(st));
+        services.insert(Arc::new(McpStatusStore::default()));
+        services.insert(Arc::new(ServicesCell::default()));
+        services.insert(Arc::new(helm_hosttools::McpServerFilterGate(Arc::new(
+            NoFilter,
+        ))));
+        services.insert(db.clone());
+        services.insert(gate.clone());
+
+        // Never launched, or held back by the gate: the copy never starts, so nothing is said.
+        assert_eq!(problems(&services, "c"), []);
+        assert!(gate.for_launch(repo.path(), true).disabled.contains(&"bb".to_owned()));
+        assert_eq!(problems(&services, "c"), []);
+        // Let through: a warning that names the file, the entry and the pinned release.
+        let seen = gate.seen().into_iter().find(|s| s.name == "bb").unwrap();
+        gate.approve(&seen.file, &seen.name, &seen.hash).unwrap();
+        let out = problems(&services, "c");
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].state, ServerState::Warning);
+        assert!(
+            out[0].reason.contains(".mcp.json") && out[0].reason.contains("\"bb\"") && out[0].reason.contains("0.7.0"),
+            "{}",
+            out[0].reason
+        );
+        // Claude Code's own servers off for chats: the copy never starts either.
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO preferences (key, value) VALUES (?1, 'false')",
+                [crate::repo_gate::NATIVE_PREF],
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(problems(&services, "c"), []);
     }
 
     #[test]
