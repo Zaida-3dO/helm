@@ -112,6 +112,14 @@ impl Budget {
         q.push_back(now);
         true
     }
+
+    /// Give back the send taken at `at`: it never went, so it does not count against the hour.
+    pub fn give_back(&self, at: i64) {
+        let mut q = self.q.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(i) = q.iter().rposition(|t| *t == at) {
+            q.remove(i);
+        }
+    }
 }
 
 /// Chats' straight-to-phone sends ([`MAX_PER_HOUR`]), the switch-off path.
@@ -553,7 +561,10 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             Some((path.clone(), kind, size, b64))
         }
     };
-    if !BUDGET.take(helm_core::now_ms()) {
+    // The hour's slot is given back whenever nothing went: only a send that reached Telegram,
+    // or may have, counts.
+    let taken_at = helm_core::now_ms();
+    if !BUDGET.take(taken_at) {
         return Err(ToolError::refused(format!(
             "{MAX_PER_HOUR} Telegram messages were already sent in the last hour, so this one was not."
         )));
@@ -567,6 +578,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     let Some((path, kind, size, b64)) = hand else {
         // Text only: exactly the path it has always taken.
         if !line.telegram_notify(&ch.person, &compose(&title, text)) {
+            BUDGET.give_back(taken_at);
             return Err(ToolError::refused(
                 "Helm's line to the hub dropped, so nothing was sent.",
             ));
@@ -604,12 +616,17 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         // The line was already down when the frame went to be sent: nothing crossed at all, so
         // this is a plain refusal — as in [`crate::tg_groups`] — not "sent but undelivered".
         Err(e) if e == "Helm is not connected to the hub." => {
+            BUDGET.give_back(taken_at);
             return Err(ToolError::refused(format!(
                 "Helm's line to the hub dropped before the file reached it, so {name} was never sent (Settings → Hub)."
             )))
         }
-        // The hub refused, in its own words and with no token in them.
-        Err(e) => return Ok(json!({ "sent": true, "delivered": false, "error": e })),
+        // The hub refused (busy, no linked account, too large, Telegram said no), in its own
+        // words and with no token in them: nothing went, so nothing is spent.
+        Err(e) => {
+            BUDGET.give_back(taken_at);
+            return Ok(json!({ "sent": false, "delivered": false, "error": e }));
+        }
     };
     let mut out = json!({ "sent": true, "delivered": delivered });
     // What the chat should know beyond "sent": that a file send skipped its person's queue when
@@ -1475,6 +1492,9 @@ mod tests {
                 assert!(b.take(i as i64), "cap {cap}: send {}", i + 1);
             }
             assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
+            b.give_back(cap as i64 - 1);
+            assert!(b.take(HOUR_MS - 1), "cap {cap}: a send given back frees its slot");
+            assert!(!b.take(HOUR_MS - 1), "cap {cap}: and only that one");
             assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
         }
     }
