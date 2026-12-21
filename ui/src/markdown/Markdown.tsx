@@ -31,6 +31,11 @@ export interface MarkdownProps {
    * link. Embedded notes render one level deep.
    */
   resolveEmbed?: (target: LinkTarget) => Promise<string | null>;
+  /**
+   * Called with the rendered root after each HTML commit (worker-rendered long text included), for a
+   * caller that marks words in the text. Pass a stable function: it runs again when it changes.
+   */
+  decorate?: (root: HTMLElement) => void;
   className?: string;
 }
 
@@ -340,6 +345,7 @@ export function Markdown({
   mentionRepo,
   onLink,
   resolveEmbed,
+  decorate,
   className,
 }: MarkdownProps) {
   // A text that is streaming when it mounts is rendered incrementally for the life of this
@@ -365,6 +371,10 @@ export function Markdown({
       cancelled = true;
     };
   }, [html, interactive, resolveEmbed, incremental]);
+
+  useLayoutEffect(() => {
+    if (decorate && ref.current && !incremental) decorate(ref.current);
+  }, [html, decorate, incremental]);
 
   const linkFor = (event: MouseEvent<HTMLElement>): LinkTarget | null => linkFromClick(event);
 
