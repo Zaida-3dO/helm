@@ -78,6 +78,30 @@ fn pieces_that_must_stay_are_taken_out_and_put_back() {
             vec![],
         ),
         (
+            "a Windows path goes on through a folder name with a space",
+            "Open C:\\Program Files\\Helm\\helm.exe or D:\\x\\y.txt now",
+            "Open ⟦1⟧ or ⟦2⟧ now",
+            vec!["C:\\Program Files\\Helm\\helm.exe", "D:\\x\\y.txt"],
+        ),
+        (
+            "a relative backslash path, without the full stop after it",
+            "Edit host\\crates\\spanish\\src\\lib.rs.",
+            "Edit ⟦1⟧.",
+            vec!["host\\crates\\spanish\\src\\lib.rs"],
+        ),
+        (
+            "two plain names joined by a slash are a path",
+            "See host/crates and src/tests first.",
+            "See ⟦1⟧ and ⟦2⟧ first.",
+            vec!["host/crates", "src/tests"],
+        ),
+        (
+            "everyday words joined by a slash stay prose",
+            "He/she said yes/no, and s/he agreed.",
+            "He/she said yes/no, and s/he agreed.",
+            vec![],
+        ),
+        (
             "file names with a known extension, not the full stop after",
             "Open Cargo.toml and README.md.",
             "Open ⟦1⟧ and ⟦2⟧.",
@@ -942,6 +966,11 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     assert!(w.wait());
     let before = w.script.calls().len();
     assert_eq!(w.script.asked("BROKEN"), 2);
+    // The second try was told the placeholders were the trouble.
+    let retry = w.script.calls().into_iter().rev().find(|j| {
+        j["text"].as_str().is_some_and(|t| t.contains("BROKEN")) && j.get("feedback").is_some()
+    });
+    assert_eq!(retry.unwrap()["feedback"]["placeholders"], true);
     let lost = w.render(broken, opts);
     assert_eq!(lost.state, EsRenderState::Failed);
     assert!(lost.spanish.is_none() && lost.reason.is_some());

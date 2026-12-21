@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::{Condvar, Mutex};
 
-/// The most jobs that wait; past it the oldest one that is not a selection is dropped.
+/// The most jobs that wait; past it the least wanted is dropped (see [`Queue::push`]).
 pub const MAX_WAITING: usize = 30;
 
 /// How wanted a job is, most first.
@@ -96,13 +96,16 @@ impl<J: Job> Queue<J> {
             job,
         });
         let mut pushed = Pushed::Queued;
+        // A full line drops the least wanted job, the oldest among equals: a newer rendering of
+        // a message that has one first, then a reply, then the reader's own message. Never a
+        // selection, and never a phone message: nothing on screen would ask for either again.
         if g.waiting.len() > MAX_WAITING {
             let drop = g
                 .waiting
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.class != Class::Span)
-                .min_by_key(|(_, e)| e.seq)
+                .filter(|(_, e)| !matches!(e.class, Class::Span | Class::Phone))
+                .max_by_key(|(_, e)| (e.class, std::cmp::Reverse(e.seq)))
                 .map(|(i, _)| i);
             if let Some(i) = drop {
                 let gone = g.waiting.remove(i);
@@ -194,16 +197,22 @@ mod tests {
         assert!(matches!(put(&q, Class::Own, "k", "c"), Pushed::Queued));
         q.done("k");
 
-        // A full line drops its oldest job that is not a selection, never a selection.
+        // A full line drops the least wanted job, the oldest among equals: a newer rendering
+        // before a reply, a reply before the reader's own, never a selection or a phone message.
         let q = Queue::new();
         put(&q, Class::Span, "span", "s");
-        for i in 0..MAX_WAITING - 1 {
+        put(&q, Class::Phone, "phone", "p");
+        put(&q, Class::Own, "own", "o");
+        for i in 0..MAX_WAITING - 4 {
             put(&q, Class::Reply, &format!("k{i}"), "r");
         }
-        assert!(matches!(
-            put(&q, Class::Reply, "late", "r"),
-            Pushed::Displaced(k, _) if k == "k0"
-        ));
-        assert!(q.has("span") && q.has("late") && !q.has("k0"));
+        put(&q, Class::Rerender, "again", "x");
+        let gone = |p: Pushed<Tag>| match p {
+            Pushed::Displaced(k, _) => k,
+            _ => String::new(),
+        };
+        assert_eq!(gone(put(&q, Class::Reply, "late", "r")), "again");
+        assert_eq!(gone(put(&q, Class::Reply, "later", "r")), "k0");
+        assert!(q.has("span") && q.has("phone") && q.has("own") && q.has("late"));
     }
 }

@@ -1180,7 +1180,16 @@ impl Renderer {
             if verdict.passed || pieces.len() > 1 || round == 1 {
                 break;
             }
-            feedback = (!hard.is_empty()).then(|| json!({ "hard": hard, "knownPct": known_pct }));
+            // The second try is told what went wrong: the words that were too hard, and whether
+            // a placeholder was lost or changed (or markup added), so it is not asked the same.
+            let broken = !verdict.placeholders_ok;
+            feedback = (!hard.is_empty() || broken).then(|| {
+                let mut f = json!({ "hard": hard, "knownPct": known_pct });
+                if broken {
+                    f["placeholders"] = json!(true);
+                }
+                f
+            });
         }
         let verdicts: Vec<Verdict> = attempts.iter().map(|(v, _)| *v).collect();
         let Some(i) = check::choose(&verdicts) else {

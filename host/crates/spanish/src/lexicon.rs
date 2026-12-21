@@ -417,6 +417,18 @@ impl Lexicon {
     }
 }
 
+/// Whether a word is one of the most common English words, without loading the word list.
+pub fn common_english(word: &str) -> bool {
+    static SET: std::sync::OnceLock<HashSet<String>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        ENGLISH_COMMON
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect()
+    })
+    .contains(&word.to_lowercase())
+}
+
 /// The starter words: one dictionary form per line.
 pub fn basics() -> Vec<&'static str> {
     BASICS

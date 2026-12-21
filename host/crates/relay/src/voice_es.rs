@@ -21,8 +21,12 @@ const MAX_FRAME_BYTES: usize = 60 * 1024;
 /// The layer's way to the phone: the relay line.
 pub struct LineEs(pub Arc<LineHandle>);
 
-/// `frame` with its glossed words cut from the end until it fits the hub's limit. Words are
-/// underlined and glossed for the reader; the text always goes whole.
+/// `frame` with its glossed words cut from the end until it fits the hub's limit, measured as
+/// it is sent (escaped). Words are underlined and glossed for the reader; the text goes whole or
+/// not at all: a Spanish text too long for one frame even without its words goes as an empty
+/// one marked `tooLong`, which the phone reads as "no Spanish for this message" and keeps the
+/// English. Otherwise the hub would drop the frame after it was counted as delivered, and it
+/// would never be sent again.
 fn fitted(frame: &Value) -> Value {
     let mut frame = frame.clone();
     while frame.to_string().len() > MAX_FRAME_BYTES {
@@ -32,6 +36,14 @@ fn fitted(frame: &Value) -> Value {
                 words.truncate(keep);
             }
             _ => break,
+        }
+    }
+    if frame.to_string().len() > MAX_FRAME_BYTES {
+        if let Some(o) = frame.as_object_mut() {
+            o.insert("spanish".into(), Value::String(String::new()));
+            o.insert("words".into(), Value::Array(Vec::new()));
+            o.insert("fixes".into(), Value::Array(Vec::new()));
+            o.insert("tooLong".into(), Value::Bool(true));
         }
     }
     frame
@@ -104,5 +116,16 @@ mod tests {
         assert_eq!(cut["version"], 3);
         assert!(!cut["words"].as_array().unwrap().is_empty());
         assert!(cut["words"].as_array().unwrap().len() < 400);
+        assert!(cut.get("tooLong").is_none());
+
+        // Text that is too long on its own (escaping counts: quotes double in size) goes as no
+        // Spanish at all, marked, never cut or dropped.
+        let huge = json!({"mode": "full", "spanish": "\"".repeat(40_000), "words": [], "version": 4});
+        let none = fitted(&huge);
+        assert!(none.to_string().len() <= MAX_FRAME_BYTES);
+        assert_eq!(
+            (&none["spanish"], &none["tooLong"], &none["version"]),
+            (&json!(""), &json!(true), &json!(4))
+        );
     }
 }

@@ -510,7 +510,20 @@ fn rule_windows_paths(t: &Text) -> Found {
             && matches!(t.cs[i + 2], '\\' | '/')
             && t.boundary_before(i)
         {
-            let end = trim_url_end(t, i, run_to_space(t, i));
+            let mut end = run_to_space(t, i);
+            // A folder with a space in its name (`C:\Program Files\Helm`): a backslash path goes
+            // on through a space while the next word still has a backslash in it.
+            if t.cs[i + 2] == '\\' {
+                while t.at(end) == Some(' ') {
+                    let next = run_to_space(t, end + 1);
+                    if next > end + 1 && t.cs[end + 1..next].contains(&'\\') {
+                        end = next;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            let end = trim_url_end(t, i, end);
             if end > i + 3 {
                 out.push((i, end));
                 i = end;
@@ -518,6 +531,42 @@ fn rule_windows_paths(t: &Text) -> Found {
             }
         }
         i += 1;
+    }
+    out
+}
+
+/// A relative Windows path (`host\crates\spanish\src\lib.rs`): two or more names of letters,
+/// digits, `.`, `_` and `-` joined by single backslashes, without the full stop after it.
+fn rule_backslash_paths(t: &Text) -> Found {
+    let name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-');
+    let mut out = Vec::new();
+    let n = t.cs.len();
+    let mut i = 0;
+    while i < n {
+        if !name(t.cs[i]) || !t.boundary_before(i) || t.before(i) == Some('\\') {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        let mut parts = 1;
+        while j < n {
+            if name(t.cs[j]) {
+                j += 1;
+            } else if t.cs[j] == '\\' && t.at(j + 1).is_some_and(name) {
+                parts += 1;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let mut end = j;
+        while end > i && t.cs[end - 1] == '.' {
+            end -= 1;
+        }
+        if parts >= 2 && t.at(j) != Some('\\') {
+            out.push((i, end));
+        }
+        i = j.max(i + 1);
     }
     out
 }
@@ -610,6 +659,21 @@ fn looks_like_slash_path(token: &str) -> bool {
         || first
             .chars()
             .any(|c| matches!(c, '.' | '_' | '-') || c.is_ascii_digit())
+        // Two plain names (`host/crates`, `src/tests`) are a path unless both read as everyday
+        // English, as in `and/or`, `he/she` or `yes/no`.
+        || (named.len() == 2 && !named.iter().all(|s| prose_word(s)))
+}
+
+/// Words that are joined by a slash in ordinary prose: the most common English words, a few that
+/// pair up often, and single letters (`s/he`, `w/o`).
+fn prose_word(s: &str) -> bool {
+    const PAIRED: [&str; 10] = [
+        "true", "false", "read", "write", "input", "output", "either", "female", "male", "plus",
+    ];
+    let w = s.to_lowercase();
+    w.chars().count() == 1
+        || PAIRED.contains(&w.as_str())
+        || crate::lexicon::common_english(&w)
 }
 
 fn rule_slash_paths(t: &Text) -> Found {
@@ -956,6 +1020,7 @@ pub fn protect(src: &str) -> Protected {
     w.apply(SpanKind::Inline, &|t, _| rule_bare_urls(t));
     w.apply(SpanKind::Inline, &|t, _| rule_emails(t));
     w.apply(SpanKind::Inline, &|t, _| rule_windows_paths(t));
+    w.apply(SpanKind::Inline, &|t, _| rule_backslash_paths(t));
     w.apply(SpanKind::Inline, &|t, _| rule_uuids(t));
     w.apply(SpanKind::Inline, &|t, _| rule_slash_paths(t));
     w.apply(SpanKind::Inline, &|t, _| rule_file_names(t));

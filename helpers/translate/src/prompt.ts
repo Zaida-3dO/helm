@@ -26,6 +26,8 @@ export interface Pitch {
 export interface Feedback {
   hard: string[];
   knownPct: number;
+  /** The last version lost, repeated or changed a placeholder, or added markup of its own. */
+  placeholders?: boolean;
 }
 
 export type RenderMode = "full" | "summary" | "own";
@@ -79,9 +81,16 @@ export function renderPrompt(job: PromptJob, strict: boolean): string {
   }
   if (job.feedback) {
     const f = job.feedback;
-    parts.push(
-      `Your last version used too many hard words: ${f.hard.join(", ")}. Only ${f.knownPct}% were known; aim for ${pitch.coveragePct}%. Rewrite it with simpler words from KNOWN WORDS.`,
-    );
+    if (f.placeholders) {
+      parts.push(
+        "Your last version lost, repeated or changed a placeholder, or added a link or code of its own. Keep every placeholder such as ⟦1⟧ exactly once and exactly as written, and add no links, addresses, HTML or code.",
+      );
+    }
+    if (f.hard.length > 0) {
+      parts.push(
+        `Your last version used too many hard words: ${f.hard.join(", ")}. Only ${f.knownPct}% were known; aim for ${pitch.coveragePct}%. Rewrite it with simpler words from KNOWN WORDS.`,
+      );
+    }
   }
   parts.push(`<message>\n${job.text}\n</message>`);
   if (strict) parts.push("Answer only in the form asked: <es>the Spanish</es> then <words>…</words>. No other text.");

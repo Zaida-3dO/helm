@@ -126,6 +126,10 @@ test("the prompts carry the pitch, the placeholder rule and the feedback line", 
   const again = renderPrompt({ mode: "full", text: "Hi", ...PITCH, feedback: { hard: ["compilar", "fusionar"], knownPct: 88 } }, true);
   assert.match(again, /Your last version used too many hard words: compilar, fusionar\. Only 88% were known; aim for 95%\./);
   assert.match(again, /Answer only in the form asked/);
+  assert.ok(!again.includes("placeholder, or added"));
+  const lost = renderPrompt({ mode: "full", text: "Hi ⟦1⟧", ...PITCH, feedback: { hard: [], knownPct: 97, placeholders: true } }, false);
+  assert.match(lost, /Your last version lost, repeated or changed a placeholder/);
+  assert.ok(!lost.includes("too many hard words"));
 
   assert.match(renderPrompt({ mode: "own", text: "Hi", ...PITCH }, false), /The learner wrote this in English/);
   assert.match(renderPrompt({ mode: "summary", text: "Hi", ...PITCH }, false), /2 to 5 sentences/);
