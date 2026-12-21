@@ -1085,7 +1085,10 @@ impl Person {
     fn es(&mut self, id: String, rendering: Value, now: i64) {
         self.outbox
             .retain(|e| !(e.frame["type"] == "es" && e.frame["id"] == id.as_str()));
-        self.keep(json!({ "type": "es", "id": id, "rendering": rendering }), now);
+        self.keep(
+            json!({ "type": "es", "id": id, "rendering": rendering }),
+            now,
+        );
     }
 
     /// Whether the phone should show Spanish now. Only the latest matters, so it replaces the

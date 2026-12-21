@@ -1003,20 +1003,21 @@ impl Line {
                 }
                 _ => false,
             },
-            Some("voice_es_state") => match (Lane::of(&v), v.get("active").and_then(Value::as_bool))
-            {
-                (Lane::Phone, Some(active)) => self
-                    .upstream
-                    .send((
-                        claimed,
-                        Upstream::VoiceEsState {
-                            active,
-                            until: v.get("until").and_then(Value::as_i64),
-                        },
-                    ))
-                    .is_ok(),
-                _ => false,
-            },
+            Some("voice_es_state") => {
+                match (Lane::of(&v), v.get("active").and_then(Value::as_bool)) {
+                    (Lane::Phone, Some(active)) => self
+                        .upstream
+                        .send((
+                            claimed,
+                            Upstream::VoiceEsState {
+                                active,
+                                until: v.get("until").and_then(Value::as_i64),
+                            },
+                        ))
+                        .is_ok(),
+                    _ => false,
+                }
+            }
             Some("voice_es_span") => {
                 let cut = |k: &str| {
                     s(k).map(|t| t.chars().take(MAX_ES_SPAN_CHARS).collect::<String>())
@@ -1726,6 +1727,72 @@ mod tests {
         assert!(Upstream::SpeakerAck(String::new()).is_speaker());
         assert!(!Upstream::SpeakerAck(String::new()).is_voice());
         assert!(!Upstream::VoiceAck(String::new()).is_speaker());
+    }
+
+    #[tokio::test]
+    async fn the_spanish_frames_go_to_the_voice_bridge_for_the_person_they_name() {
+        let (line, mut up) = Line::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let gen = line.attach(tx);
+        let rendering = json!({"mode": "full", "spanish": "Hola."});
+        for ok in [
+            json!({"type": "voice_es", "id": "reply-0001", "rendering": rendering,
+                   "personId": "4"}),
+            json!({"type": "voice_es_state", "active": true, "until": 9}),
+            json!({"type": "voice_es_state", "active": false, "until": null}),
+            json!({"type": "voice_es_span", "request": "q", "text": "the house"}),
+            json!({"type": "voice_es_span", "request": "q", "error": "No local model."}),
+        ] {
+            assert!(line.receive(gen, &ok.to_string()), "{ok}");
+        }
+        let (tag, first) = up.try_recv().unwrap();
+        assert_eq!(tag.as_deref(), Some("4"));
+        assert_eq!(
+            first,
+            Upstream::VoiceEs {
+                id: "reply-0001".into(),
+                rendering
+            }
+        );
+        assert_eq!(
+            up.try_recv().unwrap().1,
+            Upstream::VoiceEsState {
+                active: true,
+                until: Some(9)
+            }
+        );
+        assert_eq!(
+            up.try_recv().unwrap().1,
+            Upstream::VoiceEsState {
+                active: false,
+                until: None
+            }
+        );
+        assert_eq!(
+            up.try_recv().unwrap().1,
+            Upstream::VoiceEsSpan {
+                request: "q".into(),
+                text: Some("the house".into()),
+                error: None
+            }
+        );
+        let (_, last) = up.try_recv().unwrap();
+        assert!(last.is_voice() && last.takes_person() && !last.is_speaker());
+        // A rendering over 64 KiB, a short id, no rendering, a room speaker's lane, no `active`
+        // and an answer with neither text nor error are dropped.
+        let big = json!({"type": "voice_es", "id": "reply-0001",
+                         "rendering": {"spanish": "a".repeat(64 * 1024)}});
+        for bad in [
+            big,
+            json!({"type": "voice_es", "id": "x", "rendering": {}}),
+            json!({"type": "voice_es", "id": "reply-0001"}),
+            json!({"type": "voice_es", "id": "reply-0001", "rendering": {}, "lane": "speaker"}),
+            json!({"type": "voice_es_state"}),
+            json!({"type": "voice_es_span", "request": "q"}),
+        ] {
+            assert!(!line.receive(gen, &bad.to_string()), "{bad}");
+        }
+        assert!(up.try_recv().is_err(), "nothing malformed went upstream");
     }
 
     #[tokio::test]
