@@ -269,6 +269,21 @@ pub fn no_bot_answer(u: &Upstream) -> Value {
     }
 }
 
+/// The answer to a `tg_file` while the hub is already carrying its share of uploads: nothing was
+/// sent, and asking again shortly may well work. It carries the id like any other answer, so the
+/// waiting PC learns why now instead of timing out over frames it never accepted.
+pub fn file_busy_answer(u: &Upstream) -> Value {
+    let Upstream::TgFile { id, .. } = u else {
+        return json!({});
+    };
+    json!({
+        "type": "telegram_file_result",
+        "id": id.clone(),
+        "ok": false,
+        "error": "The hub is already sending other files; nothing was sent. Try again shortly.",
+    })
+}
+
 pub type ApiFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>>;
 
 /// One Bot API method call. The real one is [`HttpApi`]; tests use a recording fake.
@@ -281,9 +296,9 @@ pub trait TelegramApi: Send + Sync {
     /// so a recording test fake that only answers [`TelegramApi::call`] keeps working.
     fn upload<'a>(
         &'a self,
-        method: &'a str,
-        fields: &[(&'a str, &'a str)],
-        file: (&'a str, &'a str, Vec<u8>),
+        _method: &'a str,
+        _fields: &[(&'a str, &'a str)],
+        _file: (&'a str, &'a str, Vec<u8>),
     ) -> ApiFuture<'a> {
         Box::pin(async move {
             Err(ApiError {
@@ -2796,9 +2811,7 @@ impl Bridge {
         else {
             return json!({});
         };
-        let refused = |why: String| {
-            json!({ "type": "telegram_file_result", "id": id.clone(), "ok": false, "error": why })
-        };
+        let refused = |why: String| json!({ "type": "telegram_file_result", "id": id.clone(), "ok": false, "error": why });
         // The kind decides the method; anything outside this table was never meant to be sent.
         let method = match kind.as_str() {
             "photo" => "sendPhoto",
@@ -2819,12 +2832,13 @@ impl Bridge {
                 MAX_UPLOAD_BYTES
             ));
         }
-        // One message at a time on this chat, like every other send. A file only has somewhere
-        // to go once that account has written to the bot: its live chat is the reply target.
+        // One message at a time on this chat, like every other send. Without a linked Telegram
+        // account — none ever wrote in, and none is allowed — there is nowhere for a file to go.
         let _g = self.ops.lock().await;
         let Some(chat) = self.reply_chat() else {
             return refused(
-                "That account has never written to this bot, so there is no chat to send to."
+                "This hub has no linked Telegram account, so there is no chat that could receive \
+                 the file; nothing was sent."
                     .to_owned(),
             );
         };
@@ -2845,7 +2859,11 @@ impl Bridge {
             fields.push(("caption", caption.as_str()));
         }
         let size = bytes.len();
-        match self.api.upload(method, &fields, (name.as_str(), mime, bytes)).await {
+        match self
+            .api
+            .upload(method, &fields, (name.as_str(), mime, bytes))
+            .await
+        {
             Ok(_) => {
                 eprintln!("telegram: sent {name} ({size} bytes)");
                 json!({ "type": "telegram_file_result", "id": id.clone(), "ok": true })
@@ -3864,17 +3882,19 @@ fn scrub(text: String, token: &str) -> String {
 /// The `multipart/form-data` body of one upload: the plain fields first, then the file in a
 /// part named `part`. Same shape as the speech server's multipart (`stt.rs`); a file name never
 /// carries a quote or a line break that could bend the framing.
-fn upload_multipart(boundary: &str, parts: &[(&str, &str)], file: (&str, &str, &str, &[u8])) -> Vec<u8> {
+fn upload_multipart(
+    boundary: &str,
+    parts: &[(&str, &str)],
+    file: (&str, &str, &str, &[u8]),
+) -> Vec<u8> {
     let (part, name, mime, bytes) = file;
     let name = name.replace(['"', '\\', '\r', '\n'], "_");
     let mime = mime.replace(['\r', '\n'], "");
     let mut body = Vec::with_capacity(bytes.len() + 512);
     for (k, v) in parts {
         body.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
-            )
-            .as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                .as_bytes(),
         );
     }
     body.extend_from_slice(
@@ -3953,7 +3973,12 @@ impl HttpApi {
 
     /// One file upload on the blocking pool. Its agent is built for the wait (see
     /// [`UPLOAD_TIMEOUT`]), not for a long poll.
-    fn upload_blocking(url: &str, token: &str, boundary: &str, body: &[u8]) -> Result<Value, ApiError> {
+    fn upload_blocking(
+        url: &str,
+        token: &str,
+        boundary: &str,
+        body: &[u8],
+    ) -> Result<Value, ApiError> {
         let agent = agent_with(UPLOAD_TIMEOUT);
         let mut resp = agent
             .post(url)
@@ -4000,7 +4025,10 @@ impl TelegramApi for HttpApi {
         let url = format!("{}/bot{}/{}", self.base, self.token, method);
         // Telegram reads the file from a part named for the method without its `send`:
         // `sendPhoto` takes a `photo` part, `sendDocument` a `document`.
-        let part = method.strip_prefix("send").unwrap_or(method).to_ascii_lowercase();
+        let part = method
+            .strip_prefix("send")
+            .unwrap_or(method)
+            .to_ascii_lowercase();
         let boundary = format!("helm-hub-{}", uuid::Uuid::new_v4().simple());
         let body = upload_multipart(&boundary, fields, (&part, file.0, file.1, &file.2));
         let token = self.token.clone();
@@ -4108,11 +4136,22 @@ impl Voice for HttpVoice {
 mod tests {
     use super::*;
 
+    /// One upload the recorder saw: the method, its plain fields, and the file part's name, MIME
+    /// type and size in bytes.
+    #[derive(Debug)]
+    struct Uploaded {
+        method: String,
+        fields: Vec<(String, String)>,
+        name: String,
+        mime: String,
+        size: usize,
+    }
+
     /// A Bot API that records every `call` and every `upload`.
     #[derive(Default)]
     struct Recorder {
         calls: Mutex<Vec<String>>,
-        uploads: Mutex<Vec<(String, Vec<(String, String)>, String, String, usize)>>,
+        uploads: Mutex<Vec<Uploaded>>,
     }
 
     impl TelegramApi for Recorder {
@@ -4127,16 +4166,16 @@ mod tests {
             fields: &[(&'a str, &'a str)],
             file: (&'a str, &'a str, Vec<u8>),
         ) -> ApiFuture<'a> {
-            self.uploads.lock().unwrap().push((
-                method.to_owned(),
-                fields
+            self.uploads.lock().unwrap().push(Uploaded {
+                method: method.to_owned(),
+                fields: fields
                     .iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
-                file.0.to_owned(),
-                file.1.to_owned(),
-                file.2.len(),
-            ));
+                name: file.0.to_owned(),
+                mime: file.1.to_owned(),
+                size: file.2.len(),
+            });
             Box::pin(async { Ok(json!({ "message_id": 9 })) })
         }
     }
@@ -4155,15 +4194,21 @@ mod tests {
         }
     }
 
-    /// A bridge on the recorder, with a live chat to answer into when `chat` names one.
-    fn bridge(chat: Option<i64>) -> (Arc<Recorder>, Arc<Bridge>) {
+    /// A bridge on the recorder over one config, with a live chat to answer into when `chat`
+    /// names one.
+    fn bridge_on(cfg: &TelegramConfig, chat: Option<i64>) -> (Arc<Recorder>, Arc<Bridge>) {
         let api = Arc::new(Recorder::default());
         let (line, _rx) = Line::new();
-        let b = Arc::new(Bridge::new(api.clone(), Arc::new(line), &cfg()));
+        let b = Arc::new(Bridge::new(api.clone(), Arc::new(line), cfg));
         if let Some(chat) = chat {
             b.st().reply_chat = Some(chat);
         }
         (api, b)
+    }
+
+    /// The same on the standard test config.
+    fn bridge(chat: Option<i64>) -> (Arc<Recorder>, Arc<Bridge>) {
+        bridge_on(&cfg(), chat)
     }
 
     fn ask(id: &str, kind: &str, name: &str, mime: &str, caption: &str, data: &str) -> Upstream {
@@ -4194,12 +4239,15 @@ mod tests {
             assert_eq!(v["type"], "telegram_file_result", "{kind}: {v}");
             assert_eq!(v["ok"], json!(true), "{kind}: {v}");
             let ups = api.uploads.lock().unwrap();
-            let (m, fields, name, mime, size) = &ups[0];
-            assert_eq!(m, method);
+            let up = &ups[0];
+            assert_eq!(up.method, method);
             // The bytes arrived whole; the name is Telegram's, and no call ever went out.
-            assert_eq!((name.as_str(), mime.as_str(), *size), ("a name.png", "image/png", 5));
             assert_eq!(
-                *fields,
+                (up.name.as_str(), up.mime.as_str(), up.size),
+                ("a name.png", "image/png", 5)
+            );
+            assert_eq!(
+                up.fields,
                 [
                     ("chat_id".to_string(), "4242".to_string()),
                     ("caption".to_string(), "look".to_string())
@@ -4213,21 +4261,27 @@ mod tests {
     async fn the_caption_is_cut_and_empty_parts_are_left_out() {
         let (api, b) = bridge(Some(4242));
         // An empty caption puts no part in; an unknown type travels as a plain byte stream.
-        let v = b.answer_file(&ask("f1", "document", "x.bin", "", "", HELLO64)).await;
+        let v = b
+            .answer_file(&ask("f1", "document", "x.bin", "", "", HELLO64))
+            .await;
         assert_eq!(v["ok"], json!(true), "{v}");
         {
             let ups = api.uploads.lock().unwrap();
-            let (m, fields, name, mime, _) = &ups[0];
-            assert_eq!(m, "sendDocument");
-            assert_eq!((name.as_str(), mime.as_str()), ("x.bin", "application/octet-stream"));
-            assert_eq!(fields.len(), 1, "chat_id only: {fields:?}");
+            let up = &ups[0];
+            assert_eq!(up.method, "sendDocument");
+            assert_eq!(
+                (up.name.as_str(), up.mime.as_str()),
+                ("x.bin", "application/octet-stream")
+            );
+            assert_eq!(up.fields.len(), 1, "chat_id only: {:?}", up.fields);
         }
         // A caption past the Bot API's length is cut to it.
         let long = "c".repeat(2000);
-        b.answer_file(&ask("f2", "document", "y.txt", "", &long, HELLO64)).await;
+        b.answer_file(&ask("f2", "document", "y.txt", "", &long, HELLO64))
+            .await;
         let ups = api.uploads.lock().unwrap();
         let caption = &ups[1]
-            .1
+            .fields
             .iter()
             .find(|(k, _)| k == "caption")
             .expect("the long caption went as a part")
@@ -4239,9 +4293,15 @@ mod tests {
     async fn a_file_cannot_go_never_reaches_the_bot_api() {
         let (api, b) = bridge(Some(4242));
         for (label, up) in [
-            ("damaged base64", ask("f1", "document", "a.bin", "", "", "!!not base64!!")),
+            (
+                "damaged base64",
+                ask("f1", "document", "a.bin", "", "", "!!not base64!!"),
+            ),
             ("empty payload", ask("f2", "document", "a.bin", "", "", "")),
-            ("unknown kind", ask("f3", "sticker", "a.tgs", "", "", HELLO64)),
+            (
+                "unknown kind",
+                ask("f3", "sticker", "a.tgs", "", "", HELLO64),
+            ),
         ] {
             let v = b.answer_file(&up).await;
             assert_eq!(v["type"], "telegram_file_result", "{label}");
@@ -4249,18 +4309,40 @@ mod tests {
         }
         // A file past the upload cap is refused on its decoded size, before any call.
         let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_UPLOAD_BYTES + 1]);
-        let v = b.answer_file(&ask("f4", "document", "big.bin", "", "", &big)).await;
+        let v = b
+            .answer_file(&ask("f4", "document", "big.bin", "", "", &big))
+            .await;
         assert_eq!(v["ok"], json!(false), "{v}");
         assert!(api.calls.lock().unwrap().is_empty());
-        assert!(api.uploads.lock().unwrap().is_empty(), "no refusal reached the Bot API");
+        assert!(
+            api.uploads.lock().unwrap().is_empty(),
+            "no refusal reached the Bot API"
+        );
     }
 
+    /// A file has nowhere to go only when the hub has no linked account at all: with any allowed
+    /// id, `reply_chat` falls back to that account's private chat and the upload goes out (the
+    /// standard test config allows 42, so this bridge is built with an empty allow list).
     #[tokio::test]
-    async fn a_phone_that_never_wrote_here_has_no_chat_to_receive_a_file() {
-        let (api, b) = bridge(None);
-        let v = b.answer_file(&ask("f1", "photo", "p.png", "image/png", "", HELLO64)).await;
+    async fn a_hub_with_no_linked_account_has_no_chat_to_receive_a_file() {
+        let (api, b) = bridge_on(
+            &TelegramConfig {
+                allowed: vec![],
+                ..cfg()
+            },
+            None,
+        );
+        let v = b
+            .answer_file(&ask("f1", "photo", "p.png", "image/png", "", HELLO64))
+            .await;
         assert_eq!(v["ok"], json!(false), "{v}");
-        assert!(v["error"].as_str().unwrap().contains("never written"), "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("no linked Telegram account"),
+            "{v}"
+        );
         assert!(api.uploads.lock().unwrap().is_empty());
     }
 
@@ -4269,14 +4351,22 @@ mod tests {
         let (api, b) = bridge(Some(4242));
         // A bot with one bridge answers for that bridge's person.
         let tel = Telegram::single(b.clone());
-        let v = tel.answer_file(0, &ask("f1", "photo", "p.png", "", "", HELLO64)).await;
+        let v = tel
+            .answer_file(0, &ask("f1", "photo", "p.png", "", "", HELLO64))
+            .await;
         assert_eq!(v["ok"], json!(true), "{v}");
         assert_eq!(api.uploads.lock().unwrap().len(), 1);
         // Another person has no bridge: answered with why, not with a wait.
-        let v = tel.answer_file(99, &ask("f2", "photo", "p.png", "", "", HELLO64)).await;
+        let v = tel
+            .answer_file(99, &ask("f2", "photo", "p.png", "", "", HELLO64))
+            .await;
         assert_eq!(v["type"], "telegram_file_result");
         assert_eq!(v["ok"], json!(false), "{v}");
-        assert_eq!(api.uploads.lock().unwrap().len(), 1, "the unlinked person sent nothing");
+        assert_eq!(
+            api.uploads.lock().unwrap().len(),
+            1,
+            "the unlinked person sent nothing"
+        );
     }
 
     #[test]

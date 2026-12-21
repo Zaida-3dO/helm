@@ -394,7 +394,12 @@ pub fn valid_ask_id(id: &str) -> bool {
 /// a file with no name is not sent.
 fn file_name(name: &str) -> Option<String> {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
-    let clean = base.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+    let clean = base
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect::<String>();
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -1147,18 +1152,19 @@ impl Line {
                         && matches!(kind.as_str(), "photo" | "video" | "document")
                         && looks_base64(&data) =>
                 {
-                    self.upstream.send((
-                        claimed,
-                        Upstream::TgFile {
-                            id: id.clone(),
-                            kind,
-                            name,
-                            media_type: s("mediaType").unwrap_or_default(),
-                            caption: s("caption").unwrap_or_default(),
-                            data,
-                        },
-                    ))
-                    .is_ok()
+                    self.upstream
+                        .send((
+                            claimed,
+                            Upstream::TgFile {
+                                id: id.clone(),
+                                kind,
+                                name,
+                                media_type: s("mediaType").unwrap_or_default(),
+                                caption: s("caption").unwrap_or_default(),
+                                data,
+                            },
+                        ))
+                        .is_ok()
                 }
                 _ => false,
             },
@@ -1634,28 +1640,44 @@ mod tests {
             gen,
             &json!({"type": "tg_file", "id": "f8", "kind": "document",
                     "name": format!("{long_name}.pdf"), "data": "aGk="})
-                .to_string()
+            .to_string()
         ));
         let Upstream::TgFile { name, .. } = up.try_recv().unwrap().1 else {
             panic!("the long-named file did not come up");
         };
-        assert_eq!(name.chars().count(), 200, "cut to the cap, not dropped: {name}");
+        assert_eq!(
+            name.chars().count(),
+            200,
+            "cut to the cap, not dropped: {name}"
+        );
 
         // The size rules. Past the ordinary ceiling only a `tg_file` gets through: another type
         // that large is still refused exactly as before, a file frame of that size comes up, and
-        // one past even the file ceiling is refused whole.
-        let pad = "x".repeat(MAX_FRAME);
+        // one past even the file ceiling is refused whole. The oversized non-file frame is well
+        // formed and would otherwise be accepted (a plain notify with long text), so the refusal
+        // proves the size guard itself, not the JSON parse.
+        let pad = "x".repeat(MAX_FRAME + 8);
         assert!(
-            !line.receive(gen, &format!(r#"{{"type":"voice_ack","id":"{pad}""#)),
+            !line.receive(
+                gen,
+                &json!({"type": "telegram_notify", "text": pad}).to_string()
+            ),
             "another frame type over MAX_FRAME is still refused"
         );
+        assert!(
+            up.try_recv().is_err(),
+            "the oversized notify never went upstream"
+        );
         let mid = "A".repeat(5 * 1024 * 1024);
-        assert!(line.receive(
-            gen,
-            &json!({"type": "tg_file", "id": "f9", "kind": "document",
+        assert!(
+            line.receive(
+                gen,
+                &json!({"type": "tg_file", "id": "f9", "kind": "document",
                     "name": "mid.bin", "data": mid})
                 .to_string()
-        ), "a file frame past MAX_FRAME is accepted");
+            ),
+            "a file frame past MAX_FRAME is accepted"
+        );
         assert!(up.try_recv().is_ok());
         let huge = "A".repeat(MAX_FILE_FRAME);
         assert!(
@@ -1663,7 +1685,7 @@ mod tests {
                 gen,
                 &json!({"type": "tg_file", "id": "f10", "kind": "document",
                         "name": "huge.bin", "data": huge})
-                    .to_string()
+                .to_string()
             ),
             "a file frame past the file ceiling is refused whole"
         );
