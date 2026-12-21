@@ -586,6 +586,7 @@ token: 401 with `WWW-Authenticate: Bearer`. A token of another scope: 403. Error
 |---|---|
 | `POST /voice/turn?turn=<id>&mode=conversation\|chat[&continues=<id>][&urgency=quick\|deep]` | A new turn. The body is `audio/ogg` (Opus), `audio/wav` (16 kHz mono) or `application/json` `{"text": "..."}` (1-8000 characters, no speech-to-text). `urgency` picks the lane this turn asks Helm to answer in: `quick` for the small model, `deep` for the big one; leaving it out means deep, and any other value is 400. The hub only passes it down to Helm. The `turn` id is the phone's own (8-64 of `A-Za-z0-9_-`), so a retry is safe. `202 {"ok", "turn", "already": false, "helm": "online"\|"offline", "queued": true}` (and `"pc"` while Helm is offline, see "Starting and waking the PC"); the same id again `200 {"ok", "turn", "already": true, "state"}` (a turn that ended `failed` or `expired` is accepted again). 400 for a bad id, mode, empty or too-long text, an unknown `continues`, or an `urgency` that is neither `quick` nor `deep`; 413 for a body over 8 MiB or a recording over 130 s; 415 for another type; 429 when the queue is full ("Helm is offline and the queue is full, so this wasn't kept." while Helm is offline, "Too many turns are waiting; try again in a moment." while it is online but has not taken them yet) or the hub holds too many recordings; 503 for audio with no speech-to-text. Only this route lifts the 4 MiB request limit, to 8 MiB; a larger upload is read to its end and thrown away so the phone gets its 413 |
 | `POST /voice/heard` | `{"reports": [{"reply", "state": "all"\|"partial"\|"none", "sentence"?, "charOffset"?, "replay"?, "at"?}]}`, 1-50 reports, at most 64 KiB (413 over). The latest report per reply is kept (at most 200 are held) and forwarded to Helm as `voice_heard` when a line is up. `200 {"ok", "forwarded": n}` |
+| `POST /voice/es` | What the reader did with Spanish messages, and a selection to translate: `{"events"?: [{"id", "seen", "taps": [lemma], "spans": [text], "at"}], "translate"?: {"request", "text", "to": "en"\|"es"}}`. At least one part; at most 50 events, each naming a message by its reply or turn id (8-64 of `A-Za-z0-9_-`), at most 100 taps and 20 selections each (more are cut); `request` is 1-64 of `A-Za-z0-9_-` and `text` 1-2000 characters. The hub passes them to Helm as `voice_es_events` and `voice_es_translate` and keeps nothing. `202 {"ok", "forwarded": n}` (events plus one for a selection); `409 {"error", "pc"}` while Helm is offline (the phone keeps its events and tries again); `400` for any other body; `413` over 64 KiB |
 | `GET /voice/status` | `200 {"ok", "helm": "online"\|"offline", "version": 1, "stt": true\|false, "urgency": true}`, and `"pc"` while Helm is offline. The `urgency` says this hub takes the lane choice on each turn: a phone shows the quick/deep switch only when it sees it (an older hub has no such field). Proves the address and token work; never touches speech-to-text |
 | `POST /voice/fresh` | Tell Helm to start a new voice conversation: `202 {"ok": true}`, or `409 {"error", "pc"}` when Helm is offline (it is not queued) |
 | `POST /voice/pc` | `{"action": "start"\|"wake"}`: ask the hub to start Helm on the PC, or wake the PC. `202 {"ok", "pc"}`, `409` when it cannot be done, `429` when it was asked a moment ago (see "Starting and waking the PC") |
@@ -619,9 +620,24 @@ oldest attachment bytes of the person whose reply went over go first, and the at
 `dropped`) until every phone of the person has acknowledged them or the outbox time passes. An
 attachment Helm sends before its reply is held for 60 s waiting for it (at most 6 MiB of them for
 the whole hub). Helm's frames are in the table in `src/relay.rs` (`voice`, `voice_stop`,
-`voice_heard`, `voice_presence`, `voice_fresh` down; `voice_ack`, `voice_status`,
-`voice_attachment`, `voice_final`, `voice_notify` up). The relay line accepts frames up to 4 MiB,
+`voice_heard`, `voice_presence`, `voice_fresh`, `voice_es_events`, `voice_es_translate` down;
+`voice_ack`, `voice_status`,
+`voice_attachment`, `voice_final`, `voice_notify`, `voice_es`, `voice_es_state`, `voice_es_span`
+up). The relay line accepts frames up to 4 MiB,
 so one picture of 1 MiB fits easily.
+
+**The Spanish view.** A phone may show a message in Spanish that Helm made for it. Helm sends three
+more frames up the line, each kept in the outbox like a reply (same `seq`, ack and expiry) and sent
+to the phone as it is, with `seq` added: `voice_es {id, rendering}` becomes `es {seq, id, rendering}`
+(`id` is the reply or turn id of the message it renders, `rendering` an object of at most 64 KiB in
+all; a newer one for the same `id` replaces the older that is still waiting); `voice_es_state
+{active, until}` becomes `es_state {seq, active, until}` (whether the phone should show Spanish now
+and until when, in ms or null; only the latest is kept); `voice_es_span {request, text | error}`
+becomes `es_span {seq, request, text?, error?}` (the answer to a selection the phone asked for,
+at most 8000 characters). A frame with a bad id, no rendering, no `active`, or neither text nor
+error is dropped, and so is one marked for a room speaker. The hub never reads a rendering. A phone
+that does not know the types drops them; with `HUB_VOICE=off` the hub drops them like the other
+voice frames.
 
 **Upgrading:** install the matching Helm on the PC first, then redeploy the hub; an older Helm
 ignores the voice frames and never acknowledges a turn. Put the `voice` token in the phone's

@@ -2308,6 +2308,7 @@ dependencies = [
  "helm-platform",
  "helm-profiles",
  "helm-skills",
+ "helm-spanish",
  "helm-updates",
  "helm-workers",
  "log",

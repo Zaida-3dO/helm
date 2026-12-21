@@ -2918,6 +2918,9 @@ impl Bridge {
             | Upstream::VoiceAttachment(_)
             | Upstream::VoiceFinal(_)
             | Upstream::VoiceNotify(_)
+            | Upstream::VoiceEs { .. }
+            | Upstream::VoiceEsState { .. }
+            | Upstream::VoiceEsSpan { .. }
             | Upstream::SpeakerAck(_)
             | Upstream::SpeakerStatus { .. }
             | Upstream::SpeakerFinal(_)

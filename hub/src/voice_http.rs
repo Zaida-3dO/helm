@@ -1,7 +1,7 @@
 //! The phone's side of the voice line: the HTTP routes and the live socket.
 //!
-//! `POST /voice/turn`, `POST /voice/heard`, `GET /voice/status`, `POST /voice/fresh`,
-//! `POST /voice/pc` and the WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
+//! `POST /voice/turn`, `POST /voice/heard`, `POST /voice/es`, `GET /voice/status`,
+//! `POST /voice/fresh`, `POST /voice/pc` and the WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
 //! token's person. The state and the rules live in `voice.rs` ([`VoiceBridge`]); this file reads
 //! requests, answers with the statuses the protocol names, and runs the socket loop (the hello,
 //! the pings and the silence timeout). The protocol is described in `hub/README.md` (The voice
@@ -13,7 +13,7 @@ use crate::relay::Channel;
 use crate::server::{client_of, refused, unauthorized, AppState, REVALIDATE_EVERY};
 use crate::telegram::now_ms;
 use crate::voice::{
-    self, Begin, Hello, Mode, NewTurn, Out, PhoneFrame, Reject, Report, VoiceBridge,
+    self, Begin, EsPost, Hello, Mode, NewTurn, Out, PhoneFrame, Reject, Report, VoiceBridge,
 };
 use axum::body::{Body, HttpBody};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -32,6 +32,8 @@ pub const MAX_TURN_BODY: usize = 8 * 1024 * 1024;
 pub const MAX_TYPED_BODY: usize = 64 * 1024;
 /// A batch of heard reports.
 pub const MAX_HEARD_BODY: usize = 64 * 1024;
+/// A `POST /voice/es` body: up to 50 messages' events and one selection.
+pub const MAX_ES_BODY: usize = 64 * 1024;
 /// A `POST /voice/pc` body is one small object.
 pub const MAX_PC_BODY: usize = 1024;
 /// A body over its limit is still read this far past it and thrown away, so the client finishes
@@ -54,6 +56,7 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/voice/turn", post(post_turn))
         .route("/voice/heard", post(post_heard))
+        .route("/voice/es", post(post_es))
         .route("/voice/status", get(get_status))
         .route("/voice/fresh", post(post_fresh))
         .route("/voice/pc", post(post_pc))
@@ -338,6 +341,48 @@ async fn post_heard(State(state): State<Arc<AppState>>, req: Request) -> Respons
     };
     let forwarded = bridge.record_heard(client.person_id, reports, now);
     Json(json!({ "ok": true, "forwarded": forwarded })).into_response()
+}
+
+/// `POST /voice/es {"events": [...], "translate": {...}}`: what the reader did with Spanish
+/// messages (`events`, at most 50 of `{id, seen, taps, spans, at}`) and a selection to translate
+/// (`translate`: `{request, text, to}`), passed on to Helm. `202 {ok, forwarded}`; 409 `{error}`
+/// while Helm is offline (nothing is kept: the phone keeps its events and tries again); 400 for a
+/// body that is neither; 413 for one over 64 KiB.
+async fn post_es(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (client, bridge) = match gate(&state, &parts.headers) {
+        Ok(x) => x,
+        Err(refusal) => return *refusal,
+    };
+    let bytes = match read_capped(body, MAX_ES_BODY).await {
+        Ok(b) => b,
+        Err(ReadError::TooBig) => {
+            return refused(StatusCode::PAYLOAD_TOO_LARGE, "That report is too big.")
+        }
+        Err(ReadError::Broken) => return bad_request("The upload was cut off."),
+    };
+    let post = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|v| EsPost::parse(&v, now_ms()));
+    let Some(post) = post else {
+        return bad_request(
+            "Send {\"events\": [...]} (1 to 50 messages) or {\"translate\": {\"request\", \"text\", \"to\"}}.",
+        );
+    };
+    if bridge.forward_es(client.person_id, &post) {
+        let forwarded = post.events.len() + usize::from(post.translate.is_some());
+        (
+            StatusCode::ACCEPTED,
+            Json(json!({ "ok": true, "forwarded": forwarded })),
+        )
+            .into_response()
+    } else {
+        let mut body = json!({ "error": "Helm is offline." });
+        if let Some(pc) = bridge.pc(client.person_id, now_ms()) {
+            body["pc"] = pc;
+        }
+        (StatusCode::CONFLICT, Json(body)).into_response()
+    }
 }
 
 /// `GET /voice/status`: proves the address and the token work. Never touches speech-to-text.
