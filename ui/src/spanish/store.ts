@@ -12,6 +12,8 @@ type Listener = () => void;
 
 export const BATCH_MS = 150;
 export const BATCH_MAX = 20;
+/** After a word crosses the known line, the drawn rows are asked again at most this often. */
+export const WORDS_MS = 1000;
 
 /** What one batch of ids is asked with: the options go to the host as given. */
 export interface AskOptions {
@@ -96,6 +98,8 @@ export class SpanishStore {
   private readonly chatRevs = new Map<string, number>();
   private readonly listeners = new Set<Listener>();
   private readonly batcher: RequestBatcher;
+  private readonly timers: Timers;
+  private wordsPending = false;
   private started = false;
   private stopTracker: (() => void) | null = null;
   /** Bumped on every change so a React snapshot read sees a new value. */
@@ -106,7 +110,8 @@ export class SpanishStore {
     this.ops = esOps(deps.api);
     this.bus = deps.bus;
     this.now = deps.now ?? Date.now;
-    this.batcher = new RequestBatcher((chatId, ids, opts) => this.send(chatId, ids, opts), deps.timers);
+    this.timers = deps.timers ?? REAL_TIMERS;
+    this.batcher = new RequestBatcher((chatId, ids, opts) => this.send(chatId, ids, opts), this.timers);
     this.views = new ViewTracker((e) => void this.ops.events(e).catch(() => undefined), this.now);
   }
 
@@ -227,11 +232,17 @@ export class SpanishStore {
         if (this.rowChat.has(id)) this.refresh(id);
       }
     } else if (e.what === 'words') {
-      // Strengths changed (a word was marked): underlines are worked out at answer time, so ask again.
-      for (const id of this.windowChat.keys()) {
-        const chat = this.rowChat.get(id);
-        if (this.mounted.has(id) && chat && this.renderings.get(id)?.state === 'ready') this.refresh(id);
-      }
+      // A word crossed the known line (or was marked): underlines are worked out at answer time,
+      // so the drawn rows are asked again, once a second at most however many events arrive.
+      if (this.wordsPending) return;
+      this.wordsPending = true;
+      this.timers.set(() => {
+        this.wordsPending = false;
+        for (const id of this.windowChat.keys()) {
+          const chat = this.rowChat.get(id);
+          if (this.mounted.has(id) && chat && this.renderings.get(id)?.state === 'ready') this.refresh(id);
+        }
+      }, WORDS_MS);
     }
   }
 
@@ -350,11 +361,18 @@ export class SpanishStore {
 
   /** The chat was closed: the toggles of its rows go, and its open views end. */
   chatClosed(windowChatId: string): void {
-    for (const [id, win] of this.windowChat) {
+    for (const [id, win] of [...this.windowChat]) {
       if (win !== windowChatId) continue;
       const a = this.original.delete(id);
       const b = this.forcedRows.delete(id);
       if (a || b) this.bumpRow(id);
+      // What the closed chat's rows showed is let go, so a long session does not keep every
+      // rendering it ever drew; a row still drawn elsewhere keeps its own.
+      if (!this.mounted.has(id)) {
+        this.renderings.delete(id);
+        this.rowChat.delete(id);
+        this.windowChat.delete(id);
+      }
     }
     this.views.endChat(windowChatId);
     this.bump();

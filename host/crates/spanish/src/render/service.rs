@@ -746,9 +746,12 @@ impl Renderer {
             weak_at_view,
             source,
         };
-        self.learner.record_view(profile, &view, now)?;
-        self.events
-            .emit(AppEvent::new("spanish").with("what", "words"));
+        // The rows on screen are asked again only when a word crossed the known line: a view that
+        // merely moved strengths changes nothing the reader sees underlined.
+        if self.learner.record_view(profile, &view, now)? > 0 {
+            self.events
+                .emit(AppEvent::new("spanish").with("what", "words"));
+        }
         Ok(())
     }
 

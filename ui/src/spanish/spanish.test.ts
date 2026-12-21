@@ -292,9 +292,21 @@ test('the store asks only when the view is on, batches, keeps a ready rendering,
   timers.shift()!();
   await settle();
   assert.deepEqual(calls.filter((c) => c.op === 'es_render').at(-1)!.args, { chatId: 'c1', ids: [1], again: true });
-  // Closing the chat takes the toggles of its rows.
+  // A word crossed the known line, many views at once: the drawn rows are asked again once, later.
+  const asked = calls.filter((c) => c.op === 'es_render').length;
+  store.bus.dispatch({ kind: 'spanish', what: 'words' });
+  store.bus.dispatch({ kind: 'spanish', what: 'words' });
+  assert.equal(timers.length, 1, 'one pause for a burst of word events');
+  timers.shift()!();
+  assert.equal(timers.length, 1, 'then one batch for the drawn rows');
+  timers.shift()!();
+  await settle();
+  assert.equal(calls.filter((c) => c.op === 'es_render').length, asked + 1);
+  // Closing the chat takes the toggles of its rows, and lets go of a row no longer drawn.
   store.showOriginal(2);
+  untrack();
   store.chatClosed('c1');
   assert.equal(store.flags(2).showOriginal, false);
-  untrack();
+  assert.equal(store.rendering(1), undefined);
+  assert.equal(store.rendering(2)?.state, 'ready');
 });

@@ -1031,6 +1031,20 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
         w.count("SELECT COUNT(*) FROM es_strength WHERE lemma = 'zebra'"),
         0
     );
+    // The rows on screen are asked again only when a word crossed the known line, not after
+    // every view.
+    let asked_again = w.events_of("words").len();
+    w.r.view(
+        &w.pid,
+        "c1",
+        code_reply,
+        false,
+        &hovered,
+        &[],
+        crate::learner::types::Source::Desktop,
+    )
+    .unwrap();
+    assert_eq!(w.events_of("words").len(), asked_again);
 
     // Nothing of any of it is in the chat.
     assert_eq!(w.history(), history);

@@ -205,8 +205,9 @@ impl Learner {
         ))
     }
 
-    /// Record what the reader did with one message on screen.
-    pub fn record_view(&self, profile: &str, view: &View, now: i64) -> Result<(), String> {
+    /// Record what the reader did with one message on screen. Answers how many words crossed
+    /// the known line either way, which is when what the reader sees underlined changes.
+    pub fn record_view(&self, profile: &str, view: &View, now: i64) -> Result<i64, String> {
         self.db
             .write(|tx| {
                 let who = EventCtx {
@@ -241,7 +242,8 @@ impl Learner {
                         crossings += event(tx, profile, &l, Kind::Shown, &who, now)?;
                     }
                 }
-                add_crossings(tx, profile, crossings, now)
+                add_crossings(tx, profile, crossings, now)?;
+                Ok(crossings)
             })
             .map_err(|e: rusqlite::Error| e.to_string())
     }
