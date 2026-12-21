@@ -6,6 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { AccessoryContext } from '../composer/slots.ts';
 import { DRAFT_PREFIX } from '../newchat/controller.ts';
 import { requestPane } from '../settings/registry.ts';
+import { requestSpanishTab } from '../settings/spanish/model.ts';
 import { useShell } from '../shell/context.ts';
 import { ContextMenu, toast, type MenuItem } from '../ui/index.ts';
 import { chipModel } from './model.ts';
@@ -42,8 +43,8 @@ export function ComposerChip({ ctx }: { ctx: AccessoryContext }) {
     m.pausedToday
       ? { id: 'back-on', label: 'Back on', separator: true, onSelect: () => void store.setOffToday(false).catch(fail) }
       : { id: 'off-today', label: 'Off for today', separator: true, onSelect: () => void store.setOffToday(true).catch(fail) },
-    { id: 'settings', label: 'Spanish settings…', separator: true, onSelect: () => requestPane('spanish') },
-    { id: 'progress', label: 'Progress…', onSelect: () => requestPane('spanish') },
+    { id: 'settings', label: 'Spanish settings…', separator: true, onSelect: () => { requestSpanishTab('settings'); requestPane('spanish'); } },
+    { id: 'progress', label: 'Progress…', onSelect: () => { requestSpanishTab('progress'); requestPane('spanish'); } },
   ];
   return (
     <>
