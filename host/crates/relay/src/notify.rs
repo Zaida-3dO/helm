@@ -2,7 +2,11 @@
 //!
 //! - **`app_telegram_send`.** A chat sends the user a short Telegram message through the hub's
 //!   bot, for example that its work is finished. It arrives as a new message, so the phone
-//!   notifies, headed by the chat's title. It is refused from the Telegram chat itself (its
+//!   notifies, headed by the chat's title. The chat can also hand over one real file with it
+//!   (`attachment`): an image goes as a photo, common videos as videos, everything else as a
+//!   document, up to 50 MiB; the hub does the upload and the send is delivered only once
+//!   Telegram has accepted the file. A send with an attachment never waits in the queue. It is
+//!   refused from the Telegram chat itself (its
 //!   answers already go to Telegram), while the line is down ("nothing was sent"), and past
 //!   [`MAX_PER_HOUR`] messages in an hour. With the person's queue switch on ([`crate::tg_gate`],
 //!   off only in Settings → Hub) nothing goes out at once instead: the message waits in that
@@ -34,6 +38,7 @@ use crate::sink::ChatSink;
 use crate::telegram;
 use crate::tg_gate;
 use crate::tg_ledger;
+use base64::Engine as _;
 use helm_afk::monitor::Source;
 use helm_chats::types::{AttentionKind, AttentionRow, AttentionSummary, ContextKind};
 use helm_chats::ChatRuntime;
@@ -55,6 +60,15 @@ pub const IN_PER_HOUR: usize = 100;
 pub const OUT_PER_HOUR: usize = 30;
 /// The longest text a chat may send.
 pub const MAX_TEXT: usize = 2000;
+/// The largest file a chat may hand to the phone (Telegram's bot upload cap is 50 MB).
+const MAX_FILE_BYTES_HOST: u64 = 50 * 1024 * 1024;
+/// Above this an image goes as a document instead, so phones never get a bloated photo.
+const PHOTO_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// The longest text Telegram carries as a file's caption; longer texts follow as their own message.
+const MAX_CAPTION: usize = 1024;
+/// How long a file send waits for the hub to report the upload; a 50 MB upload is slow, so this
+/// is far above the household request's 30 s, and the tool's own timeout stays above it.
+const FILE_WAIT: Duration = Duration::from_secs(120);
 /// How often the watcher looks at the attention summary (away alerts and approval asks).
 const TICK: Duration = Duration::from_secs(5);
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -281,7 +295,95 @@ fn profile_dir(ctx: &ToolCtx) -> Option<PathBuf> {
         .map(|p| p.dir.clone())
 }
 
-fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
+/// What kind of message an attached file becomes on the phone: images up to [`PHOTO_MAX_BYTES`]
+/// as photos, common videos as videos, everything else — a bigger image included — as a
+/// document. Over [`MAX_FILE_BYTES_HOST`] it is refused before anything is read, naming the
+/// path, the actual bytes and the cap.
+fn classify(path: &Path, size: u64) -> Result<&'static str, String> {
+    if size > MAX_FILE_BYTES_HOST {
+        return Err(format!(
+            "{} is {size} bytes; a Telegram file is at most {MAX_FILE_BYTES_HOST} bytes, so nothing was sent.",
+            path.display()
+        ));
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase);
+    Ok(match ext.as_deref() {
+        Some("jpg" | "jpeg" | "png" | "webp") if size <= PHOTO_MAX_BYTES => "photo",
+        Some("mp4" | "m4v" | "mov") => "video",
+        _ => "document",
+    })
+}
+
+/// The MIME type from a file's name, so the phone picks the right viewer; unknown ones are left
+/// empty and Telegram reads the type off the bytes themselves.
+fn media_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mov") => "video/quicktime",
+        Some("pdf") => "application/pdf",
+        _ => "",
+    }
+}
+
+/// The chat's attached file as its kind and bytes: the path must be absolute, the file must
+/// exist, be one, and fit under the cap — which is checked on the stat, before any of it is
+/// read. Every refusal names the path in its sentence.
+fn read_attached(path: &Path) -> Result<(&'static str, Vec<u8>), String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "attachment path {} is not absolute; give the whole path to the file, so nothing was sent.",
+            path.display()
+        ));
+    }
+    let meta = std::fs::metadata(path).map_err(|_| {
+        format!(
+            "{} could not be read: there is no readable file there, so nothing was sent.",
+            path.display()
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(format!(
+            "{} is not a file, so nothing was sent.",
+            path.display()
+        ));
+    }
+    let kind = classify(path, meta.len())?;
+    let bytes = std::fs::read(path).map_err(|_| {
+        format!("{} could not be read, so nothing was sent.", path.display())
+    })?;
+    Ok((kind, bytes))
+}
+
+/// The `tg_file` request frame asking the hub to upload a file: exactly the fields the hub
+/// reads. No id — the line makes it when it sends.
+fn tg_file_frame(
+    person: &str,
+    kind: &str,
+    name: &str,
+    media: &str,
+    data: &str,
+    caption: &str,
+) -> Value {
+    json!({
+        "type": "tg_file",
+        "personId": person,
+        "kind": kind,
+        "name": name,
+        "mediaType": media,
+        "data": data,
+        "caption": caption,
+    })
+}
+
+async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
     let text = a.get("text").and_then(Value::as_str).unwrap_or("").trim();
     if text.is_empty() {
         return Err(ToolError::refused("text is required."));
@@ -291,7 +393,13 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
             "text is longer than {MAX_TEXT} characters; send a short summary."
         )));
     }
-    let dir = profile_dir(ctx).ok_or_else(|| ToolError::refused("Helm is still starting."))?;
+    // The optional file to hand over with it. It is read later, once the person's channel and
+    // the line are known; nothing costs anything here.
+    let attach = match a.get("attachment") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(PathBuf::from(v.get("path").and_then(Value::as_str).unwrap_or(""))),
+    };
+    let dir = profile_dir(&ctx).ok_or_else(|| ToolError::refused("Helm is still starting."))?;
     let db = ctx
         .services
         .get::<Database>()
@@ -307,8 +415,9 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
     // The queue switch on: nothing goes out at once. The message waits in the person's ledger
     // and their Telegram chat decides what reaches the phone; rows simply wait, so a down line
     // is not a reason to refuse. A profile the hub does not know has no chat of its own to queue
-    // behind, so for it the switch counts as off.
-    if ch.policy.gate && !ch.person.is_empty() {
+    // behind, so for it the switch counts as off. A send with an attachment never queues: a ledger
+    // row carries text only, so the file goes straight, line up and hour budget as always.
+    if attach.is_none() && ch.policy.gate && !ch.person.is_empty() {
         let now = helm_core::now_ms();
         if !INTAKE.take(now) {
             return Err(ToolError::refused(format!(
@@ -347,25 +456,85 @@ fn send(ctx: &ToolCtx, a: Value) -> ToolResult {
                 "Helm's line to the hub is not connected (Settings → Hub), so nothing was sent.",
             )
         })?;
+    // A handover reads its file before the hour's slot is spent: a plain local refusal costs no
+    // budget and asks nothing of the hub.
+    let hand = match &attach {
+        None => None,
+        Some(path) => {
+            let (kind, bytes) = read_attached(path).map_err(ToolError::refused)?;
+            Some((path.clone(), kind, bytes))
+        }
+    };
     if !BUDGET.take(helm_core::now_ms()) {
         return Err(ToolError::refused(format!(
             "{MAX_PER_HOUR} Telegram messages were already sent in the last hour, so this one was not."
         )));
     }
     let title = title_of(&db, &ctx.caller_chat_id).unwrap_or_default();
-    if !line.telegram_notify(&ch.person, &compose(&title, text)) {
-        return Err(ToolError::refused(
-            "Helm's line to the hub dropped, so nothing was sent.",
-        ));
-    }
-    let rt = ctx.services.get::<ChatRuntime>();
     let from = if title.trim().is_empty() {
         "a Helm chat"
     } else {
         title.trim()
     };
-    record_sent(rt.as_deref(), &ch, from, text, Some(&ctx.caller_chat_id));
-    Ok(json!({ "sent": true }))
+    let Some((path, kind, bytes)) = hand else {
+        // Text only: exactly the path it has always taken.
+        if !line.telegram_notify(&ch.person, &compose(&title, text)) {
+            return Err(ToolError::refused(
+                "Helm's line to the hub dropped, so nothing was sent.",
+            ));
+        }
+        let rt = ctx.services.get::<ChatRuntime>();
+        record_sent(rt.as_deref(), &ch, from, text, Some(&ctx.caller_chat_id));
+        return Ok(json!({ "sent": true }));
+    };
+    // The caption rule: at most 1024 characters ride with the file as its caption; a longer text
+    // comes after the file as its own message. A composed caption past 1024 is cut by the hub.
+    let composed = compose(&title, text);
+    let (caption, follow) = if text.chars().count() <= MAX_CAPTION {
+        (composed, None)
+    } else {
+        (String::new(), Some(composed))
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let frame = tg_file_frame(
+        &ch.person,
+        kind,
+        &name,
+        media_type(&path),
+        &base64::engine::general_purpose::STANDARD.encode(&bytes),
+        &caption,
+    );
+    // The upload itself is the hub's (it holds the bot token); its answer is the verdict.
+    let delivered = match line.request_with(frame, FILE_WAIT).await {
+        Ok(_) => true,
+        // A dropped line or a quiet hub may have carried the file all the same; nothing was read
+        // back to say otherwise, so it is offered as unsure rather than retry-blind.
+        Err(e)
+            if e.starts_with("The hub line dropped") || e.starts_with("The hub did not answer") =>
+        {
+            return Err(ToolError::maybe(format!("upload of {name}: no answer ({e})")))
+        }
+        // The hub refused, in its own words and with no token in them.
+        Err(e) => return Ok(json!({ "sent": true, "delivered": false, "error": e })),
+    };
+    let mut out = json!({ "sent": true, "delivered": delivered });
+    if let Some(rest) = follow {
+        if !line.telegram_notify(&ch.person, &rest) {
+            out["note"] = json!("the file went out; its long text after it did not");
+        }
+    }
+    let rt = ctx.services.get::<ChatRuntime>();
+    record_sent(
+        rt.as_deref(),
+        &ch,
+        from,
+        &format!("sent {name} ({} bytes)", bytes.len()),
+        Some(&ctx.caller_chat_id),
+    );
+    Ok(out)
 }
 
 fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
@@ -523,7 +692,9 @@ fn ask(ctx: &ToolCtx, a: Value) -> ToolResult {
     Ok(json!({ "asked": true, "askId": id }))
 }
 
-/// The `app_telegram_send` and `app_telegram_ask` host tools.
+/// The `app_telegram_send` and `app_telegram_ask` host tools. Send may wait up to two minutes on
+/// the hub's upload and never on Helm's own state, so it is an async tool that keeps its lock to
+/// itself — the same reasoning as the group tools in [`crate::tg_groups`].
 pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::write(
@@ -555,7 +726,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ),
         ask,
     );
-    r.blocking(
+    r.async_tool(
         ToolSpec::write(
             "app_telegram_send",
             format!(
@@ -566,19 +737,38 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                  a real problem. Never routine progress. Write a few short lines of plain English \
                  in the user's terms, a high-level summary with no ids, hashes, PR numbers, paths \
                  or jargon unless they need one to act; when you need an answer, number the \
-                 choices. text: at most {MAX_TEXT} characters. Refused, with nothing sent, when \
-                 Helm's line to the hub is not connected or {MAX_PER_HOUR} messages were sent in \
-                 the last hour."
+                 choices. text: at most {MAX_TEXT} characters. attachment: an optional file to \
+                 hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
+                 .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, \
+                 everything else — bigger images included — as a document; files at most 50 MiB. \
+                 text of at most 1024 characters becomes the file's caption in one message; \
+                 longer text arrives as a second message after the file. A send with an \
+                 attachment never waits in the queue: it goes straight to the hub, which uploads \
+                 it and reports back; delivered is true only once Telegram accepted it, and a \
+                 refusal, timeout or drop says so plainly. Refused, with nothing sent, when \
+                 Helm's line to the hub is not connected, {MAX_PER_HOUR} messages were sent in \
+                 the last hour, or the attachment path is relative, missing, unreadable or over \
+                 the cap."
             ),
             json!({
                 "type": "object",
                 "properties": {
-                    "text": { "type": "string", "minLength": 1, "maxLength": MAX_TEXT }
+                    "text": { "type": "string", "minLength": 1, "maxLength": MAX_TEXT },
+                    "attachment": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string", "minLength": 1 }
+                        },
+                        "required": ["path"],
+                        "additionalProperties": false
+                    }
                 },
                 "required": ["text"],
                 "additionalProperties": false
             }),
-        ),
+        )
+        .self_locking()
+        .timeout_ms(135_000),
         send,
     );
 }
@@ -1280,5 +1470,68 @@ mod tests {
         tell_done(&db, &line, "qq", "a-2", "Answered in Helm.");
         let (_l, frame) = rx.try_recv().unwrap();
         assert_eq!(frame["type"], "telegram_ask_done");
+    }
+
+    #[test]
+    fn attached_files_are_kinded_by_name_and_size_with_refusals_that_say_why() {
+        // (file name, size in bytes, the kind it becomes)
+        let photo_cap = PHOTO_MAX_BYTES;
+        let host_cap = MAX_FILE_BYTES_HOST;
+        let kinds: Vec<(&str, u64, &str)> = vec![
+            ("C:/x/a.jpg", 10, "photo"),
+            ("C:/x/b.PNG", photo_cap, "photo"),
+            ("C:/x/c.webp", photo_cap + 1, "document"), // too big for a photo, fine as a document
+            ("C:/x/d.jpeg", host_cap, "document"),
+            ("C:/x/e.mp4", host_cap, "video"),
+            ("C:/x/f.MOV", 1, "video"),
+            ("C:/x/g.gif", photo_cap + 1, "document"), // an odd image never goes as a photo here
+            ("C:/x/report.pdf", host_cap - 1, "document"),
+            ("C:/no/extension", 5, "document"),
+        ];
+        for (name, size, want) in kinds {
+            assert_eq!(classify(Path::new(name), size), Ok(want), "{name} at {size}");
+        }
+        // Over the cap: refused before anything is read, naming the path, the actual bytes and
+        // the cap in the sentence.
+        let big = Path::new("C:/x/clip.mp4");
+        let e = classify(big, host_cap + 1).unwrap_err();
+        assert!(
+            e.contains(&big.display().to_string())
+                && e.contains(&(host_cap + 1).to_string())
+                && e.contains(&host_cap.to_string()),
+            "the size refusal says why: {e}"
+        );
+        // A relative path and a missing file are refused with the path in the sentence; a
+        // present one comes back kinded, with its bytes.
+        let rel = Path::new("pics/cat.png");
+        let e = read_attached(rel).unwrap_err();
+        assert!(
+            e.contains(&rel.display().to_string()) && e.contains("nothing was sent"),
+            "the relative refusal names the path: {e}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.png");
+        let e = read_attached(&gone).unwrap_err();
+        assert!(
+            e.contains(&gone.display().to_string()) && e.contains("nothing was sent"),
+            "the missing-file refusal names the path: {e}"
+        );
+        let note = dir.path().join("note.txt");
+        std::fs::write(&note, b"hi").unwrap();
+        let got = read_attached(&note).unwrap();
+        assert_eq!((got.0, got.1.as_slice()), ("document", b"hi"));
+    }
+
+    #[test]
+    fn the_file_request_frame_carries_exactly_the_fields_the_hub_reads() {
+        let f = tg_file_frame("pe", "video", "clip.mp4", "video/mp4", "aGk=", "");
+        assert_eq!(f["type"], "tg_file");
+        assert_eq!(f["personId"], "pe");
+        assert_eq!(f["kind"], "video");
+        assert_eq!(f["name"], "clip.mp4");
+        assert_eq!(f["mediaType"], "video/mp4");
+        assert_eq!(f["data"], "aGk=");
+        assert_eq!(f["caption"], "");
+        assert!(f.get("id").is_none(), "the line makes the id, not the frame");
     }
 }

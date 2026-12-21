@@ -19,6 +19,8 @@
 //!   a chat's messages or to deliver a message. [`crate::household::admit_peer`] checks the
 //!   sharing switches and the arguments first; the answer is a `result` frame like a call's.
 //! - `peer_result`: the hub's answer to a `peer` request this Helm sent ([`LineHandle::peer`]).
+//! - `telegram_file_result`: the hub's answer to a `tg_file` upload request this Helm made with
+//!   [`LineHandle::request_with`] — a chat's file handed to someone's phone ([`crate::notify`]).
 //! - `voice`: one turn from the phone's voice screen, handed to the [`VoiceSink`] and acknowledged
 //!   (`voice_ack`) only once the sink took it, like Telegram's. `voice_stop`, `voice_heard`,
 //!   `voice_presence` and `voice_fresh` reach the same sink; an old Helm never sees them and the
@@ -34,7 +36,10 @@
 //! - The first frame up on every line is `sharing` (the household switches), and another goes
 //!   whenever the user changes one. The device announces itself right after it.
 //! - Upward, [`LineHandle`] sends the Telegram status and final answer, and alerts Helm starts
-//!   ([`crate::notify`]), and for the voice chat its working line and answers.
+//!   ([`crate::notify`]), and for the voice chat its working line and answers. It also asks the
+//!   hub for things and waits for the answer that carries its id: household peers
+//!   (`peer_result`), group sends (`tg_group_result`, [`LineHandle::request`]) and file uploads
+//!   to a phone (`telegram_file_result`, [`LineHandle::request_with`]).
 
 use crate::config::RelayConfig;
 use crate::gate;
@@ -511,8 +516,15 @@ impl LineHandle {
     }
 
     /// Send one request frame to the hub and wait for the answer that carries the same id.
-    /// The id is made here, so the caller's frame must not set one.
-    pub async fn request(&self, mut frame: Value) -> Result<Value, String> {
+    /// The id is made here, so the caller's frame must not set one. Waits the 30-second
+    /// household timeout; a slower job uses [`LineHandle::request_with`].
+    pub async fn request(&self, frame: Value) -> Result<Value, String> {
+        self.request_with(frame, PEER_TIMEOUT).await
+    }
+
+    /// The same, with how long to wait for the answer: a file upload keeps the hub working far
+    /// longer than a household call, and the caller's own timeout stays above `wait`.
+    pub async fn request_with(&self, mut frame: Value, wait: Duration) -> Result<Value, String> {
         if self.state() != LineState::Online {
             return Err("Helm is not connected to the hub.".into());
         }
@@ -530,7 +542,7 @@ impl LineHandle {
                 .remove(&id);
             return Err("Helm is not connected to the hub.".into());
         }
-        match tokio::time::timeout(PEER_TIMEOUT, rx).await {
+        match tokio::time::timeout(wait, rx).await {
             Ok(Ok(answer)) => answer,
             Ok(Err(_)) => Err("The hub line dropped before the answer came.".into()),
             Err(_) => {
@@ -1431,10 +1443,11 @@ impl Client {
                 };
                 self.handle.resolve_peer(&id, answer);
             }
-            // The hub's answers to the Telegram link requests and to a send or reaction in a
-            // group; each carries back the id we sent.
+            // The hub's answers to the Telegram link requests, to a send or reaction in a group
+            // and to uploading a file to someone's phone; each carries back the id we sent.
             Some(
-                "tg_link_result" | "tg_status_result" | "tg_unlink_result" | "tg_group_result",
+                "tg_link_result" | "tg_status_result" | "tg_unlink_result" | "tg_group_result"
+                | "telegram_file_result",
             ) => {
                 let Some(id) = s("id") else {
                     return;
@@ -2498,6 +2511,39 @@ mod tests {
             ask.await.unwrap(),
             Err("That account already has a link.".to_owned())
         );
+
+        // An upload to a phone: `request_with` waits its caller's wait, and the answer carrying
+        // the id resolves it — with the hub's own words when it refused.
+        let h = c.handle();
+        let ask = tokio::spawn(async move {
+            h.request_with(
+                json!({"type": "tg_file", "personId": "person-p", "kind": "document",
+                       "name": "a.bin", "mediaType": "", "data": "aGk=", "caption": ""}),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        let req = next(&mut ws).await;
+        assert_eq!(req["type"], "tg_file");
+        ws.send(send(
+            json!({"type": "telegram_file_result", "id": req["id"], "ok": false,
+                   "error": "Telegram refused the upload."}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(ask.await.unwrap(), Err("Telegram refused the upload.".to_owned()));
+
+        // A hub that stays quiet ends the wait with its own sentence.
+        let h = c.handle();
+        let ask = tokio::spawn(async move {
+            h.request_with(
+                json!({"type": "tg_file", "kind": "photo", "name": "p.png"}),
+                Duration::from_millis(300),
+            )
+            .await
+        });
+        next(&mut ws).await;
+        assert_eq!(ask.await.unwrap(), Err("The hub did not answer in time.".to_owned()));
 
         // "Use this PC": the pin is fire and forget, and it names the person and the channel.
         assert!(c.handle().route_pin("person-p", "telegram"));
