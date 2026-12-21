@@ -47,6 +47,11 @@
 //! | Helm → hub | `voice_attachment` | `reply`, `n` (1-4), `kind`, `title`, and by kind `mediaType` + `data` (base64), `markdown` or `url`, `personId` (optional): one attachment, sent before its reply and held for 60 s. The phone's only: a frame with `lane` `speaker` is dropped |
 //! | Helm → hub | `voice_final` | `id` (the reply), `turn`, `mode`, `sentences`, `text`, `truncated`, `conversation`, `at`, `attachments` (a count), `lane` (as for `voice_ack`), `personId` (optional): the answer to a turn. A speaker's answer is taken only when `personId` is the person the turn was routed to |
 //! | Helm → hub | `voice_notify` | as `voice_final`, with `turn` null and `about` (`{"chat": title}` or null): news Helm starts. The phone's only: a frame with `lane` `speaker` is dropped |
+//! | Helm → hub | `voice_es` | `id` (the phone message it renders: a reply id or a turn id), `rendering` (an object: the Spanish view of that message), `personId` (optional). The phone's only; at most 64 KiB, and an invalid id drops the frame. Passed on to the phone as `es` |
+//! | Helm → hub | `voice_es_state` | `active` (boolean), `until` (ms or null), `personId` (optional): whether the phone should show Spanish now. Passed on as `es_state`; only the latest is kept |
+//! | Helm → hub | `voice_es_span` | `request` (the phone's id for the selection, 1-64 of `A-Za-z0-9_-`), `text` or `error` (one of them, at most 8000 characters), `personId` (optional): the answer to a selection the phone asked to translate. Passed on as `es_span` |
+//! | hub → Helm | `voice_es_events` | `personId`, `events` (at most 50 of `{id, seen, taps, spans, at}`): what the phone's reader did with Spanish messages (`POST /voice/es`) |
+//! | hub → Helm | `voice_es_translate` | `personId`, `request`, `text` (1-2000 characters), `to` (`en` or `es`): a selection the phone wants translated (`POST /voice/es`); answered with `voice_es_span` |
 //! | Helm → hub | `device` | `uid`, `name`, `run` (whether other devices may run this Helm's chats), `people` (optional list of `{personId, telegram, voice, speaker}`: the hub people this PC acts for, its home person first, and whether it takes each one's Telegram / voice / speaker turns; a PC whose last frame did not claim a person with `speaker` true is never sent that person's speaker turns): sent after `sharing` on every line-up and on change. Only a token with the `peer` scope takes part; the hub answers every `peer` line with a fresh `devices`, and keeps the channel flags only while the line is up |
 //! | hub → Helm | `devices` | `list`: every device of the household, `{uid, name, personId, person, people ([{personId, person}]), online, lastSeenAt, run, self}`; sent to each `peer` line when a device frame arrives and whenever a line comes up or drops |
 //! | Helm → hub | `person_ensure` | `id`, `name`: make (or find, ignoring case) a hub person of this name for one of this PC's profiles; answered with `person_result`. Needs the `peer` scope |
@@ -87,7 +92,9 @@
 //! "may or may not have run": they were sent, so the hub cannot say nothing
 //! changed.
 
-use crate::voice::{Attachment, ReplyIn, MAX_STATUS_CHARS};
+use crate::voice::{
+    valid_id, valid_request, Attachment, ReplyIn, MAX_ES_FRAME, MAX_ES_SPAN_CHARS, MAX_STATUS_CHARS,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,6 +154,22 @@ pub enum Upstream {
     VoiceAttachment(Attachment),
     VoiceFinal(ReplyIn),
     VoiceNotify(ReplyIn),
+    /// The Spanish view of the phone's messages: a rendering of one message, whether the phone
+    /// should show Spanish now, and the answer to a selection the phone asked to translate. All
+    /// three go to the voice bridge.
+    VoiceEs {
+        id: String,
+        rendering: Value,
+    },
+    VoiceEsState {
+        active: bool,
+        until: Option<i64>,
+    },
+    VoiceEsSpan {
+        request: String,
+        text: Option<String>,
+        error: Option<String>,
+    },
     /// The same three replies for a room speaker's turn (`"lane": "speaker"`). They go to the
     /// speaker bridge only, so the phone's bridge never sees one and the speaker's never sees a
     /// phone's.
@@ -260,6 +283,9 @@ impl Upstream {
                 | Upstream::VoiceAttachment(_)
                 | Upstream::VoiceFinal(_)
                 | Upstream::VoiceNotify(_)
+                | Upstream::VoiceEs { .. }
+                | Upstream::VoiceEsState { .. }
+                | Upstream::VoiceEsSpan { .. }
         )
     }
 
@@ -288,6 +314,9 @@ impl Upstream {
                 | Upstream::VoiceAttachment(_)
                 | Upstream::VoiceFinal(_)
                 | Upstream::VoiceNotify(_)
+                | Upstream::VoiceEs { .. }
+                | Upstream::VoiceEsState { .. }
+                | Upstream::VoiceEsSpan { .. }
                 | Upstream::SpeakerAck(_)
                 | Upstream::SpeakerStatus { .. }
                 | Upstream::SpeakerFinal(_)
@@ -956,6 +985,61 @@ impl Line {
                 }
                 _ => false,
             },
+            // The Spanish view is the phone's alone, like news: a frame marked for a speaker is
+            // dropped. A rendering is cut off at 64 KiB, and a message id must be a valid one.
+            Some("voice_es") => match (Lane::of(&v), s("id"), v.get("rendering")) {
+                (Lane::Phone, Some(id), Some(rendering))
+                    if valid_id(&id) && rendering.is_object() && text.len() <= MAX_ES_FRAME =>
+                {
+                    self.upstream
+                        .send((
+                            claimed,
+                            Upstream::VoiceEs {
+                                id,
+                                rendering: rendering.clone(),
+                            },
+                        ))
+                        .is_ok()
+                }
+                _ => false,
+            },
+            Some("voice_es_state") => match (Lane::of(&v), v.get("active").and_then(Value::as_bool))
+            {
+                (Lane::Phone, Some(active)) => self
+                    .upstream
+                    .send((
+                        claimed,
+                        Upstream::VoiceEsState {
+                            active,
+                            until: v.get("until").and_then(Value::as_i64),
+                        },
+                    ))
+                    .is_ok(),
+                _ => false,
+            },
+            Some("voice_es_span") => {
+                let cut = |k: &str| {
+                    s(k).map(|t| t.chars().take(MAX_ES_SPAN_CHARS).collect::<String>())
+                        .filter(|t| !t.trim().is_empty())
+                };
+                match (Lane::of(&v), s("request"), cut("text"), cut("error")) {
+                    (Lane::Phone, Some(request), text, error)
+                        if valid_request(&request) && (text.is_some() || error.is_some()) =>
+                    {
+                        self.upstream
+                            .send((
+                                claimed,
+                                Upstream::VoiceEsSpan {
+                                    request,
+                                    text,
+                                    error,
+                                },
+                            ))
+                            .is_ok()
+                    }
+                    _ => false,
+                }
+            }
             Some("device") => match (s("uid"), s("name")) {
                 (Some(uid), Some(name)) => {
                     let people = match v.get("people") {
