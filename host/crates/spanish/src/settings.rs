@@ -16,7 +16,7 @@ use helm_ipc::{AppEvent, EventSink};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 pub use helm_schedules::timing::{FixedZone, LocalZone, Zone};
@@ -418,6 +418,8 @@ pub struct Spanish {
     wake: Arc<Wake>,
     /// The last answer told about, per person, to notice when it moves.
     published: Mutex<HashMap<String, Published>>,
+    /// The rendering part, once it is installed.
+    pub(crate) render: OnceLock<Arc<crate::render::Renderer>>,
 }
 
 impl Spanish {
@@ -438,6 +440,7 @@ impl Spanish {
             listeners: Mutex::new(Vec::new()),
             wake: Arc::new(Wake::default()),
             published: Mutex::new(HashMap::new()),
+            render: OnceLock::new(),
         })
     }
 

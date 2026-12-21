@@ -1,8 +1,179 @@
 //! The shapes of a rendering the interface reads (exported to `ui/src/api/generated/spanish/`).
 
+use crate::learner::types::Band;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use ts_rs::TS;
 
-/// Write the rendering bindings into `dir`. Returns the file names written (none yet).
-pub fn export(_dir: &Path) -> Result<Vec<String>, String> {
-    Ok(Vec::new())
+/// Where a rendering stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EsRenderState {
+    /// The Spanish is ready.
+    Ready,
+    /// A translation is on its way; the English shows meanwhile.
+    Pending,
+    /// There is no local model to ask right now, so the message stays in English.
+    Waiting,
+    /// The translation did not work; the message stays in English.
+    Failed,
+    /// The layer is off for this chat or this message is not shown in Spanish.
+    Off,
+}
+
+/// How a message was put into Spanish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum EsMode {
+    /// The whole reply, translated.
+    Full,
+    /// A long or technical reply as a short Spanish summary; the English follows under a fold.
+    Summary,
+    /// The reader's own English message, said in Spanish.
+    Own,
+    /// The reader's own Spanish message, with accents restored and mistakes marked.
+    OwnSpanish,
+}
+
+impl EsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EsMode::Full => "full",
+            EsMode::Summary => "summary",
+            EsMode::Own => "own",
+            EsMode::OwnSpanish => "ownSpanish",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<EsMode> {
+        match s {
+            "full" => Some(EsMode::Full),
+            "summary" => Some(EsMode::Summary),
+            "own" => Some(EsMode::Own),
+            "ownSpanish" => Some(EsMode::OwnSpanish),
+            _ => None,
+        }
+    }
+}
+
+/// One word of a rendering the reader may hover: the ones below the known line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsWord {
+    /// As written in the Spanish.
+    pub surface: String,
+    /// The surface with case and accents folded: what to match words against.
+    pub key: String,
+    /// The dictionary form.
+    pub lemma: String,
+    /// A short English meaning.
+    pub gloss: Option<String>,
+    /// 0 to 100, now.
+    pub strength: u8,
+    /// Below the known line.
+    pub weak: bool,
+    /// Never met, or nearly.
+    pub is_new: bool,
+    /// The other dialect's word for it, when there is one.
+    pub variant: Option<String>,
+}
+
+/// A word of the reader's own Spanish that was wrong, and what it should be.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsFix {
+    pub written: String,
+    pub fixed: String,
+}
+
+/// What the check of a rendering found.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsCheck {
+    /// The share of the words that were known ones (0 to 1).
+    pub known: f32,
+    /// Words that were new to the reader.
+    pub new: u32,
+    /// How many times the translator was asked.
+    pub attempts: u32,
+    /// Whether the rendering met the target.
+    pub passed: bool,
+}
+
+/// One message in Spanish, or why it is not.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsRendering {
+    #[ts(type = "number")]
+    pub message_id: i64,
+    pub state: EsRenderState,
+    /// One plain sentence saying why, when there is no Spanish.
+    pub reason: Option<String>,
+    pub mode: Option<EsMode>,
+    /// The Spanish, with code, paths and links exactly as written.
+    pub spanish: Option<String>,
+    /// The words of it below the known line, each once.
+    pub words: Vec<EsWord>,
+    /// Wrong words of the reader's own Spanish.
+    pub fixes: Vec<EsFix>,
+    /// Which pitch the rendering was made for; it changes when the reader's level does.
+    #[ts(type = "number")]
+    pub version: i64,
+    pub band: Option<Band>,
+    pub check: Option<EsCheck>,
+}
+
+impl EsRendering {
+    /// No Spanish for this message, and why.
+    pub fn without(message_id: i64, state: EsRenderState, reason: Option<String>) -> Self {
+        Self {
+            message_id,
+            state,
+            reason,
+            mode: None,
+            spanish: None,
+            words: Vec::new(),
+            fixes: Vec::new(),
+            version: 0,
+            band: None,
+            check: None,
+        }
+    }
+}
+
+/// The answer to `es_render`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsRenderAnswer {
+    pub renderings: Vec<EsRendering>,
+}
+
+/// A selection translated on its own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EsSpanAnswer {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub state: EsRenderState,
+    pub text: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Write the rendering bindings into `dir`. Returns the file names written.
+pub fn export(dir: &Path) -> Result<Vec<String>, String> {
+    EsRenderAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
+    EsSpanAnswer::export_all_to(dir).map_err(|e| e.to_string())?;
+    Ok([
+        EsCheck::ident(),
+        EsFix::ident(),
+        EsMode::ident(),
+        EsRenderAnswer::ident(),
+        EsRenderState::ident(),
+        EsRendering::ident(),
+        EsSpanAnswer::ident(),
+        EsWord::ident(),
+    ]
+    .into_iter()
+    .map(|n| format!("{n}.ts"))
+    .collect())
 }

@@ -1,0 +1,1641 @@
+//! The rendering service: answers what the interface asks about a message, keeps the cache and
+//! runs the jobs in the line, one at a time.
+//!
+//! A message is looked up by its text, never by its row, so the desktop and the phone share a
+//! rendering of the same words. Asking never waits on a model: a cached rendering is answered at
+//! once, anything else is queued and answered `pending`, and an event says when it is done.
+
+use super::check::{self, Aim, Facts, Verdict};
+use super::phone::PhoneOut;
+use super::plan::{self, Kind, Plan};
+use super::protect::{self, protect};
+use super::queue::{Class, Job, Pushed, Queue};
+use super::schema::{self, Row, SpanRow};
+use super::translator::Translator;
+use super::types::{
+    EsCheck, EsFix, EsMode, EsRenderState, EsRendering, EsSpanAnswer, EsWord,
+};
+use crate::learner::types::{
+    Analysis, Band, Glossed, Lang, LongReplies, Snapshot, Source, View, Writing,
+};
+use crate::learner::Learner;
+use crate::lexicon::{fold, tokenize};
+use crate::settings::{self, Spanish, Zone};
+use helm_core::db::Database;
+use helm_ipc::{AppEvent, EventSink};
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+/// A refusal for a while (no model, a busy server, a failed try) is not asked again for this long.
+const PAUSE_MS: i64 = 60_000;
+/// A message dropped from a full line is not asked again for this long.
+const DISPLACED_PAUSE_MS: i64 = 20_000;
+/// A rendering that failed for good is tried again only after this long (or on request).
+const FAILED_RETRY_MS: i64 = 3_600_000;
+/// A selection whose answer never came is asked again after this long.
+const SPAN_STALE_MS: i64 = 300_000;
+/// The newest messages of a chat that get a fresh rendering when the reader's level moved.
+const NEWEST_ROWS: i64 = 5;
+/// The longest Spanish text a phone frame carries.
+const PHONE_MAX_CHARS: usize = 30_000;
+/// The most words a phone frame carries.
+const PHONE_MAX_WORDS: usize = 400;
+/// The most undelivered renderings sent when the phone's line comes back.
+const PHONE_RESEND: i64 = 30;
+/// The longest selection translated on its own.
+pub const MAX_SPAN_CHARS: usize = 2_000;
+
+const LOST: &str = "The Spanish lost part of the code or links, so this stays in English.";
+
+/// Timings a test can shorten.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// How often a job waiting for a local chat to finish looks again.
+    pub busy_every: Duration,
+    /// How long it waits before giving up.
+    pub busy_max: Duration,
+    /// How long the pitch of a person is remembered.
+    pub snapshot_ttl_ms: i64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            busy_every: Duration::from_secs(3),
+            busy_max: Duration::from_secs(600),
+            snapshot_ttl_ms: 10_000,
+        }
+    }
+}
+
+/// What a caller of `render` asks for beyond the message.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOpts {
+    /// Show it in Spanish although the layer is off for this chat right now.
+    pub force: bool,
+    /// Translate again, whatever is cached.
+    pub again: bool,
+    /// A full rendering of a message that would be a summary.
+    pub translate_all: bool,
+}
+
+pub(crate) struct RenderJob {
+    profile: String,
+    kind: Kind,
+    mode: EsMode,
+    text: String,
+    sha: String,
+    lang: Lang,
+    again: bool,
+    rerender: bool,
+    chat_id: Option<String>,
+    message_id: Option<i64>,
+    source: Source,
+    /// Rows to tell when the job is done.
+    targets: Vec<(String, i64)>,
+    /// Phone messages waiting for it: the hub person and the phone's id.
+    phones: Vec<(Option<String>, String)>,
+}
+
+pub(crate) struct SpanJob {
+    id: i64,
+    profile: String,
+    text: String,
+    to: String,
+    band: String,
+    /// Phone requests waiting for it: the hub person and the request id.
+    phones: Vec<(Option<String>, String)>,
+}
+
+pub(crate) enum Work {
+    Render(RenderJob),
+    Span(SpanJob),
+}
+
+impl Job for Work {
+    fn merge(&mut self, later: Self) {
+        match (self, later) {
+            (Work::Render(a), Work::Render(b)) => {
+                a.again |= b.again;
+                a.rerender |= b.rerender;
+                for t in b.targets {
+                    if !a.targets.contains(&t) {
+                        a.targets.push(t);
+                    }
+                }
+                for p in b.phones {
+                    if !a.phones.contains(&p) {
+                        a.phones.push(p);
+                    }
+                }
+            }
+            (Work::Span(a), Work::Span(b)) => {
+                for p in b.phones {
+                    if !a.phones.contains(&p) {
+                        a.phones.push(p);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How a job ended.
+enum Done {
+    /// There is a rendering (cached, or made now).
+    Ready(Box<Row>),
+    /// It did not work out for good; the sentence is kept with the row.
+    Failed(String),
+    /// It did not work out for now; asked again after a pause.
+    Paused(EsRenderState, String),
+}
+
+struct Pause {
+    state: EsRenderState,
+    reason: String,
+    until: i64,
+}
+
+pub struct Renderer {
+    db: Arc<Database>,
+    events: Arc<dyn EventSink>,
+    pub(crate) learner: Arc<Learner>,
+    zone: Arc<dyn Zone>,
+    translator: Arc<dyn Translator>,
+    queue: Arc<Queue<Work>>,
+    started: AtomicBool,
+    phone: Mutex<Option<Arc<dyn PhoneOut>>>,
+    pauses: Mutex<HashMap<String, Pause>>,
+    snapshots: Mutex<HashMap<String, (i64, Snapshot)>>,
+    cfg: Config,
+    me: Weak<Renderer>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn render_key(profile: &str, kind: Kind, mode: EsMode, sha: &str) -> String {
+    format!("r|{profile}|{}|{}|{sha}", kind.as_str(), mode.as_str())
+}
+
+fn span_key(id: i64) -> String {
+    format!("s|{id}")
+}
+
+fn helper_mode(mode: EsMode) -> &'static str {
+    match mode {
+        EsMode::Full => "full",
+        EsMode::Summary => "summary",
+        EsMode::Own | EsMode::OwnSpanish => "own",
+    }
+}
+
+fn why_off(reason: crate::learner::types::EsActiveReason) -> &'static str {
+    use crate::learner::types::EsActiveReason as R;
+    match reason {
+        R::Remote => "This chat runs on another computer, so it stays in English.",
+        R::ChatOff => "The Spanish view is off for this chat.",
+        R::OffToday => "The Spanish view is off for today.",
+        R::OutsideWindow => "The Spanish view is off outside its hours.",
+        R::Disabled | R::Window | R::AllDay | R::ChatOn => "The Spanish view is off.",
+    }
+}
+
+impl Renderer {
+    pub fn new(
+        db: Arc<Database>,
+        events: Arc<dyn EventSink>,
+        learner: Arc<Learner>,
+        zone: Arc<dyn Zone>,
+        translator: Arc<dyn Translator>,
+    ) -> Arc<Self> {
+        Self::with_config(db, events, learner, zone, translator, Config::default())
+    }
+
+    pub fn with_config(
+        db: Arc<Database>,
+        events: Arc<dyn EventSink>,
+        learner: Arc<Learner>,
+        zone: Arc<dyn Zone>,
+        translator: Arc<dyn Translator>,
+        cfg: Config,
+    ) -> Arc<Self> {
+        Arc::new_cyclic(|me| Renderer {
+            db,
+            events,
+            learner,
+            zone,
+            translator,
+            queue: Arc::new(Queue::new()),
+            started: AtomicBool::new(false),
+            phone: Mutex::new(None),
+            pauses: Mutex::new(HashMap::new()),
+            snapshots: Mutex::new(HashMap::new()),
+            cfg,
+            me: me.clone(),
+        })
+    }
+
+    /// Hook the renderer into the Spanish service: its state changes reach the phone, and old
+    /// renderings are pruned. Reads nothing else and starts no work.
+    pub fn install(self: &Arc<Self>, spanish: &Spanish) {
+        let _ = spanish.render.set(self.clone());
+        let weak = Arc::downgrade(self);
+        spanish.on_state_change(Arc::new(move |profile: &str| {
+            if let Some(r) = weak.upgrade() {
+                r.state_changed(profile);
+            }
+        }));
+        let now = helm_core::now_ms();
+        let _ = self.db.write(|tx| schema::prune(tx, now));
+    }
+
+    pub(crate) fn db(&self) -> &Arc<Database> {
+        &self.db
+    }
+
+    pub fn set_phone_out(&self, out: Arc<dyn PhoneOut>) {
+        *lock(&self.phone) = Some(out);
+    }
+
+    fn phone_out(&self) -> Option<Arc<dyn PhoneOut>> {
+        lock(&self.phone).clone()
+    }
+
+    // ---- What the pitch is ----
+
+    /// What a rendering is pitched with now. Remembered for a few seconds, so a screenful of
+    /// messages asks the database once.
+    fn snapshot(&self, profile: &str, now: i64) -> Result<Snapshot, String> {
+        if let Some((at, s)) = lock(&self.snapshots).get(profile) {
+            if now - at < self.cfg.snapshot_ttl_ms && now >= *at {
+                return Ok(s.clone());
+            }
+        }
+        let s = self.learner.snapshot(profile, now)?;
+        lock(&self.snapshots).insert(profile.to_owned(), (now, s.clone()));
+        Ok(s)
+    }
+
+    fn fresh_snapshot(&self, profile: &str, now: i64) -> Result<Snapshot, String> {
+        lock(&self.snapshots).remove(profile);
+        self.snapshot(profile, now)
+    }
+
+    // ---- Pauses ----
+
+    fn pause(&self, key: &str, state: EsRenderState, reason: &str, now: i64, ms: i64) {
+        lock(&self.pauses).insert(
+            key.to_owned(),
+            Pause {
+                state,
+                reason: reason.to_owned(),
+                until: now + ms,
+            },
+        );
+    }
+
+    fn paused(&self, key: &str, now: i64) -> Option<(EsRenderState, String)> {
+        let mut g = lock(&self.pauses);
+        g.retain(|_, p| p.until > now);
+        g.get(key).map(|p| (p.state, p.reason.clone()))
+    }
+
+    fn unpause(&self, key: &str) {
+        lock(&self.pauses).remove(key);
+    }
+
+    // ---- Asking about messages ----
+
+    /// The newest few messages of a chat that can be shown in Spanish.
+    fn in_newest(&self, chat_id: &str, id: i64) -> bool {
+        self.db
+            .snapshot(|tx| {
+                let mut st = tx.prepare(
+                    "SELECT id FROM messages
+                     WHERE chat_id = ?1 AND active = 1 AND role IN ('user', 'assistant') AND text != ''
+                     ORDER BY timestamp DESC, id DESC LIMIT ?2",
+                )?;
+                let ids = st
+                    .query_map(rusqlite::params![chat_id, NEWEST_ROWS], |r| r.get::<_, i64>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok::<_, rusqlite::Error>(ids.contains(&id))
+            })
+            .unwrap_or(false)
+    }
+
+    fn load_message(&self, chat_id: &str, id: i64) -> Option<(String, String, String, Value)> {
+        self.db
+            .snapshot(|tx| {
+                use rusqlite::OptionalExtension;
+                tx.query_row(
+                    "SELECT role, status, text, details FROM messages
+                     WHERE id = ?1 AND chat_id = ?2 AND active = 1",
+                    rusqlite::params![id, chat_id],
+                    |r| {
+                        let details: Option<String> = r.get(3)?;
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            details
+                                .and_then(|d| serde_json::from_str(&d).ok())
+                                .unwrap_or(Value::Null),
+                        ))
+                    },
+                )
+                .optional()
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// The answer for each of these messages of a chat. Never waits on a model.
+    pub fn render(
+        &self,
+        profile: &str,
+        chat_id: &str,
+        ids: &[i64],
+        opts: RenderOpts,
+    ) -> Vec<EsRendering> {
+        let now = helm_core::now_ms();
+        let active = self.active(profile, Some(chat_id), now);
+        let off = if active.reason == crate::learner::types::EsActiveReason::Remote {
+            Some(active.reason)
+        } else if !active.active && !opts.force {
+            Some(active.reason)
+        } else {
+            None
+        };
+        let long_replies = self
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, profile).long_replies))
+            .unwrap_or(LongReplies::Summary);
+        ids.iter()
+            .map(|id| match off {
+                Some(reason) => {
+                    EsRendering::without(*id, EsRenderState::Off, Some(why_off(reason).into()))
+                }
+                None => self.render_one(profile, chat_id, *id, long_replies, opts, now),
+            })
+            .collect()
+    }
+
+    fn active(
+        &self,
+        profile: &str,
+        chat_id: Option<&str>,
+        now: i64,
+    ) -> crate::learner::types::EsActive {
+        self.db
+            .snapshot(|tx| {
+                Ok::<_, rusqlite::Error>(settings::effective(
+                    tx,
+                    profile,
+                    chat_id,
+                    now,
+                    &*self.zone,
+                ))
+            })
+            .unwrap_or(crate::learner::types::EsActive {
+                active: false,
+                reason: crate::learner::types::EsActiveReason::Disabled,
+                until: None,
+                phone: false,
+            })
+    }
+
+    fn render_one(
+        &self,
+        profile: &str,
+        chat_id: &str,
+        id: i64,
+        long_replies: crate::learner::types::LongReplies,
+        opts: RenderOpts,
+        now: i64,
+    ) -> EsRendering {
+        let off = |why: &str| EsRendering::without(id, EsRenderState::Off, Some(why.into()));
+        let Some((role, status, text, details)) = self.load_message(chat_id, id) else {
+            return off("That message is not there any more.");
+        };
+        let Some((kind, text)) = plan::own_text(&role, &status, &text, &details) else {
+            return off("This message is not shown in Spanish.");
+        };
+        let snap = match self.snapshot(profile, now) {
+            Ok(s) => s,
+            Err(e) => return EsRendering::without(id, EsRenderState::Failed, Some(e)),
+        };
+        let lang = match kind {
+            Kind::Own => self.learner.detect_language(&text),
+            Kind::Reply => Lang::English,
+        };
+        let Some(plan) = plan::plan(kind, &text, lang, long_replies, opts.translate_all) else {
+            return off("There is nothing here to put into Spanish.");
+        };
+        let key = render_key(profile, kind, plan.mode, &plan.sha);
+        let found = self.find_best(profile, &plan, opts.translate_all);
+        let stand_in = |state, reason: Option<String>| EsRendering {
+            mode: Some(plan.mode),
+            ..EsRendering::without(id, state, reason)
+        };
+        match found {
+            Some(row) if row.ready && !opts.again => {
+                // An older rendering stays while a newer pitch is made, but only for the
+                // newest few messages: further up, nobody is reading it now.
+                let stale = row.version != snap.version
+                    && row.band != snap.band.as_str()
+                    && self.in_newest(chat_id, id);
+                if stale {
+                    self.enqueue(self.render_job(profile, &plan, chat_id, id, false, true), Class::Rerender, now);
+                }
+                self.to_rendering(&row, id, profile, now)
+            }
+            Some(row)
+                if !row.ready
+                    && !opts.again
+                    && row.version == snap.version
+                    && now - row.created_at < FAILED_RETRY_MS =>
+            {
+                stand_in(EsRenderState::Failed, row.reason.clone())
+            }
+            _ => {
+                if opts.again {
+                    self.unpause(&key);
+                } else if let Some((state, why)) = self.paused(&key, now) {
+                    return stand_in(state, Some(why));
+                }
+                let class = if kind == Kind::Own {
+                    Class::Own
+                } else {
+                    Class::Reply
+                };
+                let job = self.render_job(profile, &plan, chat_id, id, opts.again, false);
+                self.enqueue(job, class, now);
+                stand_in(EsRenderState::Pending, None)
+            }
+        }
+    }
+
+    /// The stored rendering to show for a plan: in the planned mode, or (for a reply that would
+    /// be a summary) a full one the reader already asked for.
+    fn find_best(&self, profile: &str, plan: &Plan, translate_all: bool) -> Option<Row> {
+        let kind = plan.kind.as_str();
+        self.db
+            .snapshot(|tx| {
+                if plan.mode == EsMode::Summary && !translate_all {
+                    if let Some(full) =
+                        schema::find(tx, profile, kind, EsMode::Full, &plan.sha)?.filter(|r| r.ready)
+                    {
+                        return Ok(Some(full));
+                    }
+                }
+                schema::find(tx, profile, kind, plan.mode, &plan.sha)
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn render_job(
+        &self,
+        profile: &str,
+        plan: &Plan,
+        chat_id: &str,
+        id: i64,
+        again: bool,
+        rerender: bool,
+    ) -> RenderJob {
+        RenderJob {
+            profile: profile.to_owned(),
+            kind: plan.kind,
+            mode: plan.mode,
+            text: plan.text.clone(),
+            sha: plan.sha.clone(),
+            lang: plan.lang,
+            again,
+            rerender,
+            chat_id: Some(chat_id.to_owned()),
+            message_id: Some(id),
+            source: Source::Desktop,
+            targets: vec![(chat_id.to_owned(), id)],
+            phones: Vec::new(),
+        }
+    }
+
+    fn enqueue(&self, job: RenderJob, class: Class, now: i64) {
+        let key = render_key(&job.profile, job.kind, job.mode, &job.sha);
+        self.push(key, class, Work::Render(job), now);
+    }
+
+    fn push(&self, key: String, class: Class, work: Work, now: i64) {
+        self.ensure_worker();
+        if let Pushed::Displaced(old, work) = self.queue.push(class, key, work) {
+            // Its rows ask again when they are seen; not at once, or the line would only churn.
+            self.pause(
+                &old,
+                EsRenderState::Waiting,
+                "Helm is translating other messages first; this will be tried again.",
+                now,
+                DISPLACED_PAUSE_MS,
+            );
+            if let Work::Render(j) = work {
+                self.emit_rendering(&j.targets);
+            }
+        }
+    }
+
+    fn ensure_worker(&self) {
+        if self
+            .started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let queue = self.queue.clone();
+        let weak = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name("spanish-translate".into())
+            .spawn(move || loop {
+                let (key, work) = queue.next();
+                let Some(me) = weak.upgrade() else { return };
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.run(work)));
+                if ran.is_err() {
+                    log::warn!("a Spanish translation job failed unexpectedly");
+                }
+                queue.done(&key);
+            });
+        if let Err(e) = spawned {
+            self.started.store(false, Ordering::SeqCst);
+            log::warn!("the Spanish translator did not start: {e}");
+        }
+    }
+
+    /// Wait until every job has run (tests).
+    #[cfg(test)]
+    pub(crate) fn wait_idle(&self, timeout: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if self.queue.idle() {
+                // A job that just finished may still be handing its answer over.
+                std::thread::sleep(Duration::from_millis(20));
+                if self.queue.idle() {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn emit_rendering(&self, targets: &[(String, i64)]) {
+        let mut chats: Vec<&str> = Vec::new();
+        for (c, _) in targets {
+            if !chats.contains(&c.as_str()) {
+                chats.push(c);
+            }
+        }
+        for chat in chats {
+            let ids: Vec<i64> = targets
+                .iter()
+                .filter(|(c, _)| c == chat)
+                .map(|(_, id)| *id)
+                .collect();
+            self.events.emit(
+                AppEvent::new("spanish")
+                    .with("what", "rendering")
+                    .with("chatId", chat)
+                    .with("ids", json!(ids)),
+            );
+        }
+    }
+
+    // ---- A stored rendering, read now ----
+
+    /// A rendering against what the reader knows at this moment.
+    fn to_rendering(&self, row: &Row, id: i64, profile: &str, now: i64) -> EsRendering {
+        let failed = |why: &str| EsRendering::without(id, EsRenderState::Failed, Some(why.into()));
+        let Ok(analysis) = self.analyse_row(profile, row, now) else {
+            return failed("The word list could not be read.");
+        };
+        let allow_missing = row.mode == EsMode::Summary;
+        let Ok(spanish) = protect::restore(&row.spanish, &row.spans, allow_missing) else {
+            return failed("The stored Spanish is damaged.");
+        };
+        EsRendering {
+            message_id: id,
+            state: EsRenderState::Ready,
+            reason: None,
+            mode: Some(row.mode),
+            spanish: Some(spanish),
+            words: words_of(&analysis),
+            fixes: row.fixes.clone(),
+            version: row.version,
+            band: Band::parse(&row.band),
+            check: row.check.clone(),
+        }
+    }
+
+    fn analyse_row(&self, profile: &str, row: &Row, now: i64) -> Result<Analysis, String> {
+        self.learner
+            .analyse(profile, &row.spanish, &row.kept.join(" "), &row.words, now)
+    }
+
+    // ---- What the reader did ----
+
+    /// What the reader did with one message on screen: looked at it, hovered words, selected
+    /// parts. Only words that are in the message count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view(
+        &self,
+        profile: &str,
+        chat_id: &str,
+        message_id: i64,
+        seen: bool,
+        hovered: &[String],
+        spans: &[String],
+        source: Source,
+    ) -> Result<(), String> {
+        let Some((role, status, text, details)) = self.load_message(chat_id, message_id) else {
+            return Ok(());
+        };
+        let Some((kind, text)) = plan::own_text(&role, &status, &text, &details) else {
+            return Ok(());
+        };
+        let sha = plan::sha_of(&text);
+        let row = self
+            .db
+            .snapshot(|tx| schema::find_ready(tx, profile, kind.as_str(), &sha))
+            .map_err(|e| e.to_string())?;
+        let Some(row) = row else { return Ok(()) };
+        self.record_for_row(
+            profile,
+            &row,
+            Some(chat_id.to_owned()),
+            Some(message_id),
+            seen,
+            hovered,
+            spans,
+            source,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_for_row(
+        &self,
+        profile: &str,
+        row: &Row,
+        chat_id: Option<String>,
+        message_id: Option<i64>,
+        seen: bool,
+        hovered: &[String],
+        spans: &[String],
+        source: Source,
+    ) -> Result<(), String> {
+        let now = helm_core::now_ms();
+        let analysis = self.analyse_row(profile, row, now)?;
+        let counted: Vec<&crate::learner::types::Token> =
+            analysis.tokens.iter().filter(|t| t.counted).collect();
+        let mut lemmas: Vec<String> = Vec::new();
+        for t in &counted {
+            if !lemmas.contains(&t.lemma) {
+                lemmas.push(t.lemma.clone());
+            }
+        }
+        let weak_at_view: Vec<String> = lemmas
+            .iter()
+            .filter(|l| counted.iter().any(|t| &t.lemma == *l && t.weak))
+            .cloned()
+            .collect();
+        let in_message = |l: &str| lemmas.iter().any(|m| m.eq_ignore_ascii_case(l));
+        let hovered: Vec<String> = hovered
+            .iter()
+            .map(|h| h.trim().to_lowercase())
+            .filter(|h| in_message(h))
+            .collect();
+        let selected: Vec<Vec<String>> = spans
+            .iter()
+            .map(|text| {
+                let mut found: Vec<String> = Vec::new();
+                for tok in tokenize(text) {
+                    let key = fold(tok.text);
+                    if let Some(t) = counted.iter().find(|t| t.key == key) {
+                        if !found.contains(&t.lemma) {
+                            found.push(t.lemma.clone());
+                        }
+                    }
+                }
+                found
+            })
+            .filter(|f| !f.is_empty())
+            .collect();
+        // Words he wrote himself are scored by what he wrote; reading them back is not a sighting.
+        let seen = seen && row.mode != EsMode::OwnSpanish;
+        if !seen && hovered.is_empty() && selected.is_empty() {
+            return Ok(());
+        }
+        let view = View {
+            chat_id,
+            message_id,
+            lemmas,
+            seen,
+            hovered,
+            spans: selected,
+            weak_at_view,
+            source,
+        };
+        self.learner.record_view(profile, &view, now)?;
+        self.events
+            .emit(AppEvent::new("spanish").with("what", "words"));
+        Ok(())
+    }
+
+    // ---- Selections ----
+
+    /// Translate a selection on its own. The answer is the row at once (`pending` unless it was
+    /// asked before); an event says when it is done.
+    pub fn span(
+        &self,
+        profile: &str,
+        text: &str,
+        to: &str,
+        phone: Option<(Option<String>, String)>,
+    ) -> Result<EsSpanAnswer, String> {
+        let text = text.trim();
+        let n = text.chars().count();
+        if n == 0 || n > MAX_SPAN_CHARS {
+            return Err(format!("A selection is 1 to {MAX_SPAN_CHARS} characters."));
+        }
+        if to != "en" && to != "es" {
+            return Err("A selection is translated to \"en\" or \"es\".".into());
+        }
+        let now = helm_core::now_ms();
+        let band = if to == "es" {
+            self.snapshot(profile, now)?.band.as_str().to_owned()
+        } else {
+            "-".to_owned()
+        };
+        let sha = plan::sha_of(text);
+        let existing = self
+            .db
+            .snapshot(|tx| schema::span_find(tx, profile, &sha, to, &band))
+            .map_err(|e| e.to_string())?;
+        if let Some(row) = &existing {
+            if row.state == "ready" {
+                let answer = span_answer(row);
+                if let Some((hub, request)) = &phone {
+                    self.deliver_span(hub.as_deref(), request, &answer);
+                }
+                return Ok(answer);
+            }
+        }
+        let waiting_already = existing.as_ref().is_some_and(|r| {
+            r.state == "pending"
+                && now - r.created_at < SPAN_STALE_MS
+                && self.queue.has(&span_key(r.id))
+        });
+        let id = if waiting_already {
+            existing.as_ref().map_or(0, |r| r.id)
+        } else {
+            self.db
+                .write(|tx| schema::span_start(tx, profile, &sha, to, &band, now))
+                .map_err(|e| e.to_string())?
+        };
+        let job = SpanJob {
+            id,
+            profile: profile.to_owned(),
+            text: text.to_owned(),
+            to: to.to_owned(),
+            band,
+            phones: phone.into_iter().collect(),
+        };
+        self.push(span_key(id), Class::Span, Work::Span(job), now);
+        Ok(EsSpanAnswer {
+            id,
+            state: EsRenderState::Pending,
+            text: None,
+            reason: None,
+        })
+    }
+
+    pub fn span_get(&self, profile: &str, id: i64) -> Result<EsSpanAnswer, String> {
+        let row = self
+            .db
+            .snapshot(|tx| schema::span_get(tx, id, profile))
+            .map_err(|e| e.to_string())?;
+        row.map(|r| span_answer(&r))
+            .ok_or_else(|| "There is no such selection.".to_owned())
+    }
+
+    fn deliver_span(&self, hub: Option<&str>, request: &str, answer: &EsSpanAnswer) {
+        let Some(out) = self.phone_out() else { return };
+        let body = match (&answer.text, &answer.reason) {
+            (Some(t), _) => json!({ "text": t }),
+            (None, why) => json!({ "error": why.clone().unwrap_or_else(|| "Translating did not work.".into()) }),
+        };
+        let _ = out.span(hub, request, &body);
+    }
+
+    // ---- Running a job ----
+
+    fn run(&self, work: Work) {
+        match work {
+            Work::Render(j) => self.run_render(j),
+            Work::Span(j) => self.run_span(j),
+        }
+    }
+
+    /// Whether a local chat is answering a turn: the small call never cuts in front of one.
+    fn busy(&self) -> bool {
+        self.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chats
+                     WHERE provider IS NOT NULL AND status IN ('starting', 'running', 'stopping'))",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// Wait for the local server to be free; false when it stayed busy too long.
+    fn wait_quiet(&self) -> bool {
+        let start = Instant::now();
+        while self.busy() {
+            if start.elapsed() >= self.cfg.busy_max {
+                return false;
+            }
+            std::thread::sleep(self.cfg.busy_every);
+        }
+        true
+    }
+
+    fn run_span(&self, job: SpanJob) {
+        let state_of = |r: &Option<SpanRow>| r.as_ref().map(|r| r.state.clone());
+        let row = self
+            .db
+            .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
+            .ok()
+            .flatten();
+        if state_of(&row).as_deref() == Some("ready") {
+            if let Some(r) = &row {
+                for (hub, request) in &job.phones {
+                    self.deliver_span(hub.as_deref(), request, &span_answer(r));
+                }
+            }
+            return;
+        }
+        let outcome: Result<String, (&'static str, String)> = (|| {
+            if !self.wait_quiet() {
+                return Err(("waiting", "The local model was busy.".to_owned()));
+            }
+            let preferred = self
+                .db
+                .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
+                .unwrap_or_default();
+            let route = self
+                .translator
+                .route(preferred.as_deref())
+                .map_err(|e| ("waiting", e))?;
+            let mut v = json!({ "task": "span", "text": job.text, "to": job.to, "band": job.band });
+            merge_route(&mut v, &route);
+            let answer = self.translator.run(&v).map_err(|e| ("failed", e))?;
+            answer
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or(("failed", "The translator gave no text.".to_owned()))
+        })();
+        let (state, text, reason) = match &outcome {
+            Ok(t) => ("ready", Some(t.as_str()), None),
+            Err((state, why)) => (*state, None, Some(why.as_str())),
+        };
+        let _ = self
+            .db
+            .write(|tx| schema::span_finish(tx, job.id, state, text, reason));
+        self.events
+            .emit(AppEvent::new("spanish").with("what", "span").with("id", job.id));
+        let answer = self
+            .db
+            .snapshot(|tx| schema::span_get(tx, job.id, &job.profile))
+            .ok()
+            .flatten()
+            .map(|r| span_answer(&r));
+        if let Some(answer) = answer {
+            for (hub, request) in &job.phones {
+                self.deliver_span(hub.as_deref(), request, &answer);
+            }
+        }
+    }
+
+    fn run_render(&self, job: RenderJob) {
+        let now = helm_core::now_ms();
+        let key = render_key(&job.profile, job.kind, job.mode, &job.sha);
+        let done = self.make_rendering(&job, now);
+        match &done {
+            Done::Ready(_) => self.unpause(&key),
+            Done::Failed(_) => {}
+            Done::Paused(state, why) => self.pause(&key, *state, why, now, PAUSE_MS),
+        }
+        self.emit_rendering(&job.targets);
+        if let Done::Ready(row) = &done {
+            for (hub, phone_id) in &job.phones {
+                self.deliver_phone(&job.profile, hub.as_deref(), phone_id, row);
+            }
+        }
+    }
+
+    /// Make the rendering a job asks for, or find that it already exists.
+    fn make_rendering(&self, job: &RenderJob, now: i64) -> Done {
+        let snap = match self.fresh_snapshot(&job.profile, now) {
+            Ok(s) => s,
+            Err(e) => return Done::Paused(EsRenderState::Failed, e),
+        };
+        let existing = self
+            .db
+            .snapshot(|tx| schema::find(tx, &job.profile, job.kind.as_str(), job.mode, &job.sha))
+            .ok()
+            .flatten();
+        if !job.again {
+            if let Some(r) = &existing {
+                if r.ready && (r.version == snap.version || !job.rerender) {
+                    return Done::Ready(Box::new(r.clone()));
+                }
+                if !r.ready && r.version == snap.version && now - r.created_at < FAILED_RETRY_MS {
+                    return Done::Failed(r.reason.clone().unwrap_or_default());
+                }
+            }
+        }
+        if !self.wait_quiet() {
+            return Done::Paused(EsRenderState::Waiting, "The local model was busy.".into());
+        }
+        let preferred = self
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &job.profile).model))
+            .unwrap_or_default();
+        let route = match self.translator.route(preferred.as_deref()) {
+            Ok(r) => r,
+            Err(e) => return Done::Paused(EsRenderState::Waiting, e),
+        };
+        let first_time = !self
+            .db
+            .snapshot(|tx| schema::ever_rendered(tx, &job.profile, job.kind.as_str(), &job.sha))
+            .unwrap_or(true);
+        let made = if job.mode == EsMode::OwnSpanish {
+            self.check_text(job, &snap, &route, first_time, now)
+        } else {
+            self.render_text(job, &snap, &route, first_time, now)
+        };
+        match made {
+            Err(done) => {
+                if let Done::Failed(why) = &done {
+                    self.store_failure(job, &snap, why, now);
+                }
+                done
+            }
+            Ok(row) => {
+                if let Err(e) = self.db.write(|tx| schema::put(tx, &row)) {
+                    log::warn!("a Spanish rendering could not be kept: {e}");
+                }
+                Done::Ready(Box::new(row))
+            }
+        }
+    }
+
+    fn store_failure(&self, job: &RenderJob, snap: &Snapshot, why: &str, now: i64) {
+        let row = self.blank_row(job, snap, now);
+        let row = Row {
+            ready: false,
+            reason: Some(why.to_owned()),
+            ..row
+        };
+        let _ = self.db.write(|tx| schema::put(tx, &row));
+    }
+
+    fn blank_row(&self, job: &RenderJob, snap: &Snapshot, now: i64) -> Row {
+        Row {
+            id: 0,
+            profile: job.profile.clone(),
+            kind: job.kind.as_str().to_owned(),
+            mode: job.mode,
+            sha: job.sha.clone(),
+            version: snap.version,
+            band: snap.band.as_str().to_owned(),
+            ready: true,
+            spanish: String::new(),
+            words: Vec::new(),
+            spans: Vec::new(),
+            kept: Vec::new(),
+            fixes: Vec::new(),
+            grammar: Vec::new(),
+            check: None,
+            reason: None,
+            chat_id: job.chat_id.clone(),
+            message_id: job.message_id,
+            created_at: now,
+        }
+    }
+
+    /// One call to the translator for a piece of a message.
+    fn ask_render(
+        &self,
+        job: &RenderJob,
+        snap: &Snapshot,
+        route: &Value,
+        aim: Aim,
+        text: &str,
+        feedback: Option<&Value>,
+    ) -> Result<(String, Vec<Glossed>), String> {
+        let mut v = json!({
+            "task": "render",
+            "mode": helper_mode(job.mode),
+            "text": text,
+            "band": snap.band.as_str(),
+            "bandWords": snap.band_words,
+            "dialectRules": snap.dialect.rules(),
+            "coveragePct": (aim.coverage * 100.0).round() as u32,
+            "maxNew": aim.max_new,
+            "grammar": snap.grammar,
+            "nextGrammar": snap.next_grammar,
+            "known": snap.known,
+            "targets": snap
+                .targets
+                .iter()
+                .map(|t| json!({ "lemma": t.lemma, "gloss": t.gloss }))
+                .collect::<Vec<_>>(),
+        });
+        if let Some(f) = feedback {
+            v["feedback"] = f.clone();
+        }
+        merge_route(&mut v, route);
+        let answer = self.translator.run(&v)?;
+        let spanish = answer
+            .get("spanish")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("The translator gave no Spanish.")?
+            .to_owned();
+        let words: Vec<Glossed> = answer
+            .get("words")
+            .and_then(|w| serde_json::from_value(w.clone()).ok())
+            .unwrap_or_default();
+        Ok((spanish, words))
+    }
+
+    /// A reply or his English message put into Spanish: one try, and one more with feedback when
+    /// it was too hard (or its placeholders were broken); the better one is kept.
+    fn render_text(
+        &self,
+        job: &RenderJob,
+        snap: &Snapshot,
+        route: &Value,
+        first_time: bool,
+        now: i64,
+    ) -> Result<Row, Done> {
+        let protected = protect(&job.text);
+        let en_words = plan::word_count(&protected.text).max(1);
+        let aim = Aim {
+            coverage: snap.coverage,
+            max_new: snap.max_new(en_words),
+        };
+        let allow_missing = job.mode == EsMode::Summary;
+        let pieces: Vec<String> = if job.mode == EsMode::Summary {
+            vec![plan::clip(&protected.text, plan::SUMMARY_SOURCE_CHARS)]
+        } else if protected.text.chars().count() > plan::CHUNK_CHARS {
+            plan::chunks(&protected.text, plan::CHUNK_CHARS)
+        } else {
+            vec![protected.text.clone()]
+        };
+
+        struct Attempt {
+            spanish: String,
+            glossed: Vec<Glossed>,
+            analysis: Analysis,
+        }
+        let mut attempts: Vec<(Verdict, Attempt)> = Vec::new();
+        let mut feedback: Option<Value> = None;
+        for round in 0..2 {
+            let mut spanish: Vec<String> = Vec::new();
+            let mut glossed: Vec<Glossed> = Vec::new();
+            let mut failure: Option<String> = None;
+            for piece in &pieces {
+                match self.ask_render(job, snap, route, aim, piece, feedback.as_ref()) {
+                    Ok((s, g)) => {
+                        spanish.push(s);
+                        glossed.extend(g);
+                    }
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = failure {
+                if attempts.is_empty() {
+                    return Err(Done::Paused(EsRenderState::Failed, e));
+                }
+                break;
+            }
+            let spanish = spanish.join("\n\n");
+            let analysis = self
+                .learner
+                .analyse(&job.profile, &spanish, &protected.text, &glossed, now)
+                .map_err(|e| Done::Paused(EsRenderState::Failed, e))?;
+            let placeholders_ok =
+                protect::restore(&spanish, &protected.spans, allow_missing).is_ok();
+            let ratio = (job.mode != EsMode::Summary)
+                .then(|| plan::word_count(&spanish) as f32 / en_words as f32);
+            let verdict = check::judge(
+                Facts {
+                    placeholders_ok,
+                    known: analysis.known_share,
+                    new: analysis.new_lemmas.len() as u32,
+                    length_ratio: ratio,
+                },
+                aim,
+            );
+            let hard = check::hard_words(&analysis);
+            let known_pct = (analysis.known_share * 100.0).round() as u32;
+            attempts.push((
+                verdict,
+                Attempt {
+                    spanish,
+                    glossed,
+                    analysis,
+                },
+            ));
+            if verdict.passed || pieces.len() > 1 || round == 1 {
+                break;
+            }
+            feedback = (!hard.is_empty()).then(|| json!({ "hard": hard, "knownPct": known_pct }));
+        }
+        let verdicts: Vec<Verdict> = attempts.iter().map(|(v, _)| *v).collect();
+        let Some(i) = check::choose(&verdicts) else {
+            return Err(Done::Failed(LOST.into()));
+        };
+        let (verdict, kept_attempt) = attempts.swap_remove(i);
+        self.learner
+            .note_targets(&job.profile, &snap.targets, &kept_attempt.analysis, now);
+        if job.kind == Kind::Own && job.lang == Lang::Mixed && first_time {
+            self.score_mixed(job, &kept_attempt.analysis, now);
+        }
+        let in_spanish: HashSet<String> = tokenize(&kept_attempt.spanish)
+            .iter()
+            .map(|t| t.text.to_lowercase())
+            .collect();
+        let mut kept: Vec<String> = Vec::new();
+        for t in tokenize(&protected.text) {
+            let w = t.text.to_lowercase();
+            if in_spanish.contains(&w) && !kept.contains(&w) {
+                kept.push(w);
+            }
+        }
+        Ok(Row {
+            spanish: kept_attempt.spanish,
+            words: kept_attempt.glossed,
+            spans: protected.spans,
+            kept,
+            check: Some(EsCheck {
+                known: verdict.known,
+                new: verdict.new,
+                attempts: verdicts.len() as u32,
+                passed: verdict.passed,
+            }),
+            ..self.blank_row(job, snap, now)
+        })
+    }
+
+    /// His message mixed Spanish and English: the Spanish words of it that the rendering also
+    /// uses count as written correctly. Nothing else of it is scored.
+    fn score_mixed(&self, job: &RenderJob, analysis: &Analysis, now: i64) {
+        let Ok(lex) = self.learner.lexicon() else {
+            return;
+        };
+        let used: HashSet<&str> = analysis.tokens.iter().map(|t| t.lemma.as_str()).collect();
+        let mut ok: Vec<String> = Vec::new();
+        for t in tokenize(&job.text) {
+            if lex.knows(t.text) && !lex.is_english_common(t.text) {
+                let lemma = lex.lemmatize(t.text).lemma;
+                if used.contains(lemma.as_str()) && !ok.contains(&lemma) {
+                    ok.push(lemma);
+                }
+            }
+        }
+        if ok.is_empty() {
+            return;
+        }
+        let w = Writing {
+            chat_id: job.chat_id.clone(),
+            message_id: job.message_id,
+            ok,
+            wrong: Vec::new(),
+            grammar: Vec::new(),
+            words: 0,
+            sentences: 0,
+            source: job.source,
+        };
+        if let Err(e) = self.learner.record_writing(&job.profile, &w, now) {
+            log::warn!("his Spanish could not be scored: {e}");
+        }
+    }
+
+    /// His own Spanish: fix the accents and the mistakes, and score what he wrote.
+    fn check_text(
+        &self,
+        job: &RenderJob,
+        snap: &Snapshot,
+        route: &Value,
+        first_time: bool,
+        now: i64,
+    ) -> Result<Row, Done> {
+        let protected = protect(&job.text);
+        let mut v = json!({ "task": "check", "text": protected.text });
+        merge_route(&mut v, route);
+        let answer = self
+            .translator
+            .run(&v)
+            .map_err(|e| Done::Paused(EsRenderState::Failed, e))?;
+        let fixed = answer
+            .get("fixed")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Done::Paused(EsRenderState::Failed, "The translator gave no answer.".into())
+            })?
+            .to_owned();
+        if protect::restore(&fixed, &protected.spans, false).is_err() {
+            return Err(Done::Failed(LOST.into()));
+        }
+        #[derive(serde::Deserialize)]
+        struct Checked {
+            written: String,
+            lemma: String,
+            ok: bool,
+            #[serde(default)]
+            correct: String,
+        }
+        let checked: Vec<Checked> = answer
+            .get("words")
+            .and_then(|w| serde_json::from_value(w.clone()).ok())
+            .unwrap_or_default();
+        let grammar: Vec<String> = answer
+            .get("grammar")
+            .and_then(|g| serde_json::from_value(g.clone()).ok())
+            .unwrap_or_default();
+        let mut ok: Vec<String> = Vec::new();
+        let mut wrong: Vec<String> = Vec::new();
+        let mut fixes: Vec<EsFix> = Vec::new();
+        let mut glossed: Vec<Glossed> = Vec::new();
+        for w in &checked {
+            // A word that differs from the right one only by accents counts as right.
+            let right = w.ok || w.correct.trim().is_empty() || fold(&w.written) == fold(&w.correct);
+            let lemma = w.lemma.trim().to_lowercase();
+            if right {
+                if !lemma.is_empty() && !ok.contains(&lemma) {
+                    ok.push(lemma.clone());
+                }
+            } else {
+                let l = self.learner.lemmatize(w.correct.trim()).lemma;
+                if !wrong.contains(&l) {
+                    wrong.push(l);
+                }
+                fixes.push(EsFix {
+                    written: w.written.clone(),
+                    fixed: w.correct.trim().to_owned(),
+                });
+            }
+            glossed.push(Glossed {
+                surface: if right { w.written.clone() } else { w.correct.trim().to_owned() },
+                lemma,
+                gloss: None,
+            });
+        }
+        if first_time {
+            let words = tokenize(&protected.text).len() as u32;
+            let sentences = protected
+                .text
+                .split(['.', '!', '?', '…', '\n'])
+                .filter(|s| !tokenize(s).is_empty())
+                .count() as u32;
+            let w = Writing {
+                chat_id: job.chat_id.clone(),
+                message_id: job.message_id,
+                ok,
+                wrong,
+                grammar: grammar.clone(),
+                words,
+                sentences: sentences.max(1),
+                source: job.source,
+            };
+            if let Err(e) = self.learner.record_writing(&job.profile, &w, now) {
+                log::warn!("his Spanish could not be scored: {e}");
+            }
+        }
+        Ok(Row {
+            spanish: fixed,
+            words: glossed,
+            spans: protected.spans,
+            fixes,
+            grammar,
+            ..self.blank_row(job, snap, now)
+        })
+    }
+
+    // ---- The phone ----
+
+    fn hub_person_of(&self, conn: &Connection, profile: &str) -> Option<Option<String>> {
+        let p = helm_profiles::store::get(conn, profile).ok().flatten()?;
+        match p.hub_person_id {
+            Some(id) => Some(Some(id)),
+            None => p.is_home.then_some(None),
+        }
+    }
+
+    /// The layer's answer for a person changed: tell the phone.
+    fn state_changed(&self, profile: &str) {
+        let Some(out) = self.phone_out() else { return };
+        let now = helm_core::now_ms();
+        let hub = self
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(self.hub_person_of(tx, profile)))
+            .ok()
+            .flatten();
+        let Some(hub) = hub else { return };
+        let a = self.active(profile, None, now);
+        let _ = out.state(hub.as_deref(), a.active && a.phone, a.until);
+    }
+
+    pub(crate) fn profile_of(&self, hub_person: Option<&str>) -> String {
+        self.db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(self.learner.person_profile(tx, hub_person)))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn phone_state_now(&self, hub_person: Option<&str>) {
+        let Some(out) = self.phone_out() else { return };
+        let profile = self.profile_of(hub_person);
+        let now = helm_core::now_ms();
+        let a = self.active(&profile, None, now);
+        let shown = a.active && a.phone;
+        if !out.state(hub_person, shown, a.until) || !shown {
+            return;
+        }
+        // The line was down: send what the phone has not had.
+        let unsent = self
+            .db
+            .snapshot(|tx| schema::phone_unsent(tx, &profile, PHONE_RESEND))
+            .unwrap_or_default();
+        for (phone_id, p) in unsent {
+            let row = self
+                .db
+                .snapshot(|tx| schema::find_ready(tx, &profile, &p.kind, &p.sha))
+                .ok()
+                .flatten();
+            if let Some(row) = row {
+                self.deliver_phone(&profile, hub_person, &phone_id, &row);
+            }
+        }
+    }
+
+    pub(crate) fn note_phone_message(
+        &self,
+        hub_person: Option<&str>,
+        phone_id: &str,
+        kind: Kind,
+        chat_id: Option<&str>,
+        message_id: Option<i64>,
+        text: &str,
+    ) {
+        if self.phone_out().is_none() || phone_id.is_empty() {
+            return;
+        }
+        let profile = self.profile_of(hub_person);
+        let now = helm_core::now_ms();
+        let a = self.active(&profile, chat_id, now);
+        if !(a.active && a.phone) {
+            return;
+        }
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let lang = match kind {
+            Kind::Own => self.learner.detect_language(text),
+            Kind::Reply => Lang::English,
+        };
+        let long_replies = self
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(settings::load(tx, &profile).long_replies))
+            .unwrap_or(LongReplies::Summary);
+        let Some(plan) = plan::plan(kind, text, lang, long_replies, false) else {
+            return;
+        };
+        // A chat that is not here cannot hold the row; the phone message still has its own.
+        let chat_here = chat_id.filter(|c| self.chat_exists(c));
+        let noted = self.db.write(|tx| {
+            schema::phone_note(
+                tx,
+                &profile,
+                phone_id,
+                kind.as_str(),
+                &plan.sha,
+                chat_here,
+                message_id,
+            )
+        });
+        if let Err(e) = noted {
+            log::warn!("a phone message could not be noted: {e}");
+            return;
+        }
+        let mut job = RenderJob {
+            profile: profile.clone(),
+            kind,
+            mode: plan.mode,
+            text: plan.text.clone(),
+            sha: plan.sha.clone(),
+            lang,
+            again: false,
+            rerender: false,
+            chat_id: chat_here.map(str::to_owned),
+            message_id,
+            source: Source::Phone,
+            targets: Vec::new(),
+            phones: vec![(hub_person.map(str::to_owned), phone_id.to_owned())],
+        };
+        if let (Some(c), Some(m)) = (chat_here, message_id) {
+            job.targets.push((c.to_owned(), m));
+        }
+        self.enqueue(job, Class::Phone, now);
+    }
+
+    fn chat_exists(&self, chat_id: &str) -> bool {
+        self.db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
+                    [chat_id],
+                    |r| r.get::<_, bool>(0),
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// Send the phone a rendering, once.
+    fn deliver_phone(&self, profile: &str, hub: Option<&str>, phone_id: &str, row: &Row) {
+        let Some(out) = self.phone_out() else { return };
+        let noted = self
+            .db
+            .snapshot(|tx| schema::phone_get(tx, profile, phone_id))
+            .ok()
+            .flatten();
+        if noted.is_some_and(|n| n.sent_version == Some(row.version)) {
+            return;
+        }
+        let now = helm_core::now_ms();
+        let Some(frame) = self.phone_frame(profile, row, now) else {
+            return;
+        };
+        if out.rendering(hub, phone_id, &frame) {
+            let _ = self
+                .db
+                .write(|tx| schema::phone_sent(tx, profile, phone_id, row.version));
+        }
+    }
+
+    fn phone_frame(&self, profile: &str, row: &Row, now: i64) -> Option<Value> {
+        let analysis = self.analyse_row(profile, row, now).ok()?;
+        let spanish = protect::restore(&row.spanish, &row.spans, row.mode == EsMode::Summary).ok()?;
+        let spanish: String = spanish.chars().take(PHONE_MAX_CHARS).collect();
+        let words: Vec<Value> = words_of(&analysis)
+            .into_iter()
+            .take(PHONE_MAX_WORDS)
+            .map(|w| json!({ "s": w.surface, "l": w.lemma, "g": w.gloss, "w": w.strength }))
+            .collect();
+        Some(json!({
+            "mode": row.mode.as_str(),
+            "spanish": spanish,
+            "words": words,
+            "fixes": row.fixes.iter().map(|f| json!({ "written": f.written, "fixed": f.fixed })).collect::<Vec<_>>(),
+            "version": row.version,
+        }))
+    }
+
+    /// What the phone reports: for each message it showed, whether it was seen, which words were
+    /// tapped and which parts selected.
+    pub(crate) fn phone_events(&self, hub_person: Option<&str>, events: &[Value]) {
+        let profile = self.profile_of(hub_person);
+        for ev in events.iter().take(50) {
+            let Some(id) = ev.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let strings = |name: &str, cap: usize| -> Vec<String> {
+                ev.get(name)
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .take(cap)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let seen = ev.get("seen").and_then(Value::as_bool).unwrap_or(false);
+            let (taps, spans) = (strings("taps", 50), strings("spans", 20));
+            let found = self
+                .db
+                .snapshot(|tx| {
+                    let Some(p) = schema::phone_get(tx, &profile, id)? else {
+                        return Ok(None);
+                    };
+                    let row = schema::find_ready(tx, &profile, &p.kind, &p.sha)?;
+                    Ok::<_, rusqlite::Error>(row.map(|r| (p, r)))
+                })
+                .ok()
+                .flatten();
+            let Some((p, row)) = found else { continue };
+            if let Err(e) = self.record_for_row(
+                &profile,
+                &row,
+                p.chat_id.clone(),
+                p.message_id,
+                seen,
+                &taps,
+                &spans,
+                Source::Phone,
+            ) {
+                log::warn!("a phone event could not be recorded: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn phone_span(&self, hub_person: Option<&str>, request: &str, text: &str, to: &str) {
+        let profile = self.profile_of(hub_person);
+        let target = Some((hub_person.map(str::to_owned), request.to_owned()));
+        if let Err(e) = self.span(&profile, text, to, target) {
+            self.deliver_span(
+                hub_person,
+                request,
+                &EsSpanAnswer {
+                    id: 0,
+                    state: EsRenderState::Failed,
+                    text: None,
+                    reason: Some(e),
+                },
+            );
+        }
+    }
+}
+
+fn span_answer(r: &SpanRow) -> EsSpanAnswer {
+    let state = match r.state.as_str() {
+        "ready" => EsRenderState::Ready,
+        "failed" => EsRenderState::Failed,
+        "waiting" => EsRenderState::Waiting,
+        _ => EsRenderState::Pending,
+    };
+    EsSpanAnswer {
+        id: r.id,
+        state,
+        text: r.result.clone(),
+        reason: r.reason.clone(),
+    }
+}
+
+/// The words of a rendering the reader may hover: those below the known line, each once.
+fn words_of(a: &Analysis) -> Vec<EsWord> {
+    let mut out: Vec<EsWord> = Vec::new();
+    for t in a.tokens.iter().filter(|t| t.counted && t.weak) {
+        if out.iter().any(|w| w.key == t.key) {
+            continue;
+        }
+        out.push(EsWord {
+            surface: t.surface.clone(),
+            key: t.key.clone(),
+            lemma: t.lemma.clone(),
+            gloss: t.gloss.clone(),
+            strength: t.strength,
+            weak: t.weak,
+            is_new: t.new,
+            variant: t.variant.clone(),
+        });
+    }
+    out
+}
+
+/// Put the model's route (model, address, key, window sizes) on a job.
+fn merge_route(job: &mut Value, route: &Value) {
+    if let (Some(j), Some(r)) = (job.as_object_mut(), route.as_object()) {
+        for (k, v) in r {
+            j.insert(k.clone(), v.clone());
+        }
+    }
+}
