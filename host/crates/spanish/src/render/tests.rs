@@ -686,7 +686,8 @@ impl Translator for Script {
                 ],
                 "grammar": ["present"]
             })),
-            _ if text.contains("cargo build") => {
+            // The job carries the protected text, so match on its prose, never on the code.
+            _ if text.contains("tests passed") => {
                 if job.get("feedback").is_some() {
                     Ok(json!({"spanish": "Hola, gracias. Hoy bueno ⟦1⟧ grande ⟦2⟧.", "words": []}))
                 } else {
@@ -905,6 +906,9 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     assert!(calls
         .iter()
         .all(|j| j["localBaseUrl"] == "http://127.0.0.1:1" && j["model"] == "m"));
+    // The translator sees placeholders, never the code itself.
+    let asked = calls[0]["text"].as_str().unwrap();
+    assert!(asked.contains("⟦1⟧") && !asked.contains("cargo build"), "{asked}");
     assert!(calls[0].get("feedback").is_none());
     assert_eq!(calls[1]["feedback"]["knownPct"], 50);
     assert!(calls[1]["feedback"]["hard"]
