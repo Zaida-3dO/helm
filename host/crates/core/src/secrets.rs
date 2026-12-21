@@ -411,35 +411,35 @@ mod tests {
         use std::path::Path;
         // The places themselves, by name: any spelling Windows opens as the same file matches.
         for (path, secret) in [
-            (r"C:\Users\a\.claude\.credentials.json", true),
-            (r"C:\Users\a\.claude\.credentials.json.", true),
-            (r"C:\Users\a\.claude\.credentials.json ", true),
-            (r"C:\Users\a\.claude\.credentials.json::$DATA", true),
-            (r"C:\Users\a\.git-credentials", true),
-            (r"C:\Users\a\AppData\Roaming\GitHub CLI\hosts.yml", true),
-            (r"C:\Users\a\.config\gh\hosts.yml", true),
+            (r"D:\work\.claude\.credentials.json", true),
+            (r"D:\work\.claude\.credentials.json.", true),
+            (r"D:\work\.claude\.credentials.json ", true),
+            (r"D:\work\.claude\.credentials.json::$DATA", true),
+            (r"D:\work\.git-credentials", true),
+            (r"D:\work\AppData\Roaming\GitHub CLI\hosts.yml", true),
+            (r"D:\work\.config\gh\hosts.yml", true),
             (
-                r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data",
+                r"D:\work\AppData\Local\Google\Chrome\User Data\Default\Login Data",
                 true,
             ),
             (
-                r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies",
+                r"D:\work\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies",
                 true,
             ),
             (
-                r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\logins.json",
+                r"D:\work\AppData\Roaming\Mozilla\Firefox\Profiles\x\logins.json",
                 true,
             ),
             (
-                r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\key4.db",
+                r"D:\work\AppData\Roaming\Mozilla\Firefox\Profiles\x\key4.db",
                 true,
             ),
-            (r"C:\Users\a\.ssh.\id_ed25519", true),
-            (r"C:\Users\a\vault.kdbx", true),
-            (r"C:\Users\a\Pictures\cat.png", false),
-            (r"C:\Users\a\site\hosts.yml", false),
-            (r"C:\Users\a\notes\cookies.md", false),
-            (r"C:\Users\a\notes\credentials-howto.md", false),
+            (r"D:\work\.ssh.\id_ed25519", true),
+            (r"D:\work\vault.kdbx", true),
+            (r"D:\work\Pictures\cat.png", false),
+            (r"D:\work\site\hosts.yml", false),
+            (r"D:\work\notes\cookies.md", false),
+            (r"D:\work\notes\credentials-howto.md", false),
         ] {
             assert_eq!(secret_path(Path::new(path)), secret, "{path}");
         }
@@ -448,13 +448,13 @@ mod tests {
         for path in [
             r"\\server\share\cat.png",
             "//server/share/cat.png",
-            r"\\?\C:\Users\a\cat.png",
+            r"\\?\D:\work\cat.png",
             r"\\?\UNC\server\share\cat.png",
-            r"\\.\C:\Users\a\cat.png",
-            r"C:\Users\a\cat.png:hidden",
-            r"C:\Users\a\cat.png.",
-            r"C:\Users\a\cat.png ",
-            r"C:\Users\a\..\b\cat.png",
+            r"\\.\D:\work\cat.png",
+            r"D:\work\cat.png:hidden",
+            r"D:\work\cat.png.",
+            r"D:\work\cat.png ",
+            r"D:\work\..\b\cat.png",
             "cat.png",
             r"C:cat.png",
         ] {
