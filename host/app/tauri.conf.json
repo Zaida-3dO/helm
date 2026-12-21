@@ -53,7 +53,8 @@
       "../../helpers/triage/src/": "helpers/triage/src/",
       "../../helpers/autocomplete/src/": "helpers/autocomplete/src/",
       "../../helpers/gatekeeper/src/": "helpers/gatekeeper/src/",
-      "../../helpers/summarize/src/": "helpers/summarize/src/"
+      "../../helpers/summarize/src/": "helpers/summarize/src/",
+      "../../helpers/translate/src/": "helpers/translate/src/"
     },
     "targets": [
       "nsis"
