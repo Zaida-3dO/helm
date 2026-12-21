@@ -20,7 +20,7 @@ import { dirname, displayPath, joinPath, pathKey, splitSegments } from './paths.
 import { changedSince, LIVE_POLL_MS, noteShown, sameContent, UPDATED_DOT_MS, updatedLabel } from './live.ts';
 import { sizeLabel } from './preview.ts';
 import type { ViewMode } from './tabdata.ts';
-import { ArchivePreview, canPreview, FontPreview, ImagePreview, JsonPreview, MediaPreview, PdfPreview, TablePreview } from './previews.tsx';
+import { ArchivePreview, canPreview, FontPreview, HtmlPreview, ImagePreview, JsonPreview, MediaPreview, PdfPreview, TablePreview } from './previews.tsx';
 
 export interface Location {
   path: string;
@@ -538,8 +538,8 @@ export function FileViewer({ ops, start, chatId, visible, onLocation, root, comp
   } else if (view.kind === 'archive') {
     body = <ArchivePreview ops={ops} path={loc.path} chatId={chatId} />;
   } else if (view.kind === 'html' && effectiveMode === 'preview') {
-    // Fully sandboxed: no scripts, no same-origin, no forms, no navigation.
-    body = <iframe className="fv-html" title="HTML preview" sandbox="" srcDoc={view.text ?? ''} referrerPolicy="no-referrer" />;
+    // No scripts, no forms, no navigation; a live refresh keeps the reading place.
+    body = <HtmlPreview text={view.text ?? ''} fileKey={loc.path} />;
   } else if (richKind === 'json' && effectiveMode === 'preview') {
     body = <JsonPreview text={view.text ?? ''} />;
   } else if (richKind === 'table' && effectiveMode === 'preview') {
