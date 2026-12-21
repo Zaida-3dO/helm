@@ -2832,10 +2832,15 @@ impl Bridge {
                 MAX_UPLOAD_BYTES
             ));
         }
-        // One message at a time on this chat, like every other send. Without a linked Telegram
-        // account — none ever wrote in, and none is allowed — there is nowhere for a file to go.
-        let _g = self.ops.lock().await;
-        let Some(chat) = self.reply_chat() else {
+        // The chat is read under the ops lock, like every other send, but the upload itself runs
+        // without it: a slow upload of up to 50 MiB must not hold every reply, status edit and
+        // approval behind it. Without a linked Telegram account — none ever wrote in, and none
+        // is allowed — there is nowhere for a file to go.
+        let chat = {
+            let _g = self.ops.lock().await;
+            self.reply_chat()
+        };
+        let Some(chat) = chat else {
             return refused(
                 "This hub has no linked Telegram account, so there is no chat that could receive \
                  the file; nothing was sent."
@@ -4150,11 +4155,14 @@ mod tests {
         size: usize,
     }
 
-    /// A Bot API that records every `call` and every `upload`.
+    /// A Bot API that records every `call` and every `upload`. With `hold` set, an upload waits
+    /// for `release` before it answers, like a slow one.
     #[derive(Default)]
     struct Recorder {
         calls: Mutex<Vec<String>>,
         uploads: Mutex<Vec<Uploaded>>,
+        hold: std::sync::atomic::AtomicBool,
+        release: tokio::sync::Notify,
     }
 
     impl TelegramApi for Recorder {
@@ -4179,7 +4187,13 @@ mod tests {
                 mime: file.1.to_owned(),
                 size: file.2.len(),
             });
-            Box::pin(async { Ok(json!({ "message_id": 9 })) })
+            let hold = self.hold.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if hold {
+                    self.release.notified().await;
+                }
+                Ok(json!({ "message_id": 9 }))
+            })
         }
     }
 
@@ -4227,6 +4241,32 @@ mod tests {
 
     /// `hello` in base64, five bytes.
     const HELLO64: &str = "aGVsbG8=";
+
+    #[tokio::test]
+    async fn a_slow_upload_does_not_hold_other_sends() {
+        let (api, b) = bridge(Some(4242));
+        api.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        let up = tokio::spawn({
+            let b = b.clone();
+            async move {
+                b.answer_file(&ask("f1", "document", "x.bin", "", "", HELLO64))
+                    .await
+            }
+        });
+        while api.uploads.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The upload is in flight; an approval ask still goes out at once.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            b.on_ask(1, "a1", "Go?", &["Yes".to_owned()]),
+        )
+        .await
+        .expect("an ask waited behind the upload");
+        assert_eq!(api.calls.lock().unwrap().as_slice(), ["sendMessage"]);
+        api.release.notify_one();
+        assert_eq!(up.await.unwrap()["ok"], json!(true));
+    }
 
     #[tokio::test]
     async fn each_kind_uploads_through_its_own_send_method() {
