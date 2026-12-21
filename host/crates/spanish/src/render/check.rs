@@ -80,6 +80,28 @@ pub fn choose(verdicts: &[Verdict]) -> Option<usize> {
     })
 }
 
+/// Whether the model's text, outside the placeholders that carry the original's own code and
+/// links, adds something the transcript would show as live Markdown: an address (`http`, `://`,
+/// `www.`, `mailto:`, an e-mail), a link or picture (`](`), an HTML tag (`<` and a letter, `/` or
+/// `!`), or code (a backtick or `~~~`). The original had none of these outside its protected
+/// pieces, so a rendering with one gained it from the model, or from text the model was fed; it
+/// counts as broken, like a lost placeholder.
+pub fn adds_markup(rendered: &str) -> bool {
+    let lower = rendered.to_lowercase();
+    if ["http", "://", "www.", "mailto:", "](", "`", "~~~"]
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return true;
+    }
+    let cs: Vec<char> = lower.chars().collect();
+    cs.windows(2)
+        .any(|w| w[0] == '<' && (w[1].is_alphabetic() || matches!(w[1], '/' | '!')))
+        || cs.windows(3).any(|w| {
+            w[1] == '@' && w[0].is_alphanumeric() && (w[2].is_alphanumeric() || w[2] == '.')
+        })
+}
+
 /// The words of a rendering that were too hard, weakest first, each once, for the second try.
 pub fn hard_words(a: &Analysis) -> Vec<String> {
     let mut seen: Vec<(String, u8)> = Vec::new();

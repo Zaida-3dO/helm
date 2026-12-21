@@ -1,6 +1,6 @@
 //! The rendering part, as tables: each test is one table of cases or one flow.
 
-use super::check::{choose, hard_words, judge, Aim, Facts, Verdict};
+use super::check::{adds_markup, choose, hard_words, judge, Aim, Facts, Verdict};
 use super::phone::PhoneOut;
 use super::plan::{chunks, clip, own_text, plan, Kind};
 use super::protect::{placeholders, protect, restore, RestoreError, Span, SpanKind};
@@ -530,6 +530,22 @@ fn a_rendering_passes_when_it_is_known_enough_and_whole() {
     ];
     for (name, f, want) in rows {
         assert_eq!(judge(f, aim).passed, want, "{name}");
+    }
+    // A rendering that adds live Markdown the English never had is broken, like a lost
+    // placeholder; the original's own code and links travel inside the placeholders.
+    for (text, adds) in [
+        ("Ejecuta ⟦1⟧ en ⟦2⟧, por favor.", false),
+        ("Si a es menor, sigue: 3 < 4 y ¡listo!", false),
+        ("Haz [clic aquí](https://ejemplo.invalid) ahora.", true),
+        ("Mira https://ejemplo.invalid ahora.", true),
+        ("Mira www.ejemplo.invalid ahora.", true),
+        ("Escribe a nadie@ejemplo.invalid hoy.", true),
+        ("Hola <img src=x> amigo.", true),
+        ("Hola </b> amigo.", true),
+        ("Usa `rm` con cuidado.", true),
+        ("~~~\ncódigo\n~~~", true),
+    ] {
+        assert_eq!(adds_markup(text), adds, "{text}");
     }
 }
 

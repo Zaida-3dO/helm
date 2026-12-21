@@ -1150,8 +1150,9 @@ impl Renderer {
                 .learner
                 .analyse(&job.profile, &spanish, &protected.text, &glossed, now)
                 .map_err(|e| Done::Paused(EsRenderState::Failed, e))?;
-            let placeholders_ok =
-                protect::restore(&spanish, &protected.spans, allow_missing).is_ok();
+            let placeholders_ok = protect::restore(&spanish, &protected.spans, allow_missing)
+                .is_ok()
+                && !check::adds_markup(&spanish);
             let ratio = (job.mode != EsMode::Summary)
                 .then(|| plan::word_count(&spanish) as f32 / en_words as f32);
             let verdict = check::judge(
