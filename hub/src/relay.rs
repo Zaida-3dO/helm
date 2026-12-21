@@ -30,6 +30,8 @@
 //! | Helm → hub | `telegram_group_ack` | `id`, `personId`: Helm has the group message `id` |
 //! | Helm → hub | `tg_group` | `id` (answered back on the result), `op` (`send` or `react`), `personId`, `groupId`, and for `send` `text` (1-4000 characters) and optional `replyTo` (a message number), for `react` `messageId` and `emoji` (one emoji, or empty to take the bot's reaction back): speak in a listed group. Only honoured for a PC that acts for the group's person; at most 20 calls a group a minute. Answered with `tg_group_result` |
 //! | hub → Helm | `tg_group_result` | `id`, `ok`, and for a send `messageId`; or `ok` false with `error` (a plain sentence, or the Bot API's own words) |
+//! | Helm → hub | `tg_file` | `id` (answered back on the result), `personId`, `kind` (`photo`, `video` or `document`), `name` (the file's name for Telegram's UI; the hub keeps only a basename of up to 200 characters), `mediaType` (MIME, or empty), `data` (the file itself in base64, at most 50 MiB once decoded), `caption` (may be empty; the hub cuts it to the Bot API's caption length): put one file on that person's phone. Answered with `telegram_file_result`. Only this frame type may pass [`MAX_FRAME`]; its ceiling is [`MAX_FILE_FRAME`] |
+//! | hub → Helm | `telegram_file_result` | `id`, `ok`; or `ok` false with `error` (a plain sentence, never the bot token) |
 //! | Helm → hub | `telegram_status` | `text`, `personId` (optional): the one live status message, edited in place |
 //! | Helm → hub | `telegram_final` | `text`, `personId` (optional): the turn's answer, sent as a new message |
 //! | Helm → hub | `telegram_notify` | `text`, `personId` (optional): a message Helm starts (an alert), sent as a new message; the live status is left alone |
@@ -106,6 +108,11 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// Largest frame accepted from Helm: one voice attachment holds an image of up to 1 MiB, which is
 /// about 1.4 MB as base64, and one knowledge file of up to 2 MiB is about 2.8 MB.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+/// Largest `tg_file` frame accepted from Helm: a file of up to 50 MiB (the Bot API's upload cap)
+/// is about 67 MB as base64, plus the JSON envelope. The socket accepts this much for every
+/// frame, but [`Line::receive`] holds every other frame type to [`MAX_FRAME`].
+pub const MAX_FILE_FRAME: usize = 72 * 1024 * 1024;
 
 /// Largest `dev`, `dev_result` or `dev_push` frame the hub passes between devices.
 pub const MAX_DEV_FRAME: usize = 1024 * 1024;
@@ -212,6 +219,21 @@ pub enum Upstream {
         reply_to: Option<i64>,
         message_id: Option<i64>,
         emoji: Option<String>,
+    },
+    /// A profile asks the bot to put one file on a phone: `kind` is `photo`, `video` or
+    /// `document`, and `data` is the file in base64 (standard alphabet). The frame's `name`
+    /// arrives reduced to a basename of at most 200 characters, `media_type` and `caption` may be
+    /// empty, and the bytes are decoded and weighed in `telegram.rs`, before any Bot API call.
+    /// Answered by `telegram.rs` down the line that asked, with `telegram_file_result`; whose
+    /// phone it is comes from the frame's `personId`, checked by `lines.rs` like every other
+    /// person-named frame.
+    TgFile {
+        id: Value,
+        kind: String,
+        name: String,
+        media_type: String,
+        caption: String,
+        data: String,
     },
     DevPush {
         to: String,
@@ -364,6 +386,31 @@ pub type RawUpstream = (Option<String>, Upstream);
 /// An ask's id: 16 to 32 lowercase hex characters, so it fits a button's callback data.
 pub fn valid_ask_id(id: &str) -> bool {
     (16..=32).contains(&id.len()) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The name a `tg_file` frame may carry: the last path element (either kind of separator), with
+/// control characters gone and at most 200 characters. A file's real path is none of Telegram's
+/// business, and nothing in this string should ever need quoting. `None` when nothing survives —
+/// a file with no name is not sent.
+fn file_name(name: &str) -> Option<String> {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let clean = base
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect::<String>();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// A `tg_file` payload as text: at least one character, and only the base64 alphabet. Whether it
+/// decodes, and what the bytes weigh, is checked in `telegram.rs` before any Bot API call; this
+/// check only keeps nonsense from being carried up the line at all.
+fn looks_base64(data: &str) -> bool {
+    !data.is_empty()
+        && data
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
 }
 
 /// The outcome of a forwarded call, as the MCP caller sees it.
@@ -767,16 +814,24 @@ impl Line {
 
     /// One frame from Helm. Malformed frames are dropped (and reported as false).
     pub fn receive(&self, generation: u64, text: &str) -> bool {
-        if text.len() > MAX_FRAME {
+        // Only one kind of frame is ever allowed past the ordinary ceiling: a file upload, whose
+        // 50 MiB payload is about 67 MB as base64. The socket accepts [`MAX_FILE_FRAME`] either
+        // way; every other frame type is held to [`MAX_FRAME`] right after the parse, so the
+        // protection it has always had does not widen with file support.
+        if text.len() > MAX_FILE_FRAME {
             return false;
         }
         let Ok(v) = serde_json::from_str::<Value>(text) else {
             return false;
         };
+        let kind = v.get("type").and_then(Value::as_str);
+        if kind != Some("tg_file") && text.len() > MAX_FRAME {
+            return false;
+        }
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         // A frame may name the person it acts for; `lines.rs` checks that before using it.
         let claimed = s("personId");
-        match v.get("type").and_then(Value::as_str) {
+        match kind {
             Some("result") => {
                 let Some(id) = s("id") else { return false };
                 let sender = {
@@ -1075,6 +1130,38 @@ impl Line {
                                 reply_to: num("replyTo"),
                                 message_id: num("messageId"),
                                 emoji: s("emoji"),
+                            },
+                        ))
+                        .is_ok()
+                }
+                _ => false,
+            },
+            // An upload to a phone. The frame is validated here only as far as its shape goes —
+            // kind, a sane name, base64-shaped text; the bytes are decoded and weighed in
+            // `telegram.rs`, before anything is asked of the Bot API. A malformed one is dropped
+            // like any other bad frame: the asking PC learns by its own wait that this hub did
+            // not take it.
+            Some("tg_file") => match (
+                v.get("id"),
+                s("kind"),
+                s("name").and_then(|n| file_name(&n)),
+                s("data"),
+            ) {
+                (Some(id), Some(kind), Some(name), Some(data))
+                    if (id.is_string() || id.is_number())
+                        && matches!(kind.as_str(), "photo" | "video" | "document")
+                        && looks_base64(&data) =>
+                {
+                    self.upstream
+                        .send((
+                            claimed,
+                            Upstream::TgFile {
+                                id: id.clone(),
+                                kind,
+                                name,
+                                media_type: s("mediaType").unwrap_or_default(),
+                                caption: s("caption").unwrap_or_default(),
+                                data,
                             },
                         ))
                         .is_ok()
@@ -1504,6 +1591,105 @@ mod tests {
         }
         assert!(!line.receive(gen, r#"{"type":"tg_group","op":"send"}"#));
         assert!(up.try_recv().is_err(), "nothing malformed went upstream");
+    }
+
+    #[tokio::test]
+    async fn a_tg_file_frame_is_validated_and_only_files_run_long() {
+        let (line, mut up) = Line::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let gen = line.attach(tx);
+        // A small, well-formed upload comes up named with its person and with a safe basename:
+        // the path it traveled is cut away.
+        assert!(line.receive(
+            gen,
+            r#"{"type":"tg_file","id":"f1","personId":"7","kind":"photo",
+                "name":"C:\\temp\\..\\the photo.png","mediaType":"image/png",
+                "data":"aGVsbG8=","caption":"look"}"#
+        ));
+        let (claimed, got) = up.try_recv().unwrap();
+        assert_eq!(claimed.as_deref(), Some("7"));
+        assert_eq!(
+            got,
+            Upstream::TgFile {
+                id: json!("f1"),
+                kind: "photo".into(),
+                name: "the photo.png".into(),
+                media_type: "image/png".into(),
+                caption: "look".into(),
+                data: "aGVsbG8=".into(),
+            }
+        );
+
+        // A missing id, a kind the Bot API has no method for, a name with nothing left after
+        // the path and control characters are stripped, and payload text outside the base64
+        // alphabet (or empty): none of them goes upstream.
+        for frame in [
+            json!({"type": "tg_file", "kind": "photo", "name": "a.png", "data": "aGk="}),
+            json!({"type": "tg_file", "id": "f2", "kind": "sticker", "name": "a.png", "data": "aGk="}),
+            json!({"type": "tg_file", "id": "f3", "kind": "photo", "data": "aGk="}),
+            json!({"type": "tg_file", "id": "f4", "kind": "photo", "name": "  ", "data": "aGk="}),
+            json!({"type": "tg_file", "id": "f5", "kind": "photo", "name": "\u{7}\u{8}", "data": "aGk="}),
+            json!({"type": "tg_file", "id": "f6", "kind": "video", "name": "a.mp4", "data": ""}),
+            json!({"type": "tg_file", "id": "f7", "kind": "document", "name": "a.pdf", "data": "!!!"}),
+        ] {
+            assert!(!line.receive(gen, &frame.to_string()), "{frame}");
+        }
+        // A very long name is kept as a basename of at most 200 characters.
+        let long_name = "n".repeat(300);
+        assert!(line.receive(
+            gen,
+            &json!({"type": "tg_file", "id": "f8", "kind": "document",
+                    "name": format!("{long_name}.pdf"), "data": "aGk="})
+            .to_string()
+        ));
+        let Upstream::TgFile { name, .. } = up.try_recv().unwrap().1 else {
+            panic!("the long-named file did not come up");
+        };
+        assert_eq!(
+            name.chars().count(),
+            200,
+            "cut to the cap, not dropped: {name}"
+        );
+
+        // The size rules. Past the ordinary ceiling only a `tg_file` gets through: another type
+        // that large is still refused exactly as before, a file frame of that size comes up, and
+        // one past even the file ceiling is refused whole. The oversized non-file frame is well
+        // formed and would otherwise be accepted (a plain notify with long text), so the refusal
+        // proves the size guard itself, not the JSON parse.
+        let pad = "x".repeat(MAX_FRAME + 8);
+        assert!(
+            !line.receive(
+                gen,
+                &json!({"type": "telegram_notify", "text": pad}).to_string()
+            ),
+            "another frame type over MAX_FRAME is still refused"
+        );
+        assert!(
+            up.try_recv().is_err(),
+            "the oversized notify never went upstream"
+        );
+        let mid = "A".repeat(5 * 1024 * 1024);
+        assert!(
+            line.receive(
+                gen,
+                &json!({"type": "tg_file", "id": "f9", "kind": "document",
+                    "name": "mid.bin", "data": mid})
+                .to_string()
+            ),
+            "a file frame past MAX_FRAME is accepted"
+        );
+        assert!(up.try_recv().is_ok());
+        let huge = "A".repeat(MAX_FILE_FRAME);
+        assert!(
+            !line.receive(
+                gen,
+                &json!({"type": "tg_file", "id": "f10", "kind": "document",
+                        "name": "huge.bin", "data": huge})
+                .to_string()
+            ),
+            "a file frame past the file ceiling is refused whole"
+        );
+        assert!(up.try_recv().is_err(), "nothing refused went upstream");
     }
 
     #[tokio::test]

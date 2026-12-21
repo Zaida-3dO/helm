@@ -32,6 +32,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
+/// How many `tg_file` uploads may be in flight across the whole hub at once. Each one holds its
+/// base64 frame (~67 MB at most) plus the decoded bytes (up to 50 MB); a task that merely waits
+/// still carries the frame, so an uncapped burst of them would bury a home hub. Unlike a device
+/// call an over-cap upload is refused now — with `telegram_file_result ok:false` — rather than
+/// queued: nothing was sent, and the asking PC can retry shortly.
+const MAX_FILE_UPLOADS: usize = 2;
+
 #[derive(Clone)]
 struct Slot {
     person_id: i64,
@@ -237,6 +244,7 @@ impl Lines {
         let (lines, own_line) = (self.clone(), line.clone());
         let dev_calls = Arc::new(tokio::sync::Semaphore::new(devices::MAX_DEV_CALLS));
         let ix_calls = Arc::new(tokio::sync::Semaphore::new(4));
+        let file_uploads = Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS));
         tokio::spawn(async move {
             while let Some((claimed, u)) = rx.recv().await {
                 match u {
@@ -315,6 +323,46 @@ impl Lines {
                             tokio::spawn(async move {
                                 let frame = bot.answer_group(&lines, client_id, &up).await;
                                 line.send(&frame);
+                            });
+                        }
+                        None => {
+                            own_line.send(&crate::telegram::no_bot_answer(&up));
+                        }
+                    },
+                    // A profile asking the bot to put one file on a phone. Answered on the line
+                    // that asked, on a task of its own: it waits for the Bot API upload. Whose
+                    // phone is checked before the bridge sees it: an unnamed ask goes to this
+                    // machine's own person, and one naming someone else only lands if this
+                    // machine may act for them.
+                    up @ Upstream::TgFile { .. } => match lines.telegram() {
+                        Some(bot) => {
+                            // The upload's big bytes sit in this frame the moment it arrives, so
+                            // the cap is taken before the task starts: over-cap asks are refused
+                            // now instead of piling frames up behind the bridge's lock.
+                            let Ok(permit) = file_uploads.clone().try_acquire_owned() else {
+                                own_line.send(&crate::telegram::file_busy_answer(&up));
+                                continue;
+                            };
+                            let target = match &claimed {
+                                None => person_id,
+                                Some(p) => match p.trim().parse::<i64>() {
+                                    Ok(pid) if lines.may_act_as(client_id, pid) => pid,
+                                    _ => {
+                                        // The named person is machine-controlled text of any
+                                        // length; the log line keeps a bounded copy.
+                                        let shown: String = p.chars().take(60).collect();
+                                        eprintln!(
+                                            "relay: dropped a file ask from {machine} naming person {shown:?}"
+                                        );
+                                        continue;
+                                    }
+                                },
+                            };
+                            let line = own_line.clone();
+                            tokio::spawn(async move {
+                                let frame = bot.answer_file(target, &up).await;
+                                line.send(&frame);
+                                drop(permit);
                             });
                         }
                         None => {

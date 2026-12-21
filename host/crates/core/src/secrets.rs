@@ -1,7 +1,43 @@
 //! A check for text that looks like a credential, for anything that is about to be stored where
-//! others read it or sent off this PC.
+//! others read it or sent off this PC; and [`secret_path`], the well-known places credentials
+//! live on disk, for anything about to hand a file across.
 //!
 //! It errs towards holding text back: a false hit costs one note or passage, a miss leaks a key.
+
+/// Well-known places credentials live: any path touching these directories, or ending in these
+/// file names or shapes (sign-in and token stores, ssh and cloud keys, `.env` files, key files).
+/// A file like this is refused wherever its bytes may leave this PC — over a device line or to
+/// an outside service.
+pub fn secret_path(path: &std::path::Path) -> bool {
+    const DIRS: [&str; 7] = [
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
+    ];
+    const FILES: [&str; 8] = [
+        ".credentials.json",
+        "credentials.json",
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        "auth.json",
+        "token.json",
+        "secrets.json",
+    ];
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    parts.iter().any(|p| DIRS.contains(&p.as_str()))
+        || parts.last().is_some_and(|n| {
+            FILES.contains(&n.as_str())
+                || n == ".env"
+                || n.starts_with(".env.")
+                || n.starts_with("id_rsa")
+                || n.starts_with("id_ed25519")
+                || n.starts_with("id_ecdsa")
+                || n.ends_with(".pem")
+                || n.ends_with(".ppk")
+        })
+}
 
 /// Words that name a secret; a name that ends with one of them, followed by `=` or `:` and a
 /// value, is a credential line (`api_key = …`, `export GITHUB_TOKEN=…`, `_authToken=…`).

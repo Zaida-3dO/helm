@@ -25,6 +25,7 @@ use helm_chats::submit::{self, HostFile, HostImage, HostSend};
 use helm_chats::types::{ChatGetResult, ChatRecord, MessageRow, SubmissionOrigin};
 use helm_chats::{store, ChatRuntime};
 use helm_core::db::Database;
+use helm_core::secrets;
 use helm_ipc::{ApiError, Dispatcher, Services};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -148,38 +149,9 @@ fn too_broad(folder: &std::path::Path, home: Option<&std::path::Path>) -> bool {
     folder.parent().is_none() || home.is_some_and(|h| inside(folder, h))
 }
 
-/// Well-known places credentials live, refused over the device line whatever the project
-/// folder: the sign-in and token stores, ssh and cloud keys, `.env` files, key files.
-fn secret_path(path: &std::path::Path) -> bool {
-    const DIRS: [&str; 7] = [
-        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
-    ];
-    const FILES: [&str; 8] = [
-        ".credentials.json",
-        "credentials.json",
-        ".netrc",
-        ".npmrc",
-        ".pypirc",
-        "auth.json",
-        "token.json",
-        "secrets.json",
-    ];
-    let parts: Vec<String> = path
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect();
-    parts.iter().any(|p| DIRS.contains(&p.as_str()))
-        || parts.last().is_some_and(|n| {
-            FILES.contains(&n.as_str())
-                || n == ".env"
-                || n.starts_with(".env.")
-                || n.starts_with("id_rsa")
-                || n.starts_with("id_ed25519")
-                || n.starts_with("id_ecdsa")
-                || n.ends_with(".pem")
-                || n.ends_with(".ppk")
-        })
-}
+// The credential-path check itself lives in `helm_core::secrets::secret_path`, so every route a
+// file can leave this PC by (the device line here, a Telegram upload in relay) refuses the same
+// list.
 
 fn home_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("USERPROFILE")
@@ -531,7 +503,7 @@ impl HostPort {
     }
 
     fn not_secret(path: &std::path::Path) -> PortResult<()> {
-        if secret_path(path) {
+        if secrets::secret_path(path) {
             return Err(WireError::new(
                 code::REFUSED,
                 "That file holds credentials, so it isn't opened from another device.",
@@ -1755,7 +1727,7 @@ impl ChatPort for HostPort {
                 items.retain(|it| {
                     it.get("path").and_then(Value::as_str).is_some_and(|p| {
                         let p = std::path::Path::new(p);
-                        inside(&folder, p) && !secret_path(p)
+                        inside(&folder, p) && !secrets::secret_path(p)
                     })
                 });
             }
@@ -1905,7 +1877,7 @@ impl ChatPort for HostPort {
                     .unwrap_or_default()
                     .to_owned();
                 let resolved = std::path::Path::new(&resolved);
-                if !inside(&folder, resolved) || secret_path(resolved) {
+                if !inside(&folder, resolved) || secrets::secret_path(resolved) {
                     return Err(WireError::new(code::NOT_FOUND, "Not found."));
                 }
             }
