@@ -5,7 +5,7 @@
 import { memo, useState } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { EditMessage, type EditState } from './EditMessage.tsx';
-import { boardRef, forwardRef, galleryRef, panelRef, progressText, type ForwardRef } from './cards.ts';
+import { boardRef, forwardRef, galleryRef, panelRef, progressText, sentRef, type ForwardRef } from './cards.ts';
 import { GalleryCard } from './GalleryCard.tsx';
 import { Markdown, type LinkTarget } from './Markdown.tsx';
 import { MessageImages } from './MessageImages.tsx';
@@ -258,6 +258,70 @@ function NoteCard({ note, ctx, rowId, sessionId }: { note: AgentNote; ctx: RowCo
   );
 }
 
+/**
+ * The always-visible summary of the delivered notes a closed work group holds: one quiet line
+ * each — sender (or what a watched thing did), the kind tag, and the first sentence. Opening the
+ * group shows the full cards instead and the tile steps aside (the layout drops it then). This is
+ * composition only: the digest lines come from `agentNote`, never from a model call.
+ */
+const NOTES_TILE_MAX = 3;
+export function NotesTile({ rows }: { rows: MessageRow[] }) {
+  return (
+    <div className="notes-tile" data-testid="notes-tile" data-count={rows.length}>
+      {rows.slice(0, NOTES_TILE_MAX).map((r) => {
+        const note = agentNote(r);
+        if (!note) return null;
+        const wait = note.wait;
+        const line = wait ? `The ${wait.chatId ? wait.title : wait.subject} ${wait.verb}` : note.digest;
+        return (
+          <div key={r.id} className="notes-tile-row" data-testid="notes-tile-row" data-kind={note.kind}>
+            <Glyph name={NOTE_GLYPH[note.kind]} size={11} className="notes-tile-glyph" />
+            <span className="notes-tile-sender">{wait ? 'Helm' : note.sender}</span>
+            {note.msgKind && KIND_TAG[note.msgKind] && (
+              <span className="note-card-kind" data-testid="notes-tile-kind" data-msg-kind={note.msgKind}>
+                {KIND_TAG[note.msgKind]}
+              </span>
+            )}
+            {line && <span className="notes-tile-digest muted">{line}</span>}
+          </div>
+        );
+      })}
+      {rows.length > NOTES_TILE_MAX && (
+        <div className="notes-tile-more muted" data-testid="notes-tile-more">
+          +{rows.length - NOTES_TILE_MAX} more, in the work below
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A finished app_send_message as the sender sees it: a small card saying who it went to (linked),
+ * what kind of message it was, and its first line — confirmation on screen without opening the
+ * tool row. Running or failed calls stay ordinary tool rows.
+ */
+function SentMessageCard({ sent, ctx }: { sent: NonNullable<ReturnType<typeof sentRef>>; ctx: RowContext }) {
+  return (
+    <div className="bubble sent-card" data-testid="sent-card" data-kind={sent.kind || undefined}>
+      <div className="sent-card-head">
+        <IconPaperPlane size={12} className="sent-card-glyph" />
+        <span className="sent-card-title">
+          {'Sent to '}
+          <button type="button" className="note-card-from" data-testid="sent-card-chat" onClick={() => ctx.onLink({ kind: 'chat', href: `helm://chats/${sent.chatId}` })}>
+            {sent.title}
+          </button>
+        </span>
+        {sent.kind && KIND_TAG[sent.kind] && (
+          <span className="note-card-kind" data-testid="sent-card-kind" data-msg-kind={sent.kind}>
+            {KIND_TAG[sent.kind]}
+          </span>
+        )}
+      </div>
+      {sent.line && <div className="sent-card-line" data-testid="sent-card-line">{sent.line}</div>}
+    </div>
+  );
+}
+
 function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContext; hideText?: boolean }) {
   const streaming = row.status === 'streaming';
   const text = usePacedText(row.text, streaming);
@@ -337,6 +401,15 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       return (
         <div className={`row row-card${place}`} {...common}>
           {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
+        </div>
+      );
+    }
+    // A finished app_send_message: the sender's own small confirmation card, kept in the flow.
+    const sent = sentRef(row);
+    if (sent) {
+      return (
+        <div className={`row row-sent${place}`} {...common}>
+          <SentMessageCard sent={sent} ctx={ctx} />
         </div>
       );
     }

@@ -228,7 +228,8 @@ export function turnTimes(items: Item[]): Map<number, number> {
     if (lastTs === null || ts > lastTs) lastTs = ts;
   };
   for (const it of items) {
-    if (it.kind === 'agents') continue;
+    // The note summary tile's rows are the fold's own rows, which the loop already counts.
+    if (it.kind === 'agents' || it.kind === 'notes') continue;
     // A divider between the sessions of a roll-over stack ends the turn above it.
     if (it.kind === 'divider') {
       close();

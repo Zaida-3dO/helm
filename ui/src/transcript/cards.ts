@@ -6,10 +6,15 @@
 // Two more tools ask the PC showing the chat to do something: show a file or a page in the side
 // panel (app_open_panel) and forward a port of the PC the chat runs on (app_forward_port). Their
 // rows are read here too, and `autoOpenPicks` decides which of them act by themselves.
+//
+// A finished app_send_message is drawn as a small card naming who it went to: `sentRef`. Like the
+// gallery and board cards it stays in the flow rather than folding into the turn's work group, so
+// the sender's own transcript visibly shows what was sent.
 
 import type { MessageRow } from '../api/types.ts';
 import type { OptionBoard } from '../api/ops.ts';
 import { helmFileHref, parseHelmLink, type LinkTarget } from '../markdown/links.ts';
+import { digest } from './agentNote.ts';
 import { toolArgs, toolIdentity } from './toolKinds.ts';
 
 export type CardKind = 'gallery' | 'board';
@@ -68,6 +73,31 @@ export function cardKind(row: MessageRow): CardKind | null {
 /** A card is the agent talking to the user, so it never folds away behind "worked for". */
 export function isCardRow(row: MessageRow): boolean {
   return cardKind(row) !== null;
+}
+
+/**
+ * What a finished `app_send_message` call carried out of this chat, read from what the host stored:
+ * the target chat's id and title (its own answer names them), the kind the send carried, and the
+ * first line of the message from its arguments. The transcript draws a small confirmation card in
+ * the sender's flow, so what the agent sent shows on this side without opening the tool row. A
+ * running or failed call is no card; it stays an ordinary tool row until it lands.
+ */
+export function sentRef(row: MessageRow): { chatId: string; title: string; kind: string; line: string } | null {
+  const r = finishedCall(row, 'app_send_message');
+  if (!r) return null;
+  const chatId = cleanText(r.chatId, 64);
+  if (!chatId) return null;
+  const a = toolArgs(row);
+  // The cross-PC answer carries no kind; the call's own arguments do, and are the same send.
+  const kind = cleanText(r.kind ?? a.kind, 24);
+  const title = cleanText(r.title, 120);
+  const msg = typeof a.message === 'string' ? a.message : '';
+  return { chatId, title: title || 'another chat', kind, line: digest(msg) };
+}
+
+/** True when the tool row is drawn as a sent-message card rather than a tool row. */
+export function isSentCardRow(row: MessageRow): boolean {
+  return sentRef(row) !== null;
 }
 
 /**
