@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../ui/index.ts';
 import type { ArchiveView, PanelOps } from '../../api/panel.ts';
-import { archiveRows, delimiterFor, entriesOf, filterRows, jsonMatches, parseDelimited, parseJson, sizeLabel, stepZoom } from './preview.ts';
+import { archiveRows, delimiterFor, entriesOf, filterRows, HTML_PREVIEW_SANDBOX, jsonMatches, parseDelimited, parseJson, placeOf, restorePlace, sizeLabel, stepZoom, type HtmlPlace } from './preview.ts';
 
 const MAX_CHILDREN = 200;
 const MAX_ROWS = 2000;
@@ -171,43 +171,6 @@ export function ImagePreview({ url, name, size }: { url: string | null; name: st
   );
 }
 
-/** Where the reader was in an HTML page: the first element on screen and how far its top is from the edge, with the plain offset as the fallback. */
-interface HtmlPlace {
-  fileKey: string;
-  y: number;
-  /** Child indices from the root element down to the anchor, and its tag, to tell whether the page still has it. */
-  path: number[] | null;
-  tag: string;
-  top: number;
-}
-
-function placeOf(doc: Document, win: Window, fileKey: string): HtmlPlace {
-  const place: HtmlPlace = { fileKey, y: win.scrollY, path: null, tag: '', top: 0 };
-  if (win.scrollY <= 0) return place;
-  // The deepest element that still reaches into view, first in document order.
-  let el: Element | null = doc.elementFromPoint(Math.floor(win.innerWidth / 2), 0);
-  if (!el || el === doc.documentElement) el = doc.body;
-  for (;;) {
-    const next: Element | undefined = Array.from(el?.children ?? []).find((c) => c.getBoundingClientRect().bottom > 0);
-    if (!next) break;
-    el = next;
-  }
-  if (!el) return place;
-  const path: number[] = [];
-  for (let n: Element = el; n.parentElement; n = n.parentElement) path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
-  return { ...place, path, tag: el.tagName, top: el.getBoundingClientRect().top };
-}
-
-function restorePlace(doc: Document, win: Window, place: HtmlPlace) {
-  let target = place.y;
-  if (place.path) {
-    let el: Element | null = doc.documentElement;
-    for (const i of place.path) el = el?.children[i] ?? null;
-    if (el && el.tagName === place.tag) target = el.getBoundingClientRect().top + win.scrollY - place.top;
-  }
-  win.scrollTo(0, target);
-}
-
 /**
  * An HTML file as a page that runs nothing. Each new text loads a fresh document, which would start
  * at the top: so while the person reads, the frame notes the first element on screen, and a reload
@@ -243,7 +206,7 @@ export function HtmlPreview({ text, fileKey }: { text: string; fileKey: string }
       ref={frame}
       className="fv-html"
       title="HTML preview"
-      sandbox="allow-same-origin"
+      sandbox={HTML_PREVIEW_SANDBOX}
       srcDoc={text}
       referrerPolicy="no-referrer"
       onLoad={onLoad}

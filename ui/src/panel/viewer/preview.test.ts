@@ -4,7 +4,7 @@ import type { FileView } from '../../api/panel.ts';
 import { changedSince, sameContent, updatedLabel, watchedSlice } from './live.ts';
 import { treeKey, treeRows } from './tree.ts';
 import type { Listing } from './tree.ts';
-import { archiveRows, delimiterFor, filterRows, jsonMatches, parseDelimited, parseJson, sizeLabel, stepZoom, ZOOM_MAX, ZOOM_MIN } from './preview.ts';
+import { archiveRows, delimiterFor, filterRows, HTML_PREVIEW_SANDBOX, jsonMatches, parseDelimited, parseJson, placeOf, restorePlace, sizeLabel, stepZoom, ZOOM_MAX, ZOOM_MIN } from './preview.ts';
 
 test('delimited text handles quotes, embedded delimiters and newlines, and either line ending', () => {
   const rows: Array<[string, string, string[][]]> = [
@@ -116,4 +116,45 @@ test('the file tree lists open folders only, hides dot files, and keys move, ope
     ['b.ts', 'x', null],
   ];
   for (const [name, key, want] of keys) assert.deepEqual(treeKey(open, at(name), key), want, `${name} ${key}`);
+});
+
+test('the HTML preview runs nothing, and a reload of the same file keeps the reader on the same element', () => {
+  // Same origin (to read the scroll place) and never scripts: the two together would let a page out.
+  assert.equal(HTML_PREVIEW_SANDBOX, 'allow-same-origin');
+
+  // A small stand-in page: blocks laid out top to bottom, scrolled by `win.scrollY`.
+  const win = { scrollY: 0, innerWidth: 800, scrollTo: (_x: number, y: number) => void (win.scrollY = y) };
+  interface El { tagName: string; at: number; height: number; children: El[]; parentElement: El | null; getBoundingClientRect: () => { top: number; bottom: number } }
+  const el = (tagName: string, at: number, height: number, children: El[] = []): El => {
+    const e: El = { tagName, at, height, children, parentElement: null, getBoundingClientRect: () => ({ top: e.at - win.scrollY, bottom: e.at + e.height - win.scrollY }) };
+    for (const c of children) c.parentElement = e;
+    return e;
+  };
+  const page = (heights: number[]) => {
+    let at = 0;
+    const blocks = heights.map((h) => {
+      const b = el('P', at, h);
+      at += h;
+      return b;
+    });
+    const body = el('BODY', 0, at, blocks);
+    const html = el('HTML', 0, at, [body]);
+    return { documentElement: html, body, elementFromPoint: () => body } as unknown as Document;
+  };
+  const w = win as unknown as Window;
+
+  // At the top there is nothing to keep but the offset.
+  assert.deepEqual(placeOf(page([100, 100, 100]), w, 'a.html'), { fileKey: 'a.html', y: 0, path: null, tag: '', top: 0 });
+  // Half way into the second block: that block is the anchor, 50 px above the edge.
+  win.scrollY = 150;
+  const place = placeOf(page([100, 100, 100]), w, 'a.html');
+  assert.deepEqual([place.path, place.tag, place.top], [[0, 1], 'P', -50]);
+  // The first block grew on reload: the reader lands on the same place in the second block.
+  win.scrollY = 0;
+  restorePlace(page([160, 100, 100]), w, place);
+  assert.equal(win.scrollY, 210);
+  // The page no longer has that element: back to the same offset.
+  win.scrollY = 0;
+  restorePlace(page([100]), w, place);
+  assert.equal(win.scrollY, 150);
 });

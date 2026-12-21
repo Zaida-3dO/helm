@@ -1,5 +1,5 @@
-// Pure helpers behind the JSON, CSV/TSV, image and archive previews: parsing, searching, zoom steps
-// and the archive folder tree.
+// Pure helpers behind the JSON, CSV/TSV, image, archive and HTML previews: parsing, searching, zoom
+// steps, the archive folder tree, and where the reader was in an HTML page.
 
 import type { ArchiveEntry } from '../../api/panel.ts';
 
@@ -152,4 +152,48 @@ export function sizeLabel(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MiB`;
   return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+}
+
+/**
+ * The HTML preview's sandbox: exactly `allow-same-origin`, which lets the viewer read and restore
+ * the scroll place. Never add `allow-scripts` to it: scripts and the same origin together let a
+ * page reach out of its frame into the app. With scripts off nothing in the page can use it.
+ */
+export const HTML_PREVIEW_SANDBOX = 'allow-same-origin';
+
+/** Where the reader was in an HTML page: the first element on screen and how far its top is from the edge, with the plain offset as the fallback. */
+export interface HtmlPlace {
+  fileKey: string;
+  y: number;
+  /** Child indices from the root element down to the anchor, and its tag, to tell whether the page still has it. */
+  path: number[] | null;
+  tag: string;
+  top: number;
+}
+
+export function placeOf(doc: Document, win: Window, fileKey: string): HtmlPlace {
+  const place: HtmlPlace = { fileKey, y: win.scrollY, path: null, tag: '', top: 0 };
+  if (win.scrollY <= 0) return place;
+  // The deepest element that still reaches into view, first in document order.
+  let el: Element | null = doc.elementFromPoint(Math.floor(win.innerWidth / 2), 0);
+  if (!el || el === doc.documentElement) el = doc.body;
+  for (;;) {
+    const next: Element | undefined = Array.from(el?.children ?? []).find((c) => c.getBoundingClientRect().bottom > 0);
+    if (!next) break;
+    el = next;
+  }
+  if (!el) return place;
+  const path: number[] = [];
+  for (let n: Element = el; n.parentElement; n = n.parentElement) path.unshift(Array.prototype.indexOf.call(n.parentElement.children, n));
+  return { ...place, path, tag: el.tagName, top: el.getBoundingClientRect().top };
+}
+
+export function restorePlace(doc: Document, win: Window, place: HtmlPlace) {
+  let target = place.y;
+  if (place.path) {
+    let el: Element | null = doc.documentElement;
+    for (const i of place.path) el = el?.children[i] ?? null;
+    if (el && el.tagName === place.tag) target = el.getBoundingClientRect().top + win.scrollY - place.top;
+  }
+  win.scrollTo(0, target);
 }
