@@ -121,6 +121,31 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 /// frame, but [`Line::receive`] holds every other frame type to [`MAX_FRAME`].
 pub const MAX_FILE_FRAME: usize = 72 * 1024 * 1024;
 
+/// Whether a frame from Helm is over the ceiling its type allows: [`MAX_FILE_FRAME`] for a
+/// `tg_file` upload (a 50 MiB file is about 67 MB as base64), [`MAX_FRAME`] for every other
+/// type, so the protection the line has always had does not widen with file support. Only a
+/// frame past `MAX_FRAME` is looked at, and then only for its `type`: every other value is
+/// skipped without being built, so a big frame of the wrong type costs one scan, never a parse
+/// into memory. Key order does not matter. The socket loop ends the line on an oversize frame.
+pub fn oversize(text: &str) -> bool {
+    if text.len() <= MAX_FRAME {
+        return false;
+    }
+    if text.len() > MAX_FILE_FRAME {
+        return true;
+    }
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(borrow, rename = "type")]
+        kind: Option<std::borrow::Cow<'a, str>>,
+    }
+    serde_json::from_str::<Kind>(text)
+        .ok()
+        .and_then(|k| k.kind)
+        .as_deref()
+        != Some("tg_file")
+}
+
 /// Largest `dev`, `dev_result` or `dev_push` frame the hub passes between devices.
 pub const MAX_DEV_FRAME: usize = 1024 * 1024;
 
@@ -841,22 +866,18 @@ impl Line {
         }
     }
 
-    /// One frame from Helm. Malformed frames are dropped (and reported as false).
+    /// One frame from Helm. Malformed and oversize frames are dropped (and reported as false);
+    /// the socket loop ends the line on an oversize one before it gets here.
     pub fn receive(&self, generation: u64, text: &str) -> bool {
-        // Only one kind of frame is ever allowed past the ordinary ceiling: a file upload, whose
-        // 50 MiB payload is about 67 MB as base64. The socket accepts [`MAX_FILE_FRAME`] either
-        // way; every other frame type is held to [`MAX_FRAME`] right after the parse, so the
-        // protection it has always had does not widen with file support.
-        if text.len() > MAX_FILE_FRAME {
-            return false;
-        }
+        !oversize(text) && self.receive_sized(generation, text)
+    }
+
+    /// [`Line::receive`] for a frame already known not to be [`oversize`].
+    pub fn receive_sized(&self, generation: u64, text: &str) -> bool {
         let Ok(v) = serde_json::from_str::<Value>(text) else {
             return false;
         };
         let kind = v.get("type").and_then(Value::as_str);
-        if kind != Some("tg_file") && text.len() > MAX_FRAME {
-            return false;
-        }
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         // A frame may name the person it acts for; `lines.rs` checks that before using it.
         let claimed = s("personId");
@@ -1775,6 +1796,20 @@ mod tests {
             "a file frame past the file ceiling is refused whole"
         );
         assert!(up.try_recv().is_err(), "nothing refused went upstream");
+
+        // The type check before the parse reads the real `type` wherever it sits, and only that.
+        let big = "A".repeat(MAX_FRAME);
+        for (frame, over, why) in [
+            (format!(r#"{{"type":"telegram_notify","text":"{big}"}}"#), true, "notify"),
+            (format!(r#"{{"data":"{big}","type":"tg_file"}}"#), false, "type last"),
+            (format!(r#"{{"type":"tg_file","data":"{big}"}}"#), false, "type first"),
+            (format!(r#"{{"type":"x","data":"\"type\":\"tg_file\" {big}"}}"#), true, "in a value"),
+            (format!(r#"{{"data":"{big}"}}"#), true, "no type"),
+            (format!(r#"{{"type":"tg_file","data":"{big}""#), true, "cut short"),
+            (r#"{"type":"telegram_notify","text":"short"}"#.to_owned(), false, "small"),
+        ] {
+            assert_eq!(oversize(&frame), over, "{why}");
+        }
     }
 
     #[tokio::test]

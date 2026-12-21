@@ -13,7 +13,7 @@ use crate::embed::{self, QueryEmbedder};
 use crate::lines::Lines;
 use crate::mcp::{self, Options};
 use crate::registry::{Registry, RegistryError};
-use crate::relay::{Line, MAX_FILE_FRAME};
+use crate::relay::{self, Line, MAX_FILE_FRAME};
 use crate::remote;
 use crate::speaker::SpeakerBridge;
 use crate::speaker_http;
@@ -436,7 +436,7 @@ async fn relay(
     }
     let line = state.lines.line_for(&client);
     // Sized for the largest `tg_file` frame: a chat's file is at most 50 MiB, and as base64 that
-    // needs this much. Every other frame type is held to `MAX_FRAME` by `Line::receive` itself;
+    // needs this much. Every other frame type is held to `MAX_FRAME` by `relay::oversize`;
     // the launcher's socket keeps its own small limit.
     ws.max_message_size(MAX_FILE_FRAME)
         .max_frame_size(MAX_FILE_FRAME)
@@ -480,7 +480,13 @@ async fn run_line(mut socket: WebSocket, state: Arc<AppState>, line: Arc<Line>, 
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => {
                     last_heard = Instant::now();
-                    if !line.receive(generation, t.as_str()) {
+                    // Only a file upload may be bigger than an ordinary frame; anything else
+                    // that large ends the line, as it did when the socket's own limit was small.
+                    if relay::oversize(t.as_str()) {
+                        eprintln!("relay: a frame over its type's limit, dropping the line");
+                        break;
+                    }
+                    if !line.receive_sized(generation, t.as_str()) {
                         eprintln!("relay: dropped a malformed frame");
                     }
                 }
