@@ -1822,6 +1822,7 @@ dependencies = [
  "helm-search",
  "helm-shell",
  "helm-skills",
+ "helm-spanish",
  "helm-standup",
  "helm-terminal",
  "helm-updates",
@@ -2411,6 +2412,27 @@ dependencies = [
  "tokio",
  "ts-rs",
  "uuid",
+]
+
+[[package]]
+name = "helm-spanish"
+version = "2.5.1"
+dependencies = [
+ "flate2",
+ "helm-chats",
+ "helm-core",
+ "helm-hosttools",
+ "helm-ipc",
+ "helm-profiles",
+ "helm-schedules",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]
