@@ -2424,7 +2424,6 @@ dependencies = [
  "helm-hosttools",
  "helm-ipc",
  "helm-profiles",
- "helm-projects",
  "helm-schedules",
  "log",
  "rusqlite",

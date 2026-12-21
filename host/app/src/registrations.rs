@@ -28,6 +28,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_gatekeeper::register_ops(reg);
     helm_governor::register_ops(reg);
     helm_localmodels::register_ops(reg);
+    helm_spanish::register_ops(reg);
     helm_relay::register_ops(reg);
     helm_updates::register_ops(reg);
     helm_github::register_ops(reg);
@@ -65,6 +66,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_gatekeeper::register_migrations(reg);
     helm_governor::register_migrations(reg);
     helm_localmodels::register_migrations(reg);
+    helm_spanish::register_migrations(reg);
     helm_waits::register_migrations(reg);
     helm_webtools::register_migrations(reg);
     helm_saved::register_migrations(reg);
@@ -100,6 +102,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_gatekeeper::register_services(services, events);
     helm_governor::register_services(services, events);
     helm_localmodels::register_services(services, events);
+    // The Spanish layer: the learner and its timer. After the local models, before the relay.
+    helm_spanish::register_services(services, events);
     // The live-dictation session slot the composer's microphone drives.
     helm_dictation::register_services(services);
     helm_relay::register_services(services, events);
@@ -217,6 +221,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     extensions.push(helm_devices::settings_key::settings_extension());
     extensions.extend(helm_projects::settings_keys::settings_extensions(services));
     extensions.extend(helm_profiles::settings_keys::settings_extensions(services));
+    extensions.extend(helm_spanish::settings_extensions(services));
     extensions.push(helm_profiles::chat_fields::settings_extension());
     extensions.push(helm_projects::fields::settings_extension());
     extensions.push(helm_mcp::settings_key::settings_extension());
