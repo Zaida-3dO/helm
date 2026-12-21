@@ -1,8 +1,14 @@
 // The context menu: a transparent dismiss layer, then the menu at the
 // pointer (or under a trigger). Arrow keys move, Enter or Space chooses, Escape closes through the
 // layer stack (kind "menu"). One submenu level opens on hover or ArrowRight.
+// Dismissal is grammar, not decoration: any press outside the menu closes it through native
+// capture-phase listeners — before anything else can act and whatever else stops along the way —
+// so a menu can never sit open after its first outside press; Escape closes it through the layer
+// stack; losing window focus closes it too, so one can never float over unrelated work. The
+// full-screen transparent layer sits under the menu while it is open so the press starts there —
+// over a dialog it also keeps the dialog behind from taking the press at all.
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './controls.tsx';
 import { useLayer } from './hooks.ts';
@@ -43,6 +49,27 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
   const [pos, setPos] = useState({ left: x, top: y });
   const [active, setActive] = useState(-1);
   const [sub, setSub] = useState<number | null>(null);
+  // Native capture-phase listeners, not React ones: they see every press before anything below can
+  // swallow or re-route it, and closing at pointerdown makes dismissal the first thing that press
+  // does, always. Asked on each render: onClose may be a fresh closure.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const outside = (e: Event) => {
+      const t = e.target as Node | null;
+      if (t && el.current?.contains(t)) return;
+      close.current();
+    };
+    const onBlur = () => close.current();
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('contextmenu', outside, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('contextmenu', outside, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
   useLayer('menu', true, () => {
     if (sub !== null) setSub(null);
     else onClose();
@@ -64,7 +91,7 @@ export function ContextMenu({ x, y, items, onClose, label, testId, overDialog }:
   const hint = (it: MenuItem) => (it.command !== undefined ? keys.chordFor(it.command) : it.shortcut);
   return createPortal(
     <>
-      <div className={`ui-dismiss${overDialog ? ' over-dialog' : ''}`} onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
+      <div className={`ui-dismiss${overDialog ? ' over-dialog' : ''}`} />
       <div
         ref={el}
         className={`ui-menu${overDialog ? ' over-dialog' : ''}`}
