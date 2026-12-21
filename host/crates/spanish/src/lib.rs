@@ -25,6 +25,7 @@ pub mod settings_key;
 #[cfg(test)]
 mod tests;
 
+pub use render::{PhoneKind, PhoneOut};
 pub use settings::Spanish;
 
 use helm_ipc::{EventSink, OpRegistry, Services};
