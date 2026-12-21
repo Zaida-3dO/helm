@@ -487,7 +487,12 @@ fn words_become_their_dictionary_form() {
         let l = lex.lemmatize(word);
         assert_eq!((l.lemma.as_str(), l.found), (*lemma, *found), "{word}");
     }
-    for (lemma, gloss) in [("mi", "my"), ("bien", "well, fine"), ("sí", "yes"), ("al", "to the")] {
+    for (lemma, gloss) in [
+        ("mi", "my"),
+        ("bien", "well, fine"),
+        ("sí", "yes"),
+        ("al", "to the"),
+    ] {
         assert_eq!(lex.gloss(lemma).as_deref(), Some(gloss), "{lemma}");
     }
     // Every correction names a dictionary form the bundled list has, so none is skipped.
@@ -636,7 +641,13 @@ fn import_pitch_and_rotation() {
         gloss: Some("is".into()),
     }];
     let ana = learner
-        .analyse("p1", "Esta casa está bien.", "This house is fine.", &said, now + 30)
+        .analyse(
+            "p1",
+            "Esta casa está bien.",
+            "This house is fine.",
+            &said,
+            now + 30,
+        )
         .unwrap();
     let read: Vec<(&str, &str, Option<&str>)> = ana
         .tokens

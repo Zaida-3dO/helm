@@ -1800,13 +1800,37 @@ mod tests {
         // The type check before the parse reads the real `type` wherever it sits, and only that.
         let big = "A".repeat(MAX_FRAME);
         for (frame, over, why) in [
-            (format!(r#"{{"type":"telegram_notify","text":"{big}"}}"#), true, "notify"),
-            (format!(r#"{{"data":"{big}","type":"tg_file"}}"#), false, "type last"),
-            (format!(r#"{{"type":"tg_file","data":"{big}"}}"#), false, "type first"),
-            (format!(r#"{{"type":"x","data":"\"type\":\"tg_file\" {big}"}}"#), true, "in a value"),
+            (
+                format!(r#"{{"type":"telegram_notify","text":"{big}"}}"#),
+                true,
+                "notify",
+            ),
+            (
+                format!(r#"{{"data":"{big}","type":"tg_file"}}"#),
+                false,
+                "type last",
+            ),
+            (
+                format!(r#"{{"type":"tg_file","data":"{big}"}}"#),
+                false,
+                "type first",
+            ),
+            (
+                format!(r#"{{"type":"x","data":"\"type\":\"tg_file\" {big}"}}"#),
+                true,
+                "in a value",
+            ),
             (format!(r#"{{"data":"{big}"}}"#), true, "no type"),
-            (format!(r#"{{"type":"tg_file","data":"{big}""#), true, "cut short"),
-            (r#"{"type":"telegram_notify","text":"short"}"#.to_owned(), false, "small"),
+            (
+                format!(r#"{{"type":"tg_file","data":"{big}""#),
+                true,
+                "cut short",
+            ),
+            (
+                r#"{"type":"telegram_notify","text":"short"}"#.to_owned(),
+                false,
+                "small",
+            ),
         ] {
             assert_eq!(oversize(&frame), over, "{why}");
         }

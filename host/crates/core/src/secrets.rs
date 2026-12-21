@@ -85,7 +85,8 @@ pub enum OutboundRefusal {
 /// resolved path, which is what should be read.
 pub fn admit_outbound_file(path: &std::path::Path) -> Result<std::path::PathBuf, OutboundRefusal> {
     let raw = path.to_string_lossy();
-    let checked = helm_platform::pathgate::check(&raw).map_err(|r| OutboundRefusal::NotPlain(r.message()))?;
+    let checked =
+        helm_platform::pathgate::check(&raw).map_err(|r| OutboundRefusal::NotPlain(r.message()))?;
     if checked
         .components()
         .any(|c| matches!(c, std::path::Component::Normal(s) if s.to_string_lossy().ends_with(['.', ' '])))
@@ -417,10 +418,22 @@ mod tests {
             (r"C:\Users\a\.git-credentials", true),
             (r"C:\Users\a\AppData\Roaming\GitHub CLI\hosts.yml", true),
             (r"C:\Users\a\.config\gh\hosts.yml", true),
-            (r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data", true),
-            (r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies", true),
-            (r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\logins.json", true),
-            (r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\key4.db", true),
+            (
+                r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Login Data",
+                true,
+            ),
+            (
+                r"C:\Users\a\AppData\Local\Google\Chrome\User Data\Default\Network\Cookies",
+                true,
+            ),
+            (
+                r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\logins.json",
+                true,
+            ),
+            (
+                r"C:\Users\a\AppData\Roaming\Mozilla\Firefox\Profiles\x\key4.db",
+                true,
+            ),
             (r"C:\Users\a\.ssh.\id_ed25519", true),
             (r"C:\Users\a\vault.kdbx", true),
             (r"C:\Users\a\Pictures\cat.png", false),
@@ -446,7 +459,10 @@ mod tests {
             r"C:cat.png",
         ] {
             assert!(
-                matches!(admit_outbound_file(Path::new(path)), Err(OutboundRefusal::NotPlain(_))),
+                matches!(
+                    admit_outbound_file(Path::new(path)),
+                    Err(OutboundRefusal::NotPlain(_))
+                ),
                 "{path}: {:?}",
                 admit_outbound_file(Path::new(path))
             );
@@ -478,7 +494,10 @@ mod tests {
             .arg(&keys)
             .output()
             .unwrap();
-        assert!(out.status.success(), "mklink /J needs no privilege: {out:?}");
+        assert!(
+            out.status.success(),
+            "mklink /J needs no privilege: {out:?}"
+        );
         assert!(!secret_path(&alias.join("config.txt")));
         assert_eq!(
             admit_outbound_file(&alias.join("config.txt")),

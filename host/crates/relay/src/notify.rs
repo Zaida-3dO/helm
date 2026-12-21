@@ -611,7 +611,9 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
         Err(e)
             if e.starts_with("The hub line dropped") || e.starts_with("The hub did not answer") =>
         {
-            return Err(ToolError::maybe(format!("upload of {name}: no answer ({e})")))
+            return Err(ToolError::maybe(format!(
+                "upload of {name}: no answer ({e})"
+            )))
         }
         // The line was already down when the frame went to be sent: nothing crossed at all, so
         // this is a plain refusal — as in [`crate::tg_groups`] — not "sent but undelivered".
@@ -619,7 +621,7 @@ async fn send(ctx: ToolCtx, a: Value) -> ToolResult {
             BUDGET.give_back(taken_at);
             return Err(ToolError::refused(format!(
                 "Helm's line to the hub dropped before the file reached it, so {name} was never sent (Settings → Hub)."
-            )))
+            )));
         }
         // The hub refused (busy, no linked account, too large, Telegram said no), in its own
         // words and with no token in them: nothing went, so nothing is spent.
@@ -1493,7 +1495,10 @@ mod tests {
             }
             assert!(!b.take(HOUR_MS - 1), "cap {cap}: full within the hour");
             b.give_back(cap as i64 - 1);
-            assert!(b.take(HOUR_MS - 1), "cap {cap}: a send given back frees its slot");
+            assert!(
+                b.take(HOUR_MS - 1),
+                "cap {cap}: a send given back frees its slot"
+            );
             assert!(!b.take(HOUR_MS - 1), "cap {cap}: and only that one");
             assert!(b.take(HOUR_MS), "cap {cap}: the oldest left the window");
         }
@@ -1652,7 +1657,10 @@ mod tests {
         assert_eq!((got.0, got.1.as_slice()), ("document", &b"hi"[..]));
         // Another name for the same file (a stream, a trailing dot) is not a plain path.
         #[cfg(windows)]
-        for alias in [format!("{}::$DATA", note.display()), format!("{}.", note.display())] {
+        for alias in [
+            format!("{}::$DATA", note.display()),
+            format!("{}.", note.display()),
+        ] {
             let e = read_attached(Path::new(&alias)).unwrap_err();
             assert!(
                 e.contains(&alias) && e.contains("not a plain file path"),

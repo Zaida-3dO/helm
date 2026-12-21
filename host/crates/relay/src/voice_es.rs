@@ -120,7 +120,8 @@ mod tests {
 
         // Text that is too long on its own (escaping counts: quotes double in size) goes as no
         // Spanish at all, marked, never cut or dropped.
-        let huge = json!({"mode": "full", "spanish": "\"".repeat(40_000), "words": [], "version": 4});
+        let huge =
+            json!({"mode": "full", "spanish": "\"".repeat(40_000), "words": [], "version": 4});
         let none = fitted(&huge);
         assert!(none.to_string().len() <= MAX_FRAME_BYTES);
         assert_eq!(

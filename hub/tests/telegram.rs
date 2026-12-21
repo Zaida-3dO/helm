@@ -2671,7 +2671,10 @@ async fn a_person_links_their_own_telegram_and_their_bridge_takes_their_messages
     assert_eq!(refused["id"], "f1");
     assert_eq!(refused["ok"], json!(false), "{refused}");
     assert!(
-        refused["error"].as_str().unwrap().contains("nothing was sent"),
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was sent"),
         "{refused}"
     );
     assert!(api.calls().is_empty(), "{:?}", api.calls());

@@ -360,8 +360,7 @@ impl Lines {
                                         eprintln!(
                                             "relay: refused a file ask from {machine} naming person {shown:?}"
                                         );
-                                        own_line
-                                            .send(&crate::telegram::file_not_yours_answer(&up));
+                                        own_line.send(&crate::telegram::file_not_yours_answer(&up));
                                         continue;
                                     }
                                 },

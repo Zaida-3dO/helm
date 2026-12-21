@@ -671,9 +671,7 @@ fn prose_word(s: &str) -> bool {
         "true", "false", "read", "write", "input", "output", "either", "female", "male", "plus",
     ];
     let w = s.to_lowercase();
-    w.chars().count() == 1
-        || PAIRED.contains(&w.as_str())
-        || crate::lexicon::common_english(&w)
+    w.chars().count() == 1 || PAIRED.contains(&w.as_str()) || crate::lexicon::common_english(&w)
 }
 
 fn rule_slash_paths(t: &Text) -> Found {

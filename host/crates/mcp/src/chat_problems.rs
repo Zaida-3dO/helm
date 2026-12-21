@@ -330,7 +330,10 @@ mod tests {
 
         // Never launched, or held back by the gate: the copy never starts, so nothing is said.
         assert_eq!(problems(&services, "c"), []);
-        assert!(gate.for_launch(repo.path(), true).disabled.contains(&"bb".to_owned()));
+        assert!(gate
+            .for_launch(repo.path(), true)
+            .disabled
+            .contains(&"bb".to_owned()));
         assert_eq!(problems(&services, "c"), []);
         // Let through: a warning that names the file, the entry and the pinned release.
         let seen = gate.seen().into_iter().find(|s| s.name == "bb").unwrap();
@@ -339,7 +342,9 @@ mod tests {
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].state, ServerState::Warning);
         assert!(
-            out[0].reason.contains(".mcp.json") && out[0].reason.contains("\"bb\"") && out[0].reason.contains("0.7.0"),
+            out[0].reason.contains(".mcp.json")
+                && out[0].reason.contains("\"bb\"")
+                && out[0].reason.contains("0.7.0"),
             "{}",
             out[0].reason
         );
