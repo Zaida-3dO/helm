@@ -1,0 +1,14 @@
+{
+  "rules": [
+    {
+      "task": "render",
+      "contains": "You said",
+      "answer": {
+        "spanish": "Tú dijiste: hola, el ordenador es grande.",
+        "words": [{ "surface": "ordenador", "lemma": "ordenador", "gloss": "computer" }]
+      }
+    },
+    { "task": "render", "contains": "hello there my friend", "answer": { "spanish": "Hola, mi amigo.", "words": [] } },
+    { "task": "span", "contains": "dijiste", "answer": { "text": "You said: hello, the computer is big." } }
+  ]
+}
