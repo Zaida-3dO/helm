@@ -873,12 +873,12 @@ fn world() -> World {
 #[test]
 fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     let w = world();
-    let [m1, m2, _m3, m4, m5] = w.ids;
+    let [code_reply, broken, _short_reply, his_english, his_spanish] = w.ids;
     let history = w.history();
     let opts = RenderOpts::default();
 
     // Asking never waits: the answer is "pending", and an event says when the Spanish is there.
-    let first = w.render(m1, opts);
+    let first = w.render(code_reply, opts);
     assert_eq!(
         (first.state, first.mode),
         (EsRenderState::Pending, Some(EsMode::Full))
@@ -887,11 +887,11 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     assert!(w
         .events_of("rendering")
         .iter()
-        .any(|e| e["chatId"] == "c1" && e["ids"] == json!([m1])));
+        .any(|e| e["chatId"] == "c1" && e["ids"] == json!([code_reply])));
 
     // Too hard the first time: asked again naming the hard words; the better one is kept, and
     // the code and the path are exactly as written.
-    let ready = w.render(m1, opts);
+    let ready = w.render(code_reply, opts);
     assert_eq!(ready.state, EsRenderState::Ready);
     assert_eq!(
         ready.spanish.as_deref(),
@@ -913,24 +913,24 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     assert!(calls[0]["known"].as_array().is_some_and(|k| !k.is_empty()));
 
     // Asked again, it comes from the cache: no new call.
-    assert_eq!(w.render(m1, opts).state, EsRenderState::Ready);
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Ready);
     assert_eq!(w.script.calls().len(), 2);
 
     // Placeholders lost in every attempt: the message stays in English, and it is not asked
     // again at once.
-    assert_eq!(w.render(m2, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(broken, opts).state, EsRenderState::Pending);
     assert!(w.wait());
     let before = w.script.calls().len();
     assert_eq!(w.script.asked("BROKEN"), 2);
-    let lost = w.render(m2, opts);
+    let lost = w.render(broken, opts);
     assert_eq!(lost.state, EsRenderState::Failed);
     assert!(lost.spanish.is_none() && lost.reason.is_some());
     assert_eq!(w.script.calls().len(), before);
 
     // His English message is shown as Spanish.
-    assert_eq!(w.render(m4, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(his_english, opts).state, EsRenderState::Pending);
     assert!(w.wait());
-    let own = w.render(m4, opts);
+    let own = w.render(his_english, opts);
     assert_eq!(
         (own.state, own.mode),
         (EsRenderState::Ready, Some(EsMode::Own))
@@ -939,9 +939,9 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
 
     // His own Spanish: accents restored, the wrong word marked, the right ones scored. A word
     // that differs only by its accent is right.
-    assert_eq!(w.render(m5, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(his_spanish, opts).state, EsRenderState::Pending);
     assert!(w.wait());
-    let spanish = w.render(m5, opts);
+    let spanish = w.render(his_spanish, opts);
     assert_eq!(spanish.mode, Some(EsMode::OwnSpanish));
     assert_eq!(
         spanish.spanish.as_deref(),
@@ -965,7 +965,7 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
         again: true,
         ..opts
     };
-    assert_eq!(w.render(m5, again).state, EsRenderState::Pending);
+    assert_eq!(w.render(his_spanish, again).state, EsRenderState::Pending);
     assert!(w.wait());
     assert_eq!(
         w.count("SELECT COUNT(*) FROM es_event WHERE kind LIKE 'produced%wrong'"),
@@ -982,10 +982,10 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     // the old Spanish stays on screen.
     let v1 = ready.version;
     w.set(json!({"enabled": true, "window": null, "level": "A2"}));
-    let stale = w.render(m1, opts);
+    let stale = w.render(code_reply, opts);
     assert_eq!((stale.state, stale.version), (EsRenderState::Ready, v1));
     assert!(w.wait());
-    let fresh = w.render(m1, opts);
+    let fresh = w.render(code_reply, opts);
     assert!(fresh.version > v1);
     assert_eq!(fresh.band, Some(Band::A2));
 
@@ -995,7 +995,7 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
     w.r.view(
         &w.pid,
         "c1",
-        m1,
+        code_reply,
         true,
         &hovered,
         &[],
@@ -1019,7 +1019,7 @@ fn a_reply_is_translated_once_checked_cached_and_the_chat_is_left_alone() {
 #[test]
 fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     let w = world();
-    let [m1, _m2, m3, ..] = w.ids;
+    let [code_reply, _broken, short_reply, ..] = w.ids;
     let opts = RenderOpts::default();
     let force = RenderOpts {
         force: true,
@@ -1029,12 +1029,12 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
 
     // Off: nothing is asked of the model, unless it is forced for one look.
     w.set(json!({"enabled": false}));
-    let off = w.render(m1, opts);
+    let off = w.render(code_reply, opts);
     assert_eq!(off.state, EsRenderState::Off);
     assert!(off.reason.is_some() && w.script.calls().is_empty());
-    assert_eq!(w.render(m1, force).state, EsRenderState::Pending);
+    assert_eq!(w.render(code_reply, force).state, EsRenderState::Pending);
     assert!(w.wait());
-    assert_eq!(w.render(m1, force).state, EsRenderState::Ready);
+    assert_eq!(w.render(code_reply, force).state, EsRenderState::Ready);
     // A chat can switch it on or off for itself.
     let set_chat = |mode| {
         w.db.write(|tx| {
@@ -1043,23 +1043,23 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
         .unwrap()
     };
     set_chat(EsChatMode::On);
-    assert_eq!(w.render(m1, opts).state, EsRenderState::Ready);
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Ready);
     set_chat(EsChatMode::Off);
     assert_eq!(
-        w.render(m1, force).state,
+        w.render(code_reply, force).state,
         EsRenderState::Ready,
         "forced, from the cache"
     );
-    assert_eq!(w.render(m1, opts).state, EsRenderState::Off);
+    assert_eq!(w.render(code_reply, opts).state, EsRenderState::Off);
     set_chat(EsChatMode::On);
     w.set(json!({"enabled": true, "window": null}));
 
     // No local model: the message stays in English with the reason, and the model is not asked.
     w.script.no_model.store(true, Ordering::SeqCst);
     let calls = w.script.calls().len();
-    assert_eq!(w.render(m3, opts).state, EsRenderState::Pending);
+    assert_eq!(w.render(short_reply, opts).state, EsRenderState::Pending);
     assert!(w.wait());
-    let waiting = w.render(m3, opts);
+    let waiting = w.render(short_reply, opts);
     assert_eq!(waiting.state, EsRenderState::Waiting);
     assert_eq!(waiting.reason.as_deref(), Some(NO_LOCAL_MODEL));
     assert_eq!(w.script.calls().len(), calls);
@@ -1078,9 +1078,9 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
         again: true,
         ..opts
     };
-    assert_eq!(w.render(m3, again).state, EsRenderState::Pending);
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
     assert!(w.wait());
-    let busy = w.render(m3, opts);
+    let busy = w.render(short_reply, opts);
     assert_eq!(busy.state, EsRenderState::Waiting);
     assert!(busy.reason.as_deref().is_some_and(|r| r.contains("busy")));
     assert_eq!(w.script.calls().len(), calls);
@@ -1088,9 +1088,9 @@ fn the_view_is_off_by_setting_and_by_chat_and_a_missing_model_keeps_english() {
     // Once it is free, a new ask goes through.
     w.db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = 'loc'", []))
         .unwrap();
-    assert_eq!(w.render(m3, again).state, EsRenderState::Pending);
+    assert_eq!(w.render(short_reply, again).state, EsRenderState::Pending);
     assert!(w.wait());
-    let done = w.render(m3, opts);
+    let done = w.render(short_reply, opts);
     assert_eq!(
         (done.state, done.spanish.as_deref()),
         (EsRenderState::Ready, Some("Hola, gracias."))
