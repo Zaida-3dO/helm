@@ -8,6 +8,7 @@ agent_core and const.
 """
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -447,10 +448,14 @@ class _FakeBus:
 
 
 class _FakeServices:
-    def __init__(self, order, fail=False):
+    def __init__(self, order, fail=False, installed=()):
         self.order = order
         self.calls = []
         self.fail = fail
+        self.installed = set(installed)  # {(domain, service)} that exist
+
+    def has_service(self, domain, service):
+        return (domain, service) in self.installed
 
     async def async_call(self, domain, service, data=None, **kwargs):
         self.calls.append((domain, service, dict(data or {}),
@@ -465,12 +470,13 @@ class _FakeHass:
     the bus, services and the entity registry entry list for one device."""
 
     def __init__(self, states=None, satellite_entity="assist_satellite.sat1",
-                 services_fail=False):
+                 services_fail=False, installed=()):
         order = []
         self.order = order
         self.states = _FakeStates(states)
         self.bus = _FakeBus(order)
-        self.services = _FakeServices(order, fail=services_fail)
+        self.services = _FakeServices(order, fail=services_fail,
+                                      installed=installed)
         self.reg = {}
         if satellite_entity:
             self.reg["dev1"] = [types.SimpleNamespace(
@@ -624,6 +630,353 @@ class SpeakerLineGlueTest(unittest.TestCase):
         self.assertIn("http 401", joined)
         self.assertEqual(result.response.speech, "")
         self.assertEqual(hass.services.calls[0][2]["value"], "try_again")
+
+
+class _FakeDeviceRegistry:
+    """dr.async_get(hass): one satellite device, placed in area a1."""
+
+    def async_get(self, device_id):
+        if device_id == "dev1":
+            return types.SimpleNamespace(area_id="a1")
+        return None
+
+
+class _FakeAreaRegistry:
+    """ar.async_get(hass) as the real AreaRegistry answers: an area comes back
+    by id from async_get_area, as an entry with a .name. It has nothing else
+    to offer on purpose - the real one has no name-by-id call, and a fake that
+    pretended otherwise is how the last version crashed live."""
+
+    def async_get_area(self, area_id):
+        if area_id == "a1":
+            return types.SimpleNamespace(name="Living room")
+        return None
+
+
+@unittest.skipUnless(_HA_STUBBED, "drives the stub Home Assistant only")
+class SpeakerAreaEscalationTest(unittest.TestCase):
+    """A satellite that sits in an area: the asked-for room name resolves, the
+    turn reaches the hub with it, the record carries it, and anything that
+    breaks while asking the hub still ends as a spoken sentence."""
+
+    HELPER = "input_text.helm_speaker_line"
+
+    def setUp(self):
+        er_mod = sys.modules["homeassistant.helpers.entity_registry"]
+        er_mod.async_get = lambda hass: hass.reg
+        er_mod.async_entries_for_device = (
+            lambda reg_obj, device_id: (reg_obj or {}).get(device_id, []))
+        self._dr = _FakeDeviceRegistry()
+        self._ar = _FakeAreaRegistry()
+        sys.modules["homeassistant.helpers.device_registry"].async_get = (
+            lambda hass: self._dr)
+        sys.modules["homeassistant.helpers.area_registry"].async_get = (
+            lambda hass: self._ar)
+        self._real_run_turn = _agent_core.run_turn
+        self._stages_seeded = "hs.stages" not in sys.modules
+        if self._stages_seeded:
+            pkg = types.ModuleType("hs.stages")
+            pkg.__name__ = "hs.stages"
+            sys.modules["hs.stages"] = pkg
+        self.ctx_seen = []
+
+        def fake(cfg, transport, control, ctx, text, tags=None, clock=None):
+            self.ctx_seen.append(ctx)
+
+            async def one():
+                return _agent_core.TurnResult(
+                    text="", kind=_agent_core.KIND_ESCALATE,
+                    escalate_text="what is on my to-do list this week")
+            return one()
+        _agent_core.run_turn = fake
+
+    def tearDown(self):
+        _agent_core.run_turn = self._real_run_turn
+        if self._stages_seeded:
+            del sys.modules["hs.stages"]
+
+    def _agent(self, hass, runtime, room=None):
+        data = {"room": room} if room else {}
+        entry = types.SimpleNamespace(entry_id="e1", data=data, options={},
+                                      runtime_data=runtime)
+        return _conversation.HelmSpeakerAgent(hass, entry)
+
+    def _runtime(self, api, record_text=False):
+        return {"model_cfg": types.SimpleNamespace(record_text=record_text),
+                "transport": None, "api": api, "history": {}}
+
+    def _input(self):
+        return types.SimpleNamespace(text="what is on my to-do list this week",
+                                     device_id="dev1", language="en",
+                                     conversation_id="c1")
+
+    def test_satellite_with_an_area_escalates_cleanly(self):
+        sent = []
+
+        async def run_turn(**kwargs):
+            sent.append(kwargs)
+            return {"kind": "answer", "text": "Two things: the bins and the form."}
+        api = types.SimpleNamespace(run_turn=run_turn)
+        hass = _FakeHass(states={self.HELPER: ""})
+        result = asyncio.run(
+            self._agent(hass, self._runtime(api)).async_process(self._input()))
+        self.assertEqual(result.response.speech,
+                         "Two things: the bins and the form.")
+        # the area name came from the registry entry, and rides to the hub
+        self.assertEqual(sent[0]["area"], "Living room")
+        self.assertEqual(sent[0]["presence"]["area"], "Living room")
+        # with no room configured the context's room is the area's name too
+        self.assertEqual(self.ctx_seen[0]["room"], "Living room")
+        self.assertEqual(hass.services.calls, [])
+
+    def test_a_crash_while_asking_the_hub_still_speaks_the_error_line(self):
+        async def run_turn(**kwargs):
+            raise RuntimeError("the hub client broke")
+        api = types.SimpleNamespace(run_turn=run_turn)
+        # no helper entity: the sentence is spoken live
+        hass = _FakeHass(states={})
+        with self.assertLogs("hs.conversation", level="ERROR") as logs:
+            result = asyncio.run(self._agent(hass, self._runtime(api)).async_process(
+                self._input()))
+        self.assertIn("escalation", "\n".join(logs.output))
+        self.assertEqual(result.response.speech, _agent_core.ERROR_TEXT)
+        # with the helper installed the pre-recorded try-again line is stored
+        hass = _FakeHass(states={self.HELPER: ""})
+        with self.assertLogs("hs.conversation", level="ERROR"):
+            result = asyncio.run(self._agent(hass, self._runtime(api)).async_process(
+                self._input()))
+        self.assertEqual(result.response.speech, "")
+        self.assertEqual(hass.services.calls[0][2]["value"], "try_again")
+
+    def test_a_broken_room_lookup_does_not_stop_the_question(self):
+        class _Broken:
+            def async_get_area(self, area_id):
+                raise RuntimeError("registry unavailable")
+        self._ar = _Broken()
+        sent = []
+
+        async def run_turn(**kwargs):
+            sent.append(kwargs)
+            return {"kind": "answer", "text": "Nothing this week."}
+        api = types.SimpleNamespace(run_turn=run_turn)
+        # a configured room keeps the context build clear of the registry
+        hass = _FakeHass(states={self.HELPER: ""})
+        with self.assertLogs("hs.conversation", level="WARNING"):
+            result = asyncio.run(self._agent(
+                hass, self._runtime(api), room="Lounge").async_process(
+                    self._input()))
+        self.assertEqual(result.response.speech, "Nothing this week.")
+        self.assertIsNone(sent[0]["area"])
+
+    def test_the_record_reaches_the_hub_with_the_area(self):
+        records = []
+
+        async def run_turn(**kwargs):
+            return {"kind": "answer", "text": "Two things."}
+
+        async def record(**kwargs):
+            records.append(kwargs)
+        api = types.SimpleNamespace(run_turn=run_turn, record=record)
+        hass = _FakeHass(states={self.HELPER: ""})
+        agent = self._agent(hass, self._runtime(api, record_text=True))
+
+        async def drive():
+            await agent.async_process(self._input())
+            for _ in range(5):  # let the background record task run
+                await asyncio.sleep(0)
+        asyncio.run(drive())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["area"], "Living room")
+        self.assertEqual(records[0]["kind"], "escalated")
+        self.assertEqual(records[0]["answer"], "Two things.")
+
+    def test_a_record_that_cannot_be_sent_is_a_warning_not_silence(self):
+        async def run_turn(**kwargs):
+            return {"kind": "answer", "text": "Two things."}
+
+        async def record(**kwargs):
+            raise RuntimeError("hub record client broke")
+        api = types.SimpleNamespace(run_turn=run_turn, record=record)
+        hass = _FakeHass(states={self.HELPER: ""})
+        agent = self._agent(hass, self._runtime(api, record_text=True))
+
+        async def drive():
+            await agent.async_process(self._input())
+            for _ in range(5):
+                await asyncio.sleep(0)
+        with self.assertLogs("hs.conversation", level="WARNING") as logs:
+            asyncio.run(drive())
+        self.assertIn("could not record turn", "\n".join(logs.output))
+
+
+
+class _FakeHealth:
+    """Strata's /health as the route's transport sees it."""
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        self.seen = []
+
+    async def request(self, method, url, *, headers=None, data=None,
+                      timeout=None):
+        self.seen.append((method, url))
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+
+def _loaded(flag):
+    return (200, json.dumps({"status": "ok", "loaded": flag}).encode())
+
+
+@unittest.skipUnless(_HA_STUBBED, "drives the stub Home Assistant only")
+class NothingLoadedRouteGlueTest(unittest.TestCase):
+    """conversation.py picks the brain per turn from Strata's /health answer,
+    opens the GPU lease in the background only for the small model, passes the
+    speaker's area on, and leaves an entry with no route exactly as it was."""
+
+    LEASE = ("rest_command", "gpu_lease_open")
+
+    def setUp(self):
+        er_mod = sys.modules["homeassistant.helpers.entity_registry"]
+        er_mod.async_get = lambda hass: hass.reg
+        er_mod.async_entries_for_device = (
+            lambda reg_obj, device_id: (reg_obj or {}).get(device_id, []))
+        self._dr = _FakeDeviceRegistry()
+        self._ar = _FakeAreaRegistry()
+        sys.modules["homeassistant.helpers.device_registry"].async_get = (
+            lambda hass: self._dr)
+        sys.modules["homeassistant.helpers.area_registry"].async_get = (
+            lambda hass: self._ar)
+        self._real_run_turn = _agent_core.run_turn
+        self._stages_seeded = "hs.stages" not in sys.modules
+        if self._stages_seeded:
+            pkg = types.ModuleType("hs.stages")
+            pkg.__name__ = "hs.stages"
+            sys.modules["hs.stages"] = pkg
+        self.turns = []
+
+        def fake(cfg, transport, control, ctx, text, tags=None, clock=None):
+            self.turns.append({"cfg": cfg, "ctx": ctx, "tags": tags,
+                               "text": text})
+
+            async def one():
+                return _agent_core.TurnResult(text="Done.", kind="answer")
+            return one()
+        _agent_core.run_turn = fake
+
+    def tearDown(self):
+        _agent_core.run_turn = self._real_run_turn
+        if self._stages_seeded:
+            del sys.modules["hs.stages"]
+
+    def _route(self, **opt):
+        options = {"profile": "path_b", "profiles": {
+            "path_a": {"model_url": "http://gpu:11434/v1/chat/completions",
+                       "model_name": "qwen3.5:4b", "thinking": True,
+                       "extra_body": {"think": True}, "timeout_s": 30},
+            "path_b": {"model_url": "http://gpu:18731/v1/chat/completions",
+                       "model_name": "flash", "thinking": False,
+                       "extra_headers": {"X-Strata-Priority": "now"},
+                       "timeout_s": 30}}}
+        options.update(opt)
+        return _profiles.build_route(base_data(), options)
+
+    def _drive(self, text, health, route="default", data=None, installed=True):
+        hass = _FakeHass(states={}, installed=[self.LEASE] if installed else [])
+        runtime = {"model_cfg": types.SimpleNamespace(record_text=False,
+                                                      model_name="active"),
+                   "transport": _FakeHealth(health), "api": None, "history": {}}
+        if route == "default":
+            route = self._route()
+        if route is not None:
+            runtime["route"] = route
+        entry = types.SimpleNamespace(entry_id="e1", data=data or {},
+                                      options={}, runtime_data=runtime)
+        agent = _conversation.HelmSpeakerAgent(hass, entry)
+        user_input = types.SimpleNamespace(text=text, device_id="dev1",
+                                           language="en", conversation_id="c1")
+
+        async def go():
+            result = await agent.async_process(user_input)
+            for _ in range(5):          # let the background lease task run
+                await asyncio.sleep(0)
+            return result
+        asyncio.run(go())
+        return hass, runtime
+
+    def test_loaded_keeps_flash_and_never_touches_the_lease(self):
+        hass, runtime = self._drive("what time is it", _loaded(True))
+        self.assertEqual(self.turns[0]["cfg"].model_name, "flash")
+        self.assertEqual(self.turns[0]["tags"]["route"], "flash")
+        self.assertEqual(self.turns[0]["tags"]["route_why"], "strata_loaded")
+        self.assertEqual(hass.services.calls, [])
+        self.assertEqual(runtime["transport"].seen,
+                         [("GET", "http://gpu:18731/health")])
+
+    def test_not_loaded_answers_with_the_small_model_and_asks_for_the_card(self):
+        hass, _ = self._drive("what time is it", _loaded(False))
+        cfg = self.turns[0]["cfg"]
+        self.assertEqual(cfg.model_name, "qwen3.5:4b")
+        self.assertFalse(cfg.thinking)
+        self.assertIs(cfg.extra_body["think"], False)
+        self.assertEqual(cfg.escalate_model, "flash")
+        self.assertEqual(self.turns[0]["tags"]["route"], "small")
+        self.assertEqual(hass.services.calls,
+                         [("rest_command", "gpu_lease_open", {}, True)])
+
+    def test_not_loaded_but_a_bigger_request_goes_to_flash(self):
+        hass, _ = self._drive("explain how a heat pump works", _loaded(False))
+        self.assertEqual(self.turns[0]["cfg"].model_name, "flash")
+        self.assertEqual(self.turns[0]["tags"]["route_why"], "big_request")
+        self.assertEqual(hass.services.calls, [])
+
+    def test_a_health_check_that_cannot_tell_keeps_todays_flash(self):
+        for outcome in (_errors.RequestTimeout("slow"), (500, b"x")):
+            with self.subTest(repr(outcome)):
+                self.turns.clear()
+                self._drive("what time is it", outcome)
+                self.assertEqual(self.turns[0]["cfg"].model_name, "flash")
+                self.assertEqual(self.turns[0]["tags"]["route_why"],
+                                 "strata_unknown")
+
+    def test_no_lease_command_installed_still_answers_with_the_small_model(self):
+        hass, _ = self._drive("what time is it", _loaded(False),
+                              installed=False)
+        self.assertEqual(self.turns[0]["cfg"].model_name, "qwen3.5:4b")
+        self.assertEqual(hass.services.calls, [])
+
+    def test_route_off_or_absent_changes_nothing(self):
+        for route in (None, self._route(auto_route=False)):
+            with self.subTest("absent" if route is None else "off"):
+                self.turns.clear()
+                runtime = self._drive("what time is it", _loaded(False),
+                                      route=route)[1]
+                self.assertEqual(self.turns[0]["cfg"].model_name, "active")
+                self.assertNotIn("route", self.turns[0]["tags"] or {})
+                self.assertEqual(runtime["transport"].seen, [])  # no health GET
+
+    def test_the_speakers_area_rides_in_the_context(self):
+        self._drive("turn on the lights", _loaded(True))
+        ctx = self.turns[0]["ctx"]
+        self.assertEqual((ctx["room"], ctx["area"]),
+                         ("Living room", "Living room"))
+        # a typed room label stays the label; the area is still the area
+        self.turns.clear()
+        self._drive("turn on the lights", _loaded(True), data={"room": "Lounge"})
+        ctx = self.turns[0]["ctx"]
+        self.assertEqual((ctx["room"], ctx["area"]), ("Lounge", "Living room"))
+
+    def test_a_broken_area_lookup_still_answers(self):
+        class _Broken:
+            def async_get_area(self, area_id):
+                raise RuntimeError("registry unavailable")
+        self._ar = _Broken()
+        with self.assertLogs("hs.conversation", level="WARNING"):
+            self._drive("turn on the lights", _loaded(True),
+                        data={"room": "Lounge"})
+        self.assertIsNone(self.turns[0]["ctx"]["area"])
+        self.assertEqual(self.turns[0]["ctx"]["room"], "Lounge")
 
 
 if __name__ == "__main__":

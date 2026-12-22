@@ -14,6 +14,7 @@ import json
 
 from .agent_core import Config
 from .const import (
+    CONF_AUTO_ROUTE,
     CONF_EXTRA_BODY,
     CONF_EXTRA_HEADERS,
     CONF_MODEL_KEY,
@@ -27,6 +28,7 @@ from .const import (
     MAX_JSON_FIELD,
     PROFILES,
 )
+from .route import SMALL_TIMEOUT_S, health_url
 
 
 def parse_json_field(text):
@@ -91,17 +93,12 @@ def active_profile(options):
     return name if name in PROFILES else PROFILES[0]
 
 
-def build_model_config(data, options):
-    """The Config for the active profile. The hub fields are deliberately
-    not here: escalation to a second model endpoint is only what a profile's
-    own extra settings give it; the household hub runs through hubapi.
-
-    The thinking checkbox arrives at an OpenAI-style endpoint as the request
-    body's "think" switch (Ollama reads that name) when it is on; an explicit
-    entry in the free-form body box always wins, so a different server's
-    spelling - or forcing thinking off with "think": false - can override
-    it."""
-    profile = profiles_from_entry(data, options)[active_profile(options)]
+def _config_for(profile):
+    """One stored profile as a Config. The thinking checkbox arrives at an
+    OpenAI-style endpoint as the request body's "think" switch (Ollama reads
+    that name) when it is on; an explicit entry in the free-form body box
+    always wins, so a different server's spelling - or forcing thinking off
+    with "think": false - can override it."""
     body = dict(profile["extra_body"])
     if profile["thinking"] and "think" not in body:
         # only inject when on: strict endpoints reject unknown request fields,
@@ -116,6 +113,56 @@ def build_model_config(data, options):
         thinking=profile["thinking"],
         timeout_s=profile["timeout_s"],
     )
+
+
+def build_model_config(data, options):
+    """The Config for the active profile. The hub fields are deliberately
+    not here: escalation to a second model endpoint is only what a profile's
+    own extra settings give it; the household hub runs through hubapi."""
+    return _config_for(profiles_from_entry(data, options)[active_profile(options)])
+
+
+def build_route(data, options):
+    """The two brains the nothing-loaded route chooses between.
+
+    ``flash`` is the path_b profile as saved (Strata's now lane). ``small`` is
+    the path_a profile, the 4B on Ollama, with its thinking switched OFF
+    whatever the saved profile says: a spoken request cannot wait for a
+    thinking pass, and the saved path_a profile was made with it on. Its
+    escalation lane is path_b with path_b's own key, headers, body and time
+    budget, so a request the small model cannot finish goes to Flash set up
+    the way Flash is set up.
+
+    The route is off (``enabled`` False) when the option says so, or when the
+    two profiles do not differ (a fresh entry whose profiles both came from
+    the same fields has nothing to choose between)."""
+    profiles = profiles_from_entry(data, options)
+    opts = options or {}
+    flash = _config_for(profiles["path_b"])
+    small_profile = dict(profiles["path_a"])
+    small_body = {k: v for k, v in small_profile["extra_body"].items()
+                  if k != "think"}
+    small_body["think"] = False
+    small_profile["extra_body"] = small_body
+    small_profile["thinking"] = False
+    small_profile["timeout_s"] = min(float(small_profile["timeout_s"]),
+                                     SMALL_TIMEOUT_S)
+    small = _config_for(small_profile)
+    small.escalate_url = flash.model_url
+    small.escalate_model = flash.model_name
+    small.escalate_api_key = flash.api_key
+    small.escalate_extra_headers = dict(flash.extra_headers)
+    small.escalate_extra_body = dict(flash.extra_body)
+    small.escalate_timeout_s = flash.timeout_s
+    distinct = (small.model_url, small.model_name) != (flash.model_url,
+                                                      flash.model_name)
+    return {
+        "enabled": bool(opts.get(CONF_AUTO_ROUTE, True)) and distinct
+                   and bool(small.model_url) and bool(flash.model_url),
+        "small": small,
+        "flash": flash,
+        "health_url": opts.get("strata_health_url") or health_url(flash.model_url),
+    }
 
 
 # A header name that smells like a secret has no business in a log line.

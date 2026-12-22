@@ -26,6 +26,7 @@ ambiguous target returns the candidates instead of guessing. A dry executor
 returns what it would call and changes nothing; replay defaults to dry.
 """
 
+import asyncio
 import difflib
 import re
 
@@ -84,7 +85,8 @@ def _fn(name, desc, props, required=()):
 
 SCHEMAS = [
     _fn("light", "Turn or set lights; status reads them.", {
-        "target": {"type": "string", "description": "area or light name"},
+        "target": {"type": "string",
+                   "description": "area or light name; here = this room"},
         "action": {"type": "string", "enum": list(LIGHT_ACTIONS)},
         "brightness_pct": {"type": "number", "description": "0-100"},
         "brightness_change_pct": {"type": "number",
@@ -127,6 +129,11 @@ class HomeControlError(Exception):
 # not enough for "do the whole house": that still dies on MAX_ENTITIES.
 MAX_WRITE_CALLS = 6
 
+# How long to wait before reading a light back after turning it on or off.
+# A service call returns when Home Assistant has sent the command, not when
+# the bulb has done it; this is the pause that lets a working bulb report in.
+READBACK_S = 0.8
+
 
 class HomeControl:
     """Executes one tool call end to end: resolve, validate, act (or dry).
@@ -135,16 +142,28 @@ class HomeControl:
     (the replay loop runs many rows through one instance). The per-turn
     budget stops one loose sentence from rewriting the whole house."""
 
-    def __init__(self, backend, dry=False, ask_helm=True):
+    def __init__(self, backend, dry=False, ask_helm=True, readback_s=0.0):
         self.backend = backend
         self.dry = dry
+        # >0: after switching lights on or off, read them back and say so
+        # when one did not do it (0 leaves the check off)
+        self.readback_s = float(readback_s or 0.0)
         # read by agent_core: with no hub to ask, the ask_helm tool and its
         # prompt rule are left out entirely
         self.ask_enabled = bool(ask_helm)
         # exposed() is cheap in HA; cache for the turn and refresh per execute
         # only when empty, so a mid-activation expose still works next call.
         self._exposed_cache = None
+        # where the asking speaker sits: its Home Assistant area and the room
+        # label setup gave it. Set per turn by agent_core.run_turn; unset (a
+        # text turn, a replay row without a room) means "here" cannot be told
+        self._area = None
+        self._room = None
         self.reset_budget()
+
+    def set_asking_room(self, area=None, room=None):
+        self._area = str(area).strip() if area else None
+        self._room = str(room).strip() if room else None
 
     def reset_budget(self):
         self._touched = set()  # entity ids changed by writes this turn
@@ -332,7 +351,15 @@ class HomeControl:
             raise HomeControlError("the light action must be one of: "
                                    + ", ".join(LIGHT_ACTIONS),
                                    candidates=list(LIGHT_ACTIONS))
-        picked = await self._limit(args.get("target"), "lights", "lights")
+        vague = self._vague_light_target(args.get("target"))
+        if vague:
+            # no room or light named: the asking room decides, and a room's
+            # one clear main light wins over its ambient and accent lights
+            # (status reads the whole room: nothing is changed, so no guess)
+            picked = await self._lights_here(
+                "all" if (vague == "all" or action == "status") else "main")
+        else:
+            picked = await self._limit(args.get("target"), "lights", "lights")
         eids = [e for _, e in picked]
         states = await self._states(eids)
 
@@ -417,6 +444,94 @@ class HomeControl:
                 plan.append(("light", "turn_on", payload))
 
         return await self._run(plan, "done", notes=notes, unit="lights")
+
+    # ---------------- "the lights": no room named ----------------
+    # A spoken "turn on the lights" names nothing, so the speaker's own room is
+    # meant. Which of that room's lights? Exactly one that is clearly the MAIN
+    # light wins, even with ambient and accent lights beside it; the speaker
+    # asks "which lights?" only when the room has none, or several with none
+    # clearly the main one. Main is read from the names alone (nothing new in
+    # Home Assistant): after the room's own words and the light/lamp words are
+    # taken away, a main light has nothing left - "Home office", "Kitchen
+    # lights", "Laundry room Light", or a bare "Lights" - while a qualifier
+    # ("Lights - Curtains", "Horizon Lights", "TV Backlight", "Ambience")
+    # marks a secondary light. "main", "ceiling" and "overhead" count as
+    # no qualifier at all.
+
+    _KIND_WORDS = frozenset(("light", "lights", "lamp", "lamps", "lighting"))
+    _MAIN_WORDS = frozenset(("main", "ceiling", "overhead"))
+    _HERE_WORDS = frozenset(("here", "this", "that", "room", "the", "a", "an",
+                             "my", "our", "in", "of", "main", "ceiling",
+                             "overhead"))
+    _ALL_WORDS = frozenset(("all", "every", "each"))
+
+    def _vague_light_target(self, target):
+        """None for a named target; "main" or "all" when the words only say
+        'the lights in here' (no room, no light name at all)."""
+        words = _norm(target).split() if target is not None else []
+        if not words:
+            return "main"
+        rest = [w for w in words if w not in self._HERE_WORDS
+                and w not in self._KIND_WORDS and w not in self._ALL_WORDS]
+        if rest:
+            return None
+        return "all" if set(words) & self._ALL_WORDS else "main"
+
+    def _main_lights(self, area, entries):
+        """The entries of this area whose names carry nothing beyond the room
+        and the light words; see the section note above."""
+        room_words = set(_norm(area).split())
+        out = []
+        for name, eid in entries:
+            rest = [w for w in _norm(name).split()
+                    if w not in room_words and w not in self._KIND_WORDS
+                    and w not in self._MAIN_WORDS]
+            if not rest:
+                out.append((name, eid))
+        return out
+
+    _PLAIN_HERE = frozenset(("here", "this", "room", "the", "in", "my", "our"))
+
+    def _here_target(self, target):
+        """For heating and room reads: "here", "this room" (or no target at
+        all) name the asking room; anything else is returned as spoken."""
+        words = _norm(target).split() if target is not None else []
+        if words and not set(words) <= self._PLAIN_HERE:
+            return target
+        where = self._area or self._room
+        if not where:
+            raise HomeControlError("I don't know which room you are in."
+                                   " Which room?")
+        return where
+
+    async def _lights_here(self, mode):
+        """(name, entity_id) pairs for 'the lights' of the asking room."""
+        exposed = await self._exposed()
+        wanted = {_norm(x) for x in (self._area, self._room) if x}
+        if not wanted:
+            raise HomeControlError(
+                "I don't know which room you are in. Which room?",
+                candidates=sorted(a for a, e in exposed.items()
+                                  if (e or {}).get("lights")
+                                  and _norm(a) != "unassigned")[:6])
+        area = next((a for a in exposed if _norm(a) in wanted), None)
+        entries = dedupe([(str(n), str(e)) for n, e in
+                          ((exposed.get(area) or {}).get("lights") or [])])             if area is not None else []
+        shown = self._area or self._room
+        if not entries:
+            raise HomeControlError(
+                "There are no lights in the %s. Which lights?" % shown,
+                candidates=sorted(a for a, e in exposed.items()
+                                  if (e or {}).get("lights")
+                                  and _norm(a) != "unassigned")[:6])
+        if mode == "all" or len(entries) == 1:
+            return entries
+        mains = self._main_lights(area, entries)
+        if len(mains) == 1:
+            return mains
+        raise HomeControlError(
+            "Which lights?",
+            candidates=sorted(n for n, _ in (mains or entries))[:6])
 
     async def _limit(self, target, what, kind):
         # populate the expose map before any resolution consults it
@@ -524,7 +639,8 @@ class HomeControl:
         if action not in CLIMATE_ACTIONS:
             raise HomeControlError("the climate action must be set or status",
                                    candidates=list(CLIMATE_ACTIONS))
-        picked = await self._limit(args.get("target"), "heating", "climates")
+        picked = await self._limit(self._here_target(args.get("target")),
+                                   "heating", "climates")
         eids = [e for _, e in picked]
         states = await self._states(eids)
 
@@ -636,7 +752,7 @@ class HomeControl:
 
     async def _home_state(self, args):
         exposed = await self._exposed()
-        wanted = _norm(args.get("target"))
+        wanted = _norm(self._here_target(args.get("target")))
         areas = set(exposed or {})
         hit = [a for a in areas if _norm(a) == wanted]
         if hit:
@@ -717,10 +833,59 @@ class HomeControl:
             self._spend(entities)  # spend first: a failing call still counted
             for domain, service, data in plan:
                 await self.backend.call_service(domain, service, data)
+            missed, looked_at = await self._read_back(plan)
+            if missed:
+                # every light looked at missed: nothing was done, so the
+                # line must not open with "done"
+                text = ("; ".join(missed) if len(missed) >= looked_at
+                        else text + "; " + "; ".join(missed))
             out = {"ok": True, "text": text}
+            if missed:
+                out["unconfirmed"] = missed
         if notes:
             out["notes"] = notes
         return out
+
+    async def _read_back(self, plan):
+        """After switching lights on or off, look at them again and name any
+        that are not in the state asked for. A service call returning only
+        means the command was sent, so "done" must not be spoken for a bulb
+        that never answered. Returns (sentences for the ones that missed,
+        how many lights were checked). A toggle has no single right answer,
+        and a dim-by step can legitimately end in off, so neither is checked.
+        The first look is immediate; only if something is off does it wait
+        READBACK_S for a slow bulb and look once more."""
+        if self.readback_s <= 0:
+            return [], 0
+        wanted = {}
+        for domain, service, data in plan:
+            if domain != "light" or service not in ("turn_on", "turn_off"):
+                continue
+            if service == "turn_on" and (data.get("brightness_step_pct")
+                                         or 0) < 0:
+                continue
+            for eid in data.get("entity_id") or []:
+                wanted[eid] = "on" if service == "turn_on" else "off"
+        if not wanted:
+            return [], 0
+        try:
+            states = await self._states(wanted)
+            wrong = self._wrong_states(wanted, states)
+            if wrong:
+                await asyncio.sleep(self.readback_s)
+                states = await self._states(wanted)
+                wrong = self._wrong_states(wanted, states)
+        except Exception:  # a failed look is not a failed light
+            return [], 0
+        missed = []
+        for eid in wrong:
+            name = self._attrs(states, eid).get("friendly_name") or eid
+            missed.append("%s did not turn %s" % (name, wanted[eid]))
+        return missed[:MAX_ENTITIES], len(wanted)
+
+    def _wrong_states(self, wanted, states):
+        return [eid for eid, want in wanted.items()
+                if eid in states and self._state_of(states, eid) != want]
 
 
 def dedupe(pairs):

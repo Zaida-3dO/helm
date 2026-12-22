@@ -199,6 +199,129 @@ class ResolveTest(unittest.TestCase):
                     sorted(b.service_calls[0][2]["entity_id"]), want)
 
 
+class ReadBackTest(unittest.TestCase):
+    """After switching lights, the speaker looks at them again and names any
+    that did not do it. A service call returning only means 'sent'."""
+
+    class Responsive(FakeBackend):
+        """A house whose lights obey: turn_on/turn_off change the state."""
+        async def call_service(self, domain, service, data):
+            await super().call_service(domain, service, data)
+            for eid in data["entity_id"]:
+                self.states_map[eid] = dict(
+                    self.states_map[eid],
+                    state="on" if service == "turn_on" else "off")
+
+    class Stuck(FakeBackend):
+        """A house whose bulbs ignore the command (state never changes)."""
+
+    def go(self, backend, args, readback_s=0.001):
+        control = homecontrol.HomeControl(backend, readback_s=readback_s)
+        return asyncio.run(control.execute("light", args))
+
+    def fresh(self, cls):
+        return cls(EXPOSED, json.loads(json.dumps(STATES)))
+
+    def test_a_light_that_obeys_is_reported_plainly(self):
+        out = self.go(self.fresh(self.Responsive),
+                      {"target": "kitchen", "action": "on"})
+        self.assertTrue(out["ok"])
+        self.assertNotIn("unconfirmed", out)
+        self.assertNotIn("did not", out["text"])
+
+    def test_a_light_that_does_not_turn_on_is_named(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "on"})
+        self.assertEqual(out["unconfirmed"], ["Kitchen lights did not turn on"])
+        # every light missed: the line must not open with "done"
+        self.assertEqual(out["text"], "Kitchen lights did not turn on")
+
+    def test_a_light_that_does_not_turn_off_is_named(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "off"})
+        self.assertEqual(out["unconfirmed"], ["Sofa lamp did not turn off"])
+
+    def test_one_stuck_bulb_in_a_room_does_not_hide_the_rest(self):
+        backend = self.fresh(self.Responsive)
+        stuck = backend.call_service
+
+        async def call(domain, service, data):
+            await stuck(domain, service, data)
+            backend.states_map["light.reading"]["state"] = "off"
+        backend.call_service = call
+        out = self.go(backend, {"target": "living room", "action": "on"})
+        self.assertEqual(out["unconfirmed"], ["Reading lamp did not turn on"])
+        self.assertTrue(out["text"].startswith("done"))
+
+    def test_a_colour_only_change_on_a_lit_light_is_not_flagged(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "set",
+                       "color_temp": "neutral"})
+        self.assertNotIn("unconfirmed", out)
+
+    def test_off_by_default_so_nothing_waits(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "on"}, readback_s=0)
+        self.assertNotIn("unconfirmed", out)
+
+    def test_a_failed_look_does_not_fail_the_light(self):
+        backend = self.fresh(self.Responsive)
+        original = backend.states
+        calls = []
+
+        async def states(ids):
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("registry busy")
+            return await original(ids)
+        backend.states = states
+        out = self.go(backend, {"target": "kitchen", "action": "on"})
+        self.assertTrue(out["ok"])
+        self.assertNotIn("unconfirmed", out)
+
+    def test_a_dim_by_that_ends_in_off_is_not_a_missed_light(self):
+        # Home Assistant turns a light off when a step takes it to zero
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "sofa lamp", "action": "on",
+                       "brightness_change_pct": -30})
+        self.assertNotIn("unconfirmed", out)
+
+    def test_toggle_is_not_checked(self):
+        out = self.go(self.fresh(self.Stuck),
+                      {"target": "kitchen", "action": "toggle"})
+        self.assertNotIn("unconfirmed", out)
+
+    def test_no_wait_when_the_first_look_is_right(self):
+        sleeps = []
+        real = homecontrol.asyncio.sleep
+
+        async def fake(delay):
+            sleeps.append(delay)
+        homecontrol.asyncio.sleep = fake
+        try:
+            self.go(self.fresh(self.Responsive),
+                    {"target": "kitchen", "action": "on"}, readback_s=0.8)
+            self.assertEqual(sleeps, [])
+            self.go(self.fresh(self.Stuck),
+                    {"target": "kitchen", "action": "on"}, readback_s=0.8)
+            self.assertEqual(sleeps, [0.8])
+        finally:
+            homecontrol.asyncio.sleep = real
+
+    def test_a_slow_bulb_that_catches_up_is_not_flagged(self):
+        backend = self.fresh(self.Stuck)
+        real = homecontrol.asyncio.sleep
+
+        async def fake(delay):   # the bulb answers while we wait
+            backend.states_map["light.kitchen"]["state"] = "on"
+        homecontrol.asyncio.sleep = fake
+        try:
+            out = self.go(backend, {"target": "kitchen", "action": "on"})
+        finally:
+            homecontrol.asyncio.sleep = real
+        self.assertNotIn("unconfirmed", out)
+
+
 class LightTest(unittest.TestCase):
     def test_brightness_set_and_change(self):
         r, b = run([("light", {"target": "Kitchen lights", "action": "set",
@@ -692,6 +815,167 @@ class RoomTurnEndToEnd(unittest.TestCase):
         self.assertEqual(result.tool_calls[0]["ok"], True)
         # and the gate let it through: a tool really did carry the turn
         self.assertFalse(result.guard_reprompt or result.guard_blocked)
+
+
+# The real Home office as Home Assistant lists it for voice: one light named
+# after the room, a curtain light and the Horizon strip. The other rooms cover
+# each way "main" can show (a bare "Lights", a "<Room> lights", only extras).
+OFFICE_HOUSE = {
+    "Home office": {"lights": [("Home office", "light.ho_main"),
+                               ("Home office Lights - Curtains", "light.ho_curt"),
+                               ("Horizon Lights", "light.horizon")],
+                    "climates": [("Office Radiator", "climate.ho_rad")]},
+    "Bedroom": {"lights": [("Lights", "light.bed_main"),
+                           ("Bedroom Lights - Curtain", "light.bed_curt"),
+                           ("Bedside Globes", "light.globes"),
+                           ("Stars", "light.stars")],
+                "climates": []},
+    "Living Room": {"lights": [("Living room lights", "light.lr_main"),
+                               ("Living room Lights - Curtain", "light.lr_curt"),
+                               ("TV Backlight", "light.tv"),
+                               ("Corner wall light", "light.corner")],
+                    "climates": []},
+    "Laundry room": {"lights": [("Laundry room Light", "light.laundry")],
+                     "climates": []},
+    "Store": {"lights": [("Horizon store", "light.store_strip")], "climates": []},
+    "Garage": {"lights": [("Corner strip", "light.g_strip"),
+                          ("Bench strip", "light.g_bench")], "climates": []},
+    "Hallway": {"lights": [], "climates": []},
+    "Kitchen": {"lights": [("Kitchen lights", "light.k_main"),
+                           ("Kitchen lights - Ambience", "light.k_amb")],
+                "climates": []},
+    "Study": {"lights": [("Study", "light.study_a"),
+                         ("Study lights", "light.study_b")], "climates": []},
+}
+
+
+def run_here(args_list, area="Home office", room=None, dry=True,
+             exposed=None):
+    backend = FakeBackend(OFFICE_HOUSE if exposed is None else exposed, {})
+    control = homecontrol.HomeControl(backend, dry=dry)
+    control.set_asking_room(area, room)
+
+    async def go():
+        return [await control.execute(name, a) for name, a in args_list]
+    return asyncio.run(go()), backend
+
+
+def _would_lights(result):
+    return sorted(result["would_call"][0]["data"]["entity_id"])
+
+
+class LightsHereTest(unittest.TestCase):
+    """"Turn on the lights" with no room named: the speaker's own room, and
+    its one clear main light - asked back only when there is none to pick."""
+
+    def test_main_light_wins_over_curtain_and_horizon_lights(self):
+        for target in ("here", "lights", "the lights", "this room", "",
+                       "main light", "the main lights", "light"):
+            with self.subTest(target):
+                r, _ = run_here([("light", {"target": target, "action": "on"})])
+                self.assertTrue(r[0]["ok"], r)
+                self.assertEqual(_would_lights(r[0]), ["light.ho_main"])
+
+    def test_every_room_shows_its_main_light(self):
+        table = [("Home office", "light.ho_main"),
+                 ("Bedroom", "light.bed_main"),          # a bare "Lights"
+                 ("Living Room", "light.lr_main"),       # "<Room> lights"
+                 ("Laundry room", "light.laundry"),      # the only light there
+                 ("Kitchen", "light.k_main")]            # ambient beside it
+        for area, want in table:
+            with self.subTest(area):
+                r, _ = run_here([("light", {"target": "here", "action": "off"})],
+                                area=area)
+                self.assertTrue(r[0]["ok"], r)
+                self.assertEqual(_would_lights(r[0]), [want])
+
+    def test_all_the_lights_means_every_light_in_this_room(self):
+        for target in ("all lights here", "all the lights", "all", "every light"):
+            with self.subTest(target):
+                r, _ = run_here([("light", {"target": target, "action": "off"})])
+                self.assertEqual(_would_lights(r[0]),
+                                 ["light.ho_curt", "light.ho_main",
+                                  "light.horizon"])
+
+    def test_status_reads_the_whole_room(self):
+        r, _ = run_here([("light", {"target": "here", "action": "status"})])
+        self.assertTrue(r[0]["ok"])
+        self.assertTrue(r[0]["text"].startswith("0 of 3 on"), r[0]["text"])
+
+    def test_brightness_goes_to_the_main_light_only(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on",
+                                    "brightness_pct": 40})])
+        call = r[0]["would_call"][0]
+        self.assertEqual(call["data"]["entity_id"], ["light.ho_main"])
+        self.assertEqual(call["data"]["brightness"], 102)
+
+    def test_only_extras_in_the_room_asks_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Garage")
+        self.assertFalse(r[0]["ok"])
+        self.assertEqual(r[0]["error"], "Which lights?")
+        self.assertEqual(r[0]["candidates"], ["Bench strip", "Corner strip"])
+
+    def test_several_mains_ask_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Study")
+        self.assertFalse(r[0]["ok"])
+        self.assertEqual(r[0]["error"], "Which lights?")
+        self.assertEqual(r[0]["candidates"], ["Study", "Study lights"])
+
+    def test_a_room_with_no_lights_asks_which_lights(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Hallway")
+        self.assertFalse(r[0]["ok"])
+        self.assertIn("no lights in the Hallway", r[0]["error"])
+        self.assertTrue(r[0]["error"].endswith("Which lights?"))
+        self.assertIn("Kitchen", r[0]["candidates"])
+
+    def test_one_odd_named_light_is_still_the_only_light(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area="Store")
+        self.assertEqual(_would_lights(r[0]), ["light.store_strip"])
+
+    def test_nothing_known_about_the_room_asks_which_room(self):
+        r, b = run_here([("light", {"target": "here", "action": "on"})],
+                        area=None)
+        self.assertFalse(r[0]["ok"])
+        self.assertTrue(r[0]["error"].endswith("Which room?"))
+        self.assertEqual(b.service_calls, [])
+
+    def test_the_room_label_stands_in_when_the_area_is_unknown(self):
+        r, _ = run_here([("light", {"target": "here", "action": "on"})],
+                        area=None, room="Kitchen")
+        self.assertEqual(_would_lights(r[0]), ["light.k_main"])
+
+    def test_a_named_room_or_light_is_untouched(self):
+        # the rule only fills in a MISSING room: an explicit plural room word
+        # still means every light of it, an exact name still wins
+        r, _ = run_here([("light", {"target": "the home office lights",
+                                    "action": "on"})])
+        self.assertEqual(_would_lights(r[0]),
+                         ["light.ho_curt", "light.ho_main", "light.horizon"])
+        r, _ = run_here([("light", {"target": "Horizon Lights", "action": "on"})])
+        self.assertEqual(_would_lights(r[0]), ["light.horizon"])
+        r, _ = run_here([("light", {"target": "kitchen", "action": "on"})])
+        self.assertEqual(_would_lights(r[0]), ["light.k_amb", "light.k_main"])
+
+    def test_real_run_calls_the_service_for_the_main_light_alone(self):
+        r, b = run_here([("light", {"target": "here", "action": "on"})],
+                        dry=False)
+        self.assertTrue(r[0]["ok"])
+        self.assertEqual(b.service_calls, [("light", "turn_on",
+                                            {"entity_id": ["light.ho_main"]})])
+
+    def test_heating_and_room_reads_take_here_too(self):
+        r, _ = run_here([("climate", {"target": "here", "action": "status"}),
+                         ("home_state", {"target": "here"})])
+        self.assertTrue(r[0]["ok"], r)
+        self.assertIn("Office Radiator", r[0]["text"])
+        self.assertTrue(r[1]["ok"], r)
+        r, _ = run_here([("climate", {"target": "here", "action": "status"})],
+                        area=None)
+        self.assertFalse(r[0]["ok"])
 
 
 class HouseFeedBackend(FakeBackend):

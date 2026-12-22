@@ -33,7 +33,8 @@ from .const import (
 from . import errorlines
 from .errors import RequestTimeout, TransportError
 from .hubapi import HubApi, session_elevated
-from .profiles import build_model_config, profiles_from_entry
+from .profiles import build_model_config, build_route, profiles_from_entry
+from . import route as route_mod
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "session": session,
         "transport": transport,
         "model_cfg": build_model_config(entry.data, entry.options),
+        "route": build_route(entry.data, entry.options),
+        "lease_at": None,  # when the 4B's GPU lease was last asked for
         "platforms": PLATFORMS + (HUB_PLATFORMS if api else []),
         "history": {},  # device id -> recent spoken exchanges, per turn ctx
         "led": led,
@@ -105,6 +108,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(
         DOMAIN, "set_profile", _make_set_profile_service(hass, entry),
         schema=SET_PROFILE_SCHEMA)
+    # the wake-word hook: with nothing loaded in Strata, ask the GPU wrapper
+    # for the 4B while the person is still speaking
+    hass.services.async_register(
+        DOMAIN, "prepare", _make_prepare_service(hass, entry))
 
     # an options change from the UI (profile switch, dry-run toggle) applies to
     # the running entry too; no reload needed for model or dry settings
@@ -157,6 +164,7 @@ def _apply_model_options(entry):
     conversation agent reads model_cfg per turn, so this takes effect live."""
     entry.runtime_data["model_cfg"] = build_model_config(
         entry.data, entry.options or {})
+    entry.runtime_data["route"] = build_route(entry.data, entry.options or {})
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -179,11 +187,25 @@ def _make_set_profile_service(hass: HomeAssistant, entry: ConfigEntry):
     return handle
 
 
+def _make_prepare_service(hass: HomeAssistant, entry: ConfigEntry):
+    async def handle(call: ServiceCall) -> None:
+        runtime = entry.runtime_data
+        route = runtime.get("route") or {}
+        if not route.get("enabled"):
+            return
+        loaded = await route_mod.strata_loaded(
+            runtime["transport"], route.get("health_url"))
+        if loaded is False or loaded == route_mod.STRATA_DOWN:
+            await route_mod.open_gpu_lease(hass, entry.runtime_data)
+    return handle
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(
         entry, entry.runtime_data.get("platforms", PLATFORMS))
     if unload_ok:
         hass.services.async_remove(DOMAIN, "set_profile")
+        hass.services.async_remove(DOMAIN, "prepare")
         try:
             hass.services.async_remove(DOMAIN, "replay")
         except Exception:  # noqa: BLE001 - the replay module may not be loaded
