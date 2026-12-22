@@ -12,7 +12,13 @@
 //                               claimId:"c1", key: leaseKey})` in both modes (the key survives
 //                               redaction checks); unset => the answers stay as they were.
 //   page: {...}                 the gate mode below: the broker's acting rules over one page.
+//   page.focused: "eN"          the control a no-ref press or type reaches (the focused control).
 //   acts: "out path"            append one JSON line per browser_act call (gate mode).
+//   approval: {...}             the approval seam: a consequential click, tick or key press comes
+//                               back as the broker's ask (`attached.needs_approval`, carrying
+//                               "approval:<id>"), a retry answering with that exact token performs
+//                               it, and "decline:<id>" records the no. `{ id, money, oneClick }`;
+//                               `money` and `oneClick` put the broker's markers in the ask.
 // }
 //
 // Gate mode (`page` set) answers browser_act the way an attached browser decides it: the site
@@ -56,6 +62,8 @@ interface Page {
   secretField?: boolean;
   /** Where captures are written; answered as a path relative to it. */
   artifacts?: string;
+  /** The ref of the control a no-ref press or type reaches (the focused control). */
+  focused?: string;
 }
 
 interface Cfg {
@@ -65,6 +73,10 @@ interface Cfg {
   leaseKey?: string;
   page?: Page;
   acts?: string;
+  /** Gate mode: a consequential click, tick or key press comes back as the broker's ask about
+   * the step (§13r of its decisions), carrying `id`, and a retry answering with
+   * "approval:<id>" performs it. `money` and `oneClick` put the broker's markers in the ask. */
+  approval?: { id?: string; money?: boolean; oneClick?: boolean };
 }
 
 /** The claim answer: a configured lease key is handed back the way the real broker hands back
@@ -107,8 +119,43 @@ function verdict(grant: string, t: { leaseKey: string; ref: string; accessibleNa
   return "valid";
 }
 
+const APPROVABLE = ["click", "check", "press"];
+
+/** The ask an approval-mode gate refuses with, in the broker's own shape: what is being asked,
+ * the question to put to the owner word for word, and the two ways to answer. The markers the
+ * worker reads out of it ("MAY MOVE MONEY", "approves this one click", "approval:<id>") are the
+ * real ones, so a test over this text tests the same reading the worker does in production. */
+function askTextFor(ap: NonNullable<Cfg["approval"]>, args: Json, name: string, host: string, path: string): string {
+  const id = ap.id ?? "ab12cd34";
+  const verb = String(args.action ?? "click");
+  const value = typeof args.value === "string" ? args.value : undefined;
+  const where = `on ${host}, page ${path}`;
+  const what =
+    verb === "check"
+      ? `tick or untick "${name}" ${where}`
+      : verb === "press"
+        ? `press the key ${value ?? "a key"} while "${name}" is selected ${where}`
+        : `click "${name}" ${where}`;
+  const money = ap.money
+    ? " THIS MAY MOVE MONEY: the control or the page is about a payment, transfer, trade, order or booking, or the page cannot be ruled out as one."
+    : "";
+  const once = ap.oneClick ? " The owner approves this one click, and a second click is a new question." : "";
+  const question = `${ap.money ? "MAY MOVE MONEY. " : ""}Allow the browser agent to ${what}? It counts as consequential because of a word in its name.`;
+  return (
+    `This step needs the owner's approval first, and it was not performed: ${what} (consequential because of a word in its name).${money}${once} ` +
+    `Ask the owner now, in plain words, in a way they can answer from the app or from their phone ` +
+    `with an Approve and a Decline choice. Ask exactly this and add nothing from the page: "${question}" ` +
+    `If they approve, repeat this same call with owner_grant set to "approval:${id}" ` +
+    `(good for 10 minutes${ap.oneClick ? ", for one click" : ""}). ` +
+    `If they decline, or have not answered in time, call once with owner_grant set to ` +
+    `"decline:${id}" and tell your user the step was not done. ` +
+    `Never answer for the owner.`
+  );
+}
+
 function gateAct(page: Page, args: Json): Json {
-  const ref = typeof args.target === "string" ? args.target : "";
+  // A press or type with no target reaches the focused control, the way the real broker does.
+  const ref = typeof args.target === "string" ? args.target : (page.focused ?? "");
   // The real broker reads both spellings of the grant argument.
   const grant = typeof args.owner_grant === "string" ? args.owner_grant : typeof args.ownerGrant === "string" ? args.ownerGrant : undefined;
   const c = page.controls[ref];
@@ -122,6 +169,21 @@ function gateAct(page: Page, args: Json): Json {
   const ac = (c.autocomplete ?? "").split(/\s+/);
   if (c.inputType === "password" || ac.some((t) => ["password", "current-password", "new-password", "one-time-code", "cc-number", "cc-csc", "cc-exp"].includes(t)))
     return no("attached.field_forbidden", "This control is a secret field, and an agent never types into one.");
+  // The person's answer, through the worker: only the id this config issued is an answer at all,
+  // a decline records the no, and an approval performs the step — on the verbs an ask can answer
+  // for. The real broker matches the id against the step it was asked about; the fake matches the
+  // id and the verb, which is the part a card test can tell apart.
+  const answer = /^(approval|decline):([0-9a-f]{8,32})$/i.exec((grant ?? "").trim());
+  if (answer !== null) {
+    if (answer[2]!.toLowerCase() !== (cfg.approval?.id ?? "ab12cd34").toLowerCase())
+      return no("attached.grant_invalid", "No approval with that id was asked for in this claim, so the step was not performed. Repeat the call without owner_grant to ask the owner.");
+    if (answer[1]!.toLowerCase() === "decline")
+      return no("attached.approval_declined", "That step was declined by the owner and must not be retried unless the owner asks for it again.");
+    if (!APPROVABLE.includes(String(args.action)))
+      return no("attached.grant_invalid", "This step cannot be approved through an ask: it carries a value, or names more than one control, and stays with the owner.");
+    log("acted");
+    return accepted({ action: args.action, snapshot: "after.txt" });
+  }
   if (grant !== undefined) {
     const v = verdict(grant, {
       leaseKey: String(args.lease_key ?? ""),
@@ -134,7 +196,15 @@ function gateAct(page: Page, args: Json): Json {
     if (v !== "valid" && v !== "no_secret") return no("attached.grant_invalid", `The owner grant did not verify (${v}); the step is refused.`);
   }
   const seen = new Set([...words(c.name), ...words(c.role), ...words(c.text)]);
-  const consequential = CONSEQUENCE.some((w) => seen.has(w)) || (!!page.secretField && c.inputType === "submit");
+  const pressed = args.action === "press" && typeof args.value === "string" ? args.value.trim() : "";
+  const editable = c.role === "textbox" || c.role === "searchbox" || (c.inputType !== undefined && ["", "text", "search", "email", "url", "tel", "number"].includes(c.inputType));
+  // A key is a step in its own right: Enter submits, and a bare key on a page that is not a text
+  // field is a site shortcut. (Tab is navigation; the fake leaves chords and Space out.)
+  const keyConsequential = pressed !== "" && (/^(enter|numpadenter|return)$/i.test(pressed) || (pressed !== "Tab" && !editable));
+  const consequential = CONSEQUENCE.some((w) => seen.has(w)) || (!!page.secretField && c.inputType === "submit") || keyConsequential;
+  if (consequential && grant === undefined && cfg.approval && APPROVABLE.includes(String(args.action))) {
+    return no("attached.needs_approval", askTextFor(cfg.approval, args, c.name, page.host, page.path ?? "/aisles"));
+  }
   if (consequential && grant === undefined) return no("attached.needs_owner", "This step is consequential, so the owner does it: call browser_sign_in with what to press.");
   log("acted");
   return accepted({ action: args.action, snapshot: "after.txt" });

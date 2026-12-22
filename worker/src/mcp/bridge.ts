@@ -17,6 +17,7 @@ import {
   HOLD_CAP_MS,
   RENEW_EVERY_MS,
   acceptedValue,
+  approvalAskId,
   controlFinder,
   holdEvent,
   holdFinished,
@@ -318,9 +319,10 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
   };
 
   /**
-   * A needs_owner refusal of a step on one control: read what the control is and ask the host
-   * for an Approve card. Answers the result to give the agent, or undefined to leave the call to
-   * the owner-step hold above (no card could be shown, and the person does it at their browser).
+   * A needs_owner refusal of a step on one control, or a needs_approval ask about one: read what
+   * the control is and ask the host for an Approve card. Answers the result to give the agent, or
+   * undefined to leave the call to the owner-step hold above (no card could be shown, and the
+   * person does it at their browser).
    */
   const askForCard = async (
     e: Entry,
@@ -328,6 +330,11 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     args: Json,
     r: { content: Json[]; isError?: boolean },
   ): Promise<{ content: Json[]; isError?: boolean } | undefined> => {
+    const refusal = textOf(r);
+    // The broker's ask about a consequential step (§13r): the refusal carries the id the person's
+    // answer goes back with, and the retry answers with `approval:<id>` instead of a minted grant.
+    const isApprovalAsk = tool === "browser_act" && refusal.includes("attached.needs_approval");
+    const approvalId = isApprovalAsk ? approvalAskId(refusal) : null;
     const code = tool === "browser_evaluate" ? oneExpression(args) : null;
     const step = tool === "browser_evaluate" ? null : oneControl(args);
     const lease = typeof args.lease_key === "string" ? args.lease_key : "";
@@ -337,6 +344,9 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     const note = (why: string) => ({ content: [...r.content, { type: "text", text: `[Helm] ${why}` }], isError: true });
     if (code !== null) return askForCodeCard(e, tool, args, lease, code, note);
     if (!step) return undefined;
+    // An ask with no readable id has nothing the card could answer with: the hold below lets the
+    // person do the step at their browser instead.
+    if (isApprovalAsk && approvalId === null) return undefined;
     // What the page says the control is, read the way the broker reads it.
     let control: ReturnType<typeof readControl> = null;
     let pageUrl: string | undefined;
@@ -382,6 +392,15 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     }
     const asked: Json = { serverId: e.server.id, leaseKey: lease, ref: step.ref, verb: step.verb, name: control.name, role: control.role, host, pageSecret: control.pageSecret };
     if (step.value !== undefined) asked.value = step.value;
+    if (approvalId !== null) {
+      // The answer the retry carries, and the broker's own assessment of the step, read from the
+      // markers its refusal text is written with (§13r: a step that may move money is asked in
+      // capital letters, and a one-click ask says so). The card shows both; the host relays the
+      // id to the broker and mints nothing over it.
+      asked.approvalId = approvalId;
+      asked.money = refusal.includes("MAY MOVE MONEY");
+      asked.oneClick = refusal.includes("approves this one click");
+    }
     const purpose = leasePurposes.get(key);
     if (purpose) asked.purpose = purpose;
     if (picture) asked.picture = picture;
@@ -745,7 +764,10 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             if (typeof leaseKey === "string") leasePurposes.set(holdKey(e.server.id, leaseKey), sent.purpose);
           }
           const ev = holdEvent(e.server.id, l.tool, sent, r.isError, textOf(r));
-          const carded = ev?.kind === "needs_owner" ? await askForCard(e, l.tool, sent, r) : undefined;
+          const carded =
+            ev?.kind === "needs_owner" || ev?.kind === "needs_approval"
+              ? await askForCard(e, l.tool, sent, r)
+              : undefined;
           if (carded) r = carded;
           else noteBrowserCall(e, l.tool, sent, r);
         }

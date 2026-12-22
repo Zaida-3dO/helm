@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { generatedName } from "../src/mcp/naming.ts";
-import { OWNER_STEP_LINE, SIGN_IN_LINE, sentenceOf } from "../src/mcp/browser.ts";
+import { OWNER_STEP_LINE, SIGN_IN_LINE, approvalAskId, sentenceOf } from "../src/mcp/browser.ts";
 import { createMcpBridge } from "../src/mcp/index.ts";
 import type { Json, ResolvedServer } from "../src/mcp/types.ts";
 
@@ -173,7 +173,7 @@ function grantFor(t: { leaseKey: string; ref: string; name: string; host: string
   return `${issued}.${createHmac("sha256", GRANT_SECRET).update(payload).digest().toString("base64url")}`;
 }
 
-function gateHarness(page: Json) {
+function gateHarness(page: Json, extra: Json = {}) {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-gate-"));
   const acts = path.join(dir, "acts.txt");
   const statuses = path.join(dir, "statuses.txt");
@@ -192,7 +192,7 @@ function gateHarness(page: Json) {
       return { ok: true };
     },
   });
-  bridge.configure({ revision: "r1", servers: [broker({ page, acts, statuses }, { env: { BROKER_OWNER_GRANT_SECRET: GRANT_SECRET } })] });
+  bridge.configure({ revision: "r1", servers: [broker({ page, acts, statuses, ...extra }, { env: { BROKER_OWNER_GRANT_SECRET: GRANT_SECRET } })] });
   const statusCalls = () => fs.readFileSync(statuses, "utf8").split(NL).filter((l) => l !== "").length;
   const rows = () => fs.readFileSync(acts, "utf8").split(NL).filter((l) => l !== "").map((l) => JSON.parse(l) as Json);
   return { bridge, asks, dir, rows, statusCalls };
@@ -351,6 +351,122 @@ test("the broker accepts a grant once, for its own lease and verb only", async (
   assert.match(String(results()[3]!.args.text), /forged/);
   assert.equal(actedCount(), 1, "nothing else acted on this lease");
   h.bridge.close();
+});
+
+// ── The broker's ask about a consequential step ────────────────────────────────────────────────
+//
+// With `approval` set the fake answers a consequential click, tick or key press as the broker's
+// own ask: `attached.needs_approval` carrying "approval:<id>", the question for the person word
+// for word, and the two ways to answer. The worker files it as an Approve card like any other
+// step, and the person's yes goes back as the ask's own id — no grant is minted over it.
+
+const ASK_PAGE: Json = {
+  host: "shop.example",
+  actSites: ["shop.example"],
+  controls: {
+    e12: { role: "button", name: "Remove from basket" },
+    e20: { role: "button", name: "Send message" },
+    e30: { role: "textbox", name: "Enter a prompt" },
+  },
+};
+
+test("the broker's ask becomes an Approve card, and the person's yes performs the step", async () => {
+  const h = gateHarness(ASK_PAGE, { approval: { id: "ab12cd34" } });
+  await h.bridge.tools({ server: "browser" });
+  await h.bridge.call(generatedName("browser", "browser_navigate"), { lease_key: "L1", url: "https://shop.example/" });
+  const act = { lease_key: "L1", action: "click", target: "e12" };
+  const r = await h.bridge.call(generatedName("browser", "browser_act"), act);
+  assert.ok(r.isError);
+  assert.ok(JSON.stringify(r.content).includes("End your turn"), "the agent ends its turn while the card waits");
+  const card = h.asks.find((a) => a.operation === "app_browser_step");
+  assert.ok(card, "the ask is filed as an Approve card");
+  assert.equal(card!.args.approvalId, "ab12cd34");
+  assert.equal(card!.args.verb, "click");
+  assert.equal(card!.args.ref, "e12");
+  assert.equal(card!.args.name, "Remove from basket");
+  assert.equal(card!.args.money, false);
+  assert.equal(card!.args.oneClick, false);
+  assert.equal(h.rows().filter((x) => x.outcome === "acted").length, 0, "nothing acts before the person answers");
+  // While the card waits, the agent's repeat never reaches the broker again.
+  const before = h.rows().length;
+  const again = await h.bridge.call(generatedName("browser", "browser_act"), act);
+  assert.ok(again.isError && h.rows().length === before, "a waiting card blocks the retry");
+
+  // The person's yes comes back as the ask's own id: the broker performs the step.
+  const results = () => h.asks.filter((a) => a.operation === "app_browser_step_result");
+  assert.ok(h.bridge.deliverOwnerGrant({ requestId: "r1", serverId: "browser", leaseKey: "L1", ref: "e12", grant: "approval:ab12cd34" }));
+  assert.ok(await until(() => results().length === 1), "the retried step answered back");
+  assert.equal(results()[0]!.args.ok, true);
+  assert.equal(h.rows().filter((x) => x.outcome === "acted").length, 1, "the approved step acted exactly once");
+  h.bridge.close();
+});
+
+test("the broker's money markers ride to the card, and only its own id answers", async () => {
+  const h = gateHarness(
+    { ...ASK_PAGE, controls: { e12: { role: "button", name: "Send message" } } },
+    { approval: { id: "cd45ef56", money: true, oneClick: true } },
+  );
+  await h.bridge.tools({ server: "browser" });
+  await h.bridge.call(generatedName("browser", "browser_navigate"), { lease_key: "L1", url: "https://shop.example/" });
+  const act = { lease_key: "L1", action: "click", target: "e12" };
+  assert.ok((await h.bridge.call(generatedName("browser", "browser_act"), act)).isError);
+  const card = h.asks.find((a) => a.operation === "app_browser_step");
+  assert.ok(card);
+  assert.equal(card!.args.approvalId, "cd45ef56");
+  assert.equal(card!.args.money, true, "the card says the step may move money");
+  assert.equal(card!.args.oneClick, true, "and that the approval is for this one click");
+
+  const results = () => h.asks.filter((a) => a.operation === "app_browser_step_result");
+  // A wrong id is not an answer: the broker refuses it, and nothing acts.
+  assert.ok(h.bridge.deliverOwnerGrant({ requestId: "r1", serverId: "browser", leaseKey: "L1", ref: "e12", grant: "approval:00000000" }));
+  assert.ok(await until(() => results().length === 1));
+  assert.equal(results()[0]!.args.ok, false);
+  assert.match(String(results()[0]!.args.text), /No approval with that id/);
+  // The person's no is recorded at the broker: the step was not done.
+  assert.ok((await h.bridge.call(generatedName("browser", "browser_act"), act)).isError);
+  assert.ok(h.bridge.deliverOwnerGrant({ requestId: "r2", serverId: "browser", leaseKey: "L1", ref: "e12", grant: "decline:cd45ef56" }));
+  assert.ok(await until(() => results().length === 2));
+  assert.equal(results()[1]!.args.ok, false);
+  assert.match(String(results()[1]!.args.text), /declined by the owner/);
+  assert.equal(h.rows().filter((x) => x.outcome === "acted").length, 0, "neither answer acted");
+  h.bridge.close();
+});
+
+test("a key press over a named control gets a card; over no control the step stays the person's", async () => {
+  const page: Json = { ...ASK_PAGE, focused: "e30" };
+  const h = gateHarness(page, { approval: { id: "1234abcd" } });
+  await h.bridge.tools({ server: "browser" });
+  await h.bridge.call(generatedName("browser", "browser_navigate"), { lease_key: "L1", url: "https://shop.example/" });
+  const r = await h.bridge.call(generatedName("browser", "browser_act"), { lease_key: "L1", action: "press", target: "e20", value: "Enter" });
+  assert.ok(r.isError);
+  const card = h.asks.find((a) => a.operation === "app_browser_step");
+  assert.ok(card, "the press is filed as an Approve card");
+  assert.equal(card!.args.verb, "press");
+  assert.equal(card!.args.value, "Enter");
+  assert.equal(card!.args.ref, "e20");
+  assert.equal(h.rows().filter((x) => x.outcome === "acted").length, 0);
+  h.bridge.close();
+
+  // No target: the broker's ask reaches the focused control, but no card can name it — the step
+  // goes back to the person at their browser instead (flag + Telegram ask, lease renewed).
+  const g = gateHarness(page, { approval: { id: "1234abcd" } });
+  await g.bridge.tools({ server: "browser" });
+  await g.bridge.call(generatedName("browser", "browser_navigate"), { lease_key: "L1", url: "https://shop.example/" });
+  const r2 = await g.bridge.call(generatedName("browser", "browser_act"), { lease_key: "L1", action: "press", value: "Enter" });
+  assert.ok(r2.isError);
+  assert.equal(g.asks.find((a) => a.operation === "app_browser_step"), undefined, "no card for a step with no named control");
+  assert.ok(g.asks.some((a) => a.operation === "app_flag_attention"));
+  assert.ok(g.asks.some((a) => a.operation === "app_telegram_ask"));
+  assert.equal(g.rows().filter((x) => x.outcome === "acted").length, 0);
+  g.bridge.close();
+});
+
+test("the ask's id is read out of the refusal, and nothing else is", () => {
+  assert.equal(approvalAskId(`repeat this same call with owner_grant set to "approval:ab12cd34" (good for 10 minutes).`), "ab12cd34");
+  assert.equal(approvalAskId(`"approval:${"a".repeat(33)}"`), null, "longer than the broker's grammar");
+  assert.equal(approvalAskId("approval:not-a-real-id"), null);
+  assert.equal(approvalAskId("decline:ab12cd34"), null, "a decline is not an ask id");
+  assert.equal(approvalAskId("This step is consequential, so the owner does it: call browser_sign_in."), null);
 });
 
 test("running code: the card carries the exact expression and the site, and the broker takes the grant once, for that text only", async () => {

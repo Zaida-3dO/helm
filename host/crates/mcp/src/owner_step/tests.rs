@@ -105,8 +105,33 @@ impl Worker {
     /// staged step exactly, so its verb and value come from the card the grant answers for.
     fn verify(&self, line: &Value) -> (bool, String) {
         let grant = line["grant"].as_str().unwrap_or("");
-        let issued: u64 = grant.split('.').next().unwrap().parse().unwrap();
         let id = line["requestId"].as_str().unwrap_or("");
+        // An approval ask is answered with the broker's own id: the broker matches it to the
+        // step it was asked for and takes it once; any other id is not one it issued.
+        if let Some(answered) = grant.strip_prefix("approval:") {
+            let staged: Value = self
+                .db
+                .snapshot(|tx| -> rusqlite::Result<Value> {
+                    let t: String = tx.query_row(
+                        "SELECT target FROM consent_requests WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    Ok(serde_json::from_str(&t).unwrap_or(Value::Null))
+                })
+                .unwrap_or_default();
+            if staged["approvalId"].as_str().unwrap_or("") != answered {
+                return (
+                    false,
+                    "refused (attached.grant_invalid): No approval with that id was asked for in this claim, so the step was not performed.".into(),
+                );
+            }
+            if !self.spent.lock().unwrap().insert(grant.to_owned()) {
+                return (false, "refused (attached.grant_invalid): replayed".into());
+            }
+            return (true, "{\"outcome\":\"accepted\"}".into());
+        }
+        let issued: u64 = grant.split('.').next().unwrap().parse().unwrap();
         let (verb, value) = self
             .db
             .snapshot(|tx| -> rusqlite::Result<(String, Option<String>)> {
@@ -332,6 +357,57 @@ fn which_steps_get_a_card() {
             case: "pressing a key on a named control",
             args: with(ask("press", "Basket note"), "value", json!("Enter")),
             refused: None,
+        },
+        Row {
+            case: "an approval ask with the broker's own id",
+            args: with(ask("click", "Add to basket"), "approvalId", json!("ab12cd34")),
+            refused: None,
+        },
+        Row {
+            case: "an approval ask that may move money, one click",
+            args: with(
+                with(
+                    with(ask("click", "Add to basket"), "approvalId", json!("cd45ef56")),
+                    "money",
+                    json!(true),
+                ),
+                "oneClick",
+                json!(true),
+            ),
+            refused: None,
+        },
+        Row {
+            case: "a key press answered by an approval",
+            args: with(
+                with(ask("press", "Basket note"), "value", json!("Enter")),
+                "approvalId",
+                json!("ab12cd34"),
+            ),
+            refused: None,
+        },
+        Row {
+            case: "an approval id that is not the broker's hex",
+            args: with(ask("click", "Add to basket"), "approvalId", json!("not-a-broker-id")),
+            refused: Some("not one the broker issued"),
+        },
+        Row {
+            case: "an approval id that is too short",
+            args: with(ask("click", "Add to basket"), "approvalId", json!("abc123")),
+            refused: Some("not one the broker issued"),
+        },
+        Row {
+            case: "an approval over a step that carries a value",
+            args: with(
+                with(ask("type", "Quantity"), "value", json!("3")),
+                "approvalId",
+                json!("ab12cd34"),
+            ),
+            refused: Some("An approval answers a click, a tick or a key press"),
+        },
+        Row {
+            case: "an approval over running code",
+            args: with(run("document.title"), "approvalId", json!("ab12cd34")),
+            refused: Some("An approval answers a click, a tick or a key press"),
         },
         Row {
             case: "a never word in the role, not the name",
@@ -682,6 +758,56 @@ fn approve_mints_one_grant_for_that_chat_and_reports_the_browser() {
         json!({"requestId": "r-x", "ok": true, "text": "acted"})
     )
     .is_ok());
+}
+
+/// An approval ask: the card shows what the broker's ask covers in the broker's own terms, and
+/// Approve sends the broker's id back over the worker — nothing is minted, and the broker takes
+/// the id once, for the step it was asked about.
+#[test]
+fn approving_an_ask_answers_with_the_brokers_own_id() {
+    let e = env(true);
+    let args = json!({"serverId": "bb", "leaseKey": "L1", "ref": "e12", "verb": "click",
+                      "name": "Add to basket", "role": "button", "host": "shop.example",
+                      "purpose": "Fill the basket", "approvalId": "ab12cd34",
+                      "money": true, "oneClick": true});
+    let id = stage_now(&e, "c0", &args).unwrap()["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = helm_consent::store::get(&e.db, &e.kinds, &id).unwrap().unwrap();
+    assert!(
+        r.summary.contains("may move money"),
+        "the card says the broker's money flag: {}",
+        r.summary
+    );
+    assert!(
+        r.summary.contains("one click only"),
+        "the card says the approval is for one click: {}",
+        r.summary
+    );
+    let out = decide(&e, &id, helm_consent::Decision::Allow).unwrap();
+    assert!(
+        out.outcome.starts_with("Done:") && out.outcome.contains("accepted"),
+        "the broker took the id and answered: {}",
+        out.outcome
+    );
+    {
+        let lines = e.worker.lines.lock().unwrap();
+        assert_eq!(lines.len(), 1);
+        let l = &lines[0].1;
+        assert_eq!(l["type"], GRANT_LINE);
+        assert_eq!(
+            l["grant"],
+            json!("approval:ab12cd34"),
+            "the broker's own id rides back, not a minted grant"
+        );
+        // The first take is the "Done" above: a second attempt with the same id is replayed,
+        // and an id the broker never issued is not an answer.
+        assert_eq!(e.worker.verify(l).1, "refused (attached.grant_invalid): replayed");
+        let mut other = l.clone();
+        other["grant"] = json!("approval:00000000");
+        assert!(e.worker.verify(&other).1.contains("No approval with that id"));
+    }
 }
 
 /// Running code: the card shows the site and every line of the code (each on a row of its own, so

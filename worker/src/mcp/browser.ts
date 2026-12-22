@@ -72,7 +72,7 @@ export const HOLD_CAP_MS = 15 * 60_000;
 export const RENEW_EVERY_MS = 45_000;
 
 export interface HoldEvent {
-  kind: "needs_owner" | "sign_in";
+  kind: "needs_owner" | "needs_approval" | "sign_in";
   serverId: string;
   leaseKey: string;
   /** The broker's own words for the person, already redacted by the bridge. */
@@ -128,6 +128,17 @@ export function sentenceOf(text: string, fallback: string): string {
 }
 
 /**
+ * The ask id an `attached.needs_approval` refusal carries (the broker's §13r): the person's yes
+ * goes back to the broker as `owner_grant` "approval:<id>", and only Helm's own retry may send
+ * one — an `owner_grant` an agent sends is dropped before the call goes out. The id is 8 to 32
+ * hex characters, exactly the broker's grammar; anything else is not an ask id.
+ */
+export function approvalAskId(text: string): string | null {
+  const m = /\bapproval:([0-9a-f]{8,32})\b/i.exec(text);
+  return m === null ? null : m[1]!.toLowerCase();
+}
+
+/**
  * The call that means a person is needed, or null. `lease_key` is required: an owner ask always
  * belongs to a lease, and one without it cannot be held or finished.
  */
@@ -144,6 +155,13 @@ export function holdEvent(
     // The refusal prose is written for the agent; the card is read by a person, so only a
     // sentence the broker offers for them relays — otherwise the worker's own line.
     return { kind: "needs_owner", serverId, leaseKey: lease, sentence: relayedSentence(text) || OWNER_STEP_LINE };
+  }
+  if (tool === "browser_act" && isError && text.includes("attached.needs_approval")) {
+    // The broker asked the person about a consequential step instead of refusing it outright. The
+    // card path answers the ask from the refusal's own id; a step no card can name (a key press
+    // over no named control, a host refusal) falls through to this hold, where the person does the
+    // step at their browser and says done.
+    return { kind: "needs_approval", serverId, leaseKey: lease, sentence: relayedSentence(text) || OWNER_STEP_LINE };
   }
   if (tool === "browser_sign_in" && args.action === "request" && !isError) {
     return { kind: "sign_in", serverId, leaseKey: lease, sentence: sentenceOf(text, SIGN_IN_LINE) };
@@ -169,6 +187,12 @@ export function holdFinished(tool: string, args: Record<string, unknown>, isErro
 // the retried step is handed to the host, which tells the agent as the card's outcome. Steps that
 // are always the person's own (checkout, order, pay, transfer, closing an account) and sign-ins or
 // secret fields are refused before any card exists; the host checks the same lists again.
+//
+// An `attached.needs_approval` refusal — the broker's ask about a consequential click, tick or
+// key press — takes the same card path, with one difference in what the retry carries: the answer
+// is the ask's own `approval:<id>` token from the refusal, which the broker matches to the exact
+// step, instead of a minted grant. The id never reaches the agent either: the card and the retry
+// are the worker's and the host's, and an agent's `owner_grant` is dropped as always.
 
 interface WordClass {
   words: string[];

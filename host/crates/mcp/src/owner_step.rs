@@ -1,7 +1,9 @@
 //! Approving one browser step from wherever the user is.
 //!
 //! The built-in browser server refuses a consequential step on the user's own browser with
-//! `attached.needs_owner`. For a step on one control (press, tick, choose, type) the chat's
+//! `attached.needs_owner`; a consequential click, tick or key press by an identified caller
+//! instead comes back as the broker's own question, `attached.needs_approval`, carrying an ask id
+//! (see the ask answer below). For a step on one control (press, tick, choose, type) the chat's
 //! worker reads what the control is (its accessible name and role, the site's host name, a
 //! picture of it) and asks the host here to show an Approve card. Running one expression in the
 //! page is asked the same way: the card shows the whole expression and the site's host name, and
@@ -20,6 +22,12 @@
 //!   control. The key reaches the
 //!   broker in its own environment ([`SECRET_ENV`]) and joins the worker's redaction list like
 //!   every resolved secret; it is in no log, op result or tool answer.
+//! - **The ask answer.** The card for an `attached.needs_approval` refusal answers the broker's
+//!   question with its own id: on Approve the worker retries the step with `owner_grant`
+//!   "approval:<id>", which the broker matches to the exact step and its freshness. No grant is
+//!   minted and no key is involved. The worker reads the broker's markers from the refusal so the
+//!   card can say whether the step may move money and whether the approval covers one click only;
+//!   the broker's own rules — and the word lists below — still decide what a card may be filed for.
 //! - **The grant never passes through the agent.** It goes to the chat's worker as a line on its
 //!   stdin ([`GRANT_LINE`]); the worker retries the one step with it and hands back what the
 //!   browser answered ([`RESULT_TOOL`]), and that answer reaches the agent as the card's outcome.
@@ -261,6 +269,19 @@ pub struct Step {
     pub page_secret: bool,
     #[serde(default)]
     pub picture: bool,
+    /// The broker's ask id, when this card answers an `attached.needs_approval` refusal: on
+    /// Approve the worker retries the step with `owner_grant` "approval:<id>", which the broker
+    /// matches to the exact step, instead of a minted grant. 8 to 32 hex characters — the
+    /// broker's own grammar for an ask id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    /// The broker's assessment of the step, read from the markers its refusal text is written
+    /// with: money may move with it, and the approval is for this one click only. Shown on the
+    /// card; nothing is signed over it, and the broker's own rules are what bind.
+    #[serde(default)]
+    pub money: bool,
+    #[serde(default)]
+    pub one_click: bool,
     pub staged_at: i64,
 }
 
@@ -385,6 +406,21 @@ pub fn check(s: &Step) -> Result<(), String> {
     {
         return Err("The step names no lease.".into());
     }
+    if let Some(id) = &s.approval_id {
+        // The broker's grammar for an ask id: 8 to 32 lowercase hex characters. An id of any
+        // other shape is not one the broker issued, and the card is refused rather than filed
+        // over an answer that could never match a step.
+        let hex = (8..=32).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if !hex {
+            return Err("The approval id is not one the broker issued.".into());
+        }
+        // The broker asks about a click, a tick or a key press, and nothing else: running code
+        // and a step that carries a value are never answered with an approval id.
+        if !matches!(s.verb.as_str(), "click" | "check" | "press") {
+            return Err("An approval answers a click, a tick or a key press, and nothing else.".into());
+        }
+    }
     if s.verb == EVALUATE {
         if !host_ok(&s.host) {
             return Err("The step names no site.".into());
@@ -465,10 +501,24 @@ fn canonical(_tx: &Transaction<'_>, _chat: &str, t: &Value) -> Result<Canonical,
     } else {
         "No picture of the control could be taken.".to_owned()
     });
-    details.push(
-        "Approving lets Helm make this one step in your browser, once, within two minutes. It allows nothing else."
-            .to_owned(),
-    );
+    // What the approval covers, in the broker's own terms: an ask about a step that may move
+    // money, or that destroys something, is approved one click at a time; any other ask lapses
+    // in ten minutes and the same click on the same page is not asked about twice.
+    details.push(match s.approval_id {
+        Some(_) if s.money => {
+            "The broker flags this step as one that may move money. Your approval covers this one click only: a second click is a new question.".to_owned()
+        }
+        Some(_) if s.one_click => {
+            "Your approval covers this one click only: a second click is a new question.".to_owned()
+        }
+        Some(_) => {
+            "Approving lets Helm make this one step in your browser. The broker's ask for it lapses in ten minutes, and the same click on the same page is not asked about twice.".to_owned()
+        }
+        None => {
+            "Approving lets Helm make this one step in your browser, once, within two minutes. It allows nothing else."
+                .to_owned()
+        }
+    });
     Ok(Canonical {
         target: serde_json::to_value(&s).map_err(|e| e.to_string())?,
         summary: title(&s),
@@ -553,9 +603,6 @@ impl Applier for StepApplier {
         if now - s.staged_at > STEP_LIFE_MS {
             return "Not done: the approval came more than 15 minutes after the step was asked for, and the page has likely moved on. Read the page again and ask once more if the step is still wanted.".into();
         }
-        let Some(key) = grant_key() else {
-            return "Not done: Helm could not make an approval key this time it started, so nothing was pressed in the browser.".into();
-        };
         let (Some(answers), Some(workers)) = (
             job.services.get::<StepAnswers>(),
             job.services.get::<Broadcaster>(),
@@ -563,19 +610,30 @@ impl Applier for StepApplier {
             return "Not done: the chat could not be reached, so nothing was pressed in the browser.".into();
         };
         let waiting = answers.expect(job.request_id, job.chat_id);
-        let issued_at = u64::try_from(now / 1000).unwrap_or(0);
-        let grant = mint(
-            key,
-            &Tuple {
-                lease_key: &s.lease_key,
-                reference: &s.reference,
-                name: &s.name,
-                host: &s.host,
-                issued_at,
-                verb: &s.verb,
-                value: s.value.as_deref(),
-            },
-        );
+        // An approval ask is answered with the broker's own id, which the broker matches to the
+        // exact step it was asked for; any other step is answered with a one-time grant minted
+        // over its tuple. The key is only needed for the minting.
+        let grant = match &s.approval_id {
+            Some(id) => format!("approval:{id}"),
+            None => {
+                let Some(key) = grant_key() else {
+                    return "Not done: Helm could not make an approval key this time it started, so nothing was pressed in the browser.".into();
+                };
+                let issued_at = u64::try_from(now / 1000).unwrap_or(0);
+                mint(
+                    key,
+                    &Tuple {
+                        lease_key: &s.lease_key,
+                        reference: &s.reference,
+                        name: &s.name,
+                        host: &s.host,
+                        issued_at,
+                        verb: &s.verb,
+                        value: s.value.as_deref(),
+                    },
+                )
+            }
+        };
         let line = json!({
             "type": GRANT_LINE,
             "requestId": job.request_id,
@@ -647,6 +705,11 @@ fn staged_step(ctx: &ToolCtx, a: &Value) -> Result<Step, ToolError> {
         host: text_arg(a, "host").unwrap_or("").to_owned(),
         page_secret: a.get("pageSecret").and_then(Value::as_bool) == Some(true),
         picture: false,
+        approval_id: text_arg(a, "approvalId")
+            .map(str::to_owned)
+            .filter(|s| !s.is_empty()),
+        money: a.get("money").and_then(Value::as_bool) == Some(true),
+        one_click: a.get("oneClick").and_then(Value::as_bool) == Some(true),
         staged_at: helm_core::now_ms(),
     };
     check(&step).map_err(|why| ToolError::refused(format!("[Helm] {why}")))?;
@@ -762,7 +825,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "host": {"type": "string"},
                     "purpose": {"type": "string"},
                     "picture": {"type": "string"},
-                    "pageSecret": {"type": "boolean"}
+                    "pageSecret": {"type": "boolean"},
+                    "approvalId": {"type": "string", "description": "The broker's ask id when this card answers an attached.needs_approval refusal; the retry answers with it instead of a minted grant."},
+                    "money": {"type": "boolean", "description": "The broker's refusal flags the step as one that may move money."},
+                    "oneClick": {"type": "boolean", "description": "The broker's refusal says the approval covers this one click only."}
                 },
                 "required": ["serverId", "leaseKey", "verb", "host"],
                 "additionalProperties": false
