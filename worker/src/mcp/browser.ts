@@ -128,7 +128,7 @@ export function sentenceOf(text: string, fallback: string): string {
 }
 
 /**
- * The ask id an `attached.needs_approval` refusal carries (the broker's §13r): the person's yes
+ * The ask id an `attached.needs_approval` refusal carries: the person's yes
  * goes back to the broker as `owner_grant` "approval:<id>", and only Helm's own retry may send
  * one — an `owner_grant` an agent sends is dropped before the call goes out. The id is 8 to 32
  * hex characters, exactly the broker's grammar; anything else is not an ask id.

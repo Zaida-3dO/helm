@@ -74,7 +74,7 @@ interface Cfg {
   page?: Page;
   acts?: string;
   /** Gate mode: a consequential click, tick or key press comes back as the broker's ask about
-   * the step (§13r of its decisions), carrying `id`, and a retry answering with
+   * the step, carrying `id`, and a retry answering with
    * "approval:<id>" performs it. `money` and `oneClick` put the broker's markers in the ask. */
   approval?: { id?: string; money?: boolean; oneClick?: boolean };
 }

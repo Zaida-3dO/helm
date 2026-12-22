@@ -331,7 +331,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     r: { content: Json[]; isError?: boolean },
   ): Promise<{ content: Json[]; isError?: boolean } | undefined> => {
     const refusal = textOf(r);
-    // The broker's ask about a consequential step (§13r): the refusal carries the id the person's
+    // The broker's ask about a consequential step: the refusal carries the id the person's
     // answer goes back with, and the retry answers with `approval:<id>` instead of a minted grant.
     const isApprovalAsk = tool === "browser_act" && refusal.includes("attached.needs_approval");
     const approvalId = isApprovalAsk ? approvalAskId(refusal) : null;
@@ -394,8 +394,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     if (step.value !== undefined) asked.value = step.value;
     if (approvalId !== null) {
       // The answer the retry carries, and the broker's own assessment of the step, read from the
-      // markers its refusal text is written with (§13r: a step that may move money is asked in
-      // capital letters, and a one-click ask says so). The card shows both; the host relays the
+      // markers its refusal text is written with: a step that may move money is asked in
+      // capital letters, and a one-click ask says so. The card shows both; the host relays the
       // id to the broker and mints nothing over it.
       asked.approvalId = approvalId;
       asked.money = refusal.includes("MAY MOVE MONEY");
