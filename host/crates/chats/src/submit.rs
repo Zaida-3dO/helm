@@ -502,25 +502,63 @@ pub(crate) fn gpu_hold_on(rt: &ChatRuntime) -> bool {
     rt.local_models().is_some_and(|l| l.gpu_hold().is_some())
 }
 
-/// The sentence for a host send that must wait: `Some` when `chat_id` runs on a local model
-/// server and a GPU hold is on. Only host sends are asked (a typed send warns the person instead,
-/// in the composer).
-fn hold_waiting(rt: &ChatRuntime, chat_id: &str) -> Option<String> {
-    let hold = rt.local_models()?.gpu_hold()?;
-    let local = rt
+/// Why a host send is saved but not handed over yet.
+enum Held {
+    /// A GPU hold is on the card.
+    Card(String),
+    /// A picture is being made, and this automatic send would load a local text model mid-picture.
+    Picture(String),
+}
+
+impl Held {
+    fn sentence(self) -> String {
+        match self {
+            Held::Card(s) | Held::Picture(s) => s,
+        }
+    }
+}
+
+/// Whether a send of this origin comes from an automatic source (a phone channel, a speaker or a
+/// schedule) rather than from someone at the app.
+fn automatic(origin: SubmissionOrigin) -> bool {
+    matches!(
+        origin,
+        SubmissionOrigin::Telegram
+            | SubmissionOrigin::Voice
+            | SubmissionOrigin::Speaker
+            | SubmissionOrigin::Schedule
+    )
+}
+
+/// The reason a host send must wait: `Some` when `chat_id` runs on a local model server and either
+/// a GPU hold is on, or a picture is being made and the send comes from an automatic source (it
+/// would load a text model onto the card the picture is using). Only host sends are asked (a typed
+/// send warns the person instead, in the composer).
+fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Option<Held> {
+    let local = rt.local_models()?;
+    let (provider, model): (String, String) = rt
         .db()
         .snapshot(|tx| {
             tx.query_row(
-                "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                "SELECT COALESCE(provider, ''), COALESCE(model, '') FROM chats WHERE id = ?1",
                 [chat_id],
-                |r| r.get::<_, bool>(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
         .ok()
-        .flatten()
-        .unwrap_or(false);
-    local.then_some(hold.held_note())
+        .flatten()?;
+    if provider.is_empty() {
+        return None;
+    }
+    if let Some(hold) = local.gpu_hold() {
+        return Some(Held::Card(hold.held_note()));
+    }
+    if provider != crate::local::PICTURE_PROVIDER && automatic(origin) && local.picture_in_progress()
+    {
+        return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));
+    }
+    None
 }
 
 /// Hand over everything a GPU hold kept from its chat: saved submissions of local-model chats,
@@ -531,6 +569,9 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
     if gpu_hold_on(rt) {
         return 0;
     }
+    // While a picture is being made, text chats keep waiting (the last picture lane to end calls
+    // this again); a picture chat's own messages still go to its lane.
+    let picture_busy = rt.local_models().is_some_and(|l| l.picture_in_progress());
     let rows = match rt.db().write(|tx| {
         // Exactly what the host-send and start-up gates leave behind: saved messages of chats on
         // local servers. Any other saved row of such a chat (a send cut off by a shutdown) was
@@ -552,7 +593,7 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
         }
     };
     let mut chats: Vec<String> = Vec::new();
-    let handed_over = rows.len();
+    let mut handed_over = 0;
     for (chat, sid) in rows {
         // A picture chat's lane takes every saved message of its chat itself.
         let picture = rt
@@ -561,9 +602,15 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
             .unwrap_or(false);
         if picture {
             crate::pictures::dispatch(rt, &chat);
-        } else if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
-            log::error!("chat {chat}: a message held for the card was not delivered: {e}");
+        } else if picture_busy {
+            continue;
+        } else {
+            crate::pictures::clear_wait(rt, &chat);
+            if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
+                log::error!("chat {chat}: a message held for the card was not delivered: {e}");
+            }
         }
+        handed_over += 1;
         if !chats.contains(&chat) {
             chats.push(chat);
         }
@@ -930,7 +977,7 @@ fn host_send_inner(
     // Look up the card's hold once: when this chat must wait for it, everything is still saved,
     // only not handed over. (A hold set between here and the write loses this send by a moment;
     // the next one is held. The actor takes what is saved anyway.)
-    let waiting = hold_waiting(rt, s.chat_id);
+    let waiting = hold_waiting(rt, s.chat_id, s.origin);
     let dir = rt.sh.cfg.profile_dir.join("attachments");
     sweep_once(rt, &dir);
     // Look first, with nothing written: a send that is refused as it stands, or already stored (the
@@ -1115,13 +1162,18 @@ fn host_send_inner(
                     crate::titles::start(rt, s.chat_id, body);
                 }
             }
-            // The chat shows the message as waiting; the composer's hold line says why.
-            Some(_) => emit_pending(rt, s.chat_id),
+            // The chat shows the message as waiting; the composer's hold line says why. A wait
+            // for a picture shows on the chat's own status line, naming what it waits on.
+            Some(Held::Card(_)) => emit_pending(rt, s.chat_id),
+            Some(Held::Picture(why)) => {
+                emit_pending(rt, s.chat_id);
+                crate::pictures::show_wait(rt, s.chat_id, why);
+            }
         }
     }
     // As before: a stored send counts as delivered unless this one is left waiting for the card.
     // A resend of a message the chat already took is not "held" — it went over.
-    let held = if fresh { waiting } else { None };
+    let held = if fresh { waiting.map(Held::sentence) } else { None };
     Ok(HostSent {
         delivered: held.is_none(),
         held_reason: held,
@@ -1262,7 +1314,7 @@ pub fn continuation(rt: &ChatRuntime, chat_id: &str) -> Result<(), ApiError> {
     match dispatch {
         // A chat on a local server is not woken in the middle of a GPU hold: its continuation
         // stays saved and goes over with the other waiting messages when the hold ends.
-        Some(()) if hold_waiting(rt, chat_id).is_some() => {
+        Some(()) if hold_waiting(rt, chat_id, SubmissionOrigin::App).is_some() => {
             log::info!("chat {chat_id}: restart continuation waits for the graphics card");
             emit_pending(rt, chat_id);
             Ok(())

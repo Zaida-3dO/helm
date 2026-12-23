@@ -37,7 +37,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The tool a picture reply is drawn as: the gallery card the app already shows for pictures.
@@ -97,27 +97,108 @@ pub(crate) fn seam(rt: &ChatRuntime) -> Option<Arc<dyn Pictures>> {
     rt.sh.host.get().and_then(|h| seam_of(&h.ctx.services))
 }
 
-/// How many pictures are being made right now, in every chat.
-static MAKING: AtomicUsize = AtomicUsize::new(0);
-
-/// Whether a picture is being made right now. An automatic source waits for it rather than swap
-/// the graphics card mid-picture.
-pub fn in_progress() -> bool {
-    MAKING.load(Ordering::SeqCst) > 0
+/// The picture lanes working right now, in every chat: the chat, and the image model's name once
+/// its picture has started (empty until then).
+fn making() -> &'static Mutex<Vec<(String, String)>> {
+    static MAKING: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
+    MAKING.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-struct Making;
+/// Whether a picture is being made right now. An automatic source waits for it rather than swap
+/// the graphics card mid-picture. It counts a picture chat's whole run of waiting messages, so a
+/// text model does not slip onto the card between two of its pictures.
+pub fn in_progress() -> bool {
+    !making().lock().unwrap().is_empty()
+}
+
+/// A lane counted as making pictures while it lives.
+struct Making(String);
 
 impl Making {
-    fn start() -> Self {
-        MAKING.fetch_add(1, Ordering::SeqCst);
-        Making
+    fn start(chat_id: &str) -> Self {
+        making()
+            .lock()
+            .unwrap()
+            .push((chat_id.to_owned(), String::new()));
+        Making(chat_id.to_owned())
+    }
+
+    /// The image model the lane's current picture is made with.
+    fn named(&self, model: &str) {
+        if let Some(m) = making()
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|(c, _)| *c == self.0)
+        {
+            m.1 = model.to_owned();
+        }
     }
 }
 
 impl Drop for Making {
     fn drop(&mut self) {
-        MAKING.fetch_sub(1, Ordering::SeqCst);
+        let mut v = making().lock().unwrap();
+        if let Some(at) = v.iter().position(|(c, _)| *c == self.0) {
+            v.remove(at);
+        }
+    }
+}
+
+/// What a message to a chat on the local text model `text_model` says while it waits for a
+/// picture: the picture chat, its image model and the phase, for example "Waiting for a picture to
+/// finish in Fox ideas (Ming-Image 0.2) before loading qwen3:8b."
+pub(crate) fn wait_sentence(rt: &ChatRuntime, text_model: &str) -> String {
+    let first = making().lock().unwrap().first().cloned();
+    let Some((chat, image)) = first else {
+        return format!("Waiting for a picture to finish before loading {text_model}.");
+    };
+    let title = rt
+        .db()
+        .snapshot(|t| store::get_chat(t, &chat, 0))
+        .ok()
+        .flatten()
+        .map(|c| c.title)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| "a picture chat".to_owned());
+    if image.is_empty() {
+        format!("Waiting for a picture to finish in {title} before loading {text_model}.")
+    } else {
+        format!("Waiting for a picture to finish in {title} ({image}) before loading {text_model}.")
+    }
+}
+
+/// The text chats whose status line says they wait for a picture.
+fn waiting_lines() -> &'static Mutex<Vec<String>> {
+    static WAITING: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    WAITING.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Show on a text chat's status line that its message waits for a picture.
+pub(crate) fn show_wait(rt: &ChatRuntime, chat_id: &str, why: &str) {
+    {
+        let mut w = waiting_lines().lock().unwrap();
+        if !w.iter().any(|c| c == chat_id) {
+            w.push(chat_id.to_owned());
+        }
+    }
+    show_line(rt, chat_id, Some(why), helm_core::now_ms());
+}
+
+/// The wait is over (its message goes over now): clear the line, if this chat showed one.
+pub(crate) fn clear_wait(rt: &ChatRuntime, chat_id: &str) {
+    let shown = {
+        let mut w = waiting_lines().lock().unwrap();
+        match w.iter().position(|c| c == chat_id) {
+            Some(at) => {
+                w.remove(at);
+                true
+            }
+            None => false,
+        }
+    };
+    if shown {
+        show_line(rt, chat_id, None, helm_core::now_ms());
     }
 }
 
@@ -236,7 +317,20 @@ fn next_saved(rt: &ChatRuntime, chat_id: &str) -> Option<Submission> {
         .flatten()
 }
 
+/// A picture chat's lane, counted as making pictures while it works. When it ends, the messages
+/// automatic sources kept from local text chats meanwhile go over (unless another lane still
+/// works, which does the same when it ends).
 fn run_lane(rt: &ChatRuntime, chat_id: &str) {
+    {
+        let making = Making::start(chat_id);
+        lane_loop(rt, chat_id, &making);
+    }
+    if !in_progress() {
+        crate::submit::flush_held(rt);
+    }
+}
+
+fn lane_loop(rt: &ChatRuntime, chat_id: &str, making: &Making) {
     let seam = seam(rt);
     let mut last_stopped = false;
     let mut ran = false;
@@ -299,7 +393,7 @@ fn run_lane(rt: &ChatRuntime, chat_id: &str) {
             return;
         }
         ran = true;
-        last_stopped = run_one(rt, chat_id, &sub, &stop, seam.as_ref());
+        last_stopped = run_one(rt, chat_id, &sub, &stop, seam.as_ref(), making);
         if last_stopped {
             if let Some(l) = lanes().lock().unwrap().get_mut(chat_id) {
                 l.stopped = true;
@@ -447,6 +541,7 @@ fn run_one(
     sub: &Submission,
     stop: &Arc<AtomicBool>,
     seam: Option<&Arc<dyn Pictures>>,
+    making: &Making,
 ) -> bool {
     let model = rt
         .db()
@@ -508,7 +603,7 @@ fn run_one(
                     write_rows(rt, chat_id, &rows);
                 }
             }
-            let _making = Making::start();
+            making.named(&name);
             let note = |line: &str| show_line(rt, chat_id, Some(line), since);
             p.make(m, &sub.text, stop, &note)
         }

@@ -9996,14 +9996,39 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
         "{waiting}"
     );
     assert_eq!(state(&h), ["strata/everyday/high"]);
+    // A message from Telegram meanwhile is saved but kept from the local model, saying what it
+    // waits on; a hand-over while the picture is still being made leaves it waiting.
+    let sent = crate::submit::host_send(
+        &h.rt,
+        crate::submit::HostSend {
+            chat_id: &chat,
+            submission_id: "tg-during-picture",
+            text: "are you there?",
+            origin: crate::types::SubmissionOrigin::Telegram,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    assert!(!sent.delivered);
+    let why = sent.held_reason.unwrap_or_default();
+    assert!(
+        why.contains("Waiting for a picture to finish") && why.contains("before loading everyday"),
+        "{why}"
+    );
+    assert_eq!(h.state("tg-during-picture"), "saved");
+    assert_eq!(crate::submit::flush_held(&h.rt), 0);
+    assert_eq!(h.state("tg-during-picture"), "saved");
     // The picture is done: the move goes through, keeping the chat's own effort (the entry gives
-    // none).
+    // none), and the kept message goes over.
     *local.picture.lock().unwrap() = false;
     assert_eq!(
         crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
         None
     );
     assert_eq!(state(&h), ["ollama/qwen3:8b/high"]);
+    assert_eq!(crate::submit::flush_held(&h.rt), 1);
 }
 
 /// A switch to a local model waits for the chat's background agents, but a message that would open
