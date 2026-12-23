@@ -7,7 +7,7 @@
 import type { ChatState, ChatStatus } from '../api/types.ts';
 import type { RowAttention } from '../api/projects.ts';
 import type { AttentionKind } from '../api/generated/AttentionKind.ts';
-import { LOCAL_WORKING_LABEL, localWaitLabel } from '../state/localModel.ts';
+import { isPictureModelId, localWaitLabel, localWorkingLabel, pictureWorkingLabel } from '../state/localModel.ts';
 
 export function isBusy(status: ChatStatus): boolean {
   return status === 'starting' || status === 'running' || status === 'stopping';
@@ -90,11 +90,13 @@ export const STATUS_LABEL: Record<RowStatus, string> = {
 };
 
 /** The running mark's wording: a local chat says whether the model is queued behind other work
- * (`localAhead` set) or answering it now; a stalled Claude chat warns as before. */
-export function rowStatusLabel(row: { stalled: boolean; local: boolean; localAhead: number | null }): string {
-  if (row.local && row.localAhead !== null) return localWaitLabel(row.localAhead);
+ * (`localAhead` set) or answering it now, a picture chat that its picture is being made, each
+ * naming the model where `name` gives it; a stalled Claude chat warns as before. */
+export function rowStatusLabel(row: { stalled: boolean; local: boolean; localAhead: number | null; model?: string | null }, name?: string | null): string {
+  if (isPictureModelId(row.model)) return pictureWorkingLabel(name);
+  if (row.local && row.localAhead !== null) return localWaitLabel(row.localAhead, name);
   if (row.stalled) return 'Running, no output for a while';
-  if (row.local) return LOCAL_WORKING_LABEL;
+  if (row.local) return localWorkingLabel(name);
   return ATTENTION_LABEL.running;
 }
 

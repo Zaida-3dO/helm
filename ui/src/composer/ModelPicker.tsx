@@ -30,7 +30,7 @@ import type { ChatRecord, ModelCatalogue } from '../api/types.ts';
 import { DEFAULT_MODEL, VERBOSITY_OPTIONS, type RuntimeSettings } from '../settings/runtime/model.ts';
 import { useShell } from '../shell/context.ts';
 import { remoteChatOps } from '../api/devices.ts';
-import { useModelDisplayName } from '../state/modelNames.ts';
+import { primeImageLabels, useModelDisplayName } from '../state/modelNames.ts';
 import { rollOverChat } from '../sidebar/actions.ts';
 import { ConfirmDialog, Segmented, type ConfirmSpec } from '../ui/index.ts';
 import { requestPane } from '../settings/registry.ts';
@@ -225,9 +225,14 @@ function ModelEffortPicker({
       };
     }
     cached ??= ops.catalogue();
-    cached.then((c) => live && setCatalogue(c)).catch(() => {
-      cached = null;
-    });
+    cached
+      .then((c) => {
+        primeImageLabels(c.images);
+        if (live) setCatalogue(c);
+      })
+      .catch(() => {
+        cached = null;
+      });
     return () => {
       live = false;
     };

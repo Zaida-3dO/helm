@@ -45,6 +45,12 @@ test("line 1 names what the chat is doing", async () => {
   assert.deepEqual([dockState('running', t, local).key, dockState('running', t, local).label], ['model-waiting', 'Waiting for the local model (1 ahead)']);
   assert.equal(dockState('running', t, { ...local, localAhead: 0 }).label, 'Waiting for the local model');
   assert.equal(dockState('running', t, { ...local, localAhead: null }).label, 'Using the local model');
+  // With the model's name known, the line names the model it waits on or works with; a picture
+  // chat says its picture is being made.
+  assert.equal(dockState('running', t, { ...local, name: 'Qwen 4' }).label, 'Waiting for Qwen 4 (1 ahead)');
+  assert.equal(dockState('running', t, { ...local, name: 'Qwen 4', localAhead: null }).label, 'Using Qwen 4');
+  assert.deepEqual([dockState('running', t, { model: 'image/ming', name: 'Ming-Image', localAhead: null }).key, dockState('running', t, { model: 'image/ming', name: 'Ming-Image', localAhead: null }).label], ['working', 'Making a picture with Ming-Image']);
+  assert.equal(dockState('running', t, { model: 'image/ming', localAhead: null }).label, 'Making a picture');
   // A Claude chat is none of this; a card that needs you and a loading line still come first.
   assert.equal(dockState('running', t, { model: 'opus', localAhead: 2 }).label, 'Working');
   assert.equal(dockState('running', { ...t, interactions: [{} as never] }, local).label, 'Waiting for you');

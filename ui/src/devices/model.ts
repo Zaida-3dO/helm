@@ -104,6 +104,7 @@ export function remoteRow(c: RemoteChatRecord, hasChildren: boolean): SidebarRow
     muted: c.muted,
     stalled: c.stalled,
     local: isLocalModelId(c.model),
+    model: c.model,
     localAhead: c.localAhead,
     hasDraft: c.draft.trim() !== '',
     lastActivityAt: c.lastActivityAt,

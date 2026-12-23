@@ -65,7 +65,8 @@ import { ProjectIcon, openIconPicker } from '../projects/index.ts';
 import { getDefaultBoard } from '../newchat/boards.ts';
 import { age, foldStatus, isBusy, needsYouLabel, rowStateLabel, rowStatusLabel, STATUS_LABEL, type RowStatus } from './status.ts';
 import { freshAnswer, freshSummary, SUMMARY_DELAY_MS, SUMMARY_POLLS, SUMMARY_POLL_MS, type SummaryAnswer } from './summary.ts';
-import { localWaitLabel } from '../state/localModel.ts';
+import { isPictureModelId, localWaitLabel, pictureWorkingLabel } from '../state/localModel.ts';
+import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
 import { useSubagentsRunning } from '../transcript/subagents/counts.ts';
 import { startSyncTriggers, syncOnOpen, type SyncHost } from './sync.ts';
 import { sidebarUndo } from './undo.ts';
@@ -1343,6 +1344,9 @@ function ChatRow({
   // A chat whose own turn ended but whose subagents still run reads as running.
   const subagents = useSubagentsRunning(item.row.chatId);
   const r = item.row;
+  // The running mark names the model a chat waits on; a label read later re-renders the row.
+  useSyncExternalStore(subscribeModelNames, modelNamesVersion);
+  const modelName = modelDisplayName(r.model);
   const queued = r.state && r.state.kind === 'queued' ? r.state : null;
   // The live-state text stays a word (a tool's name, or "Quiet") beside the status icon; a queue
   // wait is no longer a tag — it becomes the queue icon and number.
@@ -1363,7 +1367,7 @@ function ChatRow({
   });
   const statusLabel =
     status === 'running'
-      ? rowStatusLabel(r)
+      ? rowStatusLabel(r, modelName)
       : status === 'flagged'
         ? needsYou
           ? needsLabel
@@ -1637,8 +1641,10 @@ function PreviewCard({
   }, [r.chatId, r.revision]);
   const mine = got?.chatId === r.chatId ? got : null;
   const step = live ? mine?.preview?.step : null;
-  const state = r.local && r.localAhead !== null
-    ? localWaitLabel(r.localAhead)
+  const state = live && isPictureModelId(r.model)
+    ? pictureWorkingLabel(modelDisplayName(r.model))
+    : r.local && r.localAhead !== null
+    ? localWaitLabel(r.localAhead, modelDisplayName(r.model))
     : r.stalled
       ? 'Running, no output for a while'
       : live

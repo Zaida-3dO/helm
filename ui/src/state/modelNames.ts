@@ -12,11 +12,14 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import type { LocalModelsState } from '../settings/localmodels/model.ts';
-import { isLocalModelId, prettyLocalModelId } from './localModel.ts';
+import { isLocalModelId, isPictureModelId, prettyLocalModelId } from './localModel.ts';
 
 type Labels = Map<string, string>;
 
 const caches = new Map<string, Labels>();
+/** Image models' names by id (`image/<modelId>`), from this PC's catalogue: a picture chat's
+ * waiting line names the image model with them. */
+const imageNames: Labels = new Map();
 const loading = new Map<string, Promise<void>>();
 let version = 0;
 const listeners = new Set<() => void>();
@@ -51,6 +54,18 @@ export function primeLocalLabels(s: LocalModelsState): void {
   bump();
 }
 
+/** Take in the image models this PC's catalogue lists, by name. */
+export function primeImageLabels(images: readonly { id: string; name: string }[] | undefined): void {
+  let changed = false;
+  for (const m of images ?? []) {
+    if (m.name && imageNames.get(m.id) !== m.name) {
+      imageNames.set(m.id, m.name);
+      changed = true;
+    }
+  }
+  if (changed) bump();
+}
+
 /** This PC's labels went stale (an agent changed the local-model settings); read them again. */
 export function invalidateLocalLabels(): void {
   caches.delete('local');
@@ -71,7 +86,13 @@ export function ensureLabels(api: Api, deviceUid?: string): Promise<void> {
           for (const r of c.local ?? []) if (r.name) m.set(r.id, r.name);
           caches.set(key, m);
         })
-      : api<LocalModelsState>('local_models_state', {}).then(primeLocalLabels)
+      : api<LocalModelsState>('local_models_state', {}).then((s) => {
+          primeLocalLabels(s);
+          // The image models' names come with the catalogue; a failed read only leaves them out.
+          void api<{ images?: { id: string; name: string }[] }>('model_catalogue', { harness: 'claude' })
+            .then((c) => primeImageLabels(c?.images))
+            .catch(() => undefined);
+        })
   ).then(
     () => bump(),
     () => {
@@ -87,6 +108,7 @@ export function ensureLabels(api: Api, deviceUid?: string): Promise<void> {
  * not read yet (a Claude id). */
 export function modelDisplayName(id: string | null | undefined, deviceUid?: string): string | null {
   if (!id) return null;
+  if (isPictureModelId(id)) return imageNames.get(id) ?? null;
   const hit = caches.get(keyOf(deviceUid))?.get(id);
   if (hit) return hit;
   if (isLocalModelId(id)) return prettyLocalModelId(id);

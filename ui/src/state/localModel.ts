@@ -4,13 +4,30 @@
 // own agent waits in silence.
 
 /** The chat's turn is queued at its model server. `ahead` counts the chats Helm knows would be
- * answered first; 0 means "waiting, but the count is not known". */
-export function localWaitLabel(ahead: number): string {
-  return ahead > 0 ? `Waiting for the local model (${ahead} ahead)` : 'Waiting for the local model';
+ * answered first; 0 means "waiting, but the count is not known". `name` is the model's display
+ * name where it is known, so the line says which model it waits for. */
+export function localWaitLabel(ahead: number, name?: string | null): string {
+  const what = name || 'the local model';
+  return ahead > 0 ? `Waiting for ${what} (${ahead} ahead)` : `Waiting for ${what}`;
 }
 
 /** The model server is working on this chat now. */
 export const LOCAL_WORKING_LABEL = 'Using the local model';
+
+/** The model server is working on this chat now, naming the model where it is known. */
+export function localWorkingLabel(name?: string | null): string {
+  return name ? `Using ${name}` : LOCAL_WORKING_LABEL;
+}
+
+/** A picture chat's turn: ComfyUI is making its picture, with the image model where it is known. */
+export function pictureWorkingLabel(name?: string | null): string {
+  return name ? `Making a picture with ${name}` : 'Making a picture';
+}
+
+/** A model id is an image model's (`image/<modelId>`): a chat on it is a picture chat. */
+export function isPictureModelId(id: string | null | undefined): boolean {
+  return !!id && id.startsWith('image/');
+}
 
 /** A model id is a local one when it starts with the local prefix, then server, then model. */
 export function isLocalModelId(id: string | null | undefined): boolean {

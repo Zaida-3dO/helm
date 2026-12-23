@@ -103,6 +103,11 @@ test('one status per row: priority running > flagged > draft > done > lingering 
   assert.equal(rowStatusLabel({ stalled: false, local: true, localAhead: 1 }), 'Waiting for the local model (1 ahead)');
   assert.equal(rowStatusLabel({ stalled: true, local: true, localAhead: 0 }), 'Waiting for the local model');
   assert.equal(rowStatusLabel({ stalled: false, local: true, localAhead: null }), 'Using the local model');
+  // With the chat's model known, the mark names it; a picture chat says its picture is being made.
+  assert.equal(rowStatusLabel({ stalled: false, local: true, localAhead: 2, model: 'local/s/q' }, 'Qwen 4'), 'Waiting for Qwen 4 (2 ahead)');
+  assert.equal(rowStatusLabel({ stalled: false, local: true, localAhead: null, model: 'local/s/q' }, 'Qwen 4'), 'Using Qwen 4');
+  assert.equal(rowStatusLabel({ stalled: false, local: false, localAhead: null, model: 'image/ming' }, 'Ming-Image'), 'Making a picture with Ming-Image');
+  assert.equal(rowStatusLabel({ stalled: true, local: false, localAhead: null, model: 'image/ming' }), 'Making a picture');
   assert.equal(rowStatusLabel({ stalled: true, local: false, localAhead: null }), 'Running, no output for a while');
   assert.equal(rowStatusLabel({ stalled: false, local: false, localAhead: null }), 'Task running');
   // The state chip's wording: a queue wait says its place, a tool says its name, silence reads as
