@@ -2141,16 +2141,23 @@ dependencies = [
 name = "helm-library"
 version = "2.8.0"
 dependencies = [
+ "base64 0.22.1",
+ "helm-chats",
  "helm-core",
  "helm-hosttools",
  "helm-ipc",
+ "helm-panel",
  "helm-profiles",
  "helm-relay",
+ "hex",
  "log",
  "rusqlite",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

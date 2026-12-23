@@ -1,24 +1,35 @@
-//! The mirror's flow on a fake hub: the first half of the Library's end-to-end check.
+//! The mirror's flow on a fake hub: the Library's end-to-end check.
 //!
-//! The hub here answers from prepared changes pages and a prepared status, and records what it
-//! was asked. The flow: sync two pages, list with the default view, a personal item of another
-//! person is hidden until that person is named, a deleted row disappears, the unseen count counts
-//! only what arrives after the first sync, a cursor carries to the next page, and the status
-//! reports the hub — including `peerAccess: false` when the hub refuses this computer's token.
+//! The hub here answers from prepared changes pages, a prepared status and prepared file bytes,
+//! and records what it was asked. The flow: sync two pages, list with the default view, a personal
+//! item of another person is hidden until that person is named, a deleted row disappears, the
+//! unseen count counts only what arrives after the first sync, a cursor carries to the next page,
+//! and the status reports the hub — including `peerAccess: false` when the hub refuses this
+//! computer's token. Then the fetch and change half: a fetch lands the original and the readable
+//! with the sha256 the mirror recorded, a change and a delete each go out with a notice and an
+//! undo that restores, opening a program is refused, and an arrival notifies once for this
+//! computer's own items.
 
-use crate::{ops, store, sync};
+use crate::{arrival, fetch, ops, store, sync};
 use helm_core::db::{Database, MigrationRegistry};
-use helm_ipc::{OpCtx, RecordingSink, Services};
+use helm_ipc::{AppEvent, OpCtx, RecordingSink, Services};
 use helm_relay::hub_http::{HubError, LibraryHub};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// A hub that answers from prepared pages, and records what it was asked.
+/// A hub that answers from prepared pages, prepared file bytes and prepared replies, and records
+/// what it was asked.
 struct FakeHub {
     pages: Mutex<Vec<Value>>,
     status: Mutex<Result<Value, HubError>>,
     queries: Mutex<Vec<String>>,
+    /// The bytes a file route serves, by route.
+    files: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    /// The file routes asked for, in order.
+    fetches: Mutex<Vec<String>>,
+    /// What `send_json` was asked, in order: method, path, body.
+    calls: Mutex<Vec<(String, String, Value)>>,
 }
 
 impl FakeHub {
@@ -27,6 +38,9 @@ impl FakeHub {
             pages: Mutex::new(Vec::new()),
             status: Mutex::new(Ok(json!({"ok": true, "version": 1}))),
             queries: Mutex::new(Vec::new()),
+            files: Mutex::new(std::collections::HashMap::new()),
+            fetches: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
         })
     }
 
@@ -40,6 +54,30 @@ impl FakeHub {
 
     fn queries(&self) -> Vec<String> {
         self.queries.lock().unwrap().clone()
+    }
+
+    /// The bytes a file route serves.
+    fn put_file(&self, route: &str, bytes: Vec<u8>) {
+        self.files.lock().unwrap().insert(route.to_owned(), bytes);
+    }
+
+    fn fetches(&self) -> Vec<String> {
+        self.fetches.lock().unwrap().clone()
+    }
+
+    fn calls(&self) -> Vec<(String, String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The events of one kind, in order.
+    fn events_of(&self, sink: &RecordingSink, kind: &str) -> Vec<AppEvent> {
+        sink.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == kind)
+            .cloned()
+            .collect()
     }
 }
 
@@ -68,11 +106,22 @@ impl LibraryHub for FakeHub {
             _ => Err(HubError::Unreachable),
         }
     }
-    fn get_to_file(&self, _path: &str, _dest: &Path, _resume: bool) -> Result<(), HubError> {
-        Err(HubError::Unreachable)
+    fn get_to_file(&self, path: &str, dest: &Path, _resume: bool) -> Result<(), HubError> {
+        self.fetches.lock().unwrap().push(path.to_owned());
+        match self.files.lock().unwrap().get(path) {
+            Some(bytes) => {
+                std::fs::write(dest, bytes).map_err(|_| HubError::Unreachable)?;
+                Ok(())
+            }
+            None => Err(HubError::Unreachable),
+        }
     }
-    fn send_json(&self, _method: &str, _path: &str, _body: Value) -> Result<Value, HubError> {
-        Err(HubError::Unreachable)
+    fn send_json(&self, method: &str, path: &str, body: Value) -> Result<Value, HubError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), path.to_owned(), body));
+        Ok(json!({}))
     }
     fn upload_file(&self, _meta: &Value, _file: &Path) -> Result<Value, HubError> {
         Err(HubError::Unreachable)
@@ -123,13 +172,14 @@ fn member(item: &str, album: &str, seq: i64) -> Value {
     json!({"item": item, "album": album, "seq": seq, "deleted": false})
 }
 
-/// The mirror on a temp database, with a fake hub (its person is 7) and a profile of Ben's
-/// linked to person 8.
+/// The mirror on a temp database, with a fake hub (its person is 7), a profile folder to fetch
+/// into, and a profile of Ben's linked to person 8.
 struct Harness {
     db: Arc<Database>,
     hub: Arc<FakeHub>,
     events: Arc<RecordingSink>,
     lib: Arc<sync::Library>,
+    profile: Arc<helm_core::profile::Profile>,
     _tmp: tempfile::TempDir,
 }
 
@@ -153,11 +203,13 @@ fn harness() -> Harness {
     let hub = FakeHub::new();
     let events = Arc::new(RecordingSink::default());
     let lib = sync::Library::new(db.clone(), hub.clone(), events.clone());
+    let profile = Arc::new(helm_core::profile::Profile::open(&tmp.path().join("prof")).unwrap());
     Harness {
         db,
         hub,
         events,
         lib,
+        profile,
         _tmp: tmp,
     }
 }
@@ -167,6 +219,7 @@ impl Harness {
         let mut services = Services::new();
         services.insert(self.db.clone());
         services.insert(self.lib.clone());
+        services.insert(self.profile.clone());
         OpCtx {
             services: Arc::new(services),
             events: self.events.clone(),
@@ -176,6 +229,13 @@ impl Harness {
     fn sync(&self) {
         self.lib.mark_dirty();
         self.lib.sync().unwrap();
+    }
+
+    /// Sets a preference, as a window or a chat would.
+    fn set_pref(&self, key: &str, value: Value) {
+        self.db
+            .write(|tx| helm_core::prefs::set_raw(tx, key, &value))
+            .unwrap();
     }
 }
 
@@ -501,4 +561,203 @@ fn the_hook_sees_each_applied_page() {
     assert_eq!(pages[0].fresh.len(), 2);
     assert!(pages[0].purged.is_empty());
     assert!(pages[0].first_sync);
+}
+
+/// A fetch lands the original at the profile's path with the sha256 the mirror recorded, the
+/// hub's preview with the type sniffed from its bytes, and a HEIC item's readable copy as a jpeg.
+#[test]
+fn a_fetch_lands_the_original_preview_and_readable() {
+    let h = harness();
+    let jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+    let preview_png: Vec<u8> = b"\x89PNG\r\n\x1a\n preview bytes".to_vec();
+    let readable_jpg: Vec<u8> = b"the readable copy".to_vec();
+
+    let mut pic = item("pic1", 7, "everyone", 1, "2026-12-23T10:00:00.000Z");
+    pic["sha256"] = json!(helm_core::sha256_hex(&jpeg));
+    pic["previewSha"] = json!(helm_core::sha256_hex(&preview_png));
+    let mut heic = item("heic1", 7, "me", 2, "2026-12-23T11:00:00.000Z");
+    heic["name"] = json!("photo.heic");
+    heic["mime"] = json!("image/heic");
+    heic["sha256"] = json!(helm_core::sha256_hex(&jpeg));
+    heic["readableSha"] = json!(helm_core::sha256_hex(&readable_jpg));
+    h.hub.push_page(json!({
+        "items": [pic, heic],
+        "albums": [], "memberships": [], "seq": 2, "more": false,
+    }));
+    h.sync();
+    h.hub.put_file("/library/items/pic1/original", jpeg.clone());
+    h.hub
+        .put_file("/library/items/pic1/preview", preview_png.clone());
+    h.hub
+        .put_file("/library/items/heic1/readable", readable_jpg.clone());
+
+    let fetcher = fetch::Fetch::new(h.db.clone(), h.hub.clone(), h.profile.clone());
+
+    // The original lands under the profile's library folder, with the bytes the mirror says.
+    let path = fetcher.ensure_original("pic1").unwrap();
+    assert_eq!(path.file_name().unwrap(), "pic1.jpg");
+    assert!(path.starts_with(h.profile.path("library/files")));
+    assert_eq!(
+        helm_core::sha256_hex(&std::fs::read(&path).unwrap()),
+        helm_core::sha256_hex(&jpeg)
+    );
+    // The second time it is served from this PC: no second fetch to the hub.
+    assert_eq!(fetcher.ensure_original("pic1").unwrap(), path);
+    assert_eq!(
+        h.hub
+            .fetches()
+            .iter()
+            .filter(|r| *r == "/library/items/pic1/original")
+            .count(),
+        1
+    );
+
+    // The hub's preview lands with the type sniffed from its bytes.
+    let (mime, ppath) = fetcher.ensure_preview("pic1").unwrap().unwrap();
+    assert_eq!(mime, "image/png");
+    assert_eq!(ppath.file_name().unwrap(), "pic1.png");
+
+    // A HEIC item's readable copy lands as a jpeg, and the op answers those bytes.
+    let rpath = fetcher.ensure_readable("heic1").unwrap();
+    assert!(rpath.starts_with(h.profile.path("library/readable")));
+    let shown = ops::image(&h.ctx(), json!({"id": "heic1"})).unwrap();
+    assert_eq!(shown["mime"], json!("image/jpeg"));
+    use base64::Engine as _;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(shown["bytes"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, readable_jpg);
+}
+
+/// A change and a delete each go out to the hub with a notice and an undo token, and the undo
+/// puts the change back.
+#[test]
+fn a_change_and_a_delete_go_out_with_notices_and_undo_restores() {
+    let h = harness();
+    h.hub.push_page(json!({
+        "items": [item("a", 7, "everyone", 1, "2026-12-23T10:00:00.000Z")],
+        "albums": [album("inbox", "Inbox", Some("inbox"), "everyone", None, 1)],
+        "memberships": [member("a", "inbox", 1)],
+        "seq": 1, "more": false,
+    }));
+    h.sync();
+    let ctx = h.ctx();
+
+    // The caption change: the hub is asked, a notice goes out with the undo's token, and the
+    // answer shows the item as the change made it.
+    let out = ops::update(&ctx, json!({"ids": ["a"], "caption": "the cat"})).unwrap();
+    let token = out["undoToken"].as_str().unwrap().to_owned();
+    let calls = h.hub.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "PATCH");
+    assert_eq!(calls[0].1, "/library/items/a");
+    assert_eq!(calls[0].2["caption"], json!("the cat"));
+    assert_eq!(out["items"][0]["caption"], json!("the cat"));
+    let notices = h.hub.events_of(&h.events, "library_notice");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].fields["text"], json!("Changed 1 item."));
+    assert_eq!(notices[0].fields["undoToken"], json!(token));
+
+    // The undo puts the old caption and album back, and the undo row is spent.
+    ops::undo(&ctx, json!({"token": token})).unwrap();
+    let calls = h.hub.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "PATCH");
+    assert_eq!(calls[1].2["caption"], json!(""));
+    assert_eq!(calls[1].2["albums"], json!({"set": ["inbox"]}));
+    let err = ops::undo(&ctx, json!({"token": token})).unwrap_err();
+    assert_eq!(err.code, "not_found");
+
+    // The delete: the hub is asked, the notice counts, and the undo restores.
+    let out = ops::delete(&ctx, json!({"ids": ["a"]})).unwrap();
+    assert_eq!(out["deleted"], json!(1));
+    let token = out["undoToken"].as_str().unwrap().to_owned();
+    let calls = h.hub.calls();
+    assert_eq!(calls.last().unwrap().0, "DELETE");
+    assert_eq!(calls.last().unwrap().1, "/library/items/a");
+    let notices = h.hub.events_of(&h.events, "library_notice");
+    assert_eq!(notices.len(), 2);
+    assert_eq!(notices[1].fields["text"], json!("Deleted 1 item."));
+    ops::undo(&ctx, json!({"token": token})).unwrap();
+    let calls = h.hub.calls();
+    assert_eq!(calls.last().unwrap().0, "POST");
+    assert_eq!(calls.last().unwrap().1, "/library/items/a/restore");
+}
+
+/// Opening an item that is a program is refused: the bytes land, and the handler says no.
+#[test]
+fn open_refuses_a_program() {
+    let h = harness();
+    let exe: Vec<u8> = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00".to_vec();
+    let mut prog = item("prog1", 7, "me", 1, "2026-12-23T10:00:00.000Z");
+    prog["name"] = json!("tool.exe");
+    prog["mime"] = json!("application/vnd.microsoft.portable-executable");
+    prog["sha256"] = json!(helm_core::sha256_hex(&exe));
+    h.hub.push_page(json!({
+        "items": [prog],
+        "albums": [], "memberships": [], "seq": 1, "more": false,
+    }));
+    h.sync();
+    h.hub.put_file("/library/items/prog1/original", exe);
+
+    let err = ops::open(&h.ctx(), json!({"id": "prog1"})).unwrap_err();
+    assert_eq!(err.code, "refused");
+}
+
+/// An arrival notifies once, for this computer's own items only; the first sync is history and
+/// notifies for nothing; a purge takes the item's local files with it.
+#[test]
+fn an_arrival_notifies_once_and_a_purge_takes_the_files() {
+    let h = harness();
+    // Prefetch off: the test asserts on events and files, not on bytes landing on a thread.
+    h.set_pref("libraryPrefetch", json!(false));
+    h.set_pref("libraryOnArrival", json!("notify"));
+    let fetcher = fetch::Fetch::new(h.db.clone(), h.hub.clone(), h.profile.clone());
+    let arrival = arrival::Arrival::new(
+        h.db.clone(),
+        h.hub.clone(),
+        h.events.clone(),
+        Some(fetcher.clone()),
+        None,
+    );
+    h.lib.set_hook(arrival);
+
+    let n1_bytes: Vec<u8> = b"the new arrival".to_vec();
+    let mut n1 = item("n1", 7, "me", 3, "2026-12-23T12:00:00.000Z");
+    n1["sha256"] = json!(helm_core::sha256_hex(&n1_bytes));
+
+    // The first sync is history: the mirror fills, but nothing is announced or fetched.
+    h.hub.push_page(json!({
+        "items": [item("old1", 7, "me", 1, "2026-12-23T10:00:00.000Z"),
+                  item("old2", 8, "everyone", 2, "2026-12-23T11:00:00.000Z")],
+        "albums": [], "memberships": [], "seq": 2, "more": false,
+    }));
+    h.sync();
+    assert!(h.hub.events_of(&h.events, "library_arrived").is_empty());
+
+    // A new page: only this computer's own item is an arrival, and the notice fires once.
+    h.hub.push_page(json!({
+        "items": [n1, item("n2", 8, "everyone", 4, "2026-12-23T13:00:00.000Z")],
+        "albums": [album("inbox", "Inbox", Some("inbox"), "everyone", None, 3)],
+        "memberships": [member("n1", "inbox", 3)],
+        "seq": 4, "more": false,
+    }));
+    h.sync();
+    let arrived = h.hub.events_of(&h.events, "library_arrived");
+    assert_eq!(arrived.len(), 1);
+    assert_eq!(arrived[0].fields["count"], json!(1));
+    assert_eq!(arrived[0].fields["ids"], json!(["n1"]));
+    assert_eq!(arrived[0].fields["album"], json!("Inbox"));
+
+    // A purge takes the local files with it.
+    h.hub.put_file("/library/items/n1/original", n1_bytes);
+    let path = fetcher.ensure_original("n1").unwrap();
+    assert!(path.exists());
+    h.hub.push_page(json!({
+        "items": [{"id": "n1", "deleted": true, "purged": true, "seq": 5}],
+        "albums": [], "memberships": [], "seq": 5, "more": false,
+    }));
+    h.sync();
+    assert!(!path.exists());
+    assert!(store::one(&h.db, "n1", Some(7)).unwrap().is_none());
 }

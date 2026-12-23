@@ -126,6 +126,11 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("responseVerbosity", DIRECT),
     ("notifications", DIRECT),
     ("dictationMic", DIRECT),
+    // The household library: what happens when new items arrive (off, notify, chat), which chat
+    // the arrival note goes to, and whether new arrivals are fetched to this PC at once.
+    ("libraryOnArrival", DIRECT),
+    ("libraryArrivalChat", DIRECT),
+    ("libraryPrefetch", DIRECT),
     // The board chats with no other home are shown on (a board project id, or "ask").
     ("defaultBoard", DIRECT),
     // The open chat and project, restored at launch.

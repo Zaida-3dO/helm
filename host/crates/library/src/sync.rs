@@ -81,6 +81,12 @@ impl Library {
         self.hub.configured()
     }
 
+    /// The hub client itself, for the fetch layer and the change ops (which ask the hub, unlike
+    /// the window's reads, which read the mirror).
+    pub fn hub(&self) -> Arc<dyn LibraryHub> {
+        self.hub.clone()
+    }
+
     /// This PC's person on the hub, as a decimal string.
     pub fn person(&self) -> String {
         self.hub.person()

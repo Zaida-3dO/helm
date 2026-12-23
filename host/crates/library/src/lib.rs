@@ -9,12 +9,16 @@
 //! |---|---|
 //! | [`store`] | the mirror's tables and queries: applying a changes page, the list with its filters and default view, the albums, one item |
 //! | [`sync`] | the mirror's sync: pages from the hub applied one transaction at a time, `library_changed {seq}` after each, and the hook the fetch and arrival layers plug into |
-//! | `ops` | `library_status`, `library_list`, `library_albums`, `library_item`, `library_seen` |
+//! | [`fetch`] | an item's bytes to this PC: originals, previews and readable copies, fetched when a window needs one, verified, cached under the profile and kept under a cap |
+//! | [`arrival`] | what happens when new items of this computer's people arrive: fetched ahead of any window, announced, or sent as one note to a chat |
+//! | `ops` | the window's ops: the mirror's reads, the pictures, the changes with their Undo, and sending items to a chat |
 //! | `tools` | this crate's host tools (none yet) |
 //!
 //! A personal item is a default view, never a permission: a list naming no one shows Shared items
 //! plus this person's own; naming a person shows theirs.
 
+pub mod arrival;
+pub mod fetch;
 pub mod ops;
 pub mod store;
 pub mod sync;
@@ -56,8 +60,28 @@ pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     tools::register(r);
 }
 
-/// Start the sync: wake it when the line comes up or the hub announces a change, and every ten
-/// minutes besides.
+/// Start the mirror: the fetch and arrival layers plug into its sync, and the sync wakes when
+/// the line comes up or the hub announces a change, and every ten minutes besides.
 pub fn start(handle: &tokio::runtime::Handle, ctx: &helm_ipc::OpCtx) {
+    // The arrival layer plugs into the mirror's sync: purged items leave this PC with it, new
+    // arrivals are fetched ahead of any window, and the arrival notice goes out. Without a
+    // profile there is nowhere to put files, and the mirror simply mirrors.
+    if let (Some(lib), Some(db)) = (
+        ctx.services.get::<Library>(),
+        ctx.services.get::<helm_core::db::Database>(),
+    ) {
+        let fetch = ctx
+            .services
+            .get::<helm_core::profile::Profile>()
+            .map(|profile| fetch::Fetch::new(db.clone(), lib.hub(), profile));
+        let hook = arrival::Arrival::new(
+            db,
+            lib.hub(),
+            ctx.events.clone(),
+            fetch,
+            ctx.services.get::<helm_chats::ChatRuntime>(),
+        );
+        lib.set_hook(hook);
+    }
     sync::start(handle, ctx);
 }

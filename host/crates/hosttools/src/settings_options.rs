@@ -573,6 +573,24 @@ fn table() -> Vec<Entry> {
             about: "The board chats with no other home are shown on: an open board's id, or \"ask\" to ask each time. Null uses the board named Life Admin.",
         },
         Entry {
+            key: "libraryOnArrival",
+            kind: Kind::Choice(&["off", "notify", "chat"]),
+            default: || json!("off"),
+            about: "What happens when new items arrive in the household library: off, a notice in the window, or one note in the chat named by Library arrival chat.",
+        },
+        Entry {
+            key: "libraryArrivalChat",
+            kind: Kind::TextOrNull { max: 200 },
+            default: null,
+            about: "The chat the library's arrival note goes to (a chat's id). Null means the note has nowhere to go.",
+        },
+        Entry {
+            key: "libraryPrefetch",
+            kind: Kind::Bool,
+            default: || json!(true),
+            about: "Whether new library items of 25 MB or less are fetched to this computer at once, so the photo just sent from the phone is already here.",
+        },
+        Entry {
             key: "globalHotkey",
             kind: Kind::Text { max: 64 },
             default: || json!("Ctrl+Alt+H"),

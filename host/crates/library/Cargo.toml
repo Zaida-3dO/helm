@@ -12,6 +12,13 @@ helm-ipc.workspace = true
 helm-relay = { path = "../relay" }
 helm-hosttools = { path = "../hosttools" }
 helm-profiles = { path = "../profiles" }
+helm-chats.workspace = true
+helm-panel = { path = "../panel" }
+sha2.workspace = true
+hex.workspace = true
+base64 = "0.22"
+uuid.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true

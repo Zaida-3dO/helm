@@ -115,6 +115,12 @@ pub const TITLES_LOCAL_VIA_CLAUDE: PrefKey = PrefKey::classified("titlesLocalVia
 pub const HIDDEN_SIDEBAR_ITEMS: PrefKey = PrefKey::classified("hiddenSidebarItems");
 /// Settings > Chat: skill names hidden from the `/` menu, without a leading `$`.
 pub const HIDDEN_SKILLS: PrefKey = PrefKey::classified("hiddenSkills");
+/// Settings > Library: what happens when new items arrive — `off`, `notify` or `chat`.
+pub const LIBRARY_ON_ARRIVAL: PrefKey = PrefKey::classified("libraryOnArrival");
+/// The chat the Library's arrival note goes to (a chat id); unset means nowhere.
+pub const LIBRARY_ARRIVAL_CHAT: PrefKey = PrefKey::classified("libraryArrivalChat");
+/// Whether new Library items are fetched to this computer at once (on when missing).
+pub const LIBRARY_PREFETCH: PrefKey = PrefKey::classified("libraryPrefetch");
 
 /// Keys the generic `preference` op accepts. Every other key has its own feature operation.
 /// The list starts with the layout keys and grows it
@@ -155,6 +161,9 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     BACKGROUND_MODEL,
     HIDDEN_SIDEBAR_ITEMS,
     HIDDEN_SKILLS,
+    LIBRARY_ON_ARRIVAL,
+    LIBRARY_ARRIVAL_CHAT,
+    LIBRARY_PREFETCH,
     DOPAMINE,
     ANIMATION_CONTROLS,
     THEME_EFFECTS,
@@ -313,7 +322,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "titlesLocalViaClaude" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
-        | "deviceRunFromOthers" | "updateWithoutAsking" => {
+        | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch" => {
             if value.is_boolean() {
                 Ok(())
             } else {
@@ -323,6 +332,20 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 })
             }
         }
+        "libraryOnArrival" => match value.as_str() {
+            Some("off" | "notify" | "chat") => Ok(()),
+            _ => Err(PrefError::Invalid {
+                key: k,
+                why: "must be off, notify or chat",
+            }),
+        },
+        "libraryArrivalChat" => match value {
+            Value::String(s) if s.len() <= 200 => Ok(()),
+            _ => Err(PrefError::Invalid {
+                key: k,
+                why: "must be a chat id of at most 200 bytes",
+            }),
+        },
         "zoomLevel" => match value.as_i64() {
             Some(n) if (50..=200).contains(&n) && n % 10 == 0 => Ok(()),
             _ => Err(PrefError::Invalid {
