@@ -396,7 +396,7 @@ test('short aside notes fold into the group with their thinking; shape decides, 
   assert.deepEqual(shape(layout(rows2, false)), [1, 2, 'fold[3]']);
 });
 
-test('working notes (text in the same response as the next tool calls) fold with the work; the last text and a question always show', () => {
+test('in a local chat, working notes (text in the same response as the next tool calls) fold with the work; the last text and a question always show; a Claude chat keeps them', () => {
   // A note whose response stopped to run tool calls, as the host saves it.
   const working = (id: number, text: string, tools = ['Bash'], extra: Partial<MessageRow> = {}) =>
     row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name, args: '{}', truncated: false })) }, ...extra });
@@ -405,7 +405,7 @@ test('working notes (text in the same response as the next tool calls) fold with
   const reply = (id: number, text = 'Done: the build is green.') => row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'end_turn' } });
   const prog = (id: number) =>
     row({ id, role: 'toolResult', toolName: 'mcp__helm__app_progress', status: 'complete', timestamp: id * 1000, details: { toolArgs: JSON.stringify({ text: 'Rebuilding the tables' }) } });
-  const cases: { name: string; rows: MessageRow[]; live?: boolean; want: (number | string)[] }[] = [
+  const cases: { name: string; rows: MessageRow[]; live?: boolean; claude?: boolean; want: (number | string)[] }[] = [
     {
       name: 'a narrated turn shows only its reply; every working note folds, thinking and all',
       rows: [ask(1), working(2, 'Hand-over received, handling it now.', ['Bash'], { thinking: 'five facts to act on' }), call(3), working(4, 'Back to the main topic.'), call(5), reply(6)],
@@ -443,10 +443,16 @@ test('working notes (text in the same response as the next tool calls) fold with
       rows: [ask(1), working(2, 'Writing the file.', ['Write'], { status: 'interrupted' }), call(3), reply(4)],
       want: [1, 2, 4, 'fold[3]'],
     },
+    {
+      name: 'a Claude chat keeps the same notes in the flow, where they are sparse milestones',
+      rows: [ask(1), working(2, 'Smoke test passed; starting the full run.'), call(3), working(4, 'Full run started.'), call(5), reply(6)],
+      claude: true,
+      want: [1, 2, 4, 6, 'fold[3,5]'],
+    },
   ];
-  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false)), c.want, c.name);
+  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), true, !c.claude)), c.want, c.name);
   // A working note counts as a thought in the group header, with or without thinking of its own.
-  const fold = layout(cases[0]!.rows, false).find((i) => i.kind === 'fold');
+  const fold = layout(cases[0]!.rows, false, new Set(), new Map(), true, true).find((i) => i.kind === 'fold');
   assert.equal(fold?.kind === 'fold' && fold.thoughts, 2);
 });
 

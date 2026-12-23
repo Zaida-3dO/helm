@@ -6,17 +6,18 @@
 // A turn shows as: the person's message, then every message meant for the reader, in order — notes
 // the agent wrote to the reader, the person's own mid-turn steers, relayed user actions, the
 // subagent cards, errors, interruptions, retries, context rows, the cards an agent puts in the
-// chat (a gallery of pictures, an option board) — and the turn's final reply with its recap. Under all of that sits
-// ONE collapsed work group holding the turn's whole working life: every tool call (failed calls
-// fold like passed ones), the blank messages tool calls are saved under, thinking blocks with no
-// text of their own, the compact cards of messages from other chats, schedules or the app, the
-// agent's short aside notes ("(Correct)") with their thinking, and its working notes: text written
-// in the same response as the tool calls after it ("Reading the config next:"), which is the agent
-// working out loud. The turn's last text never folds, whatever it is, and neither does a note that
-// leads into a question for the person. Those internal rows gathered from between the visible
-// messages all fold into that one group, wherever they arrived, so the reader sees the thread of
-// what was said without a row of loose tool calls breaking it up. A note's own
-// thinking stays with its row, folded by its own toggle: collapsed, but always reachable.
+// chat (a gallery of pictures, an option board) — and the turn's final reply with its recap.
+// Under all of that sits ONE collapsed work group holding the turn's whole working life: every
+// tool call (failed calls fold like passed ones), the blank messages tool calls are saved under,
+// thinking blocks with no text of their own, the compact cards of messages from other chats,
+// schedules or the app, the agent's short aside notes ("(Correct)") with their thinking, and, in a
+// chat on a local model, its working notes: text written in the same response as the tool calls
+// after it ("Reading the config next:"), which is the agent working out loud. The turn's last text
+// never folds, whatever it is, and neither does a note that leads into a question for the person.
+// Those internal rows gathered from between the visible messages all fold into that one group,
+// wherever they arrived, so the reader sees the thread of what was said without a row of loose
+// tool calls breaking it up. A note's own thinking stays with its row, folded by its own toggle:
+// collapsed, but always reachable.
 // Consecutive Agent calls are drawn as one group of cards.
 //
 // Live, that bottom group is the working indicator: its header names what the agent is doing now
@@ -183,10 +184,11 @@ const ASKS_PERSON = /(^|__)(AskUserQuestion|ExitPlanMode|app_offer_options|app_t
  * response stopped to run them), such as "Reading the config next:" or "Hand-over received,
  * handling it now". It is the agent working out loud between steps, so it folds into the turn's
  * work group with the calls it led to, its thinking with it. The response's own stop reason
- * decides, never its wording: some models (local ones especially) write such a note before almost
- * every call, others hardly ever. Two kinds always stay in the flow: the turn's last text (the
- * layout keeps the reply out of the group, so a turn's answer is never hidden), and a note leading
- * into a question for the person, since it frames the question.
+ * decides, never its wording. Only a chat on a local model folds them: local models write one
+ * before almost every call, while Claude writes few, and those few are milestones the reader
+ * keeps. Two kinds always stay in the flow: the turn's last text (the layout keeps the reply out of
+ * the group, so a turn's answer is never hidden), and a note leading into a question for the
+ * person, since it frames the question.
  */
 function isWorkingNote(r: MessageRow): boolean {
   if (!isNote(r) || r.details?.stopReason !== 'tool_use' || alwaysShown(r) || isQuietReply(r)) return false;
@@ -196,16 +198,16 @@ function isWorkingNote(r: MessageRow): boolean {
 /**
  * A row that belongs in the turn's work group rather than standing in the flow on its own: tool
  * calls (passed and failed alike), the blank messages tool calls are saved under, thinking blocks
- * with no text of their own, short aside notes, working notes (but never the turn's reply), and the
- * compact cards of messages that came from another chat, a schedule or the app. The person's own
- * rows (a typed or action-button send, Telegram, a mid-turn steer, a relayed user action), gallery and option cards, the card an
- * app_send_message call shows on this side, subagent calls, notes, context rows, stopped calls and
- * failures stay visible.
+ * with no text of their own, short aside notes, and the compact cards of messages that came from
+ * another chat, a schedule or the app (a local chat's working notes join them in `layout`). The
+ * person's own rows (a typed or action-button send, Telegram, a mid-turn steer, a relayed user
+ * action), gallery and option cards, the card an app_send_message call shows on this side,
+ * subagent calls, notes, context rows, stopped calls and failures stay visible.
  */
 function groupable(r: MessageRow): boolean {
   if (r.role === 'user') return !!agentNote(r) && !isHelmNote(r) && !isUserAction(r);
   if (r.role === 'toolResult') return r.status !== 'interrupted' && !isCardRow(r) && !isSentCardRow(r) && !isAgentRow(r);
-  if (r.role === 'assistant') return !alwaysShown(r) && !isQuietReply(r) && (isBlank(r) || (!!r.thinking.trim() && !isNote(r)) || isStubNote(r) || isWorkingNote(r));
+  if (r.role === 'assistant') return !alwaysShown(r) && !isQuietReply(r) && (isBlank(r) || (!!r.thinking.trim() && !isNote(r)) || isStubNote(r));
   return false;
 }
 
@@ -275,7 +277,8 @@ function groupAgents(items: Item[]): Item[] {
  * the older session at each roll-over boundary (keyed by that session's id) so the meeting of two
  * sessions gets a divider row. `startsChat` says the rows begin at the chat's own beginning (no
  * older page is waiting to load), so its first message, if it did not come from the person, is
- * kept out of the work group.
+ * kept out of the work group. `local` says the chat runs on a local model now: its working notes
+ * fold with the work. A Claude chat keeps them in the flow, where they are sparse milestones.
  */
 export function layout(
   rows: MessageRow[],
@@ -283,10 +286,12 @@ export function layout(
   expanded: ReadonlySet<string> = new Set(),
   dividers: ReadonlyMap<string, { title: string; rolledOverAt: number }> = new Map(),
   startsChat = true,
+  local = false,
 ): Item[] {
   const items: Item[] = [];
   const opener = startsChat ? chatOpener(rows) : undefined;
-  const folds = (r: MessageRow): boolean => r !== opener && groupable(r);
+  const localNote = (r: MessageRow): boolean => local && isWorkingNote(r);
+  const folds = (r: MessageRow): boolean => r !== opener && (groupable(r) || localNote(r));
   let i = 0;
   // A page read across a roll-over stack: where the rows change session, put up a divider naming
   // the older session the reader meets going up.
@@ -428,7 +433,7 @@ export function layout(
         elapsedMs: Math.max(0, grp[grp.length - 1]!.timestamp - grp[0]!.timestamp),
         failed: grp.filter((r) => r.role === 'toolResult' && toolStatus(r) === 'failed').length,
         tools: grp.filter((r) => !isBlank(r) && r.role === 'toolResult').length,
-        thoughts: grp.filter((r) => !isBlank(r) && r.role === 'assistant' && (r.thinking.trim() !== '' || isWorkingNote(r))).length,
+        thoughts: grp.filter((r) => !isBlank(r) && r.role === 'assistant' && (r.thinking.trim() !== '' || localNote(r))).length,
         messages: grp.filter((r) => !isBlank(r) && r.role === 'user').length,
         open: groupOpen,
         live: !settled,

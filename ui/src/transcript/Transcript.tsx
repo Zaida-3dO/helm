@@ -58,7 +58,8 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
     () => new Map((sessionMarks ?? []).map((m) => [m.sessionId, { title: m.title, rolledOverAt: m.rolledOverAt }])),
     [sessionMarks],
   );
-  const items = useMemo(() => layout(rows, live, expanded, dividers, !hasOlder), [rows, live, expanded, dividers, hasOlder]);
+  const local = ctx.localModel === true;
+  const items = useMemo(() => layout(rows, live, expanded, dividers, !hasOlder, local), [rows, live, expanded, dividers, hasOlder, local]);
   // A row inside a subagent group is found under the group's key.
   const byKey = useMemo(() => {
     const m = new Map<string, Item>();
