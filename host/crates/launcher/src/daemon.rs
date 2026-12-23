@@ -18,6 +18,9 @@
 //! A third, plain thread waits on the profile's stop event, which Helm sets before it replaces
 //! the program or when the switch goes off. The log is `diagnostics/launcher.log` in the profile;
 //! it never holds the token.
+//!
+//! With `--after-update` the same program is instead the one-shot update watchdog in
+//! [`crate::relaunch`], and none of the above runs.
 
 use crate::frames::{self, FromHub, Wake};
 use crate::install::{self, Status as FileStatus};
@@ -25,7 +28,6 @@ use crate::{hubline, sys, watch};
 use futures_util::{SinkExt, StreamExt};
 use helm_core::credentials::CredentialStore;
 use helm_core::profile::Profile;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -141,31 +143,20 @@ impl Daemon {
     /// hub's launch, sign-in and a crash restart); an update's relaunch passes it false, so the
     /// person who clicked "Restart to update" actually sees the window come back.
     fn start_helm(&self, helm_exe: &Path, background: bool) -> Result<u32, &'static str> {
-        if !helm_exe.is_file() {
-            return Err("Helm's program file is missing on this PC; it may have been uninstalled.");
-        }
-        let dir = crate::runkey::plain_path(&self.profile_dir);
-        // The default profile is Helm's own default; any other is named the way Helm reads it.
-        let profile_env = if self.is_default_profile {
-            None
-        } else {
-            Some(OsStr::new(&dir))
-        };
-        let args: &[&OsStr] = if background {
-            &[OsStr::new("--background")]
-        } else {
-            &[]
-        };
-        match sys::spawn_detached(
+        match crate::relaunch::start_helm_process(
+            &self.profile_dir,
+            self.is_default_profile,
             helm_exe,
-            args,
-            &[(helm_core::profile::PROFILE_ENV, profile_env)],
+            background,
         ) {
             Ok(pid) => {
                 *self.last_start.lock().unwrap_or_else(|p| p.into_inner()) =
                     Some((Instant::now(), pid));
                 self.started.notify_one();
                 Ok(pid)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !helm_exe.is_file() => {
+                Err("Helm's program file is missing on this PC; it may have been uninstalled.")
             }
             Err(e) => {
                 log::warn!("launcher: Helm could not be started: {e}");
@@ -553,8 +544,10 @@ impl log::Log for FileLog {
     fn flush(&self) {}
 }
 
-fn init_log(profile_dir: &Path) {
-    let path = profile_dir.join("diagnostics").join("launcher.log");
+/// Log to `diagnostics/<file_name>` in the profile: `launcher.log` for the launcher, its own file
+/// for the update watchdog.
+pub(crate) fn init_log(profile_dir: &Path, file_name: &str) {
+    let path = profile_dir.join("diagnostics").join(file_name);
     let logger = FileLog {
         file: Mutex::new(helm_core::hostlog::RollingFile::new(path)),
     };
@@ -592,7 +585,12 @@ pub fn main() -> ExitCode {
     let Ok(profile) = Profile::open(&dir) else {
         return ExitCode::FAILURE;
     };
-    init_log(&profile.dir);
+    // The update watchdog is the same program in a one-shot mode with its own log; it never
+    // touches the launcher's lock, files or stop signal below.
+    if args.iter().any(|a| a == crate::relaunch::AFTER_UPDATE_ARG) {
+        return crate::relaunch::main_after_update(&profile, &args);
+    }
+    init_log(&profile.dir, "launcher.log");
     // One launcher per profile; a second start leaves quietly.
     let Some(_instance) = sys::take_instance(&sys::instance_name(&profile.hash)) else {
         return ExitCode::SUCCESS;

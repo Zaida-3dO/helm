@@ -15,6 +15,7 @@
 //! | module | what |
 //! |---|---|
 //! | [`daemon`] | the launcher process: the watch on Helm, the hub line, the log |
+//! | [`relaunch`] | the one-shot watchdog an update leaves behind (`--after-update`), which starts Helm again if the setup did not |
 //! | [`watch`] | `run.json`, and the restart rule [`watch::decide`] |
 //! | [`frames`] | the launcher line's frames |
 //! | [`wake`] | the MAC and directed broadcast of the adapter the line goes out on |
@@ -35,6 +36,7 @@ pub mod frames;
 pub mod hubline;
 pub mod install;
 pub mod ops;
+pub mod relaunch;
 pub mod runkey;
 pub mod sys;
 pub mod wake;

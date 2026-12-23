@@ -1,11 +1,12 @@
 //! The few Windows calls the launcher and the app need: is a process Helm and alive, wait for it
-//! to end, one launcher per profile (a named mutex), the stop signal (a named event), starting a
+//! to end (for ever or for a while), one launcher per profile (a named mutex), the stop signal (a named event), starting a
 //! program detached, and whether Windows is shutting down. Other systems get inert stand-ins: the
 //! launcher is Windows only.
 
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 /// The mutex one launcher per profile holds. Named from the profile's hash, so two profiles each
 /// get their own launcher.
@@ -77,6 +78,14 @@ mod imp {
         pub fn signalled(&self) -> bool {
             // SAFETY: as above, with no wait.
             unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+        }
+
+        /// Wait at most `d` for the object: true when it was signalled in that time.
+        pub fn wait_for(&self, d: Duration) -> bool {
+            // Below INFINITE, so a long wait never turns into a wait for ever.
+            let ms = d.as_millis().min(u128::from(INFINITE - 1)) as u32;
+            // SAFETY: as above, with a bounded wait.
+            unsafe { WaitForSingleObject(self.0, ms) == WAIT_OBJECT_0 }
         }
     }
 
@@ -218,6 +227,9 @@ mod imp {
         pub fn wait(&self) {}
         pub fn signalled(&self) -> bool {
             false
+        }
+        pub fn wait_for(&self, _d: Duration) -> bool {
+            true
         }
     }
 
