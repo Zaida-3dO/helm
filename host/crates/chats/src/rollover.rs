@@ -641,9 +641,10 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
     // The context size an automatic roll over was started at, for the note it leaves.
     let mut auto_tokens = None;
     if asked.is_none() {
+        let window = crate::autoroll::window_of(sh, chat_id);
         let over = sh
             .db
-            .snapshot(|tx| crate::autoroll::over_the_line(tx, chat_id))
+            .snapshot(|tx| crate::autoroll::over_the_line(tx, chat_id, window))
             .ok()
             .flatten();
         match over {
