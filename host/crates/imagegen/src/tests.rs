@@ -516,8 +516,8 @@ async fn make_image_against_a_stub_comfyui() {
     });
     let mut tools = HostToolRegistry::new();
     register_host_tools(&mut tools);
-    let spec = &tools.get("app_make_image").unwrap().spec;
-    assert!(spec.self_locking && spec.mutating && spec.group == "chats");
+    let decl = &tools.get("app_make_image").unwrap().spec;
+    assert!(decl.self_locking && decl.mutating && decl.group == "chats");
     let call = |args: Value| {
         let ctx = ToolCtx {
             caller_chat_id: "c1".into(),

@@ -336,6 +336,9 @@
   color: var(--muted);
   font-size: 11px;
 }
+.model-picker-note .model-picker-pictures {
+  color: inherit;
+}
 .model-picker-default {
   display: flex;
   align-items: center;

@@ -33,6 +33,7 @@ import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { useBinding } from '../ui/hooks.ts';
 import { IconChevronDown, IconStar } from '../ui/icons.tsx';
 import { PickerPopover, type PickerOption } from '../ui/Picker.tsx';
+import { PicturesLine } from './PicturesLine.tsx';
 import { commitPatch, effortLabel, FALLBACK_EFFORTS, isLocalModel, localHint, modelRows, stepEffort, thinkingLabel, triggerParts, withDefaultRow } from './modelEffort.ts';
 
 let cached: Promise<ModelCatalogue> | null = null;
@@ -495,6 +496,7 @@ function ModelEffortPicker({
                   </button>
                 </div>
               )}
+              {!settingsRow && !deviceUid && <PicturesLine onOpen={() => close(false)} />}
             </>
           }
         />
