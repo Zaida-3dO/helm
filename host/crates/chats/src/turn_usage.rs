@@ -143,9 +143,55 @@ pub fn claude_window(model_id: &str) -> u64 {
     }
 }
 
+/// Whether a model switch shrinks the box past what the chat holds: the target window is known,
+/// smaller than the window the chat runs in now, and smaller than `context` (the measured size of
+/// the conversation). A same-size or bigger target never refuses: the conversation already lives
+/// at that size, and a real overflow is for the compaction that runs during the turn. When the
+/// current window is not known (a local server that does not report one) the chat is not known to
+/// be moving to a smaller box, so only the plain measure applies: the target is refused when the
+/// conversation is already bigger than it.
+pub fn switch_shrinks_past(current: Option<u64>, target: u64, context: u64) -> bool {
+    context > target && current.is_none_or(|c| target < c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The model-switch size rule: only a move to a strictly smaller window than the chat's own,
+    /// and one the conversation does not fit, is refused.
+    #[test]
+    fn a_switch_is_refused_only_when_it_shrinks_the_box_past_the_conversation() {
+        let (claude, million, small) = (Some(200_000), Some(1_000_000), 65_536);
+        // (current window, target window, measured context, refused)
+        let table = [
+            // Sonnet to Opus at 203k: same window, goes through.
+            (claude, 200_000, 203_000, false),
+            // Claude 200k to a small local window at 150k: refused.
+            (claude, small, 150_000, true),
+            // The same, but the conversation fits the small window.
+            (claude, small, 60_000, false),
+            // A small local model back to Claude: bigger box, goes through.
+            (Some(small), 200_000, 70_000, false),
+            // Same model: same window.
+            (Some(small), small, 70_000, false),
+            // One million down to 200k with 300k held: refused; with 150k held it fits.
+            (million, 200_000, 300_000, true),
+            (million, 200_000, 150_000, false),
+            // Up to the million window is always fine.
+            (claude, 1_000_000, 203_000, false),
+            // Current window unknown: only the plain measure applies.
+            (None, 200_000, 203_000, true),
+            (None, 200_000, 150_000, false),
+        ];
+        for (current, target, context, refused) in table {
+            assert_eq!(
+                switch_shrinks_past(current, target, context),
+                refused,
+                "from {current:?} to {target} holding {context}"
+            );
+        }
+    }
 
     #[test]
     fn the_working_window_rule_reads_the_model_id() {
