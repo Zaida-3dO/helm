@@ -1,6 +1,6 @@
 //! The shapes shared with the UI (generated into `ui/src/api/generated/localmodels/`).
 
-use crate::settings::{CompareModel, ToolsSetup};
+use crate::settings::{CompareModel, SourceModels, ToolsSetup};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -148,10 +148,10 @@ pub struct LocalModelsState {
     pub alias_max: u32,
     /// Names kept out of every picker (the hide list), as saved.
     pub hidden: Vec<String>,
-    /// The local models routine work opens on, in order (model ids), as saved.
-    pub routine: Vec<String>,
-    /// The most models the routine-work list holds.
-    pub routine_max: u32,
+    /// The models each place a chat starts from opens on, by source, in order, as saved.
+    pub source_models: SourceModels,
+    /// The most models one source's list holds.
+    pub source_max: u32,
     /// The longest a model's script may be, in characters.
     pub script_max: u32,
     /// The range of a model's "works well up to" size (tokens): clearing one falls back to 70%

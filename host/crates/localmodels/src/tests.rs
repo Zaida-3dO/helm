@@ -4,10 +4,10 @@
 use crate::gpu::Gpu;
 use crate::lock::{LockState, MANUAL_TEXT};
 use crate::service::{override_from, LocalService, Override, Timings, ALREADY_UNLOADED};
-use crate::settings::{self, Changes, ServerInput};
+use crate::settings::{self, Changes, ServerInput, SourceEntry, SourceModels};
 use crate::types::LockKind;
 use helm_chats::local::{LocalModels, LocalTurn};
-use helm_chats::types::LocalServerKind;
+use helm_chats::types::{ChatSource, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::{Database, MigrationRegistry};
 use helm_ipc::{EventSink, RecordingSink};
@@ -1450,15 +1450,21 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
         MANUAL_TEXT
     );
     assert!(!r.svc().catalogue(true)[0].startable);
-    // A routine chat about to open asks nobody which model is loaded: it opens on the usual
+    // A source chat about to open asks nobody which model is loaded: it opens on the usual
     // default.
     r.svc()
         .save(&Changes {
-            routine: Some(vec!["local/ollama/qwen3:8b".into()]),
+            source_models: Some(SourceModels {
+                telegram: vec![SourceEntry {
+                    model: "local/ollama/qwen3:8b".into(),
+                    effort: None,
+                }],
+                ..Default::default()
+            }),
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(r.svc().routine_model(), None);
+    assert_eq!(r.svc().source_pick(ChatSource::Telegram), None);
     assert_eq!(
         (o.total(), s.total()),
         before,
@@ -2561,12 +2567,12 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
     assert_eq!(r.starter.calls().len(), 1, "never started");
 }
 
-/// Routine work's model: the servers on the routine list are asked only what they hold now. A
+/// A source chat's model: the servers on the source list are asked only what they hold now. A
 /// loaded entry wins; with none loaded the first installed one does; a Strata whose list was
 /// never seen is not installed even when Helm would start it, nothing is started and nothing is
 /// loaded on Ollama. A model a server no longer lists is known missing.
 #[test]
-fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
+fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     let r = rig();
     let ollama = Arc::new(Mutex::new(OllamaState {
         installed: vec![
@@ -2583,40 +2589,45 @@ fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     r.svc().save(&first).unwrap();
     assert_eq!(r.svc().catalogue(true).len(), 2);
     r.svc().save(&servers(&dead, &o.base)).unwrap();
-    assert_eq!(r.svc().routine_model(), None, "no list: the usual default");
-    let routine = |ids: &[&str]| Changes {
-        routine: Some(ids.iter().map(|i| (*i).to_owned()).collect()),
+    assert_eq!(
+        r.svc().source_pick(ChatSource::Telegram),
+        None,
+        "no list: the usual default"
+    );
+    let telegram = |ids: &[&str]| Changes {
+        source_models: Some(SourceModels {
+            telegram: ids
+                .iter()
+                .map(|i| SourceEntry {
+                    model: (*i).to_owned(),
+                    effort: None,
+                })
+                .collect(),
+            ..Default::default()
+        }),
         ..Default::default()
     };
     r.svc()
-        .save(&routine(&[
+        .save(&telegram(&[
             "local/ollama/gone",
             "local/strata/qwen-flash",
             "local/ollama/qwen3:8b",
         ]))
         .unwrap();
-    assert_eq!(r.svc().routine_list().len(), 3);
+    assert_eq!(r.svc().source_list(ChatSource::Telegram).len(), 3);
     let (asked, ps) = (o.total(), o.calls("GET", "/api/ps").len());
+    let picked = |svc: &LocalService| svc.source_pick(ChatSource::Telegram).map(|(m, _)| m);
 
     // The third entry is loaded (as Helm's variant of it): it wins over the second.
     ollama.lock().unwrap().loaded = vec!["qwen3:8b-helm-64k".into()];
-    assert_eq!(
-        r.svc().routine_model().as_deref(),
-        Some("local/ollama/qwen3:8b")
-    );
+    assert_eq!(picked(r.svc()), Some("local/ollama/qwen3:8b".to_owned()));
     // Nothing loaded: the first installed entry. A Strata Helm would start, but whose list was
     // never seen, is not taken as installed (a start could fetch whatever is named).
     ollama.lock().unwrap().loaded.clear();
-    assert_eq!(
-        r.svc().routine_model().as_deref(),
-        Some("local/ollama/qwen3:8b")
-    );
+    assert_eq!(picked(r.svc()), Some("local/ollama/qwen3:8b".to_owned()));
     // Strata not started by Helm and down: the same.
     r.svc().save(&first).unwrap();
-    assert_eq!(
-        r.svc().routine_model().as_deref(),
-        Some("local/ollama/qwen3:8b")
-    );
+    assert_eq!(picked(r.svc()), Some("local/ollama/qwen3:8b".to_owned()));
     assert_eq!(
         o.calls("GET", "/api/ps").len() - ps,
         3,

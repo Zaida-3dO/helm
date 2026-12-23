@@ -3,13 +3,13 @@
 //!
 //! **Nothing here runs on its own.** Helm reaches a server only when asked: a catalogue refresh
 //! (the picker or Settings opened), a Test, a local chat's send, an unload of local models, a
-//! routine chat about to open (which routine model is loaded, read without loading or starting
-//! anything: see the `routine` module), or that chat's queue check — a server that answers one
+//! chat about to open from a place with a model list (which of those models is loaded, read
+//! without loading or starting anything: see the `routine` module), or that chat's queue check — a server that answers one
 //! request at a time is asked about its waiting requests only while a request of ours is open
 //! against it, and not more than every few seconds. There is no start-up probe and no timer, with one exception: when Helm starts with
 //! local models unloaded (the lock below is stored), it unloads them once more, because a restart
 //! task may have relaunched a server at boot ([`LocalService::resume`]). A Strata server whose
-//! settings allow it is *launched* at one of those same moments (never for a routine chat's
+//! settings allow it is *launched* at one of those same moments (never for a source list's
 //! read), and only when a check finds it not answering — see [`starter`]. A llama.cpp server Helm manages (its settings name a program
 //! and a model file) is launched only for a turn, never for a refresh or a Test: its model takes
 //! minutes and most of the card to load, and must not start because a picker opened. Beyond that,
@@ -60,7 +60,7 @@ use crate::types::{
     LocalModelsState, LockKind, LockView, ModelNameView, Range, ServerView, TestResult,
 };
 use helm_chats::local::{LocalModels, LocalServer, LocalTurn, QueueInfo};
-use helm_chats::types::{LocalModelInfo, LocalServerKind};
+use helm_chats::types::{ChatSource, LocalModelInfo, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
 use helm_ipc::{AppEvent, EventSink};
@@ -539,8 +539,8 @@ impl LocalService {
                 .collect(),
             alias_max: settings::MAX_ALIAS as u32,
             hidden: s.hidden.clone(),
-            routine: s.routine.clone(),
-            routine_max: settings::MAX_ROUTINE as u32,
+            source_models: s.source_models.clone(),
+            source_max: settings::MAX_SOURCE_MODELS as u32,
             script_max: settings::MAX_SCRIPT as u32,
             // Clearing a model's comfort size is not a number the field can hold; 0 in the state
             // just marks "no default": the app falls back to 70% of the window.
@@ -2608,12 +2608,12 @@ impl LocalModels for LocalService {
         srv::strata_queue(&self.http, &conn)
     }
 
-    fn routine_model(&self) -> Option<String> {
+    fn source_pick(&self, source: ChatSource) -> Option<(String, Option<String>)> {
         let st = self.settings();
         let seen = self.chat_models_seen(&st);
         routine::resolve(
             self.locked(),
-            &st.routine,
+            st.source_models.get(source),
             &st.servers,
             &seen,
             &|s| self.can_start(s),
@@ -2629,8 +2629,31 @@ impl LocalModels for LocalService {
         )
     }
 
+    fn source_list(&self, source: ChatSource) -> Vec<String> {
+        self.settings()
+            .source_models
+            .get(source)
+            .iter()
+            .map(|e| e.model.clone())
+            .collect()
+    }
+
     fn routine_list(&self) -> Vec<String> {
-        self.settings().routine
+        let st = self.settings();
+        let mut out: Vec<String> = Vec::new();
+        for source in [
+            ChatSource::Telegram,
+            ChatSource::Speakers,
+            ChatSource::Voice,
+            ChatSource::Schedules,
+        ] {
+            for e in st.source_models.get(source) {
+                if !out.iter().any(|x| x == &e.model) {
+                    out.push(e.model.clone());
+                }
+            }
+        }
+        out
     }
 
     fn missing(&self, server_id: &str, model: &str) -> bool {
@@ -2676,7 +2699,7 @@ impl LocalService {
         (!list.is_empty()).then_some(list)
     }
 
-    /// Each server's last-seen models that can chat, by server id: what the routine pick counts
+    /// Each server's last-seen models that can chat, by server id: what a source's pick counts
     /// as installed.
     fn chat_models_seen(&self, st: &LocalSettings) -> BTreeMap<String, Vec<String>> {
         let seen = self.seen();
