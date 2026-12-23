@@ -30,7 +30,15 @@ const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
     ],
   },
   office: { answers: false, models: [{ id: 'local/office/qwen3:30b-a3b', model: 'qwen3:30b-a3b', name: 'Qwen 3 30B', contextTokens: 40960 }] },
+  // A llama.cpp server Helm starts when a chat needs it: down until then, its model offered as startable.
+  llama: { answers: false, models: [{ id: 'local/llama/example-30b-q4_k_m', model: 'example-30b-q4_k_m', name: 'Example 30B', contextTokens: 131072, loaded: false }] },
 };
+
+/** A llama.cpp server Helm starts itself: set to, with its program and model file named. */
+const managed = (s: { kind: string; autoStart: boolean; program?: string; modelFile?: string }) => s.kind === 'llamacpp' && s.autoStart && !!s.program && !!s.modelFile;
+
+/** Launch options the host refuses: Helm sets the model, address and key itself, and never lets a server download. */
+const refusedOption = (args: string) => args.split(/\s+/).find((w) => /^(-m|-md|-mu|-dr|--host|--port|--api-key(-file)?|-hf\S*|--hf\S*|--model\S*)(=|$)/.test(w) || /^LLAMA_ARG_\S*(PORT|HOST|MODEL|HF|URL)\S*=/.test(w));
 
 const here = (url: string) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url.trim());
 
@@ -53,6 +61,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     { id: 'strata', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, model: 'qwen3.8-flash', autoStart: true, hasKey: false },
     { id: 'ollama', name: 'Ollama', kind: 'ollama', baseUrl: 'http://127.0.0.1:8082', enabled: true, autoStart: true, hasKey: false },
     { id: 'office', name: 'Ollama (office)', kind: 'ollama', baseUrl: 'http://127.0.0.1:8083', enabled: true, autoStart: true, hasKey: false },
+    { id: 'llama', name: 'llama.cpp', kind: 'llamacpp', baseUrl: 'http://127.0.0.1:8084', enabled: true, autoStart: true, hasKey: false, program: 'C:/llama/llama-server.exe', modelFile: 'C:/models/example-30b-q4_k_m.gguf' },
   ];
   const settings = { ollamaContext: 65536, keepAliveMinutes: 15, strataNeedGb: 12, tools: 'lean' as const, compareWith: 'sonnet' as 'opus' | 'sonnet' | 'haiku', games: [] as string[], gameLiftMinutes: 5, restartTask: undefined as string | undefined, pauseFile: undefined as string | undefined };
   /** The names the user gave models, by id. */
@@ -81,7 +90,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   const view = (): LocalModelsState => ({
     servers: servers.map((s) => {
       const answered = asked.get(s.id);
-      return { ...s, ...(answered === undefined ? {} : { reachable: answered }), ...(answered === false ? { note: 'Nothing answered at that address. Check that the server is running.' } : {}) };
+      const note = managed(s) ? `${s.name} is not running. Helm starts it when a chat needs it.` : 'Nothing answered at that address. Check that the server is running.';
+      return { ...s, ...(answered === undefined ? {} : { reachable: answered }), ...(answered === false ? { note } : {}) };
     }),
     ...settings,
     ...ranges,
@@ -110,8 +120,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
           server: s.name,
           kind: s.kind,
           reachable: SHELF[s.id]?.answers === true,
-          // A Strata set to be started keeps its rows choosable while it is down.
-          startable: s.kind === 'strata' && s.autoStart && SHELF[s.id]?.answers !== true,
+          // A Strata, or a llama.cpp server Helm starts, keeps its rows choosable while it is down.
+          startable: ((s.kind === 'strata' && s.autoStart) || managed(s)) && SHELF[s.id]?.answers !== true,
         })),
       );
 
@@ -132,6 +142,13 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
             if (old && x.kind && x.kind !== old.kind) throw new ApiError('refused', `${old.name} is ${old.kind}; a server's kind cannot be changed. Remove it and add a new one.`);
             if (!String(x.name ?? '').trim()) throw new ApiError('refused', 'Every server needs a name.');
             if (!here(String(x.baseUrl ?? ''))) throw new ApiError('refused', 'A local model server must be on this machine and use plain http (127.0.0.1, localhost or ::1).');
+            if (x.kind === 'llamacpp') {
+              if (x.program && !/^[a-z]:[\\/].*\.exe$/i.test(x.program)) throw new ApiError('refused', "The program must be a full path to the server's .exe on this machine.");
+              if (x.program && !x.modelFile) throw new ApiError('refused', 'A llama.cpp server Helm starts needs its model file as well as its program.');
+              if (x.modelFile && !/^[a-z]:[\\/].*\.gguf$/i.test(x.modelFile)) throw new ApiError('refused', 'The model file must be a full path to a .gguf file on this machine.');
+              const bad = x.args ? refusedOption(x.args) : undefined;
+              if (bad) throw new ApiError('refused', `The launch options can't hold ${bad.split('=')[0]}: Helm sets the model, address and key itself, and never lets a server download a model.`);
+            }
             const id = old?.id ?? String(x.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + (servers.some((s) => s.id === String(x.name).toLowerCase()) ? '-2' : '');
             next.push({
               id,
@@ -145,6 +162,11 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
               ...('folder' in x && x.folder ? { folder: x.folder } : {}),
               ...('preset' in x && x.preset ? { preset: x.preset } : {}),
               ...(x.chatCap != null ? { chatCap: Number(x.chatCap) } : {}),
+              ...(x.kind === 'llamacpp' && x.program ? { program: x.program } : {}),
+              ...(x.kind === 'llamacpp' && x.modelFile ? { modelFile: x.modelFile } : {}),
+              ...(x.kind === 'llamacpp' && x.draftFile ? { draftFile: x.draftFile } : {}),
+              ...(x.kind === 'llamacpp' && x.args ? { args: x.args } : {}),
+              ...(x.kind === 'llamacpp' && x.needGb != null ? { needGb: Number(x.needGb) } : {}),
             });
           }
           servers.splice(0, servers.length, ...next);

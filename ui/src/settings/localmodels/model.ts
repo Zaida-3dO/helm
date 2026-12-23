@@ -30,12 +30,12 @@ export interface ServerDraft {
   key: string;
   id: string;
   name: string;
-  kind: 'strata' | 'ollama';
+  kind: 'strata' | 'ollama' | 'llamacpp';
   baseUrl: string;
   enabled: boolean;
-  /** Strata only: the model to offer when the server does not list its models. */
+  /** Strata and llama.cpp: the model to offer when the server does not list its models or is not running. */
   model: string;
-  /** Strata only: start the install when a chat needs it and it is not running. */
+  /** Strata and llama.cpp: start the server when a chat needs it and it is not running. */
   autoStart: boolean;
   /** Strata only: the install folder; empty means the standard place. */
   folder: string;
@@ -43,7 +43,22 @@ export interface ServerDraft {
   preset: string;
   /** How many of our chats may work on this server at once; null follows the global default, 0 switches the cap off. */
   chatCap: number | null;
+  /** llama.cpp only: the server program Helm starts; empty means Helm only talks to it. */
+  program: string;
+  /** llama.cpp only: the .gguf model file, and an optional smaller draft model. */
+  modelFile: string;
+  draftFile: string;
+  /** llama.cpp only: the launch options, one line. */
+  args: string;
+  /** llama.cpp only: the graphics memory it takes (GB); null works it out from the model file. */
+  needGb: number | null;
 }
+
+/** What each kind is called on its card and its Add button. */
+export const KIND_LABEL: Record<ServerDraft['kind'], string> = { strata: 'Strata', ollama: 'Ollama', llamacpp: 'llama.cpp' };
+
+/** The launch options llama.cpp servers are usually started with, shown as the field's example. */
+export const LLAMA_ARGS_EXAMPLE = '-ngl 999 -fa on --jinja -c 131072 -ctk q8_0 -ctv q8_0 --reasoning-effort high';
 
 export function toDraft(s: ServerView): ServerDraft {
   return {
@@ -58,6 +73,11 @@ export function toDraft(s: ServerView): ServerDraft {
     folder: s.folder ?? '',
     preset: s.preset ?? '',
     chatCap: s.chatCap ?? null,
+    program: s.program ?? '',
+    modelFile: s.modelFile ?? '',
+    draftFile: s.draftFile ?? '',
+    args: s.args ?? '',
+    needGb: s.needGb ?? null,
   };
 }
 
@@ -65,10 +85,27 @@ let fresh = 0;
 /** A server the user is adding: no id until the host saves it, and no address (the host refuses anything but this machine). */
 export function newDraft(kind: ServerDraft['kind']): ServerDraft {
   fresh += 1;
-  return { key: `new-${fresh}`, id: '', name: kind === 'strata' ? 'Strata' : 'Ollama', kind, baseUrl: '', enabled: true, model: '', autoStart: true, folder: '', preset: '', chatCap: null };
+  return {
+    key: `new-${fresh}`,
+    id: '',
+    name: KIND_LABEL[kind],
+    kind,
+    baseUrl: '',
+    enabled: true,
+    model: '',
+    autoStart: true,
+    folder: '',
+    preset: '',
+    chatCap: null,
+    program: '',
+    modelFile: '',
+    draftFile: '',
+    args: '',
+    needGb: null,
+  };
 }
 
-const FIELDS = ['id', 'name', 'kind', 'baseUrl', 'enabled', 'model', 'autoStart', 'folder', 'preset', 'chatCap'] as const;
+const FIELDS = ['id', 'name', 'kind', 'baseUrl', 'enabled', 'model', 'autoStart', 'folder', 'preset', 'chatCap', 'program', 'modelFile', 'draftFile', 'args', 'needGb'] as const;
 
 /** Whether two lists would save the same servers (the cards' keys do not count). */
 export function sameDrafts(a: readonly ServerDraft[], b: readonly ServerDraft[]): boolean {
@@ -76,20 +113,48 @@ export function sameDrafts(a: readonly ServerDraft[], b: readonly ServerDraft[])
 }
 
 /** What `local_models_save` takes for the server list; it replaces the whole list. */
-export function savePayload(drafts: readonly ServerDraft[]): { id: string; name: string; kind: ServerDraft['kind']; baseUrl: string; enabled: boolean; model?: string; autoStart: boolean; folder?: string; preset?: string; chatCap?: number }[] {
-  return drafts.map((d) => ({
-    id: d.id,
-    name: d.name.trim(),
-    kind: d.kind,
-    baseUrl: d.baseUrl.trim(),
-    enabled: d.enabled,
-    autoStart: d.autoStart,
-    ...(d.kind === 'strata' && d.model.trim() ? { model: d.model.trim() } : {}),
-    ...(d.kind === 'strata' && d.folder.trim() ? { folder: d.folder.trim() } : {}),
-    ...(d.kind === 'strata' && d.preset.trim() ? { preset: d.preset.trim() } : {}),
-    ...(d.chatCap != null ? { chatCap: d.chatCap } : {}),
-  }));
+export function savePayload(drafts: readonly ServerDraft[]): {
+  id: string;
+  name: string;
+  kind: ServerDraft['kind'];
+  baseUrl: string;
+  enabled: boolean;
+  model?: string;
+  autoStart: boolean;
+  folder?: string;
+  preset?: string;
+  chatCap?: number;
+  program?: string;
+  modelFile?: string;
+  draftFile?: string;
+  args?: string;
+  needGb?: number;
+}[] {
+  return drafts.map((d) => {
+    const llama = d.kind === 'llamacpp';
+    const text = (on: boolean, field: 'model' | 'folder' | 'preset' | 'program' | 'modelFile' | 'draftFile' | 'args') => (on && d[field].trim() ? { [field]: d[field].trim() } : {});
+    return {
+      id: d.id,
+      name: d.name.trim(),
+      kind: d.kind,
+      baseUrl: d.baseUrl.trim(),
+      enabled: d.enabled,
+      autoStart: d.autoStart,
+      ...text(d.kind !== 'ollama', 'model'),
+      ...text(d.kind === 'strata', 'folder'),
+      ...text(d.kind === 'strata', 'preset'),
+      ...(d.chatCap != null ? { chatCap: d.chatCap } : {}),
+      ...text(llama, 'program'),
+      ...text(llama, 'modelFile'),
+      ...text(llama, 'draftFile'),
+      ...text(llama, 'args'),
+      ...(llama && d.needGb != null ? { needGb: d.needGb } : {}),
+    };
+  });
 }
+
+/** A full path on this computer: a drive path (C:\... or C:/...), or a path from / on Linux. */
+const fullPath = (p: string) => /^[a-z]:[\\/]/i.test(p) || p.startsWith('/');
 
 /**
  * A problem with a draft that can be seen without asking the host: no name, or an address that is
@@ -107,6 +172,17 @@ export function draftProblem(d: ServerDraft): string | null {
   }
   const here = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
   if (u.protocol !== 'http:' || !here) return 'A local model server must be on this machine and use plain http (127.0.0.1, localhost or ::1).';
+  if (d.kind === 'llamacpp') {
+    const program = d.program.trim();
+    const model = d.modelFile.trim();
+    const draft = d.draftFile.trim();
+    if (program && (!fullPath(program) || /\.(cmd|bat|ps1|vbs|js|sh)$/i.test(program))) return 'The program must be the full path of the server program, such as C:\\llama.cpp\\llama-server.exe (not a .cmd, .bat or script).';
+    if (program && !model) return 'Give the model file too: Helm starts the server with it.';
+    if (model && (!fullPath(model) || !/\.gguf$/i.test(model))) return 'The model file must be the full path of a .gguf file.';
+    if (draft && (!fullPath(draft) || !/\.gguf$/i.test(draft))) return 'The draft model file must be the full path of a .gguf file.';
+    if (d.args.length > 1000) return 'The launch options can be at most 1000 characters.';
+    if (d.needGb != null && (d.needGb < 1 || d.needGb > 256)) return 'The memory it needs must be from 1 to 256 GB.';
+  }
   return null;
 }
 

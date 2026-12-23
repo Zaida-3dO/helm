@@ -32,6 +32,26 @@ test('server drafts: what is refused before asking the host, what changed, and w
     { id: 's1', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, model: 'qwen', folder: 'D:/Strata', preset: 'Fast' },
     { id: '', name: 'Ollama', kind: 'ollama', baseUrl: 'http://localhost:9000', enabled: true, autoStart: false },
   ]);
+  // A llama.cpp server: its own fields round-trip and save only for it, trimmed; with no program it is a server Helm only talks to.
+  const llama = toDraft(view({ id: 'llama', name: 'Llama', kind: 'llamacpp', program: 'C:/llama/llama-server.exe', modelFile: 'C:/models/example-30b-q4_k_m.gguf', args: '-ngl 999', needGb: 24 }));
+  assert.deepEqual([llama.program, llama.modelFile, llama.draftFile, llama.args, llama.needGb], ['C:/llama/llama-server.exe', 'C:/models/example-30b-q4_k_m.gguf', '', '-ngl 999', 24]);
+  assert.equal(draftProblem(llama), null);
+  assert.equal(sameDrafts([llama], [{ ...llama, args: '-ngl 99' }]), false);
+  assert.deepEqual(savePayload([{ ...llama, model: ' example ', args: ' -ngl 999 ', draftFile: ' ', folder: 'ignored' }]), [
+    { id: 'llama', name: 'Llama', kind: 'llamacpp', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, model: 'example', program: 'C:/llama/llama-server.exe', modelFile: 'C:/models/example-30b-q4_k_m.gguf', args: '-ngl 999', needGb: 24 },
+  ]);
+  assert.deepEqual([newDraft('llamacpp').name, newDraft('llamacpp').program], ['llama.cpp', '']);
+  assert.equal(draftProblem({ ...llama, program: '', modelFile: '' }), null, 'no program: only talked to');
+  const llamaProblems: [Partial<typeof llama>, RegExp][] = [
+    [{ program: 'C:/llama/start.cmd' }, /program/],
+    [{ program: 'llama-server.exe' }, /program/],
+    [{ modelFile: '' }, /model file too/],
+    [{ modelFile: 'C:/models/a.bin' }, /model file must/],
+    [{ draftFile: 'models/d.gguf' }, /draft model file/],
+    [{ args: 'x'.repeat(1001) }, /1000/],
+    [{ needGb: 0 }, /1 to 256/],
+  ];
+  for (const [patch, want] of llamaProblems) assert.match(draftProblem({ ...llama, ...patch }) ?? '', want, JSON.stringify(patch));
   // What a card says about the server, and numbers kept inside their range.
   assert.deepEqual(reachText(view()), { text: 'Not checked yet', tone: 'idle' });
   assert.deepEqual(reachText(view({ reachable: true })), { text: 'Answering', tone: 'ok' });
@@ -56,9 +76,15 @@ test('the pane\'s flow against the dev host: opening asks no server, only Check 
   const { models } = await ops.refresh();
   assert.equal(models.length, fake.catalogue.local().length);
   const after = await ops.state();
-  assert.deepEqual(after.servers.map((s) => [s.id, s.reachable]), [['strata', true], ['ollama', true], ['office', false]]);
+  assert.deepEqual(after.servers.map((s) => [s.id, s.reachable]), [['strata', true], ['ollama', true], ['office', false], ['llama', false]]);
   assert.match(after.servers.find((s) => s.id === 'office')?.note ?? '', /Nothing answered/);
   assert.equal(models.find((m) => m.id === 'local/office/qwen3:30b-a3b')?.reachable, false);
+  // A llama.cpp server Helm starts is not running until a chat needs it: its model is offered as startable, not as gone.
+  assert.match(after.servers.find((s) => s.id === 'llama')?.note ?? '', /starts it when a chat needs it/);
+  assert.deepEqual(['reachable', 'startable'].map((k) => models.find((m) => m.id === 'local/llama/example-30b-q4_k_m')?.[k as 'reachable' | 'startable']), [false, true]);
+  // Its launch options may not set what Helm sets, nor download a model.
+  await assert.rejects(ops.saveServers(after.servers.map((s) => (s.id === 'llama' ? { ...toDraft(s), args: '-ngl 99 -hf user/repo' } : toDraft(s)))), /can't hold -hf/);
+  await assert.rejects(ops.saveServers(after.servers.map((s) => (s.id === 'llama' ? { ...toDraft(s), program: 'C:/llama/start.cmd' } : toDraft(s)))), /\.exe/);
 
   // A key goes in and only a flag comes out; forgetting clears it.
   const withKey = await ops.setKey('strata', 'fake-strata-key');

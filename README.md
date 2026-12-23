@@ -24,7 +24,7 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
   and pull requests, and report back, with a workflow that takes a plan through build, review and
   merge.
 - **Local models when you want them.** Run a chat on a model server on your own machine (Ollama,
-  Strata) and switch between it and Claude mid-conversation.
+  Strata, llama.cpp) and switch between it and Claude mid-conversation.
 - **Away from your desk, still in charge.** Reply from Telegram, talk to your agents by voice, and
   let Helm keep work moving while you are away.
 
@@ -87,8 +87,9 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 - An MCP client for your own servers, with per-server switches and a Google accounts block for
   Gmail.
 - Web search as a Helm tool, with your own Brave key.
-- Local model servers on your machine (Ollama, Strata): started on send, unloaded when idle, shown
-  in the model picker, and usable for background jobs such as titles.
+- Local model servers on your machine (Ollama, Strata, llama.cpp): started on send, unloaded when
+  idle, shown in the model picker, and usable for background jobs such as titles. A llama.cpp
+  server Helm starts itself is stopped only through the process it recorded starting.
 - Your editor's current selection, through a small VS Code extension.
 
 ### Running while you are away
