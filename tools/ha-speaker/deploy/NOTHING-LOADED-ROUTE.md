@@ -47,7 +47,7 @@ component. UNDO: put the old automation back and reload automations.
 `deploy/helm_light_dim.yaml` -> `H:\custom_sentences\en\helm_light_dim.yaml` (new folder), then run the
 action `conversation.reload` (Developer tools -> Actions). Undo: delete the file, run it again.
 
-## What to test (the live steps are Ope's: they change lights)
+## What to test (the live steps are the user's: they change lights)
 
 1. With Strata loaded (use it, or send it one request), say "Hey Jarvis, what time is it": answers as
    before. The Home Assistant log has a `helm_speaker timing` line; the stages file row carries
