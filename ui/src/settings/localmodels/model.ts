@@ -298,13 +298,16 @@ export function show(list: readonly string[], m: Pick<ModelNameView, 'id' | 'mod
   return list.filter((x) => ![m.model, m.id, m.alias ?? '', m.defaultName].some((n) => n && sameName(x, n)));
 }
 
-/** The places a chat starts from, in the order the page lists them, each with what an empty list does. */
-export const SOURCES: readonly { key: ChatSource; title: string; empty: string }[] = [
-  { key: 'app', title: 'In the app', empty: 'Empty: new chats open on the new-chat model from Settings > Runtime.' },
-  { key: 'telegram', title: 'Telegram', empty: 'Empty: the new-chat model from Settings > Runtime.' },
-  { key: 'speakers', title: 'Room speakers', empty: 'Empty: the new-chat model from Settings > Runtime.' },
-  { key: 'voice', title: 'Voice line', empty: 'Empty: Claude Sonnet, which answers speech quickly.' },
-  { key: 'schedules', title: 'Schedules', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+/**
+ * The places a chat starts from, in the order the page lists them, each with what an empty list
+ * does and the words that finish "Add a model …" for it.
+ */
+export const SOURCES: readonly { key: ChatSource; title: string; phrase: string; empty: string }[] = [
+  { key: 'app', title: 'In the app', phrase: 'for new app chats', empty: 'Empty: new chats open on the new-chat model from Settings > Runtime.' },
+  { key: 'telegram', title: 'Telegram', phrase: 'for Telegram', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+  { key: 'speakers', title: 'Room speakers', phrase: 'for room speakers', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+  { key: 'voice', title: 'Voice line', phrase: 'for the voice line', empty: 'Empty: Claude Sonnet, which answers speech quickly.' },
+  { key: 'schedules', title: 'Schedules', phrase: 'for schedules', empty: 'Empty: the new-chat model from Settings > Runtime.' },
 ];
 
 /** A change to one source's list: add a model at the end, move one a place, take one off, or set the effort one runs at. */

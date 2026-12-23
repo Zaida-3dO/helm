@@ -186,7 +186,7 @@ export function ImageGenPane() {
           data-testid="imagegen-args"
           className="imagegen-path"
           spellCheck={false}
-          placeholder="e.g. -s ComfyUI\main.py --windows-standalone-build"
+          placeholder="e.g. -s ComfyUI\main.py"
           value={args}
           onChange={(e) => setArgsDraft(e.target.value)}
           onBlur={saveArgs}
@@ -218,7 +218,7 @@ export function ImageGenPane() {
       <SettingRow
         testId="imagegen-need-row"
         title="Graphics memory needed (GB)"
-        description="A picture is refused, with the figures, while less than this is free to ComfyUI; nothing is ever unloaded for it. 0 skips the check."
+        description="A picture chat unloads the loaded local text model first; a picture is then refused, with the figures, while less than this is free to ComfyUI. 0 skips the check."
       >
         <TextInput
           aria-label="Graphics memory needed in GB"

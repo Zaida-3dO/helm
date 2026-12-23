@@ -309,22 +309,25 @@ test('pictures: image models are ordinary rows under their own heading, only for
   // Only a chat's own picker lists them; Settings → Runtime and the plain lists never do.
   assert.equal(modelRows(withImages, 'opus').some((r) => r.picture), false);
   assert.equal(catalogueChoices(withImages).some((c) => c.id.startsWith('image/')), false);
-  // A new chat: every image row choosable, marked "image only" with how ComfyUI stands, and naming
-  // the loaded text model it unloads while it runs. Image generation switched off points at Settings.
+  // A new chat: every image row choosable, marked "image only" with how ComfyUI stands on one short
+  // line, and its tooltip naming the loaded text model it unloads while it makes pictures. Image
+  // generation switched off points at Settings.
   const fresh = modelRows(withImages, 'opus', { pictures: true });
   const pics = fresh.filter((r) => r.group === 'Pictures');
+  const unloads = 'Unloads Qwen Flash while it makes pictures.';
   assert.deepEqual(
-    pics.map((r) => [r.id, r.detail, r.disabled, r.opensSettings ?? null]),
+    pics.map((r) => [r.id, r.detail, r.disabled, r.opensSettings ?? null, r.hint ?? null]),
     [
-      ['image/ming', 'Image only · ComfyUI running · unloads Qwen Flash while it runs', false, null],
-      ['image/sketch', 'Image only · starts ComfyUI when you use it · unloads Qwen Flash while it runs', false, null],
-      ['image/down', 'Image only · ComfyUI not running · unloads Qwen Flash while it runs', false, null],
-      ['image/off', 'Image only · turn it on in Settings', false, 'imagegen'],
+      ['image/ming', 'Image only · ComfyUI running', false, null, unloads],
+      ['image/sketch', 'Image only · starts ComfyUI', false, null, unloads],
+      ['image/down', 'Image only · ComfyUI not running', false, null, unloads],
+      ['image/off', 'Image only · turn it on in Settings', false, 'imagegen', 'Turn on image generation in Settings → Image generation'],
     ],
   );
   assert.equal(loadedLocalName(withImages), 'Qwen Flash');
   // Nothing loaded: no unload hint.
-  assert.equal(modelRows({ ...withImages, local: [] }, 'opus', { pictures: true }).find((r) => r.id === 'image/ming')!.detail, 'Image only · ComfyUI running');
+  const idle = modelRows({ ...withImages, local: [] }, 'opus', { pictures: true }).find((r) => r.id === 'image/ming')!;
+  assert.deepEqual([idle.detail, idle.hint], ['Image only · ComfyUI running', undefined]);
   // A text chat that has started: the image rows are greyed, with the reason in view and in the tooltip.
   const started = modelRows(withImages, 'opus', { pictures: true, started: true }).filter((r) => r.picture);
   assert.deepEqual([...new Set(started.map((r) => [r.disabled, r.detail].join(' | ')))], ['true | Image only · only in a new chat']);

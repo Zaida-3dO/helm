@@ -193,7 +193,7 @@ function offRow(s: OffServer): ModelRow {
 /** How ComfyUI stands for an image model, in a few words. */
 const IMAGE_STATUS: Record<ImageModelInfo['status'], string> = {
   running: 'ComfyUI running',
-  startable: 'starts ComfyUI when you use it',
+  startable: 'starts ComfyUI',
   stopped: 'ComfyUI not running',
   off: 'turn it on in Settings',
 };
@@ -203,26 +203,22 @@ export const PICTURES_NEW_CHAT_HINT = 'A chat that has started on a text model c
 
 /**
  * An image model's row: an ordinary row under Pictures, marked "image only" with how ComfyUI
- * stands. While a local text model is loaded the row says that model is unloaded while pictures
- * are made, since both cannot share the graphics card. A text chat that has started cannot become
- * a picture chat: its rows are greyed with the reason in view.
+ * stands, on one short line. While a local text model is loaded the row's tooltip says that model
+ * is unloaded while pictures are made, since both cannot share the graphics card. A text chat that
+ * has started cannot become a picture chat: its rows are greyed with the reason in view.
  */
 function imageRow(m: ImageModelInfo, loadedText: string | null, locked: boolean): ModelRow {
-  const parts = ['Image only'];
-  if (locked) parts.push('only in a new chat');
-  else {
-    parts.push(IMAGE_STATUS[m.status] ?? m.status);
-    if (loadedText && m.status !== 'off') parts.push(`unloads ${loadedText} while it runs`);
-  }
+  const status = locked ? 'only in a new chat' : (IMAGE_STATUS[m.status] ?? m.status);
   const off = !locked && m.status === 'off';
+  const unloads = !locked && !off && loadedText ? `Unloads ${loadedText} while it makes pictures.` : undefined;
   return {
     id: m.id,
     title: m.name,
     name: m.name,
-    detail: parts.join(' · '),
+    detail: `Image only · ${status}`,
     ready: !locked && m.status === 'running',
     disabled: locked,
-    hint: locked ? PICTURES_NEW_CHAT_HINT : off ? 'Turn on image generation in Settings → Image generation' : undefined,
+    hint: locked ? PICTURES_NEW_CHAT_HINT : off ? 'Turn on image generation in Settings → Image generation' : unloads,
     group: 'Pictures',
     opensSettings: off ? 'imagegen' : undefined,
     search: `${m.id} pictures image`,

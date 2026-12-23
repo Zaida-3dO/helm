@@ -6,7 +6,8 @@
 //
 // The list reads at a glance: three sections (Claude, Local, Pictures), one row per model with its
 // friendly name (the user's alias or the default short name) and one short status (loaded, starts
-// when you use it, not running, ComfyUI running). Under the list sit only the effort row, one
+// when you use it, not running, ComfyUI running). A picture chat has no effort, so its heading
+// says only "Model". Under the list sit only the effort row, one
 // folded "Replies" line (the chat's reply length, which applies when its agent next starts) and,
 // in a chat, "Set as default for new chats"; the local servers' last answer with Check servers and
 // the key list share one small line at the foot. Settings → Runtime uses the same picker for the
@@ -452,7 +453,7 @@ function ModelEffortPicker({
           value={model}
           options={options}
           label="Model"
-          heading="Model and effort"
+          heading={picture ? 'Model' : 'Model and effort'}
           searchable
           searchPlaceholder="Find a model…"
           className="model-picker-pop"

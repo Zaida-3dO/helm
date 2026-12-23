@@ -1094,23 +1094,26 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
               </span>
             ))}
             {offBy === null && <MicButton editor={editor} onLiveText={setLiveText} />}
-            <Button
-              variant="icon"
-              className="composer-attach"
-              label="Attach files or folders"
-              title={full ? 'A message can carry at most 20 attachments' : 'Attach files or folders · up to 20, including images'}
-              disabled={full}
-              aria-haspopup="menu"
-              aria-expanded={attachMenu !== null}
-              data-testid="attach-files"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setAttachMenu({ x: r.left, y: r.top - ATTACH_MENU_HEIGHT });
-              }}
-            >
-              <IconAttach size={16} />
-            </Button>
-            {attachMenu && (
+            {/* A picture chat sends its words alone to the image model: nothing to attach. */}
+            {!picture && (
+              <Button
+                variant="icon"
+                className="composer-attach"
+                label="Attach files or folders"
+                title={full ? 'A message can carry at most 20 attachments' : 'Attach files or folders · up to 20, including images'}
+                disabled={full}
+                aria-haspopup="menu"
+                aria-expanded={attachMenu !== null}
+                data-testid="attach-files"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setAttachMenu({ x: r.left, y: r.top - ATTACH_MENU_HEIGHT });
+                }}
+              >
+                <IconAttach size={16} />
+              </Button>
+            )}
+            {attachMenu && !picture && (
               <ContextMenu
                 x={attachMenu.x}
                 y={attachMenu.y}

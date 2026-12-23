@@ -204,7 +204,7 @@ export function LocalModelsPane() {
   const sources = s?.sourceModels;
   const sourceMax = s?.sourceMax ?? 4;
   const named = s?.modelNames ?? [];
-  // Every save sends all five lists: the host empties any source a save leaves out.
+  // Every save sends all five lists, so what the page shows is exactly what is saved.
   const editSource = (key: ChatSource, edit: SourceEdit) => s && void saveSettings({ sourceModels: withSource(sources, key, sourceEdit(sources?.[key] ?? [], edit, sourceMax)) });
   return (
     <div className="lm-pane" data-testid="settings-localmodels">
@@ -212,15 +212,30 @@ export function LocalModelsPane() {
         <h3>Models for new chats</h3>
         <p className="lm-help">
           A new chat opens on the first model of its list already loaded on the graphics card, else the first that is installed or that Helm can start, at the effort beside it; checking never starts a server or loads a model. Telegram, speakers, voice and schedules
-          use their list where their own settings name no model. An empty list keeps the behaviour without one, said under each.
+          use their list where their own settings name no model. Each lists up to {sourceMax}, tried in order; an empty list keeps the behaviour without one, said beside it.
         </p>
         {SOURCES.map((src) => {
           const list = sources?.[src.key] ?? [];
           const choices = sourceOptions(claude, named, list);
+          const roomy = list.length < sourceMax;
+          const note = list.length === 0 ? src.empty : roomy && choices.length === 0 ? 'No other models listed yet: use Check servers.' : undefined;
           return (
             <div key={src.key} className="lm-source" data-testid={`localmodels-source-${src.key}`}>
-              <h4>{src.title}</h4>
-              {list.length === 0 && <p className="lm-help">{src.empty}</p>}
+              <SettingRow title={src.title} description={note}>
+                {roomy && (
+                  <Picker
+                    settings
+                    searchable
+                    label={`Add a model ${src.phrase}`}
+                    testId="localmodels-source-add"
+                    value={null}
+                    placeholder="Pick a model"
+                    options={choices}
+                    disabled={!s || busy || choices.length === 0}
+                    onChange={(v: string) => v && editSource(src.key, { add: v })}
+                  />
+                )}
+              </SettingRow>
               {list.map((e, i) => {
                 const label = sourceLabel(e.model, claude, named);
                 return (
@@ -240,27 +255,12 @@ export function LocalModelsPane() {
                     <Button variant="text" aria-label={`Move ${label.title} down`} disabled={!s || busy || i === list.length - 1} onClick={() => editSource(src.key, { down: e.model })}>
                       Down
                     </Button>
-                    <Button variant="text" danger aria-label={`Take ${label.title} off the ${src.title} list`} disabled={!s || busy} onClick={() => editSource(src.key, { remove: e.model })}>
+                    <Button variant="text" danger aria-label={`Take ${label.title} off the list ${src.phrase}`} disabled={!s || busy} onClick={() => editSource(src.key, { remove: e.model })}>
                       Remove
                     </Button>
                   </SettingRow>
                 );
               })}
-              {list.length < sourceMax && (
-                <SettingRow title="Add a model" description={choices.length === 0 ? 'No other models listed yet: use Check servers.' : `Up to ${sourceMax} models, in the order they are tried.`}>
-                  <Picker
-                    settings
-                    searchable
-                    label={`Add a model for ${src.title}`}
-                    testId="localmodels-source-add"
-                    value={null}
-                    placeholder="Pick a model"
-                    options={choices}
-                    disabled={!s || busy || choices.length === 0}
-                    onChange={(v: string) => v && editSource(src.key, { add: v })}
-                  />
-                </SettingRow>
-              )}
             </div>
           );
         })}
