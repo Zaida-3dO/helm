@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! { enabled, baseUrl, outputFolder, needGb, freeAfter, defaultModel,
-//!   models: [{id, name, workflow, steps?}] }
+//!   models: [{id, name, workflow, steps?}], program, args }
 //! ```
 
 use helm_platform::private::PrivateRoots;
@@ -26,8 +26,9 @@ pub const MAX_STEPS: u32 = 60;
 const MAX_NAME: usize = 40;
 const MAX_ID: usize = 32;
 const MAX_PATH: usize = 1_024;
+pub const MAX_ARGS: usize = 1_000;
 
-const FIELDS: [&str; 7] = [
+const FIELDS: [&str; 9] = [
     "enabled",
     "baseUrl",
     "outputFolder",
@@ -35,6 +36,8 @@ const FIELDS: [&str; 7] = [
     "freeAfter",
     "defaultModel",
     "models",
+    "program",
+    "args",
 ];
 
 /// One image model: a ComfyUI workflow with a name.
@@ -63,6 +66,11 @@ pub struct Settings {
     pub free_after: bool,
     pub default_model: String,
     pub models: Vec<Model>,
+    /// The full path of the program that runs ComfyUI's server, which Helm starts itself when a
+    /// picture chat needs it and ComfyUI does not answer. Empty: Helm never starts it.
+    pub program: String,
+    /// The words the program is started with, on one line, passed as given. Empty: none.
+    pub args: String,
 }
 
 impl Default for Settings {
@@ -75,6 +83,8 @@ impl Default for Settings {
             free_after: true,
             default_model: BUILTIN_ID.to_owned(),
             models: vec![builtin_model()],
+            program: String::new(),
+            args: String::new(),
         }
     }
 }
@@ -211,6 +221,12 @@ pub fn lenient(v: &Value) -> Settings {
     if !s.models.iter().any(|m| m.id == s.default_model) {
         s.default_model = s.models[0].id.clone();
     }
+    if let Some(p) = v["program"].as_str().and_then(|p| check_program(p).ok()) {
+        s.program = p;
+    }
+    if let Some(a) = v["args"].as_str().and_then(|a| check_args(a).ok()) {
+        s.args = a;
+    }
     s
 }
 
@@ -297,6 +313,22 @@ pub fn parse_strict(v: &Value, private: &[PathBuf]) -> Result<Settings, String> 
             ));
         }
     };
+    let program = match o.get("program") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(p)) => check_program(p)?,
+        Some(_) => {
+            return Err("program is text: the full path of ComfyUI's program, or empty.".to_owned())
+        }
+    };
+    let args = match o.get("args") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(a)) => check_args(a)?,
+        Some(_) => {
+            return Err(
+                "args is text: the words ComfyUI's program starts with, on one line.".to_owned(),
+            )
+        }
+    };
     Ok(Settings {
         enabled,
         base_url,
@@ -305,7 +337,46 @@ pub fn parse_strict(v: &Value, private: &[PathBuf]) -> Result<Settings, String> 
         free_after,
         default_model,
         models,
+        program,
+        args,
     })
+}
+
+// ---- the program Helm may start ---------------------------------------------------------------
+
+/// The program as stored (trimmed; empty for none), or why it is refused. The same rule as a
+/// llama.cpp server's program: a full path to a real program on this machine, never a command
+/// file or script (those would run through a shell), and on Windows an `.exe`.
+pub fn check_program(raw: &str) -> Result<String, String> {
+    let p = raw.trim();
+    if p.is_empty() {
+        return Ok(String::new());
+    }
+    if helm_localmodels::settings::program_ok(p) {
+        return Ok(p.to_owned());
+    }
+    Err(if cfg!(windows) {
+        "program must be a full path to ComfyUI's .exe on this machine, like C:\\ComfyUI\\python_embeded\\python.exe (not a .cmd, .bat or script), or empty.".to_owned()
+    } else {
+        "program must be a full path to ComfyUI's program on this machine (not a script), or empty."
+            .to_owned()
+    })
+}
+
+/// The start-up words as stored (trimmed), or why they are refused: one line, no hidden
+/// characters, every double quote closed.
+pub fn check_args(raw: &str) -> Result<String, String> {
+    let a = raw.trim();
+    if a.chars().count() > MAX_ARGS
+        || a.chars()
+            .any(|c| c.is_control() || helm_core::hidden::is_hidden_char(c))
+    {
+        return Err(format!(
+            "args is one line of at most {MAX_ARGS} characters with no hidden ones."
+        ));
+    }
+    helm_localmodels::llama::split_args(a).map_err(|e| format!("args: {e}."))?;
+    Ok(a.to_owned())
 }
 
 fn check_models(v: &Value) -> Result<Vec<Model>, String> {

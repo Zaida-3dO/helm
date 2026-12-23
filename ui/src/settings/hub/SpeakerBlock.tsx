@@ -50,13 +50,13 @@ function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
 
-/** What a blank model means for a new chat: the routine model, else the app default. */
-const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, the same model as any other new chat' };
+/** What a blank model means for a new chat: the speakers' list in Settings > Local models, else the app default. */
+const LIST_CHOICE: Choice = { value: '', title: 'From the list', subtitle: 'The room speakers list in Settings > Local models; with an empty list, the same model as any other new chat' };
 /** What a blank quick-lane model means: quick turns open like deep ones. */
 const LIKE_DEEP_CHOICE: Choice = { value: '', title: 'Like deep turns', subtitle: 'Quick turns open on the model above' };
 
 /** The blank choice first, then the model list; a saved model the list lacks still shows. */
-function modelChoices(models: ModelChoice[], saved: string, blank: Choice = ROUTINE_CHOICE): Choice[] {
+function modelChoices(models: ModelChoice[], saved: string, blank: Choice = LIST_CHOICE): Choice[] {
   const out: Choice[] = [blank];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
@@ -207,7 +207,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && (
         <SettingRow
           title="Model for new speaker chats"
-          description="The model a new room-speaker chat opens with. A small local one answers quickest, which is what a spoken answer needs. Routine model opens it on the routine-work model from Settings > Local models, or without one on the same model as any other new chat."
+          description="The model a new room-speaker chat opens with. A small local one answers quickest, which is what a spoken answer needs. From the list opens it on the room speakers list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on the same model as any other new chat."
         >
           <Picker
             settings

@@ -3032,15 +3032,16 @@ fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
 }
 
 /// A saved local model whose server is set up but switched off, or that its server no longer
-/// lists, is left out when a new Telegram chat opens, so the chat answers on the routine model or
-/// the app default instead of refusing every turn. With no usable saved model, the routine model
-/// is picked before the chat is made and passed as its model.
+/// lists, is left out when a new Telegram chat opens, so the chat answers on the model the
+/// telegram list picks or the app default instead of refusing every turn. With a saved model left
+/// out, the pick is made before the create (so no server is read under the app's lock) and named
+/// as the model; the create names the source as well.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_asked_for() {
+async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_named() {
     struct Local {
         available: bool,
         missing: bool,
-        routine: Vec<String>,
+        telegram: Vec<String>,
     }
     impl helm_chats::local::LocalModels for Local {
         fn knows(&self, _: &str) -> bool {
@@ -3052,11 +3053,22 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
         fn missing(&self, _: &str, _: &str) -> bool {
             self.missing
         }
-        fn routine_list(&self) -> Vec<String> {
-            self.routine.clone()
+        fn source_list(&self, source: helm_chats::types::ChatSource) -> Vec<String> {
+            match source {
+                helm_chats::types::ChatSource::Telegram => self.telegram.clone(),
+                _ => Vec::new(),
+            }
         }
-        fn routine_model(&self) -> Option<String> {
-            self.routine.first().cloned()
+        fn source_pick(
+            &self,
+            source: helm_chats::types::ChatSource,
+        ) -> Option<(String, Option<String>)> {
+            match source {
+                helm_chats::types::ChatSource::Telegram => {
+                    self.telegram.first().map(|m| (m.clone(), None))
+                }
+                _ => None,
+            }
         }
         fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
@@ -3073,7 +3085,7 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
             vec![]
         }
     }
-    // (the server: available, model missing, routine list; the note, if one; the model asked for)
+    // (the server: available, model missing, telegram list; the note, if one; the model asked for)
     type Row<'a> = (bool, bool, Vec<String>, Option<&'a str>, Option<&'a str>);
     let rows: Vec<Row> = vec![
         (
@@ -3087,17 +3099,17 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
             true,
             true,
             vec!["local/strata/everyday".into()],
-            Some("so this chat opened on the routine model or the app default"),
+            Some("so this chat opened on the listed model or the app default"),
             Some("local/strata/everyday"),
         ),
         (true, false, vec![], None, Some("local/strata/some-model")),
     ];
-    for (available, missing, routine, note, want) in rows {
+    for (available, missing, telegram, note, want) in rows {
         let e = env();
         e.ctx.rt.set_local_models(Arc::new(Local {
             available,
             missing,
-            routine,
+            telegram,
         }));
         let ctx = Ctx {
             new_chat_model: Some("local/strata/some-model".to_owned()),
@@ -3123,8 +3135,84 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
         assert_eq!(creates.len(), 1, "{calls:?}");
         assert_eq!(creates[0]["model"].as_str(), want, "{}", creates[0]);
         assert_eq!(creates[0]["effort"].as_str(), Some("high"));
-        // The routine pick was made before `chat_create`, outside its write lock.
-        assert!(creates[0].get("routine").is_none(), "{}", creates[0]);
+        assert_eq!(
+            creates[0]["source"].as_str(),
+            Some("telegram"),
+            "{}",
+            creates[0]
+        );
+    }
+}
+
+/// An ongoing Telegram chat follows the Telegram list only when it opened from it: with a model
+/// saved for Telegram chats the chat keeps its model across messages, and with none saved the next
+/// message moves it onto the list's pick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
+    struct Listed;
+    impl helm_chats::local::LocalModels for Listed {
+        fn knows(&self, _: &str) -> bool {
+            true
+        }
+        fn source_pick(
+            &self,
+            source: helm_chats::types::ChatSource,
+        ) -> Option<(String, Option<String>)> {
+            (source == helm_chats::types::ChatSource::Telegram)
+                .then(|| ("local/strata/everyday".to_owned(), None))
+        }
+        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+            Err("off".into())
+        }
+        fn prepare(
+            &self,
+            _: &helm_chats::local::LocalTurn,
+            _: &dyn Fn(&str),
+        ) -> Result<String, String> {
+            Err("off".into())
+        }
+        fn finished(&self, _: &str, _: &str, _: &str) {}
+        fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
+            vec![]
+        }
+    }
+    // (the model saved for Telegram chats; where the chat is after its second message)
+    for (saved, want) in [(Some("opus"), "/opus"), (None, "strata/everyday")] {
+        let e = env();
+        e.ctx.rt.set_local_models(Arc::new(Listed));
+        let ctx = Ctx {
+            new_chat_model: saved.map(str::to_owned),
+            ..e.ctx.clone()
+        };
+        let Placed::Sent { chat, .. } = place_async(&ctx, msg("hub-a", "hello")).await.unwrap()
+        else {
+            panic!("the first message opens a chat");
+        };
+        // The recorder makes the chat with no model: put it on Claude, as a saved model would.
+        e.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET provider = NULL, model = 'opus' WHERE id = ?1",
+                [&chat],
+            )
+        })
+        .unwrap();
+        let second = place_async(&ctx, msg("hub-b", "still there?"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&second, Placed::Sent { chat: c, .. } if *c == chat),
+            "{second:?}"
+        );
+        let on: String =
+            e.db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COALESCE(provider, '') || '/' || model FROM chats WHERE id = ?1",
+                    [&chat],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(on, want, "saved {saved:?}");
     }
 }
 
@@ -3579,7 +3667,7 @@ async fn voice_turns_enter_one_chat_with_origin_voice_its_mode_note_and_a_new_ch
     assert_eq!(
         last["model"],
         crate::voice::FALLBACK_MODEL,
-        "blank model and no routine list: the voice line's quick Claude model, {last}"
+        "blank model and no voice list: the voice line's quick Claude model, {last}"
     );
     assert_eq!(last["effort"], "high");
 }
@@ -4947,7 +5035,7 @@ async fn a_quick_voice_turn_opens_its_own_chat_on_the_quick_model_beside_the_dee
     assert_eq!(deep_tag.chat_id, deep);
     assert_eq!(quick_tag.chat_id, quick);
 
-    // The quick chat opened on the quick model; the deep one, its model blank and no routine list
+    // The quick chat opened on the quick model; the deep one, its model blank and no voice list
     // set, on the voice line's quick Claude model.
     let calls = e.ops.calls.lock().unwrap().clone();
     let creates: Vec<&serde_json::Value> = calls

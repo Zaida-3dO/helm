@@ -10,6 +10,8 @@ import { lockSentence } from '../../gpu/model.ts';
 import { useShell } from '../../shell/context.ts';
 import { primeLocalLabels } from '../../state/modelNames.ts';
 import { Button, Checkbox, Picker, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
+import { effortLabel, FALLBACK_EFFORTS, shortName, thinkingLabel } from '../../composer/modelEffort.ts';
+import type { ModelCatalogue } from '../../api/types.ts';
 import { localModelsOps, type SettingsPatch } from './api.ts';
 import {
   clampTo,
@@ -26,9 +28,11 @@ import {
   parseNames,
   rangeText,
   reachText,
-  routineEdit,
-  routineLabel,
-  routineOptions,
+  sourceEdit,
+  sourceLabel,
+  sourceOptions,
+  SOURCES,
+  withSource,
   sameDrafts,
   show,
   stepUpOptions,
@@ -38,7 +42,9 @@ import {
   type LocalModelsState,
   type ModelNameView,
   type Range,
-  type RoutineEdit,
+  type ChatSource,
+  type ClaudeChoice,
+  type SourceEdit,
   type ServerDraft,
   type TestResult,
   type ToolsSetup,
@@ -48,6 +54,12 @@ import './localmodels.css';
 
 /** The llama.cpp fields whose problem is said under the field itself (they show while Helm starts the server). */
 const LLAMA_FIELDS: readonly DraftField[] = ['program', 'modelFile', 'draftFile', 'args', 'needGb'];
+
+/** The effort a list entry runs at: the model's own default, or one of the five. A local model's
+ * stops set how much it thinks. */
+function effortChoices(local: boolean): { value: string; title: string }[] {
+  return [{ value: '', title: 'Default effort' }, ...FALLBACK_EFFORTS.map((e) => ({ value: e, title: local ? thinkingLabel(e) : effortLabel(e) }))];
+}
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -66,6 +78,18 @@ export function LocalModelsPane() {
   /** Why the host refused the last Save servers, said beside the button. */
   const [saveError, setSaveError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Claude's models, which the per-source lists offer beside the local ones. */
+  const [claude, setClaude] = useState<ClaudeChoice[]>([]);
+  useEffect(() => {
+    let live = true;
+    shell
+      .api<ModelCatalogue>('model_catalogue', { harness: 'claude' })
+      .then((c) => live && setClaude(c.models.map((m) => ({ id: m.id, name: shortName(m.name) }))))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [shell]);
   const [gamesText, setGamesText] = useState<string | null>(null);
   const [hiddenDraft, setHiddenDraft] = useState<string | null>(null);
   const lock = useLockView();
@@ -177,49 +201,69 @@ export function LocalModelsPane() {
   const remove = (key: string) => setDrafts((list) => list.filter((d) => d.key !== key));
 
   const s = state;
-  const routine = s?.routine ?? [];
-  const routineMax = s?.routineMax ?? 4;
-  const editRoutine = (edit: RoutineEdit) => s && void saveSettings({ routine: routineEdit(routine, edit, routineMax) });
-  const routineChoices = routineOptions(s?.modelNames ?? [], routine);
+  const sources = s?.sourceModels;
+  const sourceMax = s?.sourceMax ?? 4;
+  const named = s?.modelNames ?? [];
+  // Every save sends all five lists, so what the page shows is exactly what is saved.
+  const editSource = (key: ChatSource, edit: SourceEdit) => s && void saveSettings({ sourceModels: withSource(sources, key, sourceEdit(sources?.[key] ?? [], edit, sourceMax)) });
   return (
     <div className="lm-pane" data-testid="settings-localmodels">
-      <section className="lm-section" data-testid="localmodels-routine">
-        <h3>Routine work</h3>
+      <section className="lm-section" data-testid="localmodels-sources">
+        <h3>Models for new chats</h3>
         <p className="lm-help">
-          Schedules, Telegram, voice and room-speaker chats open on the first of these that is already loaded on the graphics card, else the first that is installed. Checking which one is loaded never starts a server or loads a model. Coding chats keep the new-chat model from Settings &gt;
-          Runtime. Empty: they use that model too.
+          A new chat opens on the first model of its list already loaded on the graphics card, else the first that is installed or that Helm can start, at the effort beside it; checking never starts a server or loads a model. Telegram, speakers, voice and schedules
+          use their list where their own settings name no model. Each lists up to {sourceMax}, tried in order; an empty list keeps the behaviour without one, said beside it.
         </p>
-        {routine.length === 0 && <p className="lm-help">No routine models yet.</p>}
-        {routine.map((id, i) => {
-          const label = routineLabel(id, s?.modelNames ?? []);
+        {SOURCES.map((src) => {
+          const list = sources?.[src.key] ?? [];
+          const choices = sourceOptions(claude, named, list);
+          const roomy = list.length < sourceMax;
+          const note = list.length === 0 ? src.empty : roomy && choices.length === 0 ? 'No other models listed yet: use Check servers.' : undefined;
           return (
-            <SettingRow key={id} testId="localmodels-routine-row" title={`${i + 1}. ${label.title}`} description={label.description}>
-              <Button variant="text" aria-label={`Move ${label.title} up`} disabled={!s || busy || i === 0} onClick={() => editRoutine({ up: id })}>
-                Up
-              </Button>
-              <Button variant="text" aria-label={`Move ${label.title} down`} disabled={!s || busy || i === routine.length - 1} onClick={() => editRoutine({ down: id })}>
-                Down
-              </Button>
-              <Button variant="text" danger aria-label={`Take ${label.title} off the list`} disabled={!s || busy} onClick={() => editRoutine({ remove: id })}>
-                Remove
-              </Button>
-            </SettingRow>
+            <div key={src.key} className="lm-source" data-testid={`localmodels-source-${src.key}`}>
+              <SettingRow title={src.title} description={note}>
+                {roomy && (
+                  <Picker
+                    settings
+                    searchable
+                    label={`Add a model ${src.phrase}`}
+                    testId="localmodels-source-add"
+                    value={null}
+                    placeholder="Pick a model"
+                    options={choices}
+                    disabled={!s || busy || choices.length === 0}
+                    onChange={(v: string) => v && editSource(src.key, { add: v })}
+                  />
+                )}
+              </SettingRow>
+              {list.map((e, i) => {
+                const label = sourceLabel(e.model, claude, named);
+                return (
+                  <SettingRow key={e.model} testId="localmodels-source-row" title={`${i + 1}. ${label.title}`} description={label.description}>
+                    <Picker
+                      settings
+                      label={`Effort for ${label.title}`}
+                      testId="localmodels-source-effort"
+                      value={e.effort ?? ''}
+                      options={effortChoices(e.model.startsWith('local/'))}
+                      disabled={!s || busy}
+                      onChange={(v: string) => editSource(src.key, { effort: e.model, to: v || null })}
+                    />
+                    <Button variant="text" aria-label={`Move ${label.title} up`} disabled={!s || busy || i === 0} onClick={() => editSource(src.key, { up: e.model })}>
+                      Up
+                    </Button>
+                    <Button variant="text" aria-label={`Move ${label.title} down`} disabled={!s || busy || i === list.length - 1} onClick={() => editSource(src.key, { down: e.model })}>
+                      Down
+                    </Button>
+                    <Button variant="text" danger aria-label={`Take ${label.title} off the list ${src.phrase}`} disabled={!s || busy} onClick={() => editSource(src.key, { remove: e.model })}>
+                      Remove
+                    </Button>
+                  </SettingRow>
+                );
+              })}
+            </div>
           );
         })}
-        {routine.length < routineMax && (
-          <SettingRow title="Add a model" description={routineChoices.length === 0 ? 'No other models listed yet: use Check servers.' : `Up to ${routineMax} models, in the order they are tried.`}>
-            <Picker
-              settings
-              label="Add a routine model"
-              testId="localmodels-routine-add"
-              value={null}
-              placeholder="Pick a model"
-              options={routineChoices}
-              disabled={!s || busy || routineChoices.length === 0}
-              onChange={(v: string) => v && editRoutine({ add: v })}
-            />
-          </SettingRow>
-        )}
       </section>
 
       <section className="lm-section">

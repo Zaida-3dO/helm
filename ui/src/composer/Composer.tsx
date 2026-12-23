@@ -21,7 +21,8 @@ import { ContextStatus, ContextStatusRemote } from './ContextStatus.tsx';
 import { useShell } from '../shell/context.ts';
 import { addRef, dropLandsIn, parseFileDrop, pathName, roomLeft, type AttachedRef } from './refs.ts';
 import { ModelPicker } from './ModelPicker.tsx';
-import { isLocalModel } from './modelEffort.ts';
+import { isLocalModel, isPictureModel } from './modelEffort.ts';
+import { useModelDisplayName } from '../state/modelNames.ts';
 import { PermissionChip } from './PermissionChip.tsx';
 import { bytesToBase64, hasSendContent, isAnimated, refusal, unstagedOnly, type Attached } from './attachments.ts';
 import { deviceOps } from '../devices/api.ts';
@@ -157,8 +158,12 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // Send waits while Claude Code cannot be found, while the app is still checking for it at
   // start-up, and while the agent starts with nothing in flight.
   const runtime = useRuntimeCheck();
-  // A note from a chat that the card is in use: a send to a local model would reload it, so it is asked once.
-  const gpuHold = useGpuHold(isLocalModel(chat.model) && !remote);
+  // A picture chat makes a picture from each message: no agent, so no permission mode or fast mode.
+  const picture = isPictureModel(chat.model);
+  const modelName = useModelDisplayName(shell.api, shell.bus, chat.model, remote?.deviceUid ?? null);
+  // A note from a chat that the card is in use: a send to a local model would reload it (and one to
+  // a picture chat would put ComfyUI on the card), so it is asked once.
+  const gpuHold = useGpuHold((isLocalModel(chat.model) || picture) && !remote, { name: modelName, picture });
   const checking = !runtime.checked;
   const starting = chat.status === 'starting' && pending.length === 0;
   // An archived chat cannot be sent to; restoring it (the banner above the box) is the way back.
@@ -1049,7 +1054,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={chat.id}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (busy ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (busy ? 'Steer the running task…' : picture ? 'Describe the picture…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
           editable={!chat.archived}
           onChange={onChange}
           onKey={onKey}
@@ -1074,8 +1079,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <div className="composer-bar">
           <div className="composer-selects">
             <ModelPicker chat={chat} ops={ops} loading={checking} deviceUid={remote?.deviceUid} />
-            <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />
-            <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />
+            {!picture && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
+            {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
             {toolbarStart.map((a) => (
               <span key={a.id} className="composer-accessory" data-accessory={a.id}>
                 {a.render(actx)}
@@ -1089,23 +1094,26 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
               </span>
             ))}
             {offBy === null && <MicButton editor={editor} onLiveText={setLiveText} />}
-            <Button
-              variant="icon"
-              className="composer-attach"
-              label="Attach files or folders"
-              title={full ? 'A message can carry at most 20 attachments' : 'Attach files or folders · up to 20, including images'}
-              disabled={full}
-              aria-haspopup="menu"
-              aria-expanded={attachMenu !== null}
-              data-testid="attach-files"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                setAttachMenu({ x: r.left, y: r.top - ATTACH_MENU_HEIGHT });
-              }}
-            >
-              <IconAttach size={16} />
-            </Button>
-            {attachMenu && (
+            {/* A picture chat sends its words alone to the image model: nothing to attach. */}
+            {!picture && (
+              <Button
+                variant="icon"
+                className="composer-attach"
+                label="Attach files or folders"
+                title={full ? 'A message can carry at most 20 attachments' : 'Attach files or folders · up to 20, including images'}
+                disabled={full}
+                aria-haspopup="menu"
+                aria-expanded={attachMenu !== null}
+                data-testid="attach-files"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setAttachMenu({ x: r.left, y: r.top - ATTACH_MENU_HEIGHT });
+                }}
+              >
+                <IconAttach size={16} />
+              </Button>
+            )}
+            {attachMenu && !picture && (
               <ContextMenu
                 x={attachMenu.x}
                 y={attachMenu.y}

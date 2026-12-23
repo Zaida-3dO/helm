@@ -7,6 +7,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { panelOps } from '../../api/panel.ts';
 import { composerApi, registerComposerAccessory, registerSendContributor } from '../../composer/slots.ts';
 import { Button, useBinding } from '../../ui/index.ts';
+import { isPictureModelId } from '../../state/localModel.ts';
 import { panelStore } from '../registry.ts';
 import { numbered } from './numbered.ts';
 import { contextOn, currentItem, itemLabel, pendingComments, setComments } from './store.ts';
@@ -104,7 +105,8 @@ function ReviewTray({ chatId }: { chatId: string }) {
   );
 }
 
-registerComposerAccessory({ id: 'panel-context', placement: 'toolbar', render: (ctx) => <EyeToggle chatId={ctx.chat.id} /> });
+// A picture chat sends its words alone to the image model, so it offers no eye.
+registerComposerAccessory({ id: 'panel-context', placement: 'toolbar', render: (ctx) => (isPictureModelId(ctx.chat.model) ? null : <EyeToggle chatId={ctx.chat.id} />) });
 registerComposerAccessory({ id: 'review-tray', placement: 'above', render: (ctx) => <ReviewTray chatId={ctx.chat.id} /> });
 
 /** While the toggle is on, each composer send carries what the panel shows next to that chat. */

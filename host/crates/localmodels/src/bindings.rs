@@ -5,7 +5,7 @@
 //! HELM_UPDATE_BINDINGS=1 cargo test -p helm-localmodels bindings_are_current
 //! ```
 
-use crate::settings::{CompareModel, ToolsSetup};
+use crate::settings::{CompareModel, SourceEntry, SourceModels, ToolsSetup};
 use crate::types::*;
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
@@ -32,6 +32,8 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         CompareModel::ident(),
         LockView::ident(),
         LockKind::ident(),
+        SourceEntry::ident(),
+        SourceModels::ident(),
     ];
     names.sort();
     let mut index = String::from(

@@ -1437,6 +1437,37 @@ pub struct ModelCatalogue {
     /// shows one greyed row for each, pointing at Settings.
     #[serde(default)]
     pub off_servers: Vec<OffServer>,
+    /// The image models from Settings > Image generation, for the picker's Pictures section.
+    /// Choosing one makes the chat a picture chat (`image/<modelId>`). While image generation is
+    /// switched off the models are still listed, each with the status `off`, so the picker can
+    /// say why the row cannot be chosen.
+    #[serde(default)]
+    pub images: Vec<ImageModelInfo>,
+}
+
+/// One image model as the picker lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageModelInfo {
+    /// `image/<modelId>`: the id a chat is created or switched with.
+    pub id: String,
+    /// The name Settings > Image generation gives it.
+    pub name: String,
+    pub status: ImageStatus,
+}
+
+/// Whether pictures can be made right now, as one word for the picker's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageStatus {
+    /// ComfyUI answers at its address.
+    Running,
+    /// ComfyUI does not answer, but a program is set in Settings, so Helm starts it on use.
+    Startable,
+    /// ComfyUI does not answer and no program is set: the user must start it.
+    Stopped,
+    /// Image generation is switched off in Settings.
+    Off,
 }
 
 /// A local model server that is switched off in Settings.
@@ -1509,6 +1540,38 @@ pub struct LocalModelInfo {
 // a `bad_args` refusal, so a renamed field shows up at once instead of being ignored.
 // ---------------------------------------------------------------------------------------------
 
+/// The place a chat starts from. Each place keeps its own ordered list of models, and a new chat
+/// that names no model opens on the model its source's list picks: the first already loaded on the
+/// graphics card, else the first installed or startable, else the new-chat default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatSource {
+    /// A chat started in the app itself.
+    #[default]
+    App,
+    /// A chat started from Telegram.
+    Telegram,
+    /// A chat started from a room's speakers.
+    Speakers,
+    /// A chat started from the phone's voice line.
+    Voice,
+    /// A chat a schedule starts.
+    Schedules,
+}
+
+impl ChatSource {
+    /// The source's name as the settings record and a refusal message write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Telegram => "telegram",
+            Self::Speakers => "speakers",
+            Self::Voice => "voice",
+            Self::Schedules => "schedules",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatCreateArgs {
@@ -1540,12 +1603,13 @@ pub struct ChatCreateArgs {
     #[serde(default)]
     #[ts(optional)]
     pub profile_id: Option<String>,
-    /// Routine work (a Telegram, voice or room-speaker chat): with no model named, the chat opens
-    /// on the user's routine local model when one is loaded or installed, and on the new-chat
-    /// default otherwise. Coding chats leave it unset and always get the new-chat default.
+    /// The place the chat starts from. With no model named, the chat opens on the model this
+    /// source's list picks (the first loaded on the graphics card, else the first installed or
+    /// startable), and on the new-chat default when the list is empty or picks nothing. Unset is
+    /// the app's own source. A Telegram, voice, speaker or schedule chat names its own source.
     #[serde(default)]
     #[ts(optional)]
-    pub routine: Option<bool>,
+    pub source: Option<ChatSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -265,7 +265,8 @@ fn insert_pictures(
     Ok(())
 }
 
-fn shown_images_add(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+/// Also how a picture chat posts the pictures it made.
+pub(crate) fn shown_images_add(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let chat_id = field(&args, "chatId")?;
     let title = opt_text(&args, "title", MAX_TITLE);
     let items = args

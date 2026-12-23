@@ -1,7 +1,7 @@
 // The activity dock's counts. Pure, so it is tested.
 
 import type { MessageRow, ThreadState } from '../api/types.ts';
-import { LOCAL_WORKING_LABEL, isLocalModelId, localWaitLabel } from '../state/localModel.ts';
+import { isLocalModelId, isPictureModelId, localWaitLabel, localWorkingLabel, pictureWorkingLabel } from '../state/localModel.ts';
 import { toolKind, toolStatus, toolTarget } from './toolKinds.ts';
 import { formatElapsed } from './workBlocks.ts';
 
@@ -37,6 +37,8 @@ export interface DockState {
 /** The chat's own record, only what the dock needs about local model work. */
 export interface DockLocal {
   model: string | null;
+  /** The model's display name where it is known, so the line names the model it waits on. */
+  name?: string | null;
   /** Set by the host while the turn waits queued at the model server; null when it does not. */
   localAhead: number | null;
 }
@@ -51,6 +53,7 @@ export function dockState(
   // A local model being made ready for the turn ("Loading qwen3:8b…"): the host clears it on the first output.
   if (thread.loading && (status === 'starting' || status === 'running')) return { key: 'loading', label: thread.loading.text, detail: null };
   const onLocal = local !== undefined && isLocalModelId(local.model);
+  const picture = local !== undefined && isPictureModelId(local.model);
   if (status === 'starting') return { key: 'starting', label: 'Starting agent', detail: 'Preparing your session' };
   if (status === 'stopping') return { key: 'stopping', label: 'Stopping safely', detail: null };
   if (status === 'running') {
@@ -59,9 +62,11 @@ export function dockState(
     // cards the user can actually answer.
     if (thread.interactions.some((i) => i.gate?.state !== 'checking')) return { key: 'waiting', label: 'Waiting for you', detail: 'Answer the card below to carry on' };
     // The model server answers one request at a time: say when this chat is the one waiting.
-    if (onLocal && local.localAhead != null) return { key: 'model-waiting', label: localWaitLabel(local.localAhead), detail: null };
+    if (onLocal && local.localAhead != null) return { key: 'model-waiting', label: localWaitLabel(local.localAhead, local.name), detail: null };
+    // A picture chat runs no agent: its turn is ComfyUI making the picture.
+    if (picture) return { key: 'working', label: pictureWorkingLabel(local.name), detail: null };
     const n = thread.subagentsRunning ?? 0;
-    return { key: 'working', label: onLocal ? LOCAL_WORKING_LABEL : 'Working', detail: n > 0 ? `${n} subagent${n === 1 ? '' : 's'} working` : null };
+    return { key: 'working', label: onLocal ? localWorkingLabel(local.name) : 'Working', detail: n > 0 ? `${n} subagent${n === 1 ? '' : 's'} working` : null };
   }
   if ((thread.subagentsRunning ?? 0) > 0) return { key: 'subagents', label: 'Subagents working', detail: 'The turn has ended; its agents carry on' };
   return { key: 'background', label: 'Background work', detail: 'The agent continues when each one exits' };
@@ -140,6 +145,8 @@ export function dockActivity(
   /** The host's queue note for a local chat (the chat record's `localAhead`); null or absent
    * when the chat is not waiting at its model server. */
   localAhead?: number | null,
+  /** The chat's model by its display name, so a wait names the model it waits on. */
+  modelName?: string | null,
 ): DockActivity {
   const last = rows[rows.length - 1];
   if (last && last.role === 'assistant' && last.status === 'streaming') {
@@ -155,6 +162,6 @@ export function dockActivity(
   // Between steps: a tool just finished, or nothing has come back yet. A local chat the host
   // flagged as queued says so with its place in line, instead of the plain "waiting" sentence.
   const since = last && last.status !== 'streaming' && last.role !== 'user' ? last.timestamp : (turnStartedAt ?? last?.timestamp ?? 0);
-  if (localAhead != null) return { phase: 'model', label: localWaitLabel(localAhead), since, narration: null };
+  if (localAhead != null) return { phase: 'model', label: localWaitLabel(localAhead, modelName), since, narration: null };
   return { phase: 'model', label: last?.role === 'toolResult' ? 'Thinking about the result' : 'Waiting for the model', since, narration: null };
 }

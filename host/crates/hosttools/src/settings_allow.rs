@@ -27,7 +27,7 @@ pub use helm_core::prefs::Access;
 /// The most things that may need the user's click: the keys that always do (preference keys and
 /// named ones), the parts of Direct keys that do (declared by their extensions), and the hub
 /// pairing, counted together. Raising it is a decision, and the commit says why.
-pub const MAX_APPROVALS: usize = 29;
+pub const MAX_APPROVALS: usize = 31;
 
 /// The key a chat stages to ask the user to type a secret. It carries no secret: only which
 /// credential, and Approve opens the Settings page where the user types it.
@@ -58,7 +58,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("localRestartTask", Access::Direct),
     ("localPauseFile", Access::Direct),
     ("localHiddenModels", Access::Direct),
-    ("localRoutineModels", Access::Direct),
+    ("localSourceModels", Access::Direct),
     // The Claude Code runtime switches (Settings > Runtime), kept in a file Helm's workers read.
     ("shellChanges", Access::Direct),
     ("lowPriority", Access::Direct),

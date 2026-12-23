@@ -144,7 +144,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_github::register_services(services, events);
     // The Brave key and the gate that tells launches whether to list web search.
     helm_webtools::register_services(services, events);
-    // The ComfyUI connection behind app_make_image; it contacts nothing until a picture is asked for.
+    // The ComfyUI connection behind picture chats; it contacts nothing until a picture is asked for.
     helm_imagegen::register_services(services, events);
     // A page pinned from a chat is filed under that chat's profile.
     if let Some(db) = services.get::<helm_core::db::Database>() {
@@ -368,7 +368,6 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_usage::register_host_tools(&mut reg);
     helm_localmodels::register_host_tools(&mut reg);
     helm_webtools::register_host_tools(&mut reg);
-    helm_imagegen::register_host_tools(&mut reg);
     helm_skills::register_host_tools(&mut reg);
     helm_dictation::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
@@ -842,7 +841,6 @@ mod host_tool_tests {
             "app_background_result",
             "app_usage_summary",
             "app_gpu",
-            "app_make_image",
             "app_list_knowledge",
             "app_save_rule",
             "app_save_memory",
@@ -1056,12 +1054,11 @@ mod surface_tests {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
             // Two more for the Telegram group tools: never core, found on demand, and the only
-            // tools a group's own chat may call. One more for app_make_image: never core, found
-            // on demand under chats. One more for app_telegram_standing: never core, found on
-            // demand under telegram. app_library is the same shape as app_saved — never core,
-            // found on demand under library, its eight members aliases — and fits the room here.
-            ("default", LaunchKeys::default(), 12_000, 57),
-            ("everything on", everything_on(), 13_000, 69),
+            // tools a group's own chat may call. One more for app_telegram_standing: never core,
+            // found on demand under telegram. app_library is the same shape as app_saved — never
+            // core, found on demand under library, its eight members aliases.
+            ("default", LaunchKeys::default(), 12_000, 56),
+            ("everything on", everything_on(), 13_000, 68),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

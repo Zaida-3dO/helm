@@ -46,7 +46,7 @@ use crate::voice_heard::HeardStore;
 use crate::voice_show::{Attachment, Shown};
 use crate::voice_watch::{Note, NOTE_PREFIX};
 use helm_chats::submit::{host_send, HostSend};
-use helm_chats::types::{ChatStatus, SubmissionOrigin};
+use helm_chats::types::{ChatSource, ChatStatus, SubmissionOrigin};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::OpInvoker;
@@ -942,14 +942,15 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         &c.tag_path
     };
     let (model, effort) = c.file.new_chat(lane);
-    // A blank model follows the routine list when the user has one (the port picks the routine
-    // model), as Telegram and the speakers do; with no list the voice line keeps its quick
-    // Claude model.
+    let saved_model = model;
+    // A blank model follows the voice list when the user has one (the chat's `chat_create` picks
+    // from the voice source), as Telegram and the speakers do; with no list the voice line keeps
+    // its quick Claude model.
     let model = model.map(str::to_owned).or_else(|| {
-        let routine =
+        let listed =
             c.rt.local_models()
-                .is_some_and(|l| !l.routine_list().is_empty());
-        (!routine).then(|| voice::FALLBACK_MODEL.to_owned())
+                .is_some_and(|l| !l.source_list(ChatSource::Voice).is_empty());
+        (!listed).then(|| voice::FALLBACK_MODEL.to_owned())
     });
     let port = RealPort {
         db: &c.db,
@@ -958,6 +959,7 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         handle: &c.handle,
         folder: &c.folder,
         label: "voice",
+        source: ChatSource::Voice,
         new_chat_model: model,
         new_chat_effort: effort.map(str::to_owned),
         ignored: std::sync::Mutex::new(None),
@@ -971,6 +973,16 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
+    // An ongoing voice chat that opened from the voice list follows it: a new utterance re-picks,
+    // and the chat moves when the pick names another usable model, from its next turn. A model the
+    // person saved for this lane is theirs and is kept. A chat just created already opened on the
+    // pick, and a roll-over below opens a fresh one on it. A picture in progress waits the move
+    // out; the wait is logged.
+    if !created && saved_model.is_none() {
+        if let Some(waiting) = helm_chats::local::re_pick(&c.rt, &tag.chat_id, ChatSource::Voice) {
+            log::info!("relay: {waiting}");
+        }
+    }
     // A chat that has grown past the lane's size rolls over when the next turn arrives, but only
     // once it is idle: a roll archives the old chat and stops what runs there, so rolling during
     // an answer in flight would drop that answer (and any ask on it) mid-turn. The utterance

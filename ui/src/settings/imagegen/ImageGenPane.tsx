@@ -1,9 +1,11 @@
-// Settings → Image generation: chats make pictures with the app_make_image tool through a ComfyUI
-// the person runs on this PC. Helm attaches to it and never starts it. Each control saves on its
-// own (a text field when it loses focus or on Enter); Test reaches ComfyUI once and shows its
-// version, the graphics card and how much memory is free to it, and any node the default model
-// needs that this ComfyUI lacks. Image models are ComfyUI workflows with a name: Ming-Image is
-// built in, and any workflow exported with "Export (API)" can be added beside it.
+// Settings → Image generation: picture chats make their pictures through ComfyUI on this PC. With
+// ComfyUI's program named here Helm starts it when a picture chat needs it and stops only what it
+// started; without one, Helm uses a ComfyUI the person runs and never starts or stops it. Each
+// control saves on its own (a text field when it loses focus or on Enter); Test reaches ComfyUI
+// once and shows its version, the graphics card and how much memory is free to it, and any node
+// the default model needs that this ComfyUI lacks. Image models are ComfyUI workflows with a name:
+// Ming-Image is built in, and any workflow exported with "Export (API)" can be added beside it.
+// Each image model is offered under Pictures in a new chat's model picker.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
@@ -36,6 +38,8 @@ export function ImageGenPane() {
   const [urlDraft, setUrlDraft] = useState<string | null>(null);
   const [folderDraft, setFolderDraft] = useState<string | null>(null);
   const [needDraft, setNeedDraft] = useState<string | null>(null);
+  const [programDraft, setProgramDraft] = useState<string | null>(null);
+  const [argsDraft, setArgsDraft] = useState<string | null>(null);
   const [addName, setAddName] = useState('');
   const [addPath, setAddPath] = useState('');
   const [tested, setTested] = useState<ImageGenTest | null>(null);
@@ -87,6 +91,8 @@ export function ImageGenPane() {
   const url = urlDraft ?? s?.baseUrl ?? '';
   const folder = folderDraft ?? s?.outputFolder ?? '';
   const need = needDraft ?? String(s?.needGb ?? '');
+  const program = programDraft ?? s?.program ?? '';
+  const args = argsDraft ?? s?.args ?? '';
   const models = s?.models ?? [];
 
   const saveUrl = () => {
@@ -94,6 +100,12 @@ export function ImageGenPane() {
   };
   const saveFolder = () => {
     if (folderDraft !== null && folderDraft !== s?.outputFolder) void save({ outputFolder: folderDraft }, () => setFolderDraft(null));
+  };
+  const saveProgram = () => {
+    if (programDraft !== null && programDraft !== (s?.program ?? '')) void save({ program: programDraft.trim() }, () => setProgramDraft(null));
+  };
+  const saveArgs = () => {
+    if (argsDraft !== null && argsDraft !== (s?.args ?? '')) void save({ args: argsDraft.trim() }, () => setArgsDraft(null));
   };
   const saveNeed = () => {
     if (needDraft === null || needDraft === String(s?.needGb)) return;
@@ -131,7 +143,7 @@ export function ImageGenPane() {
       <SettingRow
         testId="imagegen-enabled"
         title="Make pictures with ComfyUI"
-        description="Lets chats make pictures when you ask, with an image model in ComfyUI on this PC. The pictures are saved in the folder below and shown in the chat."
+        description="Lets a picture chat make pictures with an image model in ComfyUI on this PC: pick the image model in a new chat's model picker, and each message is the picture's prompt. The pictures are saved in the folder below and shown in the chat."
       >
         <Checkbox checked={s?.enabled ?? false} disabled={busy || !s} aria-label="Make pictures with ComfyUI" data-testid="imagegen-enabled-box" onChange={(on) => void save({ enabled: on })} />
       </SettingRow>
@@ -150,6 +162,36 @@ export function ImageGenPane() {
             Test
           </Button>
         </div>
+      </SettingRow>
+      <SettingRow
+        testId="imagegen-program-row"
+        title="ComfyUI program"
+        description="The full path of ComfyUI's server program (a real .exe, not a script). With it, Helm starts ComfyUI when a picture chat needs it and stops only a ComfyUI it started itself. Empty: Helm uses a ComfyUI you start yourself."
+      >
+        <TextInput
+          aria-label="ComfyUI program"
+          data-testid="imagegen-program"
+          className="imagegen-path"
+          spellCheck={false}
+          placeholder="e.g. C:\ComfyUI\python_embeded\python.exe"
+          value={program}
+          onChange={(e) => setProgramDraft(e.target.value)}
+          onBlur={saveProgram}
+          onKeyDown={onEnter(saveProgram)}
+        />
+      </SettingRow>
+      <SettingRow testId="imagegen-args-row" title="Launch options" description="One line passed to the program as written, such as the script to run and its options. Empty for none.">
+        <TextInput
+          aria-label="ComfyUI launch options"
+          data-testid="imagegen-args"
+          className="imagegen-path"
+          spellCheck={false}
+          placeholder="e.g. -s ComfyUI\main.py"
+          value={args}
+          onChange={(e) => setArgsDraft(e.target.value)}
+          onBlur={saveArgs}
+          onKeyDown={onEnter(saveArgs)}
+        />
       </SettingRow>
       {tested && (
         <div className={`imagegen-result ${tested.ok ? 'imagegen-result-ok' : 'imagegen-result-bad'}`} role="status" data-testid="imagegen-test-result" data-ok={tested.ok}>
@@ -176,7 +218,7 @@ export function ImageGenPane() {
       <SettingRow
         testId="imagegen-need-row"
         title="Graphics memory needed (GB)"
-        description="A picture is refused, with the figures, while less than this is free to ComfyUI; nothing is ever unloaded for it. 0 skips the check."
+        description="A picture chat unloads the loaded local text model first; a picture is then refused, with the figures, while less than this is free to ComfyUI. 0 skips the check."
       >
         <TextInput
           aria-label="Graphics memory needed in GB"
@@ -192,7 +234,7 @@ export function ImageGenPane() {
       <SettingRow testId="imagegen-free-after-row" title="Give the card back after each request" description="Asks ComfyUI to unload its models when the pictures are done, so the graphics card is free for local models again.">
         <Checkbox checked={s?.freeAfter ?? true} disabled={busy || !s} aria-label="Give the card back after each request" data-testid="imagegen-free-after" onChange={(on) => void save({ freeAfter: on })} />
       </SettingRow>
-      <SettingRow testId="imagegen-models-row" title="Image models" description="The model chats use unless they name another. Ming-Image is built in.">
+      <SettingRow testId="imagegen-models-row" title="Image models" description="Each is offered under Pictures in a new chat's model picker; the default is the one Test checks. Ming-Image is built in.">
         <div className="imagegen-models" data-testid="imagegen-models" role="radiogroup" aria-label="Default image model">
           {models.map((m) => (
             <div key={m.id} className="imagegen-model" data-testid="imagegen-model-row" data-model={m.id}>
@@ -235,7 +277,7 @@ export function ImageGenPane() {
           </Button>
         </div>
       </SettingRow>
-      <div className="setting-desc imagegen-note">Helm attaches to a ComfyUI you start yourself, and never starts or stops it. Chats make pictures when you ask for them.</div>
+      <div className="setting-desc imagegen-note">Helm stops ComfyUI only when it started it, by the process it started, and never a ComfyUI you started yourself.</div>
       {error && (
         <div className="ui-field-error" role="alert" data-testid="imagegen-error">
           {error}

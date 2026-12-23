@@ -45,7 +45,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub fn register_ops(reg: &mut OpRegistry) {
-    reg.blocking("chat_create", OpClass::Maintenance, chat_create)
+    reg.blocking("chat_create", OpClass::Blocking, chat_create_op)
         .blocking("chat_list", OpClass::Blocking, chat_list)
         .blocking("chat_get", OpClass::Blocking, chat_get)
         .blocking("transcript_page", OpClass::Heavy, transcript_page)
@@ -389,6 +389,10 @@ fn chat_send(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;
+    // A picture chat has no worker: its picture lane stops instead.
+    if let Some(status) = crate::pictures::stop(&rt, &a.chat_id, true) {
+        return to_value(&ChatStopResult { status });
+    }
     let status = rt
         .ask(
             &a.chat_id,
@@ -407,6 +411,9 @@ async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 async fn chat_stop_no_resend(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;
+    if let Some(status) = crate::pictures::stop(&rt, &a.chat_id, false) {
+        return to_value(&ChatStopResult { status });
+    }
     let status = rt
         .ask(
             &a.chat_id,
@@ -580,9 +587,14 @@ pub(crate) fn not_found() -> ApiError {
 }
 
 /// A model id that names a local model must be well formed and, once the servers are installed,
-/// name a server that is set up.
+/// name a server that is set up. A picture model must be listed in the image settings while image
+/// generation is on.
 pub(crate) fn check_local_model(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiError> {
     let (provider, _) = crate::local::columns(model).map_err(ApiError::bad_args)?;
+    if model.is_some_and(crate::local::is_picture_model) {
+        return crate::pictures::check_model(Some(&ctx.services), model)
+            .map_err(ApiError::bad_args);
+    }
     let Some(server) = provider else {
         return Ok(());
     };
@@ -632,13 +644,14 @@ fn default_usable(ctx: &OpCtx, model: &str) -> bool {
         .is_none_or(|l| l.available(server) && !l.missing(server, name))
 }
 
-/// The routine local model, when the caller asked for routine work and the local servers are
-/// installed. Blocking: it may ask the routine servers which model they hold.
-fn routine_pick(ctx: &OpCtx) -> Option<String> {
+/// The model (and the effort its list entry gives, when it gives one) a new chat of `source` opens
+/// on, when the local servers are installed and the source's list picks one. Blocking: it may ask
+/// the source's servers which model they hold.
+fn source_pick(ctx: &OpCtx, source: ChatSource) -> Option<(String, Option<String>)> {
     ctx.services
         .get::<ChatRuntime>()
         .and_then(|rt| rt.local_models())
-        .and_then(|l| l.routine_model())
+        .and_then(|l| l.source_pick(source))
 }
 
 /// Why `chat_create` made nothing.
@@ -654,8 +667,43 @@ enum CreateRefusal {
     BoardStale,
 }
 
+/// The `chat_create` op. The source pick may ask the local model servers what they hold (a short
+/// read each), so it is made first, holding nothing; the rest runs under the app-wide maintenance
+/// lock, as it would for any op that changes chats, so no network read ever holds that lock up.
+fn chat_create_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ChatCreateArgs = parse_args(args)?;
+    let picked = pick_for(ctx, &a);
+    let lock = ctx
+        .services
+        .get::<ChatRuntime>()
+        .and_then(|rt| rt.sh.host.get().map(|h| h.tools.maintenance()));
+    let _guard = lock.as_ref().map(|l| l.blocking_lock());
+    create_with_pick(ctx, a, picked)
+}
+
+/// What a chat that names no model opens on from its source's list (an unset source is the app's):
+/// the first entry already loaded on the graphics card, else the first installed or startable.
+/// Blocking. Nothing when a model is named.
+fn pick_for(ctx: &OpCtx, a: &ChatCreateArgs) -> Option<(String, Option<String>)> {
+    if a.model.is_some() {
+        return None;
+    }
+    source_pick(ctx, a.source.unwrap_or_default())
+}
+
+/// Make a chat, for callers inside the host that hold no lock of their own to worry about.
 pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatCreateArgs = parse_args(args)?;
+    let picked = pick_for(ctx, &a);
+    create_with_pick(ctx, a, picked)
+}
+
+/// Make a chat with its source's pick already made (see [`pick_for`]).
+fn create_with_pick(
+    ctx: &OpCtx,
+    a: ChatCreateArgs,
+    picked: Option<(String, Option<String>)>,
+) -> Result<Value, ApiError> {
     let cwd = a.cwd.trim();
     let path = std::path::Path::new(cwd);
     if cwd.is_empty() || !path.is_absolute() {
@@ -690,23 +738,35 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             ))
         })
         .map_err(sql)?;
-    let effort = a.effort.unwrap_or(default_effort);
-    // Routine work with no model named opens on the routine local model, if one is usable now;
-    // otherwise it gets the same default as any other chat.
-    let routine = if a.model.is_none() && a.routine == Some(true) {
-        routine_pick(ctx)
-    } else {
-        None
-    };
-    let mut model = a.model.clone().or(routine).or(default_model);
+    // A chat that names no model opens on the model its source's list picks (made by the caller,
+    // before any lock). An explicitly named model wins and is checked as before.
+    let source = a.source.unwrap_or_default();
+    let mut model = a
+        .model
+        .clone()
+        .or_else(|| picked.as_ref().map(|(m, _)| m.clone()))
+        .or(default_model);
     // The new-chat default names a local model whose server is gone or switched off, or that its
     // server no longer lists: a chat that asked for no particular model starts on Claude's own
-    // default instead of being refused.
+    // default instead of being refused. The same guard covers the pick.
     if a.model.is_none() && model.as_deref().is_some_and(|m| !default_usable(ctx, m)) {
         model = None;
     }
+    // The list's effort applies when the chat opens on the picked model itself, not on a fallback.
+    let picked_effort = match &picked {
+        Some((m, e)) if model.as_deref() == Some(m.as_str()) => e.clone(),
+        _ => None,
+    };
+    let effort = picked_effort.or(a.effort).unwrap_or(default_effort);
     check_local_model(ctx, model.as_deref())?;
     check_still_installed(ctx, model.as_deref())?;
+    // An automatic source that opens on a local text model needs the graphics card: a ComfyUI
+    // Helm started gives it up once the picture being made is done. One the user started stays.
+    if source != ChatSource::App && model.as_deref().and_then(crate::local::split).is_some() {
+        if let Some(p) = crate::pictures::seam_of(&ctx.services) {
+            p.evict();
+        }
+    }
     let clock = ctx.services.need::<Clock>()?;
     let boards = store::Boards::of(&ctx.services);
     let id = db
@@ -966,6 +1026,10 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         cat.local = local.catalogue(a.refresh == Some(true));
         cat.off_servers = local.off_servers();
     }
+    // The image models for the picker's Pictures section, each with whether ComfyUI answers.
+    if let Some(p) = crate::pictures::seam_of(&ctx.services) {
+        cat.images = p.catalogue();
+    }
     // The effort a new chat starts with is Settings → Runtime's default.
     if let Some(db) = ctx.services.get::<Database>() {
         if let Ok((_, effort)) = db
@@ -1036,7 +1100,7 @@ pub(crate) mod tests {
         let mut reg = OpRegistry::new();
         register_ops(&mut reg);
         let expected = [
-            ("chat_create", OpClass::Maintenance),
+            ("chat_create", OpClass::Blocking),
             ("chat_list", OpClass::Blocking),
             ("chat_get", OpClass::Blocking),
             ("transcript_page", OpClass::Heavy),

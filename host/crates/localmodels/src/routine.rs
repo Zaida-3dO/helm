@@ -1,21 +1,22 @@
-//! The local model routine work opens on: new chats that schedules, Telegram, the phone's voice
-//! line and room speakers start, when their own saved model is blank.
+//! The model a chat opens on for each source it starts from: new chats that schedules, Telegram,
+//! the phone's voice line, room speakers and the app itself start, when they name no model.
 //!
-//! The user lists up to four local models in order (`LocalSettings::routine`). The pick is the
-//! first of them already loaded on the graphics card, else the first one that is installed, else
-//! none (the caller then uses the new-chat model, as it did before the list existed). Preferring
-//! what is loaded keeps a routine message from evicting the model the user is working with; the
-//! order says which model to load when none of them is.
+//! The user lists up to four models per source, in order (`LocalSettings::source_models`). The pick
+//! for a source is the first entry already loaded on the graphics card, else the first installed or
+//! startable, else none (the caller then uses the new-chat model, as it did before the lists
+//! existed). Preferring what is loaded keeps a new chat from evicting the model the user is working
+//! with; the order says which model to load when none of them is. An entry may name a Claude model
+//! as well as a local one: a Claude entry is always usable as it stands and never counts as loaded.
 //!
 //! **Asking which model is loaded never loads one.** Only the servers the list names are asked,
 //! side by side with the short timeout, and only through reads that change nothing: Ollama's
 //! `/api/ps`, Strata's `/health` (never the probe that can launch Strata) and a llama.cpp server's
-//! `/health`. Nothing is asked while local models are unloaded: routine work then opens on the
-//! new-chat model, so a Claude default keeps Telegram answering during a game.
+//! `/health`. Nothing is asked while local models are unloaded: a chat then opens on the new-chat
+//! model, so a Claude default keeps Telegram answering during a game.
 
 use crate::net::{self, Conn, Http};
 use crate::servers::{self as srv, CallError};
-use crate::settings::Server;
+use crate::settings::{Server, SourceEntry};
 use helm_chats::types::LocalServerKind;
 use std::collections::BTreeMap;
 
@@ -49,39 +50,53 @@ pub(crate) fn missing(kind: LocalServerKind, seen: &[String], model: &str) -> bo
     !seen.is_empty() && !seen.iter().any(|m| same(kind, m, model))
 }
 
-/// The pick. `seen` is each server's last-seen list of models that can chat, by server id;
-/// `startable` says whether Helm starts a server that is down when a turn needs it; `read` asks
-/// the named servers what they hold now, and is called at most once, never while `locked`, and
-/// only with enabled servers the list names.
+/// The pick for one source: the model (and the effort its entry gives, when it gives one). `seen`
+/// is each server's last-seen list of models that can chat, by server id; `startable` says whether
+/// Helm starts a server that is down when a turn needs it; `read` asks the named servers what they
+/// hold now, and is called at most once, never while `locked`, and only with enabled servers the
+/// list names (never for a list whose every entry is a Claude model, which asks nothing).
 pub(crate) fn resolve(
     locked: bool,
-    list: &[String],
+    list: &[SourceEntry],
     servers: &[Server],
     seen: &BTreeMap<String, Vec<String>>,
     startable: &dyn Fn(&Server) -> bool,
     read: &dyn Fn(&[&Server]) -> BTreeMap<String, Holds>,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     if locked {
         return None;
     }
-    let entries: Vec<(&String, &Server, &str)> = list
+    // Each entry and the server it names, when it is a local id. A Claude entry names no server:
+    // it is always usable as it stands.
+    let entries: Vec<(&SourceEntry, Option<(&Server, &str)>)> = list
         .iter()
-        .filter_map(|id| {
-            let (server, model) = helm_chats::local::split(id)?;
-            let s = servers.iter().find(|s| s.id == server && s.enabled)?;
-            Some((id, s, model))
+        .map(|e| {
+            let local = helm_chats::local::split(&e.model).and_then(|(server, model)| {
+                servers
+                    .iter()
+                    .find(|s| s.id == server && s.enabled)
+                    .map(|s| (s, model))
+            });
+            (e, local)
         })
         .collect();
     if entries.is_empty() {
         return None;
     }
     let mut targets: Vec<&Server> = Vec::new();
-    for (_, s, _) in &entries {
-        if !targets.iter().any(|t| t.id == s.id) {
-            targets.push(s);
+    for &(_, local) in &entries {
+        if let Some((s, _)) = local {
+            if !targets.iter().any(|t| t.id == s.id) {
+                targets.push(s);
+            }
         }
     }
-    let holds = read(&targets);
+    // A list of only Claude models asks no server: there is nothing to load.
+    let holds = if targets.is_empty() {
+        BTreeMap::new()
+    } else {
+        read(&targets)
+    };
     let none: Vec<String> = Vec::new();
     let facts = |s: &Server| {
         (
@@ -89,38 +104,51 @@ pub(crate) fn resolve(
             holds.get(&s.id).unwrap_or(&Holds::Unknown),
         )
     };
-    let resident = entries.iter().find(|&&(_, s, model)| {
-        let (seen, holds) = facts(s);
-        match holds {
+    // The first entry already loaded on the graphics card. A Claude entry is never loaded.
+    for &(e, local) in &entries {
+        let Some((s, model)) = local else { continue };
+        let (seen_list, holds) = facts(s);
+        let loaded = match holds {
             Holds::Models(names) => names.iter().any(|n| {
                 same(s.kind, n, model)
                     // A Strata that says only that something is loaded: it is this model when
                     // this is the one model it lists.
-                    || (n == "*" && seen.len() == 1 && same(s.kind, &seen[0], model))
+                    || (n == "*" && seen_list.len() == 1 && same(s.kind, &seen_list[0], model))
             }),
-            Holds::Serving => !missing(s.kind, seen, model),
+            Holds::Serving => !missing(s.kind, seen_list, model),
             Holds::Down | Holds::Unknown => false,
+        };
+        if loaded {
+            return Some((e.model.clone(), e.effort.clone()));
         }
-    });
-    if let Some((id, _, _)) = resident {
-        return Some((*id).clone());
     }
-    entries
-        .iter()
-        .find(|&&(_, s, model)| {
-            let (seen, holds) = facts(s);
-            let can_start = startable(s);
-            let listed = seen.iter().any(|m| same(s.kind, m, model));
-            // Installed: on its last list, or on a llama.cpp server Helm starts that has no list
-            // yet (it serves only the model file its settings name). A Strata loads whatever is
-            // named, fetching it when it is not there, so only its own list counts for it. A
-            // server that is down and that Helm does not start would refuse the chat's turns.
-            let startable_unlisted = can_start && s.kind != LocalServerKind::Strata;
-            (listed || startable_unlisted)
-                && !missing(s.kind, seen, model)
-                && (can_start || *holds != Holds::Down)
-        })
-        .map(|(id, _, _)| (*id).clone())
+    // The first entry installed or startable. A Claude entry is always usable; a local entry whose
+    // server is switched off or not set up is not.
+    for &(e, local) in &entries {
+        let Some((s, model)) = local else {
+            // No server resolved: usable only when the entry names a Claude model, never when it
+            // is a local id whose server is off or missing.
+            if !e.model.starts_with(helm_chats::local::PREFIX) {
+                return Some((e.model.clone(), e.effort.clone()));
+            }
+            continue;
+        };
+        let (seen_list, holds) = facts(s);
+        let can_start = startable(s);
+        let listed = seen_list.iter().any(|m| same(s.kind, m, model));
+        // Installed: on its last list, or on a llama.cpp server Helm starts that has no list
+        // yet (it serves only the model file its settings name). A Strata loads whatever is
+        // named, fetching it when it is not there, so only its own list counts for it. A
+        // server that is down and that Helm does not start would refuse the chat's turns.
+        let startable_unlisted = can_start && s.kind != LocalServerKind::Strata;
+        if (listed || startable_unlisted)
+            && !missing(s.kind, seen_list, model)
+            && (can_start || *holds != Holds::Down)
+        {
+            return Some((e.model.clone(), e.effort.clone()));
+        }
+    }
+    None
 }
 
 /// Ask each server what it holds, side by side, with the short timeout. Each entry is the
@@ -193,7 +221,7 @@ mod tests {
     }
 
     #[test]
-    fn routine_work_takes_the_first_loaded_model_else_the_first_installed_one() {
+    fn the_pick_takes_the_first_loaded_model_else_the_first_installed_one() {
         let servers = vec![
             server("ollama", LocalServerKind::Ollama, true),
             server("strata", LocalServerKind::Strata, true),
@@ -226,109 +254,148 @@ mod tests {
                 ("llama".to_owned(), Holds::Down),
             ])
         };
-        // (why, locked, list, what the servers hold, servers Helm starts, the pick)
+        // (why, locked, entries as (model, effort), what the servers hold, servers Helm starts,
+        // the pick as (model, effort))
         type Row<'a> = (
             &'a str,
             bool,
-            Vec<&'a str>,
+            Vec<(&'a str, Option<&'a str>)>,
             BTreeMap<String, Holds>,
             Vec<&'a str>,
-            Option<&'a str>,
+            Option<(&'a str, Option<&'a str>)>,
         );
         let rows: Vec<Row> = vec![
             (
                 "the second entry is loaded: it wins over the first",
                 false,
-                vec!["local/ollama/big", "local/ollama/small"],
+                vec![("local/ollama/big", None), ("local/ollama/small", None)],
                 with("ollama", m(&["small-helm-64k"])),
                 vec![],
-                Some("local/ollama/small"),
+                Some(("local/ollama/small", None)),
             ),
             (
                 "the first loaded entry wins",
                 false,
-                vec!["local/strata/flash", "local/ollama/small"],
+                vec![("local/strata/flash", None), ("local/ollama/small", None)],
                 BTreeMap::from([
                     ("ollama".to_owned(), m(&["small"])),
                     ("strata".to_owned(), m(&["flash"])),
                 ]),
                 vec![],
-                Some("local/strata/flash"),
+                Some(("local/strata/flash", None)),
             ),
             (
                 "nothing loaded: the first installed entry",
                 false,
-                vec!["local/strata/flash", "local/ollama/big"],
+                vec![("local/strata/flash", None), ("local/ollama/big", None)],
                 up(),
                 vec![],
-                Some("local/strata/flash"),
+                Some(("local/strata/flash", None)),
             ),
             (
                 "an entry its server no longer lists is skipped",
                 false,
-                vec!["local/ollama/gone", "local/ollama/big"],
+                vec![("local/ollama/gone", None), ("local/ollama/big", None)],
                 up(),
                 vec![],
-                Some("local/ollama/big"),
+                Some(("local/ollama/big", None)),
             ),
             (
                 "an entry on a switched-off server is skipped",
                 false,
-                vec!["local/off/small", "local/ollama/big"],
+                vec![("local/off/small", None), ("local/ollama/big", None)],
                 up(),
                 vec![],
-                Some("local/ollama/big"),
+                Some(("local/ollama/big", None)),
             ),
             (
                 "an entry on a server that is down and not started by Helm is skipped",
                 false,
-                vec!["local/strata/flash", "local/ollama/big"],
+                vec![("local/strata/flash", None), ("local/ollama/big", None)],
                 with("ollama", m(&[])),
                 vec![],
-                Some("local/ollama/big"),
+                Some(("local/ollama/big", None)),
             ),
             (
                 "a server Helm starts counts as installed while it is down",
                 false,
-                vec!["local/llama/example-30b", "local/ollama/big"],
+                vec![
+                    ("local/llama/example-30b", None),
+                    ("local/ollama/big", None),
+                ],
                 with("ollama", m(&[])),
                 vec!["llama"],
-                Some("local/llama/example-30b"),
+                Some(("local/llama/example-30b", None)),
             ),
             (
                 "a Strata Helm starts counts only by its list: not listed, it is skipped",
                 false,
-                vec!["local/strata/other", "local/ollama/big"],
+                vec![("local/strata/other", None), ("local/ollama/big", None)],
                 with("ollama", m(&[])),
                 vec!["strata"],
-                Some("local/ollama/big"),
+                Some(("local/ollama/big", None)),
             ),
             (
                 "a llama.cpp server that answers holds the model it serves",
                 false,
-                vec!["local/ollama/big", "local/llama/example-30b"],
+                vec![
+                    ("local/ollama/big", None),
+                    ("local/llama/example-30b", None),
+                ],
                 BTreeMap::from([
                     ("ollama".to_owned(), m(&[])),
                     ("llama".to_owned(), Holds::Serving),
                 ]),
                 vec![],
-                Some("local/llama/example-30b"),
+                Some(("local/llama/example-30b", None)),
             ),
             (
                 "Strata's `*` is the model when it lists only one",
                 false,
-                vec!["local/ollama/big", "local/strata/flash"],
+                vec![("local/ollama/big", None), ("local/strata/flash", None)],
                 BTreeMap::from([
                     ("ollama".to_owned(), m(&[])),
                     ("strata".to_owned(), m(&["*"])),
                 ]),
                 vec![],
-                Some("local/strata/flash"),
+                Some(("local/strata/flash", None)),
+            ),
+            (
+                "a Claude entry is always usable as it stands",
+                false,
+                vec![("sonnet", None)],
+                up(),
+                vec![],
+                Some(("sonnet", None)),
+            ),
+            (
+                "a Claude entry carries its entry's effort",
+                false,
+                vec![("sonnet", Some("max"))],
+                up(),
+                vec![],
+                Some(("sonnet", Some("max"))),
+            ),
+            (
+                "a loaded local model wins over a Claude entry listed before it",
+                false,
+                vec![("sonnet", None), ("local/ollama/big", None)],
+                with("ollama", m(&["big"])),
+                vec![],
+                Some(("local/ollama/big", None)),
+            ),
+            (
+                "an entry's effort rides on the picked model",
+                false,
+                vec![("local/ollama/big", Some("high"))],
+                with("ollama", m(&["big"])),
+                vec![],
+                Some(("local/ollama/big", Some("high"))),
             ),
             (
                 "unloaded: no pick and no server asked",
                 true,
-                vec!["local/ollama/small"],
+                vec![("local/ollama/small", None)],
                 with("ollama", m(&["small"])),
                 vec![],
                 None,
@@ -337,14 +404,24 @@ mod tests {
             (
                 "nothing usable: no pick",
                 false,
-                vec!["local/off/small", "local/ollama/gone", "local/nowhere/x"],
+                vec![
+                    ("local/off/small", None),
+                    ("local/ollama/gone", None),
+                    ("local/nowhere/x", None),
+                ],
                 all_down(),
                 vec![],
                 None,
             ),
         ];
         for (why, locked, list, holds, starts, want) in rows {
-            let list: Vec<String> = list.iter().map(|s| (*s).to_owned()).collect();
+            let list: Vec<SourceEntry> = list
+                .iter()
+                .map(|(m, e)| SourceEntry {
+                    model: (*m).to_owned(),
+                    effort: e.map(str::to_owned),
+                })
+                .collect();
             let asked: RefCell<Vec<Vec<String>>> = RefCell::default();
             let got = resolve(
                 locked,
@@ -359,11 +436,19 @@ mod tests {
                     holds.clone()
                 },
             );
-            assert_eq!(got.as_deref(), want, "{why}");
+            assert_eq!(
+                got,
+                want.map(|(m, e)| (m.to_owned(), e.map(str::to_owned))),
+                "{why}"
+            );
             let asked = asked.into_inner();
             assert!(asked.len() <= 1, "{why}: asked once at most");
             if locked || list.is_empty() {
                 assert!(asked.is_empty(), "{why}: nobody is asked");
+            }
+            // A list of only Claude models asks no server: there is nothing to load.
+            if list.iter().all(|e| !e.model.starts_with("local/")) {
+                assert!(asked.is_empty(), "{why}: a Claude-only list asks nobody");
             }
             for ids in &asked {
                 assert!(
@@ -378,8 +463,14 @@ mod tests {
         let got = resolve(
             false,
             &[
-                "local/strata/other".to_owned(),
-                "local/strata/flash".to_owned(),
+                SourceEntry {
+                    model: "local/strata/other".into(),
+                    effort: None,
+                },
+                SourceEntry {
+                    model: "local/strata/flash".into(),
+                    effort: None,
+                },
             ],
             &servers,
             &two,
@@ -387,8 +478,8 @@ mod tests {
             &|_| BTreeMap::from([("strata".to_owned(), m(&["*"]))]),
         );
         assert_eq!(
-            got.as_deref(),
-            Some("local/strata/other"),
+            got,
+            Some(("local/strata/other".to_owned(), None)),
             "the first installed"
         );
         assert!(missing(LocalServerKind::Ollama, &["a:latest".into()], "x"));
@@ -398,7 +489,10 @@ mod tests {
         let unseen: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let got = resolve(
             false,
-            &["local/strata/flash".to_owned()],
+            &[SourceEntry {
+                model: "local/strata/flash".into(),
+                effort: None,
+            }],
             &servers,
             &unseen,
             &|_| true,

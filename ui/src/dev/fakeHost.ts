@@ -493,6 +493,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
   }
 
   const isLocal = (c: FakeChat) => !!c.chat.model?.startsWith('local/');
+  const isPicture = (c: FakeChat) => !!c.chat.model?.startsWith('image/');
 
   async function runTurn(c: FakeChat, text: string) {
     let stopped = false;
@@ -501,6 +502,41 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     flags.delete(c.chat.id);
     gaveUp.delete(c.chat.id);
     c.chat = { ...c.chat, started: true };
+    // A picture chat: the words go to the image model as they are, and the reply is a picture,
+    // shown as the gallery card the host posts. No agent, no tools.
+    if (isPicture(c)) {
+      setStatus(c, 'running');
+      c.thread = { ...c.thread, loading: { text: 'Making a picture with Ming-Image…', startedAt: now() } };
+      emitThread(c);
+      try {
+        await sleep(step * 8, cancelled);
+        const title = `Ming-Image: ${text.trim().slice(0, 60)}`;
+        const g = fakeGallery(c.chat.id, 1, title);
+        addRow(c, {
+          role: 'toolResult',
+          toolName: 'mcp__helm__app_show_images',
+          toolCallId: `picture-${uid()}`,
+          text: JSON.stringify(g),
+          details: {
+            toolSource: { kind: 'host', server: 'Helm', tool: 'app_show_images' },
+            toolArgs: JSON.stringify({ title }),
+          },
+        });
+        setStatus(c, 'idle');
+        complete(c);
+        startNext(c);
+      } catch {
+        addRow(c, { role: 'assistant', text: 'Stopped before the picture was finished.' });
+        setStatus(c, 'stopped');
+      } finally {
+        const { loading: _gone, ...rest } = c.thread;
+        void _gone;
+        c.thread = rest;
+        emitThread(c);
+        c.turn = null;
+      }
+      return;
+    }
     // "[loading]" on a local model: the host's "Loading <model>…" line while the server brings it up.
     if (isLocal(c) && /\[loading\]/i.test(text)) {
       setStatus(c, 'starting');
@@ -765,6 +801,18 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
 
   // Settings → Runtime's stored settings.
   const chatVerbosity = new Map<string, string>();
+  // Settings → Image generation in the fake: the built-in model, and a program so Helm starts ComfyUI.
+  const imageGen = {
+    enabled: true,
+    baseUrl: 'http://127.0.0.1:8188',
+    outputFolder: '',
+    needGb: 20,
+    freeAfter: true,
+    defaultModel: 'ming-image',
+    models: [{ id: 'ming-image', name: 'Ming-Image', workflow: '' }] as { id: string; name: string; workflow: string; steps?: number }[],
+    program: 'C:\\ComfyUI\\python_embeded\\python.exe',
+    args: '-s ComfyUI\\main.py',
+  };
   const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'orchestrator', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
@@ -1167,8 +1215,18 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       // Empty until the picker or Settings → Local models asks the servers (fake-localmodels.ts).
       local: localModels.catalogue.local(),
       offServers: localModels.catalogue.off(),
+      // The image models a new chat can make pictures with: Helm starts ComfyUI for them on use.
+      images: [{ id: 'image/ming-image', name: 'Ming-Image', status: 'startable' }],
     }),
     tool_stop: () => ({ stopped: true }),
+    // Settings → Image generation: Ming-Image built in, ComfyUI started by Helm on use.
+    image_gen_get: () => ({ settings: { ...imageGen }, defaultOutputFolder: 'C:\\Users\\me\\Pictures\\Helm' }),
+    image_gen_save: (a) => {
+      Object.assign(imageGen, (a.settings ?? {}) as Partial<typeof imageGen>);
+      emit({ kind: 'image_gen' });
+      return { settings: { ...imageGen }, defaultOutputFolder: 'C:\\Users\\me\\Pictures\\Helm' };
+    },
+    image_gen_test: () => ({ ok: true, message: 'ComfyUI answers, and Ming-Image has every node it needs.', version: '0.3.40', device: 'cuda:0 NVIDIA GeForce RTX 5090', freeGb: 29.1, totalGb: 31.8, missingNodes: [] }),
     // Settings → Runtime.
     runtime_status: () => ({
       node: { path: 'C:/Program Files/nodejs/node.exe', source: 'PATH', version: 'v24.14.0', problem: null },

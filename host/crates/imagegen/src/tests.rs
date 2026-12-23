@@ -1,20 +1,18 @@
-//! Three broad tests: the workflow fill, the settings rules, and the whole `app_make_image` call
-//! against an in-process stand-in for ComfyUI on an ephemeral loopback port (nothing else is
-//! contacted, and no graphics card is used).
+//! Three broad tests: the workflow fill, the settings rules, and a picture chat's whole picture
+//! (and the picker's status) against an in-process stand-in for ComfyUI on an ephemeral loopback
+//! port (nothing else is contacted, no process is started, and no graphics card is used).
 
 use super::*;
+use crate::picture::{CardState, SIDE};
 use crate::settings::{apply_patch, check_folder, parse_strict, Settings};
 use crate::workflow::{fill, Fill};
 use helm_core::db::MigrationRegistry;
-use helm_hosttools::{CallOrigin, HostToolRegistry, OpInvoker, ToolCtx, ToolHandler, ToolResult};
-use helm_ipc::{ApiError, OpCtx, RecordingSink};
+use helm_ipc::{OpCtx, RecordingSink};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::future::Future;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 fn fill_for<'a>(prompt: &'a str, negative: &'a str) -> Fill<'a> {
     Fill {
@@ -219,6 +217,27 @@ fn settings_rules() {
         ),
         (json!({"models": []}), Err("1 to 8")),
         (json!({"defaultModel": "flux"}), Err("listed model")),
+        // The program Helm may start: the llama.cpp server's rule.
+        (json!({"program": ""}), ok(|s| s.program.is_empty())),
+        (
+            json!({"program": if cfg!(windows) { " C:/ComfyUI/python_embeded/python.exe " } else { "/opt/comfy/python" }, "args": " -s C:/ComfyUI/main.py --port 8188 "}),
+            ok(|s| s.program.ends_with("python.exe") || s.program.ends_with("python")),
+        ),
+        (
+            json!({"program": "C:/ComfyUI/run_nvidia_gpu.bat"}),
+            Err("program must be a full path"),
+        ),
+        (
+            json!({"program": "python.exe"}),
+            Err("program must be a full path"),
+        ),
+        (json!({"program": 3}), Err("program is text")),
+        (json!({"args": "--listen \"127.0.0.1"}), Err("double quote")),
+        (json!({"args": "a\nb"}), Err("one line")),
+        (
+            json!({"args": " --port 8188 "}),
+            ok(|s| s.args == "--port 8188"),
+        ),
         (
             json!({"colour": "red"}),
             Err("no image generation setting called colour"),
@@ -307,10 +326,50 @@ fn settings_rules() {
         parse_strict(&before, &private).unwrap().models,
         vec![settings::builtin_model()]
     );
-    assert!(ext.describe(SETTING_KEY).unwrap()["about"]
+    let about = ext.describe(SETTING_KEY).unwrap()["about"]
         .as_str()
         .unwrap()
-        .contains("app_make_image"));
+        .to_owned();
+    assert!(
+        about.contains("picture chats") && about.contains("program"),
+        "{about}"
+    );
+    // Helm starts the program with its words, so a chat's change to either is staged for the
+    // user, while the output folder and the rest a chat applies itself.
+    let touched = |patch: Value| {
+        db.write(|tx| {
+            Ok::<_, rusqlite::Error>(helm_hosttools::settings::touched_part(
+                tx,
+                ext.as_ref(),
+                SETTING_KEY,
+                &patch,
+            ))
+        })
+        .unwrap()
+        .unwrap()
+        .map(|p| p.path)
+    };
+    assert_eq!(touched(json!({"args": "--listen 0.0.0.0"})), Some("args"));
+    assert_eq!(touched(json!({"needGb": 12})), None);
+    let route = |part: Option<&'static str>| {
+        let p = part.and_then(|p| ext.staged_parts(SETTING_KEY).iter().find(|s| s.path == p));
+        helm_hosttools::settings_allow::route(helm_hosttools::settings_allow::Access::Direct, p)
+    };
+    assert!(matches!(
+        route(Some("program")),
+        helm_hosttools::settings_allow::Route::Stage {
+            part: Some("program"),
+            ..
+        }
+    ));
+    assert_eq!(route(None), helm_hosttools::settings_allow::Route::Apply);
+    // A stored program that breaks the rule reads as none; the rest stays.
+    put_raw(r#"{"enabled": true, "program": "C:/x/start.cmd", "args": "--port 1"}"#);
+    let s = load();
+    assert_eq!(
+        (s.enabled, s.program.as_str(), s.args.as_str()),
+        (true, "", "--port 1")
+    );
 }
 
 // ---- the stand-in for ComfyUI -------------------------------------------------------------------
@@ -461,34 +520,8 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
     (url, state)
 }
 
-/// Answers the lock state it holds and records the galleries asked for.
-struct FakeOps {
-    lock: Mutex<Value>,
-    shown: Mutex<Vec<Value>>,
-}
-
-impl OpInvoker for FakeOps {
-    fn invoke<'a>(
-        &'a self,
-        op: &'a str,
-        args: Value,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + 'a>> {
-        Box::pin(async move {
-            match op {
-                "local_lock_state" => Ok(self.lock.lock().unwrap().clone()),
-                "shown_images_add" => {
-                    let n = args["images"].as_array().map_or(0, Vec::len);
-                    self.shown.lock().unwrap().push(args);
-                    Ok(json!({"galleryId": "g1", "count": n}))
-                }
-                _ => Err(ApiError::bad_args("no such op here")),
-            }
-        })
-    }
-}
-
-#[tokio::test]
-async fn make_image_against_a_stub_comfyui() {
+#[test]
+fn a_picture_against_a_stub_comfyui() {
     let (url, stub) = stub();
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
@@ -500,43 +533,15 @@ async fn make_image_against_a_stub_comfyui() {
         poll: Duration::from_millis(5),
         deadline: Duration::from_secs(20),
     };
-    let svc = Arc::new(ImageGen::for_test(
-        db.clone(),
-        dir.path().join("profile"),
-        limits,
-    ));
-    let mut services = Services::new();
-    services.insert(db.clone());
-    services.insert(svc.clone());
-    let services = Arc::new(services);
-    let sink = Arc::new(RecordingSink::default());
-    let fake = Arc::new(FakeOps {
-        lock: Mutex::new(json!({"state": "on", "anyLocal": true})),
-        shown: Mutex::new(Vec::new()),
-    });
-    let mut tools = HostToolRegistry::new();
-    register_host_tools(&mut tools);
-    let decl = &tools.get("app_make_image").unwrap().spec;
-    assert!(decl.self_locking && decl.mutating && decl.group == "chats");
-    let call = |args: Value| {
-        let ctx = ToolCtx {
-            caller_chat_id: "c1".into(),
-            is_child: false,
-            tool_call_id: None,
-            origin: CallOrigin::Agent,
-            services: services.clone(),
-            events: sink.clone(),
-            ops: Some(fake.clone()),
-        };
-        let handler = tools.get("app_make_image").unwrap().handler.clone();
-        async move {
-            match handler {
-                ToolHandler::Async(f) => f(ctx, args).await,
-                ToolHandler::Blocking(_) => unreachable!("the tool is async"),
-            }
-        }
-    };
-    let why = |r: ToolResult| r.expect_err("a refusal").text();
+    let card = Arc::new(Mutex::new(CardState {
+        any_local: true,
+        ..CardState::default()
+    }));
+    let probe = card.clone();
+    let svc = Arc::new(
+        ImageGen::for_test(db.clone(), dir.path().join("profile"), limits)
+            .with_card(Arc::new(move || *probe.lock().unwrap())),
+    );
     let set = |patch: Value| {
         db.write(|tx| {
             let s = apply_patch(&settings::load(tx), &patch, svc.private_roots()).unwrap();
@@ -548,132 +553,113 @@ async fn make_image_against_a_stub_comfyui() {
         let g = stub.lock().unwrap();
         (g.requests, g.posts.len(), g.frees)
     };
+    let stop = AtomicBool::new(false);
+    let notes = Mutex::new(Vec::<String>::new());
+    let make = |model: &str, prompt: &str| {
+        svc.make_picture(model, prompt, &stop, &|n: &str| {
+            notes.lock().unwrap().push(n.to_owned())
+        })
+    };
+    let status = || svc.catalogue().iter().map(|m| m.status).collect::<Vec<_>>();
 
-    // Off: the answer names the call that switches it on, and ComfyUI is never contacted.
+    // Off: the picker lists the model as off, a chat cannot pick it, and a message says so
+    // without ComfyUI ever being contacted.
     set(json!({"baseUrl": url, "outputFolder": out.to_string_lossy()}));
-    let m = why(call(json!({"prompt": "a red fox"})).await);
-    assert!(
-        m.contains("app_update_settings {imageGeneration: {enabled: true}}"),
-        "{m}"
-    );
+    assert_eq!(status(), vec![helm_chats::types::ImageStatus::Off]);
+    assert_eq!(svc.catalogue()[0].id, "image/ming");
+    assert!(svc
+        .check_model("ming")
+        .unwrap_err()
+        .contains("switched off"));
+    let m = make("ming", "a red fox").unwrap_err();
+    assert!(m.contains("switched off"), "{m}");
     assert_eq!(seen(), (0, 0, 0));
 
-    // The arguments are checked before anything is contacted.
+    // The message is checked before anything is contacted.
     set(json!({"enabled": true}));
-    for (bad, part) in [
-        (json!({}), "prompt is required"),
-        (
-            json!({"prompt": "x", "count": 5}),
-            "count is a whole number from 1 to 4",
-        ),
-        (json!({"prompt": "x", "width": 1000}), "multiple of 16"),
-        (json!({"prompt": "x", "height": 4096}), "256 to 2048"),
-        (
-            json!({"prompt": "x", "model": "flux"}),
-            "no image model called flux",
-        ),
-        (json!({"prompt": "x\u{200b}"}), "invisible"),
-        (json!({"prompt": "x", "size": 3}), "size is not an argument"),
+    assert!(svc.check_model("ming").is_ok());
+    assert!(svc
+        .check_model("flux")
+        .unwrap_err()
+        .contains("no image model called flux"));
+    for (model, prompt, part) in [
+        ("flux", "x", "no image model called flux"),
+        ("ming", "   ", "nothing to make a picture of"),
+        ("ming", "x\u{200b}", "invisible"),
     ] {
-        let m = why(call(bad.clone()).await);
-        assert!(m.contains(part), "{bad}: {m}");
+        let m = make(model, prompt).unwrap_err();
+        assert!(m.contains(part), "{prompt}: {m}");
     }
+    let long = "x".repeat(picture::MAX_PROMPT + 1);
+    assert!(make("ming", &long).unwrap_err().contains("longer than"));
     assert_eq!(seen(), (0, 0, 0));
 
-    // The happy path: two pictures with seeds 41 and 42, saved, shown, and the card freed once.
-    let r = call(json!({"prompt": "A red fox, in snow!", "count": 2, "seed": 41, "width": 768, "height": 1344}))
-        .await
-        .unwrap();
+    // ComfyUI answers: the picker says running.
+    assert_eq!(status(), vec![helm_chats::types::ImageStatus::Running]);
+
+    // The happy path: the words go to the workflow as they are, one picture is saved, and the
+    // card is freed once.
+    let before = seen();
+    let made = make("ming", "A red fox, in snow!").unwrap();
     {
         let g = stub.lock().unwrap();
-        assert_eq!(g.posts.len(), 2);
-        for (post, seed) in g.posts.iter().zip([41, 42]) {
-            let p = &post["prompt"];
-            assert_eq!(p["10"]["inputs"]["noise_seed"], seed);
-            for node in ["5", "11"] {
-                assert_eq!(
-                    (
-                        p[node]["inputs"]["width"].clone(),
-                        p[node]["inputs"]["height"].clone()
-                    ),
-                    (json!(768), json!(1344))
-                );
-            }
-            assert_eq!(p["9"]["inputs"]["steps"], 12, "the model's own steps");
-            assert_eq!(p["6"]["inputs"]["text"], "A red fox, in snow!");
+        assert_eq!(g.posts.len(), before.1 + 1);
+        let p = &g.posts.last().unwrap()["prompt"];
+        for node in ["5", "11"] {
             assert_eq!(
-                p["14"]["inputs"]["filename_prefix"],
-                "helm/a-red-fox-in-snow"
+                (
+                    p[node]["inputs"]["width"].clone(),
+                    p[node]["inputs"]["height"].clone()
+                ),
+                (json!(SIDE), json!(SIDE))
             );
-            assert!(post["prompt_id"].as_str().is_some_and(|id| id.len() == 36));
         }
-        assert_eq!(g.frees, 1);
-    }
-    assert_eq!(r["galleryId"], "g1");
-    assert_eq!(
-        (r["count"].clone(), r["model"].clone()),
-        (json!(2), json!("Ming-Image 0.2"))
-    );
-    let files = r["files"].as_array().unwrap();
-    assert_eq!(files.len(), 2, "the temporary preview is not saved");
-    for (f, seed) in files.iter().zip([41, 42]) {
-        let path = std::path::Path::new(f["path"].as_str().unwrap());
-        assert_eq!(path.parent().unwrap(), out.as_path());
+        assert_eq!(p["9"]["inputs"]["steps"], 12, "the model's own steps");
+        assert_eq!(p["6"]["inputs"]["text"], "A red fox, in snow!");
         assert_eq!(
-            path.file_name().unwrap().to_string_lossy(),
-            format!("a-red-fox-in-snow-{seed}.png")
+            p["14"]["inputs"]["filename_prefix"],
+            "helm/a-red-fox-in-snow"
         );
-        assert_eq!(std::fs::read(path).unwrap(), PNG);
-        assert_eq!(
-            (f["seed"].clone(), f["width"].clone()),
-            (json!(seed), json!(768))
-        );
+        assert_eq!(g.frees, before.2 + 1);
     }
-    assert!(r.get("note").is_none());
-    {
-        let shown = fake.shown.lock().unwrap();
-        let g = &shown[0];
-        assert_eq!(g["chatId"], "c1");
-        assert_eq!(g["title"], "Ming-Image 0.2: A red fox, in snow!");
-        assert_eq!(g["images"][0]["path"], files[0]["path"]);
-        assert_eq!(g["images"][1]["caption"], "seed 42 \u{b7} 768\u{d7}1344");
-    }
-    // The same seed again never overwrites a picture.
-    let r =
-        call(json!({"prompt": "A red fox, in snow!", "seed": 41, "width": 768, "height": 1344}))
-            .await
-            .unwrap();
-    assert!(r["files"][0]["path"]
-        .as_str()
+    assert_eq!(made.title, "Ming-Image 0.2: A red fox, in snow!");
+    assert_eq!(made.pictures.len(), 1, "the temporary preview is not saved");
+    let (path, caption) = &made.pictures[0];
+    assert_eq!(path.parent().unwrap(), out.as_path());
+    assert!(path
+        .file_name()
         .unwrap()
-        .ends_with("a-red-fox-in-snow-41-2.png"));
-    assert_eq!(seen().2, 2);
+        .to_string_lossy()
+        .starts_with("a-red-fox-in-snow-"));
+    assert_eq!(std::fs::read(path).unwrap(), PNG);
+    assert!(caption.ends_with("1024\u{d7}1024"), "{caption}");
+    assert_eq!(made.note, None);
 
-    // A game holds the card: refused before ComfyUI is contacted.
-    *fake.lock.lock().unwrap() = json!({"state": "game", "anyLocal": true});
+    // A game holds the card: said before ComfyUI is contacted.
+    card.lock().unwrap().game = true;
     let before = seen();
-    let m = why(call(json!({"prompt": "a fox"})).await);
+    let m = make("ming", "a fox").unwrap_err();
     assert!(m.contains("A game has the graphics card"), "{m}");
     assert_eq!(seen(), before);
-    // A local model is starting or loading for a turn: its memory may not show as used yet, so
-    // the picture waits rather than loading beside it.
-    *fake.lock.lock().unwrap() = json!({"state": "on", "anyLocal": true, "loading": true});
-    let m = why(call(json!({"prompt": "a fox"})).await);
-    assert!(m.contains("A local model is loading"), "{m}");
+    card.lock().unwrap().game = false;
+    // A local model being made ready: the picture waits for it, and a Stop ends the wait.
+    card.lock().unwrap().loading = true;
+    stop.store(true, Ordering::SeqCst);
+    let m = make("ming", "a fox").unwrap_err();
+    assert_eq!(m, picture::STOPPED);
     assert_eq!(seen(), before);
-    *fake.lock.lock().unwrap() = json!({"state": "manual", "anyLocal": true});
+    stop.store(false, Ordering::SeqCst);
+    card.lock().unwrap().loading = false;
 
-    // Too little memory free to ComfyUI (3 GB free plus the 1 GB it holds itself): refused with
-    // the figures and the route to free the card; nothing is posted or freed.
+    // Too little memory free to ComfyUI (3 GB free plus the 1 GB it holds itself): said with the
+    // figures; nothing is posted or freed.
     stub.lock().unwrap().free_gb = 3;
     let before = seen();
-    let m = why(call(json!({"prompt": "a fox"})).await);
+    let m = make("ming", "a fox").unwrap_err();
     for part in [
         "4.0 GB of 32.0 GB",
         "needs about 20 GB",
-        "local models are loaded",
-        "app_gpu {action: unload, confirm: true}",
-        "Nothing was unloaded",
+        "Settings > Image generation",
     ] {
         assert!(m.contains(part), "{part}: {m}");
     }
@@ -681,33 +667,38 @@ async fn make_image_against_a_stub_comfyui() {
     assert_eq!((after.1, after.2), (before.1, before.2));
     // 0 skips the check.
     set(json!({"needGb": 0}));
-    call(json!({"prompt": "a fox"})).await.unwrap();
+    make("ming", "a fox").unwrap();
     set(json!({"needGb": 20}));
     stub.lock().unwrap().free_gb = 24;
 
-    // ComfyUI refuses the graph: its node errors come back, and nothing more is sent.
+    // ComfyUI refuses the graph: its node errors come back.
     stub.lock().unwrap().mode = Mode::RefusesGraph;
-    let before = seen();
-    let m = why(call(json!({"prompt": "a fox", "count": 3})).await);
+    let m = make("ming", "a fox").unwrap_err();
     assert!(
         m.contains("Prompt outputs failed validation")
             && m.contains("node 1 UNETLoader: Value not in list"),
         "{m}"
     );
-    let after = seen();
-    assert_eq!(after.1, before.1 + 1, "one post, then it stops");
 
     // The job fails while running: the exception comes back and the card is still freed.
     stub.lock().unwrap().mode = Mode::FailsToRun;
-    let m = why(call(json!({"prompt": "a fox"})).await);
+    let frees = seen().2;
+    let m = make("ming", "a fox").unwrap_err();
     assert!(
         m.contains("SamplerCustomAdvanced: CUDA out of memory"),
         "{m}"
     );
-    assert_eq!(seen().2, after.2 + 1);
+    assert_eq!(seen().2, frees + 1);
     stub.lock().unwrap().mode = Mode::Works;
 
     // The Settings page's Test: version, card and memory, and every node of the default model.
+    let services = {
+        let mut s = Services::new();
+        s.insert(db.clone());
+        s.insert(svc.clone());
+        Arc::new(s)
+    };
+    let sink = Arc::new(RecordingSink::default());
     let opctx = OpCtx {
         services: services.clone(),
         events: sink.clone(),
@@ -733,18 +724,38 @@ async fn make_image_against_a_stub_comfyui() {
     assert!(v["defaultOutputFolder"].as_str().unwrap().ends_with("Helm"));
     assert!(sink.kinds().contains(&EVENT.to_owned()));
 
-    // Nothing answers at the address: refused in plain words.
+    // Nothing answers at the address and no program is set: said in plain words, and the picker
+    // says stopped. With a program set (one that is not there, so nothing starts) it says
+    // startable, and the message says the program could not be started.
     let dead = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", l.local_addr().unwrap())
     };
     set(json!({"baseUrl": dead}));
-    let m = why(call(json!({"prompt": "a fox"})).await);
+    let m = make("ming", "a fox").unwrap_err();
     assert!(
         m.contains("ComfyUI does not answer at http://127.0.0.1:")
-            && m.contains("Helm does not start it"),
+            && m.contains("set its program in Settings > Image generation"),
         "{m}"
     );
+    *svc.look.lock().unwrap() = None;
+    assert_eq!(status(), vec![helm_chats::types::ImageStatus::Stopped]);
+    let missing =
+        dir.path()
+            .join("nothing")
+            .join(if cfg!(windows) { "comfy.exe" } else { "comfy" });
+    set(json!({"program": missing.to_string_lossy()}));
+    assert_eq!(status(), vec![helm_chats::types::ImageStatus::Startable]);
+    let m = make("ming", "a fox").unwrap_err();
+    assert!(
+        m.contains("ComfyUI could not be started") && m.contains("is not there"),
+        "{m}"
+    );
+    assert!(notes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n == "Starting ComfyUI…"));
     let t = ops::test(&opctx, json!({})).unwrap();
     assert_eq!(t["ok"], false);
 }

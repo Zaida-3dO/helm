@@ -124,6 +124,7 @@ export function remoteFakeCatalogue(deviceUid: string): ModelCatalogue {
     source: 'fallback',
     local: [],
     offServers: [],
+    images: [],
   } as ModelCatalogue;
 }
 

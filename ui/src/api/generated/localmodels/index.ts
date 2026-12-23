@@ -8,5 +8,7 @@ export type { ModelNameView } from './ModelNameView.ts';
 export type { Range } from './Range.ts';
 export type { RefreshResult } from './RefreshResult.ts';
 export type { ServerView } from './ServerView.ts';
+export type { SourceEntry } from './SourceEntry.ts';
+export type { SourceModels } from './SourceModels.ts';
 export type { TestResult } from './TestResult.ts';
 export type { ToolsSetup } from './ToolsSetup.ts';

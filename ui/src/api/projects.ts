@@ -10,9 +10,14 @@ import type {
   ProjectNode,
   ProjectUpdateArgs,
   SidebarPage,
-  SidebarRow,
+  SidebarRow as HostSidebarRow,
   SidebarView,
 } from './generated/projects/index.ts';
+
+/** A sidebar row as the host sends it, plus the chat's model id once a chat record has been seen
+ * for it (the host's row only says whether the model is local): the running mark's wording uses it
+ * to name the model a chat waits on, and to tell a picture chat. */
+export type SidebarRow = HostSidebarRow & { model?: string | null };
 
 export type {
   BoardConnection,
@@ -25,7 +30,6 @@ export type {
   ProjectUpdateArgs,
   RowAttention,
   SidebarPage,
-  SidebarRow,
   SidebarView,
 } from './generated/projects/index.ts';
 

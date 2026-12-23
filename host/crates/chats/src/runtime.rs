@@ -1281,7 +1281,8 @@ impl ChatRuntime {
     /// Claude Code start up while the user is still typing. Best effort and silent: nothing
     /// happens while quitting, for an archived or side chat, a chat with a turn in progress or a
     /// worker already, or when [`Limits::max_idle_workers`] idle workers already run (a
-    /// speculative start never pushes another chat's worker out).
+    /// speculative start never pushes another chat's worker out). A picture chat never has a
+    /// worker, so typing in one starts nothing.
     pub fn prewarm(&self, chat_id: &str) {
         use rusqlite::OptionalExtension;
         if self.sh.shutting_down.load(Ordering::SeqCst) {
@@ -1294,8 +1295,9 @@ impl ChatRuntime {
                 tx.query_row(
                     "SELECT archived = 0 AND side_source_id IS NULL
                             AND status NOT IN ('starting', 'running', 'stopping')
+                            AND COALESCE(provider, '') <> ?2
                      FROM chats WHERE id = ?1",
-                    [chat_id],
+                    rusqlite::params![chat_id, crate::local::PICTURE_PROVIDER],
                     |r| r.get::<_, bool>(0),
                 )
                 .optional()
@@ -1623,6 +1625,9 @@ impl ChatRuntime {
     /// told too, even when it had no continuation of its own: its turn ended with the app, so this
     /// note is how it learns whether the update took. The update's record is taken once.
     pub fn start_continuations(&self) {
+        // A picture chat left working is settled first, with a plain line; it gets no
+        // continuation.
+        crate::pictures::settle_after_restart(self);
         use rusqlite::OptionalExtension;
         let update = helm_core::trail::take_update_resume(
             &self.sh.cfg.profile_dir.join("diagnostics"),
@@ -1634,7 +1639,8 @@ impl ChatRuntime {
             .snapshot(|tx| {
                 let mut st = tx.prepare(
                     "SELECT r.chat_id FROM restart_continuations r JOIN chats c ON c.id = r.chat_id
-                     WHERE c.archived = 0 ORDER BY r.created_at",
+                     WHERE c.archived = 0 AND COALESCE(c.provider, '') <> 'image'
+                     ORDER BY r.created_at",
                 )?;
                 let rows = st.query_map([], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<Vec<String>>>()
@@ -1770,7 +1776,15 @@ impl ChatRuntime {
         });
         let Ok(sends) = sends else { return };
         for (chat, sid) in sends {
-            if let Err(e) = self.command(&chat, Cmd::Dispatch(sid)) {
+            // A picture chat's lane takes its saved messages itself; no worker runs it.
+            let picture = self
+                .sh
+                .db
+                .snapshot(|t| crate::pictures::is_picture_chat(t, &chat))
+                .unwrap_or(false);
+            if picture {
+                crate::pictures::dispatch(self, &chat);
+            } else if let Err(e) = self.command(&chat, Cmd::Dispatch(sid)) {
                 log::error!("chat {chat}: an unsent message was not delivered: {e}");
             }
         }
@@ -1829,9 +1843,7 @@ impl ChatRuntime {
         let now = helm_core::now_ms();
         let _ = self.sh.db.write(|tx| {
             let ids: Vec<String> = {
-                let mut st = tx.prepare(
-                    "SELECT id FROM chats WHERE status IN ('starting', 'running') AND archived = 0",
-                )?;
+                let mut st = tx.prepare(crate::schema::OWED_CONTINUATIONS)?;
                 let rows = st.query_map([], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };

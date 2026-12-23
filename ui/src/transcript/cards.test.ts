@@ -13,11 +13,10 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
   assert.deepEqual(galleryRef(gallery), { galleryId: 'g1', count: 3 });
   assert.deepEqual(boardRef(board), { boardId: 'b1' });
   assert.deepEqual([cardKind(gallery), cardKind(board)], ['gallery', 'board']);
-  // Pictures made with app_make_image are a gallery too, also when the call finished in the
-  // background and its answer came in an app_background_result row.
-  const made = tool('app_make_image', '{"galleryId":"g2","count":2,"model":"Ming-Image 0.2","files":[]}');
-  const late = tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k1', tool: 'app_make_image', result: { galleryId: 'g3', count: 4 } }));
-  assert.deepEqual([galleryRef(made), galleryRef(late)], [{ galleryId: 'g2', count: 2 }, { galleryId: 'g3', count: 4 }]);
+  // A gallery call that finished in the background still makes its card, from the answer in the
+  // app_background_result row.
+  const late = tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k1', tool: 'app_show_images', result: { galleryId: 'g3', count: 4 } }));
+  assert.deepEqual(galleryRef(late), { galleryId: 'g3', count: 4 });
   // The household library's show action is a gallery too, whether the merged tool or its member
   // answered it; the other actions carry no galleryId and stay ordinary rows.
   const lib = tool('app_library', '{"galleryId":"g4","count":2}');
@@ -25,10 +24,8 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
   assert.deepEqual([galleryRef(lib), galleryRef(libMember)], [{ galleryId: 'g4', count: 2 }, { galleryId: 'g5', count: 1 }]);
   const plain = [
     tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k2', tool: 'app_list_chats', result: { galleryId: 'g3' } })),
-    tool('app_background_result', JSON.stringify({ state: 'running', callId: 'k1', tool: 'app_make_image' })),
-    tool('app_background_result', 'app_make_image failed in the background: ComfyUI does not answer', { status: 'error' }),
-    tool('app_make_image', 'Image generation is off', { status: 'error' }),
-    tool('app_make_image', '{"galleryId":"g2"}', { details: { isError: true } }),
+    tool('app_background_result', JSON.stringify({ state: 'running', callId: 'k1', tool: 'app_show_images' })),
+    tool('app_background_result', 'app_show_images failed in the background', { status: 'error' }),
     tool('app_show_images', '{"galleryId":"g1","count":3}', { status: 'streaming' }),
     tool('app_show_images', 'Refused: no pictures', { status: 'error' }),
     tool('app_show_images', '{"count":3}'),

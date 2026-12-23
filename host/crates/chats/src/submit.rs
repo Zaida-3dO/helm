@@ -230,15 +230,24 @@ pub fn chat_send(
         .map_err(sql)?;
     let now = helm_core::now_ms();
     let gen = rt.context_gen(&a.chat_id);
+    // A picture chat's message goes to the image model word for word: no rules, no startup
+    // instructions and no panel context ride it, and its own lane makes the picture.
+    let picture = rt
+        .db()
+        .snapshot(|t| crate::pictures::is_picture_chat(t, &a.chat_id))
+        .unwrap_or(false);
     // What the chat should hear since its start: rules that arrived, changed or stopped applying.
     // This is a peek (it marks nothing) and it reads files, so it runs before the write lock;
     // `mark_message_sent` follows only once this send's write commits.
-    let rule_note =
-        helm_skills::triggers::message_note(&rt.sh.cfg.profile_dir, &a.chat_id, gen.0, now);
+    let rule_note = if picture {
+        None
+    } else {
+        helm_skills::triggers::message_note(&rt.sh.cfg.profile_dir, &a.chat_id, gen.0, now)
+    };
     let payload = a
         .context
         .as_ref()
-        .filter(|_| origin == SendOrigin::Composer);
+        .filter(|_| origin == SendOrigin::Composer && !picture);
     if payload.is_some() && context.is_none() {
         log::warn!("chat {}: a context payload arrived but no context builder is registered; sent without it", a.chat_id);
     }
@@ -268,7 +277,9 @@ pub fn chat_send(
             // starts now or waits (and at most `max_active` chats work at once anyway — the
             // runaway guard lives in the gate, where a held start is visible).
             // What Send means: idle, always a prompt; busy, the action or the mode.
-            let (mode, state, priority) = if !busy {
+            // A picture chat makes one picture per message, in order: a message sent while it
+            // works simply waits its turn.
+            let (mode, state, priority) = if !busy || picture {
                 (SubmissionMode::Prompt, SubmissionState::Saved, None)
             } else {
                 let action = match a.action {
@@ -345,7 +356,11 @@ pub fn chat_send(
             } else {
                 crate::attachments::refs_for(tx, &sid)?
             };
-            let startup = startup_context(rt, tx, &a.chat_id, &sid, now)?;
+            let startup = if picture {
+                None
+            } else {
+                startup_context(rt, tx, &a.chat_id, &sid, now)?
+            };
             if let Some(n) = &rule_note {
                 rules_row(tx, rt, &a.chat_id, &sid, &n.row, now)?;
             }
@@ -389,7 +404,9 @@ pub fn chat_send(
     let submission = match out {
         Out::Repeat(s) => s,
         Out::New(s, dispatch, title_job) => {
-            if dispatch {
+            if dispatch && picture {
+                crate::pictures::dispatch(rt, &a.chat_id);
+            } else if dispatch {
                 // Could not hand it over (refused now, or a send soon that never fit): undo,
                 // keep the text for the user.
                 let undo = {
@@ -529,25 +546,65 @@ pub(crate) fn gpu_hold_on(rt: &ChatRuntime) -> bool {
     rt.local_models().is_some_and(|l| l.gpu_hold().is_some())
 }
 
-/// The sentence for a host send that must wait: `Some` when `chat_id` runs on a local model
-/// server and a GPU hold is on. Only host sends are asked (a typed send warns the person instead,
-/// in the composer).
-fn hold_waiting(rt: &ChatRuntime, chat_id: &str) -> Option<String> {
-    let hold = rt.local_models()?.gpu_hold()?;
-    let local = rt
+/// Why a host send is saved but not handed over yet.
+enum Held {
+    /// A GPU hold is on the card.
+    Card(String),
+    /// A picture is being made, and this automatic send would load a local text model mid-picture.
+    Picture(String),
+}
+
+impl Held {
+    fn sentence(self) -> String {
+        match self {
+            Held::Card(s) | Held::Picture(s) => s,
+        }
+    }
+}
+
+/// Whether a send of this origin comes from an automatic source (a phone channel, a speaker or a
+/// schedule) rather than from someone at the app.
+fn automatic(origin: SubmissionOrigin) -> bool {
+    matches!(
+        origin,
+        SubmissionOrigin::Telegram
+            | SubmissionOrigin::Voice
+            | SubmissionOrigin::Speaker
+            | SubmissionOrigin::Schedule
+    )
+}
+
+/// The reason a host send must wait: `Some` when `chat_id` runs on a local model server and either
+/// a GPU hold is on, or a picture is being made and the send comes from an automatic source (it
+/// would load a text model onto the card the picture is using). Only host sends are asked (a typed
+/// send warns the person instead, in the composer).
+fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Option<Held> {
+    let local = rt.local_models()?;
+    let (provider, model): (String, String) = rt
         .db()
         .snapshot(|tx| {
             tx.query_row(
-                "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                "SELECT COALESCE(provider, ''), COALESCE(model, '') FROM chats WHERE id = ?1",
                 [chat_id],
-                |r| r.get::<_, bool>(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
         })
         .ok()
-        .flatten()
-        .unwrap_or(false);
-    local.then_some(hold.held_note())
+        .flatten()?;
+    if provider.is_empty() {
+        return None;
+    }
+    if let Some(hold) = local.gpu_hold() {
+        return Some(Held::Card(hold.held_note()));
+    }
+    if provider != crate::local::PICTURE_PROVIDER
+        && automatic(origin)
+        && local.picture_in_progress()
+    {
+        return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));
+    }
+    None
 }
 
 /// Hand over everything a GPU hold kept from its chat: saved submissions of local-model chats,
@@ -558,6 +615,9 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
     if gpu_hold_on(rt) {
         return 0;
     }
+    // While a picture is being made, text chats keep waiting (the last picture lane to end calls
+    // this again); a picture chat's own messages still go to its lane.
+    let picture_busy = rt.local_models().is_some_and(|l| l.picture_in_progress());
     let rows = match rt.db().write(|tx| {
         // Exactly what the host-send and start-up gates leave behind: saved messages of chats on
         // local servers. Any other saved row of such a chat (a send cut off by a shutdown) was
@@ -579,11 +639,24 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
         }
     };
     let mut chats: Vec<String> = Vec::new();
-    let handed_over = rows.len();
+    let mut handed_over = 0;
     for (chat, sid) in rows {
-        if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
-            log::error!("chat {chat}: a message held for the card was not delivered: {e}");
+        // A picture chat's lane takes every saved message of its chat itself.
+        let picture = rt
+            .db()
+            .snapshot(|t| crate::pictures::is_picture_chat(t, &chat))
+            .unwrap_or(false);
+        if picture {
+            crate::pictures::dispatch(rt, &chat);
+        } else if picture_busy {
+            continue;
+        } else {
+            crate::pictures::clear_wait(rt, &chat);
+            if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
+                log::error!("chat {chat}: a message held for the card was not delivered: {e}");
+            }
         }
+        handed_over += 1;
         if !chats.contains(&chat) {
             chats.push(chat);
         }
@@ -937,12 +1010,20 @@ fn host_send_inner(
     // hidden context, as in a typed send. `context_gen` locks the actor map, so it is read here,
     // never inside the writer lock; and the note is only consumed once the write below commits.
     let gen = rt.context_gen(s.chat_id);
-    let rule_note =
-        helm_skills::triggers::message_note(&rt.sh.cfg.profile_dir, s.chat_id, gen.0, now);
+    // A picture chat's message goes to the image model word for word, with nothing riding it.
+    let picture = rt
+        .db()
+        .snapshot(|t| crate::pictures::is_picture_chat(t, s.chat_id))
+        .unwrap_or(false);
+    let rule_note = if picture {
+        None
+    } else {
+        helm_skills::triggers::message_note(&rt.sh.cfg.profile_dir, s.chat_id, gen.0, now)
+    };
     // Look up the card's hold once: when this chat must wait for it, everything is still saved,
     // only not handed over. (A hold set between here and the write loses this send by a moment;
     // the next one is held. The actor takes what is saved anyway.)
-    let waiting = hold_waiting(rt, s.chat_id);
+    let waiting = hold_waiting(rt, s.chat_id, s.origin);
     let dir = rt.sh.cfg.profile_dir.join("attachments");
     sweep_once(rt, &dir);
     // Look first, with nothing written: a send that is refused as it stands, or already stored (the
@@ -986,7 +1067,7 @@ fn host_send_inner(
             Intake::Already { hand_off } => return Ok(Ok((true, hand_off))),
             Intake::Open { busy } => busy,
         };
-        let (mode, state) = if busy {
+        let (mode, state) = if busy && !picture {
             (SubmissionMode::Steer, SubmissionState::Saved)
         } else {
             (SubmissionMode::Prompt, SubmissionState::Saved)
@@ -1059,7 +1140,11 @@ fn host_send_inner(
         }
         // The project's startup instructions, then the files listed for the agent beside the
         // prompt, as data.
-        let startup = startup_context(rt, tx, s.chat_id, s.submission_id, now)?;
+        let startup = if picture {
+            None
+        } else {
+            startup_context(rt, tx, s.chat_id, s.submission_id, now)?
+        };
         if let Some(n) = &rule_note {
             rules_row(tx, rt, s.chat_id, s.submission_id, &n.row, now)?;
         }
@@ -1103,7 +1188,11 @@ fn host_send_inner(
     if fresh {
         match waiting.as_ref() {
             None => {
-                rt.command(s.chat_id, Cmd::Dispatch(s.submission_id.to_owned()))?;
+                if picture {
+                    crate::pictures::dispatch(rt, s.chat_id);
+                } else {
+                    rt.command(s.chat_id, Cmd::Dispatch(s.submission_id.to_owned()))?;
+                }
                 emit_pending(rt, s.chat_id);
                 emit_chat(rt, s.chat_id);
                 if let (Some((forked, parked)), true) = (title_job.get(), stored_by_this_send.get())
@@ -1119,13 +1208,22 @@ fn host_send_inner(
                     crate::titles::start(rt, s.chat_id, body);
                 }
             }
-            // The chat shows the message as waiting; the composer's hold line says why.
-            Some(_) => emit_pending(rt, s.chat_id),
+            // The chat shows the message as waiting; the composer's hold line says why. A wait
+            // for a picture shows on the chat's own status line, naming what it waits on.
+            Some(Held::Card(_)) => emit_pending(rt, s.chat_id),
+            Some(Held::Picture(why)) => {
+                emit_pending(rt, s.chat_id);
+                crate::pictures::show_wait(rt, s.chat_id, why);
+            }
         }
     }
     // As before: a stored send counts as delivered unless this one is left waiting for the card.
     // A resend of a message the chat already took is not "held" — it went over.
-    let held = if fresh { waiting } else { None };
+    let held = if fresh {
+        waiting.map(Held::sentence)
+    } else {
+        None
+    };
     Ok(HostSent {
         delivered: held.is_none(),
         held_reason: held,
@@ -1298,7 +1396,7 @@ pub fn continuation_with(
     match dispatch {
         // A chat on a local server is not woken in the middle of a GPU hold: its continuation
         // stays saved and goes over with the other waiting messages when the hold ends.
-        Some(()) if hold_waiting(rt, chat_id).is_some() => {
+        Some(()) if hold_waiting(rt, chat_id, SubmissionOrigin::App).is_some() => {
             log::info!("chat {chat_id}: restart continuation waits for the graphics card");
             emit_pending(rt, chat_id);
             Ok(())
@@ -1484,14 +1582,44 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
     // A local model id is stored as the server and the server's own model name.
     let (new_provider, new_name) =
         crate::local::columns(model.as_deref()).map_err(ApiError::bad_args)?;
-    if let Some(server) = &new_provider {
+    if let Some(server) = new_provider
+        .as_ref()
+        .filter(|p| p.as_str() != crate::local::PICTURE_PROVIDER)
+    {
         if rt.local_models().is_some_and(|l| !l.knows(server)) {
             return Err(ApiError::bad_args(
                 "That local model server is not set up. Add it in Settings > Local models.",
             ));
         }
     }
-    if let Some(m) = &model {
+    // Picture models: a chat becomes a picture chat only before its conversation starts, and the
+    // image model must be listed while image generation is on. A picture chat may move to a text
+    // model at any time; the text model then hears the earlier rounds as reference.
+    let was_picture = before
+        .model
+        .as_deref()
+        .is_some_and(crate::local::is_picture_model);
+    let to_picture = model.as_deref().is_some_and(crate::local::is_picture_model);
+    if to_picture {
+        if !was_picture && chat_started(rt, &a.chat_id)? {
+            return Err(ApiError::new("refused", crate::pictures::TEXT_CHAT_REFUSAL));
+        }
+        let services = rt.sh.host.get().map(|h| h.ctx.services.clone());
+        crate::pictures::check_model(services.as_deref(), model.as_deref())
+            .map_err(ApiError::bad_args)?;
+    }
+    let carry = if was_picture && model.is_some() && !to_picture {
+        // A Claude model can open the saved pictures; a local one gets the prompts only.
+        let files = model
+            .as_deref()
+            .is_some_and(|m| crate::local::split(m).is_none());
+        rt.db()
+            .snapshot(|t| crate::pictures::carry_text(t, &a.chat_id, files))
+            .map_err(sql)?
+    } else {
+        None
+    };
+    if let Some(m) = model.as_ref().filter(|_| !was_picture && !to_picture) {
         check_model_capacity(rt, &a.chat_id, before.model.as_deref(), m)?;
     }
     let reason = a
@@ -1520,10 +1648,14 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
                 "DELETE FROM restart_continuations WHERE chat_id = ?1",
                 [&a.chat_id],
             )?;
+            if let Some(c) = &carry {
+                crate::pictures::save_carry(tx, &a.chat_id, c)?;
+            }
             let model_text = model.as_ref().map(|m| {
-                let label = match crate::local::split(m) {
-                    Some((_, name)) => format!("Model changed to {name} (local)"),
-                    None => format!("Model changed to {m}"),
+                let label = match (crate::local::split(m), crate::local::picture_split(m)) {
+                    (Some((_, name)), _) => format!("Model changed to {name} (local)"),
+                    (None, Some(id)) => crate::pictures::changed_label(rt, id),
+                    (None, None) => format!("Model changed to {m}"),
                 };
                 match &reason {
                     // An agent changed the model and said why: its reason rides on the notice row.
@@ -1558,7 +1690,10 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
             Ok(())
         })
         .map_err(sql)?;
-    if rt.sh.actors.lock().unwrap().contains_key(&a.chat_id) {
+    if to_picture {
+        // A picture chat has no worker: one started ahead of the first message goes.
+        rt.retire(&a.chat_id);
+    } else if rt.sh.actors.lock().unwrap().contains_key(&a.chat_id) {
         rt.command(&a.chat_id, Cmd::ApplyModel { model, effort })?;
     }
     rt.sh.events.emit(
@@ -1568,6 +1703,22 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
         .to_app_event(),
     );
     emit_chat(rt, &a.chat_id).ok_or_else(crate::ops::not_found)
+}
+
+/// Whether the chat's conversation has started: a turn ran, or it was forked from one that had.
+fn chat_started(rt: &ChatRuntime, chat_id: &str) -> Result<bool, ApiError> {
+    rt.db()
+        .snapshot(|t| {
+            t.query_row(
+                &format!(
+                    "SELECT {} FROM chats c WHERE c.id = ?1",
+                    crate::local::STARTED_SQL
+                ),
+                [chat_id],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .map_err(sql)
 }
 
 /// `chat_set_fast_mode`: store the chat's own pick for Claude Code's fast mode; `None` drops

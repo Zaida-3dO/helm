@@ -18,6 +18,14 @@ use std::sync::Arc;
 /// The start of every local model id.
 pub const PREFIX: &str = "local/";
 
+/// The start of every picture model id, and the `provider` a picture chat stores. A picture chat's
+/// model is an image model from the image generation settings, named `image/<modelId>`; the model
+/// part is the settings' own id (small letters, digits and dashes, never a `/`), so a picture id
+/// splits on its first `/` only. [`is_picture_model`] is the one helper the rest of Helm uses to
+/// tell a picture chat's model from a text one.
+pub const PICTURE_PREFIX: &str = "image/";
+pub const PICTURE_PROVIDER: &str = "image";
+
 /// `local/<server>/<model>`: the server id and the model name, if `id` is one.
 pub fn split(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix(PREFIX)?;
@@ -30,12 +38,39 @@ pub fn id(server: &str, model: &str) -> String {
     format!("{PREFIX}{server}/{model}")
 }
 
+/// Whether `id` names an image model (`image/<modelId>`): a chat whose model is one is a picture
+/// chat, and its turns run on the image generation service, never on a worker. A malformed id
+/// (an empty or double-slashed part) is not one; ids are checked at every entry point.
+pub fn is_picture_model(id: &str) -> bool {
+    picture_split(id).is_some()
+}
+
+/// The image model id an `image/<modelId>` chat model names, if `id` is one. The settings' id is
+/// small letters, digits and dashes and never holds a `/`, so anything else after the prefix (an
+/// empty part, a second slash) is not a picture id.
+pub fn picture_split(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix(PICTURE_PREFIX)?;
+    (!rest.is_empty() && !rest.contains('/')).then_some(rest)
+}
+
+/// The one-string id of an image model, for the picker and `chat_create`.
+pub fn picture_id(model: &str) -> String {
+    format!("{PICTURE_PREFIX}{model}")
+}
+
 /// The `(provider, model)` columns for a model id as the UI sends it. A Claude model id gives no
-/// provider; something that starts like a local id but is not one is refused.
+/// provider; an `image/<id>` gives the picture provider and the image model id; something that
+/// starts like a local id but is not one is refused.
 pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
     let Some(m) = model else {
         return Ok((None, None));
     };
+    if m.starts_with(PICTURE_PREFIX) {
+        return match picture_split(m) {
+            Some(id) => Ok((Some(PICTURE_PROVIDER.to_owned()), Some(id.to_owned()))),
+            None => Err("That picture model id is not valid.".to_owned()),
+        };
+    }
     if !m.starts_with(PREFIX) {
         return Ok((None, Some(m.to_owned())));
     }
@@ -46,10 +81,12 @@ pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), 
 }
 
 /// SQL for a chat's one-string model id (`c` is the chat): the model for a Claude chat, the local
-/// id for a chat on a local server.
+/// id for a chat on a local server, the picture id for a picture chat.
 macro_rules! model_id_sql {
     () => {
-        "CASE WHEN c.provider IS NULL THEN c.model ELSE 'local/' || c.provider || '/' || c.model END"
+        "CASE WHEN c.provider IS NULL THEN c.model \
+         WHEN c.provider = 'image' THEN 'image/' || c.model \
+         ELSE 'local/' || c.provider || '/' || c.model END"
     };
 }
 pub(crate) use model_id_sql;
@@ -212,16 +249,40 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
-    /// Blocking. The local model a routine chat (a schedule's, Telegram's, the voice line's, a
-    /// room speaker's) opens on: the first model on the user's routine list that is loaded now,
-    /// else the first that is installed. `None`: no list, nothing on it usable, or local models
-    /// unloaded; the caller uses its usual default. Asking never starts a server or loads a model.
-    fn routine_model(&self) -> Option<String> {
+    /// Blocking. The model (and the effort its list entry gives, when it gives one) a new chat of
+    /// `source` opens on: the first entry already loaded on the graphics card, else the first
+    /// installed or startable, else none. A Claude entry is always usable as it stands and never
+    /// counts as loaded. `None`: no list, nothing on it usable, or local models unloaded; the
+    /// caller uses its usual default. Asking never starts a server or loads a model.
+    fn source_pick(&self, _source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
         None
     }
 
-    /// The user's routine list as saved, in order. Quick: no server is asked.
-    fn routine_list(&self) -> Vec<String> {
+    /// The models `source` lists, in order, as saved (Claude ids and local ids as they are). Quick:
+    /// no server is asked.
+    fn source_list(&self, _source: crate::types::ChatSource) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The models the summary picker prefers: the four automatic sources' lists (Telegram,
+    /// speakers, voice, schedules) merged in order and de-duplicated. Quick: no server is asked.
+    /// Coding chats never read it.
+    fn automatic_source_models(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether a picture is being made right now. An automatic source waits for it to finish rather
+    /// than swap the graphics card mid-picture, so the re-pick path checks this before moving a
+    /// chat to another model. Default no, until picture state is wired up.
+    fn picture_in_progress(&self) -> bool {
+        false
+    }
+
+    /// Blocking. A picture chat is about to make a picture: unload the local text models loaded on
+    /// the graphics card, through the same unload path a model switch uses, and answer one plain
+    /// sentence per model for the chat ("Unloaded <model> to make room for pictures."). A model
+    /// answering another chat is left alone and named instead. Nothing loaded: no sentences.
+    fn make_room_for_pictures(&self, _chat_id: &str) -> Vec<String> {
         Vec::new()
     }
 
@@ -230,6 +291,96 @@ pub trait LocalModels: Send + Sync {
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
         false
     }
+}
+
+/// An ongoing automatic chat follows its source's list: on every new message the source's pick
+/// runs again, and when it names a different usable model than the chat holds, the chat moves to it
+/// (model and effort) and the move applies from the next turn — no confirm and no refusal. A manual
+/// app chat never does this. When a picture is in progress the move waits (the chat keeps its
+/// model) and a one-line sentence naming what is waited on comes back for the caller to log; the
+/// pick is deliberately not run while waiting, so that sentence names no model.
+pub fn re_pick(
+    rt: &crate::ChatRuntime,
+    chat_id: &str,
+    source: crate::types::ChatSource,
+) -> Option<String> {
+    let local = rt.local_models()?;
+    let before = rt
+        .db()
+        .snapshot(|tx| crate::store::get_chat(tx, chat_id, 0))
+        .ok()
+        .flatten()?;
+    // An automatic source never swaps the graphics card mid-picture: wait, and name what is waited
+    // on. The chat keeps its model until the picture is done; the next message re-picks.
+    if local.picture_in_progress() {
+        let title = if before.title.trim().is_empty() {
+            chat_id
+        } else {
+            before.title.as_str()
+        };
+        return Some(format!(
+            "Waiting for a picture to finish in {title} before switching models."
+        ));
+    }
+    let (model, pick_effort) = local.source_pick(source)?;
+    // The same model: nothing to move (the chat keeps its own effort).
+    if before.model.as_deref() == Some(model.as_str()) {
+        return None;
+    }
+    // The entry's effort when it gives one; otherwise the chat keeps its own, as a model-only
+    // change leaves the effort.
+    let thinking = pick_effort.clone().or(before.effort.clone());
+    let Ok((provider, name)) = crate::local::columns(Some(&model)) else {
+        return None;
+    };
+    let now = helm_core::now_ms();
+    let moved = rt
+        .db()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE chats SET model = ?1, provider = ?2, thinking = ?3, updated_at = ?4 WHERE id = ?5",
+                rusqlite::params![name, provider, thinking, now, chat_id],
+            )?;
+            // The chat changed: a pending restart continuation on the old model is stale.
+            tx.execute(
+                "DELETE FROM restart_continuations WHERE chat_id = ?1",
+                [chat_id],
+            )?;
+            Ok::<(), rusqlite::Error>(())
+        })
+        .is_ok();
+    if !moved {
+        return None;
+    }
+    // A live worker takes the move at a safe point; a fresh launch reads the new columns. A refusal
+    // is logged, not passed on: the move is quiet and the columns are already changed.
+    if rt.sh.actors.lock().unwrap().contains_key(chat_id) {
+        if let Err(e) = rt.command(
+            chat_id,
+            crate::actor::Cmd::ApplyModel {
+                model: Some(model.clone()),
+                effort: thinking.clone(),
+            },
+        ) {
+            log::warn!(
+                "chats: the model move for {chat_id} could not reach its running chat: {}",
+                e.message
+            );
+        }
+    }
+    // The chat now needs the graphics card for a local text model: a ComfyUI Helm started gives
+    // it up (after the picture being made, if any). One the user started is never stopped.
+    if split(&model).is_some() {
+        crate::pictures::evict(rt);
+    }
+    rt.sh.events.emit(
+        crate::types::ChatEvent::Refresh {
+            chat_id: chat_id.to_owned(),
+        }
+        .to_app_event(),
+    );
+    crate::submit::emit_chat(rt, chat_id);
+    None
 }
 
 /// The refusal for a local chat when no server list is installed.
@@ -274,6 +425,22 @@ mod tests {
         );
         assert!(columns(Some("local/a")).is_err());
         assert!(columns(Some("local/")).is_err());
+        // Picture ids: `image/<modelId>`, one slash, and the model part is the settings' own id.
+        assert_eq!(
+            columns(Some("image/ming")),
+            Ok((Some("image".into()), Some("ming".into())))
+        );
+        assert!(columns(Some("image/")).is_err());
+        assert!(columns(Some("image/a/b")).is_err());
+        assert_eq!(picture_id("ming"), "image/ming");
+        assert!(is_picture_model("image/ming"));
+        assert!(!is_picture_model("image/"));
+        assert!(!is_picture_model("local/ollama/x"));
+        assert!(!is_picture_model("opus"));
+        assert_eq!(picture_split("image/ming"), Some("ming"));
+        assert_eq!(picture_split("image/"), None);
+        assert_eq!(picture_split("image/a/b"), None);
+        assert_eq!(picture_split("local/ollama/x"), None);
         assert_eq!(
             [
                 Some("low"),

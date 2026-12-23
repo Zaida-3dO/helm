@@ -1,5 +1,4 @@
-// The image generation ops (host/crates/imagegen) that Settings → Image generation uses, and the
-// composer's "Pictures" line reads.
+// The image generation ops (host/crates/imagegen) that Settings → Image generation uses.
 
 import type { Api } from '../../api/client.ts';
 
@@ -22,6 +21,11 @@ export interface ImageGenSettings {
   freeAfter: boolean;
   defaultModel: string;
   models: ImageModel[];
+  /** The full path of ComfyUI's server program (a real .exe). Empty: Helm never starts ComfyUI and
+   * only uses one that is already running. */
+  program: string;
+  /** The program's launch options, one line passed as given; empty for none. */
+  args: string;
 }
 
 export interface ImageGenView {
@@ -47,10 +51,4 @@ export function imageGenOps(api: Api) {
     save: (settings: Partial<ImageGenSettings>) => api<ImageGenView>('image_gen_save', { settings }),
     test: () => api<ImageGenTest>('image_gen_test', {}),
   };
-}
-
-/** The default image model's name, or null while image generation is off. */
-export function picturesModelName(s: ImageGenSettings | null | undefined): string | null {
-  if (!s?.enabled) return null;
-  return s.models.find((m) => m.id === s.defaultModel)?.name ?? null;
 }

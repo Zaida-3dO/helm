@@ -594,7 +594,8 @@ fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
             events: sink.clone(),
             clock: None,
             gates: None,
-            routine: None,
+            source_pick: None,
+            evict_pictures: None,
         },
         sink,
     )
@@ -605,12 +606,19 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     let (_d, db) = temp();
     let c = chat(&db);
     let s = make(&db, &c, interval(60));
+    // The chat the user picked keeps the model they gave it: a run never moves it onto the
+    // schedules list's pick.
+    sql(&db, "UPDATE chats SET model = 'opus' WHERE id = ?1", &[&c]);
     let (svc, sink) = svc(&db);
     let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN), 1);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, c);
+    let model: String = db
+        .snapshot(|tx| tx.query_row("SELECT model FROM chats WHERE id = ?1", [&c], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(model, "opus", "a run leaves the chat's model as it was");
     assert_eq!(sent[0].1, store::submission_id(&s.id, T0 + MIN));
     assert!(sent[0].2.contains("How is it going?"));
     assert_eq!(runs(&db, &s.id)[0].status, RunStatus::Started);
@@ -1191,9 +1199,17 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         "UPDATE chats SET status = 'running' WHERE id = ?1",
         &[&c],
     );
-    // The new chat opens on the routine local model the pick gives.
+    // The new chat opens on the model and effort the pick gives.
     let (mut svc, sink) = svc(&db);
-    svc.routine = Some(Arc::new(|| Some("local/strata/everyday".to_owned())));
+    svc.source_pick = Some(Arc::new(|| {
+        Some(("local/strata/everyday".to_owned(), Some("high".to_owned())))
+    }));
+    // Opening on a local text model frees the graphics card from a ComfyUI Helm started.
+    let evicted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = evicted.clone();
+    svc.evict_pictures = Some(Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
     let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
     let sent = send.0.lock().unwrap().clone();
@@ -1210,6 +1226,18 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         })
         .unwrap();
     assert_eq!(on, "strata/everyday");
+    assert_eq!(evicted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let effort: String = db
+        .snapshot(|tx| {
+            tx.query_row("SELECT thinking FROM chats WHERE id = ?1", [started], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        effort, "high",
+        "the picked entry's effort rides on the new chat"
+    );
     assert!(
         sent[0].2.contains("created by another chat"),
         "{}",
@@ -1363,7 +1391,8 @@ async fn the_runtime_send_is_a_schedule_origin_submission_stored_once_per_slot()
         events: sink,
         clock: None,
         gates: None,
-        routine: None,
+        source_pick: None,
+        evict_pictures: None,
     });
     let slot = T0 + MIN;
     let sid = store::submission_id(&s.id, slot);

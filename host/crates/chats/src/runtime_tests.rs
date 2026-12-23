@@ -2375,7 +2375,8 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -2532,7 +2533,8 @@ async fn local_turns_wait_on_what_the_server_says_it_carries() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         // The server's own word: it is answering something right now and holds one more behind
         // it. Two of two, whatever Helm's local count says.
@@ -4371,7 +4373,8 @@ ls
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     }));
@@ -5665,7 +5668,8 @@ async fn a_configured_background_model_rides_on_the_helper_job() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -8607,7 +8611,8 @@ async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     }));
@@ -8830,6 +8835,9 @@ All done."),
     );
 }
 
+/// One source's answer to `source_pick`: the source, then the model and effort it picks.
+type SourcePick = (crate::types::ChatSource, (String, Option<String>));
+
 /// A local model server that records how it was used and can hold a preparation until released.
 struct FakeLocal {
     turns: Mutex<Vec<crate::local::LocalTurn>>,
@@ -8840,8 +8848,10 @@ struct FakeLocal {
     finished: Mutex<Vec<(String, String, String)>>,
     refreshed: Mutex<Vec<bool>>,
     queue: Mutex<Option<crate::local::QueueInfo>>,
-    /// What the routine pick answers.
-    routine: Mutex<Option<String>>,
+    /// What `source_pick` answers, by source.
+    picks: Mutex<Vec<SourcePick>>,
+    /// What `picture_in_progress` answers.
+    picture: Mutex<bool>,
 }
 
 impl crate::local::LocalModels for FakeLocal {
@@ -8887,8 +8897,17 @@ impl crate::local::LocalModels for FakeLocal {
         *self.queue.lock().unwrap()
     }
 
-    fn routine_model(&self) -> Option<String> {
-        self.routine.lock().unwrap().clone()
+    fn source_pick(&self, source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
+        self.picks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(s, _)| *s == source)
+            .map(|(_, pick)| pick.clone())
+    }
+
+    fn picture_in_progress(&self) -> bool {
+        *self.picture.lock().unwrap()
     }
 
     /// Models named `gone…` are no longer on their server's list.
@@ -8937,7 +8956,8 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         gate: Mutex::new(Some(gate)),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -8948,6 +8968,9 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     for (model, why) in [
         ("local/nope/x", "not set up"),
         ("local/ollama", "not valid"),
+        // A picture model needs the image generation service, and a well formed id.
+        ("image/ming", "Image generation is not available"),
+        ("image/a/b", "picture model id is not valid"),
     ] {
         let e = h
             .call("chat_create", json!({"cwd": cwd, "model": model}))
@@ -8986,30 +9009,62 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .unwrap();
     let default_local = h.call("chat_create", json!({"cwd": cwd})).await.unwrap();
     assert_eq!(default_local["model"], "local/ollama/qwen3:8b");
-    // Routine work with no model named opens on the routine pick; a named model wins over it, a
-    // chat that is not routine work never asks, and with no pick it gets the new-chat default.
-    *local.routine.lock().unwrap() = Some("local/strata/everyday".into());
+    // A chat opening from a source with a listed model opens on the model that source's pick
+    // gives; a named model wins over it, a source with no list gets the new-chat default, and
+    // with no pick it gets the new-chat default.
+    *local.picks.lock().unwrap() = vec![(
+        crate::types::ChatSource::Telegram,
+        ("local/strata/everyday".into(), Some("high".into())),
+    )];
     for (args, want) in [
         (
-            json!({"cwd": cwd, "routine": true}),
+            json!({"cwd": cwd, "source": "telegram"}),
             "local/strata/everyday",
         ),
         (
-            json!({"cwd": cwd, "routine": true, "model": "local/ollama/qwen3:8b"}),
+            json!({"cwd": cwd, "source": "telegram", "model": "local/ollama/qwen3:8b"}),
             "local/ollama/qwen3:8b",
         ),
         (json!({"cwd": cwd}), "local/ollama/qwen3:8b"),
         (
-            json!({"cwd": cwd, "routine": false}),
+            json!({"cwd": cwd, "source": "app"}),
             "local/ollama/qwen3:8b",
         ),
     ] {
         let made = h.call("chat_create", args.clone()).await.unwrap();
         assert_eq!(made["model"], want, "{args}");
     }
-    *local.routine.lock().unwrap() = None;
+    // The entry's effort rides on the chat the pick opened; it does not ride on a chat whose
+    // named model won over the pick.
+    let picked = h
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT thinking FROM chats WHERE id = '{}'",
+            picked["id"].as_str().unwrap()
+        )),
+        ["high"]
+    );
+    let over = h
+        .call(
+            "chat_create",
+            json!({"cwd": cwd, "source": "telegram", "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT thinking FROM chats WHERE id = '{}'",
+            over["id"].as_str().unwrap()
+        )),
+        ["xhigh"],
+        "the named-model chat opens on the app's usual effort, not the entry's"
+    );
+    *local.picks.lock().unwrap() = Vec::new();
     let plain = h
-        .call("chat_create", json!({"cwd": cwd, "routine": true}))
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
         .await
         .unwrap();
     assert_eq!(plain["model"], "local/ollama/qwen3:8b");
@@ -9030,7 +9085,7 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .await
     .unwrap();
     let fell = h
-        .call("chat_create", json!({"cwd": cwd, "routine": true}))
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
         .await
         .unwrap();
     assert_eq!(fell["model"], Value::Null);
@@ -9555,7 +9610,8 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9738,7 +9794,8 @@ async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9784,7 +9841,8 @@ async fn an_effort_change_on_a_local_chat_reaches_the_live_worker() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9848,7 +9906,8 @@ async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9989,7 +10048,8 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -10082,6 +10142,104 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
     cw.exit().await;
 }
 
+/// A running automatic chat is re-picked when its next message arrives: the chat moves quietly
+/// onto the model the source's pick names (the entry's effort rides when it gives one, and the
+/// chat keeps its own when the entry does not), and while a picture is in progress the move waits
+/// and says what it waits on. A chat that already holds the picked model, and a source with no
+/// list, leave the chat alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
+    let h = harness();
+    let local = Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("alpha-model".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(vec![(
+            crate::types::ChatSource::Telegram,
+            ("local/strata/everyday".into(), Some("high".into())),
+        )]),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    });
+    h.rt.set_local_models(local.clone());
+    let chat = h.create().await;
+    let state = |h: &H| {
+        h.col(&format!(
+            "SELECT provider || '/' || model || '/' || thinking FROM chats WHERE id = '{chat}'"
+        ))
+    };
+    // A source with no list never moves a chat (the app's list starts empty).
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::App),
+        None
+    );
+    // The next message: the chat moves onto the picked model, with the entry's effort.
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // The message after that: the chat already holds the picked model, nothing changes.
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // A different model picked while a picture is in progress: the move waits and names the chat
+    // it waits on, and the chat stays where it is.
+    *local.picks.lock().unwrap() = vec![(
+        crate::types::ChatSource::Telegram,
+        ("local/ollama/qwen3:8b".into(), None),
+    )];
+    *local.picture.lock().unwrap() = true;
+    let waiting = crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram)
+        .expect("the move waits while a picture is in progress");
+    let title: String = h
+        .col(&format!("SELECT title FROM chats WHERE id = '{chat}'"))
+        .remove(0);
+    assert!(
+        waiting.contains("Waiting for a picture to finish") && waiting.contains(&title),
+        "{waiting}"
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // A message from Telegram meanwhile is saved but kept from the local model, saying what it
+    // waits on; a hand-over while the picture is still being made leaves it waiting.
+    let sent = crate::submit::host_send(
+        &h.rt,
+        crate::submit::HostSend {
+            chat_id: &chat,
+            submission_id: "tg-during-picture",
+            text: "are you there?",
+            origin: crate::types::SubmissionOrigin::Telegram,
+            page: None,
+            kind: None,
+            wait: None,
+        },
+    )
+    .unwrap();
+    assert!(!sent.delivered);
+    let why = sent.held_reason.unwrap_or_default();
+    assert!(
+        why.contains("Waiting for a picture to finish") && why.contains("before loading everyday"),
+        "{why}"
+    );
+    assert_eq!(h.state("tg-during-picture"), "saved");
+    assert_eq!(crate::submit::flush_held(&h.rt), 0);
+    assert_eq!(h.state("tg-during-picture"), "saved");
+    // The picture is done: the move goes through, keeping the chat's own effort (the entry gives
+    // none), and the kept message goes over.
+    *local.picture.lock().unwrap() = false;
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["ollama/qwen3:8b/high"]);
+    assert_eq!(crate::submit::flush_held(&h.rt), 1);
+}
+
 /// A switch to a local model waits for the chat's background agents, but a message that would open
 /// a turn must not go to the old worker meanwhile: the agents are stopped, with a notice, and the
 /// message goes to a worker on the new model.
@@ -10094,7 +10252,8 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -10158,7 +10317,8 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -10314,7 +10474,8 @@ async fn local_chats_say_who_the_model_server_is_busy_with() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(Some(crate::local::QueueInfo {
             busy: true,
@@ -10481,7 +10642,8 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -10712,4 +10874,281 @@ fn the_saved_claude_token_is_handed_over_only_to_claude_starts() {
     // The usage meter keeps the normal sign-in: its helper's source never names the variable.
     let usage = include_str!("../../usage/src/helper.rs");
     assert!(!usage.contains("CLAUDE_TOKEN") && !usage.contains("chat_token"));
+}
+
+/// The image generation service for the picture-chat test: it records each prompt, saves a real
+/// one-pixel PNG for every picture, and fails with a set sentence when told to.
+struct FakePictures {
+    dir: std::path::PathBuf,
+    prompts: Mutex<Vec<String>>,
+    fail: Mutex<Option<String>>,
+}
+
+impl crate::pictures::Pictures for FakePictures {
+    fn catalogue(&self) -> Vec<crate::types::ImageModelInfo> {
+        vec![crate::types::ImageModelInfo {
+            id: "image/ming".into(),
+            name: "Ming-Image 0.2".into(),
+            status: crate::types::ImageStatus::Running,
+        }]
+    }
+
+    fn check(&self, model: &str) -> Result<(), String> {
+        if model == "ming" {
+            Ok(())
+        } else {
+            Err(format!("There is no image model called {model}."))
+        }
+    }
+
+    fn make(
+        &self,
+        _model: &str,
+        prompt: &str,
+        _stop: &AtomicBool,
+        note: &dyn Fn(&str),
+    ) -> Result<crate::pictures::PictureMade, String> {
+        note("Starting ComfyUI…");
+        let n = {
+            let mut p = self.prompts.lock().unwrap();
+            p.push(prompt.to_owned());
+            p.len()
+        };
+        if let Some(why) = self.fail.lock().unwrap().clone() {
+            return Err(why);
+        }
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let path = self.dir.join(format!("picture-{n}.png"));
+        std::fs::write(&path, PNG).map_err(|e| e.to_string())?;
+        Ok(crate::pictures::PictureMade {
+            title: format!("Ming-Image 0.2: {}", prompt.trim()),
+            pictures: vec![(path, "seed 1".into())],
+            note: None,
+        })
+    }
+}
+
+/// A picture chat end to end: the picker lists the image model, a chat is made on it, each
+/// message goes to the image model word for word with no worker ever starting, the reply is a
+/// gallery row (or a plain sentence when the picture fails), and a switch to a text model hands
+/// the earlier rounds to the text model's first prompt. A text chat that has started can never
+/// become a picture chat; one that has not, can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
+    let pics = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakePictures {
+        dir: pics.path().to_path_buf(),
+        prompts: Mutex::new(Vec::new()),
+        fail: Mutex::new(None),
+    });
+    let seam = crate::pictures::PictureSeam(fake.clone());
+    let mut h = harness_with_services(limits(), |s| s.insert(Arc::new(seam)));
+    h.rt.attach_host(crate::hostcalls::HostSeam {
+        ctx: h.api.ctx().clone(),
+        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(
+            helm_hosttools::HostToolRegistry::new(),
+        ))),
+        lines: Arc::new(helm_hosttools::WorkerLines::new()),
+    });
+    let cwd = h.work.to_string_lossy().into_owned();
+
+    let cat = h
+        .call("model_catalogue", json!({"harness": "claude"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        cat["images"],
+        json!([{"id": "image/ming", "name": "Ming-Image 0.2", "status": "running"}])
+    );
+    let e = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/flux"}))
+        .await
+        .unwrap_err();
+    assert!(
+        e.message.contains("no image model called flux"),
+        "{}",
+        e.message
+    );
+    let made = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/ming"}))
+        .await
+        .unwrap();
+    let chat = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["model"], "image/ming");
+
+    // Typing in a picture chat starts no worker (checked below, once the turn has ended).
+    h.rt.prewarm(&chat);
+    // A message becomes a picture: the words as sent, a gallery row, the turn finished.
+    let words = "  A red fox, in snow!  ";
+    let (sid, _) = h.send(&chat, words, "default").await;
+    let gallery_rows = |h: &H| {
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'toolResult' ORDER BY id"
+        ))
+    };
+    h.until("the gallery row", |h| !gallery_rows(h).is_empty())
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert_eq!(*fake.prompts.lock().unwrap(), [words]);
+    assert_eq!(h.state(&sid), "complete");
+    let g: Value = serde_json::from_str(&gallery_rows(&h)[0]).unwrap();
+    assert_eq!(g["count"], 1);
+    assert_eq!(
+        h.col(&format!(
+            "SELECT tool_name || '|' || title FROM messages m JOIN shown_galleries s
+             ON s.chat_id = m.chat_id AND m.role = 'toolResult' AND json_valid(m.text)
+             AND s.id = json_extract(m.text, '$.galleryId')
+             WHERE m.chat_id = '{chat}'"
+        )),
+        ["mcp__helm__app_show_images|Ming-Image 0.2: A red fox, in snow!"]
+    );
+    assert_eq!(
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'user'"
+        )),
+        [words]
+    );
+    assert!(
+        h.workers.try_recv().is_err(),
+        "no worker starts for a picture chat, not even from typing"
+    );
+    // Its title is the prompt's first line, and no naming helper is started for it.
+    assert_eq!(
+        h.col(&format!(
+            "SELECT c.title || '|' || COALESCE(t.job, '') FROM chats c
+             LEFT JOIN chat_titles t ON t.chat_id = c.id WHERE c.id = '{chat}'"
+        )),
+        ["A red fox, in snow!|"]
+    );
+
+    // A picture that fails ends as a plain reply, never a failed turn.
+    *fake.fail.lock().unwrap() = Some("ComfyUI does not answer at http://127.0.0.1:8188.".into());
+    h.send(&chat, "now a blue one", "default").await;
+    h.until("the plain reply", |h| {
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'assistant'"
+        )) == ["ComfyUI does not answer at http://127.0.0.1:8188."]
+    })
+    .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert!(h.workers.try_recv().is_err());
+
+    // A picture chat's message cannot be edited and sent again: the answer says what to do.
+    let fox_row = h
+        .col(&format!(
+            "SELECT id FROM messages WHERE chat_id = '{chat}' AND role = 'user' ORDER BY id"
+        ))
+        .remove(0);
+    let e = h
+        .call(
+            "message_resend",
+            json!({"chatId": chat, "messageId": fox_row.parse::<i64>().unwrap(), "revision": 1,
+                   "submissionId": uuid::Uuid::new_v4().to_string(), "text": "a grey fox"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, crate::edit::PICTURE_EDIT_REFUSAL);
+
+    // Helm closed while a picture was being made, with another message still waiting: at start
+    // the chat gets no continuation, says plainly that the picture was not finished, and its
+    // waiting message goes to the lane.
+    *fake.fail.lock().unwrap() = None;
+    let at = helm_core::now_ms();
+    h.db.write(|tx| {
+        tx.execute("UPDATE chats SET status = 'running' WHERE id = ?1", [&chat])?;
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
+               ('pic-cut', ?1, 'a fox at night', 'delivered', ?2),
+               ('pic-left', ?1, 'a fox at dawn', 'saved', ?3)",
+            rusqlite::params![chat, at, at + 1],
+        )
+    })
+    .unwrap();
+    h.rt.start_continuations();
+    h.until("the waiting message is drawn", |_| {
+        fake.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "a fox at dawn")
+    })
+    .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert!(h
+        .col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'assistant'"
+        ))
+        .contains(&crate::pictures::CLOSED_LINE.to_owned()));
+    assert_eq!(h.state("pic-cut"), "complete");
+    assert_eq!(h.state("pic-left"), "complete");
+    assert_eq!(
+        h.col(&format!(
+            "SELECT count(*) FROM restart_continuations WHERE chat_id = '{chat}'"
+        )),
+        ["0"]
+    );
+    assert!(
+        !fake
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("restarted")),
+        "no continuation prompt is drawn"
+    );
+    assert!(h.workers.try_recv().is_err());
+
+    // To a text model: the earlier rounds ride the first prompt, and from then on it is an
+    // ordinary chat with a worker.
+    h.call("chat_set_model", json!({"chatId": chat, "model": "opus"}))
+        .await
+        .unwrap();
+    h.send(&chat, "describe the fox", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    assert_eq!(p["text"], "describe the fox");
+    let carried = p["context"].as_str().unwrap_or_default();
+    for part in [
+        "User:   A red fox, in snow!",
+        "made a picture from the prompt \"A red fox, in snow!\"",
+        "picture-1.png",
+        "User: now a blue one",
+        "no picture (ComfyUI does not answer",
+    ] {
+        assert!(carried.contains(part), "{part}: {carried}");
+    }
+    ack(&w, &p).await;
+    // Started now: it can never become a picture chat again.
+    let e = h
+        .call(
+            "chat_set_model",
+            json!({"chatId": chat, "model": "image/ming"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, crate::pictures::TEXT_CHAT_REFUSAL);
+    // A chat that has not started can.
+    let fresh = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": fresh, "model": "image/ming"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT provider || '|' || model FROM chats WHERE id = '{fresh}'"
+        )),
+        ["image|ming"]
+    );
 }

@@ -2,9 +2,20 @@
 // and the pure helpers the pane renders with. The key of a server is write-only: `ServerView` only
 // says whether one is set.
 
-import type { CompareModel, LocalModelsState, ModelNameView, Range, ServerView, ToolsSetup } from '../../api/generated/localmodels/index.ts';
+import type {
+  CompareModel,
+  LocalModelsState,
+  ModelNameView,
+  Range,
+  ServerView,
+  SourceEntry,
+  SourceModels,
+  ToolsSetup,
+} from '../../api/generated/localmodels/index.ts';
+import type { ChatSource } from '../../api/generated/index.ts';
+import type { LocalModelInfo } from '../../api/types.ts';
 
-export type { CompareModel, LocalModelsState, ModelNameView, Range, ServerView, ToolsSetup };
+export type { ChatSource, CompareModel, LocalModelsState, ModelNameView, Range, ServerView, SourceEntry, SourceModels, ToolsSetup };
 export type { RefreshResult, TestResult } from '../../api/generated/localmodels/index.ts';
 
 /** The "Suggest instead" pick for one model: every other listed model by its display name. A
@@ -287,33 +298,88 @@ export function show(list: readonly string[], m: Pick<ModelNameView, 'id' | 'mod
   return list.filter((x) => ![m.model, m.id, m.alias ?? '', m.defaultName].some((n) => n && sameName(x, n)));
 }
 
-/** A change to the routine-work list: add a model at the end, move one up or down a place, or take one off. */
-export type RoutineEdit = { add: string } | { up: string } | { down: string } | { remove: string };
+/**
+ * The places a chat starts from, in the order the page lists them, each with what an empty list
+ * does and the words that finish "Add a model …" for it.
+ */
+export const SOURCES: readonly { key: ChatSource; title: string; phrase: string; empty: string }[] = [
+  { key: 'app', title: 'In the app', phrase: 'for new app chats', empty: 'Empty: new chats open on the new-chat model from Settings > Runtime.' },
+  { key: 'telegram', title: 'Telegram', phrase: 'for Telegram', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+  { key: 'speakers', title: 'Room speakers', phrase: 'for room speakers', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+  { key: 'voice', title: 'Voice line', phrase: 'for the voice line', empty: 'Empty: Claude Sonnet, which answers speech quickly.' },
+  { key: 'schedules', title: 'Schedules', phrase: 'for schedules', empty: 'Empty: the new-chat model from Settings > Runtime.' },
+];
 
-/** The routine-work list after one change. Adding a model already on it, or past `max`, changes nothing. */
-export function routineEdit(list: readonly string[], edit: RoutineEdit, max: number): string[] {
-  const out = [...list];
-  if ('add' in edit) return out.includes(edit.add) || out.length >= max ? out : [...out, edit.add];
-  if ('remove' in edit) return out.filter((x) => x !== edit.remove);
+/** A change to one source's list: add a model at the end, move one a place, take one off, or set the effort one runs at. */
+export type SourceEdit = { add: string } | { up: string } | { down: string } | { remove: string } | { effort: string; to: string | null };
+
+/** A source's list after one change. Adding a model already on it, or past `max`, changes nothing. */
+export function sourceEdit(list: readonly SourceEntry[], edit: SourceEdit, max: number): SourceEntry[] {
+  const out = list.map((e) => ({ ...e }));
+  if ('add' in edit) return out.some((e) => e.model === edit.add) || out.length >= max ? out : [...out, { model: edit.add, effort: null }];
+  if ('remove' in edit) return out.filter((e) => e.model !== edit.remove);
+  if ('effort' in edit) return out.map((e) => (e.model === edit.effort ? { ...e, effort: edit.to } : e));
   const id = 'up' in edit ? edit.up : edit.down;
-  const i = out.indexOf(id);
+  const i = out.findIndex((e) => e.model === id);
   const j = 'up' in edit ? i - 1 : i + 1;
   if (i < 0 || j < 0 || j >= out.length) return out;
   [out[i], out[j]] = [out[j]!, out[i]!];
   return out;
 }
 
-/** What can be added to the routine-work list: the listed models that can chat and are not on it yet. */
-export function routineOptions(models: readonly ModelNameView[], list: readonly string[]): { value: string; title: string }[] {
-  return models.filter((m) => m.hiddenBy !== 'cannot-chat' && !list.includes(m.id)).map((m) => ({ value: m.id, title: `${m.alias ?? m.defaultName} (${m.server})` }));
+/** The whole set of lists with one source's replaced. A save always sends all five: the host
+ * empties any source a save leaves out. */
+export function withSource(all: SourceModels | null | undefined, key: ChatSource, list: readonly SourceEntry[]): SourceModels {
+  const base: SourceModels = { app: [], telegram: [], speakers: [], voice: [], schedules: [] };
+  for (const s of SOURCES) base[s.key] = [...(all?.[s.key] ?? [])];
+  base[key] = [...list];
+  return base;
 }
 
-/** How a routine-work entry reads: the model's name and server, or its id and a note when the servers no longer list it. */
-export function routineLabel(id: string, models: readonly ModelNameView[]): { title: string; description: string } {
+/** A Claude model as the per-source lists offer it. */
+export interface ClaudeChoice {
+  id: string;
+  name: string;
+}
+
+/** What can be added to a source's list: Claude's models, then the listed local models that can chat, without those on it already. */
+export function sourceOptions(claude: readonly ClaudeChoice[], models: readonly ModelNameView[], list: readonly SourceEntry[]): { value: string; title: string; subtitle?: string; group: string }[] {
+  const on = (id: string) => list.some((e) => e.model === id);
+  return [
+    ...claude.filter((m) => !on(m.id)).map((m) => ({ value: m.id, title: m.name, group: 'Claude' })),
+    ...models.filter((m) => m.hiddenBy !== 'cannot-chat' && !on(m.id)).map((m) => ({ value: m.id, title: m.alias ?? m.defaultName, subtitle: m.server, group: 'Local' })),
+  ];
+}
+
+/** How a list entry reads: the model's name and where it runs, or its id and a note when no list holds it now. */
+export function sourceLabel(id: string, claude: readonly ClaudeChoice[], models: readonly ModelNameView[]): { title: string; description: string } {
+  const c = claude.find((x) => x.id === id);
+  if (c) return { title: c.name, description: 'Claude' };
   const m = models.find((x) => x.id === id);
-  return m ? { title: m.alias ?? m.defaultName, description: m.server } : { title: id, description: "Not on any server's last list: Check servers, or take it off" };
+  if (m) return { title: m.alias ?? m.defaultName, description: m.server };
+  return id.startsWith('local/') ? { title: id, description: "Not on any server's last list: Check servers, or take it off" } : { title: id, description: 'Claude' };
 }
 
+/**
+ * The entry a new chat of a source would open on, as far as the last check of the servers knows:
+ * the first entry already loaded on the graphics card, else the first that can run (a Claude
+ * model always can; a local one its server listed as answering or startable, or any local one
+ * while the servers have not been asked yet). Null for an empty list or none usable. The host
+ * makes the real pick when the chat is made; this only lets a new chat's chip read the same.
+ */
+export function previewPick(list: readonly SourceEntry[], local: readonly LocalModelInfo[]): SourceEntry | null {
+  const isLocal = (id: string) => id.startsWith('local/');
+  const info = (id: string) => local.find((m) => m.id === id);
+  const loaded = list.find((e) => isLocal(e.model) && info(e.model)?.reachable === true && info(e.model)?.loaded === true);
+  if (loaded) return loaded;
+  return (
+    list.find((e) => {
+      if (!isLocal(e.model) || local.length === 0) return true;
+      const m = info(e.model);
+      return !!m && (m.reachable || m.startable);
+    }) ?? null
+  );
+}
 /** What a model's row says about being hidden, or null when it is shown. */
 export function hiddenText(m: Pick<ModelNameView, 'hidden' | 'hiddenBy'>): string | null {
   if (!m.hidden) return null;

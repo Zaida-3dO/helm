@@ -36,13 +36,13 @@ function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
 
-/** What a blank model means for a new voice chat: the routine model, else Claude Sonnet. */
-const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, Claude Sonnet, which answers speech quickly' };
+/** What a blank model means for a new voice chat: the voice line's list in Settings > Local models, else Claude Sonnet. */
+const LIST_CHOICE: Choice = { value: '', title: 'From the list', subtitle: 'The voice line list in Settings > Local models; with an empty list, Claude Sonnet, which answers speech quickly' };
 /** What a blank quick-lane model means: quick messages open like the others. */
 const LIKE_DEEP_CHOICE: Choice = { value: '', title: 'Like deep messages', subtitle: 'Quick messages open on the model above' };
 
 /** The blank choice first, then the model list; a saved model the list lacks still shows. */
-function modelChoices(models: ModelChoice[], saved: string, blank: Choice = ROUTINE_CHOICE): Choice[] {
+function modelChoices(models: ModelChoice[], saved: string, blank: Choice = LIST_CHOICE): Choice[] {
   const out: Choice[] = [blank];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
@@ -171,7 +171,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         )}
       </SettingRow>
       {voice && (
-        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. Routine model opens it on the routine-work model from Settings > Local models, or without one on Claude Sonnet, which answers speech quickly.">
+        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. From the list opens it on the voice line list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on Claude Sonnet, which answers speech quickly.">
           <Picker
             settings
             label="Model for new voice chats"

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { localModelsFakeOps } from '../../dev/fake-localmodels.ts';
 import { localModelsOps } from './api.ts';
-import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, show, rangeText, reachText, routineEdit, routineLabel, routineOptions, sameDrafts, savePayload, toDraft, type ServerView } from './model.ts';
+import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, previewPick, show, rangeText, reachText, sameDrafts, savePayload, sourceEdit, sourceLabel, sourceOptions, SOURCES, toDraft, withSource, type ServerView } from './model.ts';
 
 const view = (p: Partial<ServerView> = {}): ServerView => ({ id: 's1', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, hasKey: false, ...p });
 
@@ -180,34 +180,63 @@ test('hiding and scripts: names come off and go on the list by any name the mode
   const cleared = await ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: '', after: '' }, 'local/ollama/qwen3.5:4b': { before: '', after: '' } } });
   assert.deepEqual([row(cleared, 'local/ollama/llama3.2:3b').beforeScript, row(cleared, 'local/ollama/qwen3.5:4b').beforeScript], ['', '']);
   await assert.rejects(ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: 'x'.repeat(4001), after: '' } } }), /up to 4000/);
-  // The routine-work list: added at the end up to the cap, moved a place at a time, taken off; the
-  // add picker offers only models that can chat and are not on it; an entry no server lists says so.
-  const ids = ['local/a/1', 'local/a/2', 'local/a/3'];
+  // A source's list: added at the end up to the cap, moved a place at a time, taken off, its
+  // effort set and cleared; the add picker offers Claude's models and the local ones that can chat,
+  // not those on it; an entry no list holds says so.
+  const e = (model: string, effort: string | null = null) => ({ model, effort });
+  const list = [e('opus'), e('local/a/2'), e('local/a/3')];
   for (const [edit, want] of [
-    [{ add: 'local/a/4' }, [...ids, 'local/a/4']],
-    [{ add: 'local/a/2' }, ids],
-    [{ up: 'local/a/2' }, ['local/a/2', 'local/a/1', 'local/a/3']],
-    [{ up: 'local/a/1' }, ids],
-    [{ down: 'local/a/3' }, ids],
-    [{ down: 'local/a/1' }, ['local/a/2', 'local/a/1', 'local/a/3']],
-    [{ remove: 'local/a/2' }, ['local/a/1', 'local/a/3']],
-  ] as const) assert.deepEqual(routineEdit(ids, edit, 4), want, JSON.stringify(edit));
-  assert.deepEqual(routineEdit([...ids, 'local/a/4'], { add: 'local/a/5' }, 4).length, 4, 'never past the cap');
+    [{ add: 'local/a/4' }, [...list, e('local/a/4')]],
+    [{ add: 'local/a/2' }, list],
+    [{ up: 'local/a/2' }, [e('local/a/2'), e('opus'), e('local/a/3')]],
+    [{ up: 'opus' }, list],
+    [{ down: 'local/a/3' }, list],
+    [{ down: 'opus' }, [e('local/a/2'), e('opus'), e('local/a/3')]],
+    [{ remove: 'local/a/2' }, [e('opus'), e('local/a/3')]],
+    [{ effort: 'local/a/3', to: 'xhigh' }, [e('opus'), e('local/a/2'), e('local/a/3', 'xhigh')]],
+    [{ effort: 'gone', to: 'high' }, list],
+  ] as const) assert.deepEqual(sourceEdit(list, edit, 4), want, JSON.stringify(edit));
+  assert.equal(sourceEdit([...list, e('local/a/4')], { add: 'local/a/5' }, 4).length, 4, 'never past the cap');
+  assert.deepEqual(sourceEdit([e('opus', 'max')], { effort: 'opus', to: null }, 4), [e('opus')], 'cleared back to the default effort');
+  // A save always carries all five sources: one changed, the other four as they were.
+  const all = { app: [e('opus')], telegram: [e('local/a/2')], speakers: [], voice: [], schedules: [e('haiku', 'low')] };
+  assert.deepEqual(withSource(all, 'voice', [e('sonnet')]), { ...all, voice: [e('sonnet')] });
+  assert.deepEqual(withSource(undefined, 'app', [e('opus')]), { app: [e('opus')], telegram: [], speakers: [], voice: [], schedules: [] });
+  assert.deepEqual(SOURCES.map((x) => x.key), ['app', 'telegram', 'speakers', 'voice', 'schedules']);
   const named = await ops.state();
-  const offered = routineOptions(named.modelNames, ['local/ollama/llama3.2:3b']).map((o) => o.value);
-  assert.equal(offered.includes('local/ollama/llama3.2:3b'), false, 'already on the list');
-  assert.equal(offered.includes('local/ollama/nomic-embed-text'), false, 'cannot chat');
-  assert.equal(offered.includes('local/ollama/qwen3.5:4b'), true);
-  assert.deepEqual(routineLabel('local/ollama/llama3.2:3b', named.modelNames), { title: 'Llama 3.2 3B', description: 'Ollama' });
-  assert.match(routineLabel('local/gone/x', named.modelNames).description, /Check servers/);
-  // The dev host keeps what the page saves and refuses what the real host refuses.
-  assert.deepEqual([named.routine, named.routineMax], [[], 4]);
-  const listed = await ops.saveSettings({ routine: ['local/llama/example-30b-q4_k_m', 'local/ollama/qwen3.5:4b', 'local/llama/example-30b-q4_k_m'] });
-  assert.deepEqual(listed.routine, ['local/llama/example-30b-q4_k_m', 'local/ollama/qwen3.5:4b']);
-  await assert.rejects(ops.saveSettings({ routine: ['sonnet'] }), /local model id/);
-  await assert.rejects(ops.saveSettings({ routine: ['local/nowhere/x'] }), /no local model server/);
-  await assert.rejects(ops.saveSettings({ routine: ['local/a/1', 'local/a/2', 'local/a/3', 'local/a/4', 'local/a/5'] }), /At most 4/);
-  assert.deepEqual((await ops.saveSettings({ routine: [] })).routine, []);
+  const claude = [{ id: 'opus', name: 'Opus 5.5' }, { id: 'haiku', name: 'Haiku 5' }];
+  const offered = sourceOptions(claude, named.modelNames, [e('opus'), e('local/ollama/llama3.2:3b')]);
+  assert.deepEqual(offered.map((o) => o.value).filter((v) => !v.startsWith('local/')), ['haiku'], 'Claude models are offered, without those on the list');
+  assert.equal(offered.some((o) => o.value === 'local/ollama/llama3.2:3b'), false, 'already on the list');
+  assert.equal(offered.some((o) => o.value === 'local/ollama/nomic-embed-text'), false, 'cannot chat');
+  assert.deepEqual(offered.find((o) => o.value === 'local/ollama/qwen3.5:4b'), { value: 'local/ollama/qwen3.5:4b', title: 'Qwen 3.5 4B', subtitle: 'Ollama', group: 'Local' });
+  assert.deepEqual(sourceLabel('local/ollama/llama3.2:3b', claude, named.modelNames), { title: 'Llama 3.2 3B', description: 'Ollama' });
+  assert.deepEqual(sourceLabel('opus', claude, named.modelNames), { title: 'Opus 5.5', description: 'Claude' });
+  assert.match(sourceLabel('local/gone/x', claude, named.modelNames).description, /Check servers/);
+  // What a new chat's chip shows before the host picks: the first entry loaded, else the first that can run.
+  const info = (id: string, p: { loaded?: boolean; reachable?: boolean; startable?: boolean }) => ({ id, name: id, model: id, server: 'S', kind: 'strata' as const, reachable: p.reachable ?? true, startable: p.startable ?? false, hidden: false, ...(p.loaded ? { loaded: true } : {}) });
+  const local = [info('local/s/a', {}), info('local/s/b', { loaded: true }), info('local/s/down', { reachable: false }), info('local/s/later', { reachable: false, startable: true })];
+  for (const [entries, want] of [
+    [[e('local/s/a'), e('local/s/b', 'xhigh')], e('local/s/b', 'xhigh')],
+    [[e('opus'), e('local/s/b')], e('local/s/b')],
+    [[e('local/s/down'), e('local/s/later')], e('local/s/later')],
+    [[e('local/s/down'), e('opus', 'max')], e('opus', 'max')],
+    [[e('local/s/down')], null],
+    [[], null],
+  ] as const) assert.deepEqual(previewPick(entries, local), want, JSON.stringify(entries));
+  assert.deepEqual(previewPick([e('local/s/down')], []), e('local/s/down'), 'servers not asked yet: the first entry');
+  // The dev host keeps what the page saves, refuses what the real host refuses, and empties a source a save leaves out.
+  assert.deepEqual([named.sourceModels, named.sourceMax], [{ app: [], telegram: [], speakers: [], voice: [], schedules: [] }, 4]);
+  const saved = await ops.saveSettings({ sourceModels: withSource(named.sourceModels, 'app', [e('local/llama/example-30b-q4_k_m', 'xhigh'), e('opus'), e('opus')]) });
+  assert.deepEqual(saved.sourceModels.app, [e('local/llama/example-30b-q4_k_m', 'xhigh'), e('opus')]);
+  const partial = await ops.saveSettings({ sourceModels: { telegram: [e('haiku')] } as never });
+  assert.deepEqual([partial.sourceModels.app, partial.sourceModels.telegram], [[], [e('haiku')]]);
+  for (const [bad, want] of [
+    [{ app: [e('local/nowhere/x')] }, /no local model server/],
+    [{ app: [e('local/strata')] }, /Claude model id or a local model id/],
+    [{ app: [e('opus', 'ultra')] }, /must be low, medium/],
+    [{ voice: [e('local/a/1'), e('local/a/2'), e('local/a/3'), e('local/a/4'), e('local/a/5')] }, /At most 4/],
+  ] as const) await assert.rejects(ops.saveSettings({ sourceModels: { ...withSource(undefined, 'app', []), ...bad } as never }), want, JSON.stringify(bad));
   // A server switched off lists no models and shows up once, by name, in the catalogue's off list.
   const st = await ops.state();
   const off = await ops.saveServers(st.servers.map((s) => ({ ...toDraft(s), enabled: s.id !== 'ollama' })));

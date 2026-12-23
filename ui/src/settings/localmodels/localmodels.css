@@ -13,6 +13,12 @@
   font-weight: 600;
 }
 
+/* One place a chat starts from, in "Models for new chats": its name is the row's title, with the
+   add picker beside it and its listed models under it. */
+.lm-source + .lm-source {
+  margin-top: 10px;
+}
+
 .lm-section-head {
   display: flex;
   align-items: center;

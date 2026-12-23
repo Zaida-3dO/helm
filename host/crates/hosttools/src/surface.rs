@@ -62,7 +62,6 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_wait_for",
             "app_background_result",
             "app_show_images",
-            "app_make_image",
             "app_offer_options",
             "app_progress",
             "app_link_item",

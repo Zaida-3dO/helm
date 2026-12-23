@@ -284,7 +284,44 @@
 
 /* The unified picker's popover, on the kit's ui-picker-* styles. */
 
-.model-picker-caption kbd {
+/* The picker's foot: one small line with the local servers' last answer, Check servers and Keys. */
+.model-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 28px;
+  padding: 0 14px;
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+}
+.model-picker-foot-local {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.model-picker-local-hint {
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-foot .model-picker-keys-toggle {
+  color: var(--secondary);
+  flex: none;
+}
+.model-picker-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 2px 14px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.model-picker-keys kbd {
   font-family: var(--font-mono, monospace);
   font-size: 10px;
   font-weight: 400;
@@ -293,18 +330,67 @@
   border-radius: 4px;
   padding: 0 4px;
 }
-.model-picker-local {
+/* A folded line (the reply length): reads like a row, opens in place. */
+.model-picker-line {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding: 6px 14px;
-  margin-top: 4px;
+  width: 100%;
+  height: 30px;
+  padding: 0 14px;
+  border: 0;
   border-top: 1px solid var(--line);
+  background: none;
+  font: inherit;
   font-size: 11px;
+  color: var(--text);
+  text-align: left;
+  cursor: var(--cursor-pointer);
 }
-.model-picker-local-hint {
-  color: var(--muted);
+.model-picker-line:hover {
+  background: var(--hover);
+}
+.model-picker-line-value {
+  flex: 1;
+  min-width: 0;
+}
+.model-picker-line .ui-icon {
+  color: var(--secondary);
+}
+/* A row's one status; a model ready on the card now gets a small accent dot before it. */
+.model-picker-status.ready::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+@media (forced-colors: active) {
+  .model-picker-status.ready::before {
+    background: Highlight;
+  }
+}
+/* With fewer lines under it, the model list gets the room to scan: in a usual window every section
+   (Claude, Local, Pictures) shows without scrolling. */
+.ui-picker-pop.model-picker-pop {
+  max-height: calc(100vh - 24px);
+}
+.model-picker-pop .ui-picker-list {
+  max-height: min(500px, calc(100vh - 220px));
+}
+/* A model row is a name and one short status: the two lines sit close. */
+.model-picker-pop .ui-picker-option {
+  min-height: calc(40 * var(--ui-unit));
+}
+.model-picker-pop .ui-picker-option:not(:has(.ui-picker-sub)) {
+  min-height: calc(32 * var(--ui-unit));
+}
+.model-picker-pop .ui-picker-title,
+.model-picker-pop .ui-picker-sub {
+  line-height: 1.3;
 }
 /* A link-style button: the picker's "Check servers". */
 .model-picker-link {
@@ -341,14 +427,6 @@
   padding: 0 14px 6px;
   color: var(--muted);
   font-size: 11px;
-}
-.model-picker-note .model-picker-pictures {
-  color: inherit;
-}
-/* It opens Settings: the accent on hover and focus says so. */
-.model-picker-note .model-picker-pictures:hover,
-.model-picker-note .model-picker-pictures:focus-visible {
-  color: var(--accent);
 }
 .model-picker-default {
   display: flex;

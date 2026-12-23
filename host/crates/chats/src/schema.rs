@@ -268,12 +268,16 @@ pub fn record_continuation(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rus
     Ok(())
 }
 
+/// The chats a restart owes a continuation: those busy when Helm closed. A picture chat is left
+/// out: no worker runs it, so a continuation prompt would be drawn as a picture (or refused); at
+/// start it is settled instead, with a plain line ([`crate::pictures::settle_after_restart`]).
+pub(crate) const OWED_CONTINUATIONS: &str = "SELECT id FROM chats
+     WHERE status IN ('starting', 'running') AND archived = 0 AND COALESCE(provider, '') <> 'image'";
+
 fn capture_continuations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let now = helm_core::now_ms();
     let ids: Vec<String> = {
-        let mut st = tx.prepare(
-            "SELECT id FROM chats WHERE status IN ('starting', 'running') AND archived = 0",
-        )?;
+        let mut st = tx.prepare(OWED_CONTINUATIONS)?;
         let rows = st.query_map([], |r| r.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -754,6 +758,8 @@ pub(crate) mod tests {
                  INSERT INTO chats(id, project_id, status, created_at, updated_at) VALUES
                    ('run', 'p', 'running', 0, 0), ('stop', 'p', 'stopping', 0, 0),
                    ('idle', 'p', 'idle', 0, 0);
+                 INSERT INTO chats(id, project_id, status, provider, model, created_at, updated_at)
+                   VALUES ('pic', 'p', 'running', 'image', 'ming', 0, 0);
                  INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
                    ('q-run', 'run', 't', 'queued', 0), ('q-stop', 'stop', 't', 'queued', 0);
                  INSERT INTO messages(chat_id, source_key, role, status, timestamp, details) VALUES
@@ -774,7 +780,7 @@ pub(crate) mod tests {
         assert_eq!(
             col(&db, "SELECT chat_id FROM restart_continuations"),
             ["run"],
-            "only the running chat; a user-stopping chat is excluded"
+            "only the running chat; a user-stopping chat and a picture chat are excluded"
         );
         // The `run` chat stands for a killed process (a crash, a power cut, the installer ending
         // Helm): no shutdown code ran, so its row still says `running`, and it is captured exactly
