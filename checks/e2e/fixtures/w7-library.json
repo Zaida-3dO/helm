@@ -1,0 +1,106 @@
+{
+  "description": "w7-relay e2e (the library step): a [LIB-READ] prompt calls app_library through the helm MCP server — list, then read of the first item the list answers — and ends the turn. Any other prompt (the relay's echo, the Telegram chat's turns) is answered the way the default e2e fixture answers an untagged prompt.",
+  "steps": [
+    {
+      "repeat": [
+        {
+          "await": {
+            "type": "user"
+          },
+          "as": "p",
+          "timeoutMs": 3600000
+        },
+        {
+          "init": {}
+        },
+        {
+          "if": {
+            "saved": "p",
+            "contains": "[LIB-READ]"
+          },
+          "then": [
+            {
+              "mcp": {
+                "message": {
+                  "jsonrpc": "2.0",
+                  "id": 0,
+                  "method": "initialize",
+                  "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {}
+                  }
+                }
+              },
+              "as": "mcpinit"
+            },
+            {
+              "mcp": {
+                "hook": {
+                  "toolUseId": "tu_lib_list"
+                },
+                "message": {
+                  "jsonrpc": "2.0",
+                  "id": 1,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "app_library",
+                    "arguments": {
+                      "action": "list"
+                    }
+                  }
+                }
+              },
+              "as": "liblist"
+            },
+            {
+              "mcp": {
+                "hook": {
+                  "toolUseId": "tu_lib_read"
+                },
+                "message": {
+                  "jsonrpc": "2.0",
+                  "id": 2,
+                  "method": "tools/call",
+                  "params": {
+                    "name": "app_library",
+                    "arguments": {
+                      "action": "read",
+                      "id": "{{liblist.response.response.mcp_response.result.structuredContent.items.0.id}}"
+                    }
+                  }
+                }
+              },
+              "as": "libread"
+            },
+            {
+              "result": "done"
+            }
+          ],
+          "else": [
+            {
+              "if": {
+                "flag": "--resume"
+              },
+              "then": [
+                {
+                  "text": "Continued after restart."
+                },
+                {
+                  "result": "done"
+                }
+              ],
+              "else": [
+                {
+                  "text": "You said: {{p.message.content.0.text}}"
+                },
+                {
+                  "result": "done"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

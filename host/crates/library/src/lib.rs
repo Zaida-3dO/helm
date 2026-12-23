@@ -12,7 +12,7 @@
 //! | [`fetch`] | an item's bytes to this PC: originals, previews and readable copies, fetched when a window needs one, verified, cached under the profile and kept under a cap |
 //! | [`arrival`] | what happens when new items of this computer's people arrive: fetched ahead of any window, announced, or sent as one note to a chat |
 //! | `ops` | the window's ops: the mirror's reads, the pictures, the changes with their Undo, and sending items to a chat |
-//! | `tools` | this crate's host tools (none yet) |
+//! | `tools` | this crate's host tools: the actions of the merged tool `app_library` |
 //!
 //! A personal item is a default view, never a permission: a list naming no one shows Shared items
 //! plus this person's own; naming a person shows theirs.
@@ -28,6 +28,7 @@ pub mod tools;
 mod tests;
 
 pub use sync::{Library, Page, SyncHook};
+pub use tools::LIBRARY_ADDENDUM;
 
 use helm_core::db::MigrationRegistry;
 use helm_ipc::{EventSink, OpRegistry, Services};
@@ -55,7 +56,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
     ops::register_ops(reg);
 }
 
-/// This crate's host tools: none yet ([`tools`]).
+/// This crate's host tools: the actions of the merged tool `app_library` ([`tools`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     tools::register(r);
 }

@@ -18,6 +18,11 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
   const made = tool('app_make_image', '{"galleryId":"g2","count":2,"model":"Ming-Image 0.2","files":[]}');
   const late = tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k1', tool: 'app_make_image', result: { galleryId: 'g3', count: 4 } }));
   assert.deepEqual([galleryRef(made), galleryRef(late)], [{ galleryId: 'g2', count: 2 }, { galleryId: 'g3', count: 4 }]);
+  // The household library's show action is a gallery too, whether the merged tool or its member
+  // answered it; the other actions carry no galleryId and stay ordinary rows.
+  const lib = tool('app_library', '{"galleryId":"g4","count":2}');
+  const libMember = tool('app_show_library_items', '{"galleryId":"g5","count":1}');
+  assert.deepEqual([galleryRef(lib), galleryRef(libMember)], [{ galleryId: 'g4', count: 2 }, { galleryId: 'g5', count: 1 }]);
   const plain = [
     tool('app_background_result', JSON.stringify({ state: 'done', callId: 'k2', tool: 'app_list_chats', result: { galleryId: 'g3' } })),
     tool('app_background_result', JSON.stringify({ state: 'running', callId: 'k1', tool: 'app_make_image' })),
@@ -27,6 +32,7 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
     tool('app_show_images', '{"galleryId":"g1","count":3}', { status: 'streaming' }),
     tool('app_show_images', 'Refused: no pictures', { status: 'error' }),
     tool('app_show_images', '{"count":3}'),
+    tool('app_library', '{"items":[],"albums":[]}'),
     tool('app_offer_options', 'not json'),
     tool('app_list_chats', '{"galleryId":"g1"}'),
     row({ role: 'toolResult', toolName: 'Bash', text: '{"galleryId":"g1"}' }),

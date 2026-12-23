@@ -675,6 +675,13 @@ pub fn launch_contributors(
         order: 35,
         text: helm_hosttools::show_images::CARDS_ADDENDUM,
     }))
+    // The household library: where the phone's pictures and files land, and the one tool that
+    // reaches them.
+    .register_section(Arc::new(helm_hosttools::StaticSection {
+        id: "library",
+        order: 36,
+        text: helm_library::LIBRARY_ADDENDUM,
+    }))
     .register_section(Arc::new(knowledge_section(db)))
     .register_section(Arc::new(helm_itemlinks::ItemLinksSection))
     .register_section(Arc::new(helm_workflow::WorkflowSection { db: db.clone() }))
@@ -823,6 +830,14 @@ mod host_tool_tests {
             "app_telegram_group_react",
             "app_voice_show",
             "app_stage_settings",
+            "app_list_library",
+            "app_read_library_item",
+            "app_add_library_item",
+            "app_update_library_item",
+            "app_delete_library_item",
+            "app_create_library_album",
+            "app_update_library_album",
+            "app_show_library_items",
             "app_wait_for",
             "app_background_result",
             "app_usage_summary",
@@ -849,6 +864,7 @@ mod host_tool_tests {
             "app_knowledge",
             "app_pages",
             "app_settings",
+            "app_library",
         ];
         assert_eq!(names(Default::default()), base);
         let delta = |k: helm_hosttools::LaunchKeys| -> Vec<String> {
@@ -1042,7 +1058,8 @@ mod surface_tests {
             // Two more for the Telegram group tools: never core, found on demand, and the only
             // tools a group's own chat may call. One more for app_make_image: never core, found
             // on demand under chats. One more for app_telegram_standing: never core, found on
-            // demand under telegram.
+            // demand under telegram. app_library is the same shape as app_saved — never core,
+            // found on demand under library, its eight members aliases — and fits the room here.
             ("default", LaunchKeys::default(), 12_000, 57),
             ("everything on", everything_on(), 13_000, 69),
         ] {

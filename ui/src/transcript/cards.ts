@@ -1,5 +1,6 @@
 // The cards an agent puts in the chat by calling a host tool: a gallery of pictures
-// (app_show_images, or app_make_image for pictures it made) and an option board (app_offer_options). The tool's result is JSON text that
+// (app_show_images, app_make_image for pictures it made, or app_library's show action for the
+// household library's pictures) and an option board (app_offer_options). The tool's result is JSON text that
 // carries the id of what the host stored; the card reads everything else from the host by that id.
 // Nothing here guesses from a reply's prose: a card exists only because a tool was called.
 //
@@ -36,8 +37,14 @@ function hostTool(row: MessageRow): string | null {
   return id.source === 'host' ? id.tool : null;
 }
 
-/** The host tools whose answer names a gallery they made: showing pictures, and making them. */
-const GALLERY_TOOLS: ReadonlySet<string> = new Set(['app_show_images', 'app_make_image']);
+/** The host tools whose answer names a gallery they made: showing pictures, making them, and the
+ * household library's show action (the merged tool and its member, both answer a galleryId). */
+const GALLERY_TOOLS: ReadonlySet<string> = new Set([
+  'app_show_images',
+  'app_make_image',
+  'app_library',
+  'app_show_library_items',
+]);
 
 /**
  * The gallery a finished gallery tool call made: its id and how many pictures it holds. A long

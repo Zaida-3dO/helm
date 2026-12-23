@@ -235,6 +235,16 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // by the host and that person's Telegram chat's own tools alone.
     ("tg_sent", Data),
     ("tg_standing", Data),
+    // This PC's mirror of the hub's household Library: the items, the albums and their links, the
+    // sync state, the fetched file cache and the undo rows — what the hub said and the files kept
+    // for it, never a setting. A chat changes the shelf only through the library's own tool, which
+    // goes to the hub and the mirror follows.
+    ("library_items", Data),
+    ("library_albums", Data),
+    ("library_item_albums", Data),
+    ("library_state", Data),
+    ("library_files", Data),
+    ("library_undo", Data),
 ];
 
 /// The class of a table, or None when it is unclassified.

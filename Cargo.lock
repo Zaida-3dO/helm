@@ -2147,6 +2147,7 @@ dependencies = [
  "helm-hosttools",
  "helm-ipc",
  "helm-panel",
+ "helm-platform",
  "helm-profiles",
  "helm-relay",
  "hex",

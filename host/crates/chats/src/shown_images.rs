@@ -122,7 +122,7 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 }
 
 /// One picture, read and checked, ready to store.
-struct Picture {
+pub struct Picture {
     name: String,
     caption: String,
     mime: &'static str,
@@ -130,8 +130,8 @@ struct Picture {
     height: u32,
     data: Vec<u8>,
     thumb: Option<(&'static str, Vec<u8>)>,
-    /// The file the picture was read from.
-    source: String,
+    /// The file the picture was read from; `None` for a picture that arrived as bytes.
+    source: Option<String>,
 }
 
 /// Text without control characters, trimmed and cut to `max` characters.
@@ -203,7 +203,7 @@ fn load(ctx: &OpCtx, raw: &str, caption: String, which: &str) -> Result<Picture,
         height,
         data,
         thumb,
-        source: path.to_string_lossy().into_owned(),
+        source: Some(path.to_string_lossy().into_owned()),
     })
 }
 
@@ -258,7 +258,7 @@ fn insert_pictures(
                 p.data,
                 p.thumb.as_ref().map(|t| t.0),
                 p.thumb.as_ref().map(|t| t.1.as_slice()),
-                p.source,
+                p.source.as_deref(),
             ],
         )?;
     }
@@ -296,18 +296,98 @@ fn shown_images_add(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }
         pics.push((i, pic));
     }
+    store_gallery(&db, &chat_id, &title, pics)
+}
+
+/// A picture from bytes already in hand (the library's show), checked under the same rules as one
+/// read from disk: a picture format by its first bytes, its dimensions, the megapixel and byte
+/// caps, and a thumbnail. It keeps no source file, so the gallery's "Show in File Explorer"
+/// answers that there is no file rather than pointing into Helm's own folders.
+pub fn picture_from_bytes(name: &str, caption: &str, data: Vec<u8>) -> Result<Picture, ApiError> {
+    let refuse = |code: &str, msg: &str| ApiError::new(code, format!("Picture: {msg}"));
+    if data.is_empty() {
+        return Err(refuse("bad_args", "that picture is empty."));
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(refuse("too_large", "a picture can be at most 25 MB."));
+    }
+    let mime = message_images::sniff(&data).ok_or_else(|| {
+        refuse(
+            "bad_args",
+            "that file is not a PNG, JPEG, GIF or WebP picture.",
+        )
+    })?;
+    let (width, height) = attachments::dimensions(mime, &data)
+        .ok_or_else(|| refuse("bad_args", "that file is not a readable picture."))?;
+    if u64::from(width) * u64::from(height) > attachments::MAX_PIXELS {
+        return Err(refuse(
+            "too_large",
+            "a picture can be at most 20 megapixels.",
+        ));
+    }
+    let name = clean(name, attachments::MAX_NAME_BYTES);
+    if name.is_empty() {
+        return Err(refuse("bad_args", "the picture needs a name."));
+    }
+    let thumb = thumbs::make(mime, &data);
+    Ok(Picture {
+        name,
+        caption: clean(caption, MAX_CAPTION),
+        mime,
+        width,
+        height,
+        data,
+        thumb,
+        source: None,
+    })
+}
+
+/// Store pictures that arrived as bytes ([`picture_from_bytes`]) as a gallery of `chat_id`, under
+/// the same rules as [`shown_images_add`]. The library's show calls this with the pictures a chat
+/// asked for; the gallery reads back like any other, with no file to show on disk.
+pub fn add_gallery_from_bytes(
+    db: &Database,
+    chat_id: &str,
+    title: &str,
+    pictures: Vec<Picture>,
+) -> Result<Value, ApiError> {
+    let pics: Vec<(usize, Picture)> = pictures.into_iter().enumerate().collect();
+    store_gallery(db, chat_id, title, pics)
+}
+
+/// The store half of [`shown_images_add`], shared with [`add_gallery_from_bytes`]: the chat must
+/// exist, the call holds 1 to 20 pictures and at most 60 MB between them, and the chat's stored
+/// total stays under [`CHAT_CAP`].
+fn store_gallery(
+    db: &Database,
+    chat_id: &str,
+    title: &str,
+    pics: Vec<(usize, Picture)>,
+) -> Result<Value, ApiError> {
+    chat_exists(db, chat_id)?;
+    if !(1..=MAX_IMAGES).contains(&pics.len()) {
+        return Err(ApiError::bad_args("Show 1 to 20 pictures per call."));
+    }
+    let total: usize = pics.iter().map(|(_, p)| p.data.len()).sum();
+    if total > MAX_CALL_BYTES {
+        return Err(ApiError::new(
+            "too_large",
+            "One call can show at most 60 MB of pictures.",
+        ));
+    }
+    let title = clean(title, MAX_TITLE);
     let id = uuid::Uuid::new_v4().to_string();
     let now = helm_core::now_ms();
     let count = pics.len();
     db.write(|tx| {
-        if stored_bytes(tx, &chat_id)? + total as i64 > CHAT_CAP {
+        if stored_bytes(tx, chat_id)? + total as i64 > CHAT_CAP {
             return Ok::<_, rusqlite::Error>(Err(chat_full()));
         }
         tx.execute(
             "INSERT INTO shown_galleries(chat_id, id, title, count, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![chat_id, id, title, count as i64, now],
         )?;
-        insert_pictures(tx, &chat_id, &id, &pics)?;
+        insert_pictures(tx, chat_id, &id, &pics)?;
         Ok(Ok(()))
     })
     .map_err(sql)??;

@@ -40,9 +40,11 @@ const EDITOR: &str = "it reads the user's code editor on the PC";
 const PORTS: &str = "it lists the ports forwarded between the PCs of the household";
 const SEARCH: &str = "it spends the user's own web search allowance";
 const UPDATES: &str = "it updates Helm itself on this PC; send the request to a chat in Helm with app_send_message and that chat does it";
+const LIBRARY: &str = "it works on the household Library and the hub's shelf behind it; send the request to a chat in Helm with app_send_message and that chat does it";
 
 /// Every reserved name, classified. Kept in the order of `reserved.json`.
 pub const TABLE: &[(&str, Class)] = &[
+    ("app_add_library_item", Class::Denied(LIBRARY)),
     ("app_add_mcp_server", Class::Denied(MCP)),
     ("app_add_skill", Class::Denied(LOCAL)),
     ("app_answer_waiting", Class::Allowed),
@@ -57,8 +59,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_consent_check", Class::Denied(CONSENT)),
     ("app_create_chat", Class::Denied(CHANGES)),
     ("app_create_feedback", Class::Denied(LOCAL)),
+    ("app_create_library_album", Class::Denied(LIBRARY)),
     ("app_create_project", Class::Denied(CHANGES)),
     ("app_create_schedule", Class::Denied(SCHEDULES)),
+    ("app_delete_library_item", Class::Denied(LIBRARY)),
     ("app_edit_mcp_server", Class::Denied(MCP)),
     ("app_end_schedule", Class::Denied(SCHEDULES)),
     ("app_feedback", Class::Denied(LOCAL)),
@@ -85,12 +89,14 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_ide_context", Class::Denied(EDITOR)),
     ("app_import_mcp_servers", Class::Denied(MCP)),
     ("app_link_item", Class::Denied(LOCAL)),
+    ("app_library", Class::Denied(LIBRARY)),
     ("app_knowledge", Class::Denied(LOCAL)),
     ("app_list_attention", Class::Allowed),
     ("app_list_chats", Class::Allowed),
     ("app_list_feedback", Class::Denied(LOCAL)),
     ("app_list_forwards", Class::Denied(PORTS)),
     ("app_list_knowledge", Class::Denied(LOCAL)),
+    ("app_list_library", Class::Denied(LIBRARY)),
     ("app_memory_index", Class::Denied(LOCAL)),
     ("app_list_mcp_servers", Class::Denied(MCP)),
     ("app_list_pages", Class::Denied(LOCAL)),
@@ -118,6 +124,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_queue_action", Class::Denied(CHANGES)),
     ("app_queue_status", Class::Denied(LOCAL)),
     ("app_read_chat", Class::Allowed),
+    ("app_read_library_item", Class::Denied(LIBRARY)),
     ("app_project_startup", Class::Denied(CONSENT)),
     ("app_read_project_context", Class::Denied(LOCAL)),
     ("app_register_checkout", Class::Denied(CHANGES)),
@@ -141,6 +148,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_set_mcp_secret", Class::Denied(MCP)),
     ("app_settings", Class::Denied(SETTINGS)),
     ("app_show_images", Class::Denied(LOCAL)),
+    ("app_show_library_items", Class::Denied(LIBRARY)),
     ("app_stage_settings", Class::Denied(CONSENT)),
     ("app_startup_done", Class::Denied(LOCAL)),
     ("app_startup_turn_end", Class::Denied(CONSENT)),
@@ -156,6 +164,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_update_attention", Class::Denied(LOCAL)),
     ("app_update_chat", Class::Denied(CHANGES)),
     ("app_update_feedback", Class::Denied(LOCAL)),
+    ("app_update_library_album", Class::Denied(LIBRARY)),
+    ("app_update_library_item", Class::Denied(LIBRARY)),
     ("app_update_mcp_server", Class::Denied(MCP)),
     ("app_update_project", Class::Denied(CHANGES)),
     ("app_update_project_context", Class::Denied(LOCAL)),

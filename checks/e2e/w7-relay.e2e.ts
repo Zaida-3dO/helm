@@ -11,6 +11,9 @@
 //       can read them; a file over the Bot API's 20 MB download limit is refused in plain words;
 // - R4c Settings → Hub → Groups: a bad id is refused in words, a good group is saved with its
 //       mode, still listed when Settings is reopened, and Remove takes it away;
+// - R4d a file a phone shares lands in the Library: the hub stores it and announces it, the
+//       mirror picks it up, and a chat's app_library (list, then read) answers the item with the
+//       local path to open, its sha256 and the bytes behind it;
 // - R5  with Helm gone, a call answers "Helm offline, nothing sent or changed", and with no
 //       launcher a Telegram message is queued with the steps to let the hub start Helm next time;
 // - R6  (Windows) the always-on launcher, started against the test hub with the same scratch
@@ -23,19 +26,25 @@
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
 import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { startFakeTelegram, type FakeTelegram } from "../../fakes/telegram/server.ts";
-import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, REPO, scratchDir, tid, unfoldAll, waitText, type App } from "./harness.ts";
+import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, REPO, scratchDir, send, tid, unfoldAll, waitText, type App } from "./harness.ts";
 
 const HUB_EXE =
   process.env.HELM_E2E_HUB_EXE ?? path.join(REPO, "hub", "target", "debug", process.platform === "win32" ? "helm-hub.exe" : "helm-hub");
 const LAUNCHER_EXE = process.env.HELM_E2E_LAUNCHER_EXE ?? path.join(REPO, "target", "debug", "helm-launcher.exe");
+// The library step scripts the chat's tool calls with its own fixture; the rest of the file runs
+// on the default one (R6's launcher does too).
+const LIB_FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "w7-library.json");
 // Made-up test tokens, used only between this test's own processes.
 const LINE = "e2e-line-token-0123456789abcdefgh";
 const ASSISTANT = "e2e-assistant-token-0123456789abcdefg";
+const PHONE = "e2e-phone-token-0123456789abcdefghij";
 const ALLOWED_USER = 4242;
 const STRANGER = 777;
 
@@ -106,6 +115,28 @@ async function mcp(tool: string, args: Json): Promise<Json> {
 
 const text = (r: Json) => String(r.content?.[0]?.text ?? "");
 
+/** What the fake claude logged as received: every stdin record, the worker's answers included. */
+function fakeIn(): Json[] {
+  const p = path.join(profile, "fake-claude.log");
+  if (!fs.existsSync(p)) return [];
+  return fs
+    .readFileSync(p, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l) as Json)
+    .filter((e) => e.kind === "in")
+    .map((e) => e.rec as Json);
+}
+
+/** The helm MCP server's answer to one tools/call, by its JSON-RPC id. */
+function mcpAnswer(id: number): Json | undefined {
+  for (const r of fakeIn()) {
+    const resp = ((r.response as Json | undefined)?.response as Json | undefined)?.mcp_response as Json | undefined;
+    if (r.type === "control_response" && resp?.id === id) return resp;
+  }
+  return undefined;
+}
+
 describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000 }, () => {
   let chat = "";
   before(async () => {
@@ -118,7 +149,9 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
         ...process.env,
         HUB_DB: path.join(scratchDir("helm-e2e-hub-"), "hub.db"),
         HUB_BIND: `127.0.0.1:${port}`,
-        HUB_TOKENS: `helm-line:${LINE}:relay,assistant:${ASSISTANT}:ro+app`,
+        // The line's token carries peer as a production PC's does (the library's changes and
+        // files need it); the phone token is the voice one a share sheet uses.
+        HUB_TOKENS: `helm-line:${LINE}:relay+peer,assistant:${ASSISTANT}:ro+app,phone:${PHONE}:voice`,
         HUB_TELEGRAM_BOT_TOKEN: tg.token,
         HUB_TELEGRAM_ALLOWED_USERS: String(ALLOWED_USER),
         HUB_TELEGRAM_API: tg.url,
@@ -131,7 +164,13 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
     });
     await until("the hub to listen", async () => (await fetch(`${hubUrl}/health`).then((r) => r.ok).catch(() => false)) || undefined);
     app = await launchApp(profile, {
-      env: { HELM_TEST_RELAY_URL: `ws://127.0.0.1:${port}/relay`, HELM_TEST_RELAY_TOKEN: LINE },
+      env: {
+        HELM_TEST_RELAY_URL: `ws://127.0.0.1:${port}/relay`,
+        HELM_TEST_RELAY_TOKEN: LINE,
+        // The library step's prompt scripts app_library calls; every other prompt is answered
+        // the way the default fixture answers it.
+        HELM_TEST_CLAUDE: JSON.stringify({ command: process.execPath, args: [FAKE_CLAUDE, LIB_FIXTURE] }),
+      },
     });
   });
   after(async () => {
@@ -289,6 +328,53 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
     await page.click(`${row} ${tid("hub-group-remove")}`);
     await page.waitForSelector(row, { state: "detached", timeout: 10_000 });
     await page.keyboard.press("Escape");
+  });
+
+  test("R4d: a file a phone shares is in the Library a chat reads through app_library", async () => {
+    // The same 1x1 PNG R4b shows the chat, shared the way a phone's share sheet shares it: the
+    // bytes with a base64url description in a header.
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const sha = createHash("sha256").update(png).digest("hex");
+    const meta = Buffer.from(
+      JSON.stringify({ clientId: "e2e-library-1", part: "original", name: "e2e-library.png", caption: "the e2e library picture" }),
+    ).toString("base64url");
+    const up = await fetch(`${hubUrl}/library/upload`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${PHONE}`, "content-type": "image/png", "x-library-meta": meta },
+      body: png,
+    });
+    const body = (await up.json()) as Json;
+    assert.equal(up.status, 201, JSON.stringify(body));
+    const item = body.item as Json;
+    assert.ok(typeof item.id === "string" && item.id.length > 0, "the item has an id");
+    // The hub announces the change on the line and the mirror follows; the list is the mirror's.
+    await until(
+      "the item in the mirror",
+      async () => {
+        const v = (await api(app!.page, "library_list", {})) as Json;
+        return (v.items as Json[]).some((i) => i.id === item.id) ? true : undefined;
+      },
+      60_000,
+    );
+    // The chat's [LIB-READ] prompt: the fixture calls app_library — list, then read of the item —
+    // and the read's answer is logged with the fake claude.
+    await openChat(app!.page, chat);
+    await send(app!.page, "[LIB-READ] list the library and read the first item");
+    const read = await until("the app_library read answer", () => mcpAnswer(2), 60_000);
+    const result = read.result as Json;
+    assert.notEqual(result.isError, true, JSON.stringify(result));
+    const got = result.structuredContent as Json;
+    assert.equal(got.id, item.id, "the item read is the one shared");
+    assert.equal(got.sha256, sha);
+    assert.equal(got.name, "e2e-library.png");
+    assert.equal(typeof got.path, "string");
+    assert.ok(String(got.path).length > 0, "the answer names a local path");
+    assert.ok(fs.existsSync(String(got.path)), `the path is there: ${got.path}`);
+    assert.deepEqual(fs.readFileSync(got.path), png, "the file Read shows is the shared file");
+    assert.ok(typeof got.originalPath === "string" && String(got.originalPath).length > 0);
   });
 
   test("R5: with Helm gone, a call answers offline and nothing is sent", async () => {
