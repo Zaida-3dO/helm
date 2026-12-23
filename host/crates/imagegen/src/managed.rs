@@ -62,6 +62,14 @@ fn launch(s: &Settings) -> Result<(std::process::Child, Option<Launched>), Strin
     Ok((child, rec))
 }
 
+/// Whether the recorded process is still the one Helm started: the same id, program and creation
+/// time (an id the system has since handed to another program does not count).
+fn still_running(rec: &Launched) -> bool {
+    launched::identify(rec.pid).is_some_and(|now| {
+        now.created == rec.created && launched::same_program(&now.program, &rec.program)
+    })
+}
+
 impl ImageGen {
     /// ComfyUI does not answer: start it when the settings name its program, and wait until it
     /// answers. An `Err` is the sentence the chat shows.
@@ -84,34 +92,71 @@ impl ImageGen {
                 s.base_url
             ));
         }
-        note("Starting ComfyUI…");
-        let (mut child, rec) =
-            launch(s).map_err(|e| format!("ComfyUI could not be started: {e}."))?;
-        match &rec {
-            Some(rec) => {
-                if let Err(e) = self.db.write(|tx| launched::record(tx, LAUNCH_KEY, rec)) {
-                    log::warn!("image generation: could not record ComfyUI's process: {e}");
-                }
-            }
-            None => log::warn!("image generation: ComfyUI's process could not be identified"),
+        // A ComfyUI Helm started earlier may still be loading (a Stop during its start wait leaves
+        // it running). Wait for that one rather than start a second, which would find its port
+        // taken, exit, and overwrite the record of the first so it could never be stopped.
+        let mut earlier = self
+            .db
+            .snapshot(|tx| launched::get(tx, LAUNCH_KEY))
+            .ok()
+            .flatten()
+            .filter(still_running);
+        // The process this start waits on, when Helm starts a new one: the child (so an early exit
+        // is seen) and its identity, recorded once it has outlived the first poll.
+        let mut started: Option<(std::process::Child, Option<Launched>)> = None;
+        if earlier.is_some() {
+            note("Waiting for ComfyUI to start…");
+        } else {
+            note("Starting ComfyUI…");
+            started = Some(launch(s).map_err(|e| format!("ComfyUI could not be started: {e}."))?);
         }
+        let mut recorded = false;
         let until = Instant::now() + START_WAIT;
         loop {
             std::thread::sleep(START_POLL);
             if answers(comfy, self.limits.reach) {
+                if let (Some((_, Some(rec))), false) = (&started, recorded) {
+                    self.record(rec);
+                }
                 return Ok(());
             }
-            if let Ok(Some(status)) = child.try_wait() {
-                let how = match status.code() {
-                    Some(c) => format!("exited with code {c}"),
-                    None => "did not finish normally".to_owned(),
-                };
-                return Err(format!(
-                    "ComfyUI could not be started: its program {how}. Check the program and its start-up words in Settings > Image generation."
-                ));
+            if let Some((child, rec)) = started.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    // Gone before it answered: its record (if it got one) goes too.
+                    if recorded {
+                        if let Err(e) = self.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
+                            log::warn!("image generation: could not remove ComfyUI's record: {e}");
+                        }
+                    }
+                    let how = match status.code() {
+                        Some(c) => format!("exited with code {c}"),
+                        None => "did not finish normally".to_owned(),
+                    };
+                    return Err(format!(
+                        "ComfyUI could not be started: its program {how}. Check the program and its start-up words in Settings > Image generation."
+                    ));
+                }
+                if !recorded {
+                    match rec {
+                        Some(rec) => self.record(rec),
+                        None => log::warn!(
+                            "image generation: ComfyUI's process could not be identified"
+                        ),
+                    }
+                    recorded = true;
+                }
+            } else if earlier.as_ref().is_some_and(|rec| !still_running(rec)) {
+                // The earlier one ended before it answered: forget it and start a fresh one.
+                earlier = None;
+                if let Err(e) = self.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
+                    log::warn!("image generation: could not remove ComfyUI's record: {e}");
+                }
+                note("Starting ComfyUI…");
+                started =
+                    Some(launch(s).map_err(|e| format!("ComfyUI could not be started: {e}."))?);
             }
             // A stop here leaves the started ComfyUI running: it is recorded, and the next
-            // picture uses it.
+            // picture waits for it rather than starting another.
             if stop.load(Ordering::SeqCst) {
                 return Err(STOPPED.to_owned());
             }
@@ -122,6 +167,13 @@ impl ImageGen {
                     START_WAIT.as_secs()
                 ));
             }
+        }
+    }
+
+    /// Keep the identity of the ComfyUI Helm started, so only that process is ever stopped.
+    fn record(&self, rec: &Launched) {
+        if let Err(e) = self.db.write(|tx| launched::record(tx, LAUNCH_KEY, rec)) {
+            log::warn!("image generation: could not record ComfyUI's process: {e}");
         }
     }
 
