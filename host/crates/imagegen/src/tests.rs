@@ -316,8 +316,9 @@ fn settings_rules() {
         .unwrap();
     assert_eq!(
         (before["needGb"].clone(), after["needGb"].clone()),
-        (json!(20), json!(8))
+        (json!(settings::DEFAULT_NEED_GB), json!(8))
     );
+    assert_eq!(settings::DEFAULT_NEED_GB, 28, "the measured default");
     db.write(|tx| Ok::<_, rusqlite::Error>(ext.restore(tx, SETTING_KEY, &before)))
         .unwrap()
         .unwrap();
@@ -415,7 +416,7 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let state = Arc::new(Mutex::new(StubState {
-        free_gb: 24,
+        free_gb: 30,
         mode: Mode::Works,
         posts: Vec::new(),
         frees: 0,
@@ -594,6 +595,43 @@ fn a_picture_against_a_stub_comfyui() {
     assert!(make("ming", &long).unwrap_err().contains("longer than"));
     assert_eq!(seen(), (0, 0, 0));
 
+    // Front matter is not the prompt: a message another chat or Helm sent carries its header in
+    // front, and the picture is made of the words after it. Shapes the host never writes stay.
+    for (msg, want) in [
+        (
+            "[Message from another chat: \"Fox ideas\" (kid-1)]\nThis message was sent by another Helm chat acting for the user; the user did not write it. Act within this chat's own permissions.\n\na red fox in snow",
+            "a red fox in snow",
+        ),
+        (
+            "[Wait finished] Wait w1 on chat kid-1: chat idle.\nThis message is from Helm's wait watcher, not typed by the user.\nDetail: done.\n\na blue fox",
+            "a blue fox",
+        ),
+        (
+            "[Attention] Fox ideas: a question waits.\n\nan orange fox",
+            "an orange fox",
+        ),
+        ("[Message from another chat:", "[Message from another chat:"),
+        ("a fox [not Helm's]", "a fox [not Helm's]"),
+    ] {
+        assert_eq!(picture::prompt_words(msg), want, "{msg}");
+    }
+    let before = seen();
+    let made = make(
+        "ming",
+        "[Message from another chat: \"Fox ideas\" (kid-1)]\nHelm's fixed paragraph here.\n\na red kite over the moor",
+    )
+    .unwrap();
+    {
+        let g = stub.lock().unwrap();
+        let p = &g.posts.last().unwrap()["prompt"];
+        assert_eq!(p["6"]["inputs"]["text"], "a red kite over the moor");
+    }
+    assert_eq!(
+        made.title, "Ming-Image 0.2: a red kite over the moor",
+        "the title follows the words, not the header"
+    );
+    assert!(seen().1 > before.1, "the picture was posted");
+
     // ComfyUI answers: the picker says running.
     assert_eq!(status(), vec![helm_chats::types::ImageStatus::Running]);
 
@@ -658,7 +696,7 @@ fn a_picture_against_a_stub_comfyui() {
     let m = make("ming", "a fox").unwrap_err();
     for part in [
         "4.0 GB of 32.0 GB",
-        "needs about 20 GB",
+        "needs about 28 GB",
         "Settings > Image generation",
     ] {
         assert!(m.contains(part), "{part}: {m}");
@@ -668,8 +706,8 @@ fn a_picture_against_a_stub_comfyui() {
     // 0 skips the check.
     set(json!({"needGb": 0}));
     make("ming", "a fox").unwrap();
-    set(json!({"needGb": 20}));
-    stub.lock().unwrap().free_gb = 24;
+    set(json!({"needGb": 28}));
+    stub.lock().unwrap().free_gb = 30;
 
     // ComfyUI refuses the graph: its node errors come back.
     stub.lock().unwrap().mode = Mode::RefusesGraph;
@@ -710,7 +748,7 @@ fn a_picture_against_a_stub_comfyui() {
     );
     assert_eq!(
         (t["freeGb"].clone(), t["totalGb"].clone()),
-        (json!(25.0), json!(32.0))
+        (json!(31.0), json!(32.0))
     );
     assert_eq!(t["missingNodes"], json!([]));
     let e = ops::save(

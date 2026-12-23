@@ -108,6 +108,171 @@ pub fn stop_verified(rec: &Launched, wait: Duration) -> Result<Ended, String> {
     imp::stop(rec, wait)
 }
 
+/// A program Helm started in a job of its own (Windows), so a stop ends the whole tree it
+/// started and nothing else. A venv program, for example, is a launcher that starts the real
+/// interpreter as a child; ending only the launcher would leave the child holding its port and
+/// the graphics card.
+///
+/// The process is put into the job at once after it starts; a launcher takes far longer than that
+/// to start its interpreter, so the interpreter starts inside the job. The job is held until
+/// [`Tree::stop`] or the drop; closing it ends anything still in it with it.
+#[cfg(windows)]
+pub struct Tree(job::Job);
+
+/// Elsewhere a start is never held in a tree, so there is no value of this type: the recorded
+/// process alone is stopped, through [`stop_verified`].
+#[cfg(not(windows))]
+pub enum Tree {}
+
+#[cfg(not(windows))]
+impl Tree {
+    pub fn pid(&self) -> u32 {
+        match *self {}
+    }
+
+    pub fn stop(&self, _rec: &Launched, _wait: Duration) -> Result<Ended, String> {
+        match *self {}
+    }
+
+    pub fn terminate(&self) {
+        match *self {}
+    }
+}
+
+#[cfg(windows)]
+impl Tree {
+    /// A `Command` for `program` that starts with a console that is never shown, in a process
+    /// group of its own so Helm's own console signals never reach it.
+    pub fn command(program: &std::path::Path) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let mut cmd = std::process::Command::new(program);
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        cmd
+    }
+
+    /// Start `cmd`, then put the process (and so every process it starts) into a job of its own.
+    /// The child and the job are kept, so an early exit can be seen and the tree can be ended.
+    pub fn start(cmd: &mut std::process::Command) -> Result<(std::process::Child, Self), String> {
+        use std::os::windows::io::AsRawHandle;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("its program could not be started: {e}"))?;
+        match job::Job::new(child.as_raw_handle(), child.id()) {
+            Ok(job) => Ok((child, Tree(job))),
+            Err(e) => {
+                // Not held, it could not be stopped whole later: end the one just started (by
+                // its own handle) rather than leave it running outside the job.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(format!(
+                    "its program could not be held in a job of its own: {e}"
+                ))
+            }
+        }
+    }
+
+    /// The job's process id, to check the start really is the process Helm started.
+    pub fn pid(&self) -> u32 {
+        self.0.pid
+    }
+
+    /// End every process in the tree, after checking that the recorded process is still the one
+    /// Helm started: a process id the system has since handed to another program is never
+    /// touched, and nothing outside the tree is ended.
+    pub fn stop(&self, rec: &Launched, wait: Duration) -> Result<Ended, String> {
+        if rec.pid != self.pid() {
+            return Ok(Ended::NotRunning);
+        }
+        // The recorded process ends first, through the checked single end; then the job ends
+        // every process left in the tree (a venv launcher's real interpreter, for example), even
+        // when the launcher had already gone or would not end. The job holds only the processes
+        // of this start, never a process id the system has since handed to another program.
+        let ended = imp::stop(rec, wait);
+        self.0.terminate();
+        ended
+    }
+
+    /// End the whole tree now, without a record check: only for a start this very process made
+    /// and identified (the job holds just that one process and its children).
+    pub fn terminate(&self) {
+        self.0.terminate();
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use std::io;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// A Job Object that ends its processes when the handle is closed.
+    pub struct Job {
+        handle: HANDLE,
+        /// The process assigned to the job: the one Helm started.
+        pub pid: u32,
+    }
+
+    // A job handle may be used from any thread.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    impl Job {
+        /// A job that kills what is left in it when it is closed, holding the process `process`
+        /// (whose id is `pid`) and every process it starts from now on.
+        pub fn new(process: std::os::windows::io::RawHandle, pid: u32) -> Result<Self, String> {
+            // SAFETY: plain Win32 calls; the handle is owned by the returned value.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return Err(io::Error::last_os_error().to_string());
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(handle);
+                    return Err(io::Error::last_os_error().to_string());
+                }
+                let ok = AssignProcessToJobObject(handle, process as HANDLE);
+                if ok == 0 {
+                    let e = io::Error::last_os_error();
+                    CloseHandle(handle);
+                    return Err(e.to_string());
+                }
+                Ok(Job { handle, pid })
+            }
+        }
+
+        /// End every process in the job now. The job itself is closed when the `Job` drops.
+        pub fn terminate(&self) {
+            // SAFETY: the handle is valid for the lifetime of the job.
+            unsafe {
+                TerminateJobObject(self.handle, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: closing our own handle; kill-on-close ends anything still in the job.
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -396,5 +561,83 @@ mod tests {
             stop_verified(&gone, Duration::from_millis(10)),
             Ok(Ended::NotRunning)
         );
+    }
+
+    /// The ids of the processes `parent` started, waiting until there is one.
+    #[cfg(windows)]
+    fn children_of(parent: u32) -> Vec<u32> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut out = Vec::new();
+            // SAFETY: the snapshot handle is checked before use and closed once; the entry is a
+            // plain struct sized as the API asks.
+            unsafe {
+                let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                assert!(snap != INVALID_HANDLE_VALUE);
+                let mut e: PROCESSENTRY32W = std::mem::zeroed();
+                e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+                let mut more = Process32FirstW(snap, &mut e) != 0;
+                while more {
+                    if e.th32ParentProcessID == parent {
+                        out.push(e.th32ProcessID);
+                    }
+                    more = Process32NextW(snap, &mut e) != 0;
+                }
+                CloseHandle(snap);
+            }
+            if !out.is_empty() || std::time::Instant::now() >= until {
+                return out;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A launcher that starts the real program as a child (the shape of a venv's program):
+    /// stopping the launcher alone leaves the child running, and stopping the tree ends both.
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_of_a_tree_ends_the_child_the_launcher_started() {
+        let shell = std::path::PathBuf::from(
+            std::env::var_os("SystemRoot").expect("Windows names its folder"),
+        )
+        .join("System32")
+        .join("cmd.exe");
+        let launcher = || {
+            let mut cmd = Tree::command(&shell);
+            cmd.args(["/d", "/c", "ping", "-n", "30", "127.0.0.1"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            cmd
+        };
+        let running =
+            |rec: &Launched| identify(rec.pid).is_some_and(|now| now.created == rec.created);
+
+        // Without a tree: the launcher ends, its child lives on (then ended by its own record).
+        let mut plain = launcher().spawn().unwrap();
+        let rec = identify(plain.id()).unwrap();
+        let child = identify(*children_of(rec.pid).first().expect("the child started")).unwrap();
+        assert_eq!(stop_verified(&rec, STOP_WAIT), Ok(Ended::Stopped));
+        let _ = plain.wait();
+        assert!(running(&child), "the launcher's child outlives it");
+        assert_eq!(stop_verified(&child, STOP_WAIT), Ok(Ended::Stopped));
+
+        // In a tree: a stop ends the launcher and the child with it.
+        let (mut held, tree) = Tree::start(&mut launcher()).unwrap();
+        let rec = identify(held.id()).unwrap();
+        assert_eq!(tree.pid(), rec.pid);
+        let child = identify(*children_of(rec.pid).first().expect("the child started")).unwrap();
+        assert_eq!(tree.stop(&rec, STOP_WAIT), Ok(Ended::Stopped));
+        let _ = held.wait();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while running(&child) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!running(&child), "the child ended with the tree");
     }
 }

@@ -96,6 +96,37 @@ fn random_seed() -> u64 {
     (uuid::Uuid::new_v4().as_u128() as u64) & MAX_SEED
 }
 
+/// The front matter a message can carry that is not the person's words for the picture: Helm's
+/// frame in front of a message from another chat (a header line, a fixed paragraph, then a blank
+/// line and the body), and the one-line notes Helm itself writes in front of a message (a finished
+/// wait, an attention note). The picture is made of what is left; anything else stays the
+/// message's own words.
+pub(crate) fn prompt_words(text: &str) -> &str {
+    let t = text.trim_start();
+    // A message from another chat: the header line, the paragraph that follows it, a blank line,
+    // then the body. A title may hold quotes itself, so the blank line is what ends the frame.
+    if let Some(rest) = t.strip_prefix("[Message from another chat:") {
+        if let Some((_, body)) = rest.split_once("\n\n") {
+            let body = body.trim();
+            if !body.is_empty() {
+                return body;
+            }
+        }
+    }
+    // The notes Helm writes in front of a message: `[Wait finished] …` and `[Attention] …`, a few
+    // lines with no blank line inside. Words after the first blank line are the message's own;
+    // a note with nothing after it is left whole, so the picture still has words to work from.
+    for p in ["[Wait finished]", "[Attention]"] {
+        if let Some((_, body)) = t.strip_prefix(p).and_then(|rest| rest.split_once("\n\n")) {
+            let body = body.trim();
+            if !body.is_empty() {
+                return body;
+            }
+        }
+    }
+    text
+}
+
 // ---- the work done off the async runtime -------------------------------------------------------
 
 /// Everything the blocking part needs for one call.
@@ -442,7 +473,8 @@ impl ImageGen {
             return Err("Image generation is switched off in Settings > Image generation, so no picture was made.".to_owned());
         }
         let model = s.model(Some(model))?.clone();
-        let prompt = prompt.trim();
+        // Front matter a message carries is not part of the picture: it is left out of the prompt.
+        let prompt = prompt_words(prompt).trim();
         if prompt.is_empty() {
             return Err(
                 "There is nothing to make a picture of: write what the picture should show."

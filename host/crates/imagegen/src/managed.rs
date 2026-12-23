@@ -3,22 +3,26 @@
 //! When Settings > Image generation names ComfyUI's program, a picture chat whose message finds
 //! ComfyUI not answering starts it, the same way a llama.cpp server is started for a local chat:
 //! the program from its full path, with the words the settings give, in its own folder, with a
-//! console that is never shown and in a process group of its own. The process is identified right
-//! after the start (its program path and creation time) and recorded in the local model servers'
-//! table of started processes, under the id `image`, which no local server may take.
+//! console that is never shown and in a process group of its own. On Windows the process is put
+//! into a Job Object of its own straight after the start, so the whole tree it starts (a venv
+//! launcher's real interpreter, for example) is held with it and nothing else is; the job ends
+//! that tree when Helm closes, so a ComfyUI Helm started never outlives it there. The process is
+//! identified right after the start (its program path and creation time) and recorded in the local
+//! model servers' table of started processes, under the id `image`, which no local server may take.
 //!
-//! A stop ends **only** that recorded process, and only while its program path and creation time
-//! still match, so a process id the system has since handed to another program is never touched.
-//! Nothing is ever ended by its program name, and a ComfyUI the user started themselves (no
-//! record) is never stopped. Helm stops it when a chat from an automatic source (Telegram, the
-//! speakers, voice, a schedule) needs the graphics card for a text model, after the picture being
-//! made has finished.
+//! A stop ends **only** the tree of that recorded process, and only while its program path and
+//! creation time still match, so a process id the system has since handed to another program is
+//! never touched, and nothing outside the tree is ended. The recorded process is ended first,
+//! through the checked single end; then the job ends every process left in it. Nothing is ever
+//! ended by its program name, and a ComfyUI the user started themselves (no record) is never
+//! stopped. Helm stops it when a chat from an automatic source (Telegram, the speakers, voice, a
+//! schedule) needs the graphics card for a text model, after the picture being made has finished.
 
 use crate::comfy::Comfy;
 use crate::picture::{answers, STOPPED};
 use crate::settings::Settings;
 use crate::ImageGen;
-use helm_localmodels::launched::{self, Ended, Launched};
+use helm_localmodels::launched::{self, Ended, Launched, Tree};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,8 +33,11 @@ pub const LAUNCH_KEY: &str = "image";
 const START_WAIT: Duration = Duration::from_secs(180);
 const START_POLL: Duration = Duration::from_millis(500);
 
-/// Start the program and identify the process. The child is kept so an early exit can be seen.
-fn launch(s: &Settings) -> Result<(std::process::Child, Option<Launched>), String> {
+/// Start the program in a tree of its own and identify the process. The child is kept so an
+/// early exit can be seen; on Windows the process is put into a Job Object of its own straight
+/// after the start, so a stop ends the whole tree it started (a venv launcher's real interpreter,
+/// for example) and never anything else.
+fn launch(s: &Settings) -> Result<(std::process::Child, Option<Launched>, Option<Tree>), String> {
     let program = std::path::Path::new(&s.program);
     if !program.is_file() {
         return Err(format!("its program {} is not there", program.display()));
@@ -40,6 +47,9 @@ fn launch(s: &Settings) -> Result<(std::process::Child, Option<Launched>), Strin
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
+    #[cfg(windows)]
+    let mut cmd = Tree::command(program);
+    #[cfg(not(windows))]
     let mut cmd = std::process::Command::new(program);
     cmd.args(&args)
         .current_dir(&folder)
@@ -48,18 +58,18 @@ fn launch(s: &Settings) -> Result<(std::process::Child, Option<Launched>), Strin
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // A console program: give it a console that is never shown, in a group of its own so
-        // Helm's own console signals never reach it.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        let (child, tree) = Tree::start(&mut cmd)?;
+        let rec = launched::identify(child.id());
+        Ok((child, rec, Some(tree)))
     }
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("its program could not be started: {e}"))?;
-    let rec = launched::identify(child.id());
-    Ok((child, rec))
+    #[cfg(not(windows))]
+    {
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("its program could not be started: {e}"))?;
+        let rec = launched::identify(child.id());
+        Ok((child, rec, None))
+    }
 }
 
 /// Whether the recorded process is still the one Helm started: the same id, program and creation
@@ -102,8 +112,9 @@ impl ImageGen {
             .flatten()
             .filter(still_running);
         // The process this start waits on, when Helm starts a new one: the child (so an early exit
-        // is seen) and its identity, recorded once it has outlived the first poll.
-        let mut started: Option<(std::process::Child, Option<Launched>)> = None;
+        // is seen), its identity, recorded once it has outlived the first poll, and the tree the
+        // start holds (Windows: a Job Object, so a stop ends the whole tree it started).
+        let mut started: Option<(std::process::Child, Option<Launched>, Option<Tree>)> = None;
         if earlier.is_some() {
             note("Waiting for ComfyUI to start…");
         } else {
@@ -115,14 +126,23 @@ impl ImageGen {
         loop {
             std::thread::sleep(START_POLL);
             if answers(comfy, self.limits.reach) {
-                if let (Some((_, Some(rec))), false) = (&started, recorded) {
+                if let (Some((_, Some(rec), _)), false) = (&started, recorded) {
                     self.record(rec);
+                }
+                // The tree is kept for as long as the ComfyUI it holds runs: closing its job ends
+                // the tree, so it must not drop meanwhile.
+                if let Some((_, _, Some(tree))) = started.take() {
+                    self.keep_tree(tree);
                 }
                 return Ok(());
             }
-            if let Some((child, rec)) = started.as_mut() {
+            if let Some((child, rec, tree)) = started.as_mut() {
                 if let Ok(Some(status)) = child.try_wait() {
-                    // Gone before it answered: its record (if it got one) goes too.
+                    // Gone before it answered: its record (if it got one) goes too, and the tree
+                    // it started ends with it.
+                    if let Some(tree) = tree.take() {
+                        tree.terminate();
+                    }
                     if recorded {
                         if let Err(e) = self.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
                             log::warn!("image generation: could not remove ComfyUI's record: {e}");
@@ -156,11 +176,18 @@ impl ImageGen {
                     Some(launch(s).map_err(|e| format!("ComfyUI could not be started: {e}."))?);
             }
             // A stop here leaves the started ComfyUI running: it is recorded, and the next
-            // picture waits for it rather than starting another.
+            // picture waits for it rather than starting another. Its tree is kept with it, so a
+            // later stop ends the whole tree.
             if stop.load(Ordering::SeqCst) {
+                if let Some((_, _, Some(tree))) = started.take() {
+                    self.keep_tree(tree);
+                }
                 return Err(STOPPED.to_owned());
             }
             if Instant::now() >= until {
+                if let Some((_, _, Some(tree))) = started.take() {
+                    self.keep_tree(tree);
+                }
                 return Err(format!(
                     "ComfyUI was started but did not answer at {} within {} seconds.",
                     s.base_url,
@@ -177,6 +204,12 @@ impl ImageGen {
         }
     }
 
+    /// Hold the tree of a ComfyUI this run started, until a stop ends it (Windows). Only one tree
+    /// is ever held: a tree kept over another one ends that one, which is gone anyway.
+    fn keep_tree(&self, tree: Tree) {
+        *self.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
+    }
+
     /// Stop the ComfyUI Helm started, if it did, once the picture being made (if any) is done.
     /// Off the calling thread. A ComfyUI the user started has no record and is never touched.
     pub fn stop_started_comfy(self: &Arc<Self>) {
@@ -189,6 +222,12 @@ impl ImageGen {
         if !has_record || self.off {
             return;
         }
+        // The tree this run started (Windows), if any: the stop ends its whole tree. With no tree
+        // (a start before this run, or another platform) the recorded process alone is ended.
+        let tree = {
+            let mut held = self.tree.lock().unwrap_or_else(|e| e.into_inner());
+            held.take()
+        };
         let me = self.clone();
         std::thread::spawn(move || {
             // After the current picture: the lock is free only between pictures.
@@ -201,7 +240,12 @@ impl ImageGen {
             else {
                 return;
             };
-            match launched::stop_verified(&rec, launched::STOP_WAIT) {
+            let outcome = match &tree {
+                Some(tree) if tree.pid() == rec.pid => tree.stop(&rec, launched::STOP_WAIT),
+                // A record of a process this run did not start: end that one alone.
+                _ => launched::stop_verified(&rec, launched::STOP_WAIT),
+            };
+            match outcome {
                 Ok(how) => {
                     if how == Ended::Stopped {
                         log::info!("image generation: stopped the ComfyUI Helm started");
@@ -212,6 +256,7 @@ impl ImageGen {
                 }
                 Err(e) => log::warn!("image generation: could not stop ComfyUI: {e}"),
             }
+            // The tree drops here: closing its job ends whatever was left in it.
         });
     }
 }

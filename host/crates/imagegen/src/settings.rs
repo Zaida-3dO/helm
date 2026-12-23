@@ -18,8 +18,9 @@ pub const BUILTIN_ID: &str = "ming";
 pub const BUILTIN_NAME: &str = "Ming-Image 0.2";
 /// Where ComfyUI listens when started with its usual arguments.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8188";
-/// A working guess at what Ming needs in graphics memory; the user tunes it.
-pub const DEFAULT_NEED_GB: u32 = 20;
+/// A working guess at what Ming needs in graphics memory: a measurement of the model at full
+/// precision on a 32 GB card left room for it at 28; the user tunes it.
+pub const DEFAULT_NEED_GB: u32 = 28;
 pub const MAX_NEED_GB: u32 = 48;
 pub const MAX_MODELS: usize = 8;
 pub const MAX_STEPS: u32 = 60;

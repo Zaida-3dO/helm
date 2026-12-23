@@ -602,7 +602,20 @@ fn turn(server: &str, model: &str) -> LocalTurn {
 }
 
 fn busy_chat(db: &Database, id: &str, title: &str, provider: &str, model: &str) {
-    db.write(|tx| {
+    busy_chat_with_state(db, id, title, provider, model, None);
+}
+
+/// A running chat, with the live state its row holds (`None` writes no state row at all): a chat
+/// answering is the `"generating"` state, a chat waiting at the start `"queued"`.
+fn busy_chat_with_state(
+    db: &Database,
+    id: &str,
+    title: &str,
+    provider: &str,
+    model: &str,
+    state: Option<serde_json::Value>,
+) {
+    db.write(|tx| -> rusqlite::Result<()> {
         tx.execute(
             "INSERT OR IGNORE INTO projects(id, name, created_at) VALUES ('p', 'P', 1)",
             [],
@@ -611,7 +624,15 @@ fn busy_chat(db: &Database, id: &str, title: &str, provider: &str, model: &str) 
             "INSERT INTO chats(id, project_id, title, status, provider, model, created_at, updated_at)
              VALUES (?1, 'p', ?2, 'running', ?3, ?4, 1, 1)",
             rusqlite::params![id, title, provider, model],
-        )
+        )?;
+        if let Some(s) = state {
+            tx.execute(
+                "INSERT INTO chat_activity(chat_id, last_activity_at, state) VALUES (?1, 1, ?2)
+                 ON CONFLICT(chat_id) DO UPDATE SET state = excluded.state",
+                rusqlite::params![id, s.to_string()],
+            )?;
+        }
+        Ok(())
     })
     .unwrap();
 }
@@ -1106,6 +1127,65 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         "a model that is answering is left alone"
     );
     assert_eq!(o.calls("POST", "/api/generate").len(), loads_before);
+
+    // 3a. A chat only queued at the start is not answering: Strata's model, with no chat but a
+    //     queued one on it, is unloaded to make room as any idle model is.
+    let set_status = |id: &str, status: &str| {
+        r.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET status = ?2 WHERE id = ?1",
+                rusqlite::params![id, status],
+            )
+        })
+        .unwrap();
+    };
+    set_status("c-busy", "idle");
+    busy_chat_with_state(
+        &r.db,
+        "c-queued",
+        "Waiting chat",
+        "strata",
+        "qwen-flash",
+        Some(json!({"kind": "queued", "ahead": 1})),
+    );
+    let unloads = s.calls("POST", "/unload").len();
+    assert_eq!(
+        r.svc().prepare(&turn("ollama", "qwen3:8b"), &progress),
+        Ok("qwen3:8b-helm-64k".to_owned()),
+        "a queued chat does not hold a turn"
+    );
+    assert_eq!(s.calls("POST", "/unload").len(), unloads + 1);
+
+    // 3b. Before a picture, only a chat that is answering keeps its model loaded and is named;
+    //     a model with only a queued chat on it is unloaded, and that chat is never named.
+    strata.lock().unwrap().loaded = Some("qwen-flash".into());
+    busy_chat_with_state(
+        &r.db,
+        "c-generating",
+        "Answering chat",
+        "ollama",
+        "qwen3:8b",
+        Some(json!({"kind": "generating", "since": 1})),
+    );
+    let said = r.svc().make_room_for_pictures("c-picture");
+    assert!(
+        said.iter()
+            .any(|l| l.contains("stays loaded: it is answering in Answering chat")),
+        "the answering chat is named: {said:?}"
+    );
+    assert!(
+        said.iter().any(|l| l.starts_with("Unloaded ")),
+        "the model with only a queued chat is unloaded: {said:?}"
+    );
+    assert!(
+        !said.iter().any(|l| l.contains("Waiting chat")),
+        "the queued chat is not named: {said:?}"
+    );
+    for id in ["c-queued", "c-generating"] {
+        set_status(id, "idle");
+    }
+    set_status("c-busy", "running");
+    ollama.lock().unwrap().loaded.clear();
 
     // 4. Strata: its model loads on the first request, so only the line and the check happen.
     let mut mine = turn("strata", "qwen-flash");

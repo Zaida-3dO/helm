@@ -605,7 +605,9 @@ fn run_one(
             }
             making.named(&name);
             let note = |line: &str| show_line(rt, chat_id, Some(line), since);
-            p.make(m, &sub.text, stop, &note)
+            // A message another chat or Helm sent carries its header in front; the picture is made
+            // of the words after it, not of the header.
+            p.make(m, crate::titles::unframed(&sub.text), stop, &note)
         }
     };
     show_line(rt, chat_id, None, since);

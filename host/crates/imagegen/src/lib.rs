@@ -101,6 +101,10 @@ pub struct ImageGen {
     card: Option<CardProbe>,
     /// The picker's last look at ComfyUI: the address, when, and whether it answered.
     look: Mutex<Option<(String, Instant, bool)>>,
+    /// The ComfyUI Helm started itself, in a tree of its own (Windows), so stopping it ends the
+    /// whole tree and nothing else. Held for as long as that ComfyUI runs: the job is killed when
+    /// it is closed, so it must never drop while ComfyUI is up.
+    tree: Mutex<Option<helm_localmodels::launched::Tree>>,
 }
 
 impl ImageGen {
@@ -115,6 +119,7 @@ impl ImageGen {
             one: Mutex::new(()),
             card: None,
             look: Mutex::new(None),
+            tree: Mutex::new(None),
         }
     }
 

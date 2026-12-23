@@ -1298,8 +1298,10 @@ impl LocalService {
             .snapshot(|tx| {
                 let mut st = tx.prepare(
                     "SELECT c.title, c.model FROM chats c
+                     LEFT JOIN chat_activity a ON a.chat_id = c.id
                      WHERE c.provider = ?1 AND c.archived = 0 AND c.id <> ?2
-                       AND c.status IN ('starting', 'running', 'stopping')",
+                       AND c.status IN ('starting', 'running', 'stopping')
+                       AND (a.state IS NULL OR json_extract(a.state, '$.kind') <> 'queued')",
                 )?;
                 let rows = st.query_map([server_id, except_chat], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

@@ -2639,7 +2639,7 @@ kind is required and says what the message is: steer (an instruction or correcti
                     "message": {"type": "string", "minLength": 1, "maxLength": 16384},
                     "title": {"type": "string", "minLength": 1, "maxLength": 512},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36, "description": "Defaults to this chat; null for top level."},
-                    "model": {"type": "string", "description": "A Claude model id (sonnet, opus, ...) or a local model id (local/<server>/<model>)."},
+                    "model": {"type": "string", "description": "A Claude model id (sonnet, opus, ...), a local model id (local/<server>/<model>), or an image model id (image/<modelId>) to make this a picture chat."},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "muted": {"type": "boolean", "description": MUTED_ARG},
                     "watch": {"type": "boolean", "description": "Default true: you are woken when its turn ends, even if it never reports (a wait of up to a day). false if you wait on it yourself."},
@@ -2656,7 +2656,7 @@ watch defaults to true: Helm declares an app_wait_for chat_idle on the new chat 
 
 ## on-another-pc
 Pass device (a paired PC's name or id, as app_list_chats names them) to run the chat on that PC: it belongs to you there, is started muted as here, and your first message crosses the link to it. projectId is then required and must name a board that exists on that PC — a board the two PCs share carries the same id; a folder-only project of this PC does not exist there. folder and parentChatId are refused: they name things on this PC. Waits do not reach across the link, so watch never declares: make the chat report back with app_send_message, and read it with app_read_chat. The other PC must have “Let other devices use chats on this PC” turned on; the refusal says so when it is off.
-Omitted model and effort use the new-chat defaults. model can name a Claude model (sonnet, opus...) or a local model (local/<server>/<model>), whichever provider this chat itself runs on.
+Omitted model and effort use the new-chat defaults. model can name a Claude model (sonnet, opus...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture), whichever provider this chat itself runs on.
 
 ## report-back
 {}
@@ -2686,7 +2686,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...) or a local model (local/<server>/<model>): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2700,7 +2700,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},
                     "shareWith": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Also show the chat to these profiles."},
                     "unshareFrom": {"type": "array", "items": {"type": "string"}, "maxItems": 16, "description": "Stop showing the chat to these profiles."},
-                    "model": {"type": "string", "description": "A Claude model id (sonnet, opus, ...) or a local model id (local/<server>/<model>)."},
+                    "model": {"type": "string", "description": "A Claude model id (sonnet, opus, ...), a local model id (local/<server>/<model>), or an image model id (image/<modelId>) to make this a picture chat."},
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "reason": {"type": "string", "minLength": 1, "maxLength": 500}
                 }),
