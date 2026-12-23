@@ -1,6 +1,6 @@
 [package]
 name = "helm-imagegen"
-description = "Pictures made on this PC: the ComfyUI connection, the image models (Ming-Image built in, any ComfyUI workflow beside it), the app_make_image tool and the Settings > Image generation ops."
+description = "Pictures made on this PC: the ComfyUI connection, the image models (Ming-Image built in, any ComfyUI workflow beside it), the picture-chat turns, starting and stopping a ComfyUI Helm runs itself, and the Settings > Image generation ops."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,8 @@ helm-core.workspace = true
 helm-ipc.workspace = true
 helm-platform.workspace = true
 helm-hosttools = { path = "../hosttools" }
+helm-chats.workspace = true
+helm-localmodels = { path = "../localmodels" }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

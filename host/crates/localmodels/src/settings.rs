@@ -501,8 +501,13 @@ pub fn move_glimmer_to_llamacpp(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Server ids no server may take. `image` is what a picture chat stores where a local chat keeps
+/// its server's id, so a server with that id would be mistaken for the picture models.
+pub const RESERVED_IDS: &[&str] = &["image"];
+
 fn id_ok(id: &str) -> bool {
-    !id.is_empty()
+    !RESERVED_IDS.contains(&id)
+        && !id.is_empty()
         && id.len() <= 32
         && id
             .bytes()
@@ -542,8 +547,9 @@ fn ends_with_ci(f: &str, ext: &str) -> bool {
 }
 
 /// A server program Helm may start: a full path to a real program. Command files and scripts are
-/// refused (they would run through a shell), and on Windows it must be an `.exe`.
-fn program_ok(f: &str) -> bool {
+/// refused (they would run through a shell), and on Windows it must be an `.exe`. The image
+/// generation settings hold ComfyUI's program to the same rule.
+pub fn program_ok(f: &str) -> bool {
     full_file_path(f)
         && ![".cmd", ".bat", ".ps1", ".vbs", ".js", ".sh"]
             .iter()
@@ -1083,7 +1089,7 @@ fn fresh_id(name: &str, taken: &[String]) -> String {
     }
     let mut id = base.clone();
     let mut n = 1;
-    while taken.contains(&id) {
+    while taken.contains(&id) || RESERVED_IDS.contains(&id.as_str()) {
         n += 1;
         id = format!("{base}-{n}");
     }
@@ -1221,6 +1227,11 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
             let base_url = check_base_url(&e.base_url).map_err(|m| format!("Server {n}: {m}"))?;
             let id = match e.id.as_deref().filter(|i| !i.is_empty()) {
                 Some(id) => {
+                    if RESERVED_IDS.contains(&id) {
+                        return Err(format!(
+                            "Server {n}: the id {id} is kept for the picture models; give this server another id."
+                        ));
+                    }
                     if !id_ok(id) {
                         return Err(format!(
                             "Server {n}: the id may hold a-z, 0-9 and -, up to 32 characters."
@@ -2147,6 +2158,11 @@ mod tests {
             (
                 Box::new(|e: &mut ServerInput| e.need_gb = Some(0)),
                 "memory it needs",
+            ),
+            // A picture chat stores `image` where a local chat keeps its server's id.
+            (
+                Box::new(|e: &mut ServerInput| e.id = Some("image".into())),
+                "kept for the picture models",
             ),
         ] {
             let err = llama(&*change).unwrap_err();

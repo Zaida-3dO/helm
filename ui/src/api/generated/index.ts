@@ -50,6 +50,8 @@ export type { GateBriefOption } from './GateBriefOption.ts';
 export type { GateState } from './GateState.ts';
 export type { GateStatus } from './GateStatus.ts';
 export type { Harness } from './Harness.ts';
+export type { ImageModelInfo } from './ImageModelInfo.ts';
+export type { ImageStatus } from './ImageStatus.ts';
 export type { Interaction } from './Interaction.ts';
 export type { InteractionAnswerArgs } from './InteractionAnswerArgs.ts';
 export type { InteractionAttention } from './InteractionAttention.ts';
