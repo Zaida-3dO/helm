@@ -350,6 +350,7 @@ impl Env {
                 memory_poll: Duration::from_millis(10),
                 start_wait: Duration::from_millis(100),
                 start_poll: Duration::from_millis(10),
+                load_wait: Duration::from_millis(100),
             }),
         );
         // Speech-to-text is set up in these tests, so the speech reserve counts.
@@ -397,6 +398,11 @@ impl Env {
                     folder: None,
                     preset: None,
                     chat_cap: None,
+                    program: None,
+                    model_file: None,
+                    draft_file: None,
+                    args: None,
+                    need_gb: None,
                 }]),
                 ..Default::default()
             })
