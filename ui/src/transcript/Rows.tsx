@@ -269,7 +269,7 @@ function NoteCard({ note, ctx, rowId, sessionId }: { note: AgentNote; ctx: RowCo
 const NOTES_TILE_MAX = 3;
 export function NotesTile({ rows }: { rows: MessageRow[] }) {
   return (
-    <div className="notes-tile" data-testid="notes-tile" data-count={rows.length}>
+    <div className="row notes-tile" data-testid="notes-tile" data-count={rows.length}>
       {rows.slice(0, NOTES_TILE_MAX).map((r) => {
         const note = agentNote(r);
         if (!note) return null;

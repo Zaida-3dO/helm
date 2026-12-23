@@ -67,6 +67,13 @@ export const DUPLICATE_MCP_HOOK_ID = "helm-duplicate-mcp";
 export const OTHER_TOOLS_RULE =
   "Helm's other tools (settings, MCP servers, schedules, feedback, saved items, pages, projects, workflow, usage, attention…) are not in your list: find them with app_list_tools (no argument lists the groups), call them with app_mcp_call, and read how with app_help.";
 
+/** Told to a chat on a local model, last in its instructions where a smaller model weighs it most:
+ * local models tend to narrate each step in the message body, and what a response says before its
+ * tool calls lands in the chat as a message the person reads. The transcript folds such text into
+ * the turn's work as well; this keeps it out at the source and saves the tokens. */
+export const LOCAL_PROSE_RULE =
+  "Keep your working thoughts in your thinking. Text you write before a tool call reaches the person as a message in the chat, so do not use it to acknowledge what arrived, say what you will do next, or restate what a call returned: call the tool with no text before it. Write text only for a result, a real milestone or a question for the person, and end your turn with the answer.";
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface Submission {
@@ -866,9 +873,16 @@ export class ClaudeDriver implements Driver {
     });
   }
 
-  /** The rules appended to the chat's own agent's instructions: long commands, sub-agent limits. */
+  /** The rules appended to the chat's own agent's instructions: long commands, sub-agent limits,
+   * where Helm's other tools are and, on a local model, where working thoughts go. */
   private promptRule(): string | undefined {
-    const parts = [this.longCommands.enabled ? PROMPT_RULE : "", this.budget.enabled ? subagentRule(this.budget.softTurns) : "", this.hostTools ? OTHER_TOOLS_RULE : ""].filter(Boolean);
+    const local = this.launch.claude?.local !== undefined;
+    const parts = [
+      this.longCommands.enabled ? PROMPT_RULE : "",
+      this.budget.enabled ? subagentRule(this.budget.softTurns) : "",
+      this.hostTools ? OTHER_TOOLS_RULE : "",
+      local ? LOCAL_PROSE_RULE : "",
+    ].filter(Boolean);
     return parts.length > 0 ? parts.join("\n\n") : undefined;
   }
 

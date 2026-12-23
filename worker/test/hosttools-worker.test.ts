@@ -503,8 +503,8 @@ test("a real host tool called directly runs through the channel; a name that exi
   assert.deepEqual(sent.length, 1, "the missing names never reached the host");
 });
 
-test("every chat is told where the rest of Helm's tools are", async () => {
-  const { OTHER_TOOLS_RULE } = await import("../src/drivers/claude/driver.ts");
+test("every chat is told where the rest of Helm's tools are, and a local chat where its working thoughts go", async () => {
+  const { OTHER_TOOLS_RULE, LOCAL_PROSE_RULE } = await import("../src/drivers/claude/driver.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-lean-"));
   const append = async (claude: Json, hostTools: Json[] = []) => {
     const s = startWithFixture("tool-call", { claude, launch: hostTools.length > 0 || claude.local ? { hostTools, chatToolsDirectory: dir } : {} });
@@ -517,8 +517,12 @@ test("every chat is told where the rest of Helm's tools are", async () => {
     }
   };
   try {
-    assert.ok((await append({ local: { baseUrl: "http://127.0.0.1:9", model: "m" } })).includes(OTHER_TOOLS_RULE), "a local chat gets the line");
-    assert.ok((await append({}, [LIST_CHATS])).includes(OTHER_TOOLS_RULE), "so does a Claude chat with host tools");
+    const local = await append({ local: { baseUrl: "http://127.0.0.1:9", model: "m" } });
+    assert.ok(local.includes(OTHER_TOOLS_RULE), "a local chat gets the line");
+    assert.ok(local.endsWith(LOCAL_PROSE_RULE), "and, last of all, the rule that keeps its narration in its thinking");
+    const claude = await append({}, [LIST_CHATS]);
+    assert.ok(claude.includes(OTHER_TOOLS_RULE), "so does a Claude chat with host tools");
+    assert.ok(!claude.includes(LOCAL_PROSE_RULE), "a Claude chat has no local-model rule");
     assert.ok(!(await append({})).includes(OTHER_TOOLS_RULE), "a chat with no host tools has none to point at");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -30,6 +30,14 @@ export interface ContextBarProps {
   suggestLabel?: string | null;
 }
 
+/** While a turn runs the buttons wait for it: said on the bar and on each button, so a greyed-out
+ * button does not read as broken. */
+const WAIT_HINT = 'Available when the turn ends';
+
+function Hint() {
+  return <span className="muted"> {WAIT_HINT}.</span>;
+}
+
 /** With no window stated, a percent that still earns showing the line. */
 const SHOWN_PCT = 60;
 
@@ -68,11 +76,12 @@ export function ContextBar({ chat, rows, host, hasNewer, busy, onRollOver, onSwi
         <span title={title}>
           This chat is bigger than {mine} handles well ({compactCount(tokens)} of about{' '}
           {compactCount(verdict.comfort)} tokens). Consider {stepUp}.
+          {busy && <Hint />}
         </span>
-        <Button variant="primary" disabled={busy} onClick={() => onSwitchModel(verdict.suggest)} data-testid="switch-model-button">
+        <Button variant="primary" disabled={busy} title={busy ? WAIT_HINT : undefined} onClick={() => onSwitchModel(verdict.suggest)} data-testid="switch-model-button">
           Switch to {stepUp}
         </Button>
-        <Button variant="secondary" disabled={busy} onClick={onRollOver} data-testid="roll-over-button">
+        <Button variant="secondary" disabled={busy} title={busy ? WAIT_HINT : undefined} onClick={onRollOver} data-testid="roll-over-button">
           Roll over
         </Button>
       </div>
@@ -80,8 +89,8 @@ export function ContextBar({ chat, rows, host, hasNewer, busy, onRollOver, onSwi
   }
   return (
     <div className="context-bar" data-testid="context-bar" role="status">
-      <span title={title}>This chat is large ({label}). A fresh chat with a hand-off keeps the work moving faster.</span>
-      <Button variant="secondary" disabled={busy} onClick={onRollOver} data-testid="roll-over-button">
+      <span title={title}>This chat is large ({label}). A fresh chat with a hand-off keeps the work moving faster.{busy && <Hint />}</span>
+      <Button variant="secondary" disabled={busy} title={busy ? WAIT_HINT : undefined} onClick={onRollOver} data-testid="roll-over-button">
         Roll over
       </Button>
     </div>
