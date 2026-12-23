@@ -156,7 +156,9 @@ pub const TOOL_CALL_NUDGE: &str = "Helm noticed that your last reply was a tool 
 /// The note the parent gets when its child's tool calls kept coming out as text.
 pub fn tool_call_note(title: &str) -> String {
     format!(
-        "Helm noticed: your subchat \"{title}\" is on a local model whose tool calls came out as          text, twice in a row, so the work did not run. It is idle now. Read it, then send it a          message to carry on, switch its model, or take the work back."
+        "Helm noticed: your subchat \"{title}\" is on a local model whose tool calls came out as \
+         text, twice in a row, so the work did not run. It is idle now. Read it, then send it a \
+         message to carry on, switch its model, or take the work back."
     )
 }
 
@@ -426,5 +428,8 @@ Put it in the reply.", false),
     fn the_note_names_the_chat_and_the_reason() {
         let t = note_text("Doc builder", Unfinished::NoReport);
         assert!(t.contains("\"Doc builder\"") && t.contains("no closing reply"));
+        let t = tool_call_note("Doc builder");
+        assert!(t.contains("\"Doc builder\"") && t.contains("tool calls came out as text, twice"));
+        assert!(!t.contains("  "), "no run of spaces in the note: {t}");
     }
 }
