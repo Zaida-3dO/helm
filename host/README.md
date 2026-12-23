@@ -161,6 +161,9 @@ them leaves the machine.
 | `run.json` | this run: when it started, its pid, the version. An orderly end adds an `exit` line with the time and the reason (user quit, update restart, sign-out or shutdown). A record without that line when the next run starts means the run before was cut short |
 | `heartbeat.json` | rewritten every 45 s while the app runs: the time, pid, uptime and how many chats were working — it pins the moment of a silent death to about a minute |
 | `unclean.json` | written at a start that follows a cut-short run: the previous run's record and its last heartbeat, kept together |
+| `update-pending.json` | written when an update quits Helm to run a setup file: the setup's pid and the time. The always-on launcher watches it, and the next run that starts removes it |
+| `update-resume.json` | written just before an update starts its setup: the version it leaves, the version it installs and the chat that asked for it. The next run reads it once (then it is gone) to tell the chats which version they now run |
+| `relaunch.log` | the update watchdog's steps, one line each: waiting for the setup, each look, each start of Helm and the outcome (pids, times and versions only; rolling) |
 | `host-gone.log` | the workers' side: each worker appends one line when its host's stdin closes without a shutdown — an outside kill, seen from the workers (512 KiB cap, one older file) |
 | `crash-<time>.dmp` | on a native fault (Windows only): the smallest kind of crash dump — thread stacks and the module list. It holds the process's memory at that moment (that is its purpose), so it stays here, rolling, three newest kept |
 | `ui-process.log` | one line per web view fault: the page stopped answering (the watchdog reloads it), or WebView2 reported a failed process, with what was done about it |

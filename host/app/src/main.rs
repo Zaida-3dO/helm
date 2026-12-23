@@ -102,6 +102,11 @@ fn describe_unclean(u: &helm_core::trail::Unclean) -> String {
     format!("{run}, {beat}")
 }
 
+/// How long a second launch waits for the first instance to answer. A start takes a while before
+/// the first instance listens, so a person's click during a slow start waits for the first window
+/// instead of being dropped.
+const FOCUS_WAIT: Duration = Duration::from_secs(90);
+
 fn main() -> ExitCode {
     init_logging();
     let platform = Platform::native();
@@ -117,7 +122,7 @@ fn main() -> ExitCode {
         Ok(LockOutcome::AlreadyRunning) => {
             // A second launch only focuses the first instance and exits.
             let endpoint = profile.endpoint();
-            return match helm_platform::instance::signal_focus(&endpoint, Duration::from_secs(5)) {
+            return match helm_platform::instance::signal_focus(&endpoint, FOCUS_WAIT) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     log::error!("another Helm holds this profile but did not answer: {e}");
