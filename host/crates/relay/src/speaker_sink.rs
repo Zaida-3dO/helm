@@ -92,8 +92,14 @@ impl SpeakerUpstream for LineHandle {
 /// What a delivery came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Placed {
-    /// Stored as a `speaker`-origin submission, with the row its answer is read after.
-    Sent { chat: String, baseline: i64 },
+    /// Stored as a `speaker`-origin submission, with the row its answer is read after. `waiting`
+    /// says why it is saved but not handed to its chat yet (a picture being made, a hold on the
+    /// graphics card), for the speaker's working line.
+    Sent {
+        chat: String,
+        baseline: i64,
+        waiting: Option<String>,
+    },
     /// The hub sent a turn this PC already stored and answered; nothing more to do.
     Already,
 }
@@ -142,7 +148,11 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
             // Watch it anyway: after a restart between storing it and the hub's acknowledgement,
             // nothing else would tell the speaker how that turn goes.
             let baseline = row.map_or_else(|| max_row(&c.db, &chat), |r| r - 1);
-            Placed::Sent { chat, baseline }
+            Placed::Sent {
+                chat,
+                baseline,
+                waiting: None,
+            }
         } else {
             Placed::Already
         });
@@ -180,12 +190,19 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
-    // An ongoing speaker chat follows the speakers list: a new turn re-picks, and the chat moves
-    // when the pick names another usable model, from its next turn. A chat just created already
-    // opened on the pick. The lane logic below still has the last word (a deep turn upgrades its
-    // talk's chat to the deep model), and a roll-over opens a fresh chat on the pick. A picture in
-    // progress waits the move out; the wait is logged.
-    if !made {
+    // An ongoing speaker chat that opened from the speakers list follows it: a new turn re-picks,
+    // and the chat moves when the pick names another usable model, from its next turn. A model the
+    // person saved for the talk's own lane is theirs and is kept, which also keeps a talk that a
+    // deep turn moved up to the deep model there. A chat just created already opened on the pick.
+    // The lane logic below still has the last word, and a roll-over opens a fresh chat on the
+    // pick. A picture in progress waits the move out (the turn's hand-over waits too, and the
+    // speaker's working line says so).
+    let talk_lane = if talk.quick {
+        crate::voice::Lane::Quick
+    } else {
+        crate::voice::Lane::Deep
+    };
+    if !made && c.file.new_chat(talk_lane).0.is_none() {
         if let Some(waiting) = helm_chats::local::re_pick(
             &c.rt,
             &talk.chat_id,
@@ -326,7 +343,7 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
         text.push_str(&format!("\n\n[Helm] {why}"));
     }
     let started = Instant::now();
-    loop {
+    let waiting = loop {
         let r = host_send(
             &c.rt,
             HostSend {
@@ -341,7 +358,7 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
             },
         );
         match r {
-            Ok(_) => break,
+            Ok(sent) => break sent.held_reason,
             Err(e)
                 if matches!(e.code.as_str(), "busy" | "capacity")
                     && started.elapsed() < BUSY_RETRY =>
@@ -350,10 +367,11 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
             }
             Err(e) => return Err(e.message),
         }
-    }
+    };
     Ok(Placed::Sent {
         chat: talk.chat_id,
         baseline,
+        waiting,
     })
 }
 
@@ -988,7 +1006,15 @@ impl SpeakerSink for HouseSpeaker {
                 .await
                 .map_err(|_| "The delivery did not finish.".to_owned())??;
             match placed {
-                Placed::Sent { chat, baseline } => {
+                Placed::Sent {
+                    chat,
+                    baseline,
+                    waiting,
+                } => {
+                    // The answer will be late: the speaker's working line says what it waits on.
+                    if let (Some(why), Some(up)) = (waiting, self.up.get()) {
+                        up.status(&c.person, &turn.id, &why);
+                    }
                     // The chat is a speaker chat through its folder alone: that is what gives it
                     // the prompt that answers to be spoken.
                     self.watch(&c, &chat, baseline, &turn.id);

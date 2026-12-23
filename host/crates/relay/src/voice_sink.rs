@@ -942,6 +942,7 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         &c.tag_path
     };
     let (model, effort) = c.file.new_chat(lane);
+    let saved_model = model;
     // A blank model follows the voice list when the user has one (the chat's `chat_create` picks
     // from the voice source), as Telegram and the speakers do; with no list the voice line keeps
     // its quick Claude model.
@@ -972,11 +973,12 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
-    // An ongoing voice chat follows the voice list: a new utterance re-picks, and the chat moves
-    // when the pick names another usable model, from its next turn. A chat just created already
-    // opened on the pick, and a roll-over below opens a fresh one on it. A picture in progress
-    // waits the move out; the wait is logged.
-    if !created {
+    // An ongoing voice chat that opened from the voice list follows it: a new utterance re-picks,
+    // and the chat moves when the pick names another usable model, from its next turn. A model the
+    // person saved for this lane is theirs and is kept. A chat just created already opened on the
+    // pick, and a roll-over below opens a fresh one on it. A picture in progress waits the move
+    // out; the wait is logged.
+    if !created && saved_model.is_none() {
         if let Some(waiting) = helm_chats::local::re_pick(&c.rt, &tag.chat_id, ChatSource::Voice) {
             log::info!("relay: {waiting}");
         }

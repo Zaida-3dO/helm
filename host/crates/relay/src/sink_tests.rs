@@ -3033,8 +3033,9 @@ fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
 
 /// A saved local model whose server is set up but switched off, or that its server no longer
 /// lists, is left out when a new Telegram chat opens, so the chat answers on the model the
-/// telegram list picks or the app default instead of refusing every turn. The create only names
-/// the source: the pick happens inside `chat_create`, which this test's recorder does not run.
+/// telegram list picks or the app default instead of refusing every turn. With a saved model left
+/// out, the pick is made before the create (so no server is read under the app's lock) and named
+/// as the model; the create names the source as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_named() {
     struct Local {
@@ -3099,7 +3100,7 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
             true,
             vec!["local/strata/everyday".into()],
             Some("so this chat opened on the listed model or the app default"),
-            None,
+            Some("local/strata/everyday"),
         ),
         (true, false, vec![], None, Some("local/strata/some-model")),
     ];
@@ -3134,13 +3135,85 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
         assert_eq!(creates.len(), 1, "{calls:?}");
         assert_eq!(creates[0]["model"].as_str(), want, "{}", creates[0]);
         assert_eq!(creates[0]["effort"].as_str(), Some("high"));
-        // The create names the source; the pick happens inside `chat_create`, not here.
         assert_eq!(
             creates[0]["source"].as_str(),
             Some("telegram"),
             "{}",
             creates[0]
         );
+    }
+}
+
+/// An ongoing Telegram chat follows the Telegram list only when it opened from it: with a model
+/// saved for Telegram chats the chat keeps its model across messages, and with none saved the next
+/// message moves it onto the list's pick.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
+    struct Listed;
+    impl helm_chats::local::LocalModels for Listed {
+        fn knows(&self, _: &str) -> bool {
+            true
+        }
+        fn source_pick(
+            &self,
+            source: helm_chats::types::ChatSource,
+        ) -> Option<(String, Option<String>)> {
+            (source == helm_chats::types::ChatSource::Telegram)
+                .then(|| ("local/strata/everyday".to_owned(), None))
+        }
+        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+            Err("off".into())
+        }
+        fn prepare(
+            &self,
+            _: &helm_chats::local::LocalTurn,
+            _: &dyn Fn(&str),
+        ) -> Result<String, String> {
+            Err("off".into())
+        }
+        fn finished(&self, _: &str, _: &str, _: &str) {}
+        fn catalogue(&self, _: bool) -> Vec<helm_chats::types::LocalModelInfo> {
+            vec![]
+        }
+    }
+    // (the model saved for Telegram chats; where the chat is after its second message)
+    for (saved, want) in [(Some("opus"), "/opus"), (None, "strata/everyday")] {
+        let e = env();
+        e.ctx.rt.set_local_models(Arc::new(Listed));
+        let ctx = Ctx {
+            new_chat_model: saved.map(str::to_owned),
+            ..e.ctx.clone()
+        };
+        let Placed::Sent { chat, .. } = place_async(&ctx, msg("hub-a", "hello")).await.unwrap()
+        else {
+            panic!("the first message opens a chat");
+        };
+        // The recorder makes the chat with no model: put it on Claude, as a saved model would.
+        e.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET provider = NULL, model = 'opus' WHERE id = ?1",
+                [&chat],
+            )
+        })
+        .unwrap();
+        let second = place_async(&ctx, msg("hub-b", "still there?"))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&second, Placed::Sent { chat: c, .. } if *c == chat),
+            "{second:?}"
+        );
+        let on: String = e
+            .db
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT COALESCE(provider, '') || '/' || model FROM chats WHERE id = ?1",
+                    [&chat],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(on, want, "saved {saved:?}");
     }
 }
 

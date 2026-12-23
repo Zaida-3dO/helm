@@ -738,13 +738,29 @@ impl ChatPort for RealPort<'_> {
             }
             usable
         });
-        if let Some(m) = model {
+        // With no usable saved model, the source's pick is made here rather than by
+        // `chat_create`: it may ask the local servers what they hold (a short read each), and a
+        // chat is made under the app's maintenance lock, which no network read should hold up.
+        let picked = match model {
+            Some(_) => None,
+            None => self
+                .rt
+                .local_models()
+                .and_then(|l| l.source_pick(self.source)),
+        };
+        if let Some(m) = model.or(picked.as_ref().map(|(m, _)| m.as_str())) {
             args["model"] = json!(m);
         }
-        if let Some(e) = &self.new_chat_effort {
+        // The saved effort wins; otherwise the picked entry's own.
+        if let Some(e) = self
+            .new_chat_effort
+            .as_ref()
+            .or(picked.as_ref().and_then(|(_, e)| e.as_ref()))
+        {
             args["effort"] = json!(e);
         }
-        let asked = self.new_chat_model.is_some() || self.new_chat_effort.is_some();
+        let asked =
+            self.new_chat_model.is_some() || self.new_chat_effort.is_some() || picked.is_some();
         let first = self
             .handle
             .block_on(self.ops.invoke("chat_create", args.clone()));
@@ -781,7 +797,7 @@ impl ChatPort for RealPort<'_> {
                     crate::telegram::cut_chars(&e.message, 160).0,
                     self.fallback_words()
                 ));
-                let mut plain = json!({ "cwd": self.folder });
+                let mut plain = json!({ "cwd": self.folder, "source": self.source });
                 if let Some(pid) = &self.profile_id {
                     plain["profileId"] = json!(pid);
                 }
@@ -820,11 +836,14 @@ impl ChatPort for RealPort<'_> {
 pub enum Placed {
     /// Stored as a Telegram-origin submission. `ignored` says, for a chat this message just
     /// opened, that the saved model or effort could not be used (the chat has been told; the
-    /// phone is told by the caller).
+    /// phone is told by the caller). `waiting` says why the message is saved but not handed to
+    /// its chat yet (a picture being made, a hold on the graphics card); the phone is told that
+    /// too, since the answer will be late.
     Sent {
         chat: String,
         baseline: i64,
         ignored: Option<String>,
+        waiting: Option<String>,
     },
     /// Answered the chat's waiting question with `value`.
     Answered {
@@ -1667,6 +1686,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
                 chat,
                 baseline,
                 ignored: None,
+                waiting: None,
             }
         } else {
             Placed::Already
@@ -1683,11 +1703,12 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     let who = profile_name(&c.db, &c.profile_id);
     let (chat, created) =
         telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)?;
-    // An ongoing Telegram chat follows the Telegram list: a new message re-picks, and the chat
-    // moves when the pick names another usable model, from its next turn. A picture in progress
-    // waits the move out; the wait is logged, not passed to the phone. A chat just created already
-    // opened on the pick, so it is not re-picked here.
-    if !created {
+    // An ongoing Telegram chat that opened from the Telegram list follows it: a new message
+    // re-picks, and the chat moves when the pick names another usable model, from its next turn.
+    // A model the person saved for Telegram chats is theirs and is kept. A picture in progress
+    // waits the move out (the message's own hand-over waits too, and the phone is told). A chat
+    // just created already opened on the pick, so it is not re-picked here.
+    if !created && c.new_chat_model.is_none() {
         if let Some(waiting) = helm_chats::local::re_pick(&c.rt, &chat, ChatSource::Telegram) {
             log::info!("relay: {waiting}");
         }
@@ -1807,7 +1828,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
                 with_files = false;
                 unsaved = Some(e.message);
             }
-            Ok(_) => {
+            Ok(handed) => {
                 if !sent.is_empty() && telegram::clear_sent(&c.sent_path).is_err() {
                     log::warn!("relay: the notes of alerts sent could not be cleared");
                 }
@@ -1836,6 +1857,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
                     chat,
                     baseline,
                     ignored,
+                    waiting: handed.held_reason,
                 });
             }
             Err(e)
@@ -2534,11 +2556,15 @@ impl TelegramSink for ChatSink {
                     chat,
                     baseline,
                     ignored,
+                    waiting,
                 } => {
                     // The phone is told too: the first message of a chat that opened without its
-                    // saved model would otherwise be answered by a model nobody chose.
-                    if let (Some(why), Some(up)) = (ignored, self.up.get()) {
-                        up.notify(&c.person, &why);
+                    // saved model would otherwise be answered by a model nobody chose, and a
+                    // message that waits (for a picture, say) would otherwise look unanswered.
+                    if let Some(up) = self.up.get() {
+                        for why in [ignored, waiting].into_iter().flatten() {
+                            up.notify(&c.person, &why);
+                        }
                     }
                     (chat, baseline)
                 }
