@@ -52,7 +52,7 @@ use helm_chats::submit::{
     host_send, host_send_with_attachments, HostFile, HostImage, HostSend, FILE_REFUSED,
     IMAGE_REFUSED,
 };
-use helm_chats::types::{ChatStatus, InteractionAttention, InteractionMethod};
+use helm_chats::types::{ChatSource, ChatStatus, InteractionAttention, InteractionMethod};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::OpInvoker;
@@ -390,6 +390,9 @@ pub(crate) struct RealPort<'a> {
     pub(crate) folder: &'a str,
     /// What the chats this port starts are for ("Telegram", "voice"), for the log and errors.
     pub(crate) label: &'a str,
+    /// The place this port's chats start from: a new chat that names no model opens on the model
+    /// this source's list picks.
+    pub(crate) source: helm_chats::types::ChatSource,
     /// The model and effort saved for new chats of this kind; `None` passes neither to the op, so
     /// the chat opens on the new-chat default as before.
     pub(crate) new_chat_model: Option<String>,
@@ -667,15 +670,15 @@ impl RealPort<'_> {
             .is_none_or(|l| l.available(server) && !l.missing(server, name))
     }
 
-    /// What a chat opened without its saved model opens on, in words: the routine model when
-    /// the user has listed some, else the app default.
+    /// What a chat opened without its saved model opens on, in words: the model this source's list
+    /// picks when the user has listed some, else the app default.
     fn fallback_words(&self) -> &'static str {
         if self
             .rt
             .local_models()
-            .is_some_and(|l| !l.routine_list().is_empty())
+            .is_some_and(|l| !l.source_list(self.source).is_empty())
         {
-            "the routine model or the app default"
+            "the listed model or the app default"
         } else {
             "the app default"
         }
@@ -703,11 +706,11 @@ impl ChatPort for RealPort<'_> {
     fn create(&self, title: &str) -> Result<String, String> {
         std::fs::create_dir_all(self.folder)
             .map_err(|_| format!("The {} chats' folder could not be made.", self.label))?;
-        // `chat_create` already takes a model and an effort. Without a model, this is routine
-        // work: the chat opens on the user's routine local model when one is loaded or
-        // installed, else on the new-chat default exactly as before. No board is named, so the
-        // chat goes to the default board (no board has the Telegram folder as its own).
-        let mut args = json!({ "cwd": self.folder });
+        // `chat_create` takes the source these chats start from, and with no model named opens on
+        // the model the source's list picks (the first loaded on the graphics card, else the first
+        // installed), else on the new-chat default. No board is named, so the chat goes to the
+        // default board (no board has the Telegram folder as its own).
+        let mut args = json!({ "cwd": self.folder, "source": self.source });
         // Name the profile the chat is for: `chat_create` then reads that profile's new-chat
         // defaults, not whichever profile happens to be active in the sidebar.
         if let Some(pid) = &self.profile_id {
@@ -715,8 +718,8 @@ impl ChatPort for RealPort<'_> {
         }
         // A saved local model whose server is set up but switched off, or that its server no
         // longer lists, would refuse every turn, leaving the phone with no reason: it is left
-        // out, and the chat opens on the routine model or the app default (the effort, if any,
-        // is kept).
+        // out, and the chat opens on the model the source's list picks or the app default (the
+        // effort, if any, is kept).
         if let Some(b) = &self.board_id {
             args["boardId"] = json!(b);
         }
@@ -735,21 +738,13 @@ impl ChatPort for RealPort<'_> {
             }
             usable
         });
-        // The routine pick is made here rather than by `chat_create`: it may ask the routine
-        // servers what they hold (a short read each), and `chat_create` runs under the app's
-        // write lock, which no network read should hold up.
-        let routine = match model {
-            Some(_) => None,
-            None => self.rt.local_models().and_then(|l| l.routine_model()),
-        };
-        if let Some(m) = model.or(routine.as_deref()) {
+        if let Some(m) = model {
             args["model"] = json!(m);
         }
         if let Some(e) = &self.new_chat_effort {
             args["effort"] = json!(e);
         }
-        let asked =
-            self.new_chat_model.is_some() || self.new_chat_effort.is_some() || routine.is_some();
+        let asked = self.new_chat_model.is_some() || self.new_chat_effort.is_some();
         let first = self
             .handle
             .block_on(self.ops.invoke("chat_create", args.clone()));
@@ -1625,6 +1620,7 @@ fn telegram_port<'a>(c: &'a Ctx) -> RealPort<'a> {
         handle: &c.handle,
         folder: &c.folder,
         label: "Telegram",
+        source: ChatSource::Telegram,
         new_chat_model: c.new_chat_model.clone(),
         new_chat_effort: c.new_chat_effort.clone(),
         ignored: Mutex::new(None),
@@ -1685,8 +1681,17 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
     }
     let port = telegram_port(c);
     let who = profile_name(&c.db, &c.profile_id);
-    let (chat, _created) =
+    let (chat, created) =
         telegram::active_chat(&c.tag_path, &port, &c.policy, who.as_deref(), now)?;
+    // An ongoing Telegram chat follows the Telegram list: a new message re-picks, and the chat
+    // moves when the pick names another usable model, from its next turn. A picture in progress
+    // waits the move out; the wait is logged, not passed to the phone. A chat just created already
+    // opened on the pick, so it is not re-picked here.
+    if !created {
+        if let Some(waiting) = helm_chats::local::re_pick(&c.rt, &chat, ChatSource::Telegram) {
+            log::info!("relay: {waiting}");
+        }
+    }
     let ignored = port
         .ignored
         .lock()

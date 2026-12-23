@@ -55,9 +55,9 @@ pub const MAX_LEAN_TOOL_CHARS: usize = 120;
 pub const MAX_CONTEXT_CHARS: usize = 2_048;
 
 /// The model a new speaker chat opens with, until the person picks another in Settings: blank,
-/// which is the routine model (the first of the user's routine local models that is loaded, else
-/// installed), else the app's usual new-chat model. No model id is built in: which local models
-/// a PC has is the user's to say.
+/// which is the model the speakers list in Settings > Local models picks (the first of the listed
+/// models that is loaded, else installed), else the app's usual new-chat model. No model id is
+/// built in: which local models a PC has is the user's to say.
 pub const DEFAULT_MODEL: &str = "";
 
 /// The speaker's limits and what new speaker chats open with, as stored and as Settings shows
@@ -65,8 +65,8 @@ pub const DEFAULT_MODEL: &str = "";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyFile {
-    /// The model a new speaker chat opens with; blank: the routine model, else the app's usual
-    /// new-chat model.
+    /// The model a new speaker chat opens with; blank: the model the speakers list in Settings >
+    /// Local models picks, else the app's usual new-chat model.
     #[serde(default = "default_model")]
     pub model: String,
     /// The effort a new speaker chat opens with; blank: the app's usual new-chat effort.
@@ -1022,9 +1022,10 @@ mod tests {
     }
 
     #[test]
-    fn settings_are_checked_and_default_to_the_routine_model() {
+    fn settings_are_checked_and_default_to_the_listed_model() {
         let f = PolicyFile::default();
-        // Blank: no model is named, so the chat opens on the routine model or the app default.
+        // Blank: no model is named, so the chat opens on the model the speakers list picks or
+        // the app default.
         assert_eq!(f.model, "");
         assert_eq!(f.new_chat(crate::voice::Lane::Deep), (None, Some("low")));
         let old: PolicyFile = serde_json::from_str(r#"{"effort":"low"}"#).unwrap();
