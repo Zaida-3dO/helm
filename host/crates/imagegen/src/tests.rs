@@ -334,6 +334,38 @@ fn settings_rules() {
         about.contains("picture chats") && about.contains("program"),
         "{about}"
     );
+    // Helm starts the program with its words, so a chat's change to either is staged for the
+    // user, while the output folder and the rest a chat applies itself.
+    let touched = |patch: Value| {
+        db.write(|tx| {
+            Ok::<_, rusqlite::Error>(helm_hosttools::settings::touched_part(
+                tx,
+                ext.as_ref(),
+                SETTING_KEY,
+                &patch,
+            ))
+        })
+        .unwrap()
+        .unwrap()
+        .map(|p| p.path)
+    };
+    assert_eq!(touched(json!({"args": "--listen 0.0.0.0"})), Some("args"));
+    assert_eq!(touched(json!({"needGb": 12})), None);
+    let route = |part: Option<&'static str>| {
+        let p = part.and_then(|p| ext.staged_parts(SETTING_KEY).iter().find(|s| s.path == p));
+        helm_hosttools::settings_allow::route(helm_hosttools::settings_allow::Access::Direct, p)
+    };
+    assert!(matches!(
+        route(Some("program")),
+        helm_hosttools::settings_allow::Route::Stage {
+            part: Some("program"),
+            ..
+        }
+    ));
+    assert_eq!(
+        route(None),
+        helm_hosttools::settings_allow::Route::Apply
+    );
     // A stored program that breaks the rule reads as none; the rest stays.
     put_raw(r#"{"enabled": true, "program": "C:/x/start.cmd", "args": "--port 1"}"#);
     let s = load();
