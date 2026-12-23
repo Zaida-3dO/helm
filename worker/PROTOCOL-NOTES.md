@@ -429,8 +429,8 @@ implemented in `worker/src/drivers/claude/translate.ts`.
 | Event | Fields |
 |---|---|
 | `subagent_start` | `toolCallId, agentType, name, description, assignment, startedAt` |
-| `subagent_step` | `toolCallId, text, tool?, tokens?, toolUses?` |
-| `subagent_end` | `toolCallId, status: completed \| failed \| stopped, durationMs, report?, error?, tokens?, toolUses?` |
+| `subagent_step` | `toolCallId, text, tool?, model?, tokens?, toolUses?` |
+| `subagent_end` | `toolCallId, status: completed \| failed \| stopped, durationMs, report?, error?, model?, tokens?, toolUses?` |
 
 Choices made here:
 - `agentType` is the call's `subagent_type` (`general-purpose` when absent); `name` is the call's
@@ -441,6 +441,12 @@ Choices made here:
   `task_progress` supplies the token and tool-use counts. Steps are paced to at most two a second
   per subagent; within a window the newest state wins and goes out at the window's end. A pending
   step is dropped when the agent ends.
+- `model` is the `message.model` of the subagent's first assistant record: what the API says ran,
+  not what the Agent call asked for (its `model` argument is ignored). A synthetic reply
+  (`<synthetic>`) names none. It is sent on every later step and on the end; a first reply that only
+  thinks has no step, so the model goes out as a step with the text so far. An agent that never
+  replied sends none. In a chat on a local model the name is the server's own; the host shows the
+  chat's own model id there instead, since every request of the chat goes to that one server.
 - The report is the subagent's last text message (a message split over several records is joined),
   else the task notification's summary; for a foreground agent, the Agent call's result. At most
   64 KiB.

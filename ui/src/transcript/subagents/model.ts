@@ -3,6 +3,8 @@
 
 import type { Subagent, SubagentStatus } from '../../api/generated/index.ts';
 import type { MessageRow, ThreadState } from '../../api/types.ts';
+import { prettyModelName } from '../../state/localModel.ts';
+import { claudeModelName } from '../../state/modelNames.ts';
 
 /** The native tools that start a subagent (Claude Code 2.1.x calls it Agent, earlier Task). */
 export function isAgentRow(row: MessageRow): boolean {
@@ -55,6 +57,7 @@ function subagentFromRow(row: MessageRow): Subagent | null {
     name,
     description: name,
     assignment,
+    model: null,
     status,
     stepTool: null,
     step: null,
@@ -127,6 +130,16 @@ export function titleOf(s: Subagent): { name: string; type: string | null } {
   const name = s.name || s.description || s.agentType || 'Subagent';
   const type = s.agentType && s.agentType !== name && s.agentType !== 'general-purpose' ? s.agentType : null;
   return { name, type };
+}
+
+/**
+ * The model chip's words. `display` is the name the model pickers give the id (a local model's
+ * alias or short name); a Claude model is read from the API name it ran under, and anything else
+ * gets the short name made from its own.
+ */
+export function modelChip(model: string | null | undefined, display: string | null): string | null {
+  if (!model) return null;
+  return display ?? claudeModelName(model) ?? prettyModelName(model);
 }
 
 /** Elapsed for a running agent, the recorded duration for a settled one. */

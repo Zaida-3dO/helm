@@ -6,8 +6,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Subagent } from '../../api/generated/index.ts';
 import type { MessageRow, ThreadState } from '../../api/types.ts';
 import { useShell } from '../../shell/context.ts';
+import { useModelDisplayName } from '../../state/modelNames.ts';
 import { formatElapsed } from '../workBlocks.ts';
-import { elapsedMs, formatTokens, isAgentRow, previewLine, STATUS_LABEL, subagentFor, titleOf } from './model.ts';
+import { elapsedMs, formatTokens, isAgentRow, modelChip, previewLine, STATUS_LABEL, subagentFor, titleOf } from './model.ts';
 import './subagents.css';
 
 function useTicker(live: boolean): number {
@@ -75,6 +76,8 @@ function AgentCard({ row }: { row: MessageRow }) {
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const now = useTicker(s?.status === 'running');
+  const model = s?.model ?? null;
+  const modelName = modelChip(model, useModelDisplayName(shell.api, shell.bus, model));
   if (!s) return null;
   const { name, type } = titleOf(s);
   const running = s.status === 'running';
@@ -98,6 +101,11 @@ function AgentCard({ row }: { row: MessageRow }) {
         <span className="subagent-main">
           <span className="subagent-title">
             <span className="subagent-name">{type ?? name}</span>
+            {modelName && (
+              <span className="subagent-model" data-testid="subagent-model" title={model ?? undefined}>
+                {modelName}
+              </span>
+            )}
             <span className="subagent-spacer" />
             <span className="subagent-elapsed muted">{formatElapsed(elapsedMs(s, now))}</span>
             <StatusMark s={s} />
@@ -122,6 +130,7 @@ function AgentCard({ row }: { row: MessageRow }) {
             <span>{STATUS_LABEL[s.status]}</span>
             <span>{formatElapsed(elapsedMs(s, now))}</span>
             {s.agentType && <span>{s.agentType}</span>}
+            {modelName && <span title={model ?? undefined}>{modelName}</span>}
             {tokens && <span>{tokens}</span>}
             {s.toolUses != null && <span>{s.toolUses === 1 ? '1 tool call' : `${s.toolUses} tool calls`}</span>}
           </div>

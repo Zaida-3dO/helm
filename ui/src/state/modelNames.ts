@@ -115,6 +115,28 @@ export function modelDisplayName(id: string | null | undefined, deviceUid?: stri
   return null;
 }
 
+/**
+ * A Claude model as a person would say it, read from the name the API gives a reply:
+ * `claude-haiku-4-5-20251001` is "Haiku 4.5", `claude-3-5-sonnet-20241022` is "Sonnet 3.5",
+ * `claude-opus-5-5` is "Opus 5.5". Null for a name that is not a Claude one.
+ */
+export function claudeModelName(id: string | null | undefined): string | null {
+  if (!id) return null;
+  const parts = id.toLowerCase().replace(/\[[^\]]*\]$/, '').split('-').filter(Boolean);
+  if (parts.shift() !== 'claude') return null;
+  const small = (p: string) => /^\d{1,2}$/.test(p);
+  const at = parts.findIndex((p) => /^[a-z]+$/.test(p) && p !== 'latest');
+  if (at < 0) return null;
+  // The version is the small numbers beside the family: after it (`opus-4-5`), or before it in
+  // the older names (`3-5-sonnet`). A date or `latest` is not part of it.
+  let after = parts.slice(at + 1);
+  const stop = after.findIndex((p) => !small(p));
+  if (stop >= 0) after = after.slice(0, stop);
+  const version = (after.length > 0 ? after : parts.slice(0, at).filter(small)).slice(0, 2).join('.');
+  const family = parts[at]!;
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)}${version ? ` ${version}` : ''}`;
+}
+
 /** The React view of one model id's display name: the label on record (reading it in the first
  * time), upgraded in place once it arrives. */
 export function useModelDisplayName(

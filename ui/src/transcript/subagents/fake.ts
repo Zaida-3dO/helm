@@ -19,6 +19,7 @@ export interface FakeSubagentHooks {
 interface Plan {
   name: string;
   agentType: string;
+  model: string;
   assignment: string;
   steps: [string | null, string][];
   end: 'completed' | 'failed' | 'running';
@@ -30,6 +31,7 @@ const PLANS: Plan[] = [
   {
     name: 'Review the diff',
     agentType: 'reviewer',
+    model: 'claude-opus-5-5',
     assignment: 'Review the diff on this branch against the brief.\nList defects only, with file and line.',
     steps: [
       ['Bash', 'git diff origin/main --stat'],
@@ -43,6 +45,7 @@ const PLANS: Plan[] = [
   {
     name: 'Run the UI tests',
     agentType: 'general-purpose',
+    model: 'claude-haiku-4-5-20251001',
     assignment: 'Run npm test -w ui and report failures.',
     steps: [
       ['Bash', 'npm test -w ui'],
@@ -54,6 +57,7 @@ const PLANS: Plan[] = [
   {
     name: 'Survey the sidebar code',
     agentType: 'Explore',
+    model: 'claude-sonnet-5-5',
     assignment: 'Find where sidebar rows draw their status indicator.',
     steps: [
       ['Glob', 'ui/src/sidebar/**/*.tsx'],
@@ -92,6 +96,7 @@ export function runFakeSubagents(c: FakeChatLike, h: FakeSubagentHooks, stepMs =
       name: plan.name,
       description: plan.name,
       assignment: plan.assignment,
+      model: plan.model,
       status: 'running',
       stepTool: null,
       step: null,

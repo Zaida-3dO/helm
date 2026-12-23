@@ -14,7 +14,13 @@ agentType: string, name: string, description: string,
 /**
  * The assignment prompt's first lines.
  */
-assignment: string, status: SubagentStatus, 
+assignment: string, 
+/**
+ * The model it ran on, from its first reply (not the one the Agent call asked for): an API
+ * name for a Claude model, the chat's own model id for a chat on a local model. Absent until
+ * the agent has replied, and on state saved before this was recorded.
+ */
+model: string | null, status: SubagentStatus, 
 /**
  * The tool of the newest step; absent when the newest step is narration.
  */

@@ -43,6 +43,8 @@ interface LiveSubagent {
   background: boolean;
   tool?: string;
   text?: string;
+  /** The model the subagent's first reply came from, as the API named it (what ran). */
+  model?: string;
   tokens?: number;
   toolUses?: number;
   /** The newest text-bearing assistant message of the subagent: its report when it finishes. */
@@ -429,6 +431,10 @@ export class StreamTranslator {
     if (!sa || rec.type !== "assistant") return; // nested agents' own records and tool results
     const m = obj(rec.message);
     const messageId = String(m.id ?? rec.uuid ?? "");
+    // What ran is what the first reply says, not what the Agent call asked for; a synthetic
+    // reply (an error or an interruption) names no model.
+    const learned = !sa.model && typeof m.model === "string" && m.model !== "" && m.model !== "<synthetic>";
+    if (learned) sa.model = m.model as string;
     let step: { tool?: string; text: string } | undefined;
     for (const b of convertContent(m.content)) {
       if (b.type === "toolCall") step = { tool: b.name, text: stepTarget(obj(b.arguments)) };
@@ -438,7 +444,11 @@ export class StreamTranslator {
         step = { text: firstLine(b.text) };
       }
     }
-    if (!step) return;
+    if (!step) {
+      // A reply that only thinks has no step, but the model is worth showing at once.
+      if (learned) this.queueStep(sa);
+      return;
+    }
     sa.tool = step.tool;
     sa.text = step.text;
     this.queueStep(sa);
@@ -463,6 +473,7 @@ export class StreamTranslator {
     sa.lastStepAt = this.now();
     const e: Json = { type: "subagent_step", toolCallId: sa.toolCallId, text: sa.text ?? "" };
     if (sa.tool) e.tool = sa.tool;
+    if (sa.model) e.model = sa.model;
     if (sa.tokens !== undefined) e.tokens = sa.tokens;
     if (sa.toolUses !== undefined) e.toolUses = sa.toolUses;
     this.h.emit(e);
@@ -477,6 +488,7 @@ export class StreamTranslator {
     const report = opts.report?.trim();
     if (report) e.report = report.length > SUBAGENT_REPORT_MAX ? report.slice(0, SUBAGENT_REPORT_MAX) : report;
     if (opts.error) e.error = opts.error;
+    if (sa.model) e.model = sa.model;
     if (sa.tokens !== undefined) e.tokens = sa.tokens;
     if (sa.toolUses !== undefined) e.toolUses = sa.toolUses;
     this.h.emit(e);

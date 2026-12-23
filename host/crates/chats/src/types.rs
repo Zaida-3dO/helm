@@ -655,6 +655,10 @@ pub struct Subagent {
     pub description: String,
     /// The assignment prompt's first lines.
     pub assignment: String,
+    /// The model it ran on, from its first reply (not the one the Agent call asked for): an API
+    /// name for a Claude model, the chat's own model id for a chat on a local model. Absent until
+    /// the agent has replied, and on state saved before this was recorded.
+    pub model: Option<String>,
     pub status: SubagentStatus,
     /// The tool of the newest step; absent when the newest step is narration.
     pub step_tool: Option<String>,

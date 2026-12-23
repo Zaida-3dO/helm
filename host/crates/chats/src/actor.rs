@@ -4732,6 +4732,7 @@ impl Actor {
             return;
         };
         let int = |k: &str| v.get(k).and_then(Value::as_i64);
+        let reported = str_of(v, "model").filter(|m| !m.is_empty());
         // Any subagent activity keeps this worker the most recently used, so the idle cap
         // retires other workers first.
         self.touch();
@@ -4743,6 +4744,7 @@ impl Actor {
                     name: str_of(v, "name").unwrap_or_default(),
                     description: str_of(v, "description").unwrap_or_default(),
                     assignment: str_of(v, "assignment").unwrap_or_default(),
+                    model: None,
                     status: SubagentStatus::Running,
                     step_tool: None,
                     step: None,
@@ -4777,6 +4779,19 @@ impl Actor {
                 self.emit_thread();
             }
             "subagent_step" => {
+                // Every step repeats the model; it is read (and, for a local chat, looked up)
+                // once, when the agent first reports one.
+                let lacks_model = self
+                    .live
+                    .lock()
+                    .unwrap()
+                    .thread
+                    .subagents
+                    .iter()
+                    .any(|x| x.tool_call_id == id && x.model.is_none());
+                let model = reported
+                    .filter(|_| lacks_model)
+                    .map(|m| self.subagent_model(m));
                 let changed = {
                     let mut live = self.live.lock().unwrap();
                     match live
@@ -4786,6 +4801,9 @@ impl Actor {
                         .find(|x| x.tool_call_id == id && x.status == SubagentStatus::Running)
                     {
                         Some(s) => {
+                            if s.model.is_none() {
+                                s.model = model;
+                            }
                             s.step_tool = str_of(v, "tool");
                             s.step = str_of(v, "text").filter(|t| !t.is_empty());
                             s.tokens = int("tokens").or(s.tokens);
@@ -4806,6 +4824,7 @@ impl Actor {
                     _ => SubagentStatus::Failed,
                 };
                 let report = str_of(v, "report").filter(|r| !r.is_empty());
+                let model = reported.map(|m| self.subagent_model(m));
                 let ended = {
                     let mut live = self.live.lock().unwrap();
                     let ended = live
@@ -4815,6 +4834,9 @@ impl Actor {
                         .find(|x| x.tool_call_id == id && x.status == SubagentStatus::Running)
                         .map(|s| {
                             let t = now();
+                            if s.model.is_none() {
+                                s.model = model.clone();
+                            }
                             s.status = status;
                             s.ended_at = Some(t);
                             s.duration_ms = int("durationMs").or(Some(t - s.started_at));
@@ -4833,6 +4855,9 @@ impl Actor {
                     let i = self.evicted.iter().position(|x| x.tool_call_id == id)?;
                     let mut s = self.evicted.remove(i);
                     let t = now();
+                    if s.model.is_none() {
+                        s.model = model;
+                    }
                     s.status = status;
                     s.ended_at = Some(t);
                     s.duration_ms = int("durationMs").or(Some(t - s.started_at));
@@ -4848,6 +4873,17 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// The model a subagent is shown on. A chat on a local model sends everything, subagents
+    /// included, to that one server, so what ran is the chat's own model: its id names the server
+    /// and carries the user's name for it, which the server's bare model name would not. Any other
+    /// chat keeps the name the API gave.
+    fn subagent_model(&self, reported: String) -> String {
+        self.chat()
+            .and_then(|c| c.model)
+            .filter(|m| crate::local::split(m).is_some())
+            .unwrap_or(reported)
     }
 
     /// Write a settled subagent onto its Agent call's tool row (`details.subagent`).
@@ -5764,7 +5800,9 @@ mod subagent_tests {
         assert_eq!(t.subagents[0].assignment, "Run echo alpha.");
         assert_eq!(t.subagents_running, 1);
 
-        w.emit(json!({"type": "subagent_step", "toolCallId": "sa_1", "tool": "Bash", "text": "echo alpha", "tokens": 1200, "toolUses": 1}))
+        assert_eq!(t.subagents[0].model, None, "no model until it has replied");
+
+        w.emit(json!({"type": "subagent_step", "toolCallId": "sa_1", "tool": "Bash", "text": "echo alpha", "tokens": 1200, "toolUses": 1, "model": "claude-haiku-4-5-20251001"}))
             .await;
         h.until("step on the thread", |h| {
             h.rt.live_thread(&chat).is_some_and(|t| {
@@ -5774,6 +5812,20 @@ mod subagent_tests {
             })
         })
         .await;
+        // The first model reported is the one kept.
+        w.emit(json!({"type": "subagent_step", "toolCallId": "sa_1", "text": "next", "model": "claude-opus-5-5"}))
+            .await;
+        h.until("second step on the thread", |h| {
+            h.rt.live_thread(&chat)
+                .is_some_and(|t| t.subagents[0].step.as_deref() == Some("next"))
+        })
+        .await;
+        assert_eq!(
+            h.rt.live_thread(&chat).unwrap().subagents[0]
+                .model
+                .as_deref(),
+            Some("claude-haiku-4-5-20251001")
+        );
         assert_eq!(
             subagent_col(&h, "sa_1", ""),
             ["NULL"],
@@ -5796,6 +5848,11 @@ mod subagent_tests {
         assert_eq!(subagent_col(&h, "sa_1", ".report"), [report.as_str()]);
         assert_eq!(subagent_col(&h, "sa_1", ".durationMs"), ["4200"]);
         assert_eq!(subagent_col(&h, "sa_1", ".tokens"), ["1500"]);
+        assert_eq!(
+            subagent_col(&h, "sa_1", ".model"),
+            ["claude-haiku-4-5-20251001"],
+            "the model survives onto the saved row"
+        );
         // The tool row keeps its own details beside the subagent's.
         assert_eq!(
             h.col("SELECT json_extract(details, '$.toolArgs') FROM messages WHERE source_key = 't:sa_1'"),
@@ -5831,6 +5888,78 @@ mod subagent_tests {
             .collect();
         assert!(!rows.is_empty(), "a message event carries details.subagent");
         assert_eq!(rows[0]["details"]["subagent"]["reportTruncated"], false);
+        assert_eq!(
+            rows[0]["details"]["subagent"]["model"],
+            "claude-haiku-4-5-20251001"
+        );
+        // State saved before the model was recorded still loads, with none.
+        let old: crate::types::Subagent =
+            serde_json::from_value(json!({"toolCallId": "sa_old", "status": "completed"})).unwrap();
+        assert_eq!(old.model, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_chats_subagent_shows_the_chats_own_model() {
+        let mut h = harness();
+        let (chat, w) = running(&mut h).await;
+        // A chat on a local model: the server names the model its own way, but everything the
+        // chat's agents run goes to that one model, which the chat's id names.
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET model = 'local/strata/qwen3-8b' WHERE id = ?1",
+                [&chat],
+            )
+        })
+        .unwrap();
+        launch(&w, "sa_3").await;
+        launch(&w, "sa_4").await;
+        h.until("both on the thread", |h| {
+            h.rt.live_thread(&chat)
+                .is_some_and(|t| t.subagents_running == 2)
+        })
+        .await;
+        w.emit(json!({"type": "subagent_step", "toolCallId": "sa_3", "text": "hm", "model": "qwen3-8b-q4"}))
+            .await;
+        h.until("model on the thread", |h| {
+            h.rt.live_thread(&chat).is_some_and(|t| {
+                t.subagents
+                    .iter()
+                    .any(|s| s.tool_call_id == "sa_3" && s.model.is_some())
+            })
+        })
+        .await;
+        let t = h.rt.live_thread(&chat).unwrap();
+        let model = |id: &str| {
+            t.subagents
+                .iter()
+                .find(|s| s.tool_call_id == id)
+                .unwrap()
+                .model
+                .clone()
+        };
+        assert_eq!(model("sa_3").as_deref(), Some("local/strata/qwen3-8b"));
+        assert_eq!(model("sa_4"), None);
+        // An end that carries the model fills one a step never did.
+        w.emit(json!({"type": "subagent_end", "toolCallId": "sa_4", "status": "completed", "report": "ok", "durationMs": 5, "model": "qwen3-8b-q4"}))
+            .await;
+        h.until("settled on the row", |h| {
+            subagent_col(h, "sa_4", ".status") == ["completed"]
+        })
+        .await;
+        assert_eq!(
+            subagent_col(&h, "sa_4", ".model"),
+            ["local/strata/qwen3-8b"]
+        );
+        w.emit(json!({"type": "subagent_end", "toolCallId": "sa_3", "status": "completed", "durationMs": 5}))
+            .await;
+        h.until("the other settled", |h| {
+            subagent_col(h, "sa_3", ".status") == ["completed"]
+        })
+        .await;
+        assert_eq!(
+            subagent_col(&h, "sa_3", ".model"),
+            ["local/strata/qwen3-8b"]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

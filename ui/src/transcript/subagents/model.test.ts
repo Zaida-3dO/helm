@@ -5,7 +5,7 @@ import type { MessageRow } from '../../api/types.ts';
 import { EventBus } from '../../api/events.ts';
 import { row, thread } from '../../dev/fixtures.ts';
 import { SubagentCounts, countsFor } from './counts.ts';
-import { chipLabel, elapsedMs, formatTokens, isAgentRow, previewLine, reportPreview, rosterOrder, stepLine, subagentFor, titleOf } from './model.ts';
+import { chipLabel, elapsedMs, formatTokens, isAgentRow, modelChip, previewLine, reportPreview, rosterOrder, stepLine, subagentFor, titleOf } from './model.ts';
 
 function agent(p: Partial<Subagent> = {}): Subagent {
   return {
@@ -14,6 +14,7 @@ function agent(p: Partial<Subagent> = {}): Subagent {
     name: 'Echo alpha',
     description: 'Echo alpha',
     assignment: 'Run echo alpha.\nReport it.',
+    model: null,
     status: 'running',
     stepTool: null,
     step: null,
@@ -67,6 +68,7 @@ test('a settled Agent row with no state of its own gets a modest card from what 
   assert.equal(done.report, 'All green.');
   assert.equal(done.error, null);
   assert.equal(done.durationMs, 0, 'nothing about time is invented');
+  assert.equal(done.model, null, 'nor is a model');
   // The output of a failed row reads as its error; a stopped row stops.
   const bad = subagentFor(agentRow({ status: 'error', text: 'Rate limited', details: { toolArgs: args } }), null)!;
   assert.deepEqual([bad.status, bad.error, bad.report], ['failed', 'Rate limited', null]);
@@ -107,6 +109,27 @@ test('titles, elapsed time and tokens', () => {
   assert.equal(formatTokens(1500), '1.5k tokens');
   assert.equal(formatTokens(23_400), '23k tokens');
   assert.equal(formatTokens(null), null);
+});
+
+test('the model chip names the model: a picker name first, a Claude name read from its API name, else a short name', () => {
+  // Nothing yet: no chip.
+  assert.equal(modelChip(null, null), null);
+  assert.equal(modelChip('', null), null);
+  // A name the pickers already have (a local model's alias) wins over reading the id.
+  assert.equal(modelChip('local/strata/qwen3.8-coder-iq3_s', 'Rex'), 'Rex');
+  const rows: [string, string][] = [
+    ['claude-haiku-4-5-20251001', 'Haiku 4.5'],
+    ['claude-opus-5-5', 'Opus 5.5'],
+    ['claude-sonnet-5', 'Sonnet 5'],
+    ['claude-opus-4-5[1m]', 'Opus 4.5'],
+    ['claude-3-5-sonnet-20241022', 'Sonnet 3.5'],
+    ['claude-3-opus-latest', 'Opus 3'],
+    ['claude-fable-5-1', 'Fable 5.1'],
+    // Not a Claude name: the short name the app makes for a local model's own name.
+    ['qwen3.8-coder-iq3_s', 'Qwen 3.8'],
+    ['mystery', 'Mystery'],
+  ];
+  for (const [id, want] of rows) assert.equal(modelChip(id, null), want, id);
 });
 
 test('the roster lists running agents first, then the newest settled, at most 30', () => {

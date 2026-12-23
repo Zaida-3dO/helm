@@ -120,6 +120,29 @@ describe("subagent translation", () => {
     assert.equal(s.t.runningSubagents, 0);
   });
 
+  test("the model a subagent's first reply came from rides on its steps and its end", () => {
+    const s = make(0);
+    s.t.handle(agentCall("sa_1", { description: "d", prompt: "p", model: "opus" }));
+    s.t.handle(agentCall("sa_2", { description: "d", prompt: "p" }));
+    s.t.handle(task("task_started", { task_id: "t1", tool_use_id: "sa_1", task_type: "local_agent", is_backgrounded: true }));
+    const withModel = (rec: Json, model: string): Json => ({ ...rec, message: { ...(rec.message as Json), model } });
+    // Nothing is known before the first reply, and the call's own request is not what ran.
+    assert.equal(s.of("subagent_start")[0]?.model, undefined);
+    // A synthetic reply names no model; a thinking-only reply has no step but still sends it at once.
+    s.t.handle(withModel(subText("sa_1", "e1", "Interrupted"), "<synthetic>"));
+    assert.equal(s.of("subagent_step").at(-1)?.model, undefined);
+    s.t.handle({ type: "assistant", message: { id: "th", model: "claude-haiku-4-5-20251001", content: [{ type: "thinking", thinking: "hm" }] }, parent_tool_use_id: "sa_1" });
+    assert.deepEqual(s.of("subagent_step").at(-1), { type: "subagent_step", toolCallId: "sa_1", text: "Interrupted", model: "claude-haiku-4-5-20251001" });
+    // The first model stays; later replies (and steps) carry it, and the end does too.
+    s.t.handle(withModel(subTool("sa_1", "x1", "Bash", { command: "ls" }), "claude-opus-5-5"));
+    assert.deepEqual(s.of("subagent_step").at(-1), { type: "subagent_step", toolCallId: "sa_1", tool: "Bash", text: "ls", model: "claude-haiku-4-5-20251001" });
+    s.t.handle(task("task_notification", { task_id: "t1", tool_use_id: "sa_1", status: "completed", summary: "s" }));
+    assert.equal(s.of("subagent_end").at(-1)?.model, "claude-haiku-4-5-20251001");
+    // An agent that never replied ends with no model; the field is left out, never empty.
+    s.t.handle(toolResult("sa_2", "ok"));
+    assert.ok(!("model" in (s.of("subagent_end").at(-1) ?? {})));
+  });
+
   test("task notifications map stopped and failed; the summary stands in for a missing report", () => {
     const s = make(0);
     for (const id of ["a", "b", "c"]) {

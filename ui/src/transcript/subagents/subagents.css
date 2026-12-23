@@ -110,6 +110,19 @@
   color: var(--secondary);
 }
 
+.subagent-model {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--secondary);
+}
+
 .subagent-spacer {
   flex: 1;
 }
