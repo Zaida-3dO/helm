@@ -295,6 +295,9 @@ again with `baseSeq` 0.
 | `HUB_TELEGRAM_API` | Bot API base, default the public API (tests point it at `fakes/telegram`) |
 | `HUB_TELEGRAM_QUEUE_MINUTES` | How long a message waits while Helm is offline (default 120) |
 | `HUB_TELEGRAM_QUEUE_MAX` | How many messages wait (default 50) |
+| `HUB_TELEGRAM_FORMAT` | `html` (default): the bot's messages carry Telegram's HTML markup (`parse_mode: HTML`), and a message the Bot API refuses as unparseable is resent once as bare text. `plain`: the markup is stripped and the text sent with no parse mode — the rollback |
+| `HUB_TELEGRAM_GROUP_QUEUE_MINUTES` | How long a group's messages wait, on their own queue, 1-10080. Unset: `HUB_TELEGRAM_QUEUE_MINUTES` |
+| `HUB_TELEGRAM_GROUP_QUEUE_MAX` | How many of a group's messages wait, 1-1000. Unset: `HUB_TELEGRAM_QUEUE_MAX` |
 | `HUB_TELEGRAM_RECEIVE` | `poll` (default) or `off`, below. Anything else: the hub refuses to start |
 | `HUB_TELEGRAM_STT_URL` | An OpenAI-compatible speech-to-text endpoint for voice notes, e.g. `http://<host>:<port>/v1/audio/transcriptions`. Unset: recordings go without a transcript. Not an `http://` or `https://` URL: the hub refuses to start |
 | `HUB_TELEGRAM_STT_MODEL` | The model the server is asked for (default `large-v3-turbo`) |
@@ -424,13 +427,16 @@ chat of its own. Nothing about groups changes the private chats above.
 - **Privacy mode.** With Telegram's group privacy on (BotFather's default), a bot only receives
   commands, mentions and replies to it. A group whose every message Helm should read needs it off.
   It is bot-wide: the hub then receives every message of every group the bot is in, and still
-  drops those of groups it does not list.
+  drops those of groups it does not list. When the bot introduces itself (`getMe`), the hub logs
+  whether it reads every group message, and when it does not, says to turn group privacy off in
+  BotFather or untagged messages never arrive.
 - **Queue.** Each group has its own queue in memory, sent down the person's routed line (the PC
   that takes their Telegram) as `telegram_group` frames, held until `telegram_group_ack`, sent
-  again every 45 s and dropped after `HUB_TELEGRAM_QUEUE_MINUTES`. At most `HUB_TELEGRAM_QUEUE_MAX`
-  messages wait per group; past that the oldest is dropped. Nothing is ever said in a group about
-  Helm being offline, and no PC is started or woken for a group. The log names a group by its
-  label (else its id) and gives counts, never text.
+  again every 45 s and dropped after `HUB_TELEGRAM_GROUP_QUEUE_MINUTES` (default: the private
+  queue's `HUB_TELEGRAM_QUEUE_MINUTES`). At most `HUB_TELEGRAM_GROUP_QUEUE_MAX` messages wait per
+  group (default: the private queue's `HUB_TELEGRAM_QUEUE_MAX`); past that the oldest is dropped.
+  Nothing is ever said in a group about Helm being offline, and no PC is started or woken for a
+  group. The log names a group by its label (else its id) and gives counts, never text.
 - **Speaking in a group.** Helm sends `tg_group` (`send` with `text` and an optional `replyTo`, or
   `react` with `messageId` and one `emoji`, empty to take the bot's reaction back) and is answered
   with `tg_group_result` on the line that asked. The hub checks that the group is listed, that the

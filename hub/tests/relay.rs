@@ -291,6 +291,7 @@ async fn a_message_for_a_closed_helm_starts_it_through_the_launcher_and_goes_whe
         receive: Receive::Poll,
         stt: None,
         groups: vec![],
+        ..Default::default()
     };
     let route = Arc::new(helm_hub::lines::PersonRoute::new(hub.lines.clone(), OWNER));
     let bridge = Arc::new(
@@ -557,6 +558,16 @@ fn int8(v: &[f32]) -> (String, f32) {
         .map(|x| ((x / scale).round() as i8) as u8)
         .collect();
     (base64::engine::general_purpose::STANDARD.encode(q), scale)
+}
+
+/// The welcome announces `html` only when the hub runs in html mode with a bot; the index's
+/// own feature is always there, and `html` is never in the plain list.
+#[test]
+fn welcome_features_carry_html_only_in_html_mode() {
+    assert!(helm_hub::relay::welcome_features(false).contains(&"index"));
+    assert!(!helm_hub::relay::welcome_features(false).contains(&"html"));
+    assert!(helm_hub::relay::welcome_features(true).contains(&"index"));
+    assert!(helm_hub::relay::welcome_features(true).contains(&"html"));
 }
 
 #[tokio::test]

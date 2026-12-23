@@ -113,6 +113,7 @@ use crate::stt::{
     agent_with, blocking, retry_transcribing, Stt, SttHealed, SttHealth, Transcribe,
     STT_RETRY_AFTER,
 };
+use crate::tgformat::{is_parse_error, render, render_pieces, Format, Rendered};
 use crate::tggroups::{parse_groups, GroupConfig, GroupEntry, Groups};
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -379,40 +380,73 @@ pub struct TelegramConfig {
     pub stt: Option<SttConfig>,
     /// The groups the bot takes part in: `(group chat id, person, label)`. Empty: none.
     pub groups: Vec<GroupEntry>,
+    /// How a text is rendered for Telegram (`HUB_TELEGRAM_FORMAT`).
+    pub format: Format,
+    /// How long a group's messages wait, on their own queue (`HUB_TELEGRAM_GROUP_QUEUE_MINUTES`);
+    /// unset: the private queue's [`queue_lifetime`](Self::queue_lifetime).
+    pub group_queue_lifetime: Duration,
+    /// How many messages a group's queue holds (`HUB_TELEGRAM_GROUP_QUEUE_MAX`); unset: the
+    /// private queue's.
+    pub group_queue_max: usize,
+}
+
+impl Default for TelegramConfig {
+    /// The settings a hub runs with when nothing is set: the bot off, the public API, the
+    /// private queue's defaults. The `..Default::default()` in a literal fills only the fields
+    /// it does not name.
+    fn default() -> Self {
+        TelegramConfig {
+            token: None,
+            allowed: Vec::new(),
+            people: Vec::new(),
+            api_base: "https://api.telegram.org".to_owned(),
+            queue_lifetime: Duration::from_secs(120 * 60),
+            queue_max: 50,
+            receive: Receive::Poll,
+            stt: None,
+            groups: Vec::new(),
+            format: Format::default(),
+            group_queue_lifetime: Duration::from_secs(120 * 60),
+            group_queue_max: 50,
+        }
+    }
 }
 
 impl TelegramConfig {
     /// Reads `HUB_TELEGRAM_BOT_TOKEN`, `HUB_TELEGRAM_ALLOWED_USERS` (comma-separated numeric
     /// ids), `HUB_TELEGRAM_GROUPS` (`<group chat id>:<person>[:<label>]`, comma-separated; unset:
     /// no groups), `HUB_TELEGRAM_API` (default the public Bot API), `HUB_TELEGRAM_QUEUE_MINUTES`
-    /// (default 120), `HUB_TELEGRAM_QUEUE_MAX` (default 50), `HUB_TELEGRAM_RECEIVE`
-    /// (`poll`, the default, or `off`) and, for voice notes, `HUB_TELEGRAM_STT_URL` (unset:
-    /// off), `HUB_TELEGRAM_STT_MODEL` (default `large-v3-turbo`), `HUB_TELEGRAM_STT_LANGUAGE`
-    /// (default `en`) and `HUB_TELEGRAM_STT_TIMEOUT_MINUTES` (1-60, default 10).
+    /// (default 120), `HUB_TELEGRAM_QUEUE_MAX` (default 50), `HUB_TELEGRAM_FORMAT` (`html`, the
+    /// default, or `plain`), `HUB_TELEGRAM_GROUP_QUEUE_MINUTES` (1-10080; default the private
+    /// queue's), `HUB_TELEGRAM_GROUP_QUEUE_MAX` (1-1000; default the private queue's),
+    /// `HUB_TELEGRAM_RECEIVE` (`poll`, the default, or `off`) and, for voice notes,
+    /// `HUB_TELEGRAM_STT_URL` (unset: off), `HUB_TELEGRAM_STT_MODEL` (default
+    /// `large-v3-turbo`), `HUB_TELEGRAM_STT_LANGUAGE` (default `en`) and
+    /// `HUB_TELEGRAM_STT_TIMEOUT_MINUTES` (1-60, default 10).
     pub fn from_env() -> Result<Self, String> {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         let (allowed, people) =
             parse_allowed_people(&var("HUB_TELEGRAM_ALLOWED_USERS").unwrap_or_default())?;
         let receive = parse_receive(var("HUB_TELEGRAM_RECEIVE").as_deref())?;
         let groups = parse_groups(&var("HUB_TELEGRAM_GROUPS").unwrap_or_default())?;
-        let minutes = match var("HUB_TELEGRAM_QUEUE_MINUTES") {
-            Some(m) => m
-                .trim()
-                .parse::<u64>()
-                .ok()
-                .filter(|m| (1..=10_080).contains(m))
-                .ok_or("HUB_TELEGRAM_QUEUE_MINUTES must be 1-10080")?,
-            None => 120,
-        };
-        let queue_max = match var("HUB_TELEGRAM_QUEUE_MAX") {
-            Some(m) => m
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .filter(|m| (1..=1000).contains(m))
-                .ok_or("HUB_TELEGRAM_QUEUE_MAX must be 1-1000")?,
-            None => 50,
-        };
+        let format = parse_format(var("HUB_TELEGRAM_FORMAT").as_deref())?;
+        let minutes =
+            parse_bounded(var("HUB_TELEGRAM_QUEUE_MINUTES").as_deref(), 10_080, 120, "HUB_TELEGRAM_QUEUE_MINUTES")?;
+        let queue_max =
+            parse_bounded(var("HUB_TELEGRAM_QUEUE_MAX").as_deref(), 1000, 50, "HUB_TELEGRAM_QUEUE_MAX")?;
+        // The groups' own queue defaults to the private one's.
+        let group_minutes = parse_bounded(
+            var("HUB_TELEGRAM_GROUP_QUEUE_MINUTES").as_deref(),
+            10_080,
+            minutes,
+            "HUB_TELEGRAM_GROUP_QUEUE_MINUTES",
+        )?;
+        let group_queue_max = parse_bounded(
+            var("HUB_TELEGRAM_GROUP_QUEUE_MAX").as_deref(),
+            1000,
+            queue_max,
+            "HUB_TELEGRAM_GROUP_QUEUE_MAX",
+        )?;
         let setting = |k: &str, default: &str| {
             var(k).map_or_else(|| default.to_owned(), |v| v.trim().to_owned())
         };
@@ -448,10 +482,13 @@ impl TelegramConfig {
                 .trim_end_matches('/')
                 .to_owned(),
             queue_lifetime: Duration::from_secs(minutes * 60),
-            queue_max,
+            queue_max: queue_max as usize,
             receive,
             stt,
             groups,
+            format,
+            group_queue_lifetime: Duration::from_secs(group_minutes * 60),
+            group_queue_max: group_queue_max as usize,
         })
     }
 
@@ -472,6 +509,33 @@ pub fn parse_receive(value: Option<&str>) -> Result<Receive, String> {
         None | Some("poll") => Ok(Receive::Poll),
         Some("off") => Ok(Receive::Off),
         Some(_) => Err("HUB_TELEGRAM_RECEIVE must be poll or off".to_owned()),
+    }
+}
+
+/// `HUB_TELEGRAM_FORMAT`: `html` (the default), or `plain` for no markup at all.
+pub fn parse_format(value: Option<&str>) -> Result<Format, String> {
+    match value.map(str::trim) {
+        None | Some("html") => Ok(Format::Html),
+        Some("plain") => Ok(Format::Plain),
+        Some(_) => Err("HUB_TELEGRAM_FORMAT must be html or plain".to_owned()),
+    }
+}
+
+/// A whole number from 1 to `limit`, or `default` when the variable is unset. Anything else
+/// names the variable and the range it must hold.
+pub fn parse_bounded(
+    value: Option<&str>,
+    limit: u64,
+    default: u64,
+    name: &str,
+) -> Result<u64, String> {
+    match value.map(str::trim) {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=limit).contains(n))
+            .ok_or_else(|| format!("{name} must be 1-{limit}")),
     }
 }
 
@@ -812,6 +876,8 @@ pub struct Bridge {
     lifetime_ms: i64,
     queue_max: usize,
     receive: Receive,
+    /// How this bridge's messages are rendered for Telegram.
+    format: Format,
     /// `None`: recordings go without a transcript.
     voice: Option<Arc<dyn Voice>>,
     /// The speech server's health, so a failure can say since when it has been down.
@@ -1206,13 +1272,39 @@ fn with_reason(text: &str, error: Option<&str>) -> String {
     }
 }
 
-/// Split a long answer into Telegram-sized pieces, on character boundaries.
-pub fn split_text(s: &str, max: usize) -> Vec<String> {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.is_empty() {
-        return vec![];
+/// Send one piece of a message to `chat`: in html mode the markup with
+/// `parse_mode` HTML, and once more as the bare text (no parse mode) when the Bot
+/// API refuses the markup as unparseable; in plain mode the bare text alone.
+/// `extra` holds the other fields (`chat_id` and `text` are set here):
+/// `disable_notification`, `reply_markup`, …
+pub(crate) async fn send_piece(
+    api: &dyn TelegramApi,
+    format: Format,
+    chat: i64,
+    piece: &Rendered,
+    extra: &Value,
+) -> Result<Value, ApiError> {
+    let mut body = extra.clone();
+    body["chat_id"] = json!(chat);
+    match format {
+        Format::Plain => {
+            body["text"] = json!(piece.plain);
+            api.call("sendMessage", body).await
+        }
+        Format::Html => {
+            body["text"] = json!(piece.html);
+            body["parse_mode"] = json!("HTML");
+            match api.call("sendMessage", body).await {
+                Err(e) if is_parse_error(&e.description) => {
+                    let mut plain = extra.clone();
+                    plain["chat_id"] = json!(chat);
+                    plain["text"] = json!(piece.plain);
+                    api.call("sendMessage", plain).await
+                }
+                other => other,
+            }
+        }
     }
-    chars.chunks(max).map(|c| c.iter().collect()).collect()
 }
 
 impl Bridge {
@@ -1235,6 +1327,7 @@ impl Bridge {
             lifetime_ms: cfg.queue_lifetime.as_millis() as i64,
             queue_max: cfg.queue_max,
             receive: cfg.receive,
+            format: cfg.format,
             voice: None,
             stt_health: None,
             stt_retry_after: STT_RETRY_AFTER,
@@ -1399,12 +1492,61 @@ impl Bridge {
     }
 
     async fn send(&self, chat: i64, text: &str, silent: bool) -> Result<Value, ApiError> {
-        self.api
-            .call(
-                "sendMessage",
-                json!({ "chat_id": chat, "text": text, "disable_notification": silent }),
-            )
+        self.send_text(chat, text, json!({ "disable_notification": silent }))
             .await
+    }
+
+    /// Send `text` to `chat` as one or more messages: a long text is split at a
+    /// newline near the limit, with any tag still open at a piece's end closed
+    /// there and reopened at the next, so a `<b>…</b>` pair is never cut in half.
+    /// Each piece is rendered for this bridge's format. The other Bot API fields
+    /// (`disable_notification`, `reply_markup`, …) go in `extra`. Returns the last
+    /// answer, or the first failure; an empty text sends nothing and says so.
+    async fn send_text(&self, chat: i64, text: &str, extra: Value) -> Result<Value, ApiError> {
+        let mut last = None;
+        let mut failed = None;
+        for piece in render_pieces(text, MAX_TEXT) {
+            match send_piece(&*self.api, self.format, chat, &piece, &extra).await {
+                Ok(v) => last = Some(v),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None => last.ok_or_else(|| ApiError {
+                code: None,
+                description: "the message is empty, so nothing was sent".into(),
+            }),
+        }
+    }
+
+    /// Edit message `message_id` in `chat` to `text`, as the one message it is: the
+    /// markup with `parse_mode` HTML in html mode, and once more as bare text when
+    /// the Bot API refuses the markup as unparseable.
+    async fn edit_text(&self, chat: i64, message_id: i64, text: &str) -> Result<Value, ApiError> {
+        let rendered = render(text);
+        let mut body = json!({ "chat_id": chat, "message_id": message_id });
+        match self.format {
+            Format::Plain => {
+                body["text"] = json!(rendered.plain);
+                self.api.call("editMessageText", body).await
+            }
+            Format::Html => {
+                body["text"] = json!(rendered.html);
+                body["parse_mode"] = json!("HTML");
+                match self.api.call("editMessageText", body).await {
+                    Err(e) if is_parse_error(&e.description) => {
+                        let mut plain =
+                            json!({ "chat_id": chat, "message_id": message_id });
+                        plain["text"] = json!(rendered.plain);
+                        self.api.call("editMessageText", plain).await
+                    }
+                    other => other,
+                }
+            }
+        }
     }
 
     async fn reply(&self, chat: i64, text: &str) {
@@ -1763,15 +1905,9 @@ impl Bridge {
             .map(|(label, data)| json!([{ "text": cut(label, MAX_OPTION), "callback_data": data }]))
             .collect();
         let _g = self.ops.lock().await;
-        let sent = self
-            .api
-            .call(
-                "sendMessage",
-                json!({ "chat_id": chat, "text": text, "disable_notification": false,
-                        "reply_markup": { "inline_keyboard": rows } }),
-            )
-            .await;
-        if let Err(e) = sent {
+        let extra = json!({ "disable_notification": false,
+                            "reply_markup": { "inline_keyboard": rows } });
+        if let Err(e) = self.send_text(chat, text, extra).await {
             eprintln!("telegram: reply failed: {}", e.description);
         }
     }
@@ -2733,14 +2869,7 @@ impl Bridge {
         };
         let r = match id {
             None => self.send(chat, &text, true).await,
-            Some(mid) => {
-                self.api
-                    .call(
-                        "editMessageText",
-                        json!({ "chat_id": chat, "message_id": mid, "text": text }),
-                    )
-                    .await
-            }
+            Some(mid) => self.edit_text(chat, mid, &text).await,
         };
         let mut st = self.st();
         st.last_edit_ms = Some(now);
@@ -2772,10 +2901,11 @@ impl Bridge {
             st.last_edit_ms = None;
             st.status_id.take()
         };
-        for piece in split_text(text.trim(), MAX_TEXT) {
-            if let Err(e) = self.send(chat, &piece, false).await {
-                eprintln!("telegram: answer failed: {}", e.description);
-            }
+        if let Err(e) = self
+            .send_text(chat, text.trim(), json!({ "disable_notification": false }))
+            .await
+        {
+            eprintln!("telegram: answer failed: {}", e.description);
         }
         if let Some(mid) = status {
             if let Err(e) = self
@@ -2801,10 +2931,11 @@ impl Bridge {
         let Some(chat) = self.reply_chat() else {
             return;
         };
-        for piece in split_text(text.trim(), MAX_TEXT) {
-            if let Err(e) = self.send(chat, &piece, false).await {
-                eprintln!("telegram: alert failed: {}", e.description);
-            }
+        if let Err(e) = self
+            .send_text(chat, text.trim(), json!({ "disable_notification": false }))
+            .await
+        {
+            eprintln!("telegram: alert failed: {}", e.description);
         }
     }
 
@@ -2861,9 +2992,11 @@ impl Bridge {
                     .to_owned(),
             );
         };
-        // The caption rides along only when there is one, cut to Telegram's own length; an
-        // unknown type travels as a plain stream of bytes and lets Telegram read the content.
-        let caption = cut(caption.trim(), MAX_CAPTION);
+        // The caption rides along only when there is one, cut to Telegram's own
+        // length; an unknown type travels as a plain stream of bytes and lets
+        // Telegram read the content. A caption carries no parse mode, so it gets
+        // the bare text.
+        let caption = cut(&render(caption.trim()).plain, MAX_CAPTION);
         let mime = {
             let m = media_type.trim();
             if m.is_empty() {
@@ -2918,14 +3051,9 @@ impl Bridge {
             .enumerate()
             .map(|(i, o)| json!([{ "text": o, "callback_data": format!("a:{id}:{i}") }]))
             .collect();
-        let r = self
-            .api
-            .call(
-                "sendMessage",
-                json!({ "chat_id": chat, "text": text, "disable_notification": false,
-                        "reply_markup": { "inline_keyboard": rows } }),
-            )
-            .await;
+        let extra = json!({ "disable_notification": false,
+                            "reply_markup": { "inline_keyboard": rows } });
+        let r = self.send_text(chat, &text, extra).await;
         match r.map(|v| v.get("message_id").and_then(Value::as_i64)) {
             Ok(Some(message_id)) => {
                 let mut st = self.st();
@@ -2962,9 +3090,10 @@ impl Bridge {
 
     /// Edit an ask's message to `text`. An edit that carries no keyboard removes the buttons.
     async fn edit_closed(&self, ask: &Ask, text: &str) {
-        let body = json!({ "chat_id": ask.chat, "message_id": ask.message_id,
-                           "text": cut(text, MAX_TEXT) });
-        if let Err(e) = self.api.call("editMessageText", body).await {
+        if let Err(e) = self
+            .edit_text(ask.chat, ask.message_id, &cut(text, MAX_TEXT))
+            .await
+        {
             eprintln!("telegram: closing an ask failed: {}", e.description);
         }
     }
@@ -3325,6 +3454,8 @@ pub struct Telegram {
     /// The groups the hub lists, and their queues (see `tggroups.rs`). Empty: every group
     /// message is dropped.
     groups: Arc<Groups>,
+    /// How this bot's own messages (the link answer) are rendered for Telegram.
+    format: Format,
 }
 
 /// Everything a new bridge needs, kept so the bot can grow.
@@ -3347,6 +3478,10 @@ impl Telegram {
         receive: Receive,
         bridges: Vec<(i64, Arc<Bridge>)>,
     ) -> Self {
+        let format = bridges
+            .first()
+            .map(|(_, b)| b.format)
+            .unwrap_or_default();
         Telegram {
             api,
             receive,
@@ -3355,11 +3490,13 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(Groups::none()),
+            format,
         }
     }
 
     /// The bot for one bridge alone (person id 0): a hub with no household, and tests.
     pub fn single(bridge: Arc<Bridge>) -> Self {
+        let format = bridge.format;
         Telegram {
             api: bridge.api.clone(),
             receive: bridge.receive,
@@ -3368,6 +3505,7 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(Groups::none()),
+            format,
         }
     }
 
@@ -3401,7 +3539,8 @@ impl Telegram {
                 route,
             ));
         }
-        let listed = Groups::new(listed, cfg.queue_lifetime, cfg.queue_max);
+        let listed = Groups::new(listed, cfg.group_queue_lifetime, cfg.group_queue_max)
+            .with_format(cfg.format);
         if !listed.is_empty() {
             eprintln!("telegram: groups on: {}", listed.names().join(", "));
         }
@@ -3448,6 +3587,7 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(listed),
+            format: cfg.format,
         })
     }
 
@@ -3802,14 +3942,9 @@ impl Telegram {
     }
 
     async fn reply_link(&self, chat: i64, text: &str) {
-        if let Err(e) = self
-            .api
-            .call(
-                "sendMessage",
-                json!({ "chat_id": chat, "text": text, "disable_notification": false }),
-            )
-            .await
-        {
+        let rendered = render(text);
+        let extra = json!({ "disable_notification": false });
+        if let Err(e) = send_piece(&*self.api, self.format, chat, &rendered, &extra).await {
             eprintln!("telegram: the link answer failed: {}", e.description);
         }
     }
@@ -4222,6 +4357,7 @@ mod tests {
             receive: Receive::Poll,
             stt: None,
             groups: vec![],
+            ..Default::default()
         }
     }
 

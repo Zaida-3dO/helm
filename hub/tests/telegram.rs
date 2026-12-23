@@ -15,12 +15,13 @@ use helm_hub::server::{router, AppState};
 use helm_hub::store::Store;
 use helm_hub::stt::{SttError, SttFailure, SttFuture, SttHealed, SttHealth};
 use helm_hub::telegram::{
-    now_ms, parse_allowed, parse_receive, size_text, ApiError, ApiFuture, Bridge, Files, Handled,
-    HttpFiles, HttpVoice, Receive, SttConfig, Telegram, TelegramApi, TelegramConfig, Voice,
-    VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED, JOIN_LIMIT, JOIN_WINDOW, LONG_PART, MAX_JOINED,
-    POLL_SECONDS, QUEUED, STILL_TRANSCRIBING, STT_DOWN, STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT,
-    TAP_STALE, TEXT_ONLY, VOICE_OFF,
+    now_ms, parse_allowed, parse_bounded, parse_format, parse_receive, size_text, ApiError,
+    ApiFuture, Bridge, Files, Handled, HttpFiles, HttpVoice, Receive, SttConfig, Telegram,
+    TelegramApi, TelegramConfig, Voice, VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED, JOIN_LIMIT,
+    JOIN_WINDOW, LONG_PART, MAX_JOINED, POLL_SECONDS, QUEUED, STILL_TRANSCRIBING, STT_DOWN,
+    STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT, TAP_STALE, TEXT_ONLY, VOICE_OFF,
 };
+use helm_hub::tgformat::Format;
 use helm_hub::tggroups::{
     mentioned, parse_groups, BotIdentity, GroupConfig, Groups, NOT_LISTED, NOT_YOURS, TOO_MANY,
 };
@@ -49,6 +50,9 @@ struct FakeApi {
     calls: Mutex<Vec<(String, Value)>>,
     next_id: Mutex<i64>,
     fail_edits: Mutex<bool>,
+    /// When set, a `sendMessage` that carries `parse_mode` is refused as unparseable, the way
+    /// the Bot API refuses bad markup; the plain resend (no parse mode) still goes through.
+    fail_parses: Mutex<bool>,
 }
 
 impl FakeApi {
@@ -82,6 +86,14 @@ impl TelegramApi for FakeApi {
             .unwrap()
             .push((method.to_owned(), body.clone()));
         let result = match method {
+            "sendMessage"
+                if *self.fail_parses.lock().unwrap() && body.get("parse_mode").is_some() =>
+            {
+                Err(ApiError {
+                    code: Some(400),
+                    description: "Bad Request: can't parse entities: unsupported start tag".into(),
+                })
+            }
             "sendMessage" => {
                 let mut id = self.next_id.lock().unwrap();
                 *id += 1;
@@ -214,6 +226,7 @@ fn cfg() -> TelegramConfig {
         receive: Receive::Poll,
         stt: None,
         groups: vec![],
+        ..Default::default()
     }
 }
 
@@ -399,6 +412,18 @@ fn the_bot_is_off_without_a_token_or_an_allow_list() {
     assert!(parse_allowed("@owner").is_err());
     assert!(parse_allowed("-5").is_err());
     assert!(parse_allowed("").unwrap().is_empty());
+    // HUB_TELEGRAM_FORMAT: html is the default, plain is the rollback, anything else refused.
+    assert_eq!(parse_format(None).unwrap(), Format::Html);
+    assert_eq!(parse_format(Some(" html ")).unwrap(), Format::Html);
+    assert_eq!(parse_format(Some("plain")).unwrap(), Format::Plain);
+    assert!(parse_format(Some("markdown")).is_err());
+    // The queue bounds: unset takes the default, in range is kept, out of range refused.
+    assert_eq!(parse_bounded(None, 1000, 50, "X").unwrap(), 50);
+    assert_eq!(parse_bounded(Some(" 7 "), 1000, 50, "X").unwrap(), 7);
+    assert_eq!(parse_bounded(Some("1000"), 1000, 50, "X").unwrap(), 1000);
+    assert!(parse_bounded(Some("0"), 1000, 50, "X").is_err());
+    assert!(parse_bounded(Some("1001"), 1000, 50, "X").is_err());
+    assert!(parse_bounded(Some("many"), 1000, 50, "X").is_err());
 }
 
 #[tokio::test]
@@ -836,6 +861,26 @@ async fn a_long_answer_is_split_on_character_boundaries() {
     assert_eq!(texts.len(), 2);
     assert_eq!(texts[0].chars().count(), 4000);
     assert_eq!(texts[1].chars().count(), 500);
+}
+
+#[tokio::test]
+async fn markup_the_bot_api_refuses_is_sent_once_more_as_plain_text() {
+    let e = env();
+    *e.api.fail_parses.lock().unwrap() = true;
+    e.bridge.on_final("**bold**").await;
+    let sends: Vec<_> = e
+        .api
+        .calls()
+        .into_iter()
+        .filter(|(m, _)| m == "sendMessage")
+        .collect();
+    assert_eq!(sends.len(), 2, "{:?}", e.api.calls());
+    // The first attempt carries the markup with a parse mode; the Bot API refuses it.
+    assert_eq!(sends[0].1["text"], "<b>bold</b>");
+    assert_eq!(sends[0].1["parse_mode"], "HTML");
+    // The resend is the bare text, with no parse mode.
+    assert_eq!(sends[1].1["text"], "bold");
+    assert!(sends[1].1.get("parse_mode").is_none());
 }
 
 #[tokio::test]
@@ -2059,7 +2104,8 @@ async fn approval_buttons_answer_helm_once_and_only_for_the_allowed_user() {
         calls[1],
         (
             "editMessageText".to_owned(),
-            json!({ "chat_id": OWNER, "message_id": mid, "text": "Run the migration?\n\n→ Deny" })
+            json!({ "chat_id": OWNER, "message_id": mid, "text": "Run the migration?\n\n→ Deny",
+                    "parse_mode": "HTML" })
         )
     );
     // The same update again is a duplicate; a fresh tap finds the ask gone.
@@ -2101,7 +2147,7 @@ async fn approval_buttons_answer_helm_once_and_only_for_the_allowed_user() {
         [(
             "editMessageText".to_owned(),
             json!({ "chat_id": OWNER, "message_id": mid2,
-                    "text": "Run the migration?\n\nAllowed in Helm" })
+                    "text": "Run the migration?\n\nAllowed in Helm", "parse_mode": "HTML" })
         )]
     );
     e.api.clear();
@@ -3060,6 +3106,7 @@ fn group_settings_parse_and_mentions_of_the_bot_are_seen() {
         id: BOT_ID,
         username: Some("helm_test_bot".into()),
         first_name: Some("Skipper".into()),
+        reads_all: None,
     };
     let m = |text: &str, entities: Value| json!({ "text": text, "entities": entities });
     let ent = |kind: &str, offset: usize, length: usize| json!({ "type": kind, "offset": offset, "length": length });
@@ -3511,7 +3558,10 @@ async fn the_bot_speaks_in_a_listed_group_only_for_its_person() {
             ask(json!({ "text": "Noted." })),
             (
                 Ok(json!({ "messageId": 900 })),
-                Some(("sendMessage", json!({ "chat_id": GROUP, "text": "Noted." }))),
+                Some((
+                    "sendMessage",
+                    json!({ "chat_id": GROUP, "text": "Noted.", "parse_mode": "HTML" }),
+                )),
             ),
         ),
         (
@@ -3522,7 +3572,7 @@ async fn the_bot_speaks_in_a_listed_group_only_for_its_person() {
                 Ok(json!({ "messageId": 900 })),
                 Some((
                     "sendMessage",
-                    json!({ "chat_id": GROUP, "text": "On it.",
+                    json!({ "chat_id": GROUP, "text": "On it.", "parse_mode": "HTML",
                             "reply_parameters": { "message_id": 41,
                                                   "allow_sending_without_reply": true } }),
                 )),
@@ -3589,7 +3639,10 @@ async fn the_bot_speaks_in_a_listed_group_only_for_its_person() {
             ask(json!({ "text": "fail" })),
             (
                 Err("Bad Request: bot<token> may not post here"),
-                Some(("sendMessage", json!({ "chat_id": GROUP, "text": "fail" }))),
+                Some((
+                    "sendMessage",
+                    json!({ "chat_id": GROUP, "text": "fail", "parse_mode": "HTML" }),
+                )),
             ),
         ),
     ];

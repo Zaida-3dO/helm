@@ -30,6 +30,7 @@ use crate::relay::{Route, Upstream};
 use crate::telegram::{
     cut, file_line, Handled, TelegramApi, MAX_QUOTE, MAX_TEXT, RESEND_AFTER, SEEN_UPDATES,
 };
+use crate::tgformat::{is_parse_error, render, Format};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -111,6 +112,9 @@ pub struct BotIdentity {
     pub id: i64,
     pub username: Option<String>,
     pub first_name: Option<String>,
+    /// Whether the bot's group privacy is off, so it reads every group message and not only the
+    /// ones it is mentioned in (`can_read_all_group_messages`). `None` when `getMe` does not say.
+    pub reads_all: Option<bool>,
 }
 
 impl BotIdentity {
@@ -126,6 +130,7 @@ impl BotIdentity {
             id: me.get("id").and_then(Value::as_i64)?,
             username: text("username"),
             first_name: text("first_name"),
+            reads_all: me.get("can_read_all_group_messages").and_then(Value::as_bool),
         })
     }
 }
@@ -378,6 +383,8 @@ pub struct Groups {
     groups: Vec<Group>,
     lifetime_ms: i64,
     queue_max: usize,
+    /// How a text is rendered before it is sent into a group (`HUB_TELEGRAM_FORMAT`).
+    format: Format,
     identity: Mutex<Option<BotIdentity>>,
     /// When `getMe` was last tried for the identity.
     identify_tried: Mutex<Option<i64>>,
@@ -400,6 +407,7 @@ impl Groups {
                 .collect(),
             lifetime_ms: lifetime.as_millis() as i64,
             queue_max: max.max(1),
+            format: Format::default(),
             identity: Mutex::new(None),
             identify_tried: Mutex::new(None),
             seen: Mutex::new(VecDeque::new()),
@@ -409,6 +417,12 @@ impl Groups {
     /// No groups: every group message is dropped.
     pub fn none() -> Self {
         Self::new(Vec::new(), Duration::ZERO, 1)
+    }
+
+    /// How texts are rendered before they are sent into a group.
+    pub fn with_format(mut self, format: Format) -> Self {
+        self.format = format;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -447,6 +461,14 @@ impl Groups {
             .await
             .map_err(|e| e.description)?;
         let bot = BotIdentity::from_get_me(&me).ok_or("getMe did not say who the bot is")?;
+        match bot.reads_all {
+            Some(true) => eprintln!("telegram: the bot reads every group message: yes"),
+            Some(false) => eprintln!(
+                "telegram: the bot reads every group message: no — turn group privacy off in \
+                 BotFather, or untagged group messages never arrive"
+            ),
+            None => {}
+        }
         self.set_identity(bot);
         Ok(())
     }
@@ -593,6 +615,8 @@ impl Groups {
             _ => return refused(NOT_YOURS),
         }
         let chat = group.cfg.id;
+        // The bare text to resend with if the Bot API refuses the markup as unparseable.
+        let mut parse_fallback: Option<String> = None;
         let (method, body) = match op.as_str() {
             "send" => {
                 let text = text.as_deref().unwrap_or("");
@@ -604,7 +628,16 @@ impl Groups {
                         "The message is longer than {MAX_TEXT} characters, so nothing was sent."
                     ));
                 }
-                let mut body = json!({ "chat_id": chat, "text": text });
+                let rendered = render(text);
+                let mut body = json!({ "chat_id": chat });
+                match self.format {
+                    Format::Plain => body["text"] = json!(rendered.plain),
+                    Format::Html => {
+                        body["text"] = json!(rendered.html);
+                        body["parse_mode"] = json!("HTML");
+                        parse_fallback = Some(rendered.plain);
+                    }
+                }
                 match reply_to {
                     None => {}
                     Some(n) if *n > 0 => {
@@ -655,7 +688,20 @@ impl Groups {
             }
             st.calls.push_back(now);
         }
-        match api.call(method, body).await {
+        let mut result = api.call(method, body.clone()).await;
+        // If the Bot API refused the markup as unparseable, resend it once as the bare text,
+        // with no parse mode.
+        if matches!(&result, Err(e) if is_parse_error(&e.description)) {
+            if let Some(plain) = &parse_fallback {
+                let mut retry = body;
+                retry["text"] = json!(plain);
+                if let Some(obj) = retry.as_object_mut() {
+                    obj.remove("parse_mode");
+                }
+                result = api.call("sendMessage", retry).await;
+            }
+        }
+        match result {
             Ok(r) if method == "sendMessage" => json!({
                 "type": "tg_group_result", "id": id, "ok": true,
                 "messageId": r.get("message_id").and_then(Value::as_i64),

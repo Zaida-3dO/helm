@@ -29,6 +29,7 @@ use crate::server::AppState;
 use crate::stt::SttHealth;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
@@ -82,6 +83,9 @@ pub struct Lines {
     launchers: Arc<Launchers>,
     /// The hub-wide cap on file uploads in flight ([`MAX_FILE_UPLOADS`]).
     file_uploads: Arc<tokio::sync::Semaphore>,
+    /// Whether the hub renders Telegram text as HTML, put in every line's `welcome`. Set once at
+    /// startup, before any line connects ([`Lines::set_html`]).
+    html: AtomicBool,
 }
 
 impl Lines {
@@ -142,9 +146,19 @@ impl Lines {
                 state: Mutex::new(None),
                 sticky: Mutex::new(HashMap::new()),
                 file_uploads: Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS)),
+                html: AtomicBool::new(false),
             },
             rx,
         )
+    }
+
+    /// Whether the hub renders Telegram text as HTML, so every line's `welcome` announces `html`.
+    /// Called once at startup, before any machine connects; lines made afterwards take it too.
+    pub fn set_html(&self, html: bool) {
+        self.html.store(html, Ordering::SeqCst);
+        for slot in self.lock().values() {
+            slot.line.set_html(html);
+        }
     }
 
     /// Let the lines reach the hub's state (the knowledge store). Called once by the router.
@@ -231,6 +245,7 @@ impl Lines {
         }
         let (line, mut rx) = Line::in_namespace(client.id as u64);
         let line = Arc::new(line);
+        line.set_html(self.html.load(Ordering::SeqCst));
         let weak = Arc::downgrade(self);
         let client_id = client.id;
         line.on_change(move |up| {

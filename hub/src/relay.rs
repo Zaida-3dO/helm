@@ -100,7 +100,7 @@ use crate::voice::{
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -550,9 +550,23 @@ pub struct Line {
     on_change: Mutex<Option<StateHook>>,
     /// Woken when a line comes up (the Telegram queue flushes on it).
     pub up: tokio::sync::Notify,
+    /// Whether the hub renders Telegram text as HTML, so the welcome announces `html`.
+    html: AtomicBool,
 }
 
 type StateHook = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
+
+/// The features this line announces on welcome: the index's own, plus `html` when the hub
+/// renders Telegram text as HTML (a bot is configured and `HUB_TELEGRAM_FORMAT` is `html`).
+/// `crate::index::FEATURES` itself is left alone: the index answers with it too, and `html` is
+/// not an index feature.
+pub fn welcome_features(html: bool) -> Vec<&'static str> {
+    let mut features = crate::index::FEATURES.to_vec();
+    if html {
+        features.push("html");
+    }
+    features
+}
 
 impl Line {
     /// The line, plus the receiver for what Helm sends that is not a call result.
@@ -574,9 +588,16 @@ impl Line {
                 upstream,
                 on_change: Mutex::new(None),
                 up: tokio::sync::Notify::new(),
+                html: AtomicBool::new(false),
             },
             rx,
         )
+    }
+
+    /// Whether the hub renders Telegram text as HTML; set once at startup, before any line
+    /// attaches. The welcome frame announces `html` when it is `true`.
+    pub fn set_html(&self, html: bool) {
+        self.html.store(html, Ordering::SeqCst);
     }
 
     /// Call `hook` with `true` after a connection attaches and `false` after the current one
@@ -667,7 +688,7 @@ impl Line {
         let mut welcome = json!({
             "type": "welcome",
             "version": PROTOCOL_VERSION,
-            "features": crate::index::FEATURES,
+            "features": welcome_features(self.html.load(Ordering::SeqCst)),
         });
         if let (Some(w), Some(extra)) = (welcome.as_object_mut(), who.as_object()) {
             for (k, v) in extra {

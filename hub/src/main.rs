@@ -14,6 +14,7 @@ use helm_hub::stt::{self, Stt, SttHealth};
 use helm_hub::telegram::{
     now_ms, Bridge, HttpApi, HttpFiles, HttpVoice, Receive, Telegram, TelegramApi, TelegramConfig,
 };
+use helm_hub::tgformat::Format;
 use helm_hub::voice::{VoiceBridge, VoiceConfig};
 use helm_hub::wake::Wake;
 use std::net::SocketAddr;
@@ -66,6 +67,14 @@ ENVIRONMENT:
   HUB_TELEGRAM_API            Bot API base (default the public API; a fake in tests)
   HUB_TELEGRAM_QUEUE_MINUTES  how long an offline message waits (default 120)
   HUB_TELEGRAM_QUEUE_MAX      how many offline messages wait (default 50)
+  HUB_TELEGRAM_FORMAT         html (default): the bot's messages carry Telegram's HTML
+                              markup; plain: the markup is stripped and the text sent bare
+  HUB_TELEGRAM_GROUP_QUEUE_MINUTES
+                              how long a group's messages wait, on their own queue
+                              (1-10080; unset: HUB_TELEGRAM_QUEUE_MINUTES)
+  HUB_TELEGRAM_GROUP_QUEUE_MAX
+                              how many of a group's messages wait (1-1000; unset:
+                              HUB_TELEGRAM_QUEUE_MAX)
   HUB_TELEGRAM_RECEIVE        poll (default): the hub polls the bot's updates;
                               off: another service that already runs the bot posts
                               them to /telegram/update with a telegram-scope token
@@ -541,6 +550,9 @@ fn serve() -> ExitCode {
             }
         }
     };
+    // The bot's messages carry Telegram's HTML when it runs in html mode, so every line's
+    // welcome announces `html`. Set before any machine connects.
+    lines.set_html(telegram.is_some() && telegram_cfg.format == Format::Html);
     let clients: Vec<String> = registry
         .lock()
         .map(|r| r.clients().unwrap_or_default())
