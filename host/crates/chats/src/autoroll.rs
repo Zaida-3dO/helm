@@ -2,10 +2,10 @@
 //!
 //! At the end of a turn the chat's real context size (the figure the context line and the
 //! large-chat bar show, [`crate::turn_usage::context_reported_at`]) is compared with the
-//! line. The line is the `rolloverTokens` setting or, when the chat's window is known, the smaller
-//! of that and a share of the window ([`line`]): a chat has to roll over before the model's own
-//! automatic compaction, which would otherwise summarise it first. The roll over then runs through the same flow as the button and
-//! `app_roll_over`, hand-off included ([`crate::rollover::on_turn_end`] starts it); this module
+//! line. The line is the `rolloverTokens` setting or, for a local chat, the smaller of that and a
+//! share of its window ([`line`]): a local chat has to roll over before Claude Code's own
+//! automatic compaction, which would otherwise summarise it first. The roll over then runs through
+//! the same flow as the button and `app_roll_over`, hand-off included ([`crate::rollover::on_turn_end`] starts it); this module
 //! only decides whether it should, and words the note the person is given.
 //!
 //! The chat is left alone when the setting is 0, when it is a side chat, archived or not idle,
@@ -20,13 +20,11 @@ use crate::runtime::Shared;
 use helm_core::prefs::ROLLOVER_TOKENS;
 use rusqlite::{OptionalExtension, Transaction};
 
-/// A chat's context window, as far as Helm knows it.
+/// A local chat's context window: the figure its model server reported. Claude Code's own
+/// compaction fires inside it (see [`COMPACT_RESERVE`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     pub tokens: u64,
-    /// The chat runs on a local model server: the window is the figure the server reported, and
-    /// Claude Code's own compaction fires inside it (see [`COMPACT_RESERVE`]).
-    pub local: bool,
 }
 
 /// What Claude Code keeps free before it compacts a chat by itself: its 20,000-token output
@@ -46,32 +44,21 @@ const LOCAL_SHARE_PERCENT: u64 = 75;
 /// 32,536), so the line is also capped at this share of that point.
 const COMPACT_MARGIN_PERCENT: u64 = 90;
 
-/// The share of a Claude window a chat may fill before it rolls over.
-const CLAUDE_SHARE_PERCENT: u64 = 90;
-
-/// The context size at which a chat rolls over: the setting, or less when the window is known
-/// ([`Window`]). A local chat's line stays under Claude Code's own compaction point so the chat
-/// rolls over instead of being summarised; a Claude chat's is 90% of its window. A Claude window
-/// is Helm's working figure ([`crate::turn_usage::claude_window`]), so a reading that is already
-/// past it shows the figure was too small and only the setting applies. `setting` must be above 0.
-pub(crate) fn line(setting: u64, window: Option<Window>, reading: u64) -> u64 {
-    let share = match window {
-        Some(w) if w.local => {
-            let compacts_at = w.tokens.saturating_sub(COMPACT_RESERVE);
-            Some(
-                (w.tokens * LOCAL_SHARE_PERCENT / 100)
-                    .min(compacts_at * COMPACT_MARGIN_PERCENT / 100),
-            )
-        }
-        Some(w) if reading <= w.tokens => Some(w.tokens * CLAUDE_SHARE_PERCENT / 100),
-        _ => None,
-    };
-    share.map_or(setting, |s| setting.min(s.max(1)))
+/// The context size at which a chat rolls over: the setting, or less for a local chat, whose
+/// `window` is known ([`Window`]). A local chat's line stays under Claude Code's own compaction
+/// point so the chat rolls over instead of being summarised. A Claude chat has no window here:
+/// its window figure is only a guess, so it rolls over at the setting alone. `setting` must be
+/// above 0.
+pub(crate) fn line(setting: u64, window: Option<Window>) -> u64 {
+    let Some(w) = window else { return setting };
+    let compacts_at = w.tokens.saturating_sub(COMPACT_RESERVE);
+    let share =
+        (w.tokens * LOCAL_SHARE_PERCENT / 100).min(compacts_at * COMPACT_MARGIN_PERCENT / 100);
+    setting.min(share.max(1))
 }
 
-/// The window of a chat's model: a local model's is the figure its server last reported (the
-/// one the context line is measured against), a Claude model's Helm's working figure. `None`
-/// when a local server does not say.
+/// The window of a local chat's model: the figure its server last reported (the one the context
+/// line is measured against). `None` for a Claude chat, and when a local server does not say.
 pub(crate) fn window_of(sh: &Shared, chat_id: &str) -> Option<Window> {
     let (model_id, provider): (String, Option<String>) = sh
         .db
@@ -86,12 +73,7 @@ pub(crate) fn window_of(sh: &Shared, chat_id: &str) -> Option<Window> {
             )
         })
         .ok()?;
-    if provider.is_none() {
-        return Some(Window {
-            tokens: crate::turn_usage::claude_window(&model_id),
-            local: false,
-        });
-    }
+    provider.as_ref()?;
     let tokens = sh
         .local
         .get()?
@@ -99,10 +81,7 @@ pub(crate) fn window_of(sh: &Shared, chat_id: &str) -> Option<Window> {
         .into_iter()
         .find(|m| m.id == model_id)?
         .context_tokens?;
-    Some(Window {
-        tokens,
-        local: true,
-    })
+    Some(Window { tokens })
 }
 
 /// The context size the chat has reached, when it is over the line ([`line`], for the chat's
@@ -136,7 +115,7 @@ pub(crate) fn over_the_line(
     }
     Ok(crate::turn_usage::context_reported_at(tx, chat_id)
         .map(|(n, _)| n)
-        .filter(|n| *n >= line(threshold as u64, window, *n)))
+        .filter(|n| *n >= line(threshold as u64, window)))
 }
 
 /// The line the old chat gets when Helm starts the roll over by itself.
@@ -151,46 +130,29 @@ pub(crate) fn note(tokens: u64) -> String {
 mod tests {
     use super::*;
 
-    /// Where the line falls: the setting alone with no window, the smaller of the setting and a
-    /// share of the window otherwise; a local line sits under Claude Code's compaction point.
+    /// Where the line falls: the setting alone with no window (every Claude chat), the smaller
+    /// of the setting and a share of the window for a local chat, under Claude Code's compaction
+    /// point.
     #[test]
-    fn the_line_is_the_setting_or_a_share_of_the_window() {
-        let local = |tokens| {
-            Some(Window {
-                tokens,
-                local: true,
-            })
-        };
-        let claude = |tokens| {
-            Some(Window {
-                tokens,
-                local: false,
-            })
-        };
-        // (setting, window, reading, the line)
+    fn the_line_is_the_setting_or_a_share_of_a_local_window() {
+        let local = |tokens| Some(Window { tokens });
+        // (setting, window, the line)
         let table = [
-            // No window known: the setting.
-            (300_000, None, 100_000, 300_000),
+            // No window (a Claude chat, or a server that does not say): the setting.
+            (300_000, None, 300_000),
             // A local 262,144 window: 75% (196,608), under the 229,144 compaction point.
-            (300_000, local(262_144), 100_000, 196_608),
+            (300_000, local(262_144), 196_608),
             // A setting below the share wins.
-            (150_000, local(262_144), 100_000, 150_000),
+            (150_000, local(262_144), 150_000),
             // A small local window: the share would pass its compaction point (32,536), so the
             // line is 90% of that point.
-            (300_000, local(65_536), 20_000, 29_282),
-            // A Claude 1M window: 90% is 900,000, the 300,000 setting is lower.
-            (300_000, claude(1_000_000), 230_000, 300_000),
-            (950_000, claude(1_000_000), 230_000, 900_000),
-            // A Claude 200k window: 90% is 180,000.
-            (300_000, claude(200_000), 100_000, 180_000),
-            // A reading past the guessed Claude window: the guess was too small, setting only.
-            (300_000, claude(200_000), 230_000, 300_000),
+            (300_000, local(65_536), 29_282),
         ];
-        for (setting, window, reading, want) in table {
+        for (setting, window, want) in table {
             assert_eq!(
-                line(setting, window, reading),
+                line(setting, window),
                 want,
-                "setting {setting}, window {window:?}, reading {reading}"
+                "setting {setting}, window {window:?}"
             );
         }
     }

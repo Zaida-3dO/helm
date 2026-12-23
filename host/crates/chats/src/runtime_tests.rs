@@ -8533,8 +8533,8 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
 /// context below it, no usage recorded, a side chat, an archived chat, a busy chat, a message
 /// on its way, a successor that has not worked on its own — and the rows that fire. The asked-again case rides the in-flight guard in the firing row: the
 /// roll over it starts is still running when its turn ends. The window rows: a local chat's line
-/// is a share of its server's window (65,536 tokens here, so 29,282), a Claude chat's 90% of its
-/// own, whatever the setting says.
+/// is a share of its server's window (65,536 tokens here, so 29,282); a Claude chat's is the
+/// setting alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
     let h = harness();
@@ -8626,19 +8626,13 @@ async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
             false,
         ),
         (
-            "a Claude chat past 90% of its window",
-            300_000,
-            190_000,
-            "",
-            true,
-        ),
-        (
-            "a Claude chat with a million-token window",
+            "a Claude chat under the setting, past its guessed window",
             300_000,
             230_000,
-            "UPDATE chats SET model = 'claude-fable-5.5[1m]' WHERE id = '{c}';",
+            "",
             false,
         ),
+        ("a Claude chat past the setting", 300_000, 310_000, "", true),
         (
             "a successor that has worked",
             100,
