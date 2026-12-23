@@ -51,8 +51,9 @@ test('the chats source passes the filters and the current project, and labels ti
   const { api, calls } = fakeApi({
     chat_search: () => ({
       hits: [
-        { chatId: 'c1', title: 'Plans', project: 'app', messageId: '7', snippet: 'a plan', titleOnly: false },
-        { chatId: 'c2', title: '', project: 'app', messageId: null, snippet: '', titleOnly: true },
+        { chatId: 'c1', title: 'Plans', project: 'app', messageId: '7', snippet: 'a plan', titleOnly: false, device: null },
+        { chatId: 'c2', title: '', project: 'app', messageId: null, snippet: '', titleOnly: true, device: null },
+        { chatId: 'r1', title: 'Plan the shop', project: 'shop', messageId: null, snippet: '', titleOnly: true, device: 'Desk PC' },
       ],
     }),
   });
@@ -64,9 +65,11 @@ test('the chats source passes the filters and the current project, and labels ti
   });
   const rows = await src.run('plan', new AbortController().signal);
   assert.deepEqual(calls[0]!.args, { query: 'plan', projectId: 'p9', archived: true, currentProjectId: 'p1' });
-  assert.deepEqual(rows.map((r) => [r.id, r.title, r.tag]), [
-    ['chats:c1:7', 'Plans', undefined],
-    ['chats:c2:title', 'Untitled chat', 'title'],
+  assert.deepEqual(rows.map((r) => [r.id, r.title, r.subtitle, r.tag]), [
+    ['chats:c1:7', 'Plans', 'app', undefined],
+    ['chats:c2:title', 'Untitled chat', 'app', 'title'],
+    // A chat on another PC names the PC beside its project.
+    ['chats:r1:title', 'Plan the shop', 'shop · on Desk PC', 'title'],
   ]);
   rows[0]!.open();
   assert.deepEqual(opened, ['c1:7']);
@@ -91,6 +94,23 @@ test('the files source searches the chat folder through quick_open and opens an 
   assert.deepEqual(rows.map((r) => [r.title, r.subtitle, r.tag]), [['main.ts', 'src', undefined], ['README.md', undefined, undefined], ['ui', 'src', 'folder']]);
   rows[0]!.open();
   assert.deepEqual(opened, ['C:/work/app/src/main.ts']);
+});
+
+test('file matches are no looser than chat matches: scattered letters show only when nothing holds the words', async () => {
+  const item = (label: string) => ({ path: `C:/work/app/${label}`, label, kind: 'file', score: 1 });
+  let items = [item('src/naming.ts'), item('src/MemindexSettingsChanges.ts'), item('lib/Timing.rs')];
+  const { api } = fakeApi({ quick_open: () => ({ mode: 'files', partial: false, items }) });
+  const src = filesSource({ api, chatId: () => 'c1', cwd: () => 'C:/work/app', openFile: () => undefined });
+  for (const [query, labels, want] of [
+    ['ming', ['src/naming.ts', 'src/MemindexSettingsChanges.ts', 'lib/Timing.rs'], ['naming.ts', 'Timing.rs']],
+    ['MING', ['src/naming.ts', 'lib/Timing.rs'], ['naming.ts', 'Timing.rs']],
+    ['mnx', ['src/MemindexSettingsChanges.ts'], ['MemindexSettingsChanges.ts']],
+    ['src set', ['src/naming.ts', 'src/MemindexSettingsChanges.ts'], ['MemindexSettingsChanges.ts']],
+  ] as const) {
+    items = labels.map(item);
+    const rows = await src.run(query, new AbortController().signal);
+    assert.deepEqual(rows.map((r) => r.title), want, query);
+  }
 });
 
 test('the Claude Code source searches the records and opens the viewer on the hit', async () => {

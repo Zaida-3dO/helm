@@ -222,6 +222,7 @@ function fakeSearch(query: string, call: (op: string, args?: Record<string, unkn
       messageId: row ? String(row.id) : null,
       snippet: row ? row.text.slice(0, 160) : '',
       titleOnly: !row,
+      device: null,
     };
     if (c.title.toLowerCase().includes(q)) titleHits.push(hit);
     else if (row) textHits.push(hit);

@@ -28,7 +28,8 @@ export function chatsSource(d: ChatsDeps): SearchSource {
         (h): Row => ({
           id: rowId('chats', `${h.chatId}:${h.messageId ?? 'title'}`),
           title: h.title || 'Untitled chat',
-          subtitle: h.project,
+          // A chat on another PC of the household says which one.
+          subtitle: [h.project, h.device ? `on ${h.device}` : ''].filter(Boolean).join(' · ') || undefined,
           snippet: h.snippet || undefined,
           tag: h.titleOnly ? 'title' : undefined,
           open: () => d.open(h),
@@ -76,6 +77,21 @@ export interface FilesDeps {
   openFile: (absolutePath: string) => void;
 }
 
+/**
+ * File-search answers held no looser than chats are: when some paths hold every typed word as
+ * written (ignoring case), only those show, so "ming" lists `naming.ts` but not a name whose
+ * letters merely appear in order (`MemindexSettings.ts`). With no such path the loose matches
+ * show, best first, rather than nothing.
+ */
+export function closestFiles<T extends { label: string; path: string }>(items: T[], query: string): T[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const close = items.filter((h) => {
+    const p = (h.label || h.path).toLowerCase();
+    return words.every((w) => p.includes(w));
+  });
+  return close.length > 0 ? close : items;
+}
+
 export function filesSource(d: FilesDeps): SearchSource {
   return {
     id: 'files',
@@ -87,7 +103,8 @@ export function filesSource(d: FilesDeps): SearchSource {
       if (!chatId || !cwd) return [];
       const res = await d.api<QuickResult>('quick_open', { chatId, query });
       if (signal.aborted) return [];
-      return res.items.map((h): Row => {
+      const items = res.mode === 'files' ? closestFiles(res.items, query) : res.items;
+      return items.map((h): Row => {
         const abs = absolutePath(cwd, h.path);
         // In file-search mode the label is the path inside the folder; in path mode it is just the name.
         const shown = res.mode === 'files' ? h.label || h.path : h.path;
