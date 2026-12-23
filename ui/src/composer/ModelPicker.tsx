@@ -1,23 +1,28 @@
-// The unified model and effort picker: one compact trigger
-// reading "Model · Effort", a searchable list of models and an effort row in its footer. Up/Down
-// move through the models, Left/Right step the effort, Enter commits both; a click on a model or
-// an effort stop commits it at once. Ctrl+Shift+M opens it.
-// A change applies from the next turn (the host acknowledges within 10 s); a failed save shows an
-// error beside the trigger.
+// The unified model and effort picker: one compact trigger reading "Model · Effort", a searchable
+// list of models and an effort row in its footer. Up/Down move through the models, Left/Right step
+// the effort, Enter commits both; a click on a model or an effort stop commits it at once.
+// Ctrl+Shift+M opens it. A change applies from the next turn (the host acknowledges within 10 s); a
+// failed save shows an error beside the trigger.
 //
-// Built on the kit's shared picker popover, with the effort row in its footer slot. Under it sits
-// a reply-length row (a chat's own length; it applies when the chat's agent next starts) and, in a
-// chat, "Set as default for new chats". Settings → Runtime uses the same picker for the new-chat
-// default, without that last action and with "Claude Code's default" as a model, so nothing else
-// chooses model, effort or reply length.
+// The list reads at a glance: three sections (Claude, Local, Pictures), one row per model with its
+// friendly name (the user's alias or the default short name) and one short status (loaded, starts
+// when you use it, not running, ComfyUI running). Under the list sit only the effort row, one
+// folded "Replies" line (the chat's reply length, which applies when its agent next starts) and,
+// in a chat, "Set as default for new chats"; the local servers' last answer with Check servers and
+// the key list share one small line at the foot. Settings → Runtime uses the same picker for the
+// new-chat default, without that last action, without the image models and with "Claude Code's
+// default" as a model, so nothing else chooses model, effort or reply length.
 //
-// Claude's models come first, then the local models under their own heading, each with its server
-// and context size. A server that did not answer greys its rows. A chat can change its model at
-// any time, between Claude and a local server in either direction: the next turn runs on the new
-// model with the conversation carried over. Where the host says the conversation is larger than
-// the chosen model's window, the error comes with a "Roll over into it" offer: a fresh chat on
-// that model starting from a hand-off summary. A local model has no effort setting, so the same
-// stops are labelled as thinking.
+// A chat can change its text model at any time, between Claude and a local server in either
+// direction: the next turn runs on the new model with the conversation carried over. A switch that
+// loads one local model over another asks first, since the loaded one is unloaded. Where the host
+// says the conversation is larger than the chosen model's window, the error comes with a "Roll over
+// into it" offer: a fresh chat on that model starting from a hand-off summary. A local model has no
+// effort setting, so the same stops are labelled as thinking.
+//
+// An image model makes the chat a picture chat: each message is the picture's prompt, and the chat
+// has no effort, reply length or tools. Only a chat that has not started on a text model can become
+// one (its image rows are greyed with the reason); a picture chat can move to a text model.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatOps } from '../api/ops.ts';
@@ -33,8 +38,7 @@ import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { useBinding } from '../ui/hooks.ts';
 import { IconChevronDown, IconStar } from '../ui/icons.tsx';
 import { PickerPopover, type PickerOption } from '../ui/Picker.tsx';
-import { PicturesLine } from './PicturesLine.tsx';
-import { commitPatch, effortLabel, FALLBACK_EFFORTS, isLocalModel, localHint, modelRows, stepEffort, thinkingLabel, triggerParts, withDefaultRow } from './modelEffort.ts';
+import { commitPatch, effortLabel, FALLBACK_EFFORTS, isLocalModel, isPictureModel, localHint, modelRows, stepEffort, thinkingLabel, triggerParts, unloadsFor, withDefaultRow } from './modelEffort.ts';
 
 let cached: Promise<ModelCatalogue> | null = null;
 
@@ -195,13 +199,17 @@ function ModelEffortPicker({
   // A model change the host refused as too large for the target's window: the id it refused, so
   // the offer can roll the chat over into that model.
   const [tooLarge, setTooLarge] = useState<string | null>(null);
-  const [rollSpec, setRollSpec] = useState<ConfirmSpec | null>(null);
+  // The one question the picker may ask: a roll over, or a switch that unloads another local model.
+  const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
   const working = chat?.status === 'running' || chat?.status === 'starting' || chat?.status === 'stopping';
   const [open, setOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   const [effortDraft, setEffortDraft] = useState('');
+  // The reply-length row and the key list sit folded behind one line each, so the list keeps the room.
+  const [repliesOpen, setRepliesOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -230,27 +238,39 @@ function ModelEffortPicker({
   // is "Claude Code's default".
   const model = source.model ?? (source.allowDefaultModel ? DEFAULT_MODEL : catalogue?.models[0]?.id) ?? '';
   const effort = source.effort ?? catalogue?.defaultEffort ?? 'xhigh';
+  const started = chat?.started ?? false;
   const rows = useMemo(() => {
-    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null);
+    // Only a chat's own picker lists the image models: the new-chat default stays a text model.
+    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null, { pictures: !settingsRow, started });
     return source.allowDefaultModel ? withDefaultRow(listed, DEFAULT_MODEL) : listed;
-  }, [catalogue, model, source.allowDefaultModel]);
+  }, [catalogue, model, source.allowDefaultModel, settingsRow, started]);
   const options: PickerOption<string>[] = useMemo(
-    () => rows.map((r) => ({ value: r.id, title: r.title, text: `${r.title} ${r.id} ${r.detail}`, subtitle: r.detail, disabled: r.disabled, muted: r.opensSettings, group: r.group, hint: r.hint })),
+    () =>
+      rows.map((r) => ({
+        value: r.id,
+        title: r.title,
+        text: `${r.title} ${r.detail} ${r.search}`,
+        subtitle: r.detail || undefined,
+        disabled: r.disabled,
+        muted: !!r.opensSettings,
+        group: r.group,
+        hint: r.hint,
+      })),
     [rows],
   );
   const current = rows.find((r) => r.id === model);
-  // The chat's effort is a thinking level when the model is a local one.
+  // The chat's effort is a thinking level when the model is a local one; a picture chat has none.
   const local = isLocalModel(model);
+  const picture = isPictureModel(model);
   const stopLabel = local ? thinkingLabel : effortLabel;
   // While the app is still checking its runtimes the chip says so, muted, instead of a model name.
-  // The trigger wears the model's own name (the alias when it has one), not the row title, which
-  // may carry the default name alongside it. Before the catalogue has been read, the shared label
-  // store answers, so a local model never shows its raw id.
+  // The trigger wears the model's own name (the alias when it has one). Before the catalogue has
+  // been read, the shared label store answers, so a local model never shows its raw id.
   const labelName = useModelDisplayName(shell.api, shell.bus, source.model, deviceUid ?? null);
-  const parts = loading ? null : triggerParts(current?.name ?? labelName ?? (model || 'Default'), effort, local);
-  const label = parts ? `${parts.name} · ${parts.rest}` : 'Loading…';
+  const parts = loading ? null : triggerParts(current?.name ?? labelName ?? (model || 'Default'), effort, local, picture);
+  const label = parts ? (parts.rest ? `${parts.name} · ${parts.rest}` : parts.name) : 'Loading…';
   // A chat with its own reply length says so after the effort.
-  const shown = !loading && source.verbosityOwn && !settingsRow && source.verbosity ? `${label} · ${verbosityTitle(source.verbosity)}` : label;
+  const shown = !loading && !picture && source.verbosityOwn && !settingsRow && source.verbosity ? `${label} · ${verbosityTitle(source.verbosity)}` : label;
 
   const close = (focus = true) => {
     setOpen(false);
@@ -258,6 +278,8 @@ function ModelEffortPicker({
   };
   const openPicker = () => {
     setEffortDraft(effort);
+    setRepliesOpen(false);
+    setKeysOpen(false);
     setOpen(true);
   };
   const failed = useCallback((e: unknown) => setError(String((e as Error).message ?? e)), []);
@@ -285,22 +307,11 @@ function ModelEffortPicker({
       .finally(() => setChecking(false));
   };
 
-  const commit = (id: string | undefined, chosenEffort = effortDraft) => {
-    const row = rows.find((r) => r.id === id);
-    if (row?.opensSettings) {
-      // A server that is switched off: take the person to where it is turned on, change nothing.
-      close(false);
-      requestPane('localmodels');
-      shell.openDialog(SETTINGS_DIALOG);
-      return;
-    }
-    const next = { model: row && !row.disabled ? row.id : model, effort: chosenEffort || effort };
-    close();
-    const patch = commitPatch({ model, effort }, next);
-    if (!patch) return;
+  /** Hand a change to the host; a refusal shows beside the trigger. */
+  const apply = (patch: { model?: string; effort?: string }) => {
     setError(null);
     setTooLarge(null);
-    source.commit(patch).catch((e: unknown) => {
+    return source.commit(patch).catch((e: unknown) => {
       failed(e);
       // The host measured the conversation against the new model's window and refused: offer
       // the roll over, which starts a fresh chat on that model from a hand-off summary.
@@ -308,12 +319,43 @@ function ModelEffortPicker({
     });
   };
 
+  const commit = (id: string | undefined, chosenEffort = effortDraft) => {
+    const row = rows.find((r) => r.id === id);
+    if (row?.opensSettings) {
+      // A local server or image generation that is switched off: take the person to where it is
+      // turned on, change nothing.
+      close(false);
+      requestPane(row.opensSettings);
+      shell.openDialog(SETTINGS_DIALOG);
+      return;
+    }
+    const target = row && !row.disabled ? row : current;
+    // An image model has no effort: the chat keeps the one it had for when it moves back to text.
+    const next = { model: target?.id ?? model, effort: target?.picture ? effort : chosenEffort || effort };
+    close();
+    const patch = commitPatch({ model, effort }, next);
+    if (!patch) return;
+    // A switch in a chat that loads one local model over another asks first: the loaded one is
+    // unloaded from the graphics card, which other chats on it will feel.
+    const unloads = chat && patch.model ? unloadsFor(catalogue, patch.model) : null;
+    if (unloads) {
+      setConfirm({
+        title: `This will unload ${unloads}`,
+        body: `${target?.name ?? 'The chosen model'} loads in its place on the graphics card. Other chats on ${unloads} wait until it is loaded again.`,
+        confirm: 'Switch',
+        onConfirm: () => void apply(patch),
+      });
+      return;
+    }
+    void apply(patch);
+  };
+
   /** The roll over this chat's too-large refusal points at, confirmed before anything runs. */
   const offerRollOver = () => {
     const target = tooLarge;
     if (!target || !chat) return;
     const name = rows.find((r) => r.id === target)?.title ?? target;
-    setRollSpec({
+    setConfirm({
       title: 'Roll over into this model?',
       body:
         `The conversation is larger than ${name} can take into its window. The agent in “${chat.title || 'Untitled chat'}” ` +
@@ -327,18 +369,19 @@ function ModelEffortPicker({
     });
   };
 
+  const length = source.verbosity ?? 'low';
   return (
     <span
       className="model-picker"
       onKeyDown={(e) => {
         // Left and Right step the effort while the popover is open (its own keys cover the list);
         // with Alt they step the reply length. A key the reply-length control already took is not
-        // taken twice.
-        if (open && !e.defaultPrevented && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        // taken twice. A picture chat has neither.
+        if (open && !picture && !e.defaultPrevented && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
           e.preventDefault();
           const dir = e.key === 'ArrowRight' ? 1 : -1;
           if (e.altKey) {
-            const next = stepEffort(LEVELS, source.verbosity ?? 'low', dir);
+            const next = stepEffort(LEVELS, length, dir);
             if (next !== source.verbosity) setLength(next);
           } else {
             setEffortDraft((x) => stepEffort(efforts, x || effort, dir));
@@ -356,7 +399,7 @@ function ModelEffortPicker({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Model and effort: ${shown}`}
-        title={`${shown} · ${local ? 'Local model' : 'Claude Code'}${shortcut ? ' · Ctrl+Shift+M' : ''}`}
+        title={`${shown} · ${picture ? 'Picture chat' : local ? 'Local model' : 'Claude Code'}${shortcut ? ' · Ctrl+Shift+M' : ''}`}
         data-testid={settingsRow ? 'runtime-model' : 'model-picker'}
         onClick={() => (open ? close() : openPicker())}
         onKeyDown={(e) => {
@@ -369,7 +412,7 @@ function ModelEffortPicker({
         <span className="ui-picker-value">
           {parts && !settingsRow ? parts.name : shown}
           {/* The effort and reply length give way before the model's name does (see composer.css). */}
-          {parts && !settingsRow && <span className="ui-picker-extra">{shown.slice(parts.name.length)}</span>}
+          {parts && !settingsRow && shown.length > parts.name.length && <span className="ui-picker-extra">{shown.slice(parts.name.length)}</span>}
         </span>
         <span className={`ui-picker-chevron${open ? ' open' : ''}`}>
           <IconChevronDown size={12} />
@@ -394,11 +437,12 @@ function ModelEffortPicker({
           {working ? 'Roll over after this turn' : 'Roll over into it'}
         </button>
       )}
-      {rollSpec && <ConfirmDialog spec={rollSpec} onClose={() => setRollSpec(null)} />}
+      {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {open && (
         <PickerPopover
-          // Placed once when it mounts: a list that grows after a check (more rows) must be placed again.
-          key={options.length}
+          // Placed once when it mounts: a list that grows after a check (more rows), or a folded
+          // line that opens, must be placed again.
+          key={`${options.length}-${repliesOpen}-${keysOpen}`}
           anchor={trigger}
           value={model}
           options={options}
@@ -409,76 +453,76 @@ function ModelEffortPicker({
           className="model-picker-pop"
           alignEnd={settingsRow}
           testId="model-picker-pop"
+          hideHints
           onClose={() => close()}
           onPick={(id) => commit(id)}
-          extraHint={
-            <span>
-              ← → {local ? 'thinking' : 'effort'}
-              {!deviceUid && ' · Alt ← → replies'}
-            </span>
-          }
           footer={
             <>
-              {!deviceUid && (
-              <div className="model-picker-local" data-testid="local-check">
-                <span className="model-picker-local-hint" data-testid="local-hint">
-                  {localHint(catalogue, checked, notes)}
-                </span>
-                <button type="button" className="model-picker-link" data-testid="check-servers" disabled={checking} onClick={checkServers}>
-                  {checking ? 'Checking…' : 'Check servers'}
-                </button>
-              </div>
+              {!picture && (
+                <div className="model-picker-effort" data-testid="effort-picker">
+                  <span className="model-picker-caption">{local ? 'Thinking' : 'Effort'}</span>
+                  <span className="model-picker-stops" role="radiogroup" aria-label={local ? 'Thinking' : 'Effort'}>
+                    {efforts.map((x, i) => {
+                      const at = efforts.indexOf(effortDraft || effort);
+                      return (
+                        <button
+                          key={x}
+                          type="button"
+                          role="radio"
+                          aria-checked={i === at}
+                          aria-label={stopLabel(x)}
+                          title={stopLabel(x)}
+                          className={`model-picker-stop${i <= at ? ' lit' : ''}${i === at ? ' on' : ''}`}
+                          onClick={() => commit(model, x)}
+                        >
+                          <span />
+                        </button>
+                      );
+                    })}
+                  </span>
+                  <span className="model-picker-effort-value">{stopLabel(effortDraft || effort)}</span>
+                </div>
               )}
-              <div className="model-picker-effort" data-testid="effort-picker">
-                <span className="model-picker-caption">
-                  {local ? 'Thinking' : 'Effort'} <kbd>←</kbd> <kbd>→</kbd>
-                </span>
-                <span className="model-picker-stops" role="radiogroup" aria-label={local ? 'Thinking' : 'Effort'}>
-                  {efforts.map((x, i) => {
-                    const at = efforts.indexOf(effortDraft || effort);
-                    return (
-                      <button
-                        key={x}
-                        type="button"
-                        role="radio"
-                        aria-checked={i === at}
-                        aria-label={stopLabel(x)}
-                        title={stopLabel(x)}
-                        className={`model-picker-stop${i <= at ? ' lit' : ''}${i === at ? ' on' : ''}`}
-                        onClick={() => commit(model, x)}
-                      >
-                        <span />
-                      </button>
-                    );
-                  })}
-                </span>
-                <span className="model-picker-effort-value">{stopLabel(effortDraft || effort)}</span>
-              </div>
-              <div className="model-picker-verbosity" data-testid="verbosity-picker">
-                <span className="model-picker-caption">Replies</span>
-                <Segmented<string>
-                  label="Reply length"
-                  testId="verbosity-segments"
-                  value={source.verbosity ?? 'low'}
-                  options={VERBOSITY_OPTIONS.map((o) => ({ value: o.value, label: o.title }))}
-                  onChange={setLength}
-                />
-                {source.followDefault && source.verbosityOwn && (
-                  <button
-                    type="button"
-                    className="model-picker-link"
-                    data-testid="verbosity-follow-default"
-                    onClick={() => {
-                      setError(null);
-                      source.followDefault?.().catch(failed);
-                    }}
-                  >
-                    Follow default
+              {/* A picture chat has no agent, so neither a reply length nor a default to save. */}
+              {!picture &&
+                (repliesOpen ? (
+                  <>
+                    <div className="model-picker-verbosity" data-testid="verbosity-picker">
+                      <span className="model-picker-caption">Replies</span>
+                      <Segmented<string>
+                        label="Reply length"
+                        testId="verbosity-segments"
+                        value={length}
+                        options={VERBOSITY_OPTIONS.map((o) => ({ value: o.value, label: o.title }))}
+                        onChange={setLength}
+                      />
+                      {source.followDefault && source.verbosityOwn && (
+                        <button
+                          type="button"
+                          className="model-picker-link"
+                          data-testid="verbosity-follow-default"
+                          onClick={() => {
+                            setError(null);
+                            source.followDefault?.().catch(failed);
+                          }}
+                        >
+                          Follow default
+                        </button>
+                      )}
+                    </div>
+                    {source.verbosityNote && <div className="model-picker-note">{source.verbosityNote}</div>}
+                  </>
+                ) : (
+                  <button type="button" className="model-picker-line" data-testid="verbosity-open" aria-expanded={false} onClick={() => setRepliesOpen(true)}>
+                    <span className="model-picker-caption">Replies</span>
+                    <span className="model-picker-line-value">
+                      {verbosityTitle(length)}
+                      {source.followDefault && source.verbosityOwn ? ' · this chat only' : ''}
+                    </span>
+                    <IconChevronDown size={12} />
                   </button>
-                )}
-              </div>
-              {source.verbosityNote && <div className="model-picker-note">{source.verbosityNote}</div>}
-              {source.makeDefault && (
+                ))}
+              {source.makeDefault && !picture && (
                 <div className="model-picker-default">
                   <button
                     type="button"
@@ -496,7 +540,50 @@ function ModelEffortPicker({
                   </button>
                 </div>
               )}
-              {!settingsRow && !deviceUid && <PicturesLine onOpen={() => close(false)} />}
+              {/* One small line at the foot: the local servers' last answer with Check servers, and
+                  the keys, folded. */}
+              <div className="model-picker-foot" data-testid="local-check">
+                {!deviceUid ? (
+                  <span className="model-picker-foot-local">
+                    <span className="model-picker-local-hint" data-testid="local-hint">
+                      {localHint(catalogue, checked, notes)}
+                    </span>
+                    <button type="button" className="model-picker-link" data-testid="check-servers" disabled={checking} onClick={checkServers}>
+                      {checking ? 'Checking…' : 'Check servers'}
+                    </button>
+                  </span>
+                ) : (
+                  <span />
+                )}
+                <button type="button" className="model-picker-link model-picker-keys-toggle" data-testid="picker-keys" aria-expanded={keysOpen} onClick={() => setKeysOpen((x) => !x)}>
+                  Keys
+                </button>
+              </div>
+              {keysOpen && (
+                <div className="model-picker-keys" data-testid="picker-keys-help">
+                  <span>
+                    <kbd>↑</kbd> <kbd>↓</kbd> model
+                  </span>
+                  {!picture && (
+                    <span>
+                      <kbd>←</kbd> <kbd>→</kbd> {local ? 'thinking' : 'effort'}
+                    </span>
+                  )}
+                  {!picture && !deviceUid && (
+                    <span>
+                      <kbd>Alt</kbd> <kbd>←</kbd> <kbd>→</kbd> replies
+                    </span>
+                  )}
+                  <span>
+                    <kbd>↵</kbd> choose
+                  </span>
+                  {shortcut && (
+                    <span>
+                      <kbd>Ctrl+Shift+M</kbd> open
+                    </span>
+                  )}
+                </div>
+              )}
             </>
           }
         />

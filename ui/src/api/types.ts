@@ -2,7 +2,7 @@
 // (ui/src/api/generated/, ts-rs). The UI imports from here so the generated folder stays the one
 // source of truth, plus the few names the UI adds on top.
 
-import type { SendBehavior } from './generated/index.ts';
+import type { ModelCatalogue as GeneratedCatalogue, SendBehavior } from './generated/index.ts';
 
 export type {
   AttentionKind,
@@ -24,7 +24,6 @@ export type {
   MessageRole,
   MessageRow,
   MessageStatus,
-  ModelCatalogue,
   MutedKind,
   MutedRow,
   OffServer,
@@ -49,6 +48,22 @@ export type {
   TriageRow,
   UnreadState,
 } from './generated/index.ts';
+
+/**
+ * One image model in the catalogue, listed under Pictures in the model picker. `id` is
+ * `image/<modelId>`: a chat on it is a picture chat. `status` is how ComfyUI stands for it:
+ * running, not running but Helm starts it on use (`startable`), not running (`stopped`), or image
+ * generation switched off (`off`).
+ */
+export interface ImageModelInfo {
+  id: string;
+  name: string;
+  status: 'running' | 'startable' | 'stopped' | 'off';
+}
+
+/** The model catalogue, with the image models a chat can make pictures with. A PC on an older
+ * version sends none, so readers treat a missing list as empty. */
+export type ModelCatalogue = GeneratedCatalogue & { images: ImageModelInfo[] };
 
 /**
  * The default send behaviour, mirroring host/crates/chats send_behavior.rs. The host always
