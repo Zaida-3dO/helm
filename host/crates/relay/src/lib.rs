@@ -120,6 +120,7 @@ pub mod telegram;
 pub mod tg_gate;
 pub mod tg_groups;
 pub mod tg_ledger;
+pub mod tg_notes;
 pub mod tg_sent;
 pub mod voice;
 pub mod voice_es;
