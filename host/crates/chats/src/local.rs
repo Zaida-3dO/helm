@@ -278,6 +278,14 @@ pub trait LocalModels: Send + Sync {
         false
     }
 
+    /// Blocking. A picture chat is about to make a picture: unload the local text models loaded on
+    /// the graphics card, through the same unload path a model switch uses, and answer one plain
+    /// sentence per model for the chat ("Unloaded <model> to make room for pictures."). A model
+    /// answering another chat is left alone and named instead. Nothing loaded: no sentences.
+    fn make_room_for_pictures(&self, _chat_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether `model` is known to be gone from the server: its last-seen list is not empty and
     /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
@@ -359,6 +367,11 @@ pub fn re_pick(
                 e.message
             );
         }
+    }
+    // The chat now needs the graphics card for a local text model: a ComfyUI Helm started gives
+    // it up (after the picture being made, if any). One the user started is never stopped.
+    if split(&model).is_some() {
+        crate::pictures::evict(rt);
     }
     rt.sh.events.emit(
         crate::types::ChatEvent::Refresh {

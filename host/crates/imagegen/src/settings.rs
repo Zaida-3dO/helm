@@ -316,12 +316,18 @@ pub fn parse_strict(v: &Value, private: &[PathBuf]) -> Result<Settings, String> 
     let program = match o.get("program") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(p)) => check_program(p)?,
-        Some(_) => return Err("program is text: the full path of ComfyUI's program, or empty.".to_owned()),
+        Some(_) => {
+            return Err("program is text: the full path of ComfyUI's program, or empty.".to_owned())
+        }
     };
     let args = match o.get("args") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(a)) => check_args(a)?,
-        Some(_) => return Err("args is text: the words ComfyUI's program starts with, on one line.".to_owned()),
+        Some(_) => {
+            return Err(
+                "args is text: the words ComfyUI's program starts with, on one line.".to_owned(),
+            )
+        }
     };
     Ok(Settings {
         enabled,
@@ -362,8 +368,7 @@ pub fn check_program(raw: &str) -> Result<String, String> {
 pub fn check_args(raw: &str) -> Result<String, String> {
     let a = raw.trim();
     if a.chars().count() > MAX_ARGS
-        || a
-            .chars()
+        || a.chars()
             .any(|c| c.is_control() || helm_core::hidden::is_hidden_char(c))
     {
         return Err(format!(

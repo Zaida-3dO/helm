@@ -665,7 +665,8 @@ fn source_entries(list: &[Value]) -> Vec<SourceEntry> {
                 let model = e.get("model").and_then(Value::as_str).unwrap_or("");
                 let raw_effort = e.get("effort").and_then(Value::as_str);
                 // An effort that is not one of the five drops the entry rather than guessing.
-                if e.get("effort").is_some() && !raw_effort.is_some_and(helm_chats::catalogue::is_effort)
+                if e.get("effort").is_some()
+                    && !raw_effort.is_some_and(helm_chats::catalogue::is_effort)
                 {
                     continue;
                 }
@@ -2391,15 +2392,34 @@ mod tests {
             ],
             "telegram": [{"model": "local/ollama/b", "effort": "max"}],
         }}));
-        assert_eq!(read.source_models.app, [
-            SourceEntry { model: "opus".to_owned(), effort: None },
-            SourceEntry { model: "local/strata/a".to_owned(), effort: Some("high".to_owned()) },
-            SourceEntry { model: "local/a/1".to_owned(), effort: None },
-            SourceEntry { model: "local/a/2".to_owned(), effort: None },
-        ]);
-        assert_eq!(read.source_models.telegram, [
-            SourceEntry { model: "local/ollama/b".to_owned(), effort: Some("max".to_owned()) },
-        ]);
+        assert_eq!(
+            read.source_models.app,
+            [
+                SourceEntry {
+                    model: "opus".to_owned(),
+                    effort: None
+                },
+                SourceEntry {
+                    model: "local/strata/a".to_owned(),
+                    effort: Some("high".to_owned())
+                },
+                SourceEntry {
+                    model: "local/a/1".to_owned(),
+                    effort: None
+                },
+                SourceEntry {
+                    model: "local/a/2".to_owned(),
+                    effort: None
+                },
+            ]
+        );
+        assert_eq!(
+            read.source_models.telegram,
+            [SourceEntry {
+                model: "local/ollama/b".to_owned(),
+                effort: Some("max".to_owned())
+            },]
+        );
         let sm = |app: Vec<SourceEntry>| Changes {
             source_models: Some(SourceModels {
                 app,
@@ -2410,28 +2430,55 @@ mod tests {
         let got = apply_changes(
             &s,
             &sm(vec![
-                SourceEntry { model: " local/strata/a ".into(), effort: None },
-                SourceEntry { model: "local/strata/a".into(), effort: None },
-                SourceEntry { model: "opus".into(), effort: Some("high".into()) },
+                SourceEntry {
+                    model: " local/strata/a ".into(),
+                    effort: None,
+                },
+                SourceEntry {
+                    model: "local/strata/a".into(),
+                    effort: None,
+                },
+                SourceEntry {
+                    model: "opus".into(),
+                    effort: Some("high".into()),
+                },
             ]),
         )
         .unwrap();
-        assert_eq!(got.source_models.app, [
-            SourceEntry { model: "local/strata/a".to_owned(), effort: None },
-            SourceEntry { model: "opus".to_owned(), effort: Some("high".to_owned()) },
-        ]);
+        assert_eq!(
+            got.source_models.app,
+            [
+                SourceEntry {
+                    model: "local/strata/a".to_owned(),
+                    effort: None
+                },
+                SourceEntry {
+                    model: "opus".to_owned(),
+                    effort: Some("high".to_owned())
+                },
+            ]
+        );
         assert!(got.source_models.telegram.is_empty());
         for (bad, why) in [
             (
-                SourceEntry { model: "local/strata".into(), effort: None },
+                SourceEntry {
+                    model: "local/strata".into(),
+                    effort: None,
+                },
                 "must be a Claude model id",
             ),
             (
-                SourceEntry { model: "local/gone/x".into(), effort: None },
+                SourceEntry {
+                    model: "local/gone/x".into(),
+                    effort: None,
+                },
                 "no local model server \"gone\"",
             ),
             (
-                SourceEntry { model: "opus".into(), effort: Some("loud".into()) },
+                SourceEntry {
+                    model: "opus".into(),
+                    effort: Some("loud".into()),
+                },
                 "effort listed for app",
             ),
         ] {

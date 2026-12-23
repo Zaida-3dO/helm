@@ -8756,6 +8756,9 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     for (model, why) in [
         ("local/nope/x", "not set up"),
         ("local/ollama", "not valid"),
+        // A picture model needs the image generation service, and a well formed id.
+        ("image/ming", "Image generation is not available"),
+        ("image/a/b", "picture model id is not valid"),
     ] {
         let e = h
             .call("chat_create", json!({"cwd": cwd, "model": model}))
@@ -10634,4 +10637,204 @@ fn the_saved_claude_token_is_handed_over_only_to_claude_starts() {
     // The usage meter keeps the normal sign-in: its helper's source never names the variable.
     let usage = include_str!("../../usage/src/helper.rs");
     assert!(!usage.contains("CLAUDE_TOKEN") && !usage.contains("chat_token"));
+}
+
+/// The image generation service for the picture-chat test: it records each prompt, saves a real
+/// one-pixel PNG for every picture, and fails with a set sentence when told to.
+struct FakePictures {
+    dir: std::path::PathBuf,
+    prompts: Mutex<Vec<String>>,
+    fail: Mutex<Option<String>>,
+}
+
+impl crate::pictures::Pictures for FakePictures {
+    fn catalogue(&self) -> Vec<crate::types::ImageModelInfo> {
+        vec![crate::types::ImageModelInfo {
+            id: "image/ming".into(),
+            name: "Ming-Image 0.2".into(),
+            status: crate::types::ImageStatus::Running,
+        }]
+    }
+
+    fn check(&self, model: &str) -> Result<(), String> {
+        if model == "ming" {
+            Ok(())
+        } else {
+            Err(format!("There is no image model called {model}."))
+        }
+    }
+
+    fn make(
+        &self,
+        _model: &str,
+        prompt: &str,
+        _stop: &AtomicBool,
+        note: &dyn Fn(&str),
+    ) -> Result<crate::pictures::PictureMade, String> {
+        note("Starting ComfyUI…");
+        let n = {
+            let mut p = self.prompts.lock().unwrap();
+            p.push(prompt.to_owned());
+            p.len()
+        };
+        if let Some(why) = self.fail.lock().unwrap().clone() {
+            return Err(why);
+        }
+        const PNG: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let path = self.dir.join(format!("picture-{n}.png"));
+        std::fs::write(&path, PNG).map_err(|e| e.to_string())?;
+        Ok(crate::pictures::PictureMade {
+            title: format!("Ming-Image 0.2: {}", prompt.trim()),
+            pictures: vec![(path, "seed 1".into())],
+            note: None,
+        })
+    }
+}
+
+/// A picture chat end to end: the picker lists the image model, a chat is made on it, each
+/// message goes to the image model word for word with no worker ever starting, the reply is a
+/// gallery row (or a plain sentence when the picture fails), and a switch to a text model hands
+/// the earlier rounds to the text model's first prompt. A text chat that has started can never
+/// become a picture chat; one that has not, can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
+    let pics = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakePictures {
+        dir: pics.path().to_path_buf(),
+        prompts: Mutex::new(Vec::new()),
+        fail: Mutex::new(None),
+    });
+    let seam = crate::pictures::PictureSeam(fake.clone());
+    let mut h = harness_with_services(limits(), |s| s.insert(Arc::new(seam)));
+    h.rt.attach_host(crate::hostcalls::HostSeam {
+        ctx: h.api.ctx().clone(),
+        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(
+            helm_hosttools::HostToolRegistry::new(),
+        ))),
+        lines: Arc::new(helm_hosttools::WorkerLines::new()),
+    });
+    let cwd = h.work.to_string_lossy().into_owned();
+
+    let cat = h
+        .call("model_catalogue", json!({"harness": "claude"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        cat["images"],
+        json!([{"id": "image/ming", "name": "Ming-Image 0.2", "status": "running"}])
+    );
+    let e = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/flux"}))
+        .await
+        .unwrap_err();
+    assert!(
+        e.message.contains("no image model called flux"),
+        "{}",
+        e.message
+    );
+    let made = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/ming"}))
+        .await
+        .unwrap();
+    let chat = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(made["model"], "image/ming");
+
+    // A message becomes a picture: the words as sent, a gallery row, the turn finished.
+    let words = "  A red fox, in snow!  ";
+    let (sid, _) = h.send(&chat, words, "default").await;
+    let gallery_rows = |h: &H| {
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'toolResult' ORDER BY id"
+        ))
+    };
+    h.until("the gallery row", |h| !gallery_rows(h).is_empty())
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert_eq!(*fake.prompts.lock().unwrap(), [words]);
+    assert_eq!(h.state(&sid), "complete");
+    let g: Value = serde_json::from_str(&gallery_rows(&h)[0]).unwrap();
+    assert_eq!(g["count"], 1);
+    assert_eq!(
+        h.col(&format!(
+            "SELECT tool_name || '|' || title FROM messages m JOIN shown_galleries s
+             ON s.chat_id = m.chat_id AND s.id = json_extract(m.text, '$.galleryId')
+             WHERE m.chat_id = '{chat}'"
+        )),
+        ["mcp__helm__app_show_images|Ming-Image 0.2: A red fox, in snow!"]
+    );
+    assert_eq!(
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'user'"
+        )),
+        [words]
+    );
+    assert!(
+        h.workers.try_recv().is_err(),
+        "no worker starts for a picture chat"
+    );
+
+    // A picture that fails ends as a plain reply, never a failed turn.
+    *fake.fail.lock().unwrap() = Some("ComfyUI does not answer at http://127.0.0.1:8188.".into());
+    h.send(&chat, "now a blue one", "default").await;
+    h.until("the plain reply", |h| {
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'assistant'"
+        )) == ["ComfyUI does not answer at http://127.0.0.1:8188."]
+    })
+    .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert!(h.workers.try_recv().is_err());
+
+    // To a text model: the earlier rounds ride the first prompt, and from then on it is an
+    // ordinary chat with a worker.
+    h.call("chat_set_model", json!({"chatId": chat, "model": "opus"}))
+        .await
+        .unwrap();
+    h.send(&chat, "describe the fox", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    assert_eq!(p["text"], "describe the fox");
+    let carried = p["context"].as_str().unwrap_or_default();
+    for part in [
+        "User:   A red fox, in snow!",
+        "made a picture from the prompt \"A red fox, in snow!\"",
+        "picture-1.png",
+        "User: now a blue one",
+        "no picture (ComfyUI does not answer",
+    ] {
+        assert!(carried.contains(part), "{part}: {carried}");
+    }
+    ack(&w, &p).await;
+    // Started now: it can never become a picture chat again.
+    let e = h
+        .call(
+            "chat_set_model",
+            json!({"chatId": chat, "model": "image/ming"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, crate::pictures::TEXT_CHAT_REFUSAL);
+    // A chat that has not started can.
+    let fresh = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": fresh, "model": "image/ming"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT provider || '|' || model FROM chats WHERE id = '{fresh}'"
+        )),
+        ["image|ming"]
+    );
 }

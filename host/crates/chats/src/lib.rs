@@ -36,6 +36,7 @@
 //! | [`seams`] | traits other crates implement (panel context, project gate, AFK, question gate) |
 //! | [`remote`] | chats that run on another device: the ops that name one are answered from the mirror kept for it |
 //! | [`local`] | chats on local model servers: the model id, the thinking budget and the server seam |
+//! | [`pictures`] | picture chats: each message made into pictures on the host, with no worker, and the image generation seam |
 //! | [`search_source`] | the searchable message text the search crate indexes |
 //! | `timeline` | one log line per turn-opening send, from saved to first output |
 //! | [`runtime_settings`] | Settings → Runtime: Node/Claude status, launch options, new-chat defaults |
@@ -81,6 +82,7 @@ pub mod mute;
 pub mod ops;
 pub mod outage;
 pub mod output_save;
+pub mod pictures;
 pub mod queue;
 pub mod queue_tools;
 pub mod remote;
