@@ -60,9 +60,9 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
                 .and_then(|l| l.source_pick(helm_chats::types::ChatSource::Schedules))
         }) as SourcePick
     });
-    let evict_pictures: Option<EvictPictures> = runtime.clone().map(|rt| {
-        Arc::new(move || helm_chats::pictures::evict(&rt)) as EvictPictures
-    });
+    let evict_pictures: Option<EvictPictures> = runtime
+        .clone()
+        .map(|rt| Arc::new(move || helm_chats::pictures::evict(&rt)) as EvictPictures);
     let svc = Arc::new(SchedulesService {
         db: db.clone(),
         zone: Arc::new(timing::LocalZone),

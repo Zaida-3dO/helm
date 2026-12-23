@@ -362,10 +362,7 @@ fn settings_rules() {
             ..
         }
     ));
-    assert_eq!(
-        route(None),
-        helm_hosttools::settings_allow::Route::Apply
-    );
+    assert_eq!(route(None), helm_hosttools::settings_allow::Route::Apply);
     // A stored program that breaks the rule reads as none; the rest stays.
     put_raw(r#"{"enabled": true, "program": "C:/x/start.cmd", "args": "--port 1"}"#);
     let s = load();

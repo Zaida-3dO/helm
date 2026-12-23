@@ -554,7 +554,9 @@ fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Op
     if let Some(hold) = local.gpu_hold() {
         return Some(Held::Card(hold.held_note()));
     }
-    if provider != crate::local::PICTURE_PROVIDER && automatic(origin) && local.picture_in_progress()
+    if provider != crate::local::PICTURE_PROVIDER
+        && automatic(origin)
+        && local.picture_in_progress()
     {
         return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));
     }
@@ -1173,7 +1175,11 @@ fn host_send_inner(
     }
     // As before: a stored send counts as delivered unless this one is left waiting for the card.
     // A resend of a message the chat already took is not "held" — it went over.
-    let held = if fresh { waiting.map(Held::sentence) } else { None };
+    let held = if fresh {
+        waiting.map(Held::sentence)
+    } else {
+        None
+    };
     Ok(HostSent {
         delivered: held.is_none(),
         held_reason: held,

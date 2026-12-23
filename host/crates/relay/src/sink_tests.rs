@@ -3203,9 +3203,8 @@ async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
             matches!(&second, Placed::Sent { chat: c, .. } if *c == chat),
             "{second:?}"
         );
-        let on: String = e
-            .db
-            .snapshot(|tx| {
+        let on: String =
+            e.db.snapshot(|tx| {
                 tx.query_row(
                     "SELECT COALESCE(provider, '') || '/' || model FROM chats WHERE id = ?1",
                     [&chat],

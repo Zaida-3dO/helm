@@ -238,7 +238,10 @@ fn start_chat(
                 Some(&effort),
                 now,
             )?;
-            let local = model.as_deref().and_then(helm_chats::local::split).is_some();
+            let local = model
+                .as_deref()
+                .and_then(helm_chats::local::split)
+                .is_some();
             // Shown on a board like every other chat: the board over this folder, else the
             // default board.
             let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
