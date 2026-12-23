@@ -115,6 +115,15 @@ test("secret-looking runs are redacted by shape; git ids and prose are not", () 
     // other keyed run when nothing asks to keep it.
     [`{"key": "${LEASE}"}`, `{"key": "[redacted]"}`],
     [`{"api_key": "${"c".repeat(40)}"}`, `{"api_key": "[redacted]"}`],
+    // The per-line rule: a credential keyword earlier on the line catches a run glued to nothing.
+    [`the token for the job is ${sha}`, `the token for the job is [redacted]`],
+    [`the key for the job is ${sha} and it expired`, `the key for the job is [redacted] and it expired`],
+    // A path after the keyword survives: the run's character set holds no slash.
+    [`the key for the report is src/components/settings/runtime/UpgradeCommand`, `the key for the report is src/components/settings/runtime/UpgradeCommand`],
+    // A paging word's "token" is not a keyword, and a keyword on an earlier line does not reach.
+    [`the next token for the job is ${sha}`, `the next token for the job is ${sha}`],
+    [`the token was issued yesterday\nand the job is ${sha}`, `the token was issued yesterday\nand the job is ${sha}`],
+    [`monkey ${sha} and a long run after it ${"Ab3".repeat(12)}`, `monkey ${sha} and a long run after it ${"Ab3".repeat(12)}`],
   ];
   const r = new Redactor([]);
   for (const [input, want] of rows) assert.equal(r.text(input), want, input);

@@ -21,6 +21,9 @@ export interface LinkTarget {
   alias?: string;
   /** `vault` only: the vault an `obsidian://open?vault=` link names. Absent means "resolve it". */
   vault?: string;
+  /** `path` only: the absolute folders named earlier in the same message. The host looks for a
+   *  bare name under each of them before the chat's own folder. */
+  folders?: string[];
 }
 
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|svg|webp|bmp|avif)$/i;
@@ -257,6 +260,7 @@ export function targetAttrs(target: LinkTarget): Array<[string, string]> {
   if (target.block) attrs.push(['data-md-block', target.block]);
   if (target.alias) attrs.push(['data-md-alias', target.alias]);
   if (target.vault) attrs.push(['data-md-vault', target.vault]);
+  if (target.folders?.length) attrs.push(['data-md-folders', target.folders.join('\n')]);
   return attrs;
 }
 
@@ -271,12 +275,17 @@ export function targetFromAttrs(get: (name: string) => string | null): LinkTarge
   const block = get('data-md-block');
   const alias = get('data-md-alias');
   const vault = get('data-md-vault');
+  const folders = get('data-md-folders');
   if (href !== null) target.href = href;
   if (note !== null) target.note = note;
   if (heading !== null) target.heading = heading;
   if (block !== null) target.block = block;
   if (alias !== null) target.alias = alias;
   if (vault !== null) target.vault = vault;
+  if (folders !== null) {
+    const list = folders.split('\n').filter((f) => f.length > 0);
+    if (list.length) target.folders = list;
+  }
   return target;
 }
 

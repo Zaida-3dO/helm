@@ -19,6 +19,13 @@ const MIN_SECRET = 4;
  *    hex run is never touched on its own, so git commit ids and file hashes stay readable.
  *  - well-known prefixed tokens are redacted wherever they appear: sk-..., ghp_/gho_/ghu_/ghs_/ghr_
  *    and github_pat_..., xoxa-/xoxb-/xoxp-..., AKIA... and JWTs (eyJ... with two dots).
+ *  - a run that is not glued to its keyword is caught per line: a run of 32 or more characters of
+ *    letters, digits, "-" and "_" that holds at least one letter and one digit is redacted when a
+ *    credential keyword (token, key, secret, authorization, bearer, and credential-style names
+ *    such as access_token) sits at a word boundary earlier on the same line. The same exclusions
+ *    hold (a paging word's "token" is not a keyword, "monkey" does not hand its "key" on), the
+ *    run's character set holds neither kind of slash, so a path survives it, and a lone commit id
+ *    stays readable because no keyword names it and a single-kind run is no secret.
  */
 /*
  * The keyword only counts as a name of its own or as the end of a credential-style name
@@ -70,14 +77,48 @@ const PREFIXED = new RegExp(
   "g",
 );
 
+// The keyword of the per-line rule: the same word-boundary and paging exclusions as above, over
+// the credential keywords a reply or a tool output tends to name in words ("the token for the
+// job is ...").
+const LATE_KEYWORD = new RegExp(
+  NOT_PAGING +
+    String.raw`(?:(?:access|refresh|client|session|x-api|api)[-_])?(?:token|key|secret|authorization|bearer)` +
+    String.raw`(?![A-Za-z0-9_-])`,
+  "i",
+);
+// A secret-shaped run: base64url letters, digits, "-" and "_". Neither kind of slash is in the
+// set, so a path never matches; the callback below also asks for a letter and a digit, so a long
+// single-kind word (or a bare commit id of one kind) is left alone.
+const LATE_RUN = /[A-Za-z0-9_-]{32,}/g;
+
+/** Redacts a secret-shaped run that sits after a credential keyword earlier on the same line. */
+function redactLateRuns(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const keyword = LATE_KEYWORD.exec(line);
+      if (!keyword) return line;
+      const after = keyword.index + keyword[0].length;
+      return (
+        line.slice(0, after) +
+        line
+          .slice(after)
+          .replace(LATE_RUN, (run) => (/[A-Za-z]/.test(run) && /[0-9]/.test(run) ? REDACTED : run))
+      );
+    })
+    .join("\n");
+}
+
 /** Redacts secret-looking runs by shape (see the rule above). */
 export function redactShapes(text: string): string {
-  return text
-    .replace(KEYWORD_RUN, (_m, auth: string, credBearer: string, cred: string) => {
-      const name = auth ?? credBearer ?? cred ?? "";
-      return `${name}${REDACTED}`;
-    })
-    .replace(PREFIXED, REDACTED);
+  return redactLateRuns(
+    text
+      .replace(KEYWORD_RUN, (_m, auth: string, credBearer: string, cred: string) => {
+        const name = auth ?? credBearer ?? cred ?? "";
+        return `${name}${REDACTED}`;
+      })
+      .replace(PREFIXED, REDACTED),
+  );
 }
 
 export class Redactor {

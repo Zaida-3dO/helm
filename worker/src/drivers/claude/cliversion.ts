@@ -9,12 +9,12 @@ import { compareVersions } from "./resolve.ts";
 /** First version that took the JSON itself on `--agents`. */
 export const AGENTS_INLINE_MIN = "1.0.60";
 /**
- * First version we rely on to take a file path on `--agents`. The installed 2.1.289 documents it
- * ("JSON object ... or with --print the path to a file that holds one"); the exact release it
- * landed in is not recorded in any help text, so this is a cautious floor: anything older is
- * handed the JSON inline, which every CLI that has the flag understands.
+ * First version we rely on to take a file path on `--agents`: 2.1.289 documents it ("JSON object
+ * ... or with --print the path to a file that holds one"), and 2.1.273 was seen to fail on the
+ * file form. Anything older is handed the JSON inline, which every CLI that has the flag
+ * understands.
  */
-export const AGENTS_FILE_MIN = "2.1.0";
+export const AGENTS_FILE_MIN = "2.1.289";
 
 /**
  * First version we rely on to take a file path on `--append-system-prompt-file`. The installed

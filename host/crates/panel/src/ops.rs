@@ -10,7 +10,7 @@
 //! | `file_reveal` | maintenance | `{path}` → `null`: Explorer with the item selected |
 //! | `image_file_reveal` / `image_file_open` | blocking | `{chatId, galleryId, index}` (a picture an agent showed) or `{chatId, attachmentId}` (a picture the user sent) → `null`: Explorer with the picture's file selected / the PC's default picture app. The host finds the file from what it stored, never from a path the caller names; a shown picture with no remembered file answers `no_file` |
 //! | `chat_folder` | blocking | `{chatId}` → `{path \| null}`: the chat's project folder |
-//! | `path_resolve` | blocking | `{chatId?, path}` → `{path, kind: "file" \| "dir"}`: a path written in a reply |
+//! | `path_resolve` | blocking | `{chatId?, path, hints?}` → `{path, kind: "file" \| "dir"}`: a path written in a reply; `hints` are the absolute folders named in the same message, tried for a bare name before the chat's folder |
 //! | `quick_open` | heavy | `{chatId?, query, reload?}` → `{mode: "path" \| "files", items, partial}` |
 //! | `changes` | heavy | `{chatId}` → `{repoTop, branch, records, truncated}` |
 //! | `diff` | heavy | `{chatId, path, side: "head" \| "staged" \| "unstaged", from?}` → `{patch, fullContext, truncated}` |
@@ -337,10 +337,20 @@ struct ResolveArgs {
     #[serde(default)]
     chat_id: Option<String>,
     path: String,
+    /// The absolute folders named in the same message: a bare name is looked for under each, in
+    /// order, before the chat's own folder. Each passes the same gate as any written path.
+    #[serde(default)]
+    hints: Vec<String>,
 }
+
+/// How many hint folders one `path_resolve` call may name.
+const HINT_LIMIT: usize = 8;
 
 fn path_resolve(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ResolveArgs = parse(args)?;
+    if a.hints.len() > HINT_LIMIT {
+        return Err(refused("Too many folders to search at once."));
+    }
     let folder = match &a.chat_id {
         Some(id) => folder_of(ctx, id)?.map(std::path::PathBuf::from),
         None => None,
@@ -350,6 +360,7 @@ fn path_resolve(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         &a.path,
         home.as_deref(),
         folder.as_deref(),
+        &a.hints,
         &private_roots(ctx),
     ) {
         Ok(resolve::Resolved::File(p)) => Ok(json!({"path": p.to_string_lossy(), "kind": "file"})),

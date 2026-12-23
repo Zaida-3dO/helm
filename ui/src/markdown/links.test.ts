@@ -158,6 +158,12 @@ test('targets survive the round trip through data attributes', () => {
     const attrs = new Map(targetAttrs(t));
     assert.deepEqual(targetFromAttrs((n) => attrs.get(n) ?? null), t);
   }
+  // A written path carries the folders named in its message: they ride the same data attributes
+  // (one per line) and come back as the list the host is handed.
+  const pathTarget = { kind: 'path' as const, href: 'income.ts', folders: ['C:\\reports\\2026', '~/notes'] };
+  const pathAttrs = new Map(targetAttrs(pathTarget));
+  assert.equal(pathAttrs.get('data-md-folders'), 'C:\\reports\\2026\n~/notes');
+  assert.deepEqual(targetFromAttrs((n) => pathAttrs.get(n) ?? null), pathTarget);
   assert.equal(targetFromAttrs(() => null), null);
   assert.equal(targetFromAttrs((n) => (n === 'data-md-kind' ? 'javascript' : null)), null);
 });

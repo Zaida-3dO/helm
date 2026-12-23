@@ -743,6 +743,21 @@ pub struct PanelPathArgs {
     pub path: String,
 }
 
+/// A path written in a reply, with the absolute folders named in the same message. The serving PC
+/// looks for a bare name under each hint before the chat's own folder, and its answer is still
+/// held to the chat's project folder like every other read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelResolveArgs {
+    pub chat_id: String,
+    pub path: String,
+    /// Folders named in the same message, tried before the chat's own folder. Empty for a caller
+    /// that has none, and left out of the JSON when empty, so the call reads exactly as it always
+    /// did to a peer that does not know the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<String>,
+}
+
 /// Change stamps for the files a mirrored chat's viewer has open.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -995,8 +1010,9 @@ pub enum Op {
     Unstage(PanelStageArgs),
     /// A ZIP's listing inside the chat's project folder. A read.
     ArchiveList(PanelPathArgs),
-    /// A path written in a reply, resolved against the chat's project folder. A read.
-    PathResolve(PanelPathArgs),
+    /// A path written in a reply, resolved against the chat's project folder and the folders the
+    /// same message names. A read.
+    PathResolve(PanelResolveArgs),
     /// Whether a task board is saved on the PC that runs the chat. A read.
     BoardConnection(ChatIdArgs),
     /// One read of that PC's task board, for the Tasks view. A read.

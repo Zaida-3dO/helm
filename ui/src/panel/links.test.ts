@@ -223,6 +223,18 @@ test('written paths: drives open directly, everything else is resolved by the ho
   for (const bad of [r`\\host\share\a.ts`, '//host/share/a.ts:3', r`\\?\C:\a`, '%5C%5Chost%5Cx']) {
     assert.deepEqual(p(bad), { action: 'refuse', reason: REFUSED.share }, bad);
   }
+  // The folders named in the same message ride a written path; shares, device paths,
+  // drive-relative forms and control characters among them are dropped. An absolute path opens
+  // directly and never carries folders.
+  const withFolders = (href: string, folders: unknown) => gateTarget({ kind: 'path', href, folders });
+  assert.deepEqual(withFolders('income.ts', [r`C:\reports\2026`, r`\\host\share`, 'C:x', 'D:/x', 'C:\\a\u0007b']), {
+    action: 'path',
+    path: 'income.ts',
+    folders: [r`C:\reports\2026`, 'D:/x'],
+  });
+  assert.deepEqual(withFolders('income.ts', []), { action: 'path', path: 'income.ts' });
+  assert.deepEqual(withFolders('income.ts', 'D:/x'), { action: 'path', path: 'income.ts' });
+  assert.deepEqual(gateTarget({ kind: 'path', href: 'C:/src/a.ts', folders: ['D:/x'] }), { action: 'file', path: 'C:/src/a.ts' });
   assert.equal(p('').action, 'refuse');
 });
 

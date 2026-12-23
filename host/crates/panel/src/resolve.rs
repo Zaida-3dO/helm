@@ -2,9 +2,11 @@
 //! a reply into a file the viewer can open.
 //!
 //! Accepted forms: `~` and `~/…` (the user's home folder), `X:\…` / `X:/…`, Git Bash's `/c/…`,
-//! and paths relative to the chat's project folder (`./x`, `../x`, `dir/file.ext`). The drive
-//! letter's colon is part of the path; line suffixes were split off by the renderer. `.` and `..`
-//! are resolved lexically, then the result goes through the full read gate (lexical check, no
+//! and paths relative to the chat's project folder (`./x`, `../x`, `dir/file.ext`). A bare name
+//! (one word, no separator) is also looked for under the folders named in the same message
+//! (`hints`), in order, before the chat's own folder, and the first file that exists opens. The
+//! drive letter's colon is part of the path; line suffixes were split off by the renderer. `.` and
+//! `..` are resolved lexically, then the result goes through the full read gate (lexical check, no
 //! links along the path, private roots) before its existence is checked, so a missing file is
 //! explained rather than silently ignored.
 
@@ -79,13 +81,48 @@ pub fn to_absolute(
     Ok(join_lexically(folder, &n))
 }
 
-/// Resolves and checks a written path. Errors are sentences for the user.
+/// A written name is bare when it holds no separator, no `~` and no drive: one word, like
+/// `income.ts`. Only a bare name is looked for under the message's folders; a written path names
+/// its own place.
+fn is_bare_name(raw: &str) -> bool {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    !s.contains('/')
+        && !s.contains('\\')
+        && !s.starts_with('~')
+        && !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+/// Resolves and checks a written path. `hints` are the absolute folders named in the same message:
+/// a bare name is looked for under each of them, in order, before the chat's own folder, and the
+/// first file that exists opens. A hint the gate refuses (a share, a device path) is skipped, and
+/// the chat folder still gets its turn. Errors are sentences for the user.
 pub fn resolve(
     raw: &str,
     home: Option<&Path>,
     folder: Option<&Path>,
+    hints: &[String],
     roots: &PrivateRoots,
 ) -> Result<Resolved, String> {
+    if is_bare_name(raw) {
+        for hint in hints {
+            let candidate = format!("{hint}\\{raw}");
+            if let Ok(abs) = to_absolute(&candidate, home, None) {
+                if let Ok(path) = admit(&abs.to_string_lossy(), roots) {
+                    match std::fs::symlink_metadata(&path) {
+                        Ok(m) => {
+                            return Ok(if m.is_dir() {
+                                Resolved::Dir(path)
+                            } else {
+                                Resolved::File(path)
+                            })
+                        }
+                        Err(_) => continue,
+                    }
+                }
+            }
+        }
+    }
     let abs = to_absolute(raw, home, folder)?;
     let shown = abs.to_string_lossy().into_owned();
     let path = admit(&shown, roots).map_err(|e| match e {
@@ -170,19 +207,80 @@ mod tests {
         let roots = PrivateRoots::new(&[dir.path().join("Helm")]);
         let f = Some(dir.path());
         assert_eq!(
-            resolve("src/a.ts", None, f, &roots).unwrap(),
+            resolve("src/a.ts", None, f, &[], &roots).unwrap(),
             Resolved::File(dir.path().join("src").join("a.ts"))
         );
         assert_eq!(
-            resolve("./src", None, f, &roots).unwrap(),
+            resolve("./src", None, f, &[], &roots).unwrap(),
             Resolved::Dir(dir.path().join("src"))
         );
-        let missing = resolve("src/nope.ts", None, f, &roots).unwrap_err();
+        let missing = resolve("src/nope.ts", None, f, &[], &roots).unwrap_err();
         assert!(missing.starts_with("Not found: "), "{missing}");
         assert_eq!(
-            resolve("Helm/db", None, f, &roots).unwrap_err(),
+            resolve("Helm/db", None, f, &[], &roots).unwrap_err(),
             crate::viewer::PRIVATE_MESSAGE
         );
-        assert!(resolve("src/NUL", None, f, &roots).is_err());
+        assert!(resolve("src/NUL", None, f, &[], &roots).is_err());
+    }
+
+    #[test]
+    fn a_bare_name_is_looked_for_under_the_message_folders_before_the_chat_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let chat = dir.path().join("chat");
+        let named = dir.path().join("named");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("income.ts"), "x").unwrap();
+        std::fs::write(chat.join("both.ts"), "x").unwrap();
+        let roots = PrivateRoots::new(&[]);
+        let f = Some(chat.as_path());
+        let hints = [named.to_string_lossy().into_owned()];
+
+        // The name lives under the folder the message named, not the chat's: the hint wins.
+        assert_eq!(
+            resolve("income.ts", None, f, &hints, &roots).unwrap(),
+            Resolved::File(named.join("income.ts"))
+        );
+        // A name the hint lacks still resolves under the chat folder.
+        assert_eq!(
+            resolve("both.ts", None, f, &hints, &roots).unwrap(),
+            Resolved::File(chat.join("both.ts"))
+        );
+        // Absent everywhere: a miss, naming the chat folder's candidate as before.
+        let missing = resolve("gone.ts", None, f, &hints, &roots).unwrap_err();
+        assert!(missing.starts_with("Not found: "), "{missing}");
+        assert!(
+            missing.contains(&chat.to_string_lossy().replace('/', "\\")),
+            "{missing}"
+        );
+
+        // A hint the gate refuses is skipped, not fatal: the good hint after it still answers.
+        let with_share = [
+            r"\\host\share".to_string(),
+            named.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(
+            resolve("income.ts", None, f, &with_share, &roots).unwrap(),
+            Resolved::File(named.join("income.ts"))
+        );
+        // A written path names its own place: the hints are not consulted for it.
+        assert_eq!(
+            resolve(
+                named.join("income.ts").to_string_lossy().as_ref(),
+                None,
+                f,
+                &hints,
+                &roots
+            )
+            .unwrap(),
+            Resolved::File(named.join("income.ts"))
+        );
+        // With no folder to fall back on, a bare name still answers from the hints, and misses
+        // with the folder error it would have had anyway.
+        assert_eq!(
+            resolve("income.ts", None, None, &hints, &roots).unwrap(),
+            Resolved::File(named.join("income.ts"))
+        );
+        assert!(resolve("gone.ts", None, None, &hints, &roots).is_err());
     }
 }

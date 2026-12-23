@@ -206,13 +206,14 @@ registerLinkRoute('file', (req, ctx) => {
 });
 
 /** Paths written in replies: the host resolves `~`, chat-relative and `/c/` forms, then they open
- *  like any file link. A missing path opens Go to file on its name; any other failure is explained
- *  by the host's message. */
+ *  like any file link. A bare name is also looked for under the folders named in the same message
+ *  (`req.folders`, collected while the reply was rendered). A missing path opens Go to file on its
+ *  name; any other failure is explained by the host's message. */
 registerLinkRoute('path', async (req, ctx) => {
   try {
     // Resolve against the session that wrote the link (its folder may differ from the window's);
     // the tab opens in the chat the window shows.
-    const r = await ops().pathResolve(req.path, ctx.resolveIn ?? ctx.chatId);
+    const r = await ops().pathResolve(req.path, ctx.resolveIn ?? ctx.chatId, req.folders);
     const path = displayPath(r.path);
     const data: FileTabData = { path };
     if (r.kind === 'file' && req.line) data.line = req.line;

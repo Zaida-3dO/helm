@@ -12,7 +12,7 @@ import type { Property } from './frontmatter.ts';
 import { highlightCode } from './highlight.ts';
 import { classifyHref, isImageName, parseChatLink, parseWikilink, targetAttrs } from './links.ts';
 import { localImagePath } from './localImages.ts';
-import { pathInCode, pathInProse, PROSE_PATH_RUN, trimProseRun } from './pathrefs.ts';
+import { pathInCode, pathInProse, splitPathSuffix, PROSE_PATH_RUN, trimProseRun } from './pathrefs.ts';
 import type { LinkTarget } from './links.ts';
 
 export interface RenderOptions {
@@ -29,8 +29,14 @@ export interface RenderOptions {
   mentionRepo?: string;
 }
 
+interface RenderState extends Required<RenderOptions> {
+  /** The absolute folders the text names (see scanFolders): they ride a bare-name `path` link, so
+   *  the name clicked in the same message is looked for under them before the chat's own folder. */
+  folders: string[];
+}
+
 /** Set for the duration of one synchronous render. */
-let ctx: Required<RenderOptions> = { streaming: false, interactive: false, nested: false, mentionRepo: '' };
+let ctx: RenderState = { streaming: false, interactive: false, nested: false, mentionRepo: '', folders: [] };
 
 function attrString(attrs: Array<[string, string]>): string {
   return attrs.map(([k, v]) => ` ${k}="${escapeAttr(v)}"`).join('');
@@ -98,6 +104,39 @@ const wikilink: TokenizerAndRendererExtension = {
   },
 };
 
+/** A whole run of text that reads as an absolute path: a drive path, a Git Bash path or a `~`
+ *  path. The run's characters are the prose path's, so a run ends where a path would; the lookbehind
+ *  keeps a match inside a longer word or a URL address from counting. */
+const FOLDER_RUN = /(?<![A-Za-z0-9_:/\\])(?:[A-Za-z]:[\\/]|~[\\/]|\/[A-Za-z]\/)[^\s<>"|?*()[\]{}`'!,;]*/g;
+
+/** How many folders one message may hand the host for a bare name's lookup. */
+const MAX_FOLDERS = 8;
+
+/**
+ * The absolute folders the message text names. A bare file name written in the same message is
+ * looked for under each of them before the chat's own folder, so a reply that says "in
+ * C:\reports there is the file report.md" opens the right one when the bare name is clicked.
+ * Line suffixes are dropped and trailing separators trimmed; a run too short to be a path, or one
+ * inside a longer word, never counts.
+ */
+function scanFolders(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(FOLDER_RUN)) {
+    const folder = splitPathSuffix(trimProseRun(m[0])).path.replace(/[\\/]+$/, '');
+    if (folder.length < 3 || folder.length > 1024) continue;
+    if (!out.includes(folder)) out.push(folder);
+    if (out.length >= MAX_FOLDERS) break;
+  }
+  return out;
+}
+
+/** A written path is a bare name — one word, no separator, no `~` and no drive — when the host
+ *  looks for it under the folders the message names. A path that spells out its own place never
+ *  needs them, so only a bare name's link carries them. */
+function isBareName(href: string): boolean {
+  return !href.includes('/') && !href.includes('\\') && !href.startsWith('~') && !/^[A-Za-z]:/.test(href);
+}
+
 /** A boundary before a prose path: start of text, whitespace or an opening bracket or quote. */
 const PATH_LEAD = /[\s(["']/;
 
@@ -126,6 +165,7 @@ const pathref: TokenizerAndRendererExtension = {
   },
   renderer(token) {
     const t = token as unknown as { lead: string; text: string };
+    // A prose path always spells out its place, so it never carries the message's folders.
     return `${escapeHtml(t.lead)}${anchor({ kind: 'path', href: t.text }, escapeHtml(t.text), 'md-path')}`;
   },
 };
@@ -273,7 +313,11 @@ md.use({
     // Inline code that is a whole file path is also a `path` link.
     codespan(token: Tokens.Codespan) {
       const code = `<code>${escapeHtml(token.text)}</code>`;
-      return pathInCode(token.text) ? anchor({ kind: 'path', href: token.text.trim() }, code, 'md-path') : code;
+      if (!pathInCode(token.text)) return code;
+      const href = token.text.trim();
+      // Only a bare name is looked for under the folders the message names; a written path names
+      // its own place and the host never consults them for it.
+      return anchor({ kind: 'path', href, folders: isBareName(href) ? ctx.folders : undefined }, code, 'md-path');
     },
 
     // Never an <img> with a remote or relative src: the app fetches nothing it was not asked to.
@@ -363,6 +407,7 @@ export function renderToHtml(text: string, options: RenderOptions = {}): string 
     interactive: options.interactive ?? false,
     nested: options.nested ?? false,
     mentionRepo: options.mentionRepo ?? '',
+    folders: scanFolders(text),
   };
   try {
     const normalised = text.replace(/\r\n?/g, '\n');
@@ -404,6 +449,10 @@ export function renderTokens(tokens: Token[], links: LinkDefs, options: RenderOp
     interactive: options.interactive ?? false,
     nested: options.nested ?? false,
     mentionRepo: options.mentionRepo ?? '',
+    // The blocks handed over are the whole text this render sees; a folder named in an earlier,
+    // already-rendered block is not in them, so during a live stream the hints arrive with the
+    // block that carries the name. The next full render (a remount) sees the whole message.
+    folders: scanFolders(tokens.map((t) => t.raw).join('')),
   };
   try {
     const list = Object.assign([...tokens], { links }) as TokensList;

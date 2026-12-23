@@ -21,8 +21,10 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
 export type GateResult =
   | { action: 'external'; url: string }
   | { action: 'file'; path: string; line?: number; endLine?: number; column?: number }
-  /** A path written in a reply that the host must resolve (`~`, chat-relative, Git Bash `/c/`). */
-  | { action: 'path'; path: string; line?: number; endLine?: number; column?: number }
+  /** A path written in a reply that the host must resolve (`~`, chat-relative, Git Bash `/c/`).
+   *  `folders` are the absolute folders named in the same message: the host looks for a bare name
+   *  under each before the chat's own folder. */
+  | { action: 'path'; path: string; line?: number; endLine?: number; column?: number; folders?: string[] }
   | { action: 'vault'; note: string; heading?: string; block?: string; vault?: string }
   | { action: 'anchor'; heading?: string; block?: string }
   /** A chat link from a reply or a tool result: opens that chat. */
@@ -91,6 +93,28 @@ function fileUrlPath(href: string): { path: string; line?: number; column?: numb
   if (line !== undefined) out.line = line;
   if (column !== undefined) out.column = column;
   return out;
+}
+
+/** The most folders one written path may carry: the same cap the host puts on a lookup. */
+const MAX_FOLDERS = 8;
+
+/** The folders a target carries, each checked like a path of its own: no control characters, not
+ *  a share or device path, not drive-relative, within the link size, at most {@link MAX_FOLDERS}.
+ *  Undefined when nothing sane survives. */
+function gateFolders(folders: unknown): string[] | undefined {
+  if (!Array.isArray(folders)) return undefined;
+  const kept = folders
+    .filter(
+      (f) =>
+        typeof f === 'string' &&
+        f.length > 0 &&
+        !CONTROL.test(f) &&
+        new TextEncoder().encode(f).length <= MAX_LINK_BYTES &&
+        !isRemoteOrDevicePath(f) &&
+        driveForm(f) !== 'relative',
+    )
+    .slice(0, MAX_FOLDERS);
+  return kept.length ? kept : undefined;
 }
 
 /**
@@ -177,7 +201,12 @@ export function gateTarget(target: unknown): GateResult {
     if (line !== undefined) out.line = line;
     if (endLine !== undefined) out.endLine = endLine;
     if (column !== undefined) out.column = column;
-    return drive === 'absolute' ? { action: 'file', ...out } : { action: 'path', ...out };
+    if (drive === 'absolute') return { action: 'file', ...out };
+    // The folders named in the same message ride a written path: the host looks for a bare name
+    // under each before the chat's own folder. Each is checked here like a path of its own, and
+    // the host checks them again before it looks under one; nothing here opens a file.
+    const folders = gateFolders(t.folders);
+    return folders ? { action: 'path', ...out, folders } : { action: 'path', ...out };
   }
 
   if (t.kind === 'vault') {

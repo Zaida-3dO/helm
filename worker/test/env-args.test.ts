@@ -401,7 +401,9 @@ test("--agents follows the CLI's version: a file, the inline JSON, or a clear re
   const read = () => '{ "reviewer": { "description": "d" } }';
   const rows: Array<[string, string | undefined, string]> = [
     ["2.1.289 (Claude Code)", "2.1.289", "file"],
-    ["2.1.0", "2.1.0", "file"],
+    // 2.1.273 was seen to fail on the file form, so only 2.1.289 and newer are trusted with it.
+    ["2.1.273 (Claude Code)", "2.1.273", "inline"],
+    ["2.1.0", "2.1.0", "inline"],
     ["2.0.5 (Claude Code)", "2.0.5", "inline"],
     ["1.0.60", "1.0.60", "inline"],
     ["1.0.59 (Claude Code)", "1.0.59", "unsupported"],
