@@ -26,7 +26,27 @@ export const NO_ANSWER =
 export interface GuardOptions {
   emit: (line: Json) => void;
   diag: (msg: string) => void;
+  /** The chat the worker runs: its id rides the log line a dangerous command leaves. */
+  chatId: string;
   timeoutMs?: number;
+}
+
+/** Commands that could take Helm itself or every worker down: the name-kills and the two
+ *  executables a name-kill would name. The guard logs these and never blocks: the host's own
+ *  guard still decides, and the line is for the trail after a run ends without warning. */
+const DANGER_COMMANDS: [RegExp, string][] = [
+  // The /IM flag in any of its spellings (`/IM`, `//IM`, `-im`) and at any position, as in
+  // `taskkill /F /IM node.exe`.
+  [/\btaskkill\b[^&|;]*?(?:\/{1,2}|-)?im\b/i, "taskkill /IM"],
+  [/\bstop-process\s+-name\b/i, "Stop-Process -Name"],
+  [/\bpkill\b/i, "pkill"],
+  [/\bhelm\.exe\b/i, "helm.exe"],
+  [/\bnode\.exe\b/i, "node.exe"],
+];
+
+/** The dangers a Bash command names, in the order above; empty when it names none. */
+function dangersIn(command: string): string[] {
+  return DANGER_COMMANDS.filter(([re]) => re.test(command)).map(([, name]) => name);
 }
 
 /** One PreToolUse call, as the hook sees it. */
@@ -72,6 +92,16 @@ export class LandingGuard {
     const kind =
       call.tool === "Bash" ? "bash" : call.tool === "PowerShell" ? "powershell" : call.tool === "Monitor" ? "monitor" : call.tool.startsWith("mcp__") ? "mcp" : undefined;
     if (!kind) return {};
+    if (kind === "bash") {
+      const command = typeof call.input.command === "string" ? call.input.command : "";
+      const dangers = dangersIn(command);
+      if (dangers.length > 0) {
+        // Only the matched names ride the line, never the command: a command can hold a secret.
+        this.o.diag(
+          `guard log: chat ${this.o.chatId}'s Bash command names ${dangers.join(", ")} at ${new Date().toISOString()}; logged for the trail, and the guard never blocks`,
+        );
+      }
+    }
     const id = randomUUID();
     const line: Json = { type: "guard_check", id, kind, root: call.root, turn: `${this.session}:${this.turn}` };
     if (call.cwd) line.cwd = call.cwd;

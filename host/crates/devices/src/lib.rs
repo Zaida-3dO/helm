@@ -89,6 +89,7 @@
 //! only a PC acting as this PC's own person is answered, and the answer carries no secrets —
 //! every secret value, saved secret id and credential-file path is blanked before it crosses.
 
+pub mod devices_view_key;
 pub mod host;
 pub mod identity;
 pub mod link;

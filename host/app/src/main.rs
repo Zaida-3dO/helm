@@ -447,11 +447,14 @@ fn run_app(
                 std::thread::spawn(move || loop {
                     std::thread::sleep(helm_core::trail::HEARTBEAT_EVERY);
                     let working = workers.running_work().len();
+                    let stats = helm_platform::process::process_stats();
                     helm_core::trail::heartbeat(
                         &diag,
                         helm_core::now_ms(),
                         started.elapsed().as_secs(),
                         working,
+                        stats.map(|s| s.working_set_bytes),
+                        stats.map(|s| s.handle_count),
                     );
                 });
             }
@@ -677,6 +680,7 @@ mod tests {
             helm_mcp::unencrypted::KEY,
             helm_governor::ext::KEY,
             helm_relay::hub_view::KEY,
+            helm_devices::devices_view_key::KEY,
             helm_gatekeeper::wmode_ext::KEY,
             "webSearchInClaudeChats",
             helm_mcp::settings_key::KEY,

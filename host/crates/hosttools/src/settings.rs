@@ -16,7 +16,7 @@
 use crate::registry::{HostToolRegistry, ToolCtx, ToolError, ToolResult};
 use crate::settings_allow::{
     access, approval_pref_keys, direct_message, direct_pref_keys, not_a_setting, reason, route,
-    stage_message, Access, Route, CREDENTIALS, CREDENTIALS_KEY, NAMED,
+    stage_message, Access, Route, CREDENTIALS, CREDENTIALS_KEY, NAMED, READ_ONLY,
 };
 use crate::settings_ext::{PrefRules, SettingsExtension, SettingsExtensions, StagedPart};
 use crate::settings_options;
@@ -219,10 +219,14 @@ fn get_settings(ctx: &ToolCtx, a: Value) -> ToolResult {
         let mut unavailable = Map::new();
         let mut details = Map::new();
         for k in &wanted {
-            let Some(acc) = access(k) else {
+            let acc = access(k);
+            // A name no access names is no setting — unless it is one of the read-only facts
+            // (settings_allow's READ_ONLY) an extension owns: those are listed with their value
+            // and never refused, while an unclassified name stays the typo it is.
+            if acc.is_none() && !(READ_ONLY.contains(&k.as_str()) && ext.owner(k).is_some()) {
                 unavailable.insert(k.clone(), json!(not_a_setting(k)));
                 continue;
-            };
+            }
             if k == CREDENTIALS_KEY {
                 settings.insert(k.clone(), Value::Null);
                 options.insert(k.clone(), credentials_options());
@@ -255,7 +259,7 @@ fn get_settings(ctx: &ToolCtx, a: Value) -> ToolResult {
                     options.insert(k.clone(), o);
                 }
             }
-            if let Access::Approval(why) = acc {
+            if let Some(Access::Approval(why)) = acc {
                 if let Some(o) = options
                     .entry(k.clone())
                     .or_insert_with(|| json!({}))
@@ -433,6 +437,20 @@ fn change_key(
     // A label or shortcut that hides characters can read as something it is not.
     if let Some(at) = helm_core::hidden::find_hidden(v) {
         return Err(hidden_refusal(key, &at));
+    }
+    // A read-only fact (settings_allow's READ_ONLY): an extension owns the name and no access
+    // does. The owner's own answer names the setting the fact comes from and the call to make,
+    // so a change is answered, never turned away. Any other name no access names stays the typo
+    // the line below refuses.
+    if access(key).is_none() && READ_ONLY.contains(&key) {
+        if let Some(x) = ext.owner(key) {
+            let x = bound(tx, x, chat, person);
+            let (b, a) = match by {
+                By::Check => x.check_approved(tx, key, v)?,
+                By::Chat | By::Approved => x.apply(tx, key, v)?,
+            };
+            return Ok((Some(b), Some(a)));
+        }
     }
     let acc = access(key).ok_or_else(|| not_a_setting(key))?;
     let owner = ext.owner(key).map(|x| bound(tx, x, chat, person));

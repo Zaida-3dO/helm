@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Json } from "../../fakes/host/fake-host.ts";
-import { appendedPrompt, prompt, startWithFixture } from "./helpers.ts";
+import { appendedPrompt, prompt, sleep, startWithFixture } from "./helpers.ts";
 
 const LIST_CHATS = { name: "app_list_chats", description: "List chats.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: false };
 
@@ -356,6 +356,53 @@ test("the landing guard asks the host before Bash and MCP calls, and fails close
     );
     assert.equal(replies[0].permissionDecisionReason, "Helm refused: landing on main.");
     assert.match(String(replies[3].permissionDecisionReason), /did not answer the landing guard in time/);
+  } finally {
+    await s.done();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the guard logs the dangerous commands a Bash call names, and blocks none of them", async () => {
+  // The guard rides a launch with host tools: without them the worker builds no guard and no hook.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-danger-w-"));
+  const s = startWithFixture("guard-danger", { launch: { chatId: "guard-log-chat", hostTools: [], chatToolsDirectory: dir } });
+  try {
+    await s.host.ready();
+    await prompt(s.host, "clean up");
+    // Play the host: every check is let through, so anything stopped below was stopped by the guard.
+    const checks: Json[] = [];
+    while (checks.length < 5) {
+      const c = await s.host.waitFor((e) => e.type === "guard_check" && !checks.includes(e), 5000, 0);
+      checks.push(c);
+      s.host.send({ type: "guard_verdict", id: c.id, allow: true, active: false });
+    }
+    await s.host.waitForType("agent_settled", 8000, 0);
+    assert.deepEqual(
+      checks.map((c) => c.command),
+      ["taskkill /F /IM node.exe", "powershell -Command \"Stop-Process -Name helm -Force\"", "pkill -f worker", "helm.exe --version", "git status"],
+    );
+    // The worker's stderr reaches the fake a moment after it writes, so give the pipe a beat.
+    const lines = () =>
+      s.host.stderr
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith("[helm-worker] guard log:"))
+        .map((l) => l.slice("[helm-worker] ".length));
+    for (let i = 0; i < 40 && lines().length < 4; i++) await sleep(25);
+    const logged = lines();
+    assert.equal(logged.length, 4, s.host.stderr);
+    assert.deepEqual(logged.map((l) => l.match(/names (.+) at /)?.[1]), ["taskkill /IM, node.exe", "Stop-Process -Name", "pkill", "helm.exe"]);
+    assert.ok(
+      logged.every((l) => l.includes("chat guard-log-chat's Bash command names") && / at \d{4}-\d{2}-\d{2}T[\d:.]+Z; logged for the trail, and the guard never blocks$/.test(l)),
+      JSON.stringify(logged),
+    );
+    // Only the matched names ride the line, never the command: a command can hold a secret.
+    assert.ok(!logged[0].includes("/F") && !logged[1].includes("-Force") && !logged[1].includes("helm ") && !logged[2].includes("worker") && !logged[3].includes("--version"), JSON.stringify(logged));
+    const hookReplies = s
+      .received()
+      .filter((r) => r.type === "control_response" && String((r.response as Json)?.request_id ?? "").startsWith("fake-hook-"))
+      .map((r) => (((r.response as Json).response as Json).hookSpecificOutput as Json | undefined) ?? {});
+    assert.equal(hookReplies.length, 5);
+    assert.ok(hookReplies.every((h) => h.permissionDecision === undefined), "the guard denied nothing: it only logs");
   } finally {
     await s.done();
     fs.rmSync(dir, { recursive: true, force: true });

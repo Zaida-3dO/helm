@@ -19,6 +19,7 @@ pub mod keychain;
 pub mod pathgate;
 pub mod power;
 pub mod private;
+pub mod process;
 pub mod session;
 pub mod stubs;
 pub mod toast;

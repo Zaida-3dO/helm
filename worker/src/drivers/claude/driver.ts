@@ -312,7 +312,7 @@ export class ClaudeDriver implements Driver {
       // call for a tool the chat was not shown should be understood, not printed. It rides every
       // request as an extra body field; a server that does not know the field ignores it.
       if (this.isLocal) this.localExtraBody = localExtraBody(this.hostTools.surfaceNames());
-      this.guard = new LandingGuard({ emit: (l) => this.ch.emit(l), diag: deps.diag, timeoutMs: this.limits.guardTimeoutMs });
+      this.guard = new LandingGuard({ emit: (l) => this.ch.emit(l), diag: deps.diag, chatId: launch.chatId, timeoutMs: this.limits.guardTimeoutMs });
     }
     // Rule notes ride on their own: a chat needs host tools for neither the hook nor the answer.
     if (typeof c.ruleMatcher === "string" && c.ruleMatcher) {

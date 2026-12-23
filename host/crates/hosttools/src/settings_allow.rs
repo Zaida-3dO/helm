@@ -142,7 +142,7 @@ pub const CREDENTIALS: &[(&str, &str, &str)] = &[
 
 /// Read-only facts listed beside the settings: they report, they are not set. What they report
 /// is changed through the setting they come from, which their own text names.
-pub const READ_ONLY: &[&str] = &["hubConnection"];
+pub const READ_ONLY: &[&str] = &["hubConnection", "devices"];
 
 /// The access of a setting, or `None` when the name is no setting (an internal row, a read-only
 /// fact, or nothing Helm knows: a typo).

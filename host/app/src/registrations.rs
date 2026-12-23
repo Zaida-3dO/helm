@@ -247,6 +247,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     }
     // Whether this PC is connected to the hub, read only (never the address, token or ids).
     extensions.extend(helm_relay::hub_view::settings_extension(services));
+    // The household's device list, read only: a chat sees the devices and whether they are up.
+    extensions.push(helm_devices::devices_view_key::settings_extension(services));
     services.insert(Arc::new(helm_hosttools::SettingsExtensions(extensions)));
     // What the generic writer cannot know about a few preference keys' values.
     let rules = crate::pref_rules::pref_rules(services, events);
