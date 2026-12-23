@@ -3,6 +3,7 @@ import type { CompareModel } from "./CompareModel";
 import type { ModelNameView } from "./ModelNameView";
 import type { Range } from "./Range";
 import type { ServerView } from "./ServerView";
+import type { SourceModels } from "./SourceModels";
 import type { ToolsSetup } from "./ToolsSetup";
 
 export type LocalModelsState = { servers: Array<ServerView>, 
@@ -44,13 +45,13 @@ aliasMax: number,
  */
 hidden: Array<string>, 
 /**
- * The local models routine work opens on, in order (model ids), as saved.
+ * The models each place a chat starts from opens on, by source, in order, as saved.
  */
-routine: Array<string>, 
+sourceModels: SourceModels, 
 /**
- * The most models the routine-work list holds.
+ * The most models one source's list holds.
  */
-routineMax: number, 
+sourceMax: number, 
 /**
  * The longest a model's script may be, in characters.
  */

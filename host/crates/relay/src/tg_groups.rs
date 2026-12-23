@@ -743,6 +743,7 @@ pub fn place_group(
         handle: p.handle,
         folder: &folder,
         label: "Telegram group",
+        source: helm_chats::types::ChatSource::Telegram,
         new_chat_model: p.new_chat_model.clone(),
         new_chat_effort: p.new_chat_effort.clone(),
         ignored: Mutex::new(None),

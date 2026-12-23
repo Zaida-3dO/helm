@@ -111,8 +111,8 @@ pub enum WatchLevel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyFile {
-    /// The model a new voice chat opens with; blank (the default): the routine model when the
-    /// user has a routine list, else [`FALLBACK_MODEL`].
+    /// The model a new voice chat opens with; blank (the default): the model the voice list in
+    /// Settings > Local models picks when one is set, else [`FALLBACK_MODEL`].
     #[serde(default = "default_model")]
     pub model: String,
     /// The effort a new voice chat opens with; blank: the app's usual new-chat effort.
@@ -149,8 +149,8 @@ pub struct PolicyFile {
     pub deep_roll_at: u64,
 }
 
-/// The model a voice chat opens on when its saved model is blank and the user has no routine
-/// list: a quick Claude model, since a spoken answer has to come back fast.
+/// The model a voice chat opens on when its saved model is blank and the user has no voice list:
+/// a quick Claude model, since a spoken answer has to come back fast.
 pub const FALLBACK_MODEL: &str = "claude-sonnet-5-5";
 
 fn default_model() -> String {

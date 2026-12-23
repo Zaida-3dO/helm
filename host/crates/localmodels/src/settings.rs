@@ -9,7 +9,7 @@
 //! (`127.0.0.1`, `localhost` or `[::1]`), because a key is sent to it and a worker is pointed at
 //! it. [`check_base_url`] is the one check, used on save, on read and again before any request.
 
-use helm_chats::types::LocalServerKind;
+use helm_chats::types::{ChatSource, LocalServerKind};
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -52,8 +52,8 @@ pub const MAX_ALIASES: usize = 64;
 
 /// How many names the hide list holds.
 pub const MAX_HIDDEN: usize = 64;
-/// How many models the routine-work list holds.
-pub const MAX_ROUTINE: usize = 4;
+/// How many models each source's list holds.
+pub const MAX_SOURCE_MODELS: usize = 4;
 /// How many models may have a script, and how long one script may be (characters).
 pub const MAX_SCRIPTS: usize = 32;
 pub const MAX_SCRIPT: usize = 4_000;
@@ -119,6 +119,74 @@ impl CompareModel {
             "haiku" => Some(Self::Haiku),
             _ => None,
         }
+    }
+}
+
+/// One entry of a source's model list: a model to open a chat on, and the effort it runs at when
+/// the list gives one. The model is a Claude model id or a local model id
+/// (`local/<server>/<model>`); the effort, when set, is one of the five standard levels.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceEntry {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// The five per-source model lists: the models each place a chat starts from opens on, in order of
+/// preference. A new chat of a source opens on the first entry already loaded on the graphics
+/// card, else the first installed or startable, else the new-chat default. Empty lists keep the
+/// new-chat default, as before the lists existed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceModels {
+    /// Chats started in the app itself.
+    #[serde(default)]
+    pub app: Vec<SourceEntry>,
+    /// Chats started from Telegram.
+    #[serde(default)]
+    pub telegram: Vec<SourceEntry>,
+    /// Chats started from a room's speakers.
+    #[serde(default)]
+    pub speakers: Vec<SourceEntry>,
+    /// Chats started from the phone's voice line.
+    #[serde(default)]
+    pub voice: Vec<SourceEntry>,
+    /// Chats a schedule starts.
+    #[serde(default)]
+    pub schedules: Vec<SourceEntry>,
+}
+
+impl SourceModels {
+    /// The list of one source, in order.
+    pub fn get(&self, source: ChatSource) -> &Vec<SourceEntry> {
+        match source {
+            ChatSource::App => &self.app,
+            ChatSource::Telegram => &self.telegram,
+            ChatSource::Speakers => &self.speakers,
+            ChatSource::Voice => &self.voice,
+            ChatSource::Schedules => &self.schedules,
+        }
+    }
+
+    /// Append an entry to one source's list (building a cleaned list).
+    fn push(&mut self, source: ChatSource, entry: SourceEntry) {
+        match source {
+            ChatSource::App => self.app.push(entry),
+            ChatSource::Telegram => self.telegram.push(entry),
+            ChatSource::Speakers => self.speakers.push(entry),
+            ChatSource::Voice => self.voice.push(entry),
+            ChatSource::Schedules => self.schedules.push(entry),
+        }
+    }
+
+    /// Whether no source lists any model.
+    pub fn is_empty(&self) -> bool {
+        self.app.is_empty()
+            && self.telegram.is_empty()
+            && self.speakers.is_empty()
+            && self.voice.is_empty()
+            && self.schedules.is_empty()
     }
 }
 
@@ -202,12 +270,11 @@ pub struct LocalSettings {
     /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
     #[serde(default)]
     pub hidden: Vec<String>,
-    /// The local models routine work opens on (schedules, Telegram, voice and room-speaker
-    /// chats), in order of preference, by model id: the first one already loaded on the graphics
-    /// card, else the first one installed. Empty means routine work uses the new-chat model like
-    /// any other chat. Coding chats never read it.
+    /// The models each place a chat starts from opens on, in order of preference, by source: the
+    /// first entry already loaded on the graphics card, else the first installed or startable, else
+    /// the new-chat default. Empty lists use the new-chat model like any other chat.
     #[serde(default)]
-    pub routine: Vec<String>,
+    pub source_models: SourceModels,
     /// A script to run before Helm checks memory for a model that has to be loaded, and one when
     /// the last chat working on it finishes a turn, by model id. Empty means none. Running a program is why a chat only stages a change.
     #[serde(default)]
@@ -302,7 +369,7 @@ impl Default for LocalSettings {
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
             hidden: Vec::new(),
-            routine: Vec::new(),
+            source_models: SourceModels::default(),
             scripts: BTreeMap::new(),
         }
     }
@@ -551,7 +618,9 @@ fn hidden_list<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     out
 }
 
-/// The routine-work list with what is not a local model id, and repeats, left out.
+/// The old routine-work list with what is not a local model id, and repeats, left out. Only the
+/// one-time migration on read still uses it: that list becomes the starting list of the automatic
+/// sources.
 fn routine_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in ids.map(str::trim) {
@@ -563,6 +632,109 @@ fn routine_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
         }
     }
     out
+}
+
+/// A model id a source list may name: a local model id (`local/<server>/<model>`) that is well
+/// formed, or a Claude model id (any plain text that is not a malformed local id).
+fn source_model_ok(m: &str) -> bool {
+    let m = m.trim();
+    if !plain_text(m, MAX_MODEL_ID) {
+        return false;
+    }
+    if m.starts_with(helm_chats::local::PREFIX) {
+        return helm_chats::local::split(m).is_some();
+    }
+    true
+}
+
+/// One source's list as a read finds it: each entry is a model (a bare string, or an object with a
+/// `model` and an optional `effort`), bad entries drop on their own, repeats go, and at most
+/// [`MAX_SOURCE_MODELS`] stay. An effort that is not one of the five drops its whole entry.
+fn source_entries(list: &[Value]) -> Vec<SourceEntry> {
+    let mut out: Vec<SourceEntry> = Vec::new();
+    for e in list {
+        let (model, effort) = match e {
+            Value::String(s) => (s.as_str(), None),
+            Value::Object(_) => {
+                let model = e.get("model").and_then(Value::as_str).unwrap_or("");
+                let raw_effort = e.get("effort").and_then(Value::as_str);
+                // An effort that is not one of the five drops the entry rather than guessing.
+                if e.get("effort").is_some() && !raw_effort.is_some_and(helm_chats::catalogue::is_effort)
+                {
+                    continue;
+                }
+                (model, raw_effort.map(str::to_owned))
+            }
+            _ => continue,
+        };
+        let model = model.trim();
+        if !source_model_ok(model) || out.iter().any(|x| x.model == model) {
+            continue;
+        }
+        out.push(SourceEntry {
+            model: model.to_owned(),
+            effort,
+        });
+    }
+    out.truncate(MAX_SOURCE_MODELS);
+    out
+}
+
+/// A source list as a save gives it, checked: each entry's model is a Claude id or a local id whose
+/// server is set up, each effort is one of the five, at most [`MAX_SOURCE_MODELS`] per source and
+/// no repeats. The first problem refuses, naming the source and the field.
+fn check_source_models(sm: &SourceModels, servers: &[Server]) -> Result<SourceModels, String> {
+    let mut out = SourceModels::default();
+    for (source, list) in [
+        (ChatSource::App, &sm.app),
+        (ChatSource::Telegram, &sm.telegram),
+        (ChatSource::Speakers, &sm.speakers),
+        (ChatSource::Voice, &sm.voice),
+        (ChatSource::Schedules, &sm.schedules),
+    ] {
+        let name = source.key();
+        if list.len() > MAX_SOURCE_MODELS {
+            return Err(format!(
+                "At most {MAX_SOURCE_MODELS} models can be listed for {name}."
+            ));
+        }
+        for e in list {
+            let m = e.model.trim();
+            if !source_model_ok(m) {
+                return Err(format!(
+                    "A model listed for {name} must be a Claude model id or a local model id (local/<server>/<model>), not \"{}\".",
+                    e.model.chars().take(60).collect::<String>()
+                ));
+            }
+            if let Some(eff) = e.effort.as_deref() {
+                if !helm_chats::catalogue::is_effort(eff) {
+                    return Err(format!(
+                        "An effort listed for {name} must be low, medium, high, xhigh or max, not \"{}\".",
+                        eff.chars().take(20).collect::<String>()
+                    ));
+                }
+            }
+            if let Some((server, _)) = helm_chats::local::split(m) {
+                if !servers.iter().any(|x| x.id == server) {
+                    let ids: Vec<&str> = servers.iter().map(|x| x.id.as_str()).collect();
+                    return Err(format!(
+                        "There is no local model server \"{server}\" for a model listed for {name}. The servers are {}.",
+                        ids.join(", ")
+                    ));
+                }
+            }
+            if !out.get(source).iter().any(|x| x.model == m) {
+                out.push(
+                    source,
+                    SourceEntry {
+                        model: m.to_owned(),
+                        effort: e.effort.clone(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn same_name(a: &str, b: &str) -> bool {
@@ -767,9 +939,37 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
         s.hidden = hidden_list(list.iter().filter_map(Value::as_str));
         s.hidden.truncate(MAX_HIDDEN);
     }
-    if let Some(list) = o.get("routine").and_then(Value::as_array) {
-        s.routine = routine_list(list.iter().filter_map(Value::as_str));
-        s.routine.truncate(MAX_ROUTINE);
+    if let Some(obj) = o.get("sourceModels").and_then(Value::as_object) {
+        if let Some(list) = obj.get("app").and_then(Value::as_array) {
+            s.source_models.app = source_entries(list);
+        }
+        if let Some(list) = obj.get("telegram").and_then(Value::as_array) {
+            s.source_models.telegram = source_entries(list);
+        }
+        if let Some(list) = obj.get("speakers").and_then(Value::as_array) {
+            s.source_models.speakers = source_entries(list);
+        }
+        if let Some(list) = obj.get("voice").and_then(Value::as_array) {
+            s.source_models.voice = source_entries(list);
+        }
+        if let Some(list) = obj.get("schedules").and_then(Value::as_array) {
+            s.source_models.schedules = source_entries(list);
+        }
+    } else if let Some(list) = o.get("routine").and_then(Value::as_array) {
+        // One-time migration on read: the old routine-work list becomes the starting list of
+        // every automatic source, with no effort. The app's list starts empty, so app chats keep
+        // today's behaviour until the user lists models for them.
+        let ids: Vec<SourceEntry> = routine_list(list.iter().filter_map(Value::as_str))
+            .into_iter()
+            .map(|model| SourceEntry {
+                model,
+                effort: None,
+            })
+            .collect();
+        s.source_models.telegram = ids.clone();
+        s.source_models.speakers = ids.clone();
+        s.source_models.voice = ids.clone();
+        s.source_models.schedules = ids;
     }
     if let Some(map) = o.get("scripts").and_then(Value::as_object) {
         s.scripts = map
@@ -913,8 +1113,10 @@ pub struct Changes {
     pub step_up: Option<BTreeMap<String, String>>,
     /// Replaces the whole hide list.
     pub hidden: Option<Vec<String>>,
-    /// Replaces the whole routine-work list.
-    pub routine: Option<Vec<String>>,
+    /// Replaces the whole set of per-source model lists. All five sources are given together; a
+    /// source left out of the object is emptied, so a caller that changes one source sends the
+    /// other four as they are.
+    pub source_models: Option<SourceModels>,
     /// Model id to its scripts: sets those and leaves the others. Two empty scripts clear one.
     pub scripts: Option<BTreeMap<String, ModelScripts>>,
     pub game_lift_minutes: Option<u32>,
@@ -1259,35 +1461,8 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
         }
         s.hidden = named;
     }
-    if let Some(list) = &changes.routine {
-        if let Some(bad) = list
-            .iter()
-            .map(|id| id.trim())
-            .find(|id| !id.is_empty() && routine_list(std::iter::once(*id)).is_empty())
-        {
-            return Err(format!(
-                "A routine-work model must be a local model id (local/<server>/<model>), not \"{}\".",
-                bad.chars().take(60).collect::<String>()
-            ));
-        }
-        let named = routine_list(list.iter().map(String::as_str));
-        if named.len() > MAX_ROUTINE {
-            return Err(format!(
-                "At most {MAX_ROUTINE} models can be listed for routine work."
-            ));
-        }
-        if let Some((server, _)) = named
-            .iter()
-            .filter_map(|id| helm_chats::local::split(id))
-            .find(|(server, _)| !s.servers.iter().any(|x| x.id == *server))
-        {
-            let ids: Vec<&str> = s.servers.iter().map(|x| x.id.as_str()).collect();
-            return Err(format!(
-                "There is no local model server \"{server}\" for a routine-work model. The servers are {}.",
-                ids.join(", ")
-            ));
-        }
-        s.routine = named;
+    if let Some(sm) = &changes.source_models {
+        s.source_models = check_source_models(sm, &s.servers)?;
     }
     if let Some(map) = &changes.scripts {
         for (id, one) in map {
@@ -2111,9 +2286,15 @@ mod tests {
             "local/strata/big".to_owned(),
         );
         s.hidden = vec!["nomic-embed-text".to_owned()];
-        s.routine = vec![
-            "local/strata/big".to_owned(),
-            "local/ollama/qwen".to_owned(),
+        s.source_models.telegram = vec![
+            SourceEntry {
+                model: "local/strata/big".to_owned(),
+                effort: Some("high".to_owned()),
+            },
+            SourceEntry {
+                model: "local/ollama/qwen".to_owned(),
+                effort: None,
+            },
         ];
         db.write(|tx| store(tx, &s)).unwrap();
         assert_eq!(db.snapshot(load).unwrap(), s);
@@ -2162,51 +2343,93 @@ mod tests {
             ..Default::default()
         };
         assert!(apply_changes(&s, &many).is_err());
-        // The routine-work list: a record from before it existed reads empty; reads drop what is
-        // not a local id, repeats and anything past the cap. Saves replace it whole, drop
-        // repeats, and refuse a non-local id, a fifth model or a server that is not set up.
-        for (stored, want) in [
-            (json!({}), vec![]),
-            (
-                json!({"routine": ["local/a/x", " local/a/x ", "opus", "local/a", 3, "local/b/y:latest"]}),
-                vec!["local/a/x", "local/b/y:latest"],
-            ),
-            (
-                json!({"routine": ["local/a/1", "local/a/2", "local/a/3", "local/a/4", "local/a/5"]}),
-                vec!["local/a/1", "local/a/2", "local/a/3", "local/a/4"],
-            ),
-        ] {
-            assert_eq!(read_lenient(&stored).routine, want, "{stored}");
-        }
-        let routine = |ids: &[&str]| Changes {
-            routine: Some(ids.iter().map(|h| (*h).to_owned()).collect()),
+        // The per-source model lists: a record from before them reads empty; the old routine list
+        // migrates into the automatic sources (with no effort) and leaves the app list empty.
+        // Reads drop what is not a model id, repeats and anything past the cap, take a bare string
+        // or a {model, effort} entry, and drop an entry whose effort is not one of the five. Saves
+        // replace the whole set, trim and drop repeats, and refuse a malformed id, an unknown
+        // effort, a server that is not set up or a fifth model, each naming the source.
+        assert!(read_lenient(&json!({})).source_models.is_empty());
+        let migrated = read_lenient(&json!({"routine": ["local/a/x", "opus", "local/b/y:latest"]}));
+        assert!(migrated.source_models.app.is_empty());
+        let want_auto = [SourceEntry {
+            model: "local/a/x".to_owned(),
+            effort: None,
+        }];
+        assert_eq!(migrated.source_models.telegram, want_auto);
+        assert_eq!(migrated.source_models.speakers, want_auto);
+        assert_eq!(migrated.source_models.voice, want_auto);
+        assert_eq!(migrated.source_models.schedules, want_auto);
+        let read = read_lenient(&json!({"sourceModels": {
+            "app": [
+                "opus",
+                {"model": " local/strata/a ", "effort": "high"},
+                {"model": "local/strata/a"},
+                {"model": "local/strata/b", "effort": "loud"},
+                5,
+                {"model": "local/a/1"},
+                {"model": "local/a/2"},
+                {"model": "local/a/3"},
+                {"model": "local/a/4"},
+                {"model": "local/a/5"},
+            ],
+            "telegram": [{"model": "local/ollama/b", "effort": "max"}],
+        }}));
+        assert_eq!(read.source_models.app, [
+            SourceEntry { model: "opus".to_owned(), effort: None },
+            SourceEntry { model: "local/strata/a".to_owned(), effort: Some("high".to_owned()) },
+            SourceEntry { model: "local/a/1".to_owned(), effort: None },
+            SourceEntry { model: "local/a/2".to_owned(), effort: None },
+        ]);
+        assert_eq!(read.source_models.telegram, [
+            SourceEntry { model: "local/ollama/b".to_owned(), effort: Some("max".to_owned()) },
+        ]);
+        let sm = |app: Vec<SourceEntry>| Changes {
+            source_models: Some(SourceModels {
+                app,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let got = apply_changes(
             &s,
-            &routine(&[" local/strata/a ", "local/strata/a", "", "local/ollama/b"]),
+            &sm(vec![
+                SourceEntry { model: " local/strata/a ".into(), effort: None },
+                SourceEntry { model: "local/strata/a".into(), effort: None },
+                SourceEntry { model: "opus".into(), effort: Some("high".into()) },
+            ]),
         )
         .unwrap();
-        assert_eq!(got.routine, ["local/strata/a", "local/ollama/b"]);
-        assert!(apply_changes(&s, &routine(&[])).unwrap().routine.is_empty());
+        assert_eq!(got.source_models.app, [
+            SourceEntry { model: "local/strata/a".to_owned(), effort: None },
+            SourceEntry { model: "opus".to_owned(), effort: Some("high".to_owned()) },
+        ]);
+        assert!(got.source_models.telegram.is_empty());
         for (bad, why) in [
-            (vec!["sonnet"], "local model id"),
-            (vec!["local/strata"], "local model id"),
-            (vec!["local/gone/x"], "no local model server \"gone\""),
             (
-                vec![
-                    "local/strata/1",
-                    "local/strata/2",
-                    "local/strata/3",
-                    "local/strata/4",
-                    "local/ollama/5",
-                ],
-                "At most 4",
+                SourceEntry { model: "local/strata".into(), effort: None },
+                "must be a Claude model id",
+            ),
+            (
+                SourceEntry { model: "local/gone/x".into(), effort: None },
+                "no local model server \"gone\"",
+            ),
+            (
+                SourceEntry { model: "opus".into(), effort: Some("loud".into()) },
+                "effort listed for app",
             ),
         ] {
-            let e = apply_changes(&s, &routine(&bad)).unwrap_err();
-            assert!(e.contains(why), "{bad:?}: {e}");
+            let e = apply_changes(&s, &sm(vec![bad.clone()])).unwrap_err();
+            assert!(e.contains("app") && e.contains(why), "{bad:?}: {e}");
         }
+        let five = (1..=5)
+            .map(|i| SourceEntry {
+                model: format!("local/strata/{i}"),
+                effort: None,
+            })
+            .collect();
+        let e = apply_changes(&s, &sm(five)).unwrap_err();
+        assert!(e.contains("At most 4") && e.contains("app"), "{e}");
         let with = |id: &str, before: &str, after: &str| Changes {
             scripts: Some(BTreeMap::from([(id.to_owned(), one(before, after))])),
             ..Default::default()

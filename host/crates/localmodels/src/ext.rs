@@ -14,7 +14,7 @@
 //! | `localRestartTask` | the Windows scheduled task Helm ends while local models are unloaded and starts after |
 //! | `localPauseFile` | the file Helm writes while local models are unloaded |
 //! | `localHiddenModels` | names kept out of every model picker (a list: a model's name, its name in the app, or its id) |
-//! | `localRoutineModels` | the local models routine work (schedules, Telegram, voice, room speakers) opens on, in order: the first one loaded, else the first installed (a list of up to 4 model ids) |
+//! | `localSourceModels` | the models each place a chat starts from (app, Telegram, speakers, voice, schedules) opens on, in order: the first one loaded, else the first installed (up to 4 `{model, effort?}` entries per source) |
 //! | `localModelScripts` | **needs approval:** a script per model, run before Helm's memory check and when a turn ends (`{modelId: {before, after}}`) |
 //! | `localServers` | **needs approval:** the servers themselves: name, address, folder, preset, a llama.cpp server's program, model files and launch options (a list of records) |
 //!
@@ -45,7 +45,7 @@ pub const RESTART_TASK: &str = "localRestartTask";
 pub const PAUSE_FILE: &str = "localPauseFile";
 pub const SERVERS: &str = "localServers";
 pub const HIDDEN: &str = "localHiddenModels";
-pub const ROUTINE: &str = "localRoutineModels";
+pub const SOURCE_MODELS: &str = "localSourceModels";
 pub const SCRIPTS: &str = "localModelScripts";
 
 const PAGE: &str = "Settings > Local models";
@@ -68,7 +68,7 @@ fn value_of(s: &LocalSettings, key: &str) -> Value {
         GAMES => json!(s.games),
         SERVERS => json!(s.servers),
         HIDDEN => json!(s.hidden),
-        ROUTINE => json!(s.routine),
+        SOURCE_MODELS => json!(s.source_models),
         SCRIPTS => json!(s.scripts),
         // Empty text is "none".
         RESTART_TASK => json!(s.restart_task.clone().unwrap_or_default()),
@@ -211,19 +211,11 @@ fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, Stri
                     .collect::<Result<Vec<_>, _>>()?,
             );
         }
-        ROUTINE => {
-            let list = v
-                .as_array()
-                .ok_or_else(|| format!("{key} is a list of local model ids."))?;
-            c.routine = Some(
-                list.iter()
-                    .map(|g| {
-                        g.as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| format!("{key} is a list of local model ids."))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+        SOURCE_MODELS => {
+            let sm: settings::SourceModels = serde_json::from_value(v).map_err(|e| {
+                format!("{key} is an object of {{app, telegram, speakers, voice, schedules}}, each a list of {{model, effort?}} entries: {e}")
+            })?;
+            c.source_models = Some(sm);
         }
         SCRIPTS => {
             let map: std::collections::BTreeMap<String, settings::ModelScripts> =
@@ -306,7 +298,7 @@ impl SettingsExtension for LocalKeys {
             RESTART_TASK,
             PAUSE_FILE,
             HIDDEN,
-            ROUTINE,
+            SOURCE_MODELS,
             SCRIPTS,
             SERVERS,
         ]
@@ -375,12 +367,11 @@ impl SettingsExtension for LocalKeys {
                 "default": [],
                 "about": format!("{PAGE}, Hidden models: names kept out of every model picker (a model's name as its server gives it, its name in the app, or its id). A hidden model stays listed on the Local models page, marked hidden, and chats already on it keep working. Models a server says only make embeddings are hidden without being listed here. The list is replaced whole."),
             })),
-            ROUTINE => Some(json!({
-                "type": "array",
-                "valueType": "string",
-                "maxItems": settings::MAX_ROUTINE,
-                "default": [],
-                "about": format!("{PAGE}, Routine work: local model ids (local/<server>/<model>), in order. New chats that schedules, Telegram, the phone's voice line and room speakers open (when their own saved model is blank) start on the first of these already loaded on the graphics card, else the first one that is installed; checking which is loaded never starts a server or loads a model. With none usable, or while local models are unloaded, they use the new-chat model from Settings > Runtime. Coding chats always use that new-chat model. Empty: routine work uses it too. The list is replaced whole."),
+            SOURCE_MODELS => Some(json!({
+                "type": "object",
+                "valueType": "object",
+                "default": d.source_models,
+                "about": format!("{PAGE}, Source models: the models each place a chat starts from opens on, in order. An object of {{app, telegram, speakers, voice, schedules}}, each a list of up to {} entries {{model, effort?}} — a Claude model id or a local model id (local/<server>/<model>), and the effort it runs at. A new chat of a source (when it names no model of its own) starts on the first entry already loaded on the graphics card, else the first installed or startable; checking which is loaded never starts a server or loads a model. With none usable, or while local models are unloaded, it uses the new-chat model from Settings > Runtime. Empty lists use it too. The whole set is replaced together: a save sends all five sources.", settings::MAX_SOURCE_MODELS),
             })),
             SCRIPTS => Some(json!({
                 "type": "object",
@@ -611,20 +602,33 @@ mod tests {
             "a script runs a program, so a chat stages it"
         );
         assert!(helm_hosttools::settings_allow::reason(HIDDEN).is_none());
-        // The routine-work list a chat changes itself: it starts no program.
-        assert_eq!(read(ROUTINE), json!([]));
+        // The source-model lists a chat changes itself: it starts no program.
+        let empty =
+            json!({"app": [], "telegram": [], "speakers": [], "voice": [], "schedules": []});
+        assert_eq!(read(SOURCE_MODELS), empty);
+        let listed = json!({"app": [], "telegram": [{"model": "local/strata/a", "effort": "high"}], "speakers": [], "voice": [], "schedules": []});
         assert_eq!(
-            apply(ROUTINE, json!(["local/strata/a", "local/ollama/b"])).unwrap(),
-            (json!([]), json!(["local/strata/a", "local/ollama/b"]))
+            apply(SOURCE_MODELS, listed.clone()).unwrap(),
+            (empty.clone(), listed)
         );
-        assert!(apply(ROUTINE, json!("local/strata/a"))
+        // A bare string is not an entry, a malformed local id and an unknown server are refused,
+        // and a Claude id is fine.
+        assert!(apply(SOURCE_MODELS, json!({"app": ["local/strata/a"]}))
             .unwrap_err()
-            .contains("list"));
-        assert!(apply(ROUTINE, json!(["opus"]))
+            .contains("model"));
+        assert!(apply(SOURCE_MODELS, json!({"app": [{"model": "local/strata"}]}))
             .unwrap_err()
-            .contains("local model id"));
-        assert_eq!(apply(ROUTINE, Value::Null).unwrap().1, json!([]));
-        assert!(helm_hosttools::settings_allow::reason(ROUTINE).is_none());
+            .contains("Claude model id"));
+        assert!(apply(SOURCE_MODELS, json!({"app": [{"model": "local/gone/x"}]}))
+            .unwrap_err()
+            .contains("no local model server"));
+        let claude = json!({"app": [{"model": "opus", "effort": "max"}], "telegram": [], "speakers": [], "voice": [], "schedules": []});
+        assert_eq!(
+            apply(SOURCE_MODELS, claude).unwrap().1["app"][0]["model"],
+            json!("opus")
+        );
+        assert_eq!(apply(SOURCE_MODELS, Value::Null).unwrap().1, empty);
+        assert!(helm_hosttools::settings_allow::reason(SOURCE_MODELS).is_none());
         assert_eq!(ext.changed_event(CONTEXT).kind, "local_models");
     }
 }

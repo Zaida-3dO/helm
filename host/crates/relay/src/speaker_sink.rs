@@ -157,6 +157,7 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
         handle: &c.handle,
         folder: &c.folder,
         label: "speaker",
+        source: helm_chats::types::ChatSource::Speakers,
         new_chat_model: model.map(str::to_owned),
         new_chat_effort: effort.map(str::to_owned),
         ignored: std::sync::Mutex::new(None),
@@ -179,6 +180,20 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
+    // An ongoing speaker chat follows the speakers list: a new turn re-picks, and the chat moves
+    // when the pick names another usable model, from its next turn. A chat just created already
+    // opened on the pick. The lane logic below still has the last word (a deep turn upgrades its
+    // talk's chat to the deep model), and a roll-over opens a fresh chat on the pick. A picture in
+    // progress waits the move out; the wait is logged.
+    if !made {
+        if let Some(waiting) = helm_chats::local::re_pick(
+            &c.rt,
+            &talk.chat_id,
+            helm_chats::types::ChatSource::Speakers,
+        ) {
+            log::info!("relay: {waiting}");
+        }
+    }
     // A deep turn on a chat that opened on the quick model moves that one chat up to the deep
     // model (upgrade only, once per talk). A refused change is logged, not fatal: the turn goes
     // to the chat as it stands.
@@ -355,6 +370,7 @@ pub fn place_record(c: &Ctx, rec: &SpeakerRecord, now: i64) -> Result<(), String
         handle: &c.handle,
         folder: &c.folder,
         label: "speaker",
+        source: helm_chats::types::ChatSource::Speakers,
         new_chat_model: model.map(str::to_owned),
         new_chat_effort: effort.map(str::to_owned),
         ignored: std::sync::Mutex::new(None),

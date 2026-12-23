@@ -632,13 +632,14 @@ fn default_usable(ctx: &OpCtx, model: &str) -> bool {
         .is_none_or(|l| l.available(server) && !l.missing(server, name))
 }
 
-/// The routine local model, when the caller asked for routine work and the local servers are
-/// installed. Blocking: it may ask the routine servers which model they hold.
-fn routine_pick(ctx: &OpCtx) -> Option<String> {
+/// The model (and the effort its list entry gives, when it gives one) a new chat of `source` opens
+/// on, when the local servers are installed and the source's list picks one. Blocking: it may ask
+/// the source's servers which model they hold.
+fn source_pick(ctx: &OpCtx, source: ChatSource) -> Option<(String, Option<String>)> {
     ctx.services
         .get::<ChatRuntime>()
         .and_then(|rt| rt.local_models())
-        .and_then(|l| l.routine_model())
+        .and_then(|l| l.source_pick(source))
 }
 
 /// Why `chat_create` made nothing.
@@ -690,21 +691,32 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             ))
         })
         .map_err(sql)?;
-    let effort = a.effort.unwrap_or(default_effort);
-    // Routine work with no model named opens on the routine local model, if one is usable now;
-    // otherwise it gets the same default as any other chat.
-    let routine = if a.model.is_none() && a.routine == Some(true) {
-        routine_pick(ctx)
+    // A chat that names no model opens on the model its source's list picks: the first entry
+    // already loaded on the graphics card, else the first installed or startable. An unset source
+    // is the app's. An explicitly named model wins and is checked as before.
+    let source = a.source.unwrap_or_default();
+    let picked = if a.model.is_none() {
+        source_pick(ctx, source)
     } else {
         None
     };
-    let mut model = a.model.clone().or(routine).or(default_model);
+    let mut model = a
+        .model
+        .clone()
+        .or_else(|| picked.as_ref().map(|(m, _)| m.clone()))
+        .or(default_model);
     // The new-chat default names a local model whose server is gone or switched off, or that its
     // server no longer lists: a chat that asked for no particular model starts on Claude's own
-    // default instead of being refused.
+    // default instead of being refused. The same guard covers the pick.
     if a.model.is_none() && model.as_deref().is_some_and(|m| !default_usable(ctx, m)) {
         model = None;
     }
+    // The list's effort applies when the chat opens on the picked model itself, not on a fallback.
+    let picked_effort = match &picked {
+        Some((m, e)) if model.as_deref() == Some(m.as_str()) => e.clone(),
+        _ => None,
+    };
+    let effort = picked_effort.or(a.effort).unwrap_or(default_effort);
     check_local_model(ctx, model.as_deref())?;
     check_still_installed(ctx, model.as_deref())?;
     let clock = ctx.services.need::<Clock>()?;

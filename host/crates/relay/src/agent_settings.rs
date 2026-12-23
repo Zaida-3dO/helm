@@ -477,7 +477,7 @@ fn voice_options() -> Value {
         "default": voice_json(&voice::PolicyFile::default()),
         "merge": true,
         "fields": {
-            "model": {"type": "string", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; blank (the default): the routine model when a routine list is set in Settings > Local models, else Claude Sonnet, which answers speech quickly; null: the default", "about": "The model a new voice chat opens with."},
+            "model": {"type": "string", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; blank (the default): the model the voice list in Settings > Local models picks when one is set, else Claude Sonnet, which answers speech quickly; null: the default", "about": "The model a new voice chat opens with."},
             "effort": {"type": "enum", "allowed": helm_chats::catalogue::EFFORTS, "blankAllowed": true, "nullable": true, "about": "The effort a new voice chat opens with; blank: the app's usual new-chat effort; null: the default."},
             "takeVoice": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's voice line. null: the default, on for the home profile and off for the others; each person can change their own."},
             "idleMinutes": {"type": "integer", "min": 15, "max": 1440, "about": "A message arriving this long after the last one starts a new voice chat."},

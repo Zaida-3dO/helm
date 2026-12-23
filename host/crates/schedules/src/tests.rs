@@ -555,6 +555,7 @@ struct Recording(
     Mutex<Vec<(String, String, String)>>,
     Mutex<Option<ApiError>>,
     Mutex<Vec<(String, String)>>,
+    Mutex<Vec<String>>,
 );
 impl Sender for Recording {
     fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
@@ -572,6 +573,11 @@ impl Sender for Recording {
         self.2.lock().unwrap().push((old.into(), new.into()));
         Ok(())
     }
+
+    fn re_pick(&self, chat: &str) -> Option<String> {
+        self.3.lock().unwrap().push(chat.into());
+        None
+    }
 }
 
 fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
@@ -583,7 +589,7 @@ fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
             events: sink.clone(),
             clock: None,
             gates: None,
-            routine: None,
+            source_pick: None,
         },
         sink,
     )
@@ -595,11 +601,21 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     let c = chat(&db);
     let s = make(&db, &c, interval(60));
     let (svc, sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording(
+        Mutex::new(vec![]),
+        Mutex::new(None),
+        Mutex::new(vec![]),
+        Mutex::new(vec![]),
+    );
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN), 1);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, c);
+    assert_eq!(
+        *send.3.lock().unwrap(),
+        vec![c.clone()],
+        "the existing chat is re-picked before its run goes out"
+    );
     assert_eq!(sent[0].1, store::submission_id(&s.id, T0 + MIN));
     assert!(sent[0].2.contains("How is it going?"));
     assert_eq!(runs(&db, &s.id)[0].status, RunStatus::Started);
@@ -863,7 +879,12 @@ fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
         .unwrap();
     let into = make(&db, &seed, interval(60));
     let (service, _sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording(
+        Mutex::new(vec![]),
+        Mutex::new(None),
+        Mutex::new(vec![]),
+        Mutex::new(vec![]),
+    );
 
     // The first two runs have nothing open behind them: no chain asked.
     scheduler::tick(&service, &send, T0 + MIN); // the chat-targeted schedule
@@ -970,7 +991,12 @@ fn a_run_coming_due_is_reported_to_the_shell_once_per_change() {
     assert!(scheduler::due_soon(&svc, T0 + 9 * MIN), "a minute out");
 
     // The flag is reported only when it changes.
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording(
+        Mutex::new(vec![]),
+        Mutex::new(None),
+        Mutex::new(vec![]),
+        Mutex::new(vec![]),
+    );
     let mut wake = scheduler::wake_check(&svc, T0 + 8 * MIN, false);
     assert!(wake);
     wake = scheduler::wake_check(&svc, T0 + 9 * MIN, wake);
@@ -1015,6 +1041,7 @@ fn a_refused_send_is_recorded_as_failed_with_a_short_error_and_not_retried() {
         Mutex::new(vec![]),
         Mutex::new(Some(ApiError::new("refused", "x".repeat(500)))),
         Mutex::new(vec![]),
+        Mutex::new(vec![]),
     );
     scheduler::tick(&svc, &send, T0 + MIN);
     let r = runs(&db, &s.id);
@@ -1040,6 +1067,7 @@ fn a_busy_or_capacity_refusal_gives_the_slot_back_and_the_next_tick_retries() {
                     code,
                     "Too many chats are already working.",
                 ))),
+                Mutex::new(vec![]),
                 Mutex::new(vec![]),
             );
             let before = sink.kinds().len();
@@ -1180,10 +1208,20 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         "UPDATE chats SET status = 'running' WHERE id = ?1",
         &[&c],
     );
-    // The new chat opens on the routine local model the pick gives.
+    // The new chat opens on the model and effort the pick gives.
     let (mut svc, sink) = svc(&db);
-    svc.routine = Some(Arc::new(|| Some("local/strata/everyday".to_owned())));
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    svc.source_pick = Some(Arc::new(|| {
+        Some((
+            "local/strata/everyday".to_owned(),
+            Some("high".to_owned()),
+        ))
+    }));
+    let send = Recording(
+        Mutex::new(vec![]),
+        Mutex::new(None),
+        Mutex::new(vec![]),
+        Mutex::new(vec![]),
+    );
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
@@ -1199,6 +1237,14 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         })
         .unwrap();
     assert_eq!(on, "strata/everyday");
+    let effort: String = db
+        .snapshot(|tx| {
+            tx.query_row("SELECT thinking FROM chats WHERE id = ?1", [started], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(effort, "high", "the picked entry's effort rides on the new chat");
     assert!(
         sent[0].2.contains("created by another chat"),
         "{}",
@@ -1352,7 +1398,7 @@ async fn the_runtime_send_is_a_schedule_origin_submission_stored_once_per_slot()
         events: sink,
         clock: None,
         gates: None,
-        routine: None,
+        source_pick: None,
     });
     let slot = T0 + MIN;
     let sid = store::submission_id(&s.id, slot);
@@ -1476,7 +1522,12 @@ struct Scripted {
 impl Scripted {
     fn new(says: check::Outcome) -> Self {
         Self {
-            send: Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![])),
+            send: Recording(
+                Mutex::new(vec![]),
+                Mutex::new(None),
+                Mutex::new(vec![]),
+                Mutex::new(vec![]),
+            ),
             says: Mutex::new((Default::default(), says)),
             asked: Mutex::new(vec![]),
             folders: Mutex::new(vec![]),
