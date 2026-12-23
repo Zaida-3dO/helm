@@ -11,6 +11,16 @@
 //! chats has a request open there, to tell a chat waiting for its turn from one whose model is
 //! working on it. The model loads when a request for it arrives, so Helm never loads one itself.
 //!
+//! **llama.cpp** (`llama-server`): one model per process, loaded when the process starts.
+//! `/health` answers 200 once the model is ready and 503 while it is still loading; `/v1/models`
+//! lists the name it serves; `/props` gives the context window it runs with; `/slots` is read for
+//! the queue as for Strata. A Test also asks `/v1/messages/count_tokens`, to say whether the
+//! server speaks the Anthropic-style messages route a chat needs.
+//!
+//! A model list entry that says it is not downloaded (`downloaded`, `installed`, `local` or
+//! `cached` set to false) is left out: Helm must never name, and so never start fetching, a model
+//! that is not on the machine.
+//!
 //! Every answer is read leniently: a field that is missing or shaped differently is skipped, not an
 //! error, since these servers differ in small ways between versions.
 
@@ -371,6 +381,13 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
                 context: None,
             }),
             Value::Object(o) => {
+                // A server that also lists models it would have to fetch: those are not offered.
+                if ["downloaded", "installed", "local", "cached"]
+                    .iter()
+                    .any(|k| o.get(*k).and_then(Value::as_bool) == Some(false))
+                {
+                    return None;
+                }
                 let id = ["id", "name", "model"]
                     .iter()
                     .find_map(|k| o.get(*k).and_then(Value::as_str))?;
@@ -393,8 +410,76 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
     (!list.is_empty()).then_some(list)
 }
 
+/// Whether the model list names `model`. With no list, only `fallback` (the model name in the
+/// server's settings) counts as served.
+pub fn lists(list: Option<&[Listed]>, model: &str, fallback: Option<&str>) -> bool {
+    match list {
+        Some(l) => l.iter().any(|m| m.id == model),
+        None => fallback == Some(model),
+    }
+}
+
 pub fn strata_unload(h: &Http, c: &Conn) -> Result<(), CallError> {
     good(h.post(c, "/unload", &json!({}), net::MANAGE)?).map(|_| ())
+}
+
+// ---- llama.cpp ------------------------------------------------------------------------------
+
+/// What `/health` says of a llama.cpp server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// 200: the model is loaded and requests are answered.
+    Ready,
+    /// 503: the process is up and still loading its model.
+    Loading,
+}
+
+pub fn llama_health(h: &Http, c: &Conn) -> Result<Health, CallError> {
+    let r = h.get(c, "/health", net::QUICK)?;
+    if r.status == 503 {
+        return Ok(Health::Loading);
+    }
+    good(r).map(|_| Health::Ready)
+}
+
+/// The models a llama.cpp server lists at `/v1/models`. `None` when it lists none.
+pub fn llama_models(h: &Http, c: &Conn) -> Option<Vec<Listed>> {
+    let r = h.get(c, "/v1/models", net::QUICK).ok()?;
+    if !r.ok() {
+        return None;
+    }
+    parse_model_list(&r.json()?)
+}
+
+/// The context window a llama.cpp server runs with, from `/props`
+/// (`default_generation_settings.n_ctx`, or `n_ctx` at the top). Never the model's training
+/// maximum, which can be far larger than what the server set aside.
+pub fn llama_context(h: &Http, c: &Conn) -> Option<u64> {
+    let r = good(h.get(c, "/props", net::QUICK).ok()?).ok()?;
+    read_props(&r.json()?)
+}
+
+fn read_props(v: &Value) -> Option<u64> {
+    v.get("default_generation_settings")
+        .and_then(|d| d.get("n_ctx"))
+        .or_else(|| v.get("n_ctx"))
+        .and_then(num)
+        .filter(|n| STRATA_CONTEXT_RANGE.contains(n))
+}
+
+/// Whether the server speaks the Anthropic-style messages route a chat needs, asked through its
+/// token count (nothing is generated). `Some(false)` when the route is not there, `None` when the
+/// answer says neither.
+pub fn llama_speaks_messages(h: &Http, c: &Conn, model: &str) -> Option<bool> {
+    let body = json!({"model": model, "messages": [{"role": "user", "content": "hi"}]});
+    let r = h
+        .post(c, "/v1/messages/count_tokens", &body, net::QUICK)
+        .ok()?;
+    match r.status {
+        s if (200..300).contains(&s) => Some(true),
+        404 | 405 => Some(false),
+        _ => None,
+    }
 }
 
 /// Strata's own picture of its one-at-a-time request handling: `/slots`. It says which of its
@@ -576,6 +661,51 @@ mod tests {
             ]
         );
         assert_eq!(parse_model_list(&json!(["a"])).unwrap().len(), 1);
+        // llama-server's answer: `models` and `data` side by side, `meta` beside each id; `data`
+        // is read. An entry that says it is not downloaded is never offered.
+        let llama = json!({
+            "models": [{"name": "example-30b", "model": "example-30b"}],
+            "object": "list",
+            "data": [{"id": "example-30b", "object": "model", "owned_by": "llamacpp", "meta": {"n_ctx_train": 262_144}}]
+        });
+        assert_eq!(
+            parse_model_list(&llama).unwrap(),
+            vec![Listed {
+                id: "example-30b".into(),
+                context: None
+            }],
+            "the training maximum in meta is not the window"
+        );
+        assert_eq!(
+            parse_model_list(&json!({"data": [{"id": "here"}, {"id": "fetch-me", "downloaded": false}, {"id": "also", "installed": true}]}))
+                .unwrap()
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            ["here", "also"]
+        );
+        assert!(parse_model_list(&json!({"data": [{"id": "x", "cached": false}]})).is_none());
+        let listed = parse_model_list(&json!({"data": [{"id": "a"}]})).unwrap();
+        assert!(lists(Some(&listed), "a", None));
+        assert!(
+            !lists(Some(&listed), "b", Some("b")),
+            "a list wins over the saved name"
+        );
+        assert!(
+            lists(None, "b", Some("b")) && !lists(None, "c", Some("b")) && !lists(None, "c", None)
+        );
+        // `/props`: the window the server runs with, never anything out of range.
+        for (v, want) in [
+            (
+                json!({"default_generation_settings": {"n_ctx": 131_072}, "n_ctx_train": 262_144}),
+                Some(131_072),
+            ),
+            (json!({"n_ctx": 32_768}), Some(32_768)),
+            (json!({"default_generation_settings": {"n_ctx": 0}}), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(read_props(&v), want, "{v}");
+        }
         assert!(parse_model_list(&json!({"data": []})).is_none());
         assert!(parse_model_list(&json!("x")).is_none());
         // `/slots` queue facts, read the same lenient way.

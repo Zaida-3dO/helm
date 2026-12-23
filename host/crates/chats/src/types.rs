@@ -1454,6 +1454,9 @@ pub struct OffServer {
 pub enum LocalServerKind {
     Strata,
     Ollama,
+    /// A llama.cpp `llama-server` (or any server with the same routes and an Anthropic-style
+    /// `/v1/messages`): one model per process.
+    Llamacpp,
 }
 
 /// One model on a local model server. Its `id` is `local/<serverId>/<model>`: the model part may

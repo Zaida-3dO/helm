@@ -15,12 +15,13 @@
 //! | `localPauseFile` | the file Helm writes while local models are unloaded |
 //! | `localHiddenModels` | names kept out of every model picker (a list: a model's name, its name in the app, or its id) |
 //! | `localModelScripts` | **needs approval:** a script per model, run before Helm's memory check and when a turn ends (`{modelId: {before, after}}`) |
-//! | `localServers` | **needs approval:** the servers themselves: name, address, folder, preset (a list of records) |
+//! | `localServers` | **needs approval:** the servers themselves: name, address, folder, preset, a llama.cpp server's program, model files and launch options (a list of records) |
 //!
 //! The first eleven are changed by a chat itself: each is bounded and shows in "Changed by chats"
 //! with Undo. `localServers` and `localModelScripts` are the two a chat stages
-//! (`app_stage_settings`) for the user to approve: a server's start folder and preset, and a
-//! model's script, make Helm start a program. A server's key is a
+//! (`app_stage_settings`) for the user to approve: a server's start folder and preset (or a
+//! llama.cpp server's program and launch options), and a model's script, make Helm start a
+//! program. A server's key is a
 //! secret and never passes through a chat: stage `credentials` for the local models page and the
 //! user types it there.
 
@@ -222,7 +223,7 @@ fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, Stri
         }
         SERVERS => {
             let list: Vec<settings::ServerInput> = serde_json::from_value(v).map_err(|e| {
-                format!("{key} is a list of servers {{id?, name, kind, baseUrl, enabled?, model?, autoStart?, folder?, preset?, chatCap?}}: {e}")
+                format!("{key} is a list of servers {{id?, name, kind, baseUrl, enabled?, model?, autoStart?, folder?, preset?, chatCap?, program?, modelFile?, draftFile?, args?, needGb?}}: {e}")
             })?;
             c.servers = Some(list);
         }
@@ -238,16 +239,8 @@ fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, Stri
                     None => s.enabled,
                 };
                 servers.push(settings::ServerInput {
-                    id: Some(s.id.clone()),
-                    name: s.name.clone(),
-                    kind: s.kind,
-                    base_url: s.base_url.clone(),
                     enabled,
-                    model: s.model.clone(),
-                    auto_start: s.auto_start,
-                    folder: s.folder.clone(),
-                    preset: s.preset.clone(),
-                    chat_cap: s.chat_cap,
+                    ..settings::ServerInput::from_server(s)
                 });
             }
             if let Some(unknown) = map
@@ -355,7 +348,7 @@ impl SettingsExtension for LocalKeys {
                 "type": "array",
                 "maxItems": settings::MAX_SERVERS,
                 "default": d.servers,
-                "about": format!("{PAGE}: the model servers Helm uses, each {{id, name, kind (strata or ollama), baseUrl (an address on this computer), enabled, model, autoStart, folder (Strata's install folder), preset (Strata's launch preset), chatCap}}. A server's folder and preset make Helm start a program, so a change is staged with app_stage_settings for the user to approve; leave out id for a new server, and a server left out of the list is removed. A server's key is not here: stage credentials for the local models page."),
+                "about": format!("{PAGE}: the model servers Helm uses, each {{id, name, kind (strata, ollama or llamacpp), baseUrl (an address on this computer), enabled, model, autoStart, folder (Strata's install folder), preset (Strata's launch preset), chatCap, program (llama.cpp: the full path of llama-server.exe), modelFile (llama.cpp: the full path of the .gguf model), draftFile (llama.cpp: an optional .gguf draft model), args (llama.cpp: launch options on one line, such as -ngl 999 -fa on -c 131072; leading NAME=value words are environment, and options that set the model, address or key or that download a model are refused), needGb (llama.cpp: graphics memory it takes, 1 to 256)}}. A llama.cpp server without a program is only talked to, never started or stopped; with one, Helm starts it when a chat needs it. A server's folder and preset, or program and launch options, make Helm start a program, so a change is staged with app_stage_settings for the user to approve; leave out id for a new server, and a server left out of the list is removed. A server's key is not here: stage credentials for the local models page."),
             })),
             HIDDEN => Some(json!({
                 "type": "array",

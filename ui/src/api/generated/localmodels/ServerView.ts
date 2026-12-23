@@ -3,13 +3,14 @@
 /**
  * One configured server as Settings shows it. The key is never here, only whether one is set.
  */
-export type ServerView = { id: string, name: string, kind: 'strata' | 'ollama', baseUrl: string, enabled: boolean, 
+export type ServerView = { id: string, name: string, kind: 'strata' | 'ollama' | 'llamacpp', baseUrl: string, enabled: boolean, 
 /**
- * The model to offer when a Strata server does not list its models.
+ * The model to offer when a Strata server does not list its models, or a llama.cpp server
+ * is not running.
  */
 model?: string, 
 /**
- * Strata only: Helm may start the server itself when one of its chats needs it.
+ * Strata and llama.cpp: Helm may start the server itself when one of its chats needs it.
  */
 autoStart: boolean, 
 /**
@@ -24,7 +25,28 @@ preset?: string,
  * How many of our chats may work on this server at once; absent follows the global
  * default, 0 switches the cap off.
  */
-chatCap?: number, hasKey: boolean, 
+chatCap?: number, 
+/**
+ * llama.cpp only: the server program Helm starts; absent means Helm only talks to it.
+ */
+program?: string, 
+/**
+ * llama.cpp only: the `.gguf` model file it serves.
+ */
+modelFile?: string, 
+/**
+ * llama.cpp only: a smaller `.gguf` draft model.
+ */
+draftFile?: string, 
+/**
+ * llama.cpp only: the launch options, one line.
+ */
+args?: string, 
+/**
+ * llama.cpp only: the graphics memory (GB) it takes; absent means worked out from the model
+ * file.
+ */
+needGb?: number, hasKey: boolean, 
 /**
  * Whether the server answered the last time Helm asked (a refresh or a test). Absent until
  * it has been asked; Helm never asks at start-up.

@@ -251,6 +251,62 @@ fn fake_strata(state: Arc<Mutex<StrataState>>, free: Arc<AtomicU64>) -> Fake {
     Fake::start(strata_route(state, free))
 }
 
+/// The model file the llama.cpp fakes serve, and the name they list it under.
+const GGUF: &str = "C:/models/example-30b-q4_k_m.gguf";
+const LLAMA_MODEL: &str = "example-30b-q4_k_m";
+
+/// A llama.cpp server: `/health` says 503 for its first `loading` asks, then 200; it serves one
+/// model, runs a 128k window and answers the token count of the messages route.
+fn llama_route(loading: u32) -> impl Fn(&Req) -> (u16, Value) + Send + Sync + 'static {
+    let left = Mutex::new(loading);
+    move |r| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/health") => {
+            let mut l = left.lock().unwrap();
+            if *l > 0 {
+                *l -= 1;
+                (
+                    503,
+                    json!({"error": {"code": 503, "message": "Loading model", "type": "unavailable_error"}}),
+                )
+            } else {
+                (200, json!({"status": "ok"}))
+            }
+        }
+        ("GET", "/v1/models") => (
+            200,
+            json!({"object": "list", "data": [{"id": LLAMA_MODEL, "object": "model", "meta": {"n_ctx_train": 262_144}}]}),
+        ),
+        ("GET", "/props") => (
+            200,
+            json!({"default_generation_settings": {"n_ctx": 131_072}}),
+        ),
+        ("GET", "/slots") => (200, json!([{"id": 0, "is_processing": false}])),
+        ("POST", "/v1/messages/count_tokens") => (200, json!({"input_tokens": 3})),
+        _ => (404, json!({})),
+    }
+}
+
+/// A llama.cpp server's settings: started by Helm when `program` is given, else only talked to.
+fn llama_input(url: &str, program: Option<&str>) -> ServerInput {
+    ServerInput {
+        id: Some("llama".into()),
+        name: "Llama".into(),
+        kind: LocalServerKind::Llamacpp,
+        base_url: url.into(),
+        enabled: true,
+        model: None,
+        auto_start: true,
+        folder: None,
+        preset: None,
+        chat_cap: None,
+        program: program.map(str::to_owned),
+        model_file: program.map(|_| GGUF.to_owned()),
+        draft_file: None,
+        args: None,
+        need_gb: Some(8),
+    }
+}
+
 /// The stand-in starter: it never launches a process. It records what it was asked to start
 /// (server, folder, preset) and, when the test has armed one, runs that — usually taking a
 /// staged fake's listener and bringing the "server" up on the address the settings hold.
@@ -261,8 +317,10 @@ type StartCall = (String, Option<String>, Option<String>);
 struct TestStarter {
     calls: Mutex<Vec<StartCall>>,
     armed: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// The servers it was asked to stop.
+    /// The servers it was asked to stop (a recorded llama.cpp process as `<server>#<pid>`).
     stops: Mutex<Vec<String>>,
+    /// Whether each start was handed the server's key.
+    keyed: Mutex<Vec<bool>>,
 }
 
 impl TestStarter {
@@ -274,19 +332,46 @@ impl TestStarter {
     }
 }
 
-impl crate::starter::StrataStarter for TestStarter {
-    fn start(&self, s: &crate::settings::Server) -> Result<Option<std::process::Child>, String> {
+impl crate::starter::ServerStarter for TestStarter {
+    fn start(
+        &self,
+        s: &crate::settings::Server,
+        key: Option<&str>,
+    ) -> Result<crate::starter::Started, String> {
         self.calls
             .lock()
             .unwrap()
             .push((s.id.clone(), s.folder.clone(), s.preset.clone()));
+        self.keyed.lock().unwrap().push(key == Some(KEY));
         match self.armed.lock().unwrap().take() {
             Some(f) => {
                 f();
-                Ok(None)
+                // A llama.cpp start is recorded as a real one would be: a made-up process.
+                let launched =
+                    (s.kind == LocalServerKind::Llamacpp).then(|| crate::launched::Launched {
+                        pid: 4242,
+                        created: 7,
+                        program: s.program.clone().unwrap_or_default(),
+                    });
+                Ok(crate::starter::Started {
+                    child: None,
+                    launched,
+                })
             }
             None => Err("nothing was armed to start in this test".into()),
         }
+    }
+
+    fn stop_launched(
+        &self,
+        s: &crate::settings::Server,
+        rec: &crate::launched::Launched,
+    ) -> Result<crate::launched::Ended, String> {
+        self.stops
+            .lock()
+            .unwrap()
+            .push(format!("{}#{}", s.id, rec.pid));
+        Ok(crate::launched::Ended::Stopped)
     }
 
     fn stop(&self, s: &crate::settings::Server) -> Result<crate::starter::Stopped, String> {
@@ -450,6 +535,7 @@ impl Rig {
                 memory_poll: Duration::from_millis(20),
                 start_wait: Duration::from_secs(2),
                 start_poll: Duration::from_millis(20),
+                load_wait: Duration::from_secs(2),
             })
             .with_starter(self.starter.clone())
             .with_task(self.task.clone())
@@ -480,6 +566,11 @@ fn servers(strata: &str, ollama: &str) -> Changes {
         auto_start: true,
         folder: None,
         preset: None,
+        program: None,
+        model_file: None,
+        draft_file: None,
+        args: None,
+        need_gb: None,
     };
     Changes {
         servers: Some(vec![
@@ -1000,6 +1091,21 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     strata.lock().unwrap().loaded = None;
     assert_eq!(r.svc().prepare(&mine, &progress).unwrap(), "qwen-flash");
     assert_eq!(lines.lock().unwrap().as_slice(), ["Loading qwen-flash…"]);
+
+    // 4a. A model Strata does not list is never named: the turn is refused before any request
+    //     names it (naming it would make Strata fetch it), whether something is loaded or not.
+    for loaded in [None, Some("qwen-flash")] {
+        strata.lock().unwrap().loaded = loaded.map(str::to_owned);
+        lines.lock().unwrap().clear();
+        assert_eq!(
+            r.svc()
+                .prepare(&turn("strata", "qwen-gone"), &progress)
+                .unwrap_err(),
+            "qwen-gone is not on Strata's list (it serves qwen-flash, qwen-small). Pick one of those, or check the server in Settings > Local models."
+        );
+        assert!(lines.lock().unwrap().is_empty(), "nothing started loading");
+    }
+    strata.lock().unwrap().loaded = None;
 
     // 4b. A Strata that is not running at all is started for the turn, on the address the
     //     settings hold; the loading line appears just as it does when a loaded model waits.
@@ -2222,4 +2328,188 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
         .save(&user("qwen3:8b", &"x".repeat(settings::MAX_SCRIPT + 1), ""))
         .unwrap_err()
         .contains("script"));
+}
+
+/// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,
+/// starts it with its key, waits through its loading, records the process and refuses a model it
+/// does not serve; the memory check and an unload stop it only through that record; and one Helm
+/// did not start is never started or stopped.
+#[test]
+fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
+    let r = rig();
+    let strata = Arc::new(Mutex::new(StrataState {
+        loaded: Some("qwen-flash".into()),
+    }));
+    let s = fake_strata(strata.clone(), r.free.clone());
+    // Nothing listens at its address until the start brings the fake up there, so every ask
+    // before then is refused at once (and none is left queued for the fake to answer later).
+    let llama_url = dead_url();
+    let llama_log: Arc<Mutex<Vec<Req>>> = Arc::default();
+    let mut setup = servers(&s.base, &dead_url());
+    setup
+        .servers
+        .as_mut()
+        .unwrap()
+        .push(llama_input(&llama_url, Some("C:/llama/llama-server.exe")));
+    r.svc().save(&setup).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    r.svc().set_key("llama", KEY).unwrap();
+    let record = || {
+        r.db.snapshot(|tx| crate::launched::get(tx, "llama"))
+            .unwrap()
+    };
+    let lines = Mutex::new(Vec::<String>::new());
+    let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
+
+    // 1. Down: a refresh lists the model it would serve as startable, a Test checks the files
+    //    (absent here) instead of starting it, and neither starts anything.
+    let rows = r.svc().catalogue(true);
+    let row = rows
+        .iter()
+        .find(|m| m.id == format!("local/llama/{LLAMA_MODEL}"))
+        .expect("the model it would serve is listed");
+    assert_eq!(
+        (row.kind, row.reachable, row.startable),
+        (LocalServerKind::Llamacpp, false, true)
+    );
+    let t = r.svc().test("llama").unwrap();
+    assert!(
+        !t.ok && t.message.contains("program was not found"),
+        "{}",
+        t.message
+    );
+    assert!(r.starter.calls().is_empty(), "nothing was started");
+
+    // 2. A model it would not serve is refused before anything starts.
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("llama", "other-model"), &progress)
+            .unwrap_err(),
+        format!("other-model is not what Llama is serving (it serves {LLAMA_MODEL}). Pick {LLAMA_MODEL}, or change the server's model file in Settings > Local models.")
+    );
+    assert!(r.starter.calls().is_empty() && lines.lock().unwrap().is_empty());
+
+    // 3. A turn on its model: the idle Strata is unloaded for the 8 GB it needs (4 are free), the
+    //    server is started with its key, the turn waits through two 503s, and the process is
+    //    recorded.
+    let (addr, log) = (
+        llama_url.trim_start_matches("http://").to_owned(),
+        llama_log.clone(),
+    );
+    r.starter.arm_once(move || {
+        serve(TcpListener::bind(&addr).unwrap(), llama_route(2), log);
+    });
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("llama", LLAMA_MODEL), &progress)
+            .unwrap(),
+        LLAMA_MODEL
+    );
+    assert_eq!(
+        s.calls("POST", "/unload").len(),
+        1,
+        "the idle Strata made room"
+    );
+    assert_eq!(r.starter.calls().len(), 1);
+    assert_eq!(r.starter.keyed.lock().unwrap().as_slice(), [true]);
+    assert_eq!(
+        lines.lock().unwrap().as_slice(),
+        [
+            "Starting Llama…".to_owned(),
+            format!("Loading {LLAMA_MODEL}…")
+        ]
+    );
+    assert_eq!(
+        llama_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|q| q.path == "/health")
+            .count(),
+        3,
+        "two answers of 503, then ready"
+    );
+    assert_eq!(record().map(|l| l.pid), Some(4242));
+
+    // 4. Up: the refresh shows it loaded with the window it runs with, which a worker gets; a
+    //    model it does not list is refused; its slots are read for the queue; Test says it speaks
+    //    the messages route. None of this starts it again.
+    let row = r
+        .svc()
+        .catalogue(true)
+        .into_iter()
+        .find(|m| m.id == format!("local/llama/{LLAMA_MODEL}"))
+        .unwrap();
+    assert_eq!(
+        (row.reachable, row.loaded, row.context_tokens),
+        (true, Some(true), Some(131_072))
+    );
+    assert_eq!(
+        r.svc().server("llama", LLAMA_MODEL).unwrap().context_tokens,
+        Some(131_072)
+    );
+    assert!(r
+        .svc()
+        .prepare(&turn("llama", "other-model"), &progress)
+        .unwrap_err()
+        .contains("is not what Llama is serving"));
+    assert_eq!(r.svc().queue("llama").map(|q| q.busy), Some(false));
+    let t = r.svc().test("llama").unwrap();
+    assert_eq!(
+        (t.ok, t.message.as_str(), t.models),
+        (
+            true,
+            format!("Llama answered: it serves {LLAMA_MODEL}.").as_str(),
+            Some(1)
+        )
+    );
+    assert_eq!(r.starter.calls().len(), 1);
+
+    // 5. A Strata turn that needs the card: the memory check stops the server through its record
+    //    (never by name), and the record goes.
+    r.free.store(4 * GB, Ordering::SeqCst);
+    r.svc()
+        .prepare(&turn("strata", "qwen-flash"), &|_| {})
+        .unwrap();
+    assert_eq!(r.starter.stops.lock().unwrap().as_slice(), ["llama#4242"]);
+    assert_eq!(record(), None);
+
+    // 6. Unload: with no record, whatever answers there was not started by Helm and is left
+    //    running (the fake still answers).
+    r.svc().unload().unwrap();
+    r.settle();
+    let report = r.svc().lock_view().report;
+    assert!(
+        report
+            .iter()
+            .any(|l| l == "Llama was left running: Helm did not start it."),
+        "{report:?}"
+    );
+    assert_eq!(
+        r.starter.stops.lock().unwrap().as_slice(),
+        ["llama#4242", "strata"],
+        "only Strata's own stop ran"
+    );
+    r.svc().reload();
+
+    // 7. A server Helm only talks to (no program) is never started: down, its rows are the last
+    //    seen ones, greyed and not startable, and a turn on it only says it did not answer.
+    let mut attached = servers(&s.base, &dead_url());
+    attached
+        .servers
+        .as_mut()
+        .unwrap()
+        .push(llama_input(&dead_url(), None));
+    r.svc().save(&attached).unwrap();
+    let rows = r.svc().catalogue(true);
+    assert!(rows
+        .iter()
+        .filter(|m| m.kind == LocalServerKind::Llamacpp)
+        .all(|m| !m.reachable && !m.startable));
+    assert!(r
+        .svc()
+        .prepare(&turn("llama", LLAMA_MODEL), &|_| {})
+        .unwrap_err()
+        .contains("did not answer"));
+    assert_eq!(r.starter.calls().len(), 1, "never started");
 }

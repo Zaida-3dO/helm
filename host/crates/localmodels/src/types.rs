@@ -10,15 +10,16 @@ use ts_rs::TS;
 pub struct ServerView {
     pub id: String,
     pub name: String,
-    #[ts(type = "'strata' | 'ollama'")]
+    #[ts(type = "'strata' | 'ollama' | 'llamacpp'")]
     pub kind: helm_chats::types::LocalServerKind,
     pub base_url: String,
     pub enabled: bool,
-    /// The model to offer when a Strata server does not list its models.
+    /// The model to offer when a Strata server does not list its models, or a llama.cpp server
+    /// is not running.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model: Option<String>,
-    /// Strata only: Helm may start the server itself when one of its chats needs it.
+    /// Strata and llama.cpp: Helm may start the server itself when one of its chats needs it.
     pub auto_start: bool,
     /// Strata only: the install folder to start from; absent means the standard one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -33,6 +34,27 @@ pub struct ServerView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub chat_cap: Option<u32>,
+    /// llama.cpp only: the server program Helm starts; absent means Helm only talks to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub program: Option<String>,
+    /// llama.cpp only: the `.gguf` model file it serves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_file: Option<String>,
+    /// llama.cpp only: a smaller `.gguf` draft model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub draft_file: Option<String>,
+    /// llama.cpp only: the launch options, one line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub args: Option<String>,
+    /// llama.cpp only: the graphics memory (GB) it takes; absent means worked out from the model
+    /// file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub need_gb: Option<u32>,
     pub has_key: bool,
     /// Whether the server answered the last time Helm asked (a refresh or a test). Absent until
     /// it has been asked; Helm never asks at start-up.

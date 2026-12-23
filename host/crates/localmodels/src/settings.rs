@@ -18,6 +18,8 @@ use ts_rs::TS;
 
 pub const STRATA_URL: &str = "http://127.0.0.1:18731";
 pub const OLLAMA_URL: &str = "http://127.0.0.1:11434";
+/// llama-server's own default address.
+pub const LLAMACPP_URL: &str = "http://127.0.0.1:8080";
 
 pub const MAX_SERVERS: usize = 8;
 pub const MIN_CONTEXT: u32 = 8192;
@@ -74,6 +76,9 @@ pub const MAX_FOLDER: usize = 500;
 pub const MAX_PRESET: usize = 60;
 /// The preset Strata is started with when the settings name none.
 pub const DEFAULT_PRESET: &str = "Solo";
+/// The graphics memory (GB) a llama.cpp server may be said to need.
+pub const MIN_NEED_GB: u32 = 1;
+pub const MAX_NEED_GB: u32 = 256;
 
 /// Which tools a local chat is offered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -123,10 +128,12 @@ pub struct Server {
     pub kind: LocalServerKind,
     pub base_url: String,
     pub enabled: bool,
-    /// The model to offer when a Strata server does not list its models.
+    /// The model to offer when a Strata server does not list its models, or a llama.cpp server is
+    /// not running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Strata only: Helm may start the server itself when a chat needs it and it is not running.
+    /// Strata and llama.cpp: Helm may start the server itself when a chat needs it and it is not
+    /// running (a llama.cpp server also needs its program and model file named).
     #[serde(default = "yes")]
     pub auto_start: bool,
     /// Strata only: the install folder to start from. None is the standard one.
@@ -139,6 +146,23 @@ pub struct Server {
     /// start. None follows the global default (`localChatCap`); 0 switches the cap off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_cap: Option<u32>,
+    /// llama.cpp only: the full path of the server program Helm starts. None: Helm only talks to
+    /// whatever answers at the address and never starts or stops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// llama.cpp only: the full path of the `.gguf` model file it serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_file: Option<String>,
+    /// llama.cpp only: the full path of a smaller `.gguf` draft model, for faster answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_file: Option<String>,
+    /// llama.cpp only: the launch options, one line (see [`crate::llama`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+    /// llama.cpp only: the graphics memory (GB) it takes. None: the model files' size and half
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_gb: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +236,7 @@ pub fn kind_name(k: LocalServerKind) -> &'static str {
     match k {
         LocalServerKind::Strata => "strata",
         LocalServerKind::Ollama => "ollama",
+        LocalServerKind::Llamacpp => "llamacpp",
     }
 }
 
@@ -219,6 +244,7 @@ pub fn default_url(k: LocalServerKind) -> &'static str {
     match k {
         LocalServerKind::Strata => STRATA_URL,
         LocalServerKind::Ollama => OLLAMA_URL,
+        LocalServerKind::Llamacpp => LLAMACPP_URL,
     }
 }
 
@@ -230,6 +256,7 @@ pub fn default_servers() -> Vec<Server> {
             name: match kind {
                 LocalServerKind::Strata => "Strata",
                 LocalServerKind::Ollama => "Ollama",
+                LocalServerKind::Llamacpp => "llama.cpp",
             }
             .to_owned(),
             kind,
@@ -240,6 +267,11 @@ pub fn default_servers() -> Vec<Server> {
             folder: None,
             preset: None,
             chat_cap: None,
+            program: None,
+            model_file: None,
+            draft_file: None,
+            args: None,
+            need_gb: None,
         })
         .collect()
 }
@@ -352,6 +384,47 @@ pub fn store(tx: &Transaction<'_>, s: &LocalSettings) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Once, on the first start of a Helm that knows llama.cpp servers: a server with the id
+/// `glimmer` saved as a Strata one becomes a llama.cpp server. Before llama.cpp servers existed,
+/// a llama.cpp server running a Glimmer model could only be saved as a Strata one, and a save
+/// cannot change a server's kind. Its id, name, address, switch, start-when-needed flag, model
+/// name and chat cap stay (and its key, which is stored by id); the Strata folder and preset go.
+/// The launch fields stay empty, so Helm only talks to it until they are filled in. Every other
+/// server, and every other value in the record, is left exactly as stored.
+pub fn move_glimmer_to_llamacpp(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT value FROM local_model_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(mut v) = raw.and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+        return Ok(());
+    };
+    let Some(list) = v.get_mut("servers").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let mut moved = false;
+    for e in list.iter_mut().filter_map(Value::as_object_mut) {
+        if e.get("id").and_then(Value::as_str) == Some("glimmer")
+            && e.get("kind").and_then(Value::as_str) == Some("strata")
+        {
+            e.insert("kind".into(), json!("llamacpp"));
+            e.remove("folder");
+            e.remove("preset");
+            moved = true;
+        }
+    }
+    if moved {
+        tx.execute(
+            "UPDATE local_model_settings SET value = ?1 WHERE id = 1",
+            [v.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
 fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32
@@ -365,6 +438,7 @@ fn kind_of(v: &Value) -> Option<LocalServerKind> {
     match v.as_str()? {
         "strata" => Some(LocalServerKind::Strata),
         "ollama" => Some(LocalServerKind::Ollama),
+        "llamacpp" => Some(LocalServerKind::Llamacpp),
         _ => None,
     }
 }
@@ -378,6 +452,32 @@ fn plain_text(s: &str, max: usize) -> bool {
 fn full_local_path(f: &str) -> bool {
     let b = f.as_bytes();
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+}
+
+/// A full path to a file on this machine: a drive path, or on Linux a path from `/`.
+fn full_file_path(f: &str) -> bool {
+    plain_text(f, MAX_FOLDER) && (full_local_path(f) || (!cfg!(windows) && f.starts_with('/')))
+}
+
+fn ends_with_ci(f: &str, ext: &str) -> bool {
+    f.len() >= ext.len()
+        && f.is_char_boundary(f.len() - ext.len())
+        && f[f.len() - ext.len()..].eq_ignore_ascii_case(ext)
+}
+
+/// A server program Helm may start: a full path to a real program. Command files and scripts are
+/// refused (they would run through a shell), and on Windows it must be an `.exe`.
+fn program_ok(f: &str) -> bool {
+    full_file_path(f)
+        && ![".cmd", ".bat", ".ps1", ".vbs", ".js", ".sh"]
+            .iter()
+            .any(|e| ends_with_ci(f, e))
+        && (!cfg!(windows) || ends_with_ci(f, ".exe"))
+}
+
+/// A model file: a full path to a `.gguf` file.
+fn gguf_ok(f: &str) -> bool {
+    full_file_path(f) && ends_with_ci(f, ".gguf")
 }
 
 /// A game as the list holds it: a bare process name, `.exe` added when it is missing. `None` for
@@ -496,6 +596,18 @@ fn int_in(v: &Value, lo: u32, hi: u32) -> Option<u32> {
     (n >= u64::from(lo) && n <= u64::from(hi)).then_some(n as u32)
 }
 
+/// A llama.cpp server's text field, when it is there, non-empty and passes `ok`.
+fn llama_text(e: &Map<String, Value>, field: &str, ok: fn(&str) -> bool) -> Option<String> {
+    if e.get("kind").and_then(Value::as_str) != Some("llamacpp") {
+        return None;
+    }
+    e.get(field)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && ok(t))
+        .map(str::to_owned)
+}
+
 /// Every field on its own; a server with a bad address gets its kind's default address.
 pub fn read_lenient(v: &Value) -> LocalSettings {
     let mut s = LocalSettings::default();
@@ -547,6 +659,14 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
                     .filter(|p| plain_text(p, MAX_PRESET))
                     .map(str::to_owned),
                 chat_cap: e.get("chatCap").and_then(|v| int_in(v, 0, MAX_CHAT_CAP)),
+                program: llama_text(e, "program", program_ok),
+                model_file: llama_text(e, "modelFile", gguf_ok),
+                draft_file: llama_text(e, "draftFile", gguf_ok),
+                args: llama_text(e, "args", |a| crate::llama::check_args(a).is_ok()),
+                need_gb: e
+                    .get("needGb")
+                    .and_then(|v| int_in(v, MIN_NEED_GB, MAX_NEED_GB))
+                    .filter(|_| kind == LocalServerKind::Llamacpp),
             });
         }
         s.servers = seen;
@@ -684,6 +804,39 @@ pub struct ServerInput {
     pub preset: Option<String>,
     #[serde(default)]
     pub chat_cap: Option<u32>,
+    #[serde(default)]
+    pub program: Option<String>,
+    #[serde(default)]
+    pub model_file: Option<String>,
+    #[serde(default)]
+    pub draft_file: Option<String>,
+    #[serde(default)]
+    pub args: Option<String>,
+    #[serde(default)]
+    pub need_gb: Option<u32>,
+}
+
+impl ServerInput {
+    /// The input that saves `s` unchanged.
+    pub fn from_server(s: &Server) -> Self {
+        Self {
+            id: Some(s.id.clone()),
+            name: s.name.clone(),
+            kind: s.kind,
+            base_url: s.base_url.clone(),
+            enabled: s.enabled,
+            model: s.model.clone(),
+            auto_start: s.auto_start,
+            folder: s.folder.clone(),
+            preset: s.preset.clone(),
+            chat_cap: s.chat_cap,
+            program: s.program.clone(),
+            model_file: s.model_file.clone(),
+            draft_file: s.draft_file.clone(),
+            args: s.args.clone(),
+            need_gb: s.need_gb,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -740,6 +893,75 @@ pub struct Changes {
     pub restart_task: Option<String>,
     /// Empty text clears it.
     pub pause_file: Option<String>,
+}
+
+/// A llama.cpp server's own fields as a save gives them.
+#[derive(Default)]
+struct LlamaFields {
+    program: Option<String>,
+    model_file: Option<String>,
+    draft_file: Option<String>,
+    args: Option<String>,
+    need_gb: Option<u32>,
+}
+
+/// The llama.cpp fields of a save checked, each refusal naming its field. Other kinds keep none
+/// of them.
+fn check_llama(e: &ServerInput) -> Result<LlamaFields, String> {
+    if e.kind != LocalServerKind::Llamacpp {
+        return Ok(LlamaFields::default());
+    }
+    let text = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
+    let program = text(&e.program);
+    if program.as_deref().is_some_and(|p| !program_ok(p)) {
+        return Err(if cfg!(windows) {
+            "the program must be a full path to the server's .exe on this machine, like C:\\llama.cpp\\llama-server.exe (not a .cmd, .bat or script).".to_owned()
+        } else {
+            "the program must be a full path to the server program on this machine (not a script)."
+                .to_owned()
+        });
+    }
+    let model_file = text(&e.model_file);
+    if model_file.as_deref().is_some_and(|f| !gguf_ok(f)) {
+        return Err("the model file must be a full path to a .gguf file on this machine, like C:\\models\\model.gguf.".to_owned());
+    }
+    let draft_file = text(&e.draft_file);
+    if draft_file.as_deref().is_some_and(|f| !gguf_ok(f)) {
+        return Err(
+            "the draft model file must be a full path to a .gguf file on this machine.".to_owned(),
+        );
+    }
+    if program.is_some() && model_file.is_none() {
+        return Err(
+            "a llama.cpp server Helm starts needs its model file as well as its program."
+                .to_owned(),
+        );
+    }
+    let args = text(&e.args);
+    if let Some(a) = &args {
+        crate::llama::check_args(a).map_err(|m| format!("{m}."))?;
+    }
+    let need_gb = match e.need_gb {
+        None => None,
+        Some(n) if (MIN_NEED_GB..=MAX_NEED_GB).contains(&n) => Some(n),
+        Some(_) => {
+            return Err(format!(
+                "the memory it needs must be a whole number of GB from {MIN_NEED_GB} to {MAX_NEED_GB} (leave it empty to work it out from the model file)."
+            ))
+        }
+    };
+    Ok(LlamaFields {
+        program,
+        model_file,
+        draft_file,
+        args,
+        need_gb,
+    })
 }
 
 fn range_err(what: &str, lo: u32, hi: u32) -> String {
@@ -827,6 +1049,13 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
                     ))
                 }
             };
+            let llama = check_llama(e).map_err(|m| format!("Server {n}: {m}"))?;
+            // A llama.cpp server is started from its program, never from a Strata folder.
+            let (folder, preset) = if e.kind == LocalServerKind::Llamacpp {
+                (None, None)
+            } else {
+                (folder, preset)
+            };
             out.push(Server {
                 id,
                 name: e.name.trim().to_owned(),
@@ -838,6 +1067,11 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
                 folder,
                 preset,
                 chat_cap,
+                program: llama.program,
+                model_file: llama.model_file,
+                draft_file: llama.draft_file,
+                args: llama.args,
+                need_gb: llama.need_gb,
             });
         }
         s.servers = out;
@@ -1224,23 +1458,14 @@ mod tests {
             folder: None,
             preset: None,
             chat_cap: None,
+            program: None,
+            model_file: None,
+            draft_file: None,
+            args: None,
+            need_gb: None,
         };
-        let mut servers: Vec<ServerInput> = cur
-            .servers
-            .iter()
-            .map(|x| ServerInput {
-                id: Some(x.id.clone()),
-                name: x.name.clone(),
-                kind: x.kind,
-                base_url: x.base_url.clone(),
-                enabled: x.enabled,
-                model: None,
-                auto_start: x.auto_start,
-                folder: x.folder.clone(),
-                preset: x.preset.clone(),
-                chat_cap: x.chat_cap,
-            })
-            .collect();
+        let mut servers: Vec<ServerInput> =
+            cur.servers.iter().map(ServerInput::from_server).collect();
         servers.push(input(
             "My Ollama",
             LocalServerKind::Ollama,
@@ -1589,7 +1814,7 @@ mod tests {
         )
         .unwrap_err()
         .contains("can't change"));
-        let mut twice = servers;
+        let mut twice = servers.clone();
         twice[2].id = Some("strata".into());
         assert!(apply_changes(
             &cur,
@@ -1600,6 +1825,144 @@ mod tests {
         )
         .unwrap_err()
         .contains("twice"));
+
+        // llama.cpp servers: the launch fields save trimmed, a Strata folder is never kept for
+        // one, and a bad program, model file, option or memory figure is refused by name.
+        let llama = |f: &dyn Fn(&mut ServerInput)| {
+            let mut e = input("Llama", LocalServerKind::Llamacpp, "http://127.0.0.1:8080");
+            e.program = Some(" C:/llama/llama-server.exe ".into());
+            e.model_file = Some("C:/models/example-30b-q4_k_m.gguf".into());
+            f(&mut e);
+            let mut list = servers.clone();
+            list.push(e);
+            apply_changes(
+                &cur,
+                &Changes {
+                    servers: Some(list),
+                    ..Default::default()
+                },
+            )
+        };
+        let good = llama(&|e| {
+            e.draft_file = Some("C:/models/a.gguf".into());
+            e.args = Some(" LLAMA_ARG_THINK_BUDGET=0 -ngl 999 -c 131072 ".into());
+            e.need_gb = Some(24);
+            e.folder = Some("D:/Strata".into());
+        })
+        .unwrap();
+        let saved = &good.servers[3];
+        assert_eq!(
+            (
+                saved.id.as_str(),
+                saved.kind,
+                saved.program.as_deref(),
+                saved.args.as_deref(),
+                saved.need_gb,
+                saved.folder.as_deref()
+            ),
+            (
+                "llama",
+                LocalServerKind::Llamacpp,
+                Some("C:/llama/llama-server.exe"),
+                Some("LLAMA_ARG_THINK_BUDGET=0 -ngl 999 -c 131072"),
+                Some(24),
+                None
+            )
+        );
+        // With no program it is a server Helm only talks to.
+        let attach = llama(&|e| {
+            e.program = None;
+            e.model_file = None;
+        })
+        .unwrap();
+        assert_eq!(attach.servers[3].program, None);
+        for (change, want) in [
+            (
+                Box::new(|e: &mut ServerInput| e.program = Some("C:/llama/start.cmd".into()))
+                    as Box<dyn Fn(&mut ServerInput)>,
+                "the program",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.program = Some("llama-server.exe".into())),
+                "the program",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.model_file = Some("C:/models/a.bin".into())),
+                "the model file",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.model_file = None),
+                "needs its model file",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.draft_file = Some("models/d.gguf".into())),
+                "draft model file",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.args = Some("-ngl 99 --port 9".into())),
+                "--port",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.args = Some("-hf user/repo".into())),
+                "-hf",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.args = Some("LLAMA_ARG_PORT=9".into())),
+                "LLAMA_ARG_PORT",
+            ),
+            (
+                Box::new(|e: &mut ServerInput| e.need_gb = Some(0)),
+                "memory it needs",
+            ),
+        ] {
+            let err = llama(&*change).unwrap_err();
+            assert!(
+                err.starts_with("Server 4: ") && err.contains(want),
+                "{want}: {err}"
+            );
+        }
+        // A saved llama.cpp server keeps its kind like any other.
+        let mut moved: Vec<ServerInput> =
+            good.servers.iter().map(ServerInput::from_server).collect();
+        moved[3].kind = LocalServerKind::Strata;
+        assert!(apply_changes(
+            &good,
+            &Changes {
+                servers: Some(moved),
+                ..Default::default()
+            }
+        )
+        .unwrap_err()
+        .contains("can't change"));
+        // Read back leniently: the launch fields of a llama.cpp row, each on its own; another
+        // kind keeps none of them.
+        let back = read_lenient(&json!({"servers": [
+            {"id": "llama", "name": "Llama", "kind": "llamacpp", "baseUrl": "http://127.0.0.1:8080",
+             "program": "C:/llama/llama-server.exe", "modelFile": "C:/models/a.gguf",
+             "args": "--port 1", "needGb": 999},
+            {"id": "s", "name": "S", "kind": "strata", "baseUrl": "http://127.0.0.1:1",
+             "program": "C:/llama/llama-server.exe", "needGb": 10},
+        ]}));
+        assert_eq!(
+            (
+                back.servers[0].program.as_deref(),
+                back.servers[0].model_file.as_deref(),
+                back.servers[0].args.as_deref(),
+                back.servers[0].need_gb,
+                back.servers[0].base_url.as_str()
+            ),
+            (
+                Some("C:/llama/llama-server.exe"),
+                Some("C:/models/a.gguf"),
+                None,
+                None,
+                "http://127.0.0.1:8080"
+            )
+        );
+        assert_eq!(
+            (back.servers[1].program.as_deref(), back.servers[1].need_gb),
+            (None, None)
+        );
     }
 
     #[test]
@@ -1609,6 +1972,75 @@ mod tests {
         reg.initializer("local-models", init);
         let db = helm_core::db::Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap();
         assert_eq!(db.snapshot(load).unwrap(), LocalSettings::default());
+
+        // The one-time move: a Strata entry with the id `glimmer` becomes a llama.cpp server,
+        // keeping everything but its Strata folder and preset; another Strata is untouched, and a
+        // second run (or a record with no such entry, or none at all) changes nothing.
+        db.write(move_glimmer_to_llamacpp).unwrap();
+        assert_eq!(
+            db.snapshot(load).unwrap(),
+            LocalSettings::default(),
+            "no record: none made"
+        );
+        let stored = json!({
+            "servers": [
+                {"id": "strata", "name": "Strata", "kind": "strata", "baseUrl": "http://127.0.0.1:18731", "folder": "D:/Strata"},
+                {"id": "glimmer", "name": "Glimmer", "kind": "strata", "baseUrl": "http://127.0.0.1:8090",
+                 "enabled": false, "autoStart": true, "model": "example-30b", "chatCap": 2,
+                 "folder": "D:/Strata", "preset": "Solo"}
+            ],
+            "ollamaContext": 32768
+        });
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO local_model_settings (id, value) VALUES (1, ?1)",
+                [stored.to_string()],
+            )
+            .map(drop)
+        })
+        .unwrap();
+        for _ in 0..2 {
+            db.write(move_glimmer_to_llamacpp).unwrap();
+            let got = db.snapshot(load).unwrap();
+            assert_eq!(got.servers.len(), 2);
+            assert_eq!(
+                (got.servers[0].kind, got.servers[0].folder.as_deref()),
+                (LocalServerKind::Strata, Some("D:/Strata")),
+                "the other Strata is untouched"
+            );
+            let g = &got.servers[1];
+            assert_eq!(
+                (
+                    g.id.as_str(),
+                    g.name.as_str(),
+                    g.kind,
+                    g.base_url.as_str(),
+                    g.enabled,
+                    g.auto_start,
+                    g.model.as_deref(),
+                    g.chat_cap,
+                    g.folder.as_deref(),
+                    g.preset.as_deref(),
+                    g.program.as_deref()
+                ),
+                (
+                    "glimmer",
+                    "Glimmer",
+                    LocalServerKind::Llamacpp,
+                    "http://127.0.0.1:8090",
+                    false,
+                    true,
+                    Some("example-30b"),
+                    Some(2),
+                    None,
+                    None,
+                    None
+                )
+            );
+            assert_eq!(got.ollama_context, 32_768, "the rest of the record stays");
+        }
+        db.write(|tx| tx.execute("DELETE FROM local_model_settings", []).map(drop))
+            .unwrap();
         let mut s = LocalSettings {
             ollama_context: 32_768,
             ..Default::default()

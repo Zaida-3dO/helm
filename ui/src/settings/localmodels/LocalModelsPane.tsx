@@ -1,4 +1,4 @@
-// Settings → Local models: the model servers on this machine (Strata, Ollama), their keys, and how
+// Settings → Local models: the model servers on this machine (Strata, Ollama, llama.cpp), their keys, and how
 // chats on local models run. Helm reaches a server only when asked: this pane shows what Helm
 // already holds when it opens, and contacts a server only for Test or "Check servers". A key is
 // write-only (set, replace, forget; it is never shown).
@@ -18,6 +18,8 @@ import {
   gamesProblem,
   hide,
   hiddenText,
+  KIND_LABEL,
+  LLAMA_ARGS_EXAMPLE,
   newDraft,
   parseGames,
   parseNames,
@@ -189,7 +191,7 @@ export function LocalModelsPane() {
               <div className="lm-server-head">
                 <TextInput className="lm-name" aria-label="Server name" data-testid="localmodels-name" value={d.name} onChange={(e) => patchDraft(d.key, { name: e.target.value })} />
                 <span className="lm-kind" data-testid="localmodels-kind">
-                  {d.kind === 'strata' ? 'Strata' : 'Ollama'}
+                  {KIND_LABEL[d.kind]}
                 </span>
                 <Checkbox label="Enabled" checked={d.enabled} data-testid="localmodels-enabled" onChange={(on) => patchDraft(d.key, { enabled: on })} />
                 <Button variant="text" danger data-testid="localmodels-remove" onClick={() => remove(d.key)}>
@@ -260,7 +262,8 @@ export function LocalModelsPane() {
                   )}
                 </>
               )}
-              {(d.kind === 'strata' || view?.hasKey) && (
+              {d.kind === 'llamacpp' && <LlamaFields d={d} patch={(p) => patchDraft(d.key, p)} />}
+              {(d.kind !== 'ollama' || view?.hasKey) && (
                 <div className="lm-field lm-key">
                   <span className="lm-label">Key</span>
                   {d.id ? (
@@ -328,6 +331,9 @@ export function LocalModelsPane() {
           </Button>
           <Button variant="secondary" data-testid="localmodels-add-ollama" onClick={() => setDrafts((l) => [...l, newDraft('ollama')])}>
             Add an Ollama server
+          </Button>
+          <Button variant="secondary" data-testid="localmodels-add-llamacpp" onClick={() => setDrafts((l) => [...l, newDraft('llamacpp')])}>
+            Add a llama.cpp server
           </Button>
           <span className="lm-spacer" />
           {dirty && (
@@ -456,7 +462,7 @@ export function LocalModelsPane() {
       <section className="lm-section" data-testid="localmodels-gpu">
         <h3>Graphics card</h3>
         <p className="lm-help">
-          Free the graphics card for a game or other work: unloading stops local-model chats, unloads Strata and Ollama, pauses the restart task below, and refuses every attempt to load a model until you turn them back on.
+          Free the graphics card for a game or other work: unloading stops local-model chats, unloads Strata and Ollama, stops the llama.cpp servers Helm started, pauses the restart task below, and refuses every attempt to load a model until you turn them back on.
         </p>
         <SettingRow
           testId="localmodels-gpu-row"
@@ -613,6 +619,57 @@ export function LocalModelsPane() {
         </div>
       )}
     </div>
+  );
+}
+
+/** A llama.cpp server's own fields. Without a program Helm only talks to whatever answers at the address; with one (and a model
+ * file) it starts the server when a chat needs it and stops only the process it started. */
+function LlamaFields({ d, patch }: { d: ServerDraft; patch: (p: Partial<ServerDraft>) => void }) {
+  const text = (label: string, testId: string, field: 'model' | 'program' | 'modelFile' | 'draftFile' | 'args', placeholder: string) => (
+    <div className="lm-field">
+      <label>
+        <span className="lm-label">{label}</span>
+        <TextInput aria-label={label} data-testid={testId} spellCheck={false} placeholder={placeholder} value={d[field]} onChange={(e) => patch({ [field]: e.target.value })} />
+      </label>
+    </div>
+  );
+  return (
+    <>
+      {text('Model name', 'localmodels-model', 'model', 'Used while it is not running')}
+      <div className="lm-field">
+        <Checkbox label="Start it when needed" checked={d.autoStart} data-testid="localmodels-autostart" onChange={(on) => patch({ autoStart: on })} />
+      </div>
+      {d.autoStart && (
+        <>
+          {text('Program', 'localmodels-program', 'program', 'C:\\llama.cpp\\llama-server.exe')}
+          {text('Model file', 'localmodels-model-file', 'modelFile', 'C:\\models\\model.gguf (a llama.cpp GGUF model)')}
+          {text('Draft model file', 'localmodels-draft-file', 'draftFile', 'Optional: a smaller GGUF model for faster answers')}
+          {text('Launch options', 'localmodels-args', 'args', LLAMA_ARGS_EXAMPLE)}
+          <div className="lm-field">
+            <label>
+              <span className="lm-label">Memory it needs</span>
+              <TextInput
+                aria-label="Memory it needs (GB)"
+                data-testid="localmodels-need"
+                inputMode="numeric"
+                placeholder="GB; empty works it out from the model file"
+                value={d.needGb == null ? '' : String(d.needGb)}
+                onChange={(e) => {
+                  const t = e.target.value.trim();
+                  const n = Number(t);
+                  patch({ needGb: t === '' || !Number.isFinite(n) ? null : Math.round(n) });
+                }}
+              />
+            </label>
+          </div>
+        </>
+      )}
+      <p className="lm-help lm-llama-help">
+        With no program, Helm only talks to the server at this address and never starts or stops it. With a program and a model file, Helm starts it when a chat needs it (freeing graphics memory first) and stops only the
+        process it started. Thinking is set when the server starts: for a version that does not think, add a second llama.cpp server on another port with LLAMA_ARG_THINK_BUDGET=0 at the start of its launch options. Only
+        one of the two fits on the card at a time, so starting one stops the other. Options that set the model, address or key, or that download a model, are refused.
+      </p>
+    </>
   );
 }
 

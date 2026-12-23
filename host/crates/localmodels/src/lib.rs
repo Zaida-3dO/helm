@@ -1,14 +1,16 @@
-//! Local model servers on this machine (Strata, Ollama): their settings and keys, the model
+//! Local model servers on this machine (Strata, Ollama, llama.cpp): their settings and keys, the model
 //! catalogue, and what happens before and after each turn of a chat that runs on one.
 //!
 //! | Module | What |
 //! |---|---|
 //! | [`settings`] | the `local_model_settings` record, the loopback address rule, strict saves |
 //! | [`net`] | requests to a server: loopback only, no proxy, short timeouts |
-//! | [`servers`] | what Helm asks of Ollama and of Strata |
+//! | [`servers`] | what Helm asks of Ollama, of Strata and of a llama.cpp server |
 //! | [`gpu`] | free graphics memory from `nvidia-smi` |
 //! | [`service`] | the service: keys, catalogue, test, the check and loading before a turn |
-//! | [`starter`] | starting a Strata install that is not running, when its settings allow it, and stopping it on an unload |
+//! | [`starter`] | starting a Strata install or a llama.cpp server that is not running, when its settings allow it, and stopping it on an unload |
+//! | [`llama`] | a llama.cpp server's launch options and the command line Helm starts it with |
+//! | [`launched`] | the llama.cpp processes Helm started (id, creation time, program), and stopping exactly those |
 //! | [`lock`] | the graphics-card lock: while it is on, nothing loads a local model |
 //! | [`hold`] | the graphics-card hold: a chat's note that the card is in use, which the composers warn about |
 //! | [`games`] | watching for a game from the user's list, which sets the lock while it runs |
@@ -21,7 +23,10 @@
 //! **Helm never reaches a local server on its own.** There is no probe at start-up and no timer:
 //! a server is asked only for a catalogue refresh, a Test, a local chat's turn, or the user's
 //! unload of local models — and a Strata that is set to be started when needed is launched only
-//! for a refresh, a Test or a turn, never at start-up. The one exception is deliberate: when Helm
+//! for a refresh, a Test or a turn, never at start-up. A llama.cpp server Helm starts itself is
+//! launched only for a turn (never for a refresh or a Test, since loading its model can take
+//! minutes and most of the graphics card), and stopped only through the process Helm recorded
+//! starting. The one exception is deliberate: when Helm
 //! starts with local models unloaded, it unloads them once more, because a restart task may have
 //! relaunched a server at boot. The game watch reads only the list of process names. In debug
 //! builds `HELM_TEST_LOCAL_SERVERS` is `off` (no server is ever contacted) or a loopback address
@@ -37,6 +42,8 @@ pub mod ext;
 pub mod games;
 pub mod gpu;
 pub mod hold;
+pub mod launched;
+pub mod llama;
 pub mod lock;
 pub mod names;
 pub mod net;
@@ -72,8 +79,13 @@ pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
         settings::init(tx)?;
         variants::init(tx)?;
         lock::init(tx)?;
-        hold::init(tx)
-    });
+        hold::init(tx)?;
+        launched::init(tx)
+    })
+    .one_time(
+        "local-servers-llamacpp-v1",
+        settings::move_glimmer_to_llamacpp,
+    );
 }
 
 /// The settings chats may change, for [`helm_hosttools::SettingsExtensions`].

@@ -24,6 +24,7 @@ ts-rs = { version = "10.1", features = ["serde-json-impl", "no-serde-warnings"] 
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Threading",
 ] }
 
 [dev-dependencies]

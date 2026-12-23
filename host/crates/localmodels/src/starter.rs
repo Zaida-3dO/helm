@@ -1,6 +1,15 @@
-//! Starting a Strata server that is not running, when its settings allow it, and stopping one
-//! when the user unloads local models.
+//! Starting a Strata or llama.cpp server that is not running, when its settings allow it, and
+//! stopping one when the user unloads local models or its memory is needed.
 //!
+//! **llama.cpp.** The program named in the server's settings, started directly (a real `.exe`,
+//! never a command-file shim) with the command line [`crate::llama::launch_plan`] builds, in the
+//! program's own folder, with no window and its output going nowhere. The key goes in its
+//! environment. It outlives Helm, so an app update does not drop a model that took minutes to
+//! load. Its process id, creation time and program path are recorded ([`crate::launched`]), and a
+//! stop ends that exact process only. A llama.cpp server with no program set is only ever talked
+//! to, never started or stopped.
+//!
+//! **Strata.**
 //! The install is the ordinary Python one: `strata.py` run by the interpreter the install ships
 //! (or its own venv), never a command-file shim. It is started the way a detached background
 //! service is started — its own process group, no window, no console — so it outlives Helm
@@ -13,16 +22,30 @@
 //! the run has the test override in effect: in tests and checks the starter installed is a
 //! stand-in, so the real one never runs there.
 
+use crate::launched::{Ended, Launched};
 use crate::settings::{Server, DEFAULT_PRESET};
+use helm_chats::types::LocalServerKind;
 use std::path::{Path, PathBuf};
 
-/// What the service asks when a Strata server it needs is not answering. An `Ok` means the
-/// launch was started; the caller then waits for the server to answer its health check. The
-/// handle (where one exists) lets that wait notice a launcher that died at once.
-pub trait StrataStarter: Send + Sync {
-    fn start(&self, server: &Server) -> Result<Option<std::process::Child>, String>;
-    /// Stop the server's process, waiting for it to close.
+/// What a start launched: the process handle, where one exists, lets the wait notice a launcher
+/// that died at once; the record (llama.cpp only) is what a later stop checks before it ends
+/// anything.
+#[derive(Debug, Default)]
+pub struct Started {
+    pub child: Option<std::process::Child>,
+    pub launched: Option<Launched>,
+}
+
+/// What the service asks when a server it needs is not answering. An `Ok` means the launch was
+/// started; the caller then waits for the server to answer its health check.
+pub trait ServerStarter: Send + Sync {
+    /// Start the server, by its kind. `key` is the server's key, which a llama.cpp server is
+    /// given in its environment; a Strata keeps its own.
+    fn start(&self, server: &Server, key: Option<&str>) -> Result<Started, String>;
+    /// Stop a Strata server's process through its install, waiting for it to close.
     fn stop(&self, server: &Server) -> Result<Stopped, String>;
+    /// Stop the llama.cpp process Helm recorded starting, after checking it is still that one.
+    fn stop_launched(&self, server: &Server, rec: &Launched) -> Result<Ended, String>;
 }
 
 /// What a stop did.
@@ -118,8 +141,51 @@ pub fn stop_plan(python: &Path, folder: &Path) -> (PathBuf, Vec<String>) {
 
 pub struct ProcessStarter;
 
-impl StrataStarter for ProcessStarter {
-    fn start(&self, server: &Server) -> Result<Option<std::process::Child>, String> {
+impl ProcessStarter {
+    fn start_llama(server: &Server, key: Option<&str>) -> Result<Started, String> {
+        let plan = crate::llama::launch_plan(server, key)?;
+        if !plan.program.is_file() {
+            return Err(format!(
+                "its program {} is not there",
+                plan.program.display()
+            ));
+        }
+        let mut cmd = std::process::Command::new(&plan.program);
+        cmd.args(&plan.args)
+            .current_dir(&plan.folder)
+            // A key set in Helm's own environment must not reach the server by another name.
+            .env_remove(crate::llama::KEY_ENV)
+            .envs(plan.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // A console program: give it a console that is never shown, in a group of its own so
+            // Helm's own console signals never reach it.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("its program could not be started: {e}"))?;
+        let launched = crate::launched::identify(child.id());
+        Ok(Started {
+            child: Some(child),
+            launched,
+        })
+    }
+}
+
+impl ServerStarter for ProcessStarter {
+    fn start(&self, server: &Server, key: Option<&str>) -> Result<Started, String> {
+        match server.kind {
+            LocalServerKind::Llamacpp => return Self::start_llama(server, key),
+            LocalServerKind::Ollama => return Err("Helm does not start Ollama".into()),
+            LocalServerKind::Strata => {}
+        }
         let folder = folder_for(server)
             .ok_or("the Strata folder is not set and the standard one cannot be found")?;
         let python = python_in(&folder)
@@ -140,8 +206,15 @@ impl StrataStarter for ProcessStarter {
             cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
         }
         cmd.spawn()
-            .map(Some)
+            .map(|c| Started {
+                child: Some(c),
+                launched: None,
+            })
             .map_err(|e| format!("Strata could not be started: {e}"))
+    }
+
+    fn stop_launched(&self, _server: &Server, rec: &Launched) -> Result<Ended, String> {
+        crate::launched::stop_verified(rec, crate::launched::STOP_WAIT)
     }
 
     fn stop(&self, server: &Server) -> Result<Stopped, String> {
@@ -173,7 +246,6 @@ impl StrataStarter for ProcessStarter {
 mod tests {
     use super::*;
     use crate::settings::default_servers;
-    use helm_chats::types::LocalServerKind;
 
     fn strata(folder: Option<&str>, preset: Option<&str>) -> Server {
         let mut s = default_servers()

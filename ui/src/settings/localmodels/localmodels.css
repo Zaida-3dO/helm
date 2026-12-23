@@ -178,3 +178,9 @@
 .lm-wide {
   width: 260px;
 }
+
+.lm-llama-help {
+  margin: 0;
+  padding-left: 98px;
+  font-size: calc(11 * var(--ui-unit));
+}

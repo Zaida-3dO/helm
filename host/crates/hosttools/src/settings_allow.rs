@@ -101,7 +101,7 @@ pub const NAMED: &[(&str, Access)] = &[
     (
         "localServers",
         Access::approval(
-            "A server's folder and preset make Helm start a program, so you approve them.",
+            "A server's folder, preset or program and launch options make Helm start a program, so you approve them.",
         ),
     ),
     (

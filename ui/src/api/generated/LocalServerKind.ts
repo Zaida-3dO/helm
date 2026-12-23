@@ -3,4 +3,4 @@
 /**
  * Which kind of local model server a model lives on.
  */
-export type LocalServerKind = "strata" | "ollama";
+export type LocalServerKind = "strata" | "ollama" | "llamacpp";
