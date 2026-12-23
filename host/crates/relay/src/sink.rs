@@ -657,12 +657,28 @@ pub fn telegram_view(
 
 impl RealPort<'_> {
     /// Whether a saved model can be used for a new chat now: a Claude model always, a local one
-    /// when its server is set up and switched on.
+    /// when its server is set up and switched on and still lists it.
     fn model_usable(&self, model: &str) -> bool {
-        let Some((server, _)) = helm_chats::local::split(model) else {
+        let Some((server, name)) = helm_chats::local::split(model) else {
             return !model.starts_with(helm_chats::local::PREFIX);
         };
-        self.rt.local_models().is_none_or(|l| l.available(server))
+        self.rt
+            .local_models()
+            .is_none_or(|l| l.available(server) && !l.missing(server, name))
+    }
+
+    /// What a chat opened without its saved model opens on, in words: the routine model when
+    /// the user has listed some, else the app default.
+    fn fallback_words(&self) -> &'static str {
+        if self
+            .rt
+            .local_models()
+            .is_some_and(|l| !l.routine_list().is_empty())
+        {
+            "the routine model or the app default"
+        } else {
+            "the app default"
+        }
     }
 
     /// Keep the word for the chat and the phone that a saved setting was not used. The first
@@ -687,18 +703,20 @@ impl ChatPort for RealPort<'_> {
     fn create(&self, title: &str) -> Result<String, String> {
         std::fs::create_dir_all(self.folder)
             .map_err(|_| format!("The {} chats' folder could not be made.", self.label))?;
-        // `chat_create` already takes a model and an effort; without them it uses the new-chat
-        // default exactly as before. No board is named, so the chat goes to the default board
-        // (no board has the Telegram folder as its own).
-        let mut args = json!({ "cwd": self.folder });
+        // `chat_create` already takes a model and an effort. Without a model, this is routine
+        // work: the chat opens on the user's routine local model when one is loaded or
+        // installed, else on the new-chat default exactly as before. No board is named, so the
+        // chat goes to the default board (no board has the Telegram folder as its own).
+        let mut args = json!({ "cwd": self.folder, "routine": true });
         // Name the profile the chat is for: `chat_create` then reads that profile's new-chat
         // defaults, not whichever profile happens to be active in the sidebar.
         if let Some(pid) = &self.profile_id {
             args["profileId"] = json!(pid);
         }
-        // A saved local model whose server is set up but switched off would be accepted here and
-        // then refuse every turn, leaving the phone with no reason: it is left out, and the chat
-        // opens on the app default (the effort, if any, is kept).
+        // A saved local model whose server is set up but switched off, or that its server no
+        // longer lists, would refuse every turn, leaving the phone with no reason: it is left
+        // out, and the chat opens on the routine model or the app default (the effort, if any,
+        // is kept).
         if let Some(b) = &self.board_id {
             args["boardId"] = json!(b);
         }
@@ -706,12 +724,13 @@ impl ChatPort for RealPort<'_> {
             let usable = self.model_usable(m);
             if !usable {
                 log::warn!(
-                    "relay: the saved {} model is on a local server that is not available; opening on the app default",
+                    "relay: the saved {} model is not available on its local server; opening without it",
                     self.label
                 );
                 self.say_ignored(format!(
-                    "The model saved for new {} chats is on a local server that is not available, so this chat opened on the app default.",
-                    self.label
+                    "The model saved for new {} chats is not available on its local server, so this chat opened on {}.",
+                    self.label,
+                    self.fallback_words()
                 ));
             }
             usable
@@ -754,11 +773,12 @@ impl ChatPort for RealPort<'_> {
                     e.message
                 );
                 self.say_ignored(format!(
-                    "The model or effort saved for new {} chats was refused ({}), so this chat opened on the app default.",
+                    "The model or effort saved for new {} chats was refused ({}), so this chat opened on {}.",
                     self.label,
-                    crate::telegram::cut_chars(&e.message, 160).0
+                    crate::telegram::cut_chars(&e.message, 160).0,
+                    self.fallback_words()
                 ));
-                let mut plain = json!({ "cwd": self.folder });
+                let mut plain = json!({ "cwd": self.folder, "routine": true });
                 if let Some(pid) = &self.profile_id {
                     plain["profileId"] = json!(pid);
                 }

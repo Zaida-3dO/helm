@@ -103,7 +103,14 @@ pub struct SchedulesService {
     /// Whether a project is archived, so a new-chat run does not start a chat in one; and which
     /// board the new chat is shown on.
     pub gates: Option<Arc<ProjectGates>>,
+    /// The routine local model a new-chat run opens on, when the user lists routine models and
+    /// one is loaded or installed (`None` here, or from the call: the new-chat default). Blocking:
+    /// it may ask the routine servers which model they hold, so it is called before the write.
+    pub routine: Option<RoutinePick>,
 }
+
+/// Picks the routine local model for a new chat (see [`SchedulesService::routine`]).
+pub type RoutinePick = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 impl SchedulesService {
     pub fn changed(&self) {
@@ -165,8 +172,9 @@ pub(crate) fn closed_without_board(
     Ok(boards.home_board(tx, Some(project))?.is_none())
 }
 
-/// Start the chat a new-chat run sends into: an idle chat in the project's folder, with the
-/// defaults from Settings, Runtime, on the board over that folder (else the default board),
+/// Start the chat a new-chat run sends into: an idle chat in the project's folder, on the
+/// routine local model when there is one (else the model default from Settings, Runtime), with
+/// the effort default from Settings, Runtime, on the board over that folder (else the default board),
 /// announced to the sidebar like any new chat. `now` is the tick frame the claim stamped the
 /// receipt with, so the chat it creates also reads as created at or after its own run began —
 /// a belt behind the receipt's mark ([`store::finish_in`] sets it), one that pre-mark receipts
@@ -177,6 +185,8 @@ fn start_chat(
     now: i64,
 ) -> Result<String, String> {
     let project = project_id.ok_or("The schedule has no project to start a chat in.")?;
+    // Asked before the write: it may wait a moment on a local server.
+    let routine = svc.routine.as_ref().and_then(|pick| pick());
     let id = svc
         .db
         .write(|tx| {
@@ -209,6 +219,7 @@ fn start_chat(
                 return Ok(Err(helm_chats::seams::CLOSED_PROJECT));
             }
             let (model, effort) = helm_chats::runtime_settings::new_chat_defaults(tx);
+            let model = routine.clone().or(model);
             let id = helm_chats::store::create_chat_in(
                 tx,
                 project,

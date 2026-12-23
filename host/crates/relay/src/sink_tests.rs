@@ -3031,17 +3031,28 @@ fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
     }
 }
 
-/// A saved local model whose server is set up but switched off is left out when a new Telegram chat
-/// opens, so the chat answers on the app default instead of refusing every turn.
+/// A saved local model whose server is set up but switched off, or that its server no longer
+/// lists, is left out when a new Telegram chat opens, so the chat answers on the routine model or
+/// the app default instead of refusing every turn. Every new chat asks for routine work.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_saved_model_on_a_switched_off_server_is_left_out() {
-    struct Off;
-    impl helm_chats::local::LocalModels for Off {
+async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_asked_for() {
+    struct Local {
+        available: bool,
+        missing: bool,
+        routine: Vec<String>,
+    }
+    impl helm_chats::local::LocalModels for Local {
         fn knows(&self, _: &str) -> bool {
             true
         }
         fn available(&self, _: &str) -> bool {
-            false
+            self.available
+        }
+        fn missing(&self, _: &str, _: &str) -> bool {
+            self.missing
+        }
+        fn routine_list(&self) -> Vec<String> {
+            self.routine.clone()
         }
         fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
@@ -3058,29 +3069,60 @@ async fn a_saved_model_on_a_switched_off_server_is_left_out() {
             vec![]
         }
     }
-    let e = env();
-    e.ctx.rt.set_local_models(Arc::new(Off));
-    let ctx = Ctx {
-        new_chat_model: Some("local/strata/some-model".to_owned()),
-        new_chat_effort: Some("high".to_owned()),
-        ..e.ctx.clone()
-    };
-    let p = place_async(&ctx, msg("hub-off", "anyone home?"))
-        .await
-        .unwrap();
-    assert!(
-        matches!(&p, Placed::Sent { ignored: Some(w), .. } if w.contains("not available")),
-        "{p:?}"
-    );
-    let calls = e.ops.calls.lock().unwrap().clone();
-    let creates: Vec<&Value> = calls
-        .iter()
-        .filter(|(o, _)| o == "chat_create")
-        .map(|(_, a)| a)
-        .collect();
-    assert_eq!(creates.len(), 1, "{calls:?}");
-    assert!(creates[0].get("model").is_none(), "{}", creates[0]);
-    assert_eq!(creates[0]["effort"].as_str(), Some("high"));
+    // (the server: available, model missing, routine list; the note, if one)
+    let rows: Vec<(bool, bool, Vec<String>, Option<&str>)> = vec![
+        (
+            false,
+            false,
+            vec![],
+            Some("so this chat opened on the app default"),
+        ),
+        (
+            true,
+            true,
+            vec!["local/strata/everyday".into()],
+            Some("so this chat opened on the routine model or the app default"),
+        ),
+        (true, false, vec![], None),
+    ];
+    for (available, missing, routine, note) in rows {
+        let e = env();
+        e.ctx.rt.set_local_models(Arc::new(Local {
+            available,
+            missing,
+            routine,
+        }));
+        let ctx = Ctx {
+            new_chat_model: Some("local/strata/some-model".to_owned()),
+            new_chat_effort: Some("high".to_owned()),
+            ..e.ctx.clone()
+        };
+        let p = place_async(&ctx, msg("hub-off", "anyone home?"))
+            .await
+            .unwrap();
+        match note {
+            Some(n) => assert!(
+                matches!(&p, Placed::Sent { ignored: Some(w), .. } if w.contains("not available") && w.contains(n)),
+                "{p:?}"
+            ),
+            None => assert!(matches!(&p, Placed::Sent { ignored: None, .. }), "{p:?}"),
+        }
+        let calls = e.ops.calls.lock().unwrap().clone();
+        let creates: Vec<&Value> = calls
+            .iter()
+            .filter(|(o, _)| o == "chat_create")
+            .map(|(_, a)| a)
+            .collect();
+        assert_eq!(creates.len(), 1, "{calls:?}");
+        assert_eq!(
+            creates[0].get("model").is_some(),
+            note.is_none(),
+            "{}",
+            creates[0]
+        );
+        assert_eq!(creates[0]["effort"].as_str(), Some("high"));
+        assert_eq!(creates[0]["routine"], true, "{}", creates[0]);
+    }
 }
 
 /// The chat is told its answer did not reach the phone only when the line stays down: an answer

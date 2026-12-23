@@ -21,4 +21,10 @@ startInLastMode?: boolean,
  * behalf of another profile): the model and effort it starts with are that profile's own
  * defaults. The caller assigns the chat to the profile.
  */
-profileId?: string, };
+profileId?: string, 
+/**
+ * Routine work (a Telegram, voice or room-speaker chat): with no model named, the chat opens
+ * on the user's routine local model when one is loaded or installed, and on the new-chat
+ * default otherwise. Coding chats leave it unset and always get the new-chat default.
+ */
+routine?: boolean, };

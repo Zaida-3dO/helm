@@ -148,6 +148,10 @@ pub struct LocalModelsState {
     pub alias_max: u32,
     /// Names kept out of every picker (the hide list), as saved.
     pub hidden: Vec<String>,
+    /// The local models routine work opens on, in order (model ids), as saved.
+    pub routine: Vec<String>,
+    /// The most models the routine-work list holds.
+    pub routine_max: u32,
     /// The longest a model's script may be, in characters.
     pub script_max: u32,
     /// The range of a model's "works well up to" size (tokens): clearing one falls back to 70%

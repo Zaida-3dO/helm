@@ -598,19 +598,47 @@ pub(crate) fn check_local_model(ctx: &OpCtx, model: Option<&str>) -> Result<(), 
     Ok(())
 }
 
+/// A local model a new chat names must still be on its server: one the server's last list no
+/// longer names is refused, so no chat is made that could only fail (or, on a server that loads a
+/// model by name, fetch one).
+fn check_still_installed(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiError> {
+    let Some((server, name)) = model.and_then(crate::local::split) else {
+        return Ok(());
+    };
+    let seam = ctx
+        .services
+        .get::<ChatRuntime>()
+        .and_then(|rt| rt.local_models());
+    if seam.is_some_and(|l| l.missing(server, name)) {
+        return Err(ApiError::bad_args(format!(
+            "{name} is not installed on the {server} server any more. Pick another model."
+        )));
+    }
+    Ok(())
+}
+
 /// Whether a default model can be used for a new chat: a Claude model always, a local one when its
-/// server is set up and switched on.
+/// server is set up and switched on and still lists it.
 fn default_usable(ctx: &OpCtx, model: &str) -> bool {
     if !model.starts_with(crate::local::PREFIX) {
         return true;
     }
-    let Some((server, _)) = crate::local::split(model) else {
+    let Some((server, name)) = crate::local::split(model) else {
         return false;
     };
     ctx.services
         .get::<ChatRuntime>()
         .and_then(|rt| rt.local_models())
-        .is_none_or(|l| l.available(server))
+        .is_none_or(|l| l.available(server) && !l.missing(server, name))
+}
+
+/// The routine local model, when the caller asked for routine work and the local servers are
+/// installed. Blocking: it may ask the routine servers which model they hold.
+fn routine_pick(ctx: &OpCtx) -> Option<String> {
+    ctx.services
+        .get::<ChatRuntime>()
+        .and_then(|rt| rt.local_models())
+        .and_then(|l| l.routine_model())
 }
 
 /// Why `chat_create` made nothing.
@@ -663,13 +691,22 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         })
         .map_err(sql)?;
     let effort = a.effort.unwrap_or(default_effort);
-    let mut model = a.model.clone().or(default_model);
-    // The new-chat default names a local model whose server is gone or switched off: a chat that
-    // asked for no particular model starts on Claude's own default instead of being refused.
+    // Routine work with no model named opens on the routine local model, if one is usable now;
+    // otherwise it gets the same default as any other chat.
+    let routine = if a.model.is_none() && a.routine == Some(true) {
+        routine_pick(ctx)
+    } else {
+        None
+    };
+    let mut model = a.model.clone().or(routine).or(default_model);
+    // The new-chat default names a local model whose server is gone or switched off, or that its
+    // server no longer lists: a chat that asked for no particular model starts on Claude's own
+    // default instead of being refused.
     if a.model.is_none() && model.as_deref().is_some_and(|m| !default_usable(ctx, m)) {
         model = None;
     }
     check_local_model(ctx, model.as_deref())?;
+    check_still_installed(ctx, model.as_deref())?;
     let clock = ctx.services.need::<Clock>()?;
     let boards = store::Boards::of(&ctx.services);
     let id = db

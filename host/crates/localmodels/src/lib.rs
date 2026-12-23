@@ -15,14 +15,16 @@
 //! | [`hold`] | the graphics-card hold: a chat's note that the card is in use, which the composers warn about |
 //! | [`games`] | watching for a game from the user's list, which sets the lock while it runs |
 //! | [`scripts`] | the scripts a model may have, run before Helm's memory check and when a turn ends |
+//! | `routine` | the local model routine work (schedules, Telegram, voice, room speakers) opens on |
 //! | [`task`] | ending and starting the user's restart task around an unload |
 //! | `ops` | the `local_*` ops for Settings > Local models and the top bar's unload control |
 //! | [`ext`] | the settings chats may change through `app_update_settings` |
 //! | [`types`], [`bindings`] | the shapes the UI sees |
 //!
 //! **Helm never reaches a local server on its own.** There is no probe at start-up and no timer:
-//! a server is asked only for a catalogue refresh, a Test, a local chat's turn, or the user's
-//! unload of local models — and a Strata that is set to be started when needed is launched only
+//! a server is asked only for a catalogue refresh, a Test, a local chat's turn, the user's
+//! unload of local models, or a routine chat about to open (which of the routine models is
+//! loaded, read without loading or starting anything) — and a Strata that is set to be started when needed is launched only
 //! for a refresh, a Test or a turn, never at start-up. A llama.cpp server Helm starts itself is
 //! launched only for a turn (never for a refresh or a Test, since loading its model can take
 //! minutes and most of the graphics card), and stopped only through the process Helm recorded
@@ -48,6 +50,7 @@ pub mod lock;
 pub mod names;
 pub mod net;
 mod ops;
+mod routine;
 pub mod scripts;
 pub mod servers;
 pub mod service;

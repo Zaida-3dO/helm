@@ -13,9 +13,10 @@
 //!   means one ask per activity burst — an attempt that found nothing to say stamps too, so a
 //!   quiet chat the model could not answer is not asked again until it moves.
 //! - The model is always a local one, so hovers never spend the plan. The pick comes from the
-//!   catalogue Helm already holds: a model on a Strata server that this PC can reach, preferring
-//!   one already loaded, then the smallest. [`pick_summary_model`] is the seam: when a 4B
-//!   variant becomes the everyday summary model, the preference moves there and nowhere else.
+//!   catalogue Helm already holds: the first of the user's routine models that is loaded, else
+//!   any loaded Strata or llama.cpp model, else a model on a Strata server that this PC can
+//!   reach, the smallest first. [`pick_summary_model_with`] is the one place that preference
+//!   lives.
 //! - Guards: one generation per chat at a time ([`crate::runtime::Shared::summaries`], this
 //!   PC), and none at all while any chat is answering a turn on a local server — the small call
 //!   never cuts in front of a turn and never queues behind one visibly: the card simply keeps
@@ -87,18 +88,34 @@ pub fn decide(
     Ask::Go
 }
 
-/// The model a summary asks: always a local one, so no plan minutes pay for a hover. Out of
-/// the servers' last-seen catalogue: any model on a Strata server this PC can reach,
-/// preferring one already loaded, then the smallest. **The seam:** when a 4B variant becomes
-/// the everyday summary model, the preference moves here and nowhere else.
+/// The model a summary asks with no routine list: see [`pick_summary_model_with`].
 pub fn pick_summary_model(models: &[LocalModelInfo]) -> Option<&LocalModelInfo> {
-    let mut candidates: Vec<&LocalModelInfo> = models
+    pick_summary_model_with(models, &[])
+}
+
+/// The model a summary asks: always a local one, so no plan minutes pay for a hover. Out of
+/// the servers' last-seen catalogue: the first model on the user's routine list (`routine`,
+/// model ids in order) that is loaded, else any loaded Strata or llama.cpp model, else any model
+/// on a Strata server this PC can reach, the smallest first. Ollama never carries a hover. A
+/// llama.cpp model counts only while its server answers: the summary job does not go through
+/// the check before a turn, so it could not start one.
+pub fn pick_summary_model_with<'a>(
+    models: &'a [LocalModelInfo],
+    routine: &[String],
+) -> Option<&'a LocalModelInfo> {
+    let usable = |m: &&LocalModelInfo| match m.kind {
+        LocalServerKind::Strata => m.loaded == Some(true) || m.reachable || m.startable,
+        LocalServerKind::Llamacpp => m.loaded == Some(true) || m.reachable,
+        LocalServerKind::Ollama => false,
+    };
+    let loaded = |m: &&LocalModelInfo| m.loaded == Some(true) && usable(m);
+    if let Some(m) = routine
         .iter()
-        .filter(|m| {
-            m.kind == LocalServerKind::Strata
-                && (m.loaded == Some(true) || m.reachable || m.startable)
-        })
-        .collect();
+        .find_map(|id| models.iter().find(|m| &m.id == id).filter(loaded))
+    {
+        return Some(m);
+    }
+    let mut candidates: Vec<&LocalModelInfo> = models.iter().filter(usable).collect();
     candidates.sort_by_key(|m| (m.loaded != Some(true), m.size_bytes.unwrap_or(u64::MAX)));
     candidates.into_iter().next()
 }
@@ -343,7 +360,8 @@ fn start(
         .cloned()
         .ok_or("local models are not available")?;
     let catalogue = lm.catalogue(false);
-    let model = pick_summary_model(&catalogue).ok_or("no local model this PC can reach")?;
+    let model = pick_summary_model_with(&catalogue, &lm.routine_list())
+        .ok_or("no local model this PC can reach")?;
     let (server_id, model_name) =
         crate::local::split(&model.id).ok_or("the catalogue gave a strange model id")?;
     let server = lm.server(server_id, model_name)?;
@@ -555,6 +573,51 @@ mod tests {
             Some("x")
         );
         assert_eq!(pick_summary_model(&[]), None);
+        // llama.cpp: a loaded or answering model counts, one only startable does not; a loaded
+        // one stands beside a loaded Strata model by size.
+        let llama = |loaded, reachable, startable| {
+            model(
+                "local/llama/example-30b",
+                "example-30b",
+                LocalServerKind::Llamacpp,
+                loaded,
+                reachable,
+                startable,
+                None,
+            )
+        };
+        assert_eq!(
+            pick_summary_model(&[llama(Some(false), false, true)]).map(|m| m.model.as_str()),
+            None
+        );
+        assert_eq!(
+            pick_summary_model(&[big.clone(), llama(Some(true), true, false)])
+                .map(|m| m.model.as_str()),
+            Some("example-30b")
+        );
+        // The routine list: its first loaded model wins over a loaded Strata model; an entry
+        // that is not loaded, or is on Ollama, is passed over.
+        let routine = |ids: &[&str]| ids.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
+        let llama_up = llama(Some(true), true, false);
+        let all = [loaded.clone(), small.clone(), llama_up.clone()];
+        for (list, want) in [
+            (routine(&["local/llama/example-30b"]), "example-30b"),
+            (
+                routine(&["local/strata/qwen-small", "local/llama/example-30b"]),
+                "example-30b",
+            ),
+            (
+                routine(&["local/ollama/qwen3:8b", "local/strata/qwen-mid"]),
+                "qwen-mid",
+            ),
+            (routine(&[]), "qwen-mid"),
+        ] {
+            assert_eq!(
+                pick_summary_model_with(&all, &list).map(|m| m.model.as_str()),
+                Some(want),
+                "{list:?}"
+            );
+        }
     }
 
     #[test]

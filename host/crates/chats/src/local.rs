@@ -211,6 +211,25 @@ pub trait LocalModels: Send + Sync {
     fn gpu_hold(&self) -> Option<GpuHold> {
         None
     }
+
+    /// Blocking. The local model a routine chat (a schedule's, Telegram's, the voice line's, a
+    /// room speaker's) opens on: the first model on the user's routine list that is loaded now,
+    /// else the first that is installed. `None`: no list, nothing on it usable, or local models
+    /// unloaded; the caller uses its usual default. Asking never starts a server or loads a model.
+    fn routine_model(&self) -> Option<String> {
+        None
+    }
+
+    /// The user's routine list as saved, in order. Quick: no server is asked.
+    fn routine_list(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Whether `model` is known to be gone from the server: its last-seen list is not empty and
+    /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
+    fn missing(&self, _server_id: &str, _model: &str) -> bool {
+        false
+    }
 }
 
 /// The refusal for a local chat when no server list is installed.
