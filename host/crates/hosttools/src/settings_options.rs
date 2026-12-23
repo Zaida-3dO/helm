@@ -627,6 +627,12 @@ fn table() -> Vec<Entry> {
             about: "The folder Helm looks in for a newer installer: an existing absolute folder (a drive path or a share), not a link. Null turns the folder off.",
         },
         Entry {
+            key: "updateWithoutAsking",
+            kind: Kind::Bool,
+            default: || json!(false),
+            about: "Whether chats may install a newer Helm from the update folder (app_update install) without the person's say-so in that chat. Off by default.",
+        },
+        Entry {
             key: "githubPrView",
             kind: Kind::Fields(&[("enabled", &BOOL)]),
             default: || json!({"enabled": false}),

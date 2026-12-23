@@ -161,6 +161,8 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     PAUSE_ANIMATIONS_ON_SCROLL,
     CUSTOM_COLOURS,
     DESKTOP_PET,
+    // The person's own tick in Settings; a chat stages it for approval instead.
+    PrefKey::classified("updateWithoutAsking"),
 ];
 
 /// Settings > Runtime: the model, effort and reply length new chats start with, per profile:
@@ -311,7 +313,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "titlesLocalViaClaude" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
-        | "deviceRunFromOthers" => {
+        | "deviceRunFromOthers" | "updateWithoutAsking" => {
             if value.is_boolean() {
                 Ok(())
             } else {

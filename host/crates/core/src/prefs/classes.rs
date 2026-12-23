@@ -170,6 +170,12 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
         "updateSource",
         approval("Helm installs the update it finds in this folder, so you approve which folder."),
     ),
+    // The standing yes for updates: chats may install the newer setup from that folder without
+    // the person's word in the chat. The folder itself stays approval-only.
+    (
+        "updateWithoutAsking",
+        approval("Chats may then quit and update Helm without asking you, so you approve it."),
+    ),
     // The switch that opens the repository tools to chats without asking.
     (
         "agentSettingsAll",
@@ -271,7 +277,7 @@ mod tests {
     fn the_approval_list_is_short_and_each_entry_says_why() {
         let count =
             |want: fn(&PrefClass) -> bool| CLASSIFIED.iter().filter(|(_, c)| want(c)).count();
-        assert_eq!(count(|c| matches!(c, Setting(Access::Approval(_)))), 3);
+        assert_eq!(count(|c| matches!(c, Setting(Access::Approval(_)))), 4);
         assert_eq!(count(|c| *c == Internal), 6);
         for (k, c) in CLASSIFIED {
             if let Setting(Access::Approval(why)) = c {
