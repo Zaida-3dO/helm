@@ -1311,9 +1311,18 @@ pub fn submission_action(
 /// A chat may change its model at any time, in either direction and between servers: the next
 /// worker resumes the same session log and Claude Code binding, so the conversation — user
 /// messages, replies, tool calls and their results — carries over. What still has to be said is
-/// when the conversation plainly will not fit the target's window: the answer is a roll over into
-/// a summary, not a turn that will be cut off. `to` is the new model's one-string id.
-fn check_model_capacity(rt: &ChatRuntime, chat_id: &str, to: &str) -> Result<(), ApiError> {
+/// when the move shrinks the box: the target's window is smaller than the one the chat runs in
+/// now and the conversation does not fit it. The answer is then a roll over into a summary, not a
+/// turn that will be cut off. A move to a window of the same size or a bigger one is never
+/// refused, however full the chat is: the conversation already lives at that size, and a real
+/// overflow is for the compaction that runs during the turn. `from` is the chat's current model
+/// (one-string id, `None` for the default) and `to` the new model's.
+fn check_model_capacity(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    from: Option<&str>,
+    to: &str,
+) -> Result<(), ApiError> {
     let started = rt
         .db()
         .snapshot(|t| {
@@ -1334,6 +1343,10 @@ fn check_model_capacity(rt: &ChatRuntime, chat_id: &str, to: &str) -> Result<(),
         Some(w) => w,
         None => return Ok(()), // nothing trustworthy to compare against: no size rule applies
     };
+    let current = match from {
+        Some(m) => target_window(rt, m),
+        None => Some(crate::turn_usage::claude_window("default")),
+    };
     let here = match rt
         .db()
         .snapshot::<_, rusqlite::Error>(|t| Ok(crate::turn_usage::context_reported_at(t, chat_id)))
@@ -1344,13 +1357,13 @@ fn check_model_capacity(rt: &ChatRuntime, chat_id: &str, to: &str) -> Result<(),
         // No turn has reported usage: nothing measured to refuse over.
         None => return Ok(()),
     };
-    if here <= window {
+    if !crate::turn_usage::switch_shrinks_past(current, window, here) {
         return Ok(());
     }
     Err(ApiError::new(
         "too_large",
         format!(
-            "About {here} tokens are in this chat's context, more than {to} can take into its {window}-token window. Roll this chat over instead: a fresh chat on that model carries on from a hand-off summary."
+            "About {here} tokens are in this chat's context, more than {to} can take into its {window}-token window. Roll this chat over instead: a fresh chat on that model carries on from a hand-off summary. If a turn is running, the roll over can start once it ends."
         ),
     ))
 }
@@ -1403,7 +1416,7 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
         }
     }
     if let Some(m) = &model {
-        check_model_capacity(rt, &a.chat_id, m)?;
+        check_model_capacity(rt, &a.chat_id, before.model.as_deref(), m)?;
     }
     let reason = a
         .reason

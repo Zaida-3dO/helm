@@ -195,6 +195,7 @@ function ModelEffortPicker({
   // the offer can roll the chat over into that model.
   const [tooLarge, setTooLarge] = useState<string | null>(null);
   const [rollSpec, setRollSpec] = useState<ConfirmSpec | null>(null);
+  const working = chat?.status === 'running' || chat?.status === 'starting' || chat?.status === 'stopping';
   const [open, setOpen] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -379,8 +380,17 @@ function ModelEffortPicker({
         </span>
       )}
       {tooLarge && chat && (
-        <button type="button" className="model-picker-link" data-testid="model-roll-over-offer" onClick={offerRollOver}>
-          Roll over into it
+        // A roll over asks the agent for a hand-off, which needs a chat with no turn running: the
+        // offer waits, and comes alive as soon as the turn ends.
+        <button
+          type="button"
+          className="model-picker-link"
+          data-testid="model-roll-over-offer"
+          disabled={working}
+          title={working ? 'A roll over can start when the current turn ends.' : undefined}
+          onClick={offerRollOver}
+        >
+          {working ? 'Roll over into it when the turn ends' : 'Roll over into it'}
         </button>
       )}
       {rollSpec && <ConfirmDialog spec={rollSpec} onClose={() => setRollSpec(null)} />}
