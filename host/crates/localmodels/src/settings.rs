@@ -52,6 +52,8 @@ pub const MAX_ALIASES: usize = 64;
 
 /// How many names the hide list holds.
 pub const MAX_HIDDEN: usize = 64;
+/// How many models the routine-work list holds.
+pub const MAX_ROUTINE: usize = 4;
 /// How many models may have a script, and how long one script may be (characters).
 pub const MAX_SCRIPTS: usize = 32;
 pub const MAX_SCRIPT: usize = 4_000;
@@ -200,6 +202,12 @@ pub struct LocalSettings {
     /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// The local models routine work opens on (schedules, Telegram, voice and room-speaker
+    /// chats), in order of preference, by model id: the first one already loaded on the graphics
+    /// card, else the first one installed. Empty means routine work uses the new-chat model like
+    /// any other chat. Coding chats never read it.
+    #[serde(default)]
+    pub routine: Vec<String>,
     /// A script to run before Helm checks memory for a model that has to be loaded, and one when
     /// the last chat working on it finishes a turn, by model id. Empty means none. Running a program is why a chat only stages a change.
     #[serde(default)]
@@ -294,6 +302,7 @@ impl Default for LocalSettings {
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
             hidden: Vec::new(),
+            routine: Vec::new(),
             scripts: BTreeMap::new(),
         }
     }
@@ -542,6 +551,20 @@ fn hidden_list<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
     out
 }
 
+/// The routine-work list with what is not a local model id, and repeats, left out.
+fn routine_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids.map(str::trim) {
+        if alias_key_ok(id)
+            && helm_chats::local::split(id).is_some()
+            && !out.iter().any(|x| x == id)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    out
+}
+
 fn same_name(a: &str, b: &str) -> bool {
     norm_name(a) == norm_name(b)
 }
@@ -744,6 +767,10 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
         s.hidden = hidden_list(list.iter().filter_map(Value::as_str));
         s.hidden.truncate(MAX_HIDDEN);
     }
+    if let Some(list) = o.get("routine").and_then(Value::as_array) {
+        s.routine = routine_list(list.iter().filter_map(Value::as_str));
+        s.routine.truncate(MAX_ROUTINE);
+    }
     if let Some(map) = o.get("scripts").and_then(Value::as_object) {
         s.scripts = map
             .iter()
@@ -886,6 +913,8 @@ pub struct Changes {
     pub step_up: Option<BTreeMap<String, String>>,
     /// Replaces the whole hide list.
     pub hidden: Option<Vec<String>>,
+    /// Replaces the whole routine-work list.
+    pub routine: Option<Vec<String>>,
     /// Model id to its scripts: sets those and leaves the others. Two empty scripts clear one.
     pub scripts: Option<BTreeMap<String, ModelScripts>>,
     pub game_lift_minutes: Option<u32>,
@@ -1229,6 +1258,36 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
             return Err(format!("At most {MAX_HIDDEN} names can be hidden."));
         }
         s.hidden = named;
+    }
+    if let Some(list) = &changes.routine {
+        if let Some(bad) = list
+            .iter()
+            .map(|id| id.trim())
+            .find(|id| !id.is_empty() && routine_list(std::iter::once(*id)).is_empty())
+        {
+            return Err(format!(
+                "A routine-work model must be a local model id (local/<server>/<model>), not \"{}\".",
+                bad.chars().take(60).collect::<String>()
+            ));
+        }
+        let named = routine_list(list.iter().map(String::as_str));
+        if named.len() > MAX_ROUTINE {
+            return Err(format!(
+                "At most {MAX_ROUTINE} models can be listed for routine work."
+            ));
+        }
+        if let Some((server, _)) = named
+            .iter()
+            .filter_map(|id| helm_chats::local::split(id))
+            .find(|(server, _)| !s.servers.iter().any(|x| x.id == *server))
+        {
+            let ids: Vec<&str> = s.servers.iter().map(|x| x.id.as_str()).collect();
+            return Err(format!(
+                "There is no local model server \"{server}\" for a routine-work model. The servers are {}.",
+                ids.join(", ")
+            ));
+        }
+        s.routine = named;
     }
     if let Some(map) = &changes.scripts {
         for (id, one) in map {
@@ -2052,6 +2111,10 @@ mod tests {
             "local/strata/big".to_owned(),
         );
         s.hidden = vec!["nomic-embed-text".to_owned()];
+        s.routine = vec![
+            "local/strata/big".to_owned(),
+            "local/ollama/qwen".to_owned(),
+        ];
         db.write(|tx| store(tx, &s)).unwrap();
         assert_eq!(db.snapshot(load).unwrap(), s);
 
@@ -2099,6 +2162,51 @@ mod tests {
             ..Default::default()
         };
         assert!(apply_changes(&s, &many).is_err());
+        // The routine-work list: a record from before it existed reads empty; reads drop what is
+        // not a local id, repeats and anything past the cap. Saves replace it whole, drop
+        // repeats, and refuse a non-local id, a fifth model or a server that is not set up.
+        for (stored, want) in [
+            (json!({}), vec![]),
+            (
+                json!({"routine": ["local/a/x", " local/a/x ", "opus", "local/a", 3, "local/b/y:latest"]}),
+                vec!["local/a/x", "local/b/y:latest"],
+            ),
+            (
+                json!({"routine": ["local/a/1", "local/a/2", "local/a/3", "local/a/4", "local/a/5"]}),
+                vec!["local/a/1", "local/a/2", "local/a/3", "local/a/4"],
+            ),
+        ] {
+            assert_eq!(read_lenient(&stored).routine, want, "{stored}");
+        }
+        let routine = |ids: &[&str]| Changes {
+            routine: Some(ids.iter().map(|h| (*h).to_owned()).collect()),
+            ..Default::default()
+        };
+        let got = apply_changes(
+            &s,
+            &routine(&[" local/strata/a ", "local/strata/a", "", "local/ollama/b"]),
+        )
+        .unwrap();
+        assert_eq!(got.routine, ["local/strata/a", "local/ollama/b"]);
+        assert!(apply_changes(&s, &routine(&[])).unwrap().routine.is_empty());
+        for (bad, why) in [
+            (vec!["sonnet"], "local model id"),
+            (vec!["local/strata"], "local model id"),
+            (vec!["local/gone/x"], "no local model server \"gone\""),
+            (
+                vec![
+                    "local/strata/1",
+                    "local/strata/2",
+                    "local/strata/3",
+                    "local/strata/4",
+                    "local/ollama/5",
+                ],
+                "At most 4",
+            ),
+        ] {
+            let e = apply_changes(&s, &routine(&bad)).unwrap_err();
+            assert!(e.contains(why), "{bad:?}: {e}");
+        }
         let with = |id: &str, before: &str, after: &str| Changes {
             scripts: Some(BTreeMap::from([(id.to_owned(), one(before, after))])),
             ..Default::default()

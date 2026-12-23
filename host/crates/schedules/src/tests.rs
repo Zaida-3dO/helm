@@ -583,6 +583,7 @@ fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
             events: sink.clone(),
             clock: None,
             gates: None,
+            routine: None,
         },
         sink,
     )
@@ -1179,13 +1180,25 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         "UPDATE chats SET status = 'running' WHERE id = ?1",
         &[&c],
     );
-    let (svc, sink) = svc(&db);
+    // The new chat opens on the routine local model the pick gives.
+    let (mut svc, sink) = svc(&db);
+    svc.routine = Some(Arc::new(|| Some("local/strata/everyday".to_owned())));
     let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     let started = &sent[0].0;
     assert_ne!(started, &c);
+    let on: String = db
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT provider || '/' || model FROM chats WHERE id = ?1",
+                [started],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(on, "strata/everyday");
     assert!(
         sent[0].2.contains("created by another chat"),
         "{}",
@@ -1339,6 +1352,7 @@ async fn the_runtime_send_is_a_schedule_origin_submission_stored_once_per_slot()
         events: sink,
         clock: None,
         gates: None,
+        routine: None,
     });
     let slot = T0 + MIN;
     let sid = store::submission_id(&s.id, slot);

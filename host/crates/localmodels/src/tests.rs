@@ -1412,6 +1412,15 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
         MANUAL_TEXT
     );
     assert!(!r.svc().catalogue(true)[0].startable);
+    // A routine chat about to open asks nobody which model is loaded: it opens on the usual
+    // default.
+    r.svc()
+        .save(&Changes {
+            routine: Some(vec!["local/ollama/qwen3:8b".into()]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(r.svc().routine_model(), None);
     assert_eq!(
         (o.total(), s.total()),
         before,
@@ -2512,4 +2521,82 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         .unwrap_err()
         .contains("did not answer"));
     assert_eq!(r.starter.calls().len(), 1, "never started");
+}
+
+/// Routine work's model: the servers on the routine list are asked only what they hold now. A
+/// loaded entry wins; with none loaded the first installed one does; a Strata that is down and
+/// that Helm starts counts as installed but is not started, and nothing is loaded on Ollama. A
+/// model a server no longer lists is known missing.
+#[test]
+fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
+    let r = rig();
+    let ollama = Arc::new(Mutex::new(OllamaState {
+        installed: vec![
+            ("llama3:latest".into(), 4 * GB),
+            ("qwen3:8b".into(), 5 * GB),
+        ],
+        loaded: vec![],
+    }));
+    let o = fake_ollama(ollama.clone());
+    let dead = dead_url();
+    // Seen once with Strata set not to start, so the refresh leaves it down and unstarted.
+    let mut first = servers(&dead, &o.base);
+    first.servers.as_mut().unwrap()[0].auto_start = false;
+    r.svc().save(&first).unwrap();
+    assert_eq!(r.svc().catalogue(true).len(), 2);
+    r.svc().save(&servers(&dead, &o.base)).unwrap();
+    assert_eq!(r.svc().routine_model(), None, "no list: the usual default");
+    let routine = |ids: &[&str]| Changes {
+        routine: Some(ids.iter().map(|i| (*i).to_owned()).collect()),
+        ..Default::default()
+    };
+    r.svc()
+        .save(&routine(&[
+            "local/ollama/gone",
+            "local/strata/qwen-flash",
+            "local/ollama/qwen3:8b",
+        ]))
+        .unwrap();
+    assert_eq!(r.svc().routine_list().len(), 3);
+    let (asked, ps) = (o.total(), o.calls("GET", "/api/ps").len());
+
+    // The third entry is loaded (as Helm's variant of it): it wins over the second.
+    ollama.lock().unwrap().loaded = vec!["qwen3:8b-helm-64k".into()];
+    assert_eq!(
+        r.svc().routine_model().as_deref(),
+        Some("local/ollama/qwen3:8b")
+    );
+    // Nothing loaded: the first installed entry, a Strata Helm would start for the turn.
+    ollama.lock().unwrap().loaded.clear();
+    assert_eq!(
+        r.svc().routine_model().as_deref(),
+        Some("local/strata/qwen-flash")
+    );
+    // Strata no longer started by Helm and down: the next installed entry.
+    r.svc().save(&first).unwrap();
+    assert_eq!(
+        r.svc().routine_model().as_deref(),
+        Some("local/ollama/qwen3:8b")
+    );
+    assert_eq!(
+        o.calls("GET", "/api/ps").len() - ps,
+        3,
+        "one quick read per pick, of Ollama's loaded models"
+    );
+    assert_eq!(o.total() - asked, 3, "and nothing else");
+    assert!(
+        o.calls("POST", "/api/generate").is_empty(),
+        "nothing loaded"
+    );
+    assert!(ollama.lock().unwrap().loaded.is_empty());
+    assert!(r.starter.calls().is_empty(), "nothing started");
+
+    // Known missing: only against a list the server gave.
+    assert!(r.svc().missing("ollama", "gone"));
+    assert!(!r.svc().missing("ollama", "llama3"));
+    assert!(
+        !r.svc().missing("strata", "anything"),
+        "Strata gave no list"
+    );
+    assert!(!r.svc().missing("nowhere", "x"));
 }

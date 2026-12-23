@@ -2,14 +2,15 @@
 //! before and after each turn of a local chat.
 //!
 //! **Nothing here runs on its own.** Helm reaches a server only when asked: a catalogue refresh
-//! (the picker or Settings opened), a Test, a local chat's send, an unload of local models, or
-//! that chat's queue check — a server that answers one request at a time is asked about its
-//! waiting requests only while a request of ours is open against it, and not more than every few
-//! seconds. There is no start-up probe and no timer, with one exception: when Helm starts with
+//! (the picker or Settings opened), a Test, a local chat's send, an unload of local models, a
+//! routine chat about to open (which routine model is loaded, read without loading or starting
+//! anything: see the `routine` module), or that chat's queue check — a server that answers one
+//! request at a time is asked about its waiting requests only while a request of ours is open
+//! against it, and not more than every few seconds. There is no start-up probe and no timer, with one exception: when Helm starts with
 //! local models unloaded (the lock below is stored), it unloads them once more, because a restart
 //! task may have relaunched a server at boot ([`LocalService::resume`]). A Strata server whose
-//! settings allow it is *launched* at one of those same moments, and only when a check finds it
-//! not answering — see [`starter`]. A llama.cpp server Helm manages (its settings name a program
+//! settings allow it is *launched* at one of those same moments (never for a routine chat's
+//! read), and only when a check finds it not answering — see [`starter`]. A llama.cpp server Helm manages (its settings name a program
 //! and a model file) is launched only for a turn, never for a refresh or a Test: its model takes
 //! minutes and most of the card to load, and must not start because a picker opened. Beyond that,
 //! the memory check unloads idle models when a model does not fit (a llama.cpp server Helm started
@@ -49,6 +50,7 @@ use crate::llama;
 use crate::lock::{self as gpulock, LockState};
 use crate::names;
 use crate::net::{self, Conn, Http};
+use crate::routine;
 use crate::scripts::{self, ScriptRunner};
 use crate::servers::{self as srv, CallError};
 use crate::settings::{self, LocalSettings, Server, ToolsSetup};
@@ -537,6 +539,8 @@ impl LocalService {
                 .collect(),
             alias_max: settings::MAX_ALIAS as u32,
             hidden: s.hidden.clone(),
+            routine: s.routine.clone(),
+            routine_max: settings::MAX_ROUTINE as u32,
             script_max: settings::MAX_SCRIPT as u32,
             // Clearing a model's comfort size is not a number the field can hold; 0 in the state
             // just marks "no default": the app falls back to 70% of the window.
@@ -2587,6 +2591,74 @@ impl LocalModels for LocalService {
             return None;
         }
         srv::strata_queue(&self.http, &conn)
+    }
+
+    fn routine_model(&self) -> Option<String> {
+        let st = self.settings();
+        let seen = self.chat_models_seen(&st);
+        routine::resolve(
+            self.locked(),
+            &st.routine,
+            &st.servers,
+            &seen,
+            &|s| self.can_start(s),
+            &|targets| {
+                routine::read_holds(
+                    &self.http,
+                    targets
+                        .iter()
+                        .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                        .collect(),
+                )
+            },
+        )
+    }
+
+    fn routine_list(&self) -> Vec<String> {
+        self.settings().routine
+    }
+
+    fn missing(&self, server_id: &str, model: &str) -> bool {
+        let Some(s) = self
+            .settings()
+            .servers
+            .into_iter()
+            .find(|s| s.id == server_id)
+        else {
+            return false;
+        };
+        let seen: Vec<String> = self
+            .seen()
+            .servers
+            .get(server_id)
+            .map(|l| l.models.iter().map(|m| m.model.clone()).collect())
+            .unwrap_or_default();
+        routine::missing(s.kind, &seen, model)
+    }
+}
+
+impl LocalService {
+    /// Each server's last-seen models that can chat, by server id: what the routine pick counts
+    /// as installed.
+    fn chat_models_seen(&self, st: &LocalSettings) -> BTreeMap<String, Vec<String>> {
+        let seen = self.seen();
+        st.servers
+            .iter()
+            .map(|s| {
+                let models = seen
+                    .servers
+                    .get(&s.id)
+                    .map(|l| {
+                        l.models
+                            .iter()
+                            .filter(|m| m.can_chat)
+                            .map(|m| m.model.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (s.id.clone(), models)
+            })
+            .collect()
     }
 }
 

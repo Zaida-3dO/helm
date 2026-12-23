@@ -54,16 +54,19 @@ pub const MAX_LEAN_TOOL_CHARS: usize = 120;
 /// How much of what the speaker said just before a handed-over turn is kept.
 pub const MAX_CONTEXT_CHARS: usize = 2_048;
 
-/// The model a new speaker chat opens with, until the person picks another in Settings: a small
-/// local model, because a spoken answer has to come back in seconds.
-pub const DEFAULT_MODEL: &str = "local/strata/qwen3.8-flash-next-iq3_s";
+/// The model a new speaker chat opens with, until the person picks another in Settings: blank,
+/// which is the routine model (the first of the user's routine local models that is loaded, else
+/// installed), else the app's usual new-chat model. No model id is built in: which local models
+/// a PC has is the user's to say.
+pub const DEFAULT_MODEL: &str = "";
 
 /// The speaker's limits and what new speaker chats open with, as stored and as Settings shows
 /// them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyFile {
-    /// The model a new speaker chat opens with; blank: the app's usual new-chat model.
+    /// The model a new speaker chat opens with; blank: the routine model, else the app's usual
+    /// new-chat model.
     #[serde(default = "default_model")]
     pub model: String,
     /// The effort a new speaker chat opens with; blank: the app's usual new-chat effort.
@@ -1019,13 +1022,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_are_checked_and_default_to_the_small_local_model() {
+    fn settings_are_checked_and_default_to_the_routine_model() {
         let f = PolicyFile::default();
-        assert_eq!(f.model, DEFAULT_MODEL);
-        assert_eq!(
-            f.new_chat(crate::voice::Lane::Deep),
-            (Some(DEFAULT_MODEL), Some("low"))
-        );
+        // Blank: no model is named, so the chat opens on the routine model or the app default.
+        assert_eq!(f.model, "");
+        assert_eq!(f.new_chat(crate::voice::Lane::Deep), (None, Some("low")));
+        let old: PolicyFile = serde_json::from_str(r#"{"effort":"low"}"#).unwrap();
+        assert_eq!(old.model, "", "a file that names no model reads blank");
         assert!(f.check().is_ok());
         assert!(takes_speaker(&f, true) && !takes_speaker(&f, false));
         // The quick lane defaults to blank — no second model until the user picks one — with
@@ -1042,10 +1045,7 @@ mod tests {
             lanes.new_chat(crate::voice::Lane::Quick),
             (Some("local/small/quick-one"), Some("medium"))
         );
-        assert_eq!(
-            f.new_chat(crate::voice::Lane::Quick),
-            (Some(DEFAULT_MODEL), Some("low"))
-        );
+        assert_eq!(f.new_chat(crate::voice::Lane::Quick), (None, Some("low")));
         // An older settings file reads with the lane fields defaulted, and they round-trip.
         let with_lane: PolicyFile = serde_json::from_str(
             r#"{"model":"m","effort":"low","quickModel":"q","quickEffort":"high","deepRollAt":0}"#,

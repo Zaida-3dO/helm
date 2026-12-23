@@ -44,6 +44,14 @@ aliasMax: number,
  */
 hidden: Array<string>, 
 /**
+ * The local models routine work opens on, in order (model ids), as saved.
+ */
+routine: Array<string>, 
+/**
+ * The most models the routine-work list holds.
+ */
+routineMax: number, 
+/**
  * The longest a model's script may be, in characters.
  */
 scriptMax: number, 

@@ -1540,6 +1540,12 @@ pub struct ChatCreateArgs {
     #[serde(default)]
     #[ts(optional)]
     pub profile_id: Option<String>,
+    /// Routine work (a Telegram, voice or room-speaker chat): with no model named, the chat opens
+    /// on the user's routine local model when one is loaded or installed, and on the new-chat
+    /// default otherwise. Coding chats leave it unset and always get the new-chat default.
+    #[serde(default)]
+    #[ts(optional)]
+    pub routine: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

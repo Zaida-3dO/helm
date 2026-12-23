@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { localModelsFakeOps } from '../../dev/fake-localmodels.ts';
 import { localModelsOps } from './api.ts';
-import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, show, rangeText, reachText, sameDrafts, savePayload, toDraft, type ServerView } from './model.ts';
+import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, show, rangeText, reachText, routineEdit, routineLabel, routineOptions, sameDrafts, savePayload, toDraft, type ServerView } from './model.ts';
 
 const view = (p: Partial<ServerView> = {}): ServerView => ({ id: 's1', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, hasKey: false, ...p });
 
@@ -172,6 +172,34 @@ test('hiding and scripts: names come off and go on the list by any name the mode
   const cleared = await ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: '', after: '' }, 'local/ollama/qwen3.5:4b': { before: '', after: '' } } });
   assert.deepEqual([row(cleared, 'local/ollama/llama3.2:3b').beforeScript, row(cleared, 'local/ollama/qwen3.5:4b').beforeScript], ['', '']);
   await assert.rejects(ops.saveSettings({ scripts: { 'local/ollama/llama3.2:3b': { before: 'x'.repeat(4001), after: '' } } }), /up to 4000/);
+  // The routine-work list: added at the end up to the cap, moved a place at a time, taken off; the
+  // add picker offers only models that can chat and are not on it; an entry no server lists says so.
+  const ids = ['local/a/1', 'local/a/2', 'local/a/3'];
+  for (const [edit, want] of [
+    [{ add: 'local/a/4' }, [...ids, 'local/a/4']],
+    [{ add: 'local/a/2' }, ids],
+    [{ up: 'local/a/2' }, ['local/a/2', 'local/a/1', 'local/a/3']],
+    [{ up: 'local/a/1' }, ids],
+    [{ down: 'local/a/3' }, ids],
+    [{ down: 'local/a/1' }, ['local/a/2', 'local/a/1', 'local/a/3']],
+    [{ remove: 'local/a/2' }, ['local/a/1', 'local/a/3']],
+  ] as const) assert.deepEqual(routineEdit(ids, edit, 4), want, JSON.stringify(edit));
+  assert.deepEqual(routineEdit([...ids, 'local/a/4'], { add: 'local/a/5' }, 4).length, 4, 'never past the cap');
+  const named = await ops.state();
+  const offered = routineOptions(named.modelNames, ['local/ollama/llama3.2:3b']).map((o) => o.value);
+  assert.equal(offered.includes('local/ollama/llama3.2:3b'), false, 'already on the list');
+  assert.equal(offered.includes('local/ollama/nomic-embed-text'), false, 'cannot chat');
+  assert.equal(offered.includes('local/ollama/qwen3.5:4b'), true);
+  assert.deepEqual(routineLabel('local/ollama/llama3.2:3b', named.modelNames), { title: 'Llama 3.2 3B', description: 'Ollama' });
+  assert.match(routineLabel('local/gone/x', named.modelNames).description, /Check servers/);
+  // The dev host keeps what the page saves and refuses what the real host refuses.
+  assert.deepEqual([named.routine, named.routineMax], [[], 4]);
+  const listed = await ops.saveSettings({ routine: ['local/llama/example-30b-q4_k_m', 'local/ollama/qwen3.5:4b', 'local/llama/example-30b-q4_k_m'] });
+  assert.deepEqual(listed.routine, ['local/llama/example-30b-q4_k_m', 'local/ollama/qwen3.5:4b']);
+  await assert.rejects(ops.saveSettings({ routine: ['sonnet'] }), /local model id/);
+  await assert.rejects(ops.saveSettings({ routine: ['local/nowhere/x'] }), /no local model server/);
+  await assert.rejects(ops.saveSettings({ routine: ['local/a/1', 'local/a/2', 'local/a/3', 'local/a/4', 'local/a/5'] }), /At most 4/);
+  assert.deepEqual((await ops.saveSettings({ routine: [] })).routine, []);
   // A server switched off lists no models and shows up once, by name, in the catalogue's off list.
   const st = await ops.state();
   const off = await ops.saveServers(st.servers.map((s) => ({ ...toDraft(s), enabled: s.id !== 'ollama' })));

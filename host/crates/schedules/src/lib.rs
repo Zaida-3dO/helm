@@ -35,7 +35,7 @@ pub mod timing;
 pub mod types;
 
 pub use ops::register_ops;
-pub use scheduler::{SchedulesService, Sender};
+pub use scheduler::{RoutinePick, SchedulesService, Sender};
 pub use types::*;
 
 use helm_core::db::Database;
@@ -51,15 +51,22 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     let Some(db) = services.get::<Database>() else {
         return;
     };
+    let runtime = services.get::<helm_chats::ChatRuntime>();
+    // The local models are installed on the runtime after this runs, so the pick looks them up
+    // each time it is asked.
+    let routine: Option<RoutinePick> = runtime.clone().map(|rt| {
+        Arc::new(move || rt.local_models().and_then(|l| l.routine_model())) as RoutinePick
+    });
     let svc = Arc::new(SchedulesService {
         db: db.clone(),
         zone: Arc::new(timing::LocalZone),
         events: events.clone(),
         clock: services.get::<helm_chats::clock::Clock>(),
         gates: services.get::<helm_chats::seams::ProjectGates>(),
+        routine,
     });
     services.insert(svc.clone());
-    match services.get::<helm_chats::ChatRuntime>() {
+    match runtime {
         Some(rt) => {
             scheduler::recover(&db);
             scheduler::start(svc, (*rt).clone());

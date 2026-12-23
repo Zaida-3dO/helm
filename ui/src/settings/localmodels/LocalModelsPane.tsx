@@ -25,6 +25,9 @@ import {
   parseNames,
   rangeText,
   reachText,
+  routineEdit,
+  routineLabel,
+  routineOptions,
   sameDrafts,
   show,
   stepUpOptions,
@@ -34,6 +37,7 @@ import {
   type LocalModelsState,
   type ModelNameView,
   type Range,
+  type RoutineEdit,
   type ServerDraft,
   type TestResult,
   type ToolsSetup,
@@ -160,8 +164,51 @@ export function LocalModelsPane() {
   const remove = (key: string) => setDrafts((list) => list.filter((d) => d.key !== key));
 
   const s = state;
+  const routine = s?.routine ?? [];
+  const routineMax = s?.routineMax ?? 4;
+  const editRoutine = (edit: RoutineEdit) => s && void saveSettings({ routine: routineEdit(routine, edit, routineMax) });
+  const routineChoices = routineOptions(s?.modelNames ?? [], routine);
   return (
     <div className="lm-pane" data-testid="settings-localmodels">
+      <section className="lm-section" data-testid="localmodels-routine">
+        <h3>Routine work</h3>
+        <p className="lm-help">
+          Schedules, Telegram, voice and room-speaker chats open on the first of these that is already loaded on the graphics card, else the first that is installed. Checking which one is loaded never starts a server or loads a model. Coding chats keep the new-chat model from Settings &gt;
+          Runtime. Empty: they use that model too.
+        </p>
+        {routine.length === 0 && <p className="lm-help">No routine models yet.</p>}
+        {routine.map((id, i) => {
+          const label = routineLabel(id, s?.modelNames ?? []);
+          return (
+            <SettingRow key={id} testId="localmodels-routine-row" title={`${i + 1}. ${label.title}`} description={label.description}>
+              <Button variant="text" aria-label={`Move ${label.title} up`} disabled={!s || busy || i === 0} onClick={() => editRoutine({ up: id })}>
+                Up
+              </Button>
+              <Button variant="text" aria-label={`Move ${label.title} down`} disabled={!s || busy || i === routine.length - 1} onClick={() => editRoutine({ down: id })}>
+                Down
+              </Button>
+              <Button variant="text" danger aria-label={`Take ${label.title} off the list`} disabled={!s || busy} onClick={() => editRoutine({ remove: id })}>
+                Remove
+              </Button>
+            </SettingRow>
+          );
+        })}
+        {routine.length < routineMax && (
+          <SettingRow title="Add a model" description={routineChoices.length === 0 ? 'No other models listed yet: use Check servers.' : `Up to ${routineMax} models, in the order they are tried.`}>
+            <Picker
+              settings
+              label="Add a routine model"
+              testId="localmodels-routine-add"
+              value={null}
+              placeholder="Pick a model"
+              options={routineChoices}
+              disabled={!s || busy || routineChoices.length === 0}
+              onChange={(v: string) => v && editRoutine({ add: v })}
+            />
+          </SettingRow>
+        )}
+      </section>
+
       <section className="lm-section">
         <div className="lm-section-head">
           <h3>Servers</h3>

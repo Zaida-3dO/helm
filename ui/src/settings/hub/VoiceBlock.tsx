@@ -36,9 +36,14 @@ function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
 
-/** The app default first, then the model list; a saved model the list lacks still shows. */
-function modelChoices(models: ModelChoice[], saved: string): Choice[] {
-  const out: Choice[] = [{ value: '', title: 'App default', subtitle: 'The same model any other new chat starts with' }];
+/** What a blank model means for a new chat: the routine model, else the app default. */
+const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, the same model as any other new chat' };
+/** What a blank quick-lane model means: quick messages open like the others. */
+const LIKE_DEEP_CHOICE: Choice = { value: '', title: 'Like deep messages', subtitle: 'Quick messages open on the model above' };
+
+/** The blank choice first, then the model list; a saved model the list lacks still shows. */
+function modelChoices(models: ModelChoice[], saved: string, blank: Choice = ROUTINE_CHOICE): Choice[] {
+  const out: Choice[] = [blank];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
     out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined, ...(m.disabled ? { disabled: true } : {}) });
@@ -166,7 +171,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         )}
       </SettingRow>
       {voice && (
-        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. App default opens it on the same model as any other new chat.">
+        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. Routine model opens it on the routine-work model from Settings > Local models, or without one on the same model as any other new chat.">
           <Picker
             settings
             label="Model for new voice chats"
@@ -202,7 +207,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
             label="Model for quick answers"
             testId="hub-voice-quick-model"
             value={voice.quickModel}
-            options={modelChoices(models, voice.quickModel)}
+            options={modelChoices(models, voice.quickModel, LIKE_DEEP_CHOICE)}
             searchable
             disabled={busy}
             onChange={(v) => save({ quickModel: v })}
