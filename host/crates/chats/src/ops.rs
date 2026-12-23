@@ -45,7 +45,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub fn register_ops(reg: &mut OpRegistry) {
-    reg.blocking("chat_create", OpClass::Maintenance, chat_create)
+    reg.blocking("chat_create", OpClass::Blocking, chat_create_op)
         .blocking("chat_list", OpClass::Blocking, chat_list)
         .blocking("chat_get", OpClass::Blocking, chat_get)
         .blocking("transcript_page", OpClass::Heavy, transcript_page)
@@ -667,8 +667,43 @@ enum CreateRefusal {
     BoardStale,
 }
 
+/// The `chat_create` op. The source pick may ask the local model servers what they hold (a short
+/// read each), so it is made first, holding nothing; the rest runs under the app-wide maintenance
+/// lock, as it would for any op that changes chats, so no network read ever holds that lock up.
+fn chat_create_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ChatCreateArgs = parse_args(args)?;
+    let picked = pick_for(ctx, &a);
+    let lock = ctx
+        .services
+        .get::<ChatRuntime>()
+        .and_then(|rt| rt.sh.host.get().map(|h| h.tools.maintenance()));
+    let _guard = lock.as_ref().map(|l| l.blocking_lock());
+    create_with_pick(ctx, a, picked)
+}
+
+/// What a chat that names no model opens on from its source's list (an unset source is the app's):
+/// the first entry already loaded on the graphics card, else the first installed or startable.
+/// Blocking. Nothing when a model is named.
+fn pick_for(ctx: &OpCtx, a: &ChatCreateArgs) -> Option<(String, Option<String>)> {
+    if a.model.is_some() {
+        return None;
+    }
+    source_pick(ctx, a.source.unwrap_or_default())
+}
+
+/// Make a chat, for callers inside the host that hold no lock of their own to worry about.
 pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatCreateArgs = parse_args(args)?;
+    let picked = pick_for(ctx, &a);
+    create_with_pick(ctx, a, picked)
+}
+
+/// Make a chat with its source's pick already made (see [`pick_for`]).
+fn create_with_pick(
+    ctx: &OpCtx,
+    a: ChatCreateArgs,
+    picked: Option<(String, Option<String>)>,
+) -> Result<Value, ApiError> {
     let cwd = a.cwd.trim();
     let path = std::path::Path::new(cwd);
     if cwd.is_empty() || !path.is_absolute() {
@@ -703,15 +738,9 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             ))
         })
         .map_err(sql)?;
-    // A chat that names no model opens on the model its source's list picks: the first entry
-    // already loaded on the graphics card, else the first installed or startable. An unset source
-    // is the app's. An explicitly named model wins and is checked as before.
+    // A chat that names no model opens on the model its source's list picks (made by the caller,
+    // before any lock). An explicitly named model wins and is checked as before.
     let source = a.source.unwrap_or_default();
-    let picked = if a.model.is_none() {
-        source_pick(ctx, source)
-    } else {
-        None
-    };
     let mut model = a
         .model
         .clone()
@@ -1071,7 +1100,7 @@ pub(crate) mod tests {
         let mut reg = OpRegistry::new();
         register_ops(&mut reg);
         let expected = [
-            ("chat_create", OpClass::Maintenance),
+            ("chat_create", OpClass::Blocking),
             ("chat_list", OpClass::Blocking),
             ("chat_get", OpClass::Blocking),
             ("transcript_page", OpClass::Heavy),

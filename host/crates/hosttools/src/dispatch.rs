@@ -108,6 +108,11 @@ impl HostTools {
         self
     }
 
+    /// The app-wide maintenance lock, for an op that does part of its work before taking it.
+    pub fn maintenance(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.maintenance.clone()
+    }
+
     /// Whether tools that act through `api` ops can run.
     pub fn has_ops(&self) -> bool {
         self.ops.is_some()
