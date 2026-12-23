@@ -8,7 +8,7 @@ import { hubOps, type GroupMode, type GroupsView, type TelegramGroup } from '../
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Segmented, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
-import { GROUPS_MAX, GROUP_INSTRUCTIONS_MAX, GROUP_NAME_MAX, MODES, blankGroup, groupFromSeen, groupProblem, mayUseMemoryAndBoard, modeLabel, modeText, tidyGroup, unsetSeen, withGroup, withoutGroup } from './groups.ts';
+import { GROUPS_MAX, GROUP_INSTRUCTIONS_MAX, GROUP_NAME_MAX, MODES, blankGroup, groupFromSeen, groupProblem, mayUseMemoryAndBoard, modeLabel, modeText, noteLogFields, noteLogFromFields, tidyGroup, unsetSeen, withGroup, withoutGroup, type NoteLogFields } from './groups.ts';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -25,6 +25,8 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
   const ops = useMemo(() => hubOps(shell.api), [shell.api]);
   const [view, setView] = useState<GroupsView | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  /** The log note's fields as the form holds them; `null`: the group has no log note. */
+  const [noteText, setNoteText] = useState<NoteLogFields | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -32,6 +34,7 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
     // Another profile's groups, and a half-filled form, must not stay on screen.
     setView(null);
     setEditing(null);
+    setNoteText(null);
     setError(null);
     if (!profileId) return;
     let live = true;
@@ -72,12 +75,15 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
 
   const openForm = (next: Editing) => {
     setError(null);
+    // The log note's fields come from the saved note; a group without one opens with none.
+    setNoteText(next.draft.noteLog ? noteLogFields(next.draft.noteLog) : null);
     setEditing(next);
   };
 
   const submit = async () => {
     if (!editing) return;
-    const entry = tidyGroup(editing.draft);
+    const note = noteText ? noteLogFromFields(noteText) : null;
+    const entry = tidyGroup({ ...editing.draft, noteLog: note });
     const problem = groupProblem(
       entry,
       groups.filter((g) => g.groupId !== editing.was),
@@ -90,6 +96,9 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
   };
 
   const patch = (p: Partial<TelegramGroup>) => setEditing((e) => (e ? { ...e, draft: { ...e.draft, ...p } } : e));
+
+  /** The log note's fields: typing into one of them starts the note when the group had none. */
+  const setNote = (p: Partial<NoteLogFields>) => setNoteText((t) => ({ ...(t ?? { path: '', people: '', scores: '' }), ...p }));
 
   return (
     <div data-testid="hub-groups">
@@ -162,8 +171,12 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
               testId="hub-group-mode"
               value={editing.draft.mode}
               options={MODES.map((m) => ({ value: m, label: modeLabel(m) }))}
-              // Mention mode never has memory and the board, so the switch goes off with it.
-              onChange={(m) => patch(m === 'mention' ? { mode: m, memoryAndBoard: false } : { mode: m })}
+              // Mention and archive modes never have memory and the board, so the switch goes off
+              // with them; a log note only works in capture mode, so its fields go with any other.
+              onChange={(m) => {
+                patch(m === 'mention' || m === 'archive' ? { mode: m, memoryAndBoard: false } : { mode: m });
+                if (m !== 'capture') setNoteText(null);
+              }}
             />
           </SettingRow>
           <SettingRow
@@ -184,17 +197,35 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
             description={
               editing.draft.mode === 'mention'
                 ? 'Never in mention mode, where people outside your household address the bot.'
-                : 'The chat can search and save shared memories and use the board. Anyone in the group can ask it to, so turn this on only for a group you trust.'
+                : editing.draft.mode === 'archive'
+                  ? 'Never in archive mode, where every message is kept for search and the bot never answers.'
+                  : 'The chat can search and save shared memories and use the board. Anyone in the group can ask it to, so turn this on only for a group you trust.'
             }
           >
             <Checkbox
               checked={mayUseMemoryAndBoard(editing.draft)}
-              disabled={busy || editing.draft.mode === 'mention'}
+              disabled={busy || editing.draft.mode === 'mention' || editing.draft.mode === 'archive'}
               aria-label="Group may use memory and the board"
               data-testid="hub-group-memory"
               onChange={(on) => patch({ memoryAndBoard: on })}
             />
           </SettingRow>
+          {editing.draft.mode === 'capture' && (
+            <>
+              <SettingRow title="Log note path" description="Where the group's log note lives: an absolute path to a .md file. Helm never creates the file.">
+                <TextInput aria-label="Log note path" data-testid="hub-group-note-path" value={noteText?.path ?? ''} disabled={busy} onChange={(e) => setNote({ path: e.target.value })} />
+              </SettingRow>
+              <SettingRow title="Log note names" description="The names the note's lines hold, in order, comma-separated: 1 to 4, each 1 to 20 characters.">
+                <TextInput aria-label="Log note names" data-testid="hub-group-note-people" value={noteText?.people ?? ''} disabled={busy} onChange={(e) => setNote({ people: e.target.value })} />
+              </SettingRow>
+              <SettingRow title="Log note scores" description="The scores an entry may hold, comma-separated: 1 to 5 values, each between 0 and 10. Blank takes 0, 0.5 and 1.">
+                <TextInput aria-label="Log note scores" data-testid="hub-group-note-scores" value={noteText?.scores ?? ''} disabled={busy} onChange={(e) => setNote({ scores: e.target.value })} />
+                <Button variant="text" disabled={busy || !noteText} data-testid="hub-group-note-clear" onClick={() => setNoteText(null)}>
+                  No log note
+                </Button>
+              </SettingRow>
+            </>
+          )}
           <SettingRow title="On" description="Off, the group's messages are set aside without a reply.">
             <Checkbox checked={editing.draft.enabled} disabled={busy} aria-label="Group is on" data-testid="hub-group-form-enabled" onChange={(on) => patch({ enabled: on })} />
           </SettingRow>

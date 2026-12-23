@@ -212,8 +212,17 @@ export interface ChannelPrompts {
 }
 
 /** How the bot takes part in one Telegram group: only when addressed, reading everything and
- * speaking when it should, or reading everything and recording what it should. */
-export type GroupMode = 'mention' | 'listen' | 'capture';
+ * speaking when it should, reading everything and recording what it should, or reading everything
+ * and keeping it all for search. */
+export type GroupMode = 'mention' | 'listen' | 'capture' | 'archive';
+
+/** Where a group's log note lives: the file, the names its lines hold, and the scores they may
+ * take. The owner sets it in the group's settings; the file is never created by Helm. */
+export interface NoteLog {
+  path: string;
+  people: string[];
+  scores: number[];
+}
 
 /** One Telegram group the profile's chat takes part in. */
 export interface TelegramGroup {
@@ -225,8 +234,10 @@ export interface TelegramGroup {
   instructions: string;
   enabled: boolean;
   /** Whether a listen or capture group's chat may use the shared memories and the board (off by
-   * default). A mention group's chat never may, whatever this says. */
+   * default). A mention or archive group's chat never may, whatever this says. */
   memoryAndBoard: boolean;
+  /** The log note a capture group keeps; absent or `null`: none. */
+  noteLog?: NoteLog | null;
 }
 
 /** A group the hub forwarded a message from that is not set up here. */
