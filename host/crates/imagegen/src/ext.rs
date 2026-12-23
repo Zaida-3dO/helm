@@ -2,9 +2,9 @@
 //! through `app_get_settings` and `app_update_settings`, with the usual notice and Undo.
 //!
 //! Nothing in it sends anything off this machine: the address must be on this PC and a workflow
-//! file only feeds that ComfyUI. The program is named here the way a llama.cpp server's program is
-//! named in the local model settings: Helm starts it on demand, for a picture chat, never by
-//! itself. So the whole key is a chat's to change, and no part of it waits for an approval.
+//! file only feeds that ComfyUI. ComfyUI's program, when set, is started only on demand, for a
+//! picture chat whose ComfyUI does not answer, and never by itself. The whole key is a chat's to
+//! change, and no part of it waits for an approval.
 
 use crate::settings::{self, Settings};
 use helm_hosttools::{SettingsExtension, StagedPart};

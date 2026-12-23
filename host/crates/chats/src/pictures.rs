@@ -261,15 +261,26 @@ fn run_lane(rt: &ChatRuntime, chat_id: &str) {
                     (sub, lane.stop.clone())
                 }
                 None => {
+                    // Settled while the lock is held, so a send that starts a new lane now
+                    // cannot have its running status overwritten by this lane's end.
+                    if ran {
+                        settle(rt, chat_id, last_stopped);
+                    }
                     map.remove(chat_id);
-                    break;
+                    return;
                 }
             }
         };
         // The chat moved to a text model while this lane worked: what still waits goes to its
         // actor, which starts the text model.
         if !picture_chat(rt, chat_id) {
-            lanes().lock().unwrap().remove(chat_id);
+            {
+                let mut map = lanes().lock().unwrap();
+                if ran {
+                    settle(rt, chat_id, last_stopped);
+                }
+                map.remove(chat_id);
+            }
             if let Err(e) = rt.command(chat_id, crate::actor::Cmd::Dispatch(sub.id.clone())) {
                 log::warn!(
                     "chat {chat_id}: a message could not go to the text model: {}",
@@ -294,9 +305,6 @@ fn run_lane(rt: &ChatRuntime, chat_id: &str) {
                 l.stopped = true;
             }
         }
-    }
-    if ran {
-        settle(rt, chat_id, last_stopped);
     }
 }
 
