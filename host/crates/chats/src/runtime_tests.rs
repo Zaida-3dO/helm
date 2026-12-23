@@ -10773,6 +10773,8 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     let chat = made["id"].as_str().unwrap().to_owned();
     assert_eq!(made["model"], "image/ming");
 
+    // Typing in a picture chat starts no worker (checked below, once the turn has ended).
+    h.rt.prewarm(&chat);
     // A message becomes a picture: the words as sent, a gallery row, the turn finished.
     let words = "  A red fox, in snow!  ";
     let (sid, _) = h.send(&chat, words, "default").await;
@@ -10806,7 +10808,7 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     );
     assert!(
         h.workers.try_recv().is_err(),
-        "no worker starts for a picture chat"
+        "no worker starts for a picture chat, not even from typing"
     );
 
     // A picture that fails ends as a plain reply, never a failed turn.

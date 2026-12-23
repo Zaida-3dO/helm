@@ -1281,7 +1281,8 @@ impl ChatRuntime {
     /// Claude Code start up while the user is still typing. Best effort and silent: nothing
     /// happens while quitting, for an archived or side chat, a chat with a turn in progress or a
     /// worker already, or when [`Limits::max_idle_workers`] idle workers already run (a
-    /// speculative start never pushes another chat's worker out).
+    /// speculative start never pushes another chat's worker out). A picture chat never has a
+    /// worker, so typing in one starts nothing.
     pub fn prewarm(&self, chat_id: &str) {
         use rusqlite::OptionalExtension;
         if self.sh.shutting_down.load(Ordering::SeqCst) {
@@ -1294,8 +1295,9 @@ impl ChatRuntime {
                 tx.query_row(
                     "SELECT archived = 0 AND side_source_id IS NULL
                             AND status NOT IN ('starting', 'running', 'stopping')
+                            AND COALESCE(provider, '') <> ?2
                      FROM chats WHERE id = ?1",
-                    [chat_id],
+                    rusqlite::params![chat_id, crate::local::PICTURE_PROVIDER],
                     |r| r.get::<_, bool>(0),
                 )
                 .optional()
