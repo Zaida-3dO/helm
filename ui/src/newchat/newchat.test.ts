@@ -133,8 +133,9 @@ interface Harness {
   failSends: { n: number };
   /** While set, sends wait for it. */
   gate: { wait: Promise<void> | null };
-  /** The Runtime default model the host answers with (null: Claude Code's default). */
-  runtime: { model: string | null };
+  /** The Runtime default model the host answers with (null: Claude Code's default), the app's own
+   *  model list and the local models the last check of the servers saw. */
+  runtime: { model: string | null; app: { model: string; effort: string | null }[]; local: { id: string; reachable: boolean; startable: boolean; loaded?: boolean }[] };
 }
 
 function chatRecord(id: string, cwd: string, projectId: string): ChatRecord {
@@ -168,9 +169,11 @@ function harness(opts: { open?: { id: string; cwd: string; projectId: string }; 
       return { attachmentId: `ref-${target}`, kind, name: target };
     },
   } as unknown as ChatOps;
-  const runtime = { model: null as string | null };
+  const runtime: Harness['runtime'] = { model: null, app: [], local: [] };
   const api = (async (op: string, args?: unknown) => {
     if (op === 'runtime_settings_get') return { model: runtime.model };
+    if (op === 'local_models_state') return { sourceModels: { app: runtime.app } };
+    if (op === 'model_catalogue') return { local: runtime.local };
     calls.push({ op, args: [args] });
     const a = (args ?? {}) as { cwd?: string; projectId?: string };
     // The host's folder project is the named one, else "fp:<cwd>".
@@ -703,14 +706,32 @@ test('opening the chat a refused first send made does not discard it; a running 
   assert.ok(h2.calls.some((c) => c.op === 'chat_discard_untouched'));
 });
 
-test('a new draft shows the Runtime default model, and a model the user picked first is kept', async () => {
+test('a new draft shows the model the app list or the Runtime default opens it on, and only a pick is sent', async () => {
   const h = harness();
   h.runtime.model = 'claude-test-model';
-  h.ctl.show();
+  h.ctl.show({ projectId: 'helm' });
   assert.equal(h.ctl.draft!.model, null);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(h.ctl.draft!.model, 'claude-test-model');
   assert.equal(h.ctl.record()!.model, 'claude-test-model');
+  // Shown, not chosen: the host makes the pick, so the create names no model.
+  await draftOps(h.env.ops, h.ctl).send('x', 's', 'hi', 'default', 1);
+  const made = h.calls.find((c) => c.op === 'chat_create')!.args[0] as Record<string, unknown>;
+  assert.deepEqual([made.model, made.effort], [undefined, undefined]);
+
+  // With an app list, the chip shows its pick: the first entry loaded on the card, with its effort.
+  const listed = harness();
+  listed.runtime.model = 'claude-test-model';
+  listed.runtime.app = [{ model: 'opus', effort: null }, { model: 'local/s/qwen', effort: 'xhigh' }];
+  listed.runtime.local = [{ id: 'local/s/qwen', reachable: true, startable: false, loaded: true }];
+  listed.ctl.show({ projectId: 'helm' });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([listed.ctl.record()!.model, listed.ctl.record()!.effort], ['local/s/qwen', 'xhigh']);
+  // An effort changed by hand makes the shown model a choice too: both are sent.
+  listed.ctl.setModel(undefined, 'low');
+  await draftOps(listed.env.ops, listed.ctl).send('x', 's', 'hi', 'default', 1);
+  const chosen = listed.calls.find((c) => c.op === 'chat_create')!.args[0] as Record<string, unknown>;
+  assert.deepEqual([chosen.model, chosen.effort], ['local/s/qwen', 'low']);
 
   const g = harness();
   g.runtime.model = 'claude-test-model';

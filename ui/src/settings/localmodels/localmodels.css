@@ -13,6 +13,18 @@
   font-weight: 600;
 }
 
+/* One place a chat starts from, in "Models for new chats": a small heading over its list. */
+.lm-source + .lm-source {
+  margin-top: 10px;
+}
+
+.lm-source h4 {
+  margin: 0 0 4px;
+  font-size: calc(11 * var(--ui-unit));
+  font-weight: 600;
+  color: var(--secondary);
+}
+
 .lm-section-head {
   display: flex;
   align-items: center;

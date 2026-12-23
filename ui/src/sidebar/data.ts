@@ -165,6 +165,7 @@ export class SidebarData {
       muted: c.muted,
       stalled: c.stalled,
       local: isLocalModelId(c.model),
+      model: c.model,
       localAhead: c.localAhead,
       state: c.state ?? undefined,
       hasDraft: c.draft.trim() !== '',

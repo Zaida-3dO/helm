@@ -17,6 +17,9 @@ import { formatElapsed } from './workBlocks.ts';
 import { SubagentRosterChip } from './subagents/SubagentRoster.tsx';
 import { newestTurn, turnChecklist } from './checklist.ts';
 import { LiveChecklist } from './LiveChecklist.tsx';
+import { useShell } from '../shell/context.ts';
+import { useModelDisplayName } from '../state/modelNames.ts';
+import { isPictureModelId } from '../state/localModel.ts';
 import { backgroundShells, dockActivity, dockShown, dockState, finishedCount, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
 import '../composer/dock.css';
 import './activityDock.css';
@@ -63,6 +66,7 @@ function usePhaseSince(label: string | null, since: number | null): number | nul
 }
 
 export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, runEndedAt }: DockProps) {
+  const shell = useShell();
   const live = chat.status === 'running' || chat.status === 'starting' || chat.status === 'stopping';
   const bg = backgroundShells(thread);
   const now = useNow(live || bg.length > 0);
@@ -90,15 +94,18 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
   }, [details]);
   const checklist = useMemo(() => (live && rows ? turnChecklist(newestTurn(rows)) : null), [live, rows]);
   const latest = thread.liveTools.at(-1);
-  // With no tool running, say what the turn is doing instead: thinking, writing, waiting.
-  const activity = shown && !latest && live && chat.status === 'running' && rows ? dockActivity(rows, thread, turnStartedAt, chat.localAhead) : null;
+  // The waiting lines name the model they wait on (the alias where it has one).
+  const modelName = useModelDisplayName(shell.api, shell.bus, chat.model);
+  // With no tool running, say what the turn is doing instead: thinking, writing, waiting. A
+  // picture chat has no agent to narrate: its one line says the picture is being made.
+  const activity = shown && !latest && live && chat.status === 'running' && rows && !isPictureModelId(chat.model) ? dockActivity(rows, thread, turnStartedAt, chat.localAhead, modelName) : null;
   const phaseSince = usePhaseSince(activity?.label ?? null, activity?.since ?? null);
   if (!shown) {
     const done = chat.status === 'idle' && rows ? finishedTurn(rows, runEndedAt ?? null) : null;
     return done ? <FinishedLine turn={done} /> : null;
   }
   const canStop = Boolean(onStopTool && latest && thread.sendBehavior.toolStop && thread.capabilities.stopTool && latest.stoppable);
-  const state = dockState(chat.status, thread, { model: chat.model, localAhead: chat.localAhead });
+  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead });
   const loading = state.key === 'loading' ? thread.loading : undefined;
   const working = live || (thread.subagentsRunning ?? 0) > 0;
   const narration = state.key === 'working' ? (activity?.narration ?? state.detail) : state.detail;

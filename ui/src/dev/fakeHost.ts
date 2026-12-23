@@ -1167,6 +1167,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       // Empty until the picker or Settings → Local models asks the servers (fake-localmodels.ts).
       local: localModels.catalogue.local(),
       offServers: localModels.catalogue.off(),
+      // The image models a new chat can make pictures with: Helm starts ComfyUI for them on use.
+      images: [{ id: 'image/ming-image', name: 'Ming-Image', status: 'startable' }],
     }),
     tool_stop: () => ({ stopped: true }),
     // Settings → Runtime.

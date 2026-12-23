@@ -213,7 +213,7 @@ test('the composer waits for the first runtime check, and the scroll-on-send set
 });
 
 test('the graphics-card hold shows only while it is set and not run out, and says what a send will do', async () => {
-  const { activeHold, holdSentence } = await import('./gpuHold.ts');
+  const { activeHold, holdQuestion, holdSentence } = await import('./gpuHold.ts');
   const hold = { holdReason: 'Benchmark running', holdUntil: 5_000 };
   const rows: [string, Parameters<typeof activeHold>[0], number, boolean][] = [
     ['no view yet', null, 0, false],
@@ -224,5 +224,13 @@ test('the graphics-card hold shows only while it is set and not run out, and say
     ['long gone', hold, 9_000, false],
   ];
   for (const [name, view, now, on] of rows) assert.equal(activeHold(view, now) !== null, on, name);
-  assert.equal(holdSentence({ reason: 'Benchmark running', until: 5_000 }), 'Benchmark running: sending will reload the local model');
+  // The line names what the send would put on the card: the chat's local model, or a picture.
+  const held = { reason: 'Benchmark running', until: 5_000 };
+  for (const [target, want] of [
+    [undefined, 'Benchmark running: sending will reload the local model'],
+    [{ name: 'Qwen 4' }, 'Benchmark running: sending will reload Qwen 4'],
+    [{ name: 'Ming-Image', picture: true }, 'Benchmark running: sending makes a picture with Ming-Image on the graphics card'],
+    [{ picture: true }, 'Benchmark running: sending makes a picture on the graphics card'],
+  ] as const) assert.equal(holdSentence(held, target), want, JSON.stringify(target));
+  assert.deepEqual([holdQuestion({ name: 'Qwen 4' }), holdQuestion({ picture: true }), holdQuestion()], ['Send and reload Qwen 4?', 'Send and make a picture?', 'Send and reload the local model?']);
 });

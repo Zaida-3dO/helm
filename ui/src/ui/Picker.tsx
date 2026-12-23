@@ -97,6 +97,8 @@ export interface PickerPopoverProps<T extends string> {
   className?: string;
   /** Line the popover's right edge up with the control's, for a control at the right edge of a dialog. */
   alignEnd?: boolean;
+  /** Leave out the key-hint footer: a control that offers its own way to show the keys. */
+  hideHints?: boolean;
 }
 
 /** The shared picker popover (see the file comment). Mount it while open. */
@@ -116,6 +118,7 @@ export function PickerPopover<T extends string>({
   testId,
   className,
   alignEnd,
+  hideHints,
 }: PickerPopoverProps<T>) {
   const pop = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -219,13 +222,15 @@ export function PickerPopover<T extends string>({
           ))}
         </div>
         {footer}
-        <div className="ui-picker-hints">
-          <span>
-            {choices} {choices === 1 ? 'option' : 'options'} · ↑ ↓ navigate
-          </span>
-          {extraHint}
-          <span>↵ select</span>
-        </div>
+        {!hideHints && (
+          <div className="ui-picker-hints">
+            <span>
+              {choices} {choices === 1 ? 'option' : 'options'} · ↑ ↓ navigate
+            </span>
+            {extraHint}
+            <span>↵ select</span>
+          </div>
+        )}
       </div>
     </>,
     document.body,
