@@ -1,0 +1,551 @@
+/* The Library view in the side panel and Settings → Library. Design-system tokens only. */
+
+.lib-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--text);
+}
+
+.lib-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The album rail */
+
+.lib-rail {
+  flex: none;
+  width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+}
+
+.lib-root .lib-album {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border-radius: var(--radius);
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.lib-album:hover,
+.lib-album[data-active='true'] {
+  background: var(--hover);
+}
+
+.lib-album[data-active='true'] {
+  color: var(--accent);
+}
+
+.lib-album-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-album-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-album-rule {
+  flex-basis: 100%;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.lib-album-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.lib-album-more {
+  position: absolute;
+  right: 4px;
+  display: none;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+}
+
+.lib-album-row:hover .lib-album-more,
+.lib-album-more:focus-visible {
+  display: inline-flex;
+}
+
+.lib-album-row:hover .lib-album-count {
+  visibility: hidden;
+}
+
+.lib-album-more:hover {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.lib-rail-head {
+  margin: 14px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.lib-rail-note {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lib-root .lib-album-add {
+  color: var(--secondary);
+}
+
+.lib-rail-input {
+  width: 100%;
+  margin: 2px 0;
+  font-size: 12px;
+}
+
+/* The main column: top bar, banners, selection bar and the scrolling grid */
+
+.lib-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.lib-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lib-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 120px;
+  max-width: 420px;
+  color: var(--muted);
+}
+
+.lib-search svg {
+  position: absolute;
+  left: 9px;
+  pointer-events: none;
+}
+
+.lib-search .ui-input {
+  width: 100%;
+  padding-left: 28px;
+}
+
+.lib-bar .lib-person {
+  max-width: 160px;
+}
+
+.lib-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 12px;
+  color: var(--secondary);
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--line);
+}
+
+.lib-banner-error {
+  color: var(--error);
+}
+
+.lib-selbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 12px 4px 16px;
+  font-size: 12px;
+  background: var(--accent-bg);
+  border-bottom: 1px solid var(--line);
+}
+
+.lib-selcount {
+  margin-right: 8px;
+  font-weight: 600;
+}
+
+.lib-selbar .lib-selclear {
+  margin-left: auto;
+}
+
+.lib-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.lib-quiet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 72px 24px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--secondary);
+}
+
+.lib-quiet p {
+  margin: 0;
+}
+
+/* The grid */
+
+.lib-grid {
+  --lib-tile: 128px;
+  padding: 4px 16px 24px;
+  outline: none;
+}
+
+.lib-grid[data-size='large'] {
+  --lib-tile: 208px;
+}
+
+.lib-day-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 12px 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--secondary);
+  background: var(--bg);
+}
+
+.lib-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--lib-tile), 1fr));
+  gap: 12px;
+  padding-bottom: 8px;
+}
+
+.lib-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  border-radius: 9px;
+  outline: none;
+  cursor: var(--cursor-pointer);
+  user-select: none;
+}
+
+.lib-thumb {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-alt);
+}
+
+.lib-tile:hover .lib-thumb {
+  border-color: var(--line-strong);
+}
+
+.lib-tile[data-selected='true'] .lib-thumb {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.lib-tile:focus-visible .lib-thumb {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.lib-face-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lib-face-wait {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.lib-file {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  text-align: center;
+}
+
+.lib-file-ext {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--secondary);
+}
+
+.lib-file-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lib-owner {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+}
+
+.lib-expiry {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  color: var(--warning-text);
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+}
+
+.lib-check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  color: var(--on-accent-fill);
+  background: var(--accent-fill);
+}
+
+.lib-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.lib-line-name {
+  color: var(--muted);
+}
+
+.lib-tile[data-fresh='true'] {
+  animation: lib-arrive 240ms var(--ease-out-soft) both;
+}
+
+@keyframes lib-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.lib-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+/* The details drawer */
+
+.lib-drawer {
+  flex: none;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.lib-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lib-drawer-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.lib-root .lib-drawer-preview {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-alt);
+  cursor: var(--cursor-pointer);
+}
+
+.lib-drawer-preview .lib-face-img {
+  object-fit: contain;
+}
+
+.lib-caption-field {
+  width: 100%;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.lib-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lib-chip-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  color: var(--secondary);
+}
+
+.lib-chip-add:hover {
+  background: var(--hover);
+}
+
+.lib-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 12px;
+  margin: 0;
+  font-size: 12px;
+  align-items: baseline;
+}
+
+.lib-facts dt {
+  color: var(--muted);
+}
+
+.lib-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lib-drawer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Settings → Library */
+
+.lib-pane-intro {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--secondary);
+}
+
+.lib-pane-facts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--secondary);
+  text-align: right;
+}
+
+@media (max-width: 1000px) {
+  .lib-rail {
+    width: 160px;
+  }
+  .lib-drawer {
+    width: 300px;
+  }
+}
+
+@media (max-width: 760px) {
+  .lib-rail {
+    width: 128px;
+  }
+  .lib-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    background: var(--surface);
+    box-shadow: var(--elev-2);
+  }
+}
