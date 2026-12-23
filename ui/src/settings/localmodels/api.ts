@@ -20,6 +20,8 @@ export interface SettingsPatch {
   stepUp?: Record<string, string>;
   /** Replaces the hide list: names kept out of every model picker. */
   hidden?: string[];
+  /** Replaces the routine-work list: local model ids, in order, at most `routineMax`. */
+  routine?: string[];
   /** Model id to its two scripts; two empty ones clear that model's. A program runs, so a chat's change needs approval; this page saves directly. */
   scripts?: Record<string, { before: string; after: string }>;
   gameLiftMinutes?: number;

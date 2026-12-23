@@ -50,11 +50,14 @@ function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
 
-/** The app default first, then the model list; a saved model the list lacks still shows. */
-function modelChoices(models: ModelChoice[], saved: string): Choice[] {
-  const out: Choice[] = [
-    { value: '', title: 'App default', subtitle: 'The same model any other new chat starts with' },
-  ];
+/** What a blank model means for a new chat: the routine model, else the app default. */
+const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, the same model as any other new chat' };
+/** What a blank quick-lane model means: quick turns open like deep ones. */
+const LIKE_DEEP_CHOICE: Choice = { value: '', title: 'Like deep turns', subtitle: 'Quick turns open on the model above' };
+
+/** The blank choice first, then the model list; a saved model the list lacks still shows. */
+function modelChoices(models: ModelChoice[], saved: string, blank: Choice = ROUTINE_CHOICE): Choice[] {
+  const out: Choice[] = [blank];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
     out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined, ...(m.disabled ? { disabled: true } : {}) });
@@ -204,7 +207,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && (
         <SettingRow
           title="Model for new speaker chats"
-          description="The model a new room-speaker chat opens with. A small local one answers quickest, which is what a spoken answer needs. App default opens it on the same model as any other new chat."
+          description="The model a new room-speaker chat opens with. A small local one answers quickest, which is what a spoken answer needs. Routine model opens it on the routine-work model from Settings > Local models, or without one on the same model as any other new chat."
         >
           <Picker
             settings
@@ -244,7 +247,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
             label="Model for quick answers"
             testId="hub-speaker-quick-model"
             value={speaker.quickModel}
-            options={modelChoices(models, speaker.quickModel)}
+            options={modelChoices(models, speaker.quickModel, LIKE_DEEP_CHOICE)}
             searchable
             disabled={busy}
             onChange={(v) => save({ quickModel: v })}

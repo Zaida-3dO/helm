@@ -71,6 +71,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   const stepUp = new Map<string, string>();
   /** The hide list, and each model's two scripts (none until one is set). */
   let hidden: string[] = [];
+  /** The models routine work opens on, in order. */
+  let routine: string[] = [];
   const scripts = new Map<string, { before: string; after: string }>();
   const norm = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '');
   const hiddenBy = (m: Shelved, name: string): 'list' | 'cannot-chat' | undefined =>
@@ -102,6 +104,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     }),
     aliasMax: 40,
     hidden,
+    routine,
+    routineMax: 4,
     scriptMax: 4000,
   });
 
@@ -225,6 +229,16 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
           if (names.length > 64) throw new ApiError('refused', 'At most 64 names can be hidden.');
           hidden = names.filter((n, i) => names.findIndex((x) => norm(x) === norm(n)) === i);
           cached = cached.length ? rows() : cached;
+        }
+        if (Array.isArray(a.routine)) {
+          const ids = (a.routine as unknown[]).map((n) => String(n).trim()).filter(Boolean);
+          const bad = ids.find((id) => !/^local\/[^/]+\/.+/.test(id));
+          if (bad) throw new ApiError('refused', `A routine-work model must be a local model id (local/<server>/<model>), not "${bad}".`);
+          const named = ids.filter((id, i) => ids.indexOf(id) === i);
+          if (named.length > 4) throw new ApiError('refused', 'At most 4 models can be listed for routine work.');
+          const gone = named.map((id) => id.split('/')[1]!).find((sv) => !servers.some((x) => x.id === sv));
+          if (gone) throw new ApiError('refused', `There is no local model server "${gone}" for a routine-work model.`);
+          routine = named;
         }
         if (a.scripts && typeof a.scripts === 'object') {
           for (const [id, v] of Object.entries(a.scripts as Record<string, { before?: unknown; after?: unknown }>)) {

@@ -64,7 +64,7 @@ const FIELDS: { key: Field; title: string; description: string; placeholder: str
   },
 ];
 
-/** Picker options for the model a new Telegram chat opens with: the app default first, then the
+/** Picker options for the model a new Telegram chat opens with: the routine model first, then the
  *  model list (Claude's models and any local ones, as everywhere else). A saved model the list
  *  no longer carries still shows, so the picker never lies. */
 function modelChoices(
@@ -72,7 +72,7 @@ function modelChoices(
   saved: string | null,
 ): { value: string; title: string; subtitle?: string }[] {
   const out: { value: string; title: string; subtitle?: string }[] = [
-    { value: '', title: 'App default', subtitle: 'The same model any other new chat starts with' },
+    { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, the same model as any other new chat' },
   ];
   for (const m of models) {
     if (!m.id || out.some((o) => o.value === m.id)) continue;
@@ -411,7 +411,7 @@ export function HubPane() {
       {tg && (
         <SettingRow
           title="Telegram chat model (also screens messages)"
-          description="The model a new Telegram chat opens with, and the one that screens what reaches your phone. App default opens it on the same model as any other new chat."
+          description="The model a new Telegram chat opens with, and the one that screens what reaches your phone. Routine model opens it on the routine-work model from Settings > Local models, or without one on the same model as any other new chat."
         >
           <Picker
             settings

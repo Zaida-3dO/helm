@@ -251,6 +251,33 @@ export function show(list: readonly string[], m: Pick<ModelNameView, 'id' | 'mod
   return list.filter((x) => ![m.model, m.id, m.alias ?? '', m.defaultName].some((n) => n && sameName(x, n)));
 }
 
+/** A change to the routine-work list: add a model at the end, move one up or down a place, or take one off. */
+export type RoutineEdit = { add: string } | { up: string } | { down: string } | { remove: string };
+
+/** The routine-work list after one change. Adding a model already on it, or past `max`, changes nothing. */
+export function routineEdit(list: readonly string[], edit: RoutineEdit, max: number): string[] {
+  const out = [...list];
+  if ('add' in edit) return out.includes(edit.add) || out.length >= max ? out : [...out, edit.add];
+  if ('remove' in edit) return out.filter((x) => x !== edit.remove);
+  const id = 'up' in edit ? edit.up : edit.down;
+  const i = out.indexOf(id);
+  const j = 'up' in edit ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= out.length) return out;
+  [out[i], out[j]] = [out[j]!, out[i]!];
+  return out;
+}
+
+/** What can be added to the routine-work list: the listed models that can chat and are not on it yet. */
+export function routineOptions(models: readonly ModelNameView[], list: readonly string[]): { value: string; title: string }[] {
+  return models.filter((m) => m.hiddenBy !== 'cannot-chat' && !list.includes(m.id)).map((m) => ({ value: m.id, title: `${m.alias ?? m.defaultName} (${m.server})` }));
+}
+
+/** How a routine-work entry reads: the model's name and server, or its id and a note when the servers no longer list it. */
+export function routineLabel(id: string, models: readonly ModelNameView[]): { title: string; description: string } {
+  const m = models.find((x) => x.id === id);
+  return m ? { title: m.alias ?? m.defaultName, description: m.server } : { title: id, description: "Not on any server's last list: Check servers, or take it off" };
+}
+
 /** What a model's row says about being hidden, or null when it is shown. */
 export function hiddenText(m: Pick<ModelNameView, 'hidden' | 'hiddenBy'>): string | null {
   if (!m.hidden) return null;
