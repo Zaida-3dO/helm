@@ -16,7 +16,7 @@ import { autoOpenPicks, type ForwardRef } from './transcript/cards.ts';
 import type { SendShortcut } from './composer/keymap.ts';
 import { claudeHold, holdLine, waitReason } from './composer/inFlight.ts';
 import { QueueList } from './composer/QueueList.tsx';
-import { LOCAL_WORKING_LABEL, isLocalModelId, localWaitLabel } from './state/localModel.ts';
+import { LOCAL_WORKING_LABEL, isLocalModelId, isPictureModelId, localWaitLabel } from './state/localModel.ts';
 import { useModelDisplayName } from './state/modelNames.ts';
 import type { Flushers } from './shell/quit.ts';
 import type { ChatStore } from './state/store.ts';
@@ -352,13 +352,16 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       remoteDevice: remote?.state.deviceName,
       // Editing a sent message goes to the PC that runs the chat: the text reads from the
       // mirror's device and the edit applies there; a refusal (busy, archived) comes back as
-      // that PC's own words.
-      onEdit: (row: MessageRow) => {
-        ops
-          .editOpen(chatId, row.id)
-          .then((o) => setEditing({ rowId: o.messageId, revision: o.revision, text: o.text, hasAttachments: o.hasAttachments === true }))
-          .catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e)));
-      },
+      // that PC's own words. A picture chat offers no pencil: each message is its own picture,
+      // so a new description is simply sent as a new message.
+      onEdit: isPictureModelId(chat?.model)
+        ? undefined
+        : (row: MessageRow) => {
+            ops
+              .editOpen(chatId, row.id)
+              .then((o) => setEditing({ rowId: o.messageId, revision: o.revision, text: o.text, hasAttachments: o.hasAttachments === true }))
+              .catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e)));
+          },
       onResend: async (text: string) => {
         if (!editing) return;
         await ops.resend(chatId, editing.rowId, editing.revision, text);

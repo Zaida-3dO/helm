@@ -661,6 +661,49 @@ fn run_one(
 
 /// What the chat says when the person stopped its picture.
 pub const STOPPED_LINE: &str = "Stopped before the picture was finished.";
+/// What a picture chat says when Helm closed while it worked.
+pub const CLOSED_LINE: &str = "Helm closed before the picture was finished.";
+
+/// At start: a picture chat the last run left working (a picture being made when Helm closed) is
+/// settled as stopped, with a plain line as its reply, and the message it was working on is done.
+/// No continuation is sent to it: its messages still waiting go to its lane as usual.
+pub(crate) fn settle_after_restart(rt: &ChatRuntime) {
+    let left: Vec<(String, Option<String>)> = rt
+        .db()
+        .snapshot(|t| {
+            let mut st = t.prepare(
+                "SELECT c.id, (SELECT s.id FROM submissions s WHERE s.chat_id = c.id
+                                 AND s.state = 'delivered' ORDER BY s.created_at DESC, s.id DESC
+                                 LIMIT 1)
+                 FROM chats c
+                 WHERE COALESCE(c.provider, '') = ?1 AND c.archived = 0
+                   AND c.status IN ('starting', 'running', 'stopping')",
+            )?;
+            let rows = st.query_map([crate::local::PICTURE_PROVIDER], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    for (chat_id, sub) in left {
+        let key = match &sub {
+            Some(id) => format!("a:{id}"),
+            None => format!("a:{}", uuid::Uuid::new_v4()),
+        };
+        write_rows(
+            rt,
+            &chat_id,
+            &[row(key, "assistant", CLOSED_LINE.to_owned(), json!({}))],
+        );
+        let _ = rt.db().write(|tx| {
+            tx.execute(
+                "UPDATE submissions SET state = 'complete' WHERE chat_id = ?1 AND state = 'delivered'",
+                [&chat_id],
+            )
+        });
+        set_status(rt, &chat_id, ChatStatus::Stopped, false);
+    }
+}
 
 /// Store the saved pictures as the chat's gallery, through the same op an agent's gallery uses.
 fn show_gallery(rt: &ChatRuntime, chat_id: &str, made: &PictureMade) -> Result<Value, String> {

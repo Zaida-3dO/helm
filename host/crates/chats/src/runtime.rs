@@ -1621,13 +1621,17 @@ impl ChatRuntime {
     /// more): in a chat that just got a continuation they are read at its first tool boundary,
     /// elsewhere the first starts a turn and the rest are read as it works. Nothing is held.
     pub fn start_continuations(&self) {
+        // A picture chat left working is settled first, with a plain line; it gets no
+        // continuation.
+        crate::pictures::settle_after_restart(self);
         let ids: Vec<String> = self
             .sh
             .db
             .snapshot(|tx| {
                 let mut st = tx.prepare(
                     "SELECT r.chat_id FROM restart_continuations r JOIN chats c ON c.id = r.chat_id
-                     WHERE c.archived = 0 ORDER BY r.created_at",
+                     WHERE c.archived = 0 AND COALESCE(c.provider, '') <> 'image'
+                     ORDER BY r.created_at",
                 )?;
                 let rows = st.query_map([], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<Vec<String>>>()
@@ -1713,7 +1717,15 @@ impl ChatRuntime {
         });
         let Ok(sends) = sends else { return };
         for (chat, sid) in sends {
-            if let Err(e) = self.command(&chat, Cmd::Dispatch(sid)) {
+            // A picture chat's lane takes its saved messages itself; no worker runs it.
+            let picture = self
+                .sh
+                .db
+                .snapshot(|t| crate::pictures::is_picture_chat(t, &chat))
+                .unwrap_or(false);
+            if picture {
+                crate::pictures::dispatch(self, &chat);
+            } else if let Err(e) = self.command(&chat, Cmd::Dispatch(sid)) {
                 log::error!("chat {chat}: an unsent message was not delivered: {e}");
             }
         }
@@ -1772,9 +1784,7 @@ impl ChatRuntime {
         let now = helm_core::now_ms();
         let _ = self.sh.db.write(|tx| {
             let ids: Vec<String> = {
-                let mut st = tx.prepare(
-                    "SELECT id FROM chats WHERE status IN ('starting', 'running') AND archived = 0",
-                )?;
+                let mut st = tx.prepare(crate::schema::OWED_CONTINUATIONS)?;
                 let rows = st.query_map([], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()?
             };

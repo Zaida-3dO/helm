@@ -43,6 +43,10 @@ pub struct EditOpen {
     pub has_attachments: bool,
 }
 
+/// The answer to an edit in a picture chat.
+pub const PICTURE_EDIT_REFUSAL: &str =
+    "A message in a picture chat cannot be edited. Send the new description as a new message.";
+
 fn refuse(m: &str) -> Refusal {
     Refusal::new("refused", m)
 }
@@ -65,6 +69,10 @@ fn editable(
     };
     if archived {
         return Ok(Err(refuse("Restore this chat before editing a message.")));
+    }
+    // A picture chat has no conversation to rewind: each message is its own picture.
+    if crate::pictures::is_picture_chat(tx, chat_id)? {
+        return Ok(Err(refuse(PICTURE_EDIT_REFUSAL)));
     }
     if ChatStatus::parse(&status).is_busy() {
         return Ok(Err(refuse(

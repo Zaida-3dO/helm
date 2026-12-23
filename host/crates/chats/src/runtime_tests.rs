@@ -10824,6 +10824,72 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         .await;
     assert!(h.workers.try_recv().is_err());
 
+    // A picture chat's message cannot be edited and sent again: the answer says what to do.
+    let fox_row = h
+        .col(&format!(
+            "SELECT id FROM messages WHERE chat_id = '{chat}' AND role = 'user' ORDER BY id"
+        ))
+        .remove(0);
+    let e = h
+        .call(
+            "message_resend",
+            json!({"chatId": chat, "messageId": fox_row.parse::<i64>().unwrap(), "revision": 1,
+                   "submissionId": uuid::Uuid::new_v4().to_string(), "text": "a grey fox"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.message, crate::edit::PICTURE_EDIT_REFUSAL);
+
+    // Helm closed while a picture was being made, with another message still waiting: at start
+    // the chat gets no continuation, says plainly that the picture was not finished, and its
+    // waiting message goes to the lane.
+    *fake.fail.lock().unwrap() = None;
+    let at = helm_core::now_ms();
+    h.db.write(|tx| {
+        tx.execute("UPDATE chats SET status = 'running' WHERE id = ?1", [&chat])?;
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
+               ('pic-cut', ?1, 'a fox at night', 'delivered', ?2),
+               ('pic-left', ?1, 'a fox at dawn', 'saved', ?3)",
+            rusqlite::params![chat, at, at + 1],
+        )
+    })
+    .unwrap();
+    h.rt.start_continuations();
+    h.until("the waiting message is drawn", |_| {
+        fake.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "a fox at dawn")
+    })
+    .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert!(h
+        .col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'assistant'"
+        ))
+        .contains(&crate::pictures::CLOSED_LINE.to_owned()));
+    assert_eq!(h.state("pic-cut"), "complete");
+    assert_eq!(h.state("pic-left"), "complete");
+    assert_eq!(
+        h.col(&format!(
+            "SELECT count(*) FROM restart_continuations WHERE chat_id = '{chat}'"
+        )),
+        ["0"]
+    );
+    assert!(
+        !fake
+            .prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.contains("restarted")),
+        "no continuation prompt is drawn"
+    );
+    assert!(h.workers.try_recv().is_err());
+
     // To a text model: the earlier rounds ride the first prompt, and from then on it is an
     // ordinary chat with a worker.
     h.call("chat_set_model", json!({"chatId": chat, "model": "opus"}))
