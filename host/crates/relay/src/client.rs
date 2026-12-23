@@ -21,6 +21,11 @@
 //! - `peer_result`: the hub's answer to a `peer` request this Helm sent ([`LineHandle::peer`]).
 //! - `telegram_file_result`: the hub's answer to a `tg_file` upload request this Helm made with
 //!   [`LineHandle::request_with`] — a chat's file handed to someone's phone ([`crate::notify`]).
+//! - `tg_message_result`: the hub's answer to a `tg_message` request ([`LineHandle::tg_message`]):
+//!   a send, edit, pin, unpin or delete in a person's private chat, with the new message's number
+//!   for a send. Only a hub whose welcome names the `tg_message` feature takes those requests;
+//!   the welcome's features are kept for the line ([`LineHandle::has_feature`]) and forgotten
+//!   when it drops.
 //! - `voice`: one turn from the phone's voice screen, handed to the [`VoiceSink`] and acknowledged
 //!   (`voice_ack`) only once the sink took it, like Telegram's. `voice_stop`, `voice_heard`,
 //!   `voice_presence` and `voice_fresh` reach the same sink; an old Helm never sees them and the
@@ -441,6 +446,8 @@ pub struct LineHandle {
     /// Why the last attempt to connect failed (a fixed sentence, never the request), cleared
     /// once a line is up.
     last_refusal: std::sync::Mutex<String>,
+    /// What the hub's welcome on this line said it offers; empty while no line is up.
+    features: std::sync::Mutex<Vec<String>>,
 }
 
 /// A frame that may go up on any line, the next one included.
@@ -453,6 +460,68 @@ const VOICE_KEPT: usize = 16;
 
 /// How long a household request may wait for the hub's answer.
 const PEER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a send, edit, pin or delete on a phone may wait for the hub's answer.
+const TG_MESSAGE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The welcome feature of a hub that sends, edits, pins and deletes a person's messages on
+/// request and answers with Telegram's message number ([`LineHandle::tg_message`]).
+pub const FEATURE_TG_MESSAGE: &str = "tg_message";
+/// The welcome feature of a hub that renders outgoing text as Telegram's HTML, so a `<b>` Helm
+/// writes shows as bold. Without it Helm writes no tags of its own.
+pub const FEATURE_HTML: &str = "html";
+
+/// One thing to do to a message in a person's private Telegram chat ([`LineHandle::tg_message`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TgMessageOp<'a> {
+    /// A new message, as a reply to `reply_to` when set (which pings), without a sound when
+    /// `silent`.
+    Send {
+        text: &'a str,
+        reply_to: Option<i64>,
+        silent: bool,
+    },
+    /// Replace the text of a message already on the phone (no sound).
+    Edit { message_id: i64, text: &'a str },
+    /// Pin a message, silently.
+    Pin { message_id: i64 },
+    /// Unpin a message; `None` unpins the most recent pin.
+    Unpin { message_id: Option<i64> },
+    /// Delete a message.
+    Delete { message_id: i64 },
+}
+
+impl TgMessageOp<'_> {
+    /// The frame's fields for this op, without its type, id or person.
+    fn fields(&self) -> Value {
+        match *self {
+            TgMessageOp::Send {
+                text,
+                reply_to,
+                silent,
+            } => {
+                let mut f = json!({ "op": "send", "text": text, "silent": silent });
+                if let Some(r) = reply_to {
+                    f["replyTo"] = json!(r);
+                }
+                f
+            }
+            TgMessageOp::Edit { message_id, text } => {
+                json!({ "op": "edit", "messageId": message_id, "text": text })
+            }
+            TgMessageOp::Pin { message_id } => json!({ "op": "pin", "messageId": message_id }),
+            TgMessageOp::Unpin { message_id } => {
+                let mut f = json!({ "op": "unpin" });
+                if let Some(m) = message_id {
+                    f["messageId"] = json!(m);
+                }
+                f
+            }
+            TgMessageOp::Delete { message_id } => {
+                json!({ "op": "delete", "messageId": message_id })
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 impl LineHandle {
@@ -466,6 +535,7 @@ impl LineHandle {
             peers: Default::default(),
             recent_voice: Default::default(),
             last_refusal: Default::default(),
+            features: Default::default(),
         };
         (Arc::new(h), rx)
     }
@@ -595,6 +665,35 @@ impl LineHandle {
         for (_, tx) in waiting {
             let _ = tx.send(Err("The hub line dropped before the answer came.".into()));
         }
+    }
+
+    /// Whether the hub on the line up now said in its welcome that it offers `name`. `false`
+    /// while no line is up, so nothing counts on a hub that may have changed meanwhile.
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|f| f == name)
+    }
+
+    fn set_features(&self, features: Vec<String>) {
+        *self.features.lock().unwrap_or_else(|p| p.into_inner()) = features;
+    }
+
+    /// Send, edit, pin, unpin or delete a message in a person's private Telegram chat (`person`
+    /// as for the other Telegram frames: empty for this line's own person) and wait up to 15
+    /// seconds for the hub's answer. A send answers Telegram's number for the new message (when
+    /// the hub gave one); the other ops answer `None`. Only for a hub that offers
+    /// [`FEATURE_TG_MESSAGE`]; the error is the hub's own words, or why it never answered.
+    pub async fn tg_message(
+        &self,
+        person: &str,
+        op: TgMessageOp<'_>,
+    ) -> Result<Option<i64>, String> {
+        let frame = named("tg_message", person, op.fields());
+        let answer = self.request_with(frame, TG_MESSAGE_TIMEOUT).await?;
+        Ok(answer.get("messageId").and_then(Value::as_i64))
     }
     /// Tell the hub that this PC wants to carry a person's channel ("Use this PC" in Settings).
     /// Fire and forget: the hub answers the next messages that way, and the bot's own commands
@@ -887,6 +986,7 @@ impl Client {
                 peers: Default::default(),
                 recent_voice: Default::default(),
                 last_refusal: Default::default(),
+                features: Default::default(),
             }),
             up_rx: tokio::sync::Mutex::new(up_rx),
             delivering: Arc::default(),
@@ -1241,6 +1341,7 @@ impl Client {
             }
             // Until the loop proves otherwise the line is down, and nothing may wait on it.
             self.handle.fail_peers();
+            self.handle.set_features(Vec::new());
             self.handle.set(LineState::Offline);
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -1287,6 +1388,7 @@ impl Client {
                     log::info!("relay: line up");
                     self.serve(ws).await;
                     self.handle.fail_peers();
+                    self.handle.set_features(Vec::new());
                     log::info!("relay: line down");
                     self.handle.set(LineState::Offline);
                 }
@@ -1408,16 +1510,19 @@ impl Client {
                     .filter(|p| *p != 0);
                 self.speech_port
                     .store(port.map_or(0, u32::from), Ordering::SeqCst);
+                // What the hub offers is kept for the whole app, not only for the search index:
+                // an older hub names nothing, and the features it lacks stay off.
+                let features: Vec<String> = v
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|f| f.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.handle.set_features(features.clone());
                 if let Some(i) = self.index.get() {
-                    let features = v
-                        .get("features")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|f| f.as_str().map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default();
                     i.welcome(features);
                 }
                 // The hub says who this line acts as. A line set up with a token never went
@@ -1505,13 +1610,15 @@ impl Client {
                 };
                 self.handle.resolve_peer(&id, answer);
             }
-            // The hub's answers to the Telegram link requests, to a send or reaction in a group
-            // and to uploading a file to someone's phone; each carries back the id we sent.
+            // The hub's answers to the Telegram link requests, to a send or reaction in a group,
+            // to a send, edit, pin or delete in a private chat and to uploading a file to
+            // someone's phone; each carries back the id we sent.
             Some(
                 "tg_link_result"
                 | "tg_status_result"
                 | "tg_unlink_result"
                 | "tg_group_result"
+                | "tg_message_result"
                 | "telegram_file_result",
             ) => {
                 let Some(id) = s("id") else {
@@ -2665,12 +2772,85 @@ mod tests {
             Err("The hub did not answer in time.".to_owned())
         );
 
+        // A hub whose welcome names `tg_message` sends and edits on a phone: a send goes up as
+        // one frame and its answer carries Telegram's number for the new message; a refused
+        // edit comes back in the hub's words.
+        assert!(!c.handle().has_feature(FEATURE_TG_MESSAGE));
+        ws.send(send(
+            json!({"type": "welcome", "features": ["ix", FEATURE_TG_MESSAGE, FEATURE_HTML]}),
+        ))
+        .await
+        .unwrap();
+        let h = c.handle();
+        let ask = tokio::spawn(async move {
+            h.tg_message(
+                "person-p",
+                TgMessageOp::Send {
+                    text: "The plants are watered.",
+                    reply_to: Some(812),
+                    silent: false,
+                },
+            )
+            .await
+        });
+        let req = next(&mut ws).await;
+        assert_eq!(
+            req,
+            json!({"type": "tg_message", "id": req["id"], "personId": "person-p", "op": "send",
+                   "text": "The plants are watered.", "replyTo": 812, "silent": false})
+        );
+        ws.send(send(
+            json!({"type": "tg_message_result", "id": req["id"], "ok": true, "messageId": 815}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(ask.await.unwrap(), Ok(Some(815)));
+        assert!(c.handle().has_feature(FEATURE_TG_MESSAGE) && c.handle().has_feature(FEATURE_HTML));
+        let h = c.handle();
+        let ask = tokio::spawn(async move {
+            h.tg_message(
+                "",
+                TgMessageOp::Edit {
+                    message_id: 815,
+                    text: "All the plants are watered.",
+                },
+            )
+            .await
+        });
+        let req = next(&mut ws).await;
+        assert_eq!(
+            req,
+            json!({"type": "tg_message", "id": req["id"], "op": "edit", "messageId": 815,
+                   "text": "All the plants are watered."})
+        );
+        ws.send(send(
+            json!({"type": "tg_message_result", "id": req["id"], "ok": false,
+                   "error": "message to edit not found"}),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            ask.await.unwrap(),
+            Err("message to edit not found".to_owned())
+        );
+
         // "Use this PC": the pin is fire and forget, and it names the person and the channel.
         assert!(c.handle().route_pin("person-p", "telegram"));
         assert_eq!(
             next(&mut ws).await,
             json!({"type": "route_pin", "personId": "person-p", "channel": "telegram"})
         );
+
+        // The features belong to that line: once it drops, nothing counts on them.
+        drop(ws);
+        let forgotten = async {
+            while c.handle().has_feature(FEATURE_TG_MESSAGE) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), forgotten)
+            .await
+            .expect("the features are forgotten when the line drops");
         task.abort();
     }
 
