@@ -2076,9 +2076,11 @@ dependencies = [
 name = "helm-imagegen"
 version = "2.8.0"
 dependencies = [
+ "helm-chats",
  "helm-core",
  "helm-hosttools",
  "helm-ipc",
+ "helm-localmodels",
  "helm-platform",
  "log",
  "rusqlite",

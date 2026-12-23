@@ -1,5 +1,4 @@
-//! The ops behind Settings > Image generation (the renderer only; agents use the settings key and
-//! `app_make_image`).
+//! The ops behind Settings > Image generation (the renderer only; agents use the settings key).
 
 use crate::comfy;
 use crate::ext::EVENT;

@@ -16,6 +16,8 @@ export type {
   ChatStatus,
   Completion,
   ContextKind,
+  ImageModelInfo,
+  ImageStatus,
   Interaction,
   LiveTool,
   LocalModelInfo,

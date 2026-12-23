@@ -2656,6 +2656,14 @@ impl LocalModels for LocalService {
         out
     }
 
+    fn picture_in_progress(&self) -> bool {
+        helm_chats::pictures::in_progress()
+    }
+
+    fn make_room_for_pictures(&self, chat_id: &str) -> Vec<String> {
+        self.free_card_for_pictures(chat_id)
+    }
+
     fn missing(&self, server_id: &str, model: &str) -> bool {
         let Some(s) = self
             .settings()
@@ -2681,6 +2689,83 @@ impl LocalModels for LocalService {
 }
 
 impl LocalService {
+    /// Unload every idle local text model on the graphics card before a picture, through the same
+    /// path a model switch uses to make room, and say what happened in one sentence per model. A
+    /// model answering another chat stays and is named. Nothing is said when nothing is loaded,
+    /// and nothing is asked of a server while local models are unloaded.
+    fn free_card_for_pictures(&self, chat_id: &str) -> Vec<String> {
+        if self.locked() {
+            return Vec::new();
+        }
+        let st = self.settings();
+        let enabled: Vec<&Server> = st.servers.iter().filter(|s| s.enabled).collect();
+        if enabled.is_empty() {
+            return Vec::new();
+        }
+        let holds = routine::read_holds(
+            &self.http,
+            enabled
+                .iter()
+                .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                .collect(),
+        );
+        let rows = self.rows(&st, &self.seen());
+        // Each loaded model: its server, the name the app gives it, and whether a chat is
+        // answering in it now (that chat's title).
+        let mut loaded: Vec<(String, Option<String>)> = Vec::new();
+        for s in &enabled {
+            let on_server = |model: Option<&str>| -> String {
+                let prefix = format!("{}{}/", helm_chats::local::PREFIX, s.id);
+                rows.iter()
+                    .filter(|r| r.id.starts_with(&prefix))
+                    .find(|r| {
+                        model.is_none_or(|m| srv::norm(&r.model) == srv::norm(srv::variant_base(m)))
+                    })
+                    .map(|r| r.name.clone())
+                    .or_else(|| model.map(str::to_owned))
+                    .unwrap_or_else(|| s.name.clone())
+            };
+            let busy = self.busy_on(&s.id, chat_id);
+            match holds.get(&s.id) {
+                Some(routine::Holds::Models(names)) => {
+                    for n in names {
+                        let model = (n != "*").then_some(n.as_str());
+                        let working = busy.iter().find(|(_, m)| match (s.kind, model) {
+                            (LocalServerKind::Ollama, Some(n)) => {
+                                srv::norm(m) == srv::norm(srv::variant_base(n))
+                            }
+                            _ => true,
+                        });
+                        loaded.push((on_server(model), working.map(|(t, _)| t.clone())));
+                    }
+                }
+                Some(routine::Holds::Serving) => {
+                    loaded.push((on_server(None), busy.first().map(|(t, _)| t.clone())));
+                }
+                _ => {}
+            }
+        }
+        if loaded.is_empty() {
+            return Vec::new();
+        }
+        let (asked, _) = self.unload_idle(&st, None, chat_id);
+        let mut out = Vec::new();
+        for (name, working) in loaded {
+            match working {
+                Some(title) => out.push(format!(
+                    "{name} stays loaded: it is answering in {title}, so the picture may not fit beside it."
+                )),
+                None if asked > 0 => {
+                    out.push(format!("Unloaded {name} to make room for pictures."))
+                }
+                None => out.push(format!(
+                    "{name} could not be unloaded, so the picture may not fit beside it."
+                )),
+            }
+        }
+        out
+    }
+
     /// A server's last-seen models that can chat, as a list; `None` when none was seen.
     fn seen_list(&self, server_id: &str) -> Option<Vec<srv::Listed>> {
         let list: Vec<srv::Listed> = self

@@ -1437,6 +1437,37 @@ pub struct ModelCatalogue {
     /// shows one greyed row for each, pointing at Settings.
     #[serde(default)]
     pub off_servers: Vec<OffServer>,
+    /// The image models from Settings > Image generation, for the picker's Pictures section.
+    /// Choosing one makes the chat a picture chat (`image/<modelId>`). While image generation is
+    /// switched off the models are still listed, each with the status `off`, so the picker can
+    /// say why the row cannot be chosen.
+    #[serde(default)]
+    pub images: Vec<ImageModelInfo>,
+}
+
+/// One image model as the picker lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageModelInfo {
+    /// `image/<modelId>`: the id a chat is created or switched with.
+    pub id: String,
+    /// The name Settings > Image generation gives it.
+    pub name: String,
+    pub status: ImageStatus,
+}
+
+/// Whether pictures can be made right now, as one word for the picker's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageStatus {
+    /// ComfyUI answers at its address.
+    Running,
+    /// ComfyUI does not answer, but a program is set in Settings, so Helm starts it on use.
+    Startable,
+    /// ComfyUI does not answer and no program is set: the user must start it.
+    Stopped,
+    /// Image generation is switched off in Settings.
+    Off,
 }
 
 /// A local model server that is switched off in Settings.

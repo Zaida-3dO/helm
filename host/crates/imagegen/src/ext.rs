@@ -1,9 +1,10 @@
 //! `imageGeneration`: the image generation settings as a key chats read and change themselves
 //! through `app_get_settings` and `app_update_settings`, with the usual notice and Undo.
 //!
-//! Nothing in it starts a program or sends anything off this machine: the address must be on this
-//! PC and a workflow file only feeds that ComfyUI. So the whole key is a chat's to change, and no
-//! part of it waits for an approval.
+//! Nothing in it sends anything off this machine: the address must be on this PC and a workflow
+//! file only feeds that ComfyUI. ComfyUI's program, when set, is started only on demand, for a
+//! picture chat whose ComfyUI does not answer, and never by itself. The whole key is a chat's to
+//! change, and no part of it waits for an approval.
 
 use crate::settings::{self, Settings};
 use helm_hosttools::{SettingsExtension, StagedPart};
@@ -51,7 +52,7 @@ impl SettingsExtension for ImageGenKey {
                 "type": "object",
                 "merge": true,
                 "default": Settings::default().to_json(),
-                "about": "Settings > Image generation: chats make pictures with app_make_image through a ComfyUI the user runs on this PC. enabled switches it on. baseUrl is ComfyUI's address (http on 127.0.0.1, localhost or [::1] with a port). outputFolder is where pictures are saved (empty: Pictures\\Helm in the user's home folder; no network share, link or synced folder). needGb is the graphics memory a picture needs, 0 to 48 (0 skips the check). freeAfter asks ComfyUI to unload its models after each call. models lists the image models, [{id, name, workflow, steps?}]: id ming is the built-in Ming-Image 0.2 with an empty workflow; any other has the path of a ComfyUI workflow saved with Export (API), using {{prompt}}, {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} where the call's values go. defaultModel is the id app_make_image uses when it names none. Send only the fields to change; models is replaced whole.",
+                "about": "Settings > Image generation: picture chats (a chat whose model is image/<modelId>) turn each message into pictures with ComfyUI on this PC. enabled switches it on. baseUrl is ComfyUI's address (http on 127.0.0.1, localhost or [::1] with a port). program is the full path of the program that runs ComfyUI (an .exe on Windows, no scripts; empty: Helm never starts it); when set, Helm starts it for a picture chat if ComfyUI does not answer, and stops only the one it started. args are the words that program starts with, on one line, passed as given (it starts in its own folder, so name files by their full path). outputFolder is where pictures are saved (empty: Pictures\\Helm in the user's home folder; no network share, link or synced folder). needGb is the graphics memory a picture needs, 0 to 48 (0 skips the check). freeAfter asks ComfyUI to unload its models after each picture. models lists the image models, [{id, name, workflow, steps?}]: id ming is the built-in Ming-Image 0.2 with an empty workflow; any other has the path of a ComfyUI workflow saved with Export (API), using {{prompt}}, {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} where the values go. defaultModel is the model a picture chat names when it names none. Send only the fields to change; models is replaced whole.",
             })
         })
     }
@@ -87,7 +88,7 @@ impl SettingsExtension for ImageGenKey {
     fn details(&self, _tx: &Transaction<'_>, _key: &str) -> Option<Value> {
         Some(json!({
             "defaultOutputFolder": settings::default_output_folder().to_string_lossy(),
-            "note": "Helm does not start ComfyUI: it must already be running at baseUrl. app_make_image never unloads anything; when the card is full it says how to free it with app_gpu.",
+            "note": "With program empty Helm does not start ComfyUI: it must already be running at baseUrl. A picture chat unloads the loaded local text model before it makes pictures, and says so in the chat.",
         }))
     }
 }

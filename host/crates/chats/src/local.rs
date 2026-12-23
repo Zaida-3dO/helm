@@ -18,6 +18,14 @@ use std::sync::Arc;
 /// The start of every local model id.
 pub const PREFIX: &str = "local/";
 
+/// The start of every picture model id, and the `provider` a picture chat stores. A picture chat's
+/// model is an image model from the image generation settings, named `image/<modelId>`; the model
+/// part is the settings' own id (small letters, digits and dashes, never a `/`), so a picture id
+/// splits on its first `/` only. [`is_picture_model`] is the one helper the rest of Helm uses to
+/// tell a picture chat's model from a text one.
+pub const PICTURE_PREFIX: &str = "image/";
+pub const PICTURE_PROVIDER: &str = "image";
+
 /// `local/<server>/<model>`: the server id and the model name, if `id` is one.
 pub fn split(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix(PREFIX)?;
@@ -30,12 +38,39 @@ pub fn id(server: &str, model: &str) -> String {
     format!("{PREFIX}{server}/{model}")
 }
 
+/// Whether `id` names an image model (`image/<modelId>`): a chat whose model is one is a picture
+/// chat, and its turns run on the image generation service, never on a worker. A malformed id
+/// (an empty or double-slashed part) is not one; ids are checked at every entry point.
+pub fn is_picture_model(id: &str) -> bool {
+    picture_split(id).is_some()
+}
+
+/// The image model id an `image/<modelId>` chat model names, if `id` is one. The settings' id is
+/// small letters, digits and dashes and never holds a `/`, so anything else after the prefix (an
+/// empty part, a second slash) is not a picture id.
+pub fn picture_split(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix(PICTURE_PREFIX)?;
+    (!rest.is_empty() && !rest.contains('/')).then_some(rest)
+}
+
+/// The one-string id of an image model, for the picker and `chat_create`.
+pub fn picture_id(model: &str) -> String {
+    format!("{PICTURE_PREFIX}{model}")
+}
+
 /// The `(provider, model)` columns for a model id as the UI sends it. A Claude model id gives no
-/// provider; something that starts like a local id but is not one is refused.
+/// provider; an `image/<id>` gives the picture provider and the image model id; something that
+/// starts like a local id but is not one is refused.
 pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
     let Some(m) = model else {
         return Ok((None, None));
     };
+    if m.starts_with(PICTURE_PREFIX) {
+        return match picture_split(m) {
+            Some(id) => Ok((Some(PICTURE_PROVIDER.to_owned()), Some(id.to_owned()))),
+            None => Err("That picture model id is not valid.".to_owned()),
+        };
+    }
     if !m.starts_with(PREFIX) {
         return Ok((None, Some(m.to_owned())));
     }
@@ -46,10 +81,12 @@ pub fn columns(model: Option<&str>) -> Result<(Option<String>, Option<String>), 
 }
 
 /// SQL for a chat's one-string model id (`c` is the chat): the model for a Claude chat, the local
-/// id for a chat on a local server.
+/// id for a chat on a local server, the picture id for a picture chat.
 macro_rules! model_id_sql {
     () => {
-        "CASE WHEN c.provider IS NULL THEN c.model ELSE 'local/' || c.provider || '/' || c.model END"
+        "CASE WHEN c.provider IS NULL THEN c.model \
+         WHEN c.provider = 'image' THEN 'image/' || c.model \
+         ELSE 'local/' || c.provider || '/' || c.model END"
     };
 }
 pub(crate) use model_id_sql;
@@ -241,6 +278,14 @@ pub trait LocalModels: Send + Sync {
         false
     }
 
+    /// Blocking. A picture chat is about to make a picture: unload the local text models loaded on
+    /// the graphics card, through the same unload path a model switch uses, and answer one plain
+    /// sentence per model for the chat ("Unloaded <model> to make room for pictures."). A model
+    /// answering another chat is left alone and named instead. Nothing loaded: no sentences.
+    fn make_room_for_pictures(&self, _chat_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether `model` is known to be gone from the server: its last-seen list is not empty and
     /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
@@ -323,6 +368,11 @@ pub fn re_pick(
             );
         }
     }
+    // The chat now needs the graphics card for a local text model: a ComfyUI Helm started gives
+    // it up (after the picture being made, if any). One the user started is never stopped.
+    if split(&model).is_some() {
+        crate::pictures::evict(rt);
+    }
     rt.sh.events.emit(
         crate::types::ChatEvent::Refresh {
             chat_id: chat_id.to_owned(),
@@ -375,6 +425,22 @@ mod tests {
         );
         assert!(columns(Some("local/a")).is_err());
         assert!(columns(Some("local/")).is_err());
+        // Picture ids: `image/<modelId>`, one slash, and the model part is the settings' own id.
+        assert_eq!(
+            columns(Some("image/ming")),
+            Ok((Some("image".into()), Some("ming".into())))
+        );
+        assert!(columns(Some("image/")).is_err());
+        assert!(columns(Some("image/a/b")).is_err());
+        assert_eq!(picture_id("ming"), "image/ming");
+        assert!(is_picture_model("image/ming"));
+        assert!(!is_picture_model("image/"));
+        assert!(!is_picture_model("local/ollama/x"));
+        assert!(!is_picture_model("opus"));
+        assert_eq!(picture_split("image/ming"), Some("ming"));
+        assert_eq!(picture_split("image/"), None);
+        assert_eq!(picture_split("image/a/b"), None);
+        assert_eq!(picture_split("local/ollama/x"), None);
         assert_eq!(
             [
                 Some("low"),

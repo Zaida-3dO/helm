@@ -389,6 +389,10 @@ fn chat_send(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;
+    // A picture chat has no worker: its picture lane stops instead.
+    if let Some(status) = crate::pictures::stop(&rt, &a.chat_id, true) {
+        return to_value(&ChatStopResult { status });
+    }
     let status = rt
         .ask(
             &a.chat_id,
@@ -407,6 +411,9 @@ async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 async fn chat_stop_no_resend(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;
+    if let Some(status) = crate::pictures::stop(&rt, &a.chat_id, false) {
+        return to_value(&ChatStopResult { status });
+    }
     let status = rt
         .ask(
             &a.chat_id,
@@ -580,9 +587,14 @@ pub(crate) fn not_found() -> ApiError {
 }
 
 /// A model id that names a local model must be well formed and, once the servers are installed,
-/// name a server that is set up.
+/// name a server that is set up. A picture model must be listed in the image settings while image
+/// generation is on.
 pub(crate) fn check_local_model(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiError> {
     let (provider, _) = crate::local::columns(model).map_err(ApiError::bad_args)?;
+    if model.is_some_and(crate::local::is_picture_model) {
+        return crate::pictures::check_model(Some(&ctx.services), model)
+            .map_err(ApiError::bad_args);
+    }
     let Some(server) = provider else {
         return Ok(());
     };
@@ -719,6 +731,13 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let effort = picked_effort.or(a.effort).unwrap_or(default_effort);
     check_local_model(ctx, model.as_deref())?;
     check_still_installed(ctx, model.as_deref())?;
+    // An automatic source that opens on a local text model needs the graphics card: a ComfyUI
+    // Helm started gives it up once the picture being made is done. One the user started stays.
+    if source != ChatSource::App && model.as_deref().and_then(crate::local::split).is_some() {
+        if let Some(p) = crate::pictures::seam_of(&ctx.services) {
+            p.evict();
+        }
+    }
     let clock = ctx.services.need::<Clock>()?;
     let boards = store::Boards::of(&ctx.services);
     let id = db
@@ -977,6 +996,10 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     {
         cat.local = local.catalogue(a.refresh == Some(true));
         cat.off_servers = local.off_servers();
+    }
+    // The image models for the picker's Pictures section, each with whether ComfyUI answers.
+    if let Some(p) = crate::pictures::seam_of(&ctx.services) {
+        cat.images = p.catalogue();
     }
     // The effort a new chat starts with is Settings → Runtime's default.
     if let Some(db) = ctx.services.get::<Database>() {
