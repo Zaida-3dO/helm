@@ -53,15 +53,6 @@ pub trait Sender: Send + Sync {
         false
     }
 
-    /// When a run goes to an existing chat, runs the schedules source's pick again and moves the
-    /// chat onto a different model when the pick names one the chat does not hold; returns what
-    /// the move waits on (a picture in progress) when it cannot happen yet. The run goes out on
-    /// the chat's current model either way. Senders that only record sends (tests, fakes) know
-    /// nothing about models and say nothing.
-    fn re_pick(&self, _chat_id: &str) -> Option<String> {
-        None
-    }
-
     /// Run a schedule's check program in `folder` (the home folder when it is none or gone).
     /// Senders that only record sends (tests, fakes) say what they were told to; the app's runs
     /// the program. The scheduler asks for several checks at once, so this must be safe to call
@@ -100,10 +91,6 @@ impl Sender for ChatRuntime {
     fn holds_live_work(&self, chat_id: &str) -> bool {
         ChatRuntime::holds_live_work(self, chat_id)
     }
-
-    fn re_pick(&self, chat_id: &str) -> Option<String> {
-        helm_chats::local::re_pick(self, chat_id, helm_chats::types::ChatSource::Schedules)
-    }
 }
 
 /// The shared scheduler service: the ops and the tick both use it.
@@ -120,10 +107,17 @@ pub struct SchedulesService {
     /// one is loaded or installed (`None` here, or from the call: the new-chat defaults). Blocking:
     /// it may ask the local servers which model they hold, so it is called before the write.
     pub source_pick: Option<SourcePick>,
+    /// Frees the graphics card for a new-chat run that opens on a local text model: a ComfyUI
+    /// Helm started stops once the picture being made is done (one the user started stays).
+    /// Quick. `None` in tests that do not need it.
+    pub evict_pictures: Option<EvictPictures>,
 }
 
 /// Picks the model and effort for a new chat (see [`SchedulesService::source_pick`]).
 pub type SourcePick = Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>;
+
+/// Frees the graphics card from pictures (see [`SchedulesService::evict_pictures`]).
+pub type EvictPictures = Arc<dyn Fn() + Send + Sync>;
 
 impl SchedulesService {
     pub fn changed(&self) {
@@ -244,16 +238,24 @@ fn start_chat(
                 Some(&effort),
                 now,
             )?;
+            let local = model.as_deref().and_then(helm_chats::local::split).is_some();
             // Shown on a board like every other chat: the board over this folder, else the
             // default board.
             let boards = helm_chats::store::Boards::from_gates(svc.gates.clone());
             if let Some(b) = boards.home_board(tx, Some(project))? {
                 boards.put_on_board(tx, &id, &b)?;
             }
-            Ok::<_, rusqlite::Error>(Ok(id))
+            Ok::<_, rusqlite::Error>(Ok((id, local)))
         })
         .map_err(|e| format!("Could not start a chat: {e:?}"))?
         .map_err(str::to_owned)?;
+    let (id, local) = id;
+    // A local text model needs the graphics card, so a ComfyUI Helm started gives it up.
+    if local {
+        if let Some(evict) = &svc.evict_pictures {
+            evict();
+        }
+    }
     let rev = svc.clock.as_ref().map_or(0, |c| c.next());
     if let Ok(Some(chat)) = svc
         .db
@@ -376,12 +378,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         let sent = if started {
             start_chat(svc, c.project_id.as_deref(), now).map_err(|m| (false, m))
         } else {
-            // The chat is already open: run the schedules pick again and move the chat onto a
-            // different model when the pick names one the chat does not hold. The run goes out on
-            // the chat's current model either way.
-            if let Some(waiting) = sender.re_pick(&c.chat_id) {
-                log::info!("schedules: run of {} waits: {waiting}", c.schedule_id);
-            }
+            // The chat is one the user picked: the run goes out on whatever model it holds.
             Ok(c.chat_id.clone())
         }
         .and_then(|chat| {

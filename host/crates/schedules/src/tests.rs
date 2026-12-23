@@ -555,7 +555,6 @@ struct Recording(
     Mutex<Vec<(String, String, String)>>,
     Mutex<Option<ApiError>>,
     Mutex<Vec<(String, String)>>,
-    Mutex<Vec<String>>,
 );
 impl Sender for Recording {
     fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
@@ -573,11 +572,6 @@ impl Sender for Recording {
         self.2.lock().unwrap().push((old.into(), new.into()));
         Ok(())
     }
-
-    fn re_pick(&self, chat: &str) -> Option<String> {
-        self.3.lock().unwrap().push(chat.into());
-        None
-    }
 }
 
 fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
@@ -590,6 +584,7 @@ fn svc(db: &Arc<Database>) -> (SchedulesService, Arc<RecordingSink>) {
             clock: None,
             gates: None,
             source_pick: None,
+            evict_pictures: None,
         },
         sink,
     )
@@ -600,22 +595,23 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     let (_d, db) = temp();
     let c = chat(&db);
     let s = make(&db, &c, interval(60));
+    // The chat the user picked keeps the model they gave it: a run never moves it onto the
+    // schedules list's pick.
+    sql(&db, "UPDATE chats SET model = 'opus' WHERE id = ?1", &[&c]);
     let (svc, sink) = svc(&db);
     let send = Recording(
         Mutex::new(vec![]),
         Mutex::new(None),
-        Mutex::new(vec![]),
         Mutex::new(vec![]),
     );
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN), 1);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, c);
-    assert_eq!(
-        *send.3.lock().unwrap(),
-        vec![c.clone()],
-        "the existing chat is re-picked before its run goes out"
-    );
+    let model: String = db
+        .snapshot(|tx| tx.query_row("SELECT model FROM chats WHERE id = ?1", [&c], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(model, "opus", "a run leaves the chat's model as it was");
     assert_eq!(sent[0].1, store::submission_id(&s.id, T0 + MIN));
     assert!(sent[0].2.contains("How is it going?"));
     assert_eq!(runs(&db, &s.id)[0].status, RunStatus::Started);
@@ -883,7 +879,6 @@ fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
         Mutex::new(vec![]),
         Mutex::new(None),
         Mutex::new(vec![]),
-        Mutex::new(vec![]),
     );
 
     // The first two runs have nothing open behind them: no chain asked.
@@ -995,7 +990,6 @@ fn a_run_coming_due_is_reported_to_the_shell_once_per_change() {
         Mutex::new(vec![]),
         Mutex::new(None),
         Mutex::new(vec![]),
-        Mutex::new(vec![]),
     );
     let mut wake = scheduler::wake_check(&svc, T0 + 8 * MIN, false);
     assert!(wake);
@@ -1041,7 +1035,6 @@ fn a_refused_send_is_recorded_as_failed_with_a_short_error_and_not_retried() {
         Mutex::new(vec![]),
         Mutex::new(Some(ApiError::new("refused", "x".repeat(500)))),
         Mutex::new(vec![]),
-        Mutex::new(vec![]),
     );
     scheduler::tick(&svc, &send, T0 + MIN);
     let r = runs(&db, &s.id);
@@ -1067,7 +1060,6 @@ fn a_busy_or_capacity_refusal_gives_the_slot_back_and_the_next_tick_retries() {
                     code,
                     "Too many chats are already working.",
                 ))),
-                Mutex::new(vec![]),
                 Mutex::new(vec![]),
             );
             let before = sink.kinds().len();
@@ -1213,10 +1205,15 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
     svc.source_pick = Some(Arc::new(|| {
         Some(("local/strata/everyday".to_owned(), Some("high".to_owned())))
     }));
+    // Opening on a local text model frees the graphics card from a ComfyUI Helm started.
+    let evicted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = evicted.clone();
+    svc.evict_pictures = Some(Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }));
     let send = Recording(
         Mutex::new(vec![]),
         Mutex::new(None),
-        Mutex::new(vec![]),
         Mutex::new(vec![]),
     );
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
@@ -1234,6 +1231,7 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
         })
         .unwrap();
     assert_eq!(on, "strata/everyday");
+    assert_eq!(evicted.load(std::sync::atomic::Ordering::SeqCst), 1);
     let effort: String = db
         .snapshot(|tx| {
             tx.query_row("SELECT thinking FROM chats WHERE id = ?1", [started], |r| {
@@ -1399,6 +1397,7 @@ async fn the_runtime_send_is_a_schedule_origin_submission_stored_once_per_slot()
         clock: None,
         gates: None,
         source_pick: None,
+        evict_pictures: None,
     });
     let slot = T0 + MIN;
     let sid = store::submission_id(&s.id, slot);
@@ -1525,7 +1524,6 @@ impl Scripted {
             send: Recording(
                 Mutex::new(vec![]),
                 Mutex::new(None),
-                Mutex::new(vec![]),
                 Mutex::new(vec![]),
             ),
             says: Mutex::new((Default::default(), says)),

@@ -35,7 +35,7 @@ pub mod timing;
 pub mod types;
 
 pub use ops::register_ops;
-pub use scheduler::{SchedulesService, Sender, SourcePick};
+pub use scheduler::{EvictPictures, SchedulesService, Sender, SourcePick};
 pub use types::*;
 
 use helm_core::db::Database;
@@ -60,6 +60,9 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
                 .and_then(|l| l.source_pick(helm_chats::types::ChatSource::Schedules))
         }) as SourcePick
     });
+    let evict_pictures: Option<EvictPictures> = runtime.clone().map(|rt| {
+        Arc::new(move || helm_chats::pictures::evict(&rt)) as EvictPictures
+    });
     let svc = Arc::new(SchedulesService {
         db: db.clone(),
         zone: Arc::new(timing::LocalZone),
@@ -67,6 +70,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         clock: services.get::<helm_chats::clock::Clock>(),
         gates: services.get::<helm_chats::seams::ProjectGates>(),
         source_pick,
+        evict_pictures,
     });
     services.insert(svc.clone());
     match runtime {
