@@ -211,8 +211,8 @@ export function LocalModelsPane() {
       <section className="lm-section" data-testid="localmodels-sources">
         <h3>Models for new chats</h3>
         <p className="lm-help">
-          Each place a chat starts from opens it on the first model of its list already loaded on the graphics card, else the first that is installed or that Helm can start, at the effort given beside it. Checking which one is loaded never starts a server or loads a model. Telegram,
-          speakers, voice and schedules use their list where their own settings name no model. An empty list keeps the behaviour without one: the app uses the new-chat model from Settings &gt; Runtime.
+          A new chat opens on the first model of its list already loaded on the graphics card, else the first that is installed or that Helm can start, at the effort beside it; checking never starts a server or loads a model. Telegram, speakers, voice and schedules
+          use their list where their own settings name no model. An empty list keeps the behaviour without one, said under each.
         </p>
         {SOURCES.map((src) => {
           const list = sources?.[src.key] ?? [];
