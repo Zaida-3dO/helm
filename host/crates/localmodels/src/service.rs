@@ -9,8 +9,17 @@
 //! local models unloaded (the lock below is stored), it unloads them once more, because a restart
 //! task may have relaunched a server at boot ([`LocalService::resume`]). A Strata server whose
 //! settings allow it is *launched* at one of those same moments, and only when a check finds it
-//! not answering — see [`starter`]. Beyond that, the memory check unloads idle models when a model
-//! does not fit, and nothing else unloads or stops a server but the user's unload.
+//! not answering — see [`starter`]. A llama.cpp server Helm manages (its settings name a program
+//! and a model file) is launched only for a turn, never for a refresh or a Test: its model takes
+//! minutes and most of the card to load, and must not start because a picker opened. Beyond that,
+//! the memory check unloads idle models when a model does not fit (a llama.cpp server Helm started
+//! is stopped for that, through the process it recorded; one it did not start is left running),
+//! and nothing else unloads or stops a server but the user's unload.
+//!
+//! **No turn names a model its server does not list.** On Strata and llama.cpp a model is loaded
+//! by the first request that names it, so a name the server does not list now could make it fetch
+//! one from the internet. Before such a turn the server's list is read, and a model missing from
+//! it is refused with a sentence before any request names it.
 //!
 //! **The graphics-card lock** ([`crate::lock`]). While it is on, every load path refuses with one
 //! sentence: a worker's start ([`LocalModels::server`]), every turn ([`LocalModels::prepare`]),
@@ -35,13 +44,15 @@
 
 use crate::games::{self, Action, ProcessNames, Watch};
 use crate::gpu::Gpu;
+use crate::launched::{self, Ended};
+use crate::llama;
 use crate::lock::{self as gpulock, LockState};
 use crate::names;
 use crate::net::{self, Conn, Http};
 use crate::scripts::{self, ScriptRunner};
 use crate::servers::{self as srv, CallError};
 use crate::settings::{self, LocalSettings, Server, ToolsSetup};
-use crate::starter::{Stopped, StrataStarter};
+use crate::starter::{ServerStarter, Stopped};
 use crate::task::RestartTask;
 use crate::types::{
     LocalModelsState, LockKind, LockView, ModelNameView, Range, ServerView, TestResult,
@@ -171,13 +182,15 @@ fn able() -> bool {
 }
 
 /// How long the service waits for memory to come free after an unload, and how often it looks;
-/// and how long a started Strata gets to answer its health check, and how often it is asked.
+/// how long a started Strata gets to answer its health check, and how often it is asked; and how
+/// long a started llama.cpp server gets to load its model and say it is ready.
 #[derive(Clone, Copy, Debug)]
 pub struct Timings {
     pub memory_wait: Duration,
     pub memory_poll: Duration,
     pub start_wait: Duration,
     pub start_poll: Duration,
+    pub load_wait: Duration,
 }
 
 impl Default for Timings {
@@ -187,6 +200,7 @@ impl Default for Timings {
             memory_poll: Duration::from_millis(500),
             start_wait: Duration::from_secs(90),
             start_poll: Duration::from_secs(2),
+            load_wait: Duration::from_secs(180),
         }
     }
 }
@@ -207,7 +221,7 @@ pub struct LocalService {
     /// One model is made ready at a time, so two chats cannot both count on the same free memory.
     loading: Mutex<()>,
     /// None means this service never launches a server: a stand-in can be installed for tests.
-    starter: Option<Arc<dyn StrataStarter>>,
+    starter: Option<Arc<dyn ServerStarter>>,
     /// One server is started at a time; anyone else who needs it waits on this and then finds it
     /// already answering.
     starting: Mutex<()>,
@@ -328,9 +342,9 @@ impl LocalService {
         self
     }
 
-    /// Lets this service launch a Strata server that its settings allow and a check found down.
-    /// Without this, a down server simply stays down.
-    pub fn with_starter(mut self, starter: Arc<dyn StrataStarter>) -> Self {
+    /// Lets this service launch a Strata or llama.cpp server that its settings allow and a check
+    /// found down. Without this, a down server simply stays down.
+    pub fn with_starter(mut self, starter: Arc<dyn ServerStarter>) -> Self {
         self.starter = Some(starter);
         self
     }
@@ -449,6 +463,11 @@ impl LocalService {
                         folder: x.folder.clone(),
                         preset: x.preset.clone(),
                         chat_cap: x.chat_cap,
+                        program: x.program.clone(),
+                        model_file: x.model_file.clone(),
+                        draft_file: x.draft_file.clone(),
+                        args: x.args.clone(),
+                        need_gb: x.need_gb,
                         has_key: self.has_key(&x.id),
                         reachable: last.map(|l| l.reachable),
                         note: last.and_then(|l| l.note.clone()),
@@ -618,15 +637,36 @@ impl LocalService {
 
     // ---- starting a server that is down -------------------------------------------------------
 
-    /// Whether this service may launch `s`: a Strata whose settings allow it, a starter installed,
-    /// no lock on the card, and no test override — with one in effect the run points at fakes and
-    /// the real starter must never spawn.
+    /// Whether this service may launch `s`: a Strata whose settings allow it, or a llama.cpp
+    /// server set to start with its program and model file named; a starter installed, no lock on
+    /// the card, and no test override — with one in effect the run points at fakes and the real
+    /// starter must never spawn.
     fn can_start(&self, s: &Server) -> bool {
-        s.kind == LocalServerKind::Strata
-            && s.auto_start
-            && self.starter.is_some()
-            && !self.locked()
-            && test_override().is_none()
+        let allowed = match s.kind {
+            LocalServerKind::Strata => s.auto_start,
+            LocalServerKind::Llamacpp => llama::managed(s),
+            LocalServerKind::Ollama => false,
+        };
+        allowed && self.starter.is_some() && !self.locked() && test_override().is_none()
+    }
+
+    /// Whether `s` answers now: any HTTP answer counts as up (a key refusal included, which the
+    /// caller then reports as its own problem), except a llama.cpp server's 503, which means its
+    /// process is up and its model still loading.
+    fn answering(&self, s: &Server, conn: &Conn) -> Up {
+        match s.kind {
+            LocalServerKind::Llamacpp => match srv::llama_health(&self.http, conn) {
+                Ok(srv::Health::Ready) => Up::Yes,
+                Ok(srv::Health::Loading) => Up::Loading,
+                Err(CallError::Unreachable(_)) => Up::No,
+                Err(_) => Up::Yes,
+            },
+            _ => match srv::strata_loaded(&self.http, conn) {
+                Ok(_) => Up::Yes,
+                Err(CallError::Unreachable(_)) => Up::No,
+                Err(_) => Up::Yes,
+            },
+        }
     }
 
     /// Ask a Strata if it is up, starting it first when it is set up for that and is not there.
@@ -649,64 +689,115 @@ impl LocalService {
         }
     }
 
-    /// Launch the install and wait for the server to answer. One start at a time: anyone else
-    /// waiting here finds the server answering (or fails the same way) rather than launching a
-    /// second one. Any HTTP answer means it is up — a key refusal included, which the caller then
-    /// reports as its own problem.
+    /// Launch the server and wait for it to answer (a llama.cpp server: to say its model is
+    /// ready). One start at a time: anyone else waiting here finds the server answering (or fails
+    /// the same way) rather than launching a second one. A llama.cpp server found still loading is
+    /// waited for, not launched again. A llama.cpp process Helm launches is recorded at once, so an
+    /// unload that lands during the wait can stop it.
     fn start_up(&self, s: &Server, note: &dyn Fn(&str)) -> Result<(), String> {
         let _single = lock(&self.starting);
         let conn = self.conn(s)?;
-        match srv::strata_loaded(&self.http, &conn) {
-            Ok(_) => return Ok(()),
-            Err(CallError::Unreachable(_)) => {}
-            Err(_) => return Ok(()), // answering, just not about models: the caller's problem
-        }
-        let starter = self
-            .starter
-            .as_ref()
-            .ok_or("Helm cannot start servers: none is set up.")?;
-        note(&format!("Starting {}…", s.name));
-        let mut child = {
-            let _loading = read(&self.gate);
-            self.refuse_if_locked()?;
-            starter
-                .start(s)
-                .map_err(|e| format!("{} could not be started: {e}", s.name))?
+        let llama = s.kind == LocalServerKind::Llamacpp;
+        let loading_line = || {
+            format!(
+                "Loading {}…",
+                llama::expected_model(s).unwrap_or_else(|| s.name.clone())
+            )
         };
-        let deadline = Instant::now() + self.timings.start_wait;
+        let mut said_loading = false;
+        let mut child = match self.answering(s, &conn) {
+            Up::Yes => return Ok(()),
+            Up::Loading => {
+                note(&loading_line());
+                said_loading = true;
+                None
+            }
+            Up::No => {
+                if !self.can_start(s) {
+                    return Err(format!(
+                        "{} did not answer at {}. Is it running?",
+                        s.name, s.base_url
+                    ));
+                }
+                let starter = self
+                    .starter
+                    .as_ref()
+                    .ok_or("Helm cannot start servers: none is set up.")?;
+                note(&format!("Starting {}…", s.name));
+                let _loading = read(&self.gate);
+                self.refuse_if_locked()?;
+                let started = starter
+                    .start(s, self.key_for(&s.id).as_deref())
+                    .map_err(|e| format!("{} could not be started: {e}", s.name))?;
+                if let Some(rec) = &started.launched {
+                    if let Err(e) = self.db.write(|tx| launched::record(tx, &s.id, rec)) {
+                        log::warn!("could not record the process of {}: {e}", s.name);
+                    }
+                }
+                started.child
+            }
+        };
+        let wait = if llama {
+            self.timings.load_wait
+        } else {
+            self.timings.start_wait
+        };
+        let deadline = Instant::now() + wait;
         loop {
             std::thread::sleep(self.timings.start_poll);
             // Unloaded while this start waited: stop waiting. The unload stops what was launched.
             self.refuse_if_locked()?;
-            match srv::strata_loaded(&self.http, &conn) {
-                Ok(_) => return Ok(()),
-                Err(CallError::Unreachable(_)) => {}
-                Err(_) => return Ok(()), // up; its key or shape problem surfaces in the caller
+            match self.answering(s, &conn) {
+                Up::Yes => return Ok(()),
+                Up::Loading if !said_loading => {
+                    note(&loading_line());
+                    said_loading = true;
+                }
+                Up::Loading | Up::No => {}
             }
             // A launcher that died at once (a bad preset, an install that is not there) should not
-            // make the user wait the whole wait to hear about it.
+            // make the user wait the whole wait to hear about it. A llama.cpp server is the
+            // process itself, so any end of it is a failure.
             if let Some(ch) = child.as_mut() {
                 if let Ok(Some(status)) = ch.try_wait() {
-                    if !status.success() {
+                    if llama || !status.success() {
                         let how = match status.code() {
                             Some(c) => format!("exited with code {c}"),
                             None => "did not finish normally".to_owned(),
                         };
-                        return Err(format!(
-                            "{} could not be started: the launcher {how}.",
-                            s.name
-                        ));
+                        let what = if llama { "its program" } else { "the launcher" };
+                        return Err(format!("{} could not be started: {what} {how}.", s.name));
                     }
                 }
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "{} was started but did not answer within {} seconds.",
+                    "{} was started but was not ready within {} seconds.",
                     s.name,
-                    self.timings.start_wait.as_secs()
+                    wait.as_secs()
                 ));
             }
         }
+    }
+
+    /// Stop the llama.cpp process Helm recorded starting for `s`, after checking it is still
+    /// that one; the record goes once the process is gone. `None` when there is no record.
+    fn stop_recorded(&self, s: &Server) -> Option<Result<Ended, String>> {
+        let rec = self
+            .db
+            .snapshot(|tx| launched::get(tx, &s.id))
+            .ok()
+            .flatten()?;
+        let Some(stopper) = self.stopper() else {
+            return Some(Err("Helm can't stop servers in this run".into()));
+        };
+        let out = stopper.stop_launched(s, &rec);
+        if out.is_ok() {
+            if let Err(e) = self.db.write(|tx| launched::forget(tx, &s.id)) {
+                log::warn!("could not remove the process record of {}: {e}", s.name);
+            }
+        }
+        Some(out)
     }
 
     // ---- the catalogue ----------------------------------------------------------------------
@@ -848,6 +939,79 @@ impl LocalService {
                     models,
                 }
             }
+            LocalServerKind::Llamacpp => self.fetch_llama(s, &conn, prev.as_ref(), down),
+        }
+    }
+
+    /// A refresh of a llama.cpp server. It never starts one: a server that is down and that Helm
+    /// starts when needed shows the model it would serve, as startable; one Helm only talks to
+    /// keeps the models last seen, greyed.
+    fn fetch_llama(
+        &self,
+        s: &Server,
+        conn: &Conn,
+        prev: Option<&SeenServer>,
+        down: impl Fn(String) -> SeenServer,
+    ) -> SeenServer {
+        let health = match srv::llama_health(&self.http, conn) {
+            Ok(h) => h,
+            Err(CallError::Unreachable(_)) if llama::managed(s) => {
+                let Some(model) = llama::expected_model(s) else {
+                    return down(format!("{} is not running.", s.name));
+                };
+                let known = prev
+                    .and_then(|p| p.models.iter().find(|m| m.model == model))
+                    .and_then(|m| m.context_tokens);
+                return SeenServer {
+                    reachable: false,
+                    note: Some(format!(
+                        "{} is not running. Helm starts it when a chat needs it.",
+                        s.name
+                    )),
+                    models: vec![SeenModel {
+                        context_tokens: known.or_else(|| llama::context_from_args(s)),
+                        model,
+                        size_bytes: None,
+                        loaded: Some(false),
+                        can_chat: true,
+                    }],
+                };
+            }
+            Err(e) => return down(e.say(&s.name, &s.base_url)),
+        };
+        let listed = srv::llama_models(&self.http, conn).or_else(|| {
+            llama::expected_model(s).map(|m| {
+                vec![srv::Listed {
+                    id: m,
+                    context: None,
+                }]
+            })
+        });
+        let Some(listed) = listed else {
+            return SeenServer {
+                reachable: true,
+                note: Some(format!(
+                    "{} did not list its models. Give it a model name in Settings > Local models.",
+                    s.name
+                )),
+                models: Vec::new(),
+            };
+        };
+        let window = srv::llama_context(&self.http, conn).or_else(|| llama::context_from_args(s));
+        SeenServer {
+            reachable: true,
+            note: None,
+            models: listed
+                .into_iter()
+                .map(|m| SeenModel {
+                    // One model per process: what it lists is what it holds.
+                    loaded: Some(health == srv::Health::Ready),
+                    model: m.id,
+                    context_tokens: m.context.or(window),
+                    can_chat: true,
+                    size_bytes: None,
+                })
+                .collect(),
         }
     }
 
@@ -958,7 +1122,8 @@ impl LocalService {
                             size_bytes: m.size_bytes,
                             loaded: if locked { Some(false) } else { m.loaded },
                             reachable,
-                            // A Strata that did not answer but starts when used: the picker can offer it.
+                            // A Strata or llama.cpp server that did not answer but starts when used:
+                            // the picker can offer it.
                             startable: !reachable && self.can_start(s),
                         }
                     })
@@ -1039,17 +1204,23 @@ impl LocalService {
                     };
                     (msg, None)
                 }),
+                LocalServerKind::Llamacpp => self.test_llama(s, &conn),
             },
         };
+        // A llama.cpp server that is down but that Helm starts when needed passes its Test
+        // without being started: it is still not answering.
+        let idle =
+            s.kind == LocalServerKind::Llamacpp && result.as_ref().is_ok_and(|(_, n)| n.is_none());
         let (ok, message, models) = match result {
             Ok((m, n)) => (true, m, n),
             Err(m) => (false, m, None),
         };
+        let reachable = ok && !idle;
         self.remember(vec![(
             s.id.clone(),
             SeenServer {
-                reachable: ok,
-                note: (!ok).then(|| message.clone()),
+                reachable,
+                note: (!reachable).then(|| message.clone()),
                 models: self
                     .seen()
                     .servers
@@ -1064,6 +1235,65 @@ impl LocalService {
             message,
             models,
         })
+    }
+
+    /// A llama.cpp server's Test. It never starts the server: when it is down and Helm starts it
+    /// when needed, the program and model files are checked instead. When it answers: what it
+    /// serves, and whether it speaks the messages route a chat needs.
+    fn test_llama(&self, s: &Server, conn: &Conn) -> Result<(String, Option<u32>), String> {
+        match srv::llama_health(&self.http, conn) {
+            Err(CallError::Unreachable(_)) if llama::managed(s) => {
+                let missing = [
+                    ("program", &s.program),
+                    ("model file", &s.model_file),
+                    ("draft model file", &s.draft_file),
+                ]
+                .into_iter()
+                .find_map(|(what, p)| {
+                    p.as_deref()
+                        .filter(|p| !std::path::Path::new(p).is_file())
+                        .map(|p| (what, p))
+                });
+                match missing {
+                    Some((what, p)) => Err(format!(
+                        "{} is not running, and its {what} was not found at {p}.",
+                        s.name
+                    )),
+                    None => Ok((
+                        format!(
+                            "{} is not running. Its program and model file are there: Helm starts it when a chat needs it.",
+                            s.name
+                        ),
+                        None,
+                    )),
+                }
+            }
+            Err(e) => Err(e.say(&s.name, &s.base_url)),
+            Ok(srv::Health::Loading) => Ok((
+                format!("{} answered: it is still loading its model.", s.name),
+                Some(0),
+            )),
+            Ok(srv::Health::Ready) => {
+                let listed = srv::llama_models(&self.http, conn).unwrap_or_default();
+                let names: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
+                let probe = names
+                    .first()
+                    .map(|m| (*m).to_owned())
+                    .or_else(|| llama::expected_model(s))
+                    .unwrap_or_else(|| "model".to_owned());
+                let serving = if names.is_empty() {
+                    format!("{} answered but did not list its model.", s.name)
+                } else {
+                    format!("{} answered: it serves {}.", s.name, names.join(", "))
+                };
+                let route = match srv::llama_speaks_messages(&self.http, conn, &probe) {
+                    Some(true) => "",
+                    Some(false) => " It does not answer Anthropic-style /v1/messages requests, so chats can't run on it: a newer llama.cpp build has them.",
+                    None => " Helm could not tell whether it answers /v1/messages requests, which chats need.",
+                };
+                Ok((format!("{serving}{route}"), Some(names.len() as u32)))
+            }
+        }
     }
 
     // ---- before and after a turn --------------------------------------------------------------
@@ -1091,7 +1321,7 @@ impl LocalService {
             .iter()
             .any(|(_, m)| match server.kind {
                 LocalServerKind::Ollama => srv::norm(m) == srv::norm(model),
-                LocalServerKind::Strata => true,
+                LocalServerKind::Strata | LocalServerKind::Llamacpp => true,
             })
     }
 
@@ -1112,6 +1342,29 @@ impl LocalService {
             .filter(|o| o.enabled && Some(o.id.as_str()) != except)
         {
             let Ok(conn) = self.conn(other) else { continue };
+            if other.kind == LocalServerKind::Llamacpp {
+                // Its process holds its model: only one Helm started can be stopped to free it.
+                if matches!(
+                    srv::llama_health(&self.http, &conn),
+                    Err(CallError::Unreachable(_))
+                ) {
+                    continue;
+                }
+                if let Some((title, _)) = self.busy_on(&other.id, chat_id).first() {
+                    blocker.get_or_insert((other.name.clone(), title.clone()));
+                    continue;
+                }
+                match self.stop_recorded(other) {
+                    Some(Ok(Ended::Stopped)) => asked += 1,
+                    Some(Ok(Ended::NotRunning)) => {}
+                    Some(Err(e)) => log::warn!("could not stop {}: {e}", other.name),
+                    None => log::info!(
+                        "{} holds graphics memory but was left running: Helm did not start it",
+                        other.name
+                    ),
+                }
+                continue;
+            }
             let loaded: Vec<String> = match other.kind {
                 LocalServerKind::Ollama => match srv::ollama_ps(&self.http, &conn) {
                     Ok(ps) => {
@@ -1120,17 +1373,19 @@ impl LocalService {
                     }
                     Err(_) => continue,
                 },
-                LocalServerKind::Strata => match srv::strata_loaded(&self.http, &conn) {
-                    Ok(l) => l,
-                    Err(_) => continue,
-                },
+                LocalServerKind::Strata | LocalServerKind::Llamacpp => {
+                    match srv::strata_loaded(&self.http, &conn) {
+                        Ok(l) => l,
+                        Err(_) => continue,
+                    }
+                }
             };
             let busy = self.busy_on(&other.id, chat_id);
             for name in loaded {
                 let working = busy.iter().find(|(_, m)| match other.kind {
                     LocalServerKind::Ollama => srv::norm(m) == srv::norm(srv::variant_base(&name)),
                     // Strata holds one model at a time: any chat on it is using it.
-                    LocalServerKind::Strata => true,
+                    LocalServerKind::Strata | LocalServerKind::Llamacpp => true,
                 });
                 if let Some((title, _)) = working {
                     blocker.get_or_insert((other.name.clone(), title.clone()));
@@ -1138,7 +1393,9 @@ impl LocalService {
                 }
                 let done = match other.kind {
                     LocalServerKind::Ollama => srv::ollama_unload(&self.http, &conn, &name),
-                    LocalServerKind::Strata => srv::strata_unload(&self.http, &conn),
+                    LocalServerKind::Strata | LocalServerKind::Llamacpp => {
+                        srv::strata_unload(&self.http, &conn)
+                    }
                 };
                 match done {
                     Ok(()) => asked += 1,
@@ -1351,6 +1608,17 @@ impl LocalService {
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
         let loaded = self.strata_probe(server, conn, progress)?;
+        // The first request that names a model makes Strata load it, and fetch it when it is not
+        // on the machine: a model the server does not list now is never named.
+        let listed = srv::strata_models(&self.http, conn);
+        if !srv::lists(listed.as_deref(), &turn.model, server.model.as_deref()) {
+            return Err(not_served(
+                server,
+                &turn.model,
+                listed.as_deref(),
+                server.model.as_deref(),
+            ));
+        }
         if !loaded.iter().any(|l| l == "*" || l == &turn.model) {
             let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             let _one_at_a_time = lock(&self.loading);
@@ -1363,6 +1631,95 @@ impl LocalService {
         // The model loads when the worker's first request reaches the server: one last look.
         self.refuse_if_locked()?;
         Ok(turn.model.clone())
+    }
+
+    /// A turn on a llama.cpp server. When it is down and Helm starts it: the model must be the
+    /// one it would serve, the model's script runs, memory is freed for it, and it is started and
+    /// waited for through its loading. Then the model must be on its list.
+    fn prepare_llamacpp(
+        &self,
+        st: &LocalSettings,
+        server: &Server,
+        conn: &Conn,
+        turn: &LocalTurn,
+        progress: &dyn Fn(&str),
+    ) -> Result<String, String> {
+        let expected = llama::expected_model(server);
+        match srv::llama_health(&self.http, conn) {
+            Ok(srv::Health::Ready) => {}
+            Ok(srv::Health::Loading) => self.start_up(server, progress)?,
+            Err(CallError::Unreachable(_)) if self.can_start(server) => {
+                // A model it would not serve is refused before minutes of loading start.
+                if expected.as_deref() != Some(turn.model.as_str()) {
+                    let would = expected.map(|m| {
+                        vec![srv::Listed {
+                            id: m,
+                            context: None,
+                        }]
+                    });
+                    return Err(not_served(server, &turn.model, would.as_deref(), None));
+                }
+                // A script that fails has already said so on the chat's line; the start goes on.
+                let _ = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
+                let _one_at_a_time = lock(&self.loading);
+                let need = llama::need_bytes(server, st.strata_need_gb);
+                self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+                self.start_up(server, progress)?;
+            }
+            Err(e) => return Err(e.say(&server.name, &server.base_url)),
+        }
+        let listed = srv::llama_models(&self.http, conn);
+        if !srv::lists(listed.as_deref(), &turn.model, expected.as_deref()) {
+            return Err(not_served(
+                server,
+                &turn.model,
+                listed.as_deref(),
+                expected.as_deref(),
+            ));
+        }
+        self.refuse_if_locked()?;
+        Ok(turn.model.clone())
+    }
+}
+
+/// Whether a server answers now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Up {
+    Yes,
+    /// A llama.cpp server whose process is up and whose model is still loading.
+    Loading,
+    No,
+}
+
+/// The sentence a turn gets when its model is not one the server serves now.
+fn not_served(
+    server: &Server,
+    model: &str,
+    listed: Option<&[srv::Listed]>,
+    fallback: Option<&str>,
+) -> String {
+    let names: Vec<&str> = match listed {
+        Some(l) => l.iter().map(|m| m.id.as_str()).collect(),
+        None => fallback.into_iter().collect(),
+    };
+    let fix = match server.kind {
+        LocalServerKind::Llamacpp => "or change the server's model file",
+        _ => "or check the server",
+    };
+    match names.as_slice() {
+        [] => format!(
+            "{} did not list its models, so Helm will not ask it for {model}. Give it a model name in Settings > Local models.",
+            server.name
+        ),
+        [one] => format!(
+            "{model} is not what {} is serving (it serves {one}). Pick {one}, {fix} in Settings > Local models.",
+            server.name
+        ),
+        many => format!(
+            "{model} is not on {}'s list (it serves {}). Pick one of those, {fix} in Settings > Local models.",
+            server.name,
+            many.join(", ")
+        ),
     }
 }
 
@@ -1565,8 +1922,8 @@ impl LocalService {
         self.task.clone().filter(|_| test_override().is_none())
     }
 
-    /// The Strata stopper, under the same rule.
-    fn stopper(&self) -> Option<Arc<dyn StrataStarter>> {
+    /// The server stopper, under the same rule.
+    fn stopper(&self) -> Option<Arc<dyn ServerStarter>> {
         self.starter.clone().filter(|_| test_override().is_none())
     }
 
@@ -1745,6 +2102,17 @@ impl LocalService {
                     let stopped = self.stopper().map(|st| st.stop(s));
                     report.push(strata_sentence(s, unloaded, stopped));
                 }
+                LocalServerKind::Llamacpp => report.push(match self.stop_recorded(s) {
+                    Some(Ok(Ended::Stopped)) => format!("{} was stopped.", s.name),
+                    Some(Ok(Ended::NotRunning)) => format!("{} was not running.", s.name),
+                    Some(Err(e)) => format!("{} could not be stopped: {e}.", s.name),
+                    // No record: Helm did not start whatever answers there, so it is not Helm's
+                    // to stop.
+                    None => match srv::llama_health(&self.http, &conn) {
+                        Err(CallError::Unreachable(_)) => format!("{} was not running.", s.name),
+                        _ => format!("{} was left running: Helm did not start it.", s.name),
+                    },
+                }),
             }
         }
     }
@@ -2078,7 +2446,7 @@ impl LocalModels for LocalService {
             LocalServerKind::Ollama => Some(u64::from(
                 srv::variant_context(model).unwrap_or(st.ollama_context),
             )),
-            LocalServerKind::Strata => self
+            LocalServerKind::Strata | LocalServerKind::Llamacpp => self
                 .seen()
                 .servers
                 .get(&s.id)
@@ -2113,6 +2481,7 @@ impl LocalModels for LocalService {
         let out = match server.kind {
             LocalServerKind::Ollama => self.prepare_ollama(&st, server, &conn, turn, progress),
             LocalServerKind::Strata => self.prepare_strata(&st, server, &conn, turn, progress),
+            LocalServerKind::Llamacpp => self.prepare_llamacpp(&st, server, &conn, turn, progress),
         };
         // What the check learned about the server counts as having asked it.
         if out.is_ok() {
@@ -2202,14 +2571,14 @@ impl LocalModels for LocalService {
     }
 
     fn queue(&self, server_id: &str) -> Option<QueueInfo> {
-        // Only Strata answers one request at a time and reports its slots; Ollama serves several
-        // at once. A failed or empty answer says nothing, and says nothing about reachability:
-        // this read never marks a server reachable or unreachable either way.
+        // Only Strata and llama.cpp report their slots; Ollama serves several at once. A failed
+        // or empty answer says nothing, and says nothing about reachability: this read never
+        // marks a server reachable or unreachable either way.
         let st = self.settings();
-        let s = st
-            .servers
-            .iter()
-            .find(|s| s.id == server_id && s.kind == LocalServerKind::Strata)?;
+        let s = st.servers.iter().find(|s| {
+            s.id == server_id
+                && matches!(s.kind, LocalServerKind::Strata | LocalServerKind::Llamacpp)
+        })?;
         if !s.enabled || self.locked() {
             return None;
         }
