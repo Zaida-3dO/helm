@@ -53,6 +53,15 @@ pub trait Sender: Send + Sync {
         false
     }
 
+    /// When a run goes to an existing chat, runs the schedules source's pick again and moves the
+    /// chat onto a different model when the pick names one the chat does not hold; returns what
+    /// the move waits on (a picture in progress) when it cannot happen yet. The run goes out on
+    /// the chat's current model either way. Senders that only record sends (tests, fakes) know
+    /// nothing about models and say nothing.
+    fn re_pick(&self, _chat_id: &str) -> Option<String> {
+        None
+    }
+
     /// Run a schedule's check program in `folder` (the home folder when it is none or gone).
     /// Senders that only record sends (tests, fakes) say what they were told to; the app's runs
     /// the program. The scheduler asks for several checks at once, so this must be safe to call
@@ -91,6 +100,10 @@ impl Sender for ChatRuntime {
     fn holds_live_work(&self, chat_id: &str) -> bool {
         ChatRuntime::holds_live_work(self, chat_id)
     }
+
+    fn re_pick(&self, chat_id: &str) -> Option<String> {
+        helm_chats::local::re_pick(self, chat_id, helm_chats::types::ChatSource::Schedules)
+    }
 }
 
 /// The shared scheduler service: the ops and the tick both use it.
@@ -103,14 +116,14 @@ pub struct SchedulesService {
     /// Whether a project is archived, so a new-chat run does not start a chat in one; and which
     /// board the new chat is shown on.
     pub gates: Option<Arc<ProjectGates>>,
-    /// The routine local model a new-chat run opens on, when the user lists routine models and
-    /// one is loaded or installed (`None` here, or from the call: the new-chat default). Blocking:
-    /// it may ask the routine servers which model they hold, so it is called before the write.
-    pub routine: Option<RoutinePick>,
+    /// The model and effort a new-chat run opens on, when the user lists models for schedules and
+    /// one is loaded or installed (`None` here, or from the call: the new-chat defaults). Blocking:
+    /// it may ask the local servers which model they hold, so it is called before the write.
+    pub source_pick: Option<SourcePick>,
 }
 
-/// Picks the routine local model for a new chat (see [`SchedulesService::routine`]).
-pub type RoutinePick = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+/// Picks the model and effort for a new chat (see [`SchedulesService::source_pick`]).
+pub type SourcePick = Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>;
 
 impl SchedulesService {
     pub fn changed(&self) {
@@ -172,13 +185,13 @@ pub(crate) fn closed_without_board(
     Ok(boards.home_board(tx, Some(project))?.is_none())
 }
 
-/// Start the chat a new-chat run sends into: an idle chat in the project's folder, on the
-/// routine local model when there is one (else the model default from Settings, Runtime), with
-/// the effort default from Settings, Runtime, on the board over that folder (else the default board),
-/// announced to the sidebar like any new chat. `now` is the tick frame the claim stamped the
-/// receipt with, so the chat it creates also reads as created at or after its own run began —
-/// a belt behind the receipt's mark ([`store::finish_in`] sets it), one that pre-mark receipts
-/// from older versions still lean on.
+/// Start the chat a new-chat run sends into: an idle chat in the project's folder, on the model
+/// the schedules list picks when there is one (else the model default from Settings, Runtime),
+/// with the effort the pick names when it does (else the effort default from Settings, Runtime),
+/// on the board over that folder (else the default board), announced to the sidebar like any new
+/// chat. `now` is the tick frame the claim stamped the receipt with, so the chat it creates also
+/// reads as created at or after its own run began — a belt behind the receipt's mark
+/// ([`store::finish_in`] sets it), one that pre-mark receipts from older versions still lean on.
 fn start_chat(
     svc: &SchedulesService,
     project_id: Option<&str>,
@@ -186,7 +199,7 @@ fn start_chat(
 ) -> Result<String, String> {
     let project = project_id.ok_or("The schedule has no project to start a chat in.")?;
     // Asked before the write: it may wait a moment on a local server.
-    let routine = svc.routine.as_ref().and_then(|pick| pick());
+    let picked = svc.source_pick.as_ref().and_then(|pick| pick());
     let id = svc
         .db
         .write(|tx| {
@@ -219,7 +232,11 @@ fn start_chat(
                 return Ok(Err(helm_chats::seams::CLOSED_PROJECT));
             }
             let (model, effort) = helm_chats::runtime_settings::new_chat_defaults(tx);
-            let model = routine.clone().or(model);
+            let model = picked.as_ref().map(|(m, _)| m.clone()).or(model);
+            let effort = picked
+                .as_ref()
+                .and_then(|(_, e)| e.clone())
+                .unwrap_or(effort);
             let id = helm_chats::store::create_chat_in(
                 tx,
                 project,
@@ -359,6 +376,12 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         let sent = if started {
             start_chat(svc, c.project_id.as_deref(), now).map_err(|m| (false, m))
         } else {
+            // The chat is already open: run the schedules pick again and move the chat onto a
+            // different model when the pick names one the chat does not hold. The run goes out on
+            // the chat's current model either way.
+            if let Some(waiting) = sender.re_pick(&c.chat_id) {
+                log::info!("schedules: run of {} waits: {waiting}", c.schedule_id);
+            }
             Ok(c.chat_id.clone())
         }
         .and_then(|chat| {
