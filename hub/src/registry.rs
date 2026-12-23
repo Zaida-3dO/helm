@@ -154,6 +154,16 @@ CREATE TABLE IF NOT EXISTS telegram_users (
     -- themselves. The first is rewritten from the settings on every start; the second stays.
     source      TEXT NOT NULL DEFAULT 'link'
 );
+-- The AI a person's voice line and new Telegram chats open with. `model` and `effort` are NULL
+-- for Helm's usual new-chat setting; `updated_at` is the hub clock's milliseconds at the last
+-- accepted write (0: never written); `options` is the list Helm last offered, as JSON.
+CREATE TABLE IF NOT EXISTS voice_ai (
+    person_id  INTEGER PRIMARY KEY REFERENCES people(id),
+    model      TEXT,
+    effort     TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    options    TEXT
+);
 CREATE TABLE IF NOT EXISTS speakers (
     token_id      INTEGER NOT NULL REFERENCES clients(id),
     device        TEXT NOT NULL,
@@ -190,6 +200,19 @@ pub struct SpeakerRow {
     pub last_turn_ms: Option<i64>,
     /// The person whose token the speaker speaks through.
     pub person: String,
+}
+
+/// What the hub keeps of one person's AI choice for the voice line and new Telegram chats.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoiceAiRow {
+    /// The model id, or `None` for Helm's usual new-chat model.
+    pub model: Option<String>,
+    /// The effort, or `None` for Helm's usual new-chat effort.
+    pub effort: Option<String>,
+    /// Hub clock, milliseconds, at the last accepted write; 0 when none was ever made.
+    pub updated_at: i64,
+    /// The models and efforts Helm last offered, as JSON text.
+    pub options: Option<String>,
 }
 
 /// Pairing codes avoid look-alike characters (no 0, 1, I or O).
@@ -837,6 +860,13 @@ impl Registry {
         )?;
         tx.execute("DELETE FROM acts_for WHERE person_id = ?1", [from.id])?;
         tx.execute("DELETE FROM routes WHERE person_id = ?1", [from.id])?;
+        // The person that stays keeps their own AI choice; the one folded in only brings theirs
+        // when the other never made one.
+        tx.execute(
+            "UPDATE OR IGNORE voice_ai SET person_id = ?2 WHERE person_id = ?1",
+            params![from.id, into.id],
+        )?;
+        tx.execute("DELETE FROM voice_ai WHERE person_id = ?1", [from.id])?;
         // A linked Telegram account keeps working: it moves to the person that stays.
         tx.execute(
             "UPDATE OR IGNORE telegram_users SET person_id = ?2 WHERE person_id = ?1",
@@ -1014,6 +1044,56 @@ impl Registry {
         self.conn.execute(
             "DELETE FROM routes WHERE person_id = ?1 AND channel = ?2",
             params![person_id, channel],
+        )?;
+        Ok(())
+    }
+
+    // ---- the AI choice of the voice line ----
+
+    /// The person's AI choice, or `None` when nothing was ever stored for them.
+    pub fn voice_ai(&self, person_id: i64) -> Result<Option<VoiceAiRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT model, effort, updated_at, options FROM voice_ai WHERE person_id = ?1",
+                [person_id],
+                |r| {
+                    Ok(VoiceAiRow {
+                        model: r.get(0)?,
+                        effort: r.get(1)?,
+                        updated_at: r.get(2)?,
+                        options: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Store the person's choice (`None` is Helm's usual) as written at `updated_at`, keeping
+    /// the options list as it was.
+    pub fn set_voice_ai(
+        &mut self,
+        person_id: i64,
+        model: Option<&str>,
+        effort: Option<&str>,
+        updated_at: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO voice_ai (person_id, model, effort, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(person_id) DO UPDATE SET
+                 model = excluded.model, effort = excluded.effort,
+                 updated_at = excluded.updated_at",
+            params![person_id, model, effort, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Keep the list of models and efforts Helm last offered, leaving the choice as it was.
+    pub fn set_voice_ai_options(&mut self, person_id: i64, options: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO voice_ai (person_id, options) VALUES (?1, ?2)
+             ON CONFLICT(person_id) DO UPDATE SET options = excluded.options",
+            params![person_id, options],
         )?;
         Ok(())
     }
@@ -1554,6 +1634,10 @@ mod tests {
             assert_eq!(disk.pinned_client(sam, "telegram").unwrap(), Some(pc));
             disk.clear_route(sam, "voice").unwrap();
             assert_eq!(disk.pinned_client(sam, "voice").unwrap(), None);
+            // The AI choice and the list of models are kept apart: setting one leaves the other.
+            assert_eq!(disk.voice_ai(sam).unwrap(), None);
+            disk.set_voice_ai_options(sam, r#"{"options":[]}"#).unwrap();
+            disk.set_voice_ai(sam, Some("model-a"), None, 7).unwrap();
         }
         let mut disk = Registry::open(&path).unwrap();
         let sam_id = disk.find_person("Sam").unwrap().id;
@@ -1561,14 +1645,32 @@ mod tests {
             disk.pinned_client(sam_id, "telegram").unwrap().is_some(),
             "a pin survives a reopen"
         );
+        assert_eq!(
+            disk.voice_ai(sam_id).unwrap(),
+            Some(VoiceAiRow {
+                model: Some("model-a".into()),
+                effort: None,
+                updated_at: 7,
+                options: Some(r#"{"options":[]}"#.into()),
+            }),
+            "the choice and the models survive a reopen"
+        );
         let kit = disk.ensure_person("Kit").unwrap().id;
         disk.pin_route(kit, "app", disk.find_client("pc2", None).unwrap().id)
+            .unwrap();
+        disk.set_voice_ai(kit, Some("model-b"), Some("high"), 9)
             .unwrap();
         disk.merge_person("Kit", "Sam").unwrap();
         assert_eq!(
             disk.pinned_client(kit, "app").unwrap(),
             None,
             "the folded person's pins go with them"
+        );
+        assert_eq!(disk.voice_ai(kit).unwrap(), None);
+        assert_eq!(
+            disk.voice_ai(sam_id).unwrap().unwrap().model.as_deref(),
+            Some("model-a"),
+            "the person that stays keeps their own choice"
         );
     }
 

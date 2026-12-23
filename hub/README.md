@@ -603,6 +603,8 @@ token: 401 with `WWW-Authenticate: Bearer`. A token of another scope: 403. Error
 | `GET /voice/status` | `200 {"ok", "helm": "online"\|"offline", "version": 1, "stt": true\|false, "urgency": true}`, and `"pc"` while Helm is offline. The `urgency` says this hub takes the lane choice on each turn: a phone shows the quick/deep switch only when it sees it (an older hub has no such field). Proves the address and token work; never touches speech-to-text |
 | `POST /voice/fresh` | Tell Helm to start a new voice conversation: `202 {"ok": true}`, or `409 {"error", "pc"}` when Helm is offline (it is not queued) |
 | `POST /voice/pc` | `{"action": "start"\|"wake"}`: ask the hub to start Helm on the PC, or wake the PC. `202 {"ok", "pc"}`, `409` when it cannot be done, `429` when it was asked a moment ago (see "Starting and waking the PC") |
+| `GET /voice/ai` | The AI that answers the voice line and opens new Telegram chats: `200 {"ok", "model": text\|null, "effort": text\|null, "updatedAt": ms, "options": [{"id", "name"}], "efforts": [text], "helm": "online"\|"offline"}`. `null` is Helm's usual new-chat setting; `updatedAt` is the hub's clock at the last write (0: never chosen). `options` and `efforts` are what the PC last offered (`[]` until one has). It reads what the hub holds and never asks a PC, so it answers while every PC is asleep |
+| `PUT /voice/ai` | Choose the AI: `{"model": text\|null, "effort": text\|null}` (at most 1 KiB; a blank or missing one is `null`). The model is one line of at most 120 characters; the effort is `low`, `medium`, `high`, `xhigh` or `max` (or one the PC offered). `200 {"ok", "model", "effort", "updatedAt", "helm"}`: the hub stores the choice first, so this answers 200 with Helm offline too. A PC that is up is sent it at once (`voice_ai`), and one that is not when it connects. 400 for a bad body, model or effort. One choice per person, shared by their phones |
 | `GET /voice/live` | The WebSocket (below) |
 
 **The live socket.** One per voice token: a newer socket of the same token replaces the older, which
@@ -633,11 +635,23 @@ oldest attachment bytes of the person whose reply went over go first, and the at
 `dropped`) until every phone of the person has acknowledged them or the outbox time passes. An
 attachment Helm sends before its reply is held for 60 s waiting for it (at most 6 MiB of them for
 the whole hub). Helm's frames are in the table in `src/relay.rs` (`voice`, `voice_stop`,
-`voice_heard`, `voice_presence`, `voice_fresh`, `voice_es_events`, `voice_es_translate` down;
-`voice_ack`, `voice_status`,
-`voice_attachment`, `voice_final`, `voice_notify`, `voice_es`, `voice_es_state`, `voice_es_span`
-up). The relay line accepts frames up to 4 MiB,
+`voice_heard`, `voice_presence`, `voice_fresh`, `voice_es_events`, `voice_es_translate`,
+`voice_ai` down; `voice_ack`, `voice_status`,
+`voice_attachment`, `voice_final`, `voice_notify`, `voice_es`, `voice_es_state`, `voice_es_span`,
+`voice_ai_set`, `voice_ai_options` up). The relay line accepts frames up to 4 MiB,
 so one picture of 1 MiB fits easily.
+
+**The AI choice.** The model and effort that answer the voice line, and that new Telegram chats
+open with, are one pair per person, kept in the hub's database (so unlike the rest of the voice
+line they survive a restart) and edited from the phone with `PUT /voice/ai`. The hub tells every PC
+that takes the person's voice or Telegram: `voice_ai {model, effort, updatedAt}` goes down each line
+when it comes up, even when nothing was ever chosen (`updatedAt` 0, which tells a PC that already
+holds a choice to report it), and again after every accepted change. A change made on the PC goes up
+as `voice_ai_set {model, effort, at}`; the latest write wins (it is kept unless the hub holds a
+write after `at`, and either way the PCs are sent the hub's value again). After every connection
+the PC also sends `voice_ai_options {options, efforts}`, the models it lists in its own picker, which the hub keeps for
+`GET /voice/ai`. An older Helm ignores all three frames, and an older phone never calls the routes;
+with `HUB_VOICE=off` the routes answer 404 and the frames are dropped.
 
 **The Spanish view.** A phone may show a message in Spanish that Helm made for it. Helm sends three
 more frames up the line, each kept in the outbox like a reply (same `seq`, ack and expiry) and sent

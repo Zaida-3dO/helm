@@ -33,6 +33,13 @@
 //! - **Presence.** The phones' screen state is forwarded as `voice_presence` (live when any phone
 //!   is in front, with the mode of the one that changed last) and repeated to every new relay
 //!   connection.
+//! - **The AI choice.** The model and effort that answer the voice line and open new Telegram chats
+//!   are the hub's to keep, one pair per person, in the registry's database: they survive a
+//!   restart, unlike the rest of this state. The phone reads and changes them (`GET`/`PUT
+//!   /voice/ai`) with no PC up; the person's PCs are told as `voice_ai` whenever a line comes up
+//!   and after every accepted change, and report a change made on the PC as `voice_ai_set`. The
+//!   latest write wins. The list of models the phone may pick from is whatever the PC last offered
+//!   in `voice_ai_options`.
 //!
 //! Every time-dependent step takes `now` (epoch milliseconds), so tests drive time by hand.
 //! [`VoiceBridge::tick`] runs the steps that depend on time or on a line coming up; it runs every
@@ -40,6 +47,7 @@
 
 use crate::heal::{HELD_AUDIO_MAX, HELD_COUNT_MAX, HELD_MAX_MS, HELD_RETRY_MS, VOICE_HELD};
 use crate::lines::{Lines, PersonUpstream};
+use crate::registry::VoiceAiRow;
 use crate::relay::{Channel, Line, Upstream};
 use crate::stt::{retry_transcribing, SttHealed, SttHealth, Transcribe, STT_RETRY_AFTER};
 use crate::telegram::now_ms;
@@ -103,6 +111,15 @@ pub const MAX_ES_EVENTS: usize = 50;
 pub const MAX_ES_TAPS: usize = 100;
 pub const MAX_ES_SELECTIONS: usize = 20;
 pub const MAX_ES_SELECTION_CHARS: usize = 2000;
+/// The AI choice: the longest model id or name, how many models and efforts the PC may offer, and
+/// the efforts that are valid whatever the PC last offered.
+pub const MAX_AI_TEXT: usize = 120;
+pub const MAX_AI_OPTIONS: usize = 100;
+pub const MAX_AI_EFFORTS: usize = 12;
+pub const AI_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The sentences a refused model or effort is told.
+pub const AI_BAD_MODEL: &str = "The model must be one line of at most 120 characters, or null.";
+pub const AI_BAD_EFFORT: &str = "The effort must be low, medium, high, xhigh or max, or null.";
 
 /// What the phone is told when the speech-to-text server fails; the reason goes to the log only.
 pub const STT_FAILED: &str = "The speech-to-text server didn't answer.";
@@ -149,6 +166,45 @@ pub fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// A model id: one line of at most [`MAX_AI_TEXT`] characters. `Ok(None)` for a blank one, which
+/// is Helm's usual new-chat model.
+pub fn ai_model(s: &str) -> Result<Option<String>, &'static str> {
+    let s = s.trim();
+    if s.chars().count() > MAX_AI_TEXT || s.chars().any(char::is_control) {
+        return Err(AI_BAD_MODEL);
+    }
+    Ok((!s.is_empty()).then(|| s.to_owned()))
+}
+
+/// An effort: one of [`AI_EFFORTS`] or one the PC offered (`offered`). `Ok(None)` for a blank
+/// one, which is Helm's usual new-chat effort.
+pub fn ai_effort(s: &str, offered: &[String]) -> Result<Option<String>, &'static str> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if AI_EFFORTS.contains(&s) || offered.iter().any(|e| e == s) {
+        Ok(Some(s.to_owned()))
+    } else {
+        Err(AI_BAD_EFFORT)
+    }
+}
+
+/// Whether the PC may name an effort like this in the list it offers: a short word.
+pub fn valid_ai_effort_name(e: &str) -> bool {
+    !e.is_empty() && e.len() <= 24 && e.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// One model the PC offers, as `(id, name)`: the id must be a valid model id, and a name that is
+/// blank is the id itself. `None` for an entry with no usable id.
+pub fn ai_option(id: &str, name: &str) -> Option<(String, String)> {
+    let id = ai_model(id).ok().flatten()?;
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = clamp(name.trim(), MAX_AI_TEXT);
+    let name = if name.is_empty() { id.clone() } else { name };
+    Some((id, name))
 }
 
 /// The first `max` characters of `s`.
@@ -864,6 +920,69 @@ struct Person {
     /// The person's relay lines that are up, set by the bridge before each call. A turn stays
     /// with the PC it went to while that PC's line is up, so two PCs never both answer it.
     lines_up: Vec<Arc<Line>>,
+    /// The person's AI choice as the registry holds it; read on first use and kept in step by
+    /// every write (`ai_loaded` says whether it was read yet).
+    ai: Option<VoiceAiRow>,
+    ai_loaded: bool,
+    /// The lines that act for the person (their voice and Telegram candidates), set by the bridge
+    /// before each call: the ones the AI choice goes down.
+    ai_lines: Vec<Arc<Line>>,
+    /// The connections told the choice, with the `updatedAt` each was told.
+    ai_sent: HashMap<u64, i64>,
+}
+
+/// The AI choice as the phone sees it ([`VoiceBridge::ai_view`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiView {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub updated_at: i64,
+    /// The models the PC offers, as `(id, name)`; empty until a PC has said.
+    pub options: Vec<(String, String)>,
+    pub efforts: Vec<String>,
+    pub helm_online: bool,
+}
+
+/// Why a change to the AI choice was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiRefused {
+    /// The model or effort is not acceptable; the sentence says why.
+    Invalid(&'static str),
+    /// The hub could not write it down.
+    Store,
+}
+
+fn ai_view_of(p: &Person, helm_online: bool) -> AiView {
+    let row = p.ai.as_ref();
+    let (options, efforts) = parse_ai_options(row.and_then(|a| a.options.as_deref()));
+    AiView {
+        model: row.and_then(|a| a.model.clone()),
+        effort: row.and_then(|a| a.effort.clone()),
+        updated_at: row.map_or(0, |a| a.updated_at),
+        options,
+        efforts,
+        helm_online,
+    }
+}
+
+/// The models and efforts as they are kept, from the JSON stored beside the choice.
+fn parse_ai_options(raw: Option<&str>) -> (Vec<(String, String)>, Vec<String>) {
+    let Some(v) = raw.and_then(|r| serde_json::from_str::<Value>(r).ok()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let options = v["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|o| Some((o["id"].as_str()?.to_owned(), o["name"].as_str()?.to_owned())))
+        .collect();
+    let efforts = v["efforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.as_str().map(str::to_owned))
+        .collect();
+    (options, efforts)
 }
 
 /// Attachment bytes one person may hold: the hub-wide caps less what everyone else holds.
@@ -1156,6 +1275,38 @@ impl Person {
         true
     }
 
+    /// Tell every line that acts for the person the AI choice it has not been told. A line
+    /// that is new (a connection not seen before) is told whatever the hub holds, even nothing
+    /// (`updatedAt` 0), which is how a PC holding a choice of its own learns the hub has none.
+    /// Nothing is acknowledged: a frame that was lost is sent again on the next connection.
+    fn push_ai(&mut self) {
+        if !self.ai_loaded {
+            return;
+        }
+        let stamp = self.ai.as_ref().map_or(0, |a| a.updated_at);
+        let up: Vec<u64> = self
+            .ai_lines
+            .iter()
+            .filter_map(|l| l.generation())
+            .collect();
+        self.ai_sent.retain(|gen, _| up.contains(gen));
+        let frame = json!({
+            "type": "voice_ai",
+            "model": self.ai.as_ref().and_then(|a| a.model.clone()),
+            "effort": self.ai.as_ref().and_then(|a| a.effort.clone()),
+            "updatedAt": stamp,
+            "personId": self.id.to_string(),
+        });
+        for line in &self.ai_lines {
+            let Some(gen) = line.generation() else {
+                continue;
+            };
+            if self.ai_sent.get(&gen) != Some(&stamp) && line.send(&frame) {
+                self.ai_sent.insert(gen, stamp);
+            }
+        }
+    }
+
     /// Everything that depends on time or on a line coming up. Returns the reports it sent to Helm.
     fn sync(&mut self, line: &Option<Arc<Line>>, cfg: &VoiceConfig, now: i64) -> usize {
         let lifetime = cfg.queue_lifetime.as_millis() as i64;
@@ -1268,6 +1419,8 @@ impl Person {
                 }
             }
         }
+
+        self.push_ai();
 
         // Housekeeping.
         self.held.retain(|h| now - h.at < HELD_MS);
@@ -1530,6 +1683,26 @@ impl VoiceBridge {
             .into_iter()
             .map(|(_, _, l)| l)
             .collect();
+        // The AI choice is the person's, so it goes to every PC that takes their voice or their
+        // Telegram. It is read from the registry once; every later write comes through here.
+        p.ai_lines = p.lines_up.clone();
+        for (_, _, l) in self.lines.candidate_lines(person, Channel::Telegram) {
+            if !p.ai_lines.iter().any(|k| Arc::ptr_eq(k, &l)) {
+                p.ai_lines.push(l);
+            }
+        }
+        if !p.ai_loaded {
+            if let Ok(row) = self
+                .lines
+                .registry()
+                .lock()
+                .map_err(|_| ())
+                .and_then(|r| r.voice_ai(person).map_err(|_| ()))
+            {
+                p.ai = row;
+                p.ai_loaded = true;
+            }
+        }
         // While Helm is offline the phone is told what the PC is doing about it, and a turn that
         // waits for Helm starts it where a launcher is up.
         let offline = line.is_none();
@@ -1883,6 +2056,132 @@ impl VoiceBridge {
         sent
     }
 
+    // ----- the AI choice -----
+
+    /// The person's AI choice and what the PC offered to pick from. Reads what the hub holds; it
+    /// never asks a PC, so it answers with every PC asleep.
+    pub fn ai_view(&self, person: i64, now: i64) -> AiView {
+        self.with(person, now, |p, line| ai_view_of(p, line.is_some()))
+            .0
+    }
+
+    /// `PUT /voice/ai`: the phone chooses. `model` and `effort` are as the phone sent them
+    /// (`None` and blank both mean Helm's usual). The choice is stored first, then sent down to
+    /// every PC that is up; with none up it goes down when one connects.
+    pub fn ai_put(
+        &self,
+        person: i64,
+        model: Option<&str>,
+        effort: Option<&str>,
+        now: i64,
+    ) -> Result<AiView, AiRefused> {
+        self.with(person, now, |p, line| {
+            let (model, effort) = self.ai_checked(p, model, effort)?;
+            self.store_ai(p, person, model, effort, now)?;
+            Ok(ai_view_of(p, line.is_some()))
+        })
+        .0
+    }
+
+    /// The model and effort as a choice, or why they are not one. The efforts a PC offered count
+    /// beside the fixed set.
+    fn ai_checked(
+        &self,
+        p: &Person,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(Option<String>, Option<String>), AiRefused> {
+        let (_, offered) = parse_ai_options(p.ai.as_ref().and_then(|a| a.options.as_deref()));
+        let model = ai_model(model.unwrap_or("")).map_err(AiRefused::Invalid)?;
+        let effort = ai_effort(effort.unwrap_or(""), &offered).map_err(AiRefused::Invalid)?;
+        Ok((model, effort))
+    }
+
+    /// Write the choice down at `now` on the hub's clock (a write is always later than the one
+    /// before it) and keep the person's copy in step. The next sync sends it to the PCs.
+    fn store_ai(
+        &self,
+        p: &mut Person,
+        person: i64,
+        model: Option<String>,
+        effort: Option<String>,
+        now: i64,
+    ) -> Result<(), AiRefused> {
+        let at = now.max(p.ai.as_ref().map_or(0, |a| a.updated_at + 1));
+        let stored = self
+            .lines
+            .registry()
+            .lock()
+            .map_err(|_| ())
+            .and_then(|mut r| {
+                r.set_voice_ai(person, model.as_deref(), effort.as_deref(), at)
+                    .map_err(|_| ())
+            });
+        if stored.is_err() {
+            return Err(AiRefused::Store);
+        }
+        let row = p.ai.get_or_insert_with(VoiceAiRow::default);
+        (row.model, row.effort, row.updated_at) = (model, effort, at);
+        Ok(())
+    }
+
+    /// A `voice_ai_set` from a PC: the person's choice was changed there, at `at` on the PC's
+    /// clock. It is kept unless the hub holds a write after it; either way the PCs are sent the
+    /// hub's value again, so one that lost tells itself back. A choice the hub would refuse is
+    /// ignored.
+    fn ai_set_from_pc(
+        &self,
+        p: &mut Person,
+        person: i64,
+        set: (Option<String>, Option<String>, i64),
+        now: i64,
+    ) {
+        let (model, effort, at) = set;
+        let Ok((model, effort)) = self.ai_checked(p, model.as_deref(), effort.as_deref()) else {
+            return;
+        };
+        let (held_model, held_effort, newest) = match &p.ai {
+            Some(a) => (a.model.clone(), a.effort.clone(), a.updated_at),
+            None => (None, None, 0),
+        };
+        if (&held_model, &held_effort) == (&model, &effort) {
+            return;
+        }
+        if at >= newest {
+            let _ = self.store_ai(p, person, model, effort, now);
+        } else {
+            p.ai_sent.clear();
+        }
+    }
+
+    /// A `voice_ai_options` from a PC: keep the list for the phone. Written only when it changed,
+    /// since a PC sends it on every connection.
+    fn ai_options_from_pc(
+        &self,
+        p: &mut Person,
+        person: i64,
+        options: &[(String, String)],
+        efforts: &[String],
+    ) {
+        let list: Vec<Value> = options
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        let text = json!({ "options": list, "efforts": efforts }).to_string();
+        if p.ai.as_ref().and_then(|a| a.options.as_deref()) == Some(text.as_str()) {
+            return;
+        }
+        let stored = self
+            .lines
+            .registry()
+            .lock()
+            .map_err(|_| ())
+            .and_then(|mut r| r.set_voice_ai_options(person, &text).map_err(|_| ()));
+        if stored.is_ok() {
+            p.ai.get_or_insert_with(VoiceAiRow::default).options = Some(text);
+        }
+    }
+
     // ----- the live socket -----
 
     /// A phone opens the live socket: it gets `welcome` and then everything above its `lastSeq`.
@@ -1998,6 +2297,12 @@ impl VoiceBridge {
                 text,
                 error,
             } => p.es_span(request, text, error, now),
+            Upstream::VoiceAiSet { model, effort, at } => {
+                self.ai_set_from_pc(p, person, (model, effort, at), now)
+            }
+            Upstream::VoiceAiOptions { options, efforts } => {
+                self.ai_options_from_pc(p, person, &options, &efforts)
+            }
             _ => {}
         });
     }
@@ -2514,7 +2819,10 @@ mod tests {
         r.bridge.tick(T0 + 120_000);
         assert_eq!(types(&frames(&mut live)), ["helm:online"]);
         let down = drain_json(&mut helm);
-        assert_eq!(types(&down), ["voice_presence", "voice", "voice"]);
+        assert_eq!(
+            types(&down),
+            ["voice_presence", "voice", "voice", "voice_ai"]
+        );
         assert_eq!(
             (down[0]["live"].as_bool(), down[0]["mode"].as_str()),
             (Some(true), Some("conversation"))
@@ -2653,7 +2961,7 @@ mod tests {
         r.bridge.tick(t + 46_000);
         let shown = |fs: Vec<Value>| -> Vec<String> {
             fs.iter()
-                .filter(|f| f["type"] != "voice_presence")
+                .filter(|f| f["type"] != "voice_presence" && f["type"] != "voice_ai")
                 .map(|f| f["type"].as_str().unwrap().to_owned())
                 .collect()
         };
@@ -3248,7 +3556,7 @@ mod tests {
         let (_gen, mut helm) = helm_up(&r);
         r.bridge.tick(T0 + 1);
         let sent = drain_json(&mut helm);
-        assert_eq!(types(&sent), ["voice_heard"]);
+        assert_eq!(types(&sent), ["voice_heard", "voice_ai"]);
         let states: Vec<(String, String)> = sent[0]["reports"]
             .as_array()
             .unwrap()
@@ -3292,7 +3600,10 @@ mod tests {
 
         let (gen, mut helm) = helm_up(&r);
         r.bridge.tick(T0 + 2);
-        assert_eq!(types(&drain_json(&mut helm)), ["voice_presence"]);
+        assert_eq!(
+            types(&drain_json(&mut helm)),
+            ["voice_presence", "voice_ai"]
+        );
         // The same connection is not told twice; a screen change is sent; a replaced socket's
         // change is ignored.
         r.bridge.tick(T0 + 3);
@@ -3315,7 +3626,7 @@ mod tests {
         let (_gen2, mut helm2) = helm_up(&r);
         r.bridge.tick(T0 + 7);
         let f = drain_json(&mut helm2);
-        assert_eq!(types(&f), ["voice_presence"]);
+        assert_eq!(types(&f), ["voice_presence", "voice_ai"]);
         assert_eq!(f[0]["live"], false);
         let states: Vec<String> = frames(&mut second)
             .iter()
@@ -3352,7 +3663,7 @@ mod tests {
         let kept = a.try_recv().is_err();
         assert!(kept, "the second token did not replace the first");
         let up = drain_json(&mut helm);
-        assert_eq!(types(&up), ["voice_presence"]);
+        assert_eq!(types(&up), ["voice_presence", "voice_ai"]);
         assert_eq!(up[0]["live"], true);
 
         // A reply reaches both. One acking it does not free it for the other.

@@ -44,6 +44,9 @@
 //! | hub → Helm | `voice_heard` | `reports`, `personId` (optional): what the phone did and did not play (see `voice.rs`) |
 //! | hub → Helm | `voice_presence` | `live`, `mode`, `personId` (optional): whether the phone's talk screen is open, and in which mode |
 //! | hub → Helm | `voice_fresh` | `personId` (optional): start a new voice conversation |
+//! | hub → Helm | `voice_ai` | `model`, `effort` (each text or null: null is Helm's usual new-chat setting), `updatedAt` (hub clock, ms; 0 when the hub never stored a choice), `personId` (optional): the AI the person's voice line and new Telegram chats open with. Sent down every line that acts for the person when it comes up (even with nothing stored) and after every accepted change; not acknowledged. Helm applies it when `updatedAt` is newer than the last one it applied |
+//! | Helm → hub | `voice_ai_set` | `model`, `effort` (text or null), `at` (ms), `personId` (optional): the person's choice was changed on this PC. Stored when `at` is not older than the stored `updatedAt` (the last write wins); the hub then sends `voice_ai` down again either way |
+//! | Helm → hub | `voice_ai_options` | `options` (at most 100 of `{id, name}`: the models a person may pick, as the PC's own picker lists them) and `efforts` (the effort names), `personId` (optional): sent after every line-up. The hub keeps the latest and serves it to the phone; it needs no freshness |
 //! | hub → Helm | `voice` (a room speaker's turn) | the fields above, plus `lane` (`speaker`), `device` and `room` and `area` (text or null), `session` (the speaker session's id), `assurance` (`none`, `claimed` or `verified`: how sure the hub is who is speaking), `person` (the display name of the person identified, or null), `tier` (`do`, or `passcode` while a passcode is in force), `until` (ms when that ends, or null), `context` (what the speaker said just before, or null) and `origin` (`escalation` when the speaker handed the turn over, else null), `mode` is always `conversation`, and `ageMinutes` is null. `personId` is the hub person the turn was routed to. Sent again every 10 s until `voice_ack`. Only a line whose last `device` frame claimed that person with `speaker` true is sent one |
 //! | hub → Helm | `speaker_record` | `id`, `personId`, `lane` (`speaker`), `device`, `room`, `area`, `session`, `startedAt` and `sentAt` (ms), `text` (what was asked), `answer` (what the speaker said), `kind` (`answer`, `escalated` or `error`), `toolCalls` (`{name, summary, ok}` each), `leftover` (short notes of anything still open), `timings` (object or null), `model`: an exchange the speaker answered by itself, for Helm to keep as a chat. No answer comes back and nothing runs; Helm acknowledges it with a speaker `voice_ack` carrying the same `id`. Sent again every 10 s until then, and given up on after two minutes without an acknowledgement or half an hour without a line that takes the speaker |
 //! | Helm → hub | `voice_ack` | `id`, `lane` (absent or `voice` for the phone's, `speaker` for a speaker's; any other value drops the frame), `personId` (optional): the turn is placed in the voice chat |
@@ -98,7 +101,8 @@
 //! changed.
 
 use crate::voice::{
-    valid_id, valid_request, Attachment, ReplyIn, MAX_ES_FRAME, MAX_ES_SPAN_CHARS, MAX_STATUS_CHARS,
+    ai_option, valid_ai_effort_name, valid_id, valid_request, Attachment, ReplyIn, MAX_AI_EFFORTS,
+    MAX_AI_OPTIONS, MAX_ES_FRAME, MAX_ES_SPAN_CHARS, MAX_STATUS_CHARS,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -214,6 +218,19 @@ pub enum Upstream {
         text: String,
     },
     SpeakerFinal(ReplyIn),
+    /// The person's AI choice was changed on the PC: the new model and effort (`None`: Helm's
+    /// usual) and when, on the PC's clock. Goes to the voice bridge, which keeps the choice.
+    VoiceAiSet {
+        model: Option<String>,
+        effort: Option<String>,
+        at: i64,
+    },
+    /// The models and efforts the PC offers for that choice. Goes to the voice bridge, which
+    /// keeps the latest for the phone to list.
+    VoiceAiOptions {
+        options: Vec<(String, String)>,
+        efforts: Vec<String>,
+    },
     /// The line's Helm announced the device it is, and the people it acts for. Answered by
     /// `devices.rs`.
     Device {
@@ -351,6 +368,8 @@ impl Upstream {
                 | Upstream::VoiceEs { .. }
                 | Upstream::VoiceEsState { .. }
                 | Upstream::VoiceEsSpan { .. }
+                | Upstream::VoiceAiSet { .. }
+                | Upstream::VoiceAiOptions { .. }
         )
     }
 
@@ -382,6 +401,8 @@ impl Upstream {
                 | Upstream::VoiceEs { .. }
                 | Upstream::VoiceEsState { .. }
                 | Upstream::VoiceEsSpan { .. }
+                | Upstream::VoiceAiSet { .. }
+                | Upstream::VoiceAiOptions { .. }
                 | Upstream::SpeakerAck(_)
                 | Upstream::SpeakerStatus { .. }
                 | Upstream::SpeakerFinal(_)
@@ -1158,6 +1179,57 @@ impl Line {
                     _ => false,
                 }
             }
+            // The person's AI choice, changed on the PC. The values are checked where the choice
+            // is kept; this only reads the shape.
+            Some("voice_ai_set") => {
+                let field = |k: &str| match v.get(k) {
+                    None | Some(Value::Null) => Some(None),
+                    Some(Value::String(t)) => Some(Some(t.clone())),
+                    Some(_) => None,
+                };
+                match (
+                    field("model"),
+                    field("effort"),
+                    v.get("at").and_then(Value::as_i64),
+                ) {
+                    (Some(model), Some(effort), Some(at)) => self
+                        .upstream
+                        .send((claimed, Upstream::VoiceAiSet { model, effort, at }))
+                        .is_ok(),
+                    _ => false,
+                }
+            }
+            // The models and efforts the PC offers: entries that are not `{id, name}` text are
+            // skipped and the list is cut at the most the hub keeps.
+            Some("voice_ai_options") => match v.get("options").and_then(Value::as_array) {
+                Some(list) => {
+                    let options = list
+                        .iter()
+                        .filter_map(|o| {
+                            let id = o.get("id").and_then(Value::as_str)?;
+                            let name = o.get("name").and_then(Value::as_str).unwrap_or("");
+                            ai_option(id, name)
+                        })
+                        .take(MAX_AI_OPTIONS)
+                        .collect();
+                    let efforts = v
+                        .get("efforts")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .filter(|e| valid_ai_effort_name(e))
+                                .map(str::to_owned)
+                                .take(MAX_AI_EFFORTS)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.upstream
+                        .send((claimed, Upstream::VoiceAiOptions { options, efforts }))
+                        .is_ok()
+                }
+                None => false,
+            },
             Some("device") => match (s("uid"), s("name")) {
                 (Some(uid), Some(name)) => {
                     let people = match v.get("people") {
@@ -2105,6 +2177,74 @@ mod tests {
         assert!(Upstream::SpeakerAck(String::new()).is_speaker());
         assert!(!Upstream::SpeakerAck(String::new()).is_voice());
         assert!(!Upstream::VoiceAck(String::new()).is_speaker());
+
+        // The AI choice: a missing or null model or effort is Helm's usual; anything that is not
+        // text, or no `at`, is dropped. A list of models keeps the good entries, cut to the most
+        // the hub keeps, and the efforts that are plain words.
+        assert!(line.receive(
+            gen,
+            r#"{"type":"voice_ai_set","model":"model-a","effort":null,"at":5,"personId":"4"}"#
+        ));
+        assert!(line.receive(gen, r#"{"type":"voice_ai_set","at":6}"#));
+        for bad in [
+            r#"{"type":"voice_ai_set","model":3,"effort":null,"at":5}"#,
+            r#"{"type":"voice_ai_set","model":"a","effort":["x"],"at":5}"#,
+            r#"{"type":"voice_ai_set","model":"a","effort":"low"}"#,
+            r#"{"type":"voice_ai_set","model":"a","effort":"low","at":"5"}"#,
+            r#"{"type":"voice_ai_options","efforts":["low"]}"#,
+            r#"{"type":"voice_ai_options","options":"model-a"}"#,
+        ] {
+            assert!(!line.receive(gen, bad), "{bad}");
+        }
+        let many: Vec<Value> = (0..120)
+            .map(|n| json!({"id": format!("model-{n}"), "name": format!("Model {n}")}))
+            .collect();
+        let mut options = vec![
+            json!({"id": "", "name": "No id"}),
+            json!({"name": "No id either"}),
+            json!({"id": "with\nbreak", "name": "Broken"}),
+            json!({"id": "plain-model"}),
+        ];
+        options.extend(many);
+        assert!(line.receive(
+            gen,
+            &json!({"type": "voice_ai_options", "options": options,
+                    "efforts": ["low", "high", "two words", 3, "max"]})
+            .to_string()
+        ));
+        assert_eq!(
+            up.try_recv().unwrap(),
+            (
+                Some("4".into()),
+                Upstream::VoiceAiSet {
+                    model: Some("model-a".into()),
+                    effort: None,
+                    at: 5
+                }
+            )
+        );
+        assert_eq!(
+            up.try_recv().unwrap().1,
+            Upstream::VoiceAiSet {
+                model: None,
+                effort: None,
+                at: 6
+            }
+        );
+        let (_, Upstream::VoiceAiOptions { options, efforts }) = up.try_recv().unwrap() else {
+            panic!("expected the list of models");
+        };
+        assert_eq!(options.len(), MAX_AI_OPTIONS);
+        assert_eq!(options[0], ("plain-model".into(), "plain-model".into()));
+        assert_eq!(options[1], ("model-0".into(), "Model 0".into()));
+        assert_eq!(efforts, ["low", "high", "max"]);
+        let set = Upstream::VoiceAiSet {
+            model: None,
+            effort: None,
+            at: 0,
+        };
+        assert!(set.is_voice() && set.takes_person() && !set.is_speaker());
+        assert!(up.try_recv().is_err(), "nothing malformed went upstream");
     }
 
     #[tokio::test]

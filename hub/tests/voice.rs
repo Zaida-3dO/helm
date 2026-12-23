@@ -427,7 +427,7 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
     let body_heard = br#"{"reports":[{"reply":"reply-0001","state":"all"}]}"#.to_vec();
     let body_es = br#"{"events":[{"id":"reply-0001","seen":true,"taps":["casa"]}]}"#.to_vec();
     // (method, target, content type, body, what a voice token gets)
-    let routes: [(&str, &str, &str, Vec<u8>, u16); 5] = [
+    let routes: [(&str, &str, &str, Vec<u8>, u16); 7] = [
         (
             "POST",
             "/voice/turn?turn=turn-0001&mode=chat",
@@ -445,6 +445,14 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
         ),
         ("GET", "/voice/status", "", vec![], 200),
         ("POST", "/voice/fresh", "", vec![], 409),
+        ("GET", "/voice/ai", "", vec![], 200),
+        (
+            "PUT",
+            "/voice/ai",
+            "application/json",
+            br#"{"model":null,"effort":null}"#.to_vec(),
+            200,
+        ),
     ];
     for (method, target, ctype, body, allowed) in &routes {
         for (token, want) in [
@@ -512,6 +520,18 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
     })
     .await;
     let r = http(&off, "GET", "/voice/status", Some(PHONE), "", &[]).await;
+    assert_eq!(r.status, 404);
+    let r = http(&off, "GET", "/voice/ai", Some(PHONE), "", &[]).await;
+    assert_eq!(r.status, 404);
+    let r = http(
+        &off,
+        "PUT",
+        "/voice/ai",
+        Some(PHONE),
+        "application/json",
+        br#"{"model":null,"effort":null}"#,
+    )
+    .await;
     assert_eq!(r.status, 404);
     assert_eq!(
         connect(&off, "/voice/live", Some(PHONE)).await.err(),
@@ -1638,6 +1658,251 @@ async fn status_fresh_and_heard_reports() {
     let fresh = http(&hub, "POST", "/voice/fresh", Some(PHONE), "", &[]).await;
     assert_eq!((fresh.status, fresh.body), (202, json!({"ok": true})));
     next_where(&mut helm, "voice_fresh", is("voice_fresh")).await;
+}
+
+#[tokio::test]
+async fn the_phones_ai_choice_is_kept_by_the_hub_and_followed_by_every_pc() {
+    let hub = start(Opts::default()).await;
+    let get = || http(&hub, "GET", "/voice/ai", Some(PHONE), "", &[]);
+    let put = |body: String| {
+        let hub = &hub;
+        async move {
+            http(
+                hub,
+                "PUT",
+                "/voice/ai",
+                Some(PHONE),
+                "application/json",
+                body.as_bytes(),
+            )
+            .await
+        }
+    };
+    // Nothing chosen: Helm's usual, no models listed yet, and it answers with Helm offline.
+    assert_eq!(
+        get().await.body,
+        json!({"ok": true, "model": null, "effort": null, "updatedAt": 0, "options": [],
+               "efforts": [], "helm": "offline"})
+    );
+
+    // A body that is not one choice is refused, and nothing is stored.
+    let long_model = "m".repeat(121);
+    for (name, bad) in [
+        ("not JSON", "nope".to_owned()),
+        ("a list", "[]".to_owned()),
+        ("a number", "3".to_owned()),
+        ("a model that is a number", r#"{"model":3}"#.to_owned()),
+        (
+            "an effort that is a list",
+            r#"{"effort":["low"]}"#.to_owned(),
+        ),
+        (
+            "an effort that is unknown",
+            r#"{"effort":"turbo"}"#.to_owned(),
+        ),
+        ("a model on two lines", r#"{"model":"a\nb"}"#.to_owned()),
+        (
+            "a model too long",
+            json!({ "model": long_model }).to_string(),
+        ),
+        (
+            "a body over 1 KiB",
+            json!({ "model": "m".repeat(1100) }).to_string(),
+        ),
+    ] {
+        assert_eq!(put(bad).await.status, 400, "{name}");
+    }
+    assert_eq!(get().await.body["updatedAt"], 0);
+
+    // The choice is stored with Helm offline, trimmed, and a blank one is Helm's usual again.
+    // Every write is later than the one before it.
+    let first = put(r#"{"model":"  model-a ","effort":"high"}"#.into()).await;
+    assert_eq!(first.status, 200);
+    assert_eq!(
+        (first.body["model"].clone(), first.body["effort"].clone()),
+        (json!("model-a"), json!("high"))
+    );
+    assert_eq!(first.body["helm"], "offline");
+    assert!(first.body.get("options").is_none());
+    let t1 = first.body["updatedAt"].as_i64().unwrap();
+    assert!(t1 > 0);
+    let blank = put(r#"{"model":"","effort":""}"#.into()).await;
+    assert_eq!(
+        (blank.body["model"].clone(), blank.body["effort"].clone()),
+        (Value::Null, Value::Null)
+    );
+    assert!(blank.body["updatedAt"].as_i64().unwrap() > t1);
+    let kept = put(r#"{"model":"model-a","effort":"high"}"#.into()).await;
+    let t2 = kept.body["updatedAt"].as_i64().unwrap();
+    assert!(t2 > blank.body["updatedAt"].as_i64().unwrap());
+    let read = get().await.body;
+    assert_eq!(
+        (
+            read["model"].clone(),
+            read["effort"].clone(),
+            read["updatedAt"].clone()
+        ),
+        (json!("model-a"), json!("high"), json!(t2))
+    );
+
+    // A PC that connects is told what the hub holds, for the person it acts for.
+    let mut helm = pc(&hub).await;
+    let told = next_where(&mut helm, "voice_ai", is("voice_ai")).await;
+    let person = told["personId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (
+            told["model"].clone(),
+            told["effort"].clone(),
+            told["updatedAt"].clone()
+        ),
+        (json!("model-a"), json!("high"), json!(t2))
+    );
+    assert_eq!(get().await.body["helm"], "online");
+
+    // A change from the phone reaches the PC at once.
+    let moved = put(r#"{"model":"model-b","effort":null}"#.into()).await;
+    assert_eq!(
+        (moved.status, moved.body["helm"].clone()),
+        (200, json!("online"))
+    );
+    let t3 = moved.body["updatedAt"].as_i64().unwrap();
+    let told = next_where(&mut helm, "voice_ai", |f| {
+        f["type"] == "voice_ai" && f["model"] == "model-b"
+    })
+    .await;
+    assert_eq!(
+        (
+            told["effort"].clone(),
+            told["updatedAt"].clone(),
+            told["personId"].clone()
+        ),
+        (Value::Null, json!(t3), json!(person))
+    );
+
+    // A change the PC reports with an older `at` loses to the hub's later write, and the PC is
+    // sent the hub's value again so it comes back into line.
+    send(
+        &mut helm,
+        json!({"type": "voice_ai_set", "model": "model-old", "effort": "low", "at": 1}),
+    )
+    .await;
+    let told = next_where(&mut helm, "voice_ai", is("voice_ai")).await;
+    assert_eq!(
+        (told["model"].clone(), told["updatedAt"].clone()),
+        (json!("model-b"), json!(t3))
+    );
+    assert_eq!(get().await.body["model"], "model-b");
+
+    // One that is not older is kept, on the hub's clock, and goes back down to every PC.
+    send(
+        &mut helm,
+        json!({"type": "voice_ai_set", "model": "model-c", "effort": "max",
+               "at": now_ms() + 60_000, "personId": person}),
+    )
+    .await;
+    let told = next_where(&mut helm, "voice_ai", |f| {
+        f["type"] == "voice_ai" && f["model"] == "model-c"
+    })
+    .await;
+    let t4 = told["updatedAt"].as_i64().unwrap();
+    assert!(t4 > t3 && told["effort"] == "max");
+    // A choice the hub would refuse is ignored, and nothing is sent down for it.
+    send(
+        &mut helm,
+        json!({"type": "voice_ai_set", "model": "model-d", "effort": "turbo", "at": now_ms() + 90_000}),
+    )
+    .await;
+    assert!(frames(&drain(&mut helm, 700).await)
+        .iter()
+        .all(|f| f["type"] != "voice_ai"));
+    let read = get().await.body;
+    assert_eq!(
+        (
+            read["model"].clone(),
+            read["effort"].clone(),
+            read["updatedAt"].clone()
+        ),
+        (json!("model-c"), json!("max"), json!(t4))
+    );
+
+    // The models the PC offers are kept for the phone, an effort the PC offers becomes valid,
+    // and the list is served with the PC gone.
+    send(
+        &mut helm,
+        json!({"type": "voice_ai_options",
+               "options": [{"id": "model-a", "name": "Model A"}, {"id": "model-c", "name": "Model C"}],
+               "efforts": ["low", "high", "ultra"]}),
+    )
+    .await;
+    let mut read = get().await.body;
+    for _ in 0..40 {
+        if !read["options"].as_array().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        read = get().await.body;
+    }
+    assert_eq!(
+        read["options"],
+        json!([{"id": "model-a", "name": "Model A"}, {"id": "model-c", "name": "Model C"}])
+    );
+    assert_eq!(read["efforts"], json!(["low", "high", "ultra"]));
+    assert_eq!(
+        put(r#"{"model":null,"effort":"ultra"}"#.into())
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        put(r#"{"model":null,"effort":"turbo"}"#.into())
+            .await
+            .status,
+        400
+    );
+    drop(helm);
+    let mut read = get().await.body;
+    for _ in 0..40 {
+        if read["helm"] == "offline" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        read = get().await.body;
+    }
+    assert_eq!(read["helm"], "offline");
+    assert_eq!(read["options"].as_array().unwrap().len(), 2);
+
+    // A choice made with no PC up waits for the next one to connect.
+    let r = put(r#"{"model":"model-z","effort":"low"}"#.into()).await;
+    assert_eq!((r.status, r.body["helm"].clone()), (200, json!("offline")));
+    let mut helm = pc(&hub).await;
+    let told = next_where(&mut helm, "voice_ai", is("voice_ai")).await;
+    assert_eq!(
+        (
+            told["model"].clone(),
+            told["effort"].clone(),
+            told["updatedAt"].clone()
+        ),
+        (json!("model-z"), json!("low"), r.body["updatedAt"].clone())
+    );
+
+    // With nothing ever chosen a connecting PC is told so (`updatedAt` 0), which is how a PC that
+    // already holds a choice of its own learns to report it.
+    let fresh = start(Opts::default()).await;
+    let mut helm = pc(&fresh).await;
+    send(
+        &mut helm,
+        json!({"type": "voice_ai_options", "options": [], "efforts": []}),
+    )
+    .await;
+    let told = next_where(&mut helm, "voice_ai", is("voice_ai")).await;
+    assert_eq!(
+        (
+            told["model"].clone(),
+            told["effort"].clone(),
+            told["updatedAt"].clone()
+        ),
+        (Value::Null, Value::Null, json!(0))
+    );
 }
 
 #[tokio::test]

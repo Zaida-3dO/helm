@@ -3385,6 +3385,8 @@ impl Bridge {
             | Upstream::VoiceEs { .. }
             | Upstream::VoiceEsState { .. }
             | Upstream::VoiceEsSpan { .. }
+            | Upstream::VoiceAiSet { .. }
+            | Upstream::VoiceAiOptions { .. }
             | Upstream::SpeakerAck(_)
             | Upstream::SpeakerStatus { .. }
             | Upstream::SpeakerFinal(_)

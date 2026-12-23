@@ -1,7 +1,7 @@
 //! The phone's side of the voice line: the HTTP routes and the live socket.
 //!
 //! `POST /voice/turn`, `POST /voice/heard`, `POST /voice/es`, `GET /voice/status`,
-//! `POST /voice/fresh`, `POST /voice/pc` and the WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
+//! `POST /voice/fresh`, `POST /voice/pc`, `GET`/`PUT /voice/ai` and the WebSocket `GET /voice/live`. All of them need a token with the `voice` scope and speak for that
 //! token's person. The state and the rules live in `voice.rs` ([`VoiceBridge`]); this file reads
 //! requests, answers with the statuses the protocol names, and runs the socket loop (the hello,
 //! the pings and the silence timeout). The protocol is described in `hub/README.md` (The voice
@@ -13,7 +13,8 @@ use crate::relay::Channel;
 use crate::server::{client_of, refused, unauthorized, AppState, REVALIDATE_EVERY};
 use crate::telegram::now_ms;
 use crate::voice::{
-    self, Begin, EsPost, Hello, Mode, NewTurn, Out, PhoneFrame, Reject, Report, VoiceBridge,
+    self, AiRefused, AiView, Begin, EsPost, Hello, Mode, NewTurn, Out, PhoneFrame, Reject, Report,
+    VoiceBridge,
 };
 use axum::body::{Body, HttpBody};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
@@ -36,6 +37,8 @@ pub const MAX_HEARD_BODY: usize = 64 * 1024;
 pub const MAX_ES_BODY: usize = 64 * 1024;
 /// A `POST /voice/pc` body is one small object.
 pub const MAX_PC_BODY: usize = 1024;
+/// A `PUT /voice/ai` body is one small object.
+pub const MAX_AI_BODY: usize = 1024;
 /// A body over its limit is still read this far past it and thrown away, so the client finishes
 /// sending and gets its answer instead of a reset connection.
 const DRAIN_EXTRA: usize = 16 * 1024 * 1024;
@@ -60,6 +63,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/voice/status", get(get_status))
         .route("/voice/fresh", post(post_fresh))
         .route("/voice/pc", post(post_pc))
+        .route("/voice/ai", get(get_ai).put(put_ai))
         .route("/voice/live", get(live))
 }
 
@@ -423,6 +427,81 @@ async fn post_fresh(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
             body["pc"] = pc;
         }
         (StatusCode::CONFLICT, Json(body)).into_response()
+    }
+}
+
+/// The AI choice as the phone is answered: `updatedAt` is the hub clock's, 0 when nothing was
+/// ever chosen. The list of models rides along on a read only.
+fn ai_json(v: &AiView, with_options: bool) -> Value {
+    let mut body = json!({
+        "ok": true,
+        "model": v.model,
+        "effort": v.effort,
+        "updatedAt": v.updated_at,
+        "helm": if v.helm_online { "online" } else { "offline" },
+    });
+    if with_options {
+        body["options"] = v
+            .options
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        body["efforts"] = json!(v.efforts);
+    }
+    body
+}
+
+/// `GET /voice/ai`: the AI that answers the voice line and opens new Telegram chats, and the
+/// models and efforts the PC offered to pick from (`[]` until a PC has said). It reads what the
+/// hub holds, so it answers while the PC is asleep.
+async fn get_ai(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    let (client, bridge) = match gate(&state, &headers) {
+        Ok(x) => x,
+        Err(refusal) => return *refusal,
+    };
+    Json(ai_json(&bridge.ai_view(client.person_id, now_ms()), true)).into_response()
+}
+
+/// `PUT /voice/ai {"model": text|null, "effort": text|null}`: choose the AI. A blank or missing
+/// one is Helm's usual. The hub stores it first and answers 200 whether or not a PC is up; a PC
+/// that is up is sent it at once, and one that is not is sent it when it connects.
+async fn put_ai(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let (client, bridge) = match gate(&state, &parts.headers) {
+        Ok(x) => x,
+        Err(refusal) => return *refusal,
+    };
+    let bytes = match read_capped(body, MAX_AI_BODY).await {
+        Ok(b) => b,
+        Err(ReadError::TooBig) => return bad_request("That request is too long."),
+        Err(ReadError::Broken) => return bad_request("The upload was cut off."),
+    };
+    let sent = serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
+        let field = |k: &str| match v.get(k) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(_) => None,
+        };
+        v.is_object().then(|| (field("model"), field("effort")))
+    });
+    let Some((Some(model), Some(effort))) = sent else {
+        return bad_request("Send {\"model\": text or null, \"effort\": text or null}.");
+    };
+    match bridge.ai_put(
+        client.person_id,
+        model.as_deref(),
+        effort.as_deref(),
+        now_ms(),
+    ) {
+        Ok(view) => {
+            eprintln!("voice: {} chose the AI", client.name);
+            Json(ai_json(&view, false)).into_response()
+        }
+        Err(AiRefused::Invalid(why)) => bad_request(why),
+        Err(AiRefused::Store) => refused(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The hub could not store that.",
+        ),
     }
 }
 
