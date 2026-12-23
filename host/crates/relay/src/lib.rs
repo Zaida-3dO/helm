@@ -411,7 +411,7 @@ fn connection_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let creds = ctx_credentials(ctx)?;
     let saved = config::save(&creds, a).map_err(ApiError::bad_args)?;
     if let Some(c) = ctx.services.get::<client::Client>() {
-        c.reconfigured.notify_waiters();
+        c.reconfigured.notify_one();
     }
     to_value(&config::view(&saved, line_state(ctx)))
 }

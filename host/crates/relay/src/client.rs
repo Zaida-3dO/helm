@@ -922,7 +922,11 @@ pub struct Client {
     delivering: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// What the household may see of this install; told to the hub on every new line.
     sharing: std::sync::Mutex<Sharing>,
-    /// Woken when the saved connection changes, so a new address or token applies at once.
+    /// Woken when the saved connection changes, so a new address or token applies at once. The
+    /// wake is `notify_one`, not `notify_waiters`: the line's run loop is the only waiter, and a
+    /// wake sent while the line is connecting or starting stores a permit the loop sees at its
+    /// next wait — at worst one extra reconnect — instead of being dropped, which would leave the
+    /// loop waiting out a backoff on the configuration it no longer has.
     pub reconfigured: tokio::sync::Notify,
     /// The port of the speech server's health address, as the hub's latest welcome named it
     /// (0 until told; a hub that does not run that line, or an older one, never names one).
@@ -1032,7 +1036,7 @@ impl Client {
         match self.handle.state() {
             LineState::Online | LineState::Connecting => false,
             LineState::Off | LineState::Offline => {
-                self.reconfigured.notify_waiters();
+                self.reconfigured.notify_one();
                 true
             }
         }
@@ -3607,5 +3611,21 @@ mod tests {
         assert_eq!(c.handle().state(), LineState::Online);
         assert!(!c.reconnect_now(), "a line that is up is left alone");
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_wake_sent_before_the_line_waits_is_still_seen() {
+        let c = client(
+            (&"", ""),
+            Arc::new(Exec::default()),
+            Arc::new(Sink::default()),
+        );
+        // The line's loop has not reached its wait yet — it is starting, or connecting. A wake
+        // sent now must still be seen at the loop's next wait, not dropped: this is why the
+        // wake is notify_one (a stored permit) and not notify_waiters (which stores nothing).
+        assert!(c.reconnect_now(), "a line that has not started is woken");
+        tokio::time::timeout(Duration::from_secs(5), c.reconfigured.notified())
+            .await
+            .expect("the wake sent before the wait was seen");
     }
 }

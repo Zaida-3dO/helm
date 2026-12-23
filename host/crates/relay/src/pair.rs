@@ -61,6 +61,25 @@ pub struct Paired {
     pub machine_id: String,
     #[serde(default)]
     pub machine_name: String,
+    /// What the hub granted this client: the labels of its scopes, as the hub lists them.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+/// What a paired Helm needs the hub to have granted it: its own line, the tools forwarded down
+/// it, and the household calls. An answer that does not name one of these is a hub that granted
+/// less than a Helm needs, or would not say: the pairing still works, but some things will not,
+/// so it earns a line in the log.
+const PAIRED_SCOPES: [&str; 3] = ["relay", "app", "peer"];
+
+/// The needed scopes the hub's answer did not grant, in [`PAIRED_SCOPES`] order. An answer with
+/// no scopes at all (an older hub) misses all three.
+fn missing_scopes(granted: &[String]) -> Vec<&'static str> {
+    PAIRED_SCOPES
+        .iter()
+        .copied()
+        .filter(|want| !granted.iter().any(|g| g == want))
+        .collect()
 }
 
 /// An id the hub may send as a number or as a string: a number becomes its decimal string, the
@@ -84,6 +103,7 @@ impl std::fmt::Debug for Paired {
         f.debug_struct("Paired")
             .field("person", &self.person_name)
             .field("machine", &self.machine_name)
+            .field("scopes", &self.scopes)
             .finish()
     }
 }
@@ -173,6 +193,13 @@ pub fn exchange(line_url: &str, code: &str) -> Result<Paired, PairError> {
         return Err(PairError::Refused(
             "The hub's answer was not what Helm expected.".into(),
         ));
+    }
+    let missing = missing_scopes(&paired.scopes);
+    if !missing.is_empty() {
+        log::warn!(
+            "pairing: the hub's answer did not name {} for this computer",
+            missing.join(", ")
+        );
     }
     Ok(paired)
 }
@@ -285,7 +312,7 @@ pub fn pair_with(
     };
     config::save_paired(&creds, &cfg).map_err(ApiError::internal)?;
     if let Some(c) = services.get::<crate::client::Client>() {
-        c.reconfigured.notify_waiters();
+        c.reconfigured.notify_one();
     }
 
     // The rest is best effort: the line is paired either way, and each part says how it went.
@@ -523,5 +550,22 @@ pub(crate) mod tests {
         );
         assert_eq!(s.preset.as_deref(), Some("helm_hub"));
         assert!(helm_mcp::validate::validate_server(&s).is_ok());
+    }
+
+    #[test]
+    fn an_answer_missing_a_needed_scope_is_named_and_a_full_one_is_not() {
+        // What the warning in [`exchange`] names: the scopes a paired Helm needs that the hub's
+        // answer did not grant. An answer that does not name scopes at all (an older hub) is
+        // missing all three. The log line itself is not captured here: other tests in this crate
+        // pair against hubs with partial scopes and run alongside, so a shared log would not
+        // prove which exchange warned.
+        let full = ["memory:rw", "relay", "app", "peer"].map(str::to_owned);
+        assert!(missing_scopes(&full).is_empty());
+        assert_eq!(
+            missing_scopes(&["memory:rw".into(), "relay".into()]),
+            ["app", "peer"]
+        );
+        assert_eq!(missing_scopes(&["relay".into()]), ["app", "peer"]);
+        assert_eq!(missing_scopes(&[]), ["relay", "app", "peer"]);
     }
 }
