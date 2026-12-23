@@ -2375,7 +2375,8 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -2532,7 +2533,8 @@ async fn local_turns_wait_on_what_the_server_says_it_carries() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         // The server's own word: it is answering something right now and holds one more behind
         // it. Two of two, whatever Helm's local count says.
@@ -5492,7 +5494,8 @@ async fn a_configured_background_model_rides_on_the_helper_job() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -8633,8 +8636,10 @@ struct FakeLocal {
     finished: Mutex<Vec<(String, String, String)>>,
     refreshed: Mutex<Vec<bool>>,
     queue: Mutex<Option<crate::local::QueueInfo>>,
-    /// What the routine pick answers.
-    routine: Mutex<Option<String>>,
+    /// What `source_pick` answers, by source.
+    picks: Mutex<Vec<(crate::types::ChatSource, (String, Option<String>))>>,
+    /// What `picture_in_progress` answers.
+    picture: Mutex<bool>,
 }
 
 impl crate::local::LocalModels for FakeLocal {
@@ -8680,8 +8685,17 @@ impl crate::local::LocalModels for FakeLocal {
         *self.queue.lock().unwrap()
     }
 
-    fn routine_model(&self) -> Option<String> {
-        self.routine.lock().unwrap().clone()
+    fn source_pick(&self, source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
+        self.picks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(s, _)| *s == source)
+            .map(|(_, pick)| pick.clone())
+    }
+
+    fn picture_in_progress(&self) -> bool {
+        *self.picture.lock().unwrap()
     }
 
     /// Models named `gone…` are no longer on their server's list.
@@ -8730,7 +8744,8 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         gate: Mutex::new(Some(gate)),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -8779,30 +8794,62 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .unwrap();
     let default_local = h.call("chat_create", json!({"cwd": cwd})).await.unwrap();
     assert_eq!(default_local["model"], "local/ollama/qwen3:8b");
-    // Routine work with no model named opens on the routine pick; a named model wins over it, a
-    // chat that is not routine work never asks, and with no pick it gets the new-chat default.
-    *local.routine.lock().unwrap() = Some("local/strata/everyday".into());
+    // A chat opening from a source with a listed model opens on the model that source's pick
+    // gives; a named model wins over it, a source with no list gets the new-chat default, and
+    // with no pick it gets the new-chat default.
+    *local.picks.lock().unwrap() = vec![(
+        crate::types::ChatSource::Telegram,
+        ("local/strata/everyday".into(), Some("high".into())),
+    )];
     for (args, want) in [
         (
-            json!({"cwd": cwd, "routine": true}),
+            json!({"cwd": cwd, "source": "telegram"}),
             "local/strata/everyday",
         ),
         (
-            json!({"cwd": cwd, "routine": true, "model": "local/ollama/qwen3:8b"}),
+            json!({"cwd": cwd, "source": "telegram", "model": "local/ollama/qwen3:8b"}),
             "local/ollama/qwen3:8b",
         ),
         (json!({"cwd": cwd}), "local/ollama/qwen3:8b"),
         (
-            json!({"cwd": cwd, "routine": false}),
+            json!({"cwd": cwd, "source": "app"}),
             "local/ollama/qwen3:8b",
         ),
     ] {
         let made = h.call("chat_create", args.clone()).await.unwrap();
         assert_eq!(made["model"], want, "{args}");
     }
-    *local.routine.lock().unwrap() = None;
+    // The entry's effort rides on the chat the pick opened; it does not ride on a chat whose
+    // named model won over the pick.
+    let picked = h
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT thinking FROM chats WHERE id = '{}'",
+            picked["id"].as_str().unwrap()
+        )),
+        ["high"]
+    );
+    let over = h
+        .call(
+            "chat_create",
+            json!({"cwd": cwd, "source": "telegram", "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        h.col(&format!(
+            "SELECT thinking FROM chats WHERE id = '{}'",
+            over["id"].as_str().unwrap()
+        )),
+        ["xhigh"],
+        "the named-model chat opens on the app's usual effort, not the entry's"
+    );
+    *local.picks.lock().unwrap() = Vec::new();
     let plain = h
-        .call("chat_create", json!({"cwd": cwd, "routine": true}))
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
         .await
         .unwrap();
     assert_eq!(plain["model"], "local/ollama/qwen3:8b");
@@ -8823,7 +8870,7 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .await
     .unwrap();
     let fell = h
-        .call("chat_create", json!({"cwd": cwd, "routine": true}))
+        .call("chat_create", json!({"cwd": cwd, "source": "telegram"}))
         .await
         .unwrap();
     assert_eq!(fell["model"], Value::Null);
@@ -9348,7 +9395,8 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9531,7 +9579,8 @@ async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9577,7 +9626,8 @@ async fn an_effort_change_on_a_local_chat_reaches_the_live_worker() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9641,7 +9691,8 @@ async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9782,7 +9833,8 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9875,6 +9927,79 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
     cw.exit().await;
 }
 
+/// A running automatic chat is re-picked when its next message arrives: the chat moves quietly
+/// onto the model the source's pick names (the entry's effort rides when it gives one, and the
+/// chat keeps its own when the entry does not), and while a picture is in progress the move waits
+/// and says what it waits on. A chat that already holds the picked model, and a source with no
+/// list, leave the chat alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
+    let h = harness();
+    let local = Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("alpha-model".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(vec![(
+            crate::types::ChatSource::Telegram,
+            ("local/strata/everyday".into(), Some("high".into())),
+        )]),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    });
+    h.rt.set_local_models(local.clone());
+    let chat = h.create().await;
+    let state = |h: &H| {
+        h.col(&format!(
+            "SELECT provider || '/' || model || '/' || thinking FROM chats WHERE id = '{chat}'"
+        ))
+    };
+    // A source with no list never moves a chat (the app's list starts empty).
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::App),
+        None
+    );
+    // The next message: the chat moves onto the picked model, with the entry's effort.
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // The message after that: the chat already holds the picked model, nothing changes.
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // A different model picked while a picture is in progress: the move waits and names the chat
+    // it waits on, and the chat stays where it is.
+    *local.picks.lock().unwrap() = vec![(
+        crate::types::ChatSource::Telegram,
+        ("local/ollama/qwen3:8b".into(), None),
+    )];
+    *local.picture.lock().unwrap() = true;
+    let waiting = crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram)
+        .expect("the move waits while a picture is in progress");
+    let title: String = h
+        .col(&format!("SELECT title FROM chats WHERE id = '{chat}'"))
+        .remove(0);
+    assert!(
+        waiting.contains("Waiting for a picture to finish") && waiting.contains(&title),
+        "{waiting}"
+    );
+    assert_eq!(state(&h), ["strata/everyday/high"]);
+    // The picture is done: the move goes through, keeping the chat's own effort (the entry gives
+    // none).
+    *local.picture.lock().unwrap() = false;
+    assert_eq!(
+        crate::local::re_pick(&h.rt, &chat, crate::types::ChatSource::Telegram),
+        None
+    );
+    assert_eq!(state(&h), ["ollama/qwen3:8b/high"]);
+}
+
 /// A switch to a local model waits for the chat's background agents, but a message that would open
 /// a turn must not go to the old worker meanwhile: the agents are stopped, with a notice, and the
 /// message goes to a worker on the new model.
@@ -9887,7 +10012,8 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -9951,7 +10077,8 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
@@ -10107,7 +10234,8 @@ async fn local_chats_say_who_the_model_server_is_busy_with() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(Some(crate::local::QueueInfo {
             busy: true,
@@ -10274,7 +10402,8 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         gate: Mutex::new(None),
         finished: Mutex::new(Vec::new()),
         refreshed: Mutex::new(Vec::new()),
-        routine: Mutex::new(None),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
         queue: Mutex::new(None),
     });
