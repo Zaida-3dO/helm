@@ -33,6 +33,7 @@
 //! Telegram chats on the app's usual new-chat settings. The file holds no secrets: the bot
 //! credentials live in the credential store.
 
+use crate::ai_sync::VoiceChanged;
 use crate::telegram::{self, PolicyFile};
 use crate::voice;
 use helm_hosttools::{SettingsExtension, StagedPart};
@@ -43,7 +44,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const KEY: &str = "telegram";
-const EVENT: &str = "relay_telegram";
+pub(crate) const EVENT: &str = "relay_telegram";
 /// Model ids are short (a Claude model, or `local/<server>/<model>`); this bounds the stored
 /// string without rejecting any id the model picker offers.
 const MAX_MODEL_CHARS: usize = 120;
@@ -71,14 +72,16 @@ const TELEGRAM_STAGED: &[StagedPart] = &[
 /// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. It owns the
 /// channel keys: `telegram`, `voice`, `speaker` and `telegramGroups`.
 pub fn settings_extension(profile_dir: &std::path::Path) -> std::sync::Arc<dyn SettingsExtension> {
-    settings_extension_with(profile_dir, None)
+    settings_extension_with(profile_dir, None, None)
 }
 
 /// [`settings_extension`] with what runs once a change to a person's Telegram groups is
-/// committed (`None`: nothing), given the person and their list before and after.
+/// committed (`None`: nothing), given the person and their list before and after, and what runs
+/// once a change to a person's voice policy is committed, given the profile's id.
 pub fn settings_extension_with(
     profile_dir: &std::path::Path,
     groups_changed: Option<GroupsChanged>,
+    voice_changed: Option<VoiceChanged>,
 ) -> std::sync::Arc<dyn SettingsExtension> {
     let hook = groups_changed.map(|on_change| {
         Arc::new(GroupsHook {
@@ -86,7 +89,13 @@ pub fn settings_extension_with(
             pending: std::sync::Mutex::new(Vec::new()),
         })
     });
-    std::sync::Arc::new(Both::new(profile_dir, None, hook))
+    let voice_hook = voice_changed.map(|on_change| {
+        Arc::new(VoiceHook {
+            on_change,
+            pending: std::sync::Mutex::new(Vec::new()),
+        })
+    });
+    std::sync::Arc::new(Both::new(profile_dir, None, hook, voice_hook))
 }
 
 /// The channel keys behind one registration: each call goes to the policy that owns the key.
@@ -99,7 +108,12 @@ struct Both {
 
 impl Both {
     /// The policies of one person (`None`: the home person's).
-    fn new(dir: &std::path::Path, profile: Option<String>, hook: Option<Arc<GroupsHook>>) -> Self {
+    fn new(
+        dir: &std::path::Path,
+        profile: Option<String>,
+        hook: Option<Arc<GroupsHook>>,
+        voice_hook: Option<Arc<VoiceHook>>,
+    ) -> Self {
         Both {
             telegram: TelegramPolicy {
                 dir: dir.to_path_buf(),
@@ -108,6 +122,7 @@ impl Both {
             voice: VoicePolicy {
                 dir: dir.to_path_buf(),
                 profile: profile.clone(),
+                hook: voice_hook,
             },
             speaker: SpeakerPolicy {
                 dir: dir.to_path_buf(),
@@ -150,6 +165,7 @@ impl SettingsExtension for Both {
             &self.telegram.dir,
             Some(profile.to_owned()),
             self.groups.hook.clone(),
+            self.voice.hook.clone(),
         )))
     }
     fn for_chat(&self, tx: &Transaction<'_>, chat: &str) -> Option<Arc<dyn SettingsExtension>> {
@@ -158,6 +174,7 @@ impl SettingsExtension for Both {
             &self.telegram.dir,
             Some(profile),
             self.groups.hook.clone(),
+            self.voice.hook.clone(),
         )))
     }
     fn read(&self, tx: &Transaction<'_>, key: &str) -> Value {
@@ -424,12 +441,21 @@ impl SettingsExtension for TelegramPolicy {
 // ---- the voice chat's policy ---------------------------------------------------------------
 
 pub const VOICE_KEY: &str = "voice";
-const VOICE_EVENT: &str = "relay_voice";
+pub(crate) const VOICE_EVENT: &str = "relay_voice";
 
 pub struct VoicePolicy {
     dir: PathBuf,
     /// Whose policy: a profile id, or `None` for the home person's.
     profile: Option<String>,
+    hook: Option<Arc<VoiceHook>>,
+}
+
+/// The profiles whose voice policy was stored but not yet committed, shared by every copy of the
+/// extension like [`GroupsHook`]: the model and effort in it are the person's AI choice, which the
+/// hub is told of once the change is committed.
+struct VoiceHook {
+    on_change: VoiceChanged,
+    pending: std::sync::Mutex<Vec<String>>,
 }
 
 fn voice_json(f: &voice::PolicyFile) -> Value {
@@ -475,7 +501,7 @@ fn check_voice_changeable(patch: &Value) -> Result<(), String> {
 fn voice_options() -> Value {
     json!({
         "type": "object",
-        "about": "Settings > Hub: the voice chat's model and effort for a new voice chat, its limits, and what the attention watch wakes it for. Read all of it and change any field. Send only the fields to change; the rest stay as they are. null puts model and effort back to the defaults.",
+        "about": "Settings > Hub: the voice chat's model and effort for a new voice chat, its limits, and what the attention watch wakes it for. The model and effort are also the person's AI choice: the phone shows them and can change them, new Telegram chats open with them, and a change made here reaches the phone through the hub. Read all of it and change any field. Send only the fields to change; the rest stay as they are. null puts model and effort back to the defaults.",
         "default": voice_json(&voice::PolicyFile::default()),
         "merge": true,
         "fields": {
@@ -527,8 +553,28 @@ impl VoicePolicy {
         let after = voice_json(&merged);
         if store {
             voice::save_policy(&file, &merged).map_err(voice_io_err)?;
+            self.note_change(tx);
         }
         Ok((before, after))
+    }
+
+    /// The policy of this person was stored: the hub is told once the change is committed.
+    fn note_change(&self, tx: &Transaction<'_>) {
+        let Some(h) = &self.hook else {
+            return;
+        };
+        let pid = self.profile.clone().or_else(|| {
+            helm_profiles::store::home(tx)
+                .ok()
+                .flatten()
+                .map(|home| home.id)
+        });
+        if let Some(pid) = pid {
+            h.pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(pid);
+        }
     }
 
     /// Settings shows one voice policy — the home person's. As with Telegram, it lives in the
@@ -598,11 +644,23 @@ impl SettingsExtension for VoicePolicy {
     fn restore(&self, tx: &Transaction<'_>, _key: &str, value: &Value) -> Result<(), String> {
         let f = voice_from_json(value)?;
         f.check()?;
-        voice::save_policy(&self.voice_path(tx), &f).map_err(voice_io_err)
+        voice::save_policy(&self.voice_path(tx), &f).map_err(voice_io_err)?;
+        self.note_change(tx);
+        Ok(())
     }
 
     fn changed_event(&self, _key: &str) -> AppEvent {
         AppEvent::new(VOICE_EVENT)
+    }
+
+    fn after_commit(&self, _key: &str) {
+        let Some(h) = &self.hook else {
+            return;
+        };
+        let done = std::mem::take(&mut *h.pending.lock().unwrap_or_else(|p| p.into_inner()));
+        for pid in done {
+            (h.on_change)(&pid);
+        }
     }
 }
 
@@ -1223,6 +1281,7 @@ mod tests {
         let voice_ext = VoicePolicy {
             dir: e.dir.path().join("prof"),
             profile: None,
+            hook: None,
         };
         let apply = |v: Value| {
             e.db.write(|tx| Ok::<_, rusqlite::Error>(voice_ext.apply(tx, VOICE_KEY, &v)))
@@ -1308,6 +1367,35 @@ mod tests {
         assert_eq!(read()["effort"], json!(""));
         voice_ext_restore(&e, &voice_ext, &after);
         assert_eq!(read()["effort"], json!("low"));
+
+        // Registered with a hook, a change a chat makes to its person's voice policy, and its
+        // Undo, are told once each after the commit, so the hub hears of the new choice.
+        let told: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let t = told.clone();
+        let both = settings_extension_with(
+            &e.dir.path().join("prof"),
+            None,
+            Some(Arc::new(move |pid: &str| {
+                t.lock().unwrap().push(pid.to_owned())
+            })),
+        );
+        let bound =
+            e.db.snapshot(|tx| Ok::<_, rusqlite::Error>(both.for_person(tx, "p1")))
+                .unwrap()
+                .unwrap();
+        e.db.write(|tx| {
+            Ok::<_, rusqlite::Error>(bound.apply(tx, VOICE_KEY, &json!({"model": "opus"})))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(told.lock().unwrap().is_empty(), "nothing before the commit");
+        both.after_commit(VOICE_KEY);
+        e.db.write(|tx| Ok::<_, rusqlite::Error>(bound.restore(tx, VOICE_KEY, &after)))
+            .unwrap()
+            .unwrap();
+        both.after_commit(VOICE_KEY);
+        both.after_commit(VOICE_KEY);
+        assert_eq!(*told.lock().unwrap(), ["p1", "p1"]);
     }
 
     /// A chat replaces the whole list of Telegram groups itself, checked as Settings checks it,
@@ -1426,6 +1514,7 @@ mod tests {
                     .unwrap()
                     .push((pid.to_owned(), before.len(), after.len()))
             })),
+            None,
         );
         let bound =
             e.db.snapshot(|tx| Ok::<_, rusqlite::Error>(both.for_person(tx, "p1")))

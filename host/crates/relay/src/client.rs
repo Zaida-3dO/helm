@@ -31,6 +31,10 @@
 //!   `voice_presence` and `voice_fresh` reach the same sink; an old Helm never sees them and the
 //!   hub never needs them answered. So do `voice_es_events` and `voice_es_translate`, which carry
 //!   what the phone's reader did with Spanish messages and a selection to translate.
+//! - `voice_ai`: the hub's choice of AI for a person's voice line and new Telegram chats, handed to
+//!   the [`VoiceSink`] ([`crate::ai_sync`] adopts it into the policy files). The other way,
+//!   [`LineHandle::voice_ai_set`] reports a change made on this PC and
+//!   [`LineHandle::voice_ai_options`] lists the models a person may pick.
 //! - `devices`, `dev_call`, `dev_result` and `dev_push`: the household's devices (`crate::devlink`).
 //!   They are handed to the [`DeviceSink`] as they came, and ignored until one is attached.
 //! - `ix_*` answers, `ix_embed` and `ix_trace`: the hub's search index (`crate::index_line`),
@@ -49,6 +53,7 @@
 //!   (`peer_result`), group sends (`tg_group_result`, [`LineHandle::request`]) and file uploads
 //!   to a phone (`telegram_file_result`, [`LineHandle::request_with`]).
 
+use crate::ai_sync;
 use crate::config::RelayConfig;
 use crate::gate;
 use crate::household::{self, Sharing};
@@ -288,6 +293,16 @@ pub trait VoiceSink: Send + Sync {
         _request: String,
         _text: String,
         _to: String,
+    ) -> BoxFut<'a, ()> {
+        Box::pin(async {})
+    }
+    /// The hub's AI choice for the person: the model and effort the voice line and new Telegram
+    /// chats open with (`None`: the app's usual), and when the hub wrote it. A sink that keeps no
+    /// policy ignores it.
+    fn ai_choice<'a>(
+        &'a self,
+        _person: Option<String>,
+        _choice: ai_sync::HubChoice,
     ) -> BoxFut<'a, ()> {
         Box::pin(async {})
     }
@@ -836,6 +851,44 @@ impl LineHandle {
                     "voice_es_state",
                     person,
                     json!({ "active": active, "until": until }),
+                ),
+            )
+    }
+
+    /// The person's AI choice was changed on this PC (`voice_ai_set`). Sent only while the line is
+    /// up and never kept for a later one: a choice the hub missed is offered again when a new line
+    /// comes up and the hub says it holds an older one. `false` when it was not sent.
+    pub fn voice_ai_set(&self, person: &str, report: &ai_sync::Report) -> bool {
+        self.state() == LineState::Online
+            && self.push(
+                self.this_line(),
+                named(
+                    "voice_ai_set",
+                    person,
+                    json!({ "model": report.model, "effort": report.effort, "at": report.at }),
+                ),
+            )
+    }
+
+    /// The models and efforts a person may pick for the AI choice (`voice_ai_options`), as this
+    /// PC's own picker lists them. Sent only while the line is up; `false` when it was not.
+    pub fn voice_ai_options(
+        &self,
+        person: &str,
+        options: &[(String, String)],
+        efforts: &[String],
+    ) -> bool {
+        let list: Vec<Value> = options
+            .iter()
+            .map(|(id, name)| json!({ "id": id, "name": name }))
+            .collect();
+        self.state() == LineState::Online
+            && self.push(
+                self.this_line(),
+                named(
+                    "voice_ai_options",
+                    person,
+                    json!({ "options": list, "efforts": efforts }),
                 ),
             )
     }
@@ -1964,6 +2017,20 @@ impl Client {
                 };
                 tokio::spawn(async move { voice.fresh(person).await });
             }
+            Some("voice_ai") => {
+                let Some(voice) = self.voice.get().cloned() else {
+                    return;
+                };
+                let Ok(person) = self.frame_person(&v) else {
+                    return;
+                };
+                let choice = ai_sync::HubChoice {
+                    model: s("model"),
+                    effort: s("effort"),
+                    updated_at: v.get("updatedAt").and_then(Value::as_i64).unwrap_or(0),
+                };
+                tokio::spawn(async move { voice.ai_choice(person, choice).await });
+            }
             Some("voice_es_events") => {
                 let (Some(events), Some(voice)) = (
                     v.get("events").and_then(Value::as_array).cloned(),
@@ -2160,6 +2227,7 @@ mod tests {
         fresh: Mutex<usize>,
         es_events: Mutex<Vec<(Option<String>, Vec<Value>)>>,
         es_asks: Mutex<Vec<Ask>>,
+        ai: Mutex<Vec<(Option<String>, ai_sync::HubChoice)>>,
         line_ups: Mutex<usize>,
         refuse: std::sync::atomic::AtomicBool,
         hold: std::sync::atomic::AtomicBool,
@@ -2214,6 +2282,14 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((person, request, text, to));
+            Box::pin(async {})
+        }
+        fn ai_choice<'a>(
+            &'a self,
+            person: Option<String>,
+            choice: ai_sync::HubChoice,
+        ) -> BoxFut<'a, ()> {
+            self.ai.lock().unwrap().push((person, choice));
             Box::pin(async {})
         }
         fn line_up(&self) {
@@ -3220,6 +3296,8 @@ mod tests {
             json!({"type": "voice_fresh"}),
             json!({"type": "voice_es_events", "personId": "7", "events": [{"id": "r1", "taps": ["casa"]}]}),
             json!({"type": "voice_es_translate", "personId": "7", "request": "q1", "text": "la casa", "to": "en"}),
+            json!({"type": "voice_ai", "personId": "7", "model": "m1", "effort": null, "updatedAt": 42}),
+            json!({"type": "voice_ai", "updatedAt": 0}),
             // Without their fields these are dropped.
             json!({"type": "voice_es_events", "personId": "7"}),
             json!({"type": "voice_es_translate", "request": "q2", "text": "casa"}),
@@ -3231,6 +3309,7 @@ mod tests {
                 && !voice.heard.lock().unwrap().is_empty()
                 && !voice.es_asks.lock().unwrap().is_empty()
                 && !voice.es_events.lock().unwrap().is_empty()
+                && voice.ai.lock().unwrap().len() == 2
             {
                 break;
             }
@@ -3253,6 +3332,27 @@ mod tests {
                 "la casa".to_owned(),
                 "en".to_owned()
             )]
+        );
+        assert_eq!(
+            *voice.ai.lock().unwrap(),
+            [
+                (
+                    Some("7".to_owned()),
+                    ai_sync::HubChoice {
+                        model: Some("m1".to_owned()),
+                        effort: None,
+                        updated_at: 42
+                    }
+                ),
+                (
+                    None,
+                    ai_sync::HubChoice {
+                        model: None,
+                        effort: None,
+                        updated_at: 0
+                    }
+                )
+            ]
         );
         assert_eq!(*voice.stops.lock().unwrap(), [(None, "t3".to_owned())]);
         assert_eq!(voice.heard.lock().unwrap()[0]["reply"], "r1");
@@ -3316,6 +3416,31 @@ mod tests {
         assert_eq!(
             next(&mut ws).await,
             json!({"type": "voice_es_span", "request": "q2", "error": "No local model."})
+        );
+
+        // A change made on this PC and the models a person may pick go up as the hub reads them.
+        let report = ai_sync::Report {
+            model: Some("m2".into()),
+            effort: None,
+            at: 7,
+        };
+        assert!(h.voice_ai_set("7", &report));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({"type": "voice_ai_set", "model": "m2", "effort": null, "at": 7, "personId": "7"})
+        );
+        assert!(h.voice_ai_options(
+            "",
+            &[("m1".to_owned(), "One".to_owned())],
+            &["low".to_owned(), "high".to_owned()]
+        ));
+        assert_eq!(
+            next(&mut ws).await,
+            json!({
+                "type": "voice_ai_options",
+                "options": [{"id": "m1", "name": "One"}],
+                "efforts": ["low", "high"]
+            })
         );
         task.abort();
     }

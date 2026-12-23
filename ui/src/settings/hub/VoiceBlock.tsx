@@ -171,7 +171,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         )}
       </SettingRow>
       {voice && (
-        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. From the list opens it on the voice line list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on Claude Sonnet, which answers speech quickly.">
+        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. From the list opens it on the voice line list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on Claude Sonnet, which answers speech quickly. The phone shows this choice and can change it, and new Telegram chats open with it too.">
           <Picker
             settings
             label="Model for new voice chats"
@@ -185,7 +185,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         </SettingRow>
       )}
       {voice && (
-        <SettingRow title="Effort for new voice chats" description="How hard the agent thinks before answering in a new voice chat. Low keeps replies quick.">
+        <SettingRow title="Effort for new voice chats" description="How hard the agent thinks before answering in a new voice chat. Low keeps replies quick. Like the model, it is shared with the phone and new Telegram chats.">
           <Picker
             settings
             label="Effort for new voice chats"

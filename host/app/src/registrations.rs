@@ -208,9 +208,15 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
             .get::<helm_core::db::Database>()
             .zip(services.get::<helm_chats::ChatRuntime>())
             .map(|(db, rt)| helm_relay::tg_groups::retire_changed(db, rt, profile.dir.clone()));
+        // A change to the voice policy's model or effort is told to the hub, which keeps the
+        // person's AI choice for the phone and Telegram.
+        let voice_changed = services
+            .get::<helm_relay::voice_sink::ChatVoice>()
+            .map(|voice| voice.ai_reporter());
         extensions.push(helm_relay::settings_extension_with(
             &profile.dir,
             groups_changed,
+            voice_changed,
         ));
         // The Claude Code launch switches kept in claude-runtime.json.
         extensions.push(helm_chats::runtime_ext::settings_extension(

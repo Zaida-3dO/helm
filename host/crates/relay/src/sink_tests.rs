@@ -577,6 +577,10 @@ impl OpInvoker for FakeOps {
             {
                 Err(ApiError::internal("the mode is out of reach right now"))
             }
+            "model_catalogue" => Ok(json!({
+                "models": [{"id": "opus", "name": "Opus"}],
+                "efforts": ["low", "high"],
+            })),
             "workmode_get" => Ok(mode_view_json("check_in")),
             // A set answers with the view as if its word had taken hold, the way the real op
             // answers with the view after the change.
@@ -3682,18 +3686,126 @@ impl vs::VoiceUpstream for Rec {
 }
 
 fn wired_voice(e: &Env) -> vs::ChatVoice {
+    wired_voice_with(e, Arc::new(helm_ipc::NullSink))
+}
+
+fn wired_voice_with(e: &Env, events: Arc<dyn helm_ipc::EventSink>) -> vs::ChatVoice {
     let mut services = helm_ipc::Services::new();
     services.insert(e.db.clone());
     services.insert(Arc::new(e.ctx.rt.clone()));
     let exec = Arc::new(AppExecutor::default());
     exec.wire(crate::exec::Wiring {
         services: Arc::new(services),
-        events: Arc::new(helm_ipc::NullSink),
+        events,
         tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(
             helm_hosttools::HostToolRegistry::new(),
         ))),
     });
     vs::ChatVoice::new(exec, e.dir.path().join("prof"))
+}
+
+/// The models and efforts offered for a person, as the line saw them.
+type Offered = (String, Vec<(String, String)>, Vec<String>);
+
+/// A line that records what is sent up about the AI choice.
+#[derive(Default)]
+struct AiRec {
+    sets: Mutex<Vec<(String, crate::ai_sync::Report)>>,
+    options: Mutex<Vec<Offered>>,
+}
+impl vs::VoiceUpstream for AiRec {
+    fn status(&self, _person: &str, _turn: &str, _text: &str) {}
+    fn reply(&self, _person: &str, _reply: &voice::Reply) -> bool {
+        false
+    }
+    fn ai_set(&self, person: &str, report: &crate::ai_sync::Report) -> bool {
+        self.sets
+            .lock()
+            .unwrap()
+            .push((person.to_owned(), report.clone()));
+        true
+    }
+    fn ai_options(&self, person: &str, options: &[(String, String)], efforts: &[String]) -> bool {
+        self.options
+            .lock()
+            .unwrap()
+            .push((person.to_owned(), options.to_vec(), efforts.to_vec()));
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hubs_ai_choice_reaches_both_policy_files_and_a_change_made_here_is_reported_once() {
+    use crate::ai_sync::HubChoice;
+    let e = env();
+    let events = Arc::new(helm_ipc::RecordingSink::default());
+    let v = wired_voice_with(&e, events.clone());
+    let rec = Arc::new(AiRec::default());
+    v.attach_ops(e.ops.clone());
+    v.attach_line(rec.clone());
+    let dir = e.dir.path().join("prof");
+    let voice_path = crate::people::voice_paths(&dir, &e.ctx.profile_id).policy;
+    let telegram_path = crate::people::telegram_paths(&dir, &e.ctx.profile_id).policy;
+    let choice = |model: &str, at| HubChoice {
+        model: Some(model.into()),
+        effort: Some("high".into()),
+        updated_at: at,
+    };
+    let sets = || rec.sets.lock().unwrap().clone();
+
+    // The hub's choice lands in both files, Settings is told, and nothing goes back up.
+    v.ai_choice(None, choice("sonnet", 50)).await;
+    let f = voice::load_file(&voice_path);
+    assert_eq!((f.model.as_str(), f.effort.as_str()), ("sonnet", "high"));
+    let t = crate::telegram::load_file(&telegram_path);
+    assert_eq!(
+        (t.model.as_deref(), t.effort.as_deref()),
+        (Some("sonnet"), Some("high"))
+    );
+    assert_eq!(events.kinds(), ["relay_voice", "relay_telegram"]);
+    assert!(sets().is_empty());
+
+    // A change made here is reported once, for the line's own person.
+    let mut f = voice::load_file(&voice_path);
+    f.model = "opus".into();
+    voice::save_policy(&voice_path, &f).unwrap();
+    v.ai_changed(&e.ctx.profile_id);
+    v.ai_changed(&e.ctx.profile_id);
+    let sent = sets();
+    assert_eq!(sent.len(), 1);
+    let (who, report) = &sent[0];
+    assert_eq!(
+        (
+            who.as_str(),
+            report.model.as_deref(),
+            report.effort.as_deref()
+        ),
+        ("", Some("opus"), Some("high"))
+    );
+
+    // A hub that never took the report is told again; once it holds the choice it is not.
+    v.ai_choice(None, choice("sonnet", 50)).await;
+    assert_eq!(sets().len(), 2);
+    v.ai_choice(None, choice("opus", 60)).await;
+    assert_eq!(sets().len(), 2);
+    assert_eq!(voice::load_file(&voice_path).model, "opus");
+
+    // A new line offers the models this PC's picker lists.
+    v.line_up();
+    for _ in 0..200 {
+        if !rec.options.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *rec.options.lock().unwrap(),
+        [(
+            String::new(),
+            vec![("opus".to_owned(), "Opus".to_owned())],
+            vec!["low".to_owned(), "high".to_owned()]
+        )]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

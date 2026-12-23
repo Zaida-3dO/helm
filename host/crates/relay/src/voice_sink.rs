@@ -33,6 +33,8 @@
 //! turn the chat was woken for is mirrored like any other. [`ChatVoice::deliver_note`] puts a
 //! note from the attention watch into the chat.
 
+use crate::agent_settings;
+use crate::ai_sync;
 use crate::client::{BoxFut, LineHandle, VoiceSink, VoiceTurn};
 use crate::exec::AppExecutor;
 use crate::notify::title_of;
@@ -98,6 +100,19 @@ pub trait VoiceUpstream: Send + Sync {
     fn attachment(&self, _person: &str, _frame: &Value) -> bool {
         true
     }
+    /// The person's AI choice was changed on this PC. `false` when it was not sent.
+    fn ai_set(&self, _person: &str, _report: &ai_sync::Report) -> bool {
+        false
+    }
+    /// The models and efforts the person may pick. `false` when it was not sent.
+    fn ai_options(
+        &self,
+        _person: &str,
+        _options: &[(String, String)],
+        _efforts: &[String],
+    ) -> bool {
+        false
+    }
 }
 
 impl VoiceUpstream for LineHandle {
@@ -109,6 +124,12 @@ impl VoiceUpstream for LineHandle {
     }
     fn attachment(&self, person: &str, frame: &Value) -> bool {
         self.voice_attachment(person, frame.clone())
+    }
+    fn ai_set(&self, person: &str, report: &ai_sync::Report) -> bool {
+        self.voice_ai_set(person, report)
+    }
+    fn ai_options(&self, person: &str, options: &[(String, String)], efforts: &[String]) -> bool {
+        self.voice_ai_options(person, options, efforts)
     }
 }
 
@@ -1430,6 +1451,60 @@ impl ChatVoice {
         let _ = self.up.set(up);
     }
 
+    /// The person's AI choice was changed on this PC (Settings, or a chat through the `voice`
+    /// key) and is committed: when the model or effort is not what the hub last agreed to, it is
+    /// sent up. A line that is down keeps nothing; the hub is offered the choice again when the
+    /// next line comes up and it says it holds an older one.
+    pub fn ai_changed(&self, profile_id: &str) {
+        let (Some(w), Some(up)) = (self.exec.wiring(), self.up.get()) else {
+            return;
+        };
+        let Some(db) = w.services.get::<Database>() else {
+            return;
+        };
+        let profile = db
+            .snapshot(|tx| helm_profiles::store::get(tx, profile_id))
+            .ok()
+            .flatten();
+        let report = ai_sync::local_change(&self.profile_dir, profile_id, helm_core::now_ms());
+        if let (Some(profile), Some(report)) = (profile, report) {
+            report_ai(&self.profile_dir, &profile, up, &report);
+        }
+    }
+
+    /// [`ChatVoice::ai_changed`] as the hook a settings change runs once it is committed. It holds
+    /// the sink only weakly, so the registration never keeps it alive.
+    pub fn ai_reporter(self: &Arc<Self>) -> ai_sync::VoiceChanged {
+        let this = Arc::downgrade(self);
+        Arc::new(move |profile_id: &str| {
+            if let Some(voice) = this.upgrade() {
+                voice.ai_changed(profile_id);
+            }
+        })
+    }
+
+    /// Tell the hub which models and efforts each of `people` may pick (`None`: the line's own
+    /// person), as this PC's picker lists them.
+    fn offer_ai_options(&self, people: Vec<Option<String>>) {
+        let (Some(ops), Some(up)) = (self.ops.get().cloned(), self.up.get().cloned()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            match ops
+                .invoke("model_catalogue", json!({ "harness": "claude" }))
+                .await
+            {
+                Ok(catalogue) => {
+                    let (options, efforts) = ai_sync::options_from_catalogue(&catalogue);
+                    for person in people {
+                        up.ai_options(person.as_deref().unwrap_or(""), &options, &efforts);
+                    }
+                }
+                Err(e) => log::warn!("relay: the model list could not be read: {}", e.message),
+            }
+        });
+    }
+
     /// What the phone last said about its screen, and the turn being answered — the home
     /// profile's, for callers that speak for no profile in particular.
     pub fn live(&self) -> Live {
@@ -1565,6 +1640,22 @@ impl ChatVoice {
             task,
             next,
         });
+    }
+}
+
+/// Send a choice up for `profile`'s person and note that the hub and this PC agree on it, when it
+/// went. A profile the hub knows no person for sends nothing.
+fn report_ai(
+    dir: &std::path::Path,
+    profile: &helm_profiles::store::Profile,
+    up: &Arc<dyn VoiceUpstream>,
+    report: &ai_sync::Report,
+) {
+    let Some(person) = ai_sync::reporting_person(profile) else {
+        return;
+    };
+    if up.ai_set(person.as_deref().unwrap_or(""), report) {
+        ai_sync::mark_reported(dir, &profile.id, report);
     }
 }
 
@@ -1747,15 +1838,62 @@ impl VoiceSink for ChatVoice {
         })
     }
 
+    fn ai_choice<'a>(
+        &'a self,
+        person: Option<String>,
+        choice: ai_sync::HubChoice,
+    ) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            let Some(w) = self.exec.wiring() else {
+                return;
+            };
+            let Some(db) = w.services.get::<Database>() else {
+                return;
+            };
+            let (dir, up, events) = (
+                self.profile_dir.clone(),
+                self.up.get().cloned(),
+                w.events.clone(),
+            );
+            let done = tokio::task::spawn_blocking(move || {
+                crate::people::migrate(&dir, &db);
+                let profile = crate::people::profile_for(&db, person.as_deref())?;
+                let now = helm_core::now_ms();
+                match ai_sync::on_hub_value(&dir, &profile.id, &choice, now)? {
+                    ai_sync::Outcome::Adopted => Ok(true),
+                    ai_sync::Outcome::Unchanged => Ok(false),
+                    ai_sync::Outcome::Report(report) => {
+                        if let Some(up) = &up {
+                            report_ai(&dir, &profile, up, &report);
+                        }
+                        Ok(false)
+                    }
+                }
+            })
+            .await;
+            match done {
+                // Settings shows the new choice without being asked.
+                Ok(Ok(true)) => {
+                    events.emit(helm_ipc::AppEvent::new(agent_settings::VOICE_EVENT));
+                    events.emit(helm_ipc::AppEvent::new(agent_settings::EVENT));
+                }
+                Ok(Ok(false)) => {}
+                Ok(Err::<bool, String>(e)) => {
+                    log::warn!("relay: the hub's AI choice was not taken: {e}")
+                }
+                Err(_) => log::warn!("relay: the hub's AI choice was not taken"),
+            }
+        })
+    }
+
     /// The people this PC speaks for are told whether to show Spanish, and anything the phone
-    /// missed while no line was up is sent again.
+    /// missed while no line was up is sent again. The hub is also told which models each may pick.
     fn line_up(&self) {
-        let (Some(spanish), Some(db)) = (
-            self.spanish.get().cloned(),
-            self.exec
-                .wiring()
-                .and_then(|w| w.services.get::<Database>()),
-        ) else {
+        let Some(db) = self
+            .exec
+            .wiring()
+            .and_then(|w| w.services.get::<Database>())
+        else {
             return;
         };
         let linked = db
@@ -1767,6 +1905,10 @@ impl VoiceSink for ChatVoice {
         if !home_linked {
             people.push(None);
         }
+        self.offer_ai_options(people.clone());
+        let Some(spanish) = self.spanish.get().cloned() else {
+            return;
+        };
         tokio::task::spawn_blocking(move || {
             for person in people {
                 spanish.phone_state_now(person.as_deref());

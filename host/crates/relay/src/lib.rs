@@ -63,6 +63,11 @@
 //! new chat). Chats see the same policy through the `voice` key of `app_get_settings` and
 //! `app_update_settings`, and may change only the model and effort.
 //!
+//! The voice policy's model and effort are also the person's AI choice, which the hub keeps so the
+//! phone can change it with every PC asleep ([`ai_sync`]): a newer choice from the hub is written
+//! into the voice and Telegram policy files, and a change made here (Settings, or a chat through the
+//! `voice` key) is reported up. A new line also lists the models a person may pick.
+//!
 //! `relay_prompts_get` and `relay_prompts_save` ([`channel`]): each channel's prompt for a
 //! profile and its default; blank puts the default back.
 //!
@@ -92,6 +97,7 @@
 //!   person is not sharing. Profiles' own ops are in `helm-profiles`.
 
 pub mod agent_settings;
+pub mod ai_sync;
 pub mod approve;
 pub mod channel;
 pub mod client;
@@ -711,6 +717,10 @@ fn voice_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .map_err(|_| ApiError::internal("The voice limits could not be saved."))?;
     if took != takes {
         ctx.events.emit(helm_ipc::AppEvent::new("device_changed"));
+    }
+    // The model and effort are also the person's AI choice: the hub hears of a change.
+    if let Some(voice) = ctx.services.get::<voice_sink::ChatVoice>() {
+        voice.ai_changed(&pid);
     }
     voice_view(ctx, &args)
 }
