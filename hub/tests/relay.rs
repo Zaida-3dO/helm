@@ -561,13 +561,15 @@ fn int8(v: &[f32]) -> (String, f32) {
 }
 
 /// The welcome announces `html` only when the hub runs in html mode with a bot; the index's
-/// own feature is always there, and `html` is never in the plain list.
+/// own feature and the message one are always there, and `html` is never in the plain list.
 #[test]
 fn welcome_features_carry_html_only_in_html_mode() {
     assert!(helm_hub::relay::welcome_features(false).contains(&"index"));
     assert!(!helm_hub::relay::welcome_features(false).contains(&"html"));
     assert!(helm_hub::relay::welcome_features(true).contains(&"index"));
     assert!(helm_hub::relay::welcome_features(true).contains(&"html"));
+    assert!(helm_hub::relay::welcome_features(false).contains(&"tg_message"));
+    assert!(helm_hub::relay::welcome_features(true).contains(&"tg_message"));
 }
 
 #[tokio::test]
@@ -575,7 +577,7 @@ async fn a_machine_indexes_its_notes_and_they_are_found_by_words_and_by_meaning(
     let hub = start().await;
     let mut ws = connect(&hub, INDEXER).await.unwrap();
     let welcome = next_json(&mut ws).await;
-    assert_eq!(welcome["features"], json!(["index"]));
+    assert_eq!(welcome["features"], json!(["index", "tg_message"]));
     // Only a token with the peer scope may use the index frames.
     let mut plain = connect(&hub, LINE).await.unwrap();
     next_json(&mut plain).await;

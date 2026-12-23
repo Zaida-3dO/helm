@@ -252,9 +252,9 @@ pub const LINKED: &str = "Linked to Helm as ";
 /// Why a link question cannot be answered here at all.
 pub const NO_BOT: &str = "this hub has no Telegram bot";
 
-/// The answer to a `tg_link` / `tg_unlink` / `tg_status` / `tg_group` / `tg_file` from a hub that
-/// has no bot. It carries the id the question was asked with and the matching result type, so the
-/// profile can say why rather than wait for its own timeout.
+/// The answer to a `tg_link` / `tg_unlink` / `tg_status` / `tg_group` / `tg_file` / `tg_message`
+/// from a hub that has no bot. It carries the id the question was asked with and the matching
+/// result type, so the profile can say why rather than wait for its own timeout.
 pub fn no_bot_answer(u: &Upstream) -> Value {
     match u {
         Upstream::TgAdmin { id, op, .. } => json!({
@@ -265,6 +265,9 @@ pub fn no_bot_answer(u: &Upstream) -> Value {
         }),
         Upstream::TgFile { id, .. } => json!({
             "type": "telegram_file_result", "id": id.clone(), "ok": false, "error": NO_BOT,
+        }),
+        Upstream::TgMessage { id, .. } => json!({
+            "type": "tg_message_result", "id": id.clone(), "ok": false, "error": NO_BOT,
         }),
         _ => json!({}),
     }
@@ -296,6 +299,20 @@ pub fn file_not_yours_answer(u: &Upstream) -> Value {
         "id": id.clone(),
         "ok": false,
         "error": "This computer may not send files for that person; nothing was sent.",
+    })
+}
+
+/// The answer to a `tg_message` that names a person the asking machine may not act for: nothing
+/// was sent or changed, and the PC hears so at once instead of waiting out its whole timeout.
+pub fn message_not_yours_answer(u: &Upstream) -> Value {
+    let Upstream::TgMessage { id, .. } = u else {
+        return json!({});
+    };
+    json!({
+        "type": "tg_message_result",
+        "id": id.clone(),
+        "ok": false,
+        "error": "This computer may not send or change messages for that person; nothing was done.",
     })
 }
 
@@ -430,10 +447,18 @@ impl TelegramConfig {
         let receive = parse_receive(var("HUB_TELEGRAM_RECEIVE").as_deref())?;
         let groups = parse_groups(&var("HUB_TELEGRAM_GROUPS").unwrap_or_default())?;
         let format = parse_format(var("HUB_TELEGRAM_FORMAT").as_deref())?;
-        let minutes =
-            parse_bounded(var("HUB_TELEGRAM_QUEUE_MINUTES").as_deref(), 10_080, 120, "HUB_TELEGRAM_QUEUE_MINUTES")?;
-        let queue_max =
-            parse_bounded(var("HUB_TELEGRAM_QUEUE_MAX").as_deref(), 1000, 50, "HUB_TELEGRAM_QUEUE_MAX")?;
+        let minutes = parse_bounded(
+            var("HUB_TELEGRAM_QUEUE_MINUTES").as_deref(),
+            10_080,
+            120,
+            "HUB_TELEGRAM_QUEUE_MINUTES",
+        )?;
+        let queue_max = parse_bounded(
+            var("HUB_TELEGRAM_QUEUE_MAX").as_deref(),
+            1000,
+            50,
+            "HUB_TELEGRAM_QUEUE_MAX",
+        )?;
         // The groups' own queue defaults to the private one's.
         let group_minutes = parse_bounded(
             var("HUB_TELEGRAM_GROUP_QUEUE_MINUTES").as_deref(),
@@ -951,6 +976,14 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
         .nth(max.saturating_sub(1))
         .map_or(s.len(), |(i, _)| i);
     format!("{}…", &s[..end])
+}
+
+/// The Bot API's answer to an edit whose text is exactly what the message already shows:
+/// the phone is already right, so the edit counts as done.
+fn is_not_modified(description: &str) -> bool {
+    description
+        .to_lowercase()
+        .contains("message is not modified")
 }
 
 /// What the message replies to: the part quoted, else the whole replied-to message, flattened
@@ -1538,8 +1571,7 @@ impl Bridge {
                 body["parse_mode"] = json!("HTML");
                 match self.api.call("editMessageText", body).await {
                     Err(e) if is_parse_error(&e.description) => {
-                        let mut plain =
-                            json!({ "chat_id": chat, "message_id": message_id });
+                        let mut plain = json!({ "chat_id": chat, "message_id": message_id });
                         plain["text"] = json!(rendered.plain);
                         self.api.call("editMessageText", plain).await
                     }
@@ -3030,6 +3062,155 @@ impl Bridge {
         }
     }
 
+    /// The answer to a `tg_message`: send, edit, pin, unpin or delete one message in this
+    /// person's private chat. Everything that can be checked without the Bot API happens
+    /// first, so a request that cannot go never reaches it. The whole exchange runs under the
+    /// ops lock, like every other send, so a status edit and these never interleave. Text goes
+    /// through the same rendering as every send; an edit the Bot API answers "message is not
+    /// modified" counts as done, because the phone already shows the text Helm asked for.
+    pub async fn answer_message(&self, u: &Upstream) -> Value {
+        let Upstream::TgMessage {
+            id,
+            op,
+            text,
+            reply_to,
+            silent,
+            message_id,
+        } = u
+        else {
+            return json!({});
+        };
+        let refused = |why: String| json!({ "type": "tg_message_result", "id": id.clone(), "ok": false, "error": why });
+        let done = json!({ "type": "tg_message_result", "id": id.clone(), "ok": true });
+        // Without a linked Telegram account — none ever wrote in, and none is allowed — there
+        // is no private chat any message could go to.
+        let _g = self.ops.lock().await;
+        let Some(chat) = self.reply_chat() else {
+            return refused(
+                "This hub has no linked Telegram account, so there is no chat that could \
+                 receive the message; nothing was done."
+                    .to_owned(),
+            );
+        };
+        match op.as_str() {
+            "send" => {
+                let Some(text) = text.as_deref().filter(|t| !t.trim().is_empty()) else {
+                    return refused("The message is empty, so nothing was sent.".to_owned());
+                };
+                if text.chars().count() > MAX_TEXT {
+                    return refused(format!(
+                        "The message is longer than {MAX_TEXT} characters, so nothing was sent."
+                    ));
+                }
+                let mut extra = json!({ "disable_notification": silent });
+                match reply_to {
+                    None => {}
+                    Some(n) if *n > 0 => {
+                        extra["reply_parameters"] =
+                            json!({ "message_id": n, "allow_sending_without_reply": true });
+                    }
+                    Some(_) => {
+                        return refused(
+                            "replyTo must be a message number, so nothing was sent.".to_owned(),
+                        )
+                    }
+                }
+                match self.send_text(chat, text, extra).await {
+                    Ok(v) => {
+                        let mut answer = done;
+                        answer["messageId"] = json!(v.get("message_id").and_then(Value::as_i64));
+                        answer
+                    }
+                    Err(e) => {
+                        eprintln!("telegram: sending a message failed: {}", e.description);
+                        refused(e.description)
+                    }
+                }
+            }
+            "edit" => {
+                let Some(message) = message_id.filter(|n| *n > 0) else {
+                    return refused(
+                        "messageId must be a message number, so nothing was changed.".to_owned(),
+                    );
+                };
+                let Some(text) = text.as_deref().filter(|t| !t.trim().is_empty()) else {
+                    return refused("The message is empty, so nothing was changed.".to_owned());
+                };
+                if text.chars().count() > MAX_TEXT {
+                    return refused(format!(
+                        "The message is longer than {MAX_TEXT} characters, so nothing was changed."
+                    ));
+                }
+                match self.edit_text(chat, message, text).await {
+                    Ok(_) => done,
+                    // The phone already shows this text: the edit is done.
+                    Err(e) if is_not_modified(&e.description) => done,
+                    Err(e) => {
+                        eprintln!("telegram: editing a message failed: {}", e.description);
+                        refused(e.description)
+                    }
+                }
+            }
+            "pin" => {
+                let Some(message) = message_id.filter(|n| *n > 0) else {
+                    return refused(
+                        "messageId must be a message number, so nothing was changed.".to_owned(),
+                    );
+                };
+                let body = json!({
+                    "chat_id": chat, "message_id": message, "disable_notification": true,
+                });
+                match self.api.call("pinChatMessage", body).await {
+                    Ok(_) => done,
+                    Err(e) => {
+                        eprintln!("telegram: pinning a message failed: {}", e.description);
+                        refused(e.description)
+                    }
+                }
+            }
+            "unpin" => {
+                let mut body = json!({ "chat_id": chat });
+                match message_id {
+                    // No number: the most recent pin comes down.
+                    None => {}
+                    Some(n) if *n > 0 => body["message_id"] = json!(n),
+                    Some(_) => {
+                        return refused(
+                            "messageId must be a message number, so nothing was changed."
+                                .to_owned(),
+                        )
+                    }
+                }
+                match self.api.call("unpinChatMessage", body).await {
+                    Ok(_) => done,
+                    Err(e) => {
+                        eprintln!("telegram: unpinning a message failed: {}", e.description);
+                        refused(e.description)
+                    }
+                }
+            }
+            "delete" => {
+                let Some(message) = message_id.filter(|n| *n > 0) else {
+                    return refused(
+                        "messageId must be a message number, so nothing was changed.".to_owned(),
+                    );
+                };
+                let body = json!({ "chat_id": chat, "message_id": message });
+                match self.api.call("deleteMessage", body).await {
+                    Ok(_) => done,
+                    Err(e) => {
+                        eprintln!("telegram: deleting a message failed: {}", e.description);
+                        refused(e.description)
+                    }
+                }
+            }
+            other => refused(format!(
+                "Unknown message operation {:?}: it is send, edit, pin, unpin or delete.",
+                cut(other, 20)
+            )),
+        }
+    }
+
     /// An approval ask: a new (notifying) message with one button per option, one per row. An id
     /// already on the phone is not sent twice.
     pub async fn on_ask(&self, client: i64, id: &str, text: &str, options: &[String]) {
@@ -3215,10 +3396,12 @@ impl Bridge {
             | Upstream::Ix { .. }
             | Upstream::PersonEnsure { .. }
             | Upstream::RoutePin { .. }
-            // A file ask is answered by `answer_file` on the line that asked, never here.
+            // A file or message ask is answered by `answer_file` / `answer_message` on the
+            // line that asked, never here.
             | Upstream::TgAdmin { .. }
             | Upstream::TgGroup { .. }
             | Upstream::TgFile { .. }
+            | Upstream::TgMessage { .. }
             | Upstream::TelegramGroupAck(_)
             | Upstream::SpeechBeat { .. } => {}
         }
@@ -3478,10 +3661,7 @@ impl Telegram {
         receive: Receive,
         bridges: Vec<(i64, Arc<Bridge>)>,
     ) -> Self {
-        let format = bridges
-            .first()
-            .map(|(_, b)| b.format)
-            .unwrap_or_default();
+        let format = bridges.first().map(|(_, b)| b.format).unwrap_or_default();
         Telegram {
             api,
             receive,
@@ -3616,6 +3796,22 @@ impl Telegram {
             None => json!({
                 "type": "telegram_file_result", "id": id.clone(), "ok": false,
                 "error": "That person has no Telegram account linked to the hub, so nothing was sent.",
+            }),
+        }
+    }
+
+    /// The answer to a `tg_message`: one thing done to a message in person `person`'s private
+    /// chat. Their bridge does it; a person with no bridge has no linked account, so there is
+    /// nobody's chat to act in.
+    pub async fn answer_message(&self, person: i64, u: &Upstream) -> Value {
+        let Upstream::TgMessage { id, .. } = u else {
+            return json!({});
+        };
+        match self.bridge_for_person(person) {
+            Some(b) => b.answer_message(u).await,
+            None => json!({
+                "type": "tg_message_result", "id": id.clone(), "ok": false,
+                "error": "That person has no Telegram account linked to the hub, so nothing was done.",
             }),
         }
     }
@@ -4304,20 +4500,33 @@ mod tests {
         size: usize,
     }
 
-    /// A Bot API that records every `call` and every `upload`. With `hold` set, an upload waits
-    /// for `release` before it answers, like a slow one.
+    /// A Bot API that records every `call` (its method and body) and every `upload`. With `hold`
+    /// set, an upload waits for `release` before it answers, like a slow one. `fail` makes the
+    /// named methods answer with that description instead, like a Bot API refusing one.
     #[derive(Default)]
     struct Recorder {
         calls: Mutex<Vec<String>>,
+        bodies: Mutex<Vec<(String, Value)>>,
+        fail: Mutex<HashMap<String, String>>,
         uploads: Mutex<Vec<Uploaded>>,
         hold: std::sync::atomic::AtomicBool,
         release: tokio::sync::Notify,
     }
 
     impl TelegramApi for Recorder {
-        fn call<'a>(&'a self, method: &'a str, _body: Value) -> ApiFuture<'a> {
+        fn call<'a>(&'a self, method: &'a str, body: Value) -> ApiFuture<'a> {
             self.calls.lock().unwrap().push(method.to_owned());
-            Box::pin(async { Ok(json!({ "message_id": 9 })) })
+            self.bodies.lock().unwrap().push((method.to_owned(), body));
+            let fail = self.fail.lock().unwrap().get(method).cloned();
+            Box::pin(async move {
+                match fail {
+                    Some(description) => Err(ApiError {
+                        code: None,
+                        description,
+                    }),
+                    None => Ok(json!({ "message_id": 9 })),
+                }
+            })
         }
 
         fn upload<'a>(
@@ -4386,6 +4595,20 @@ mod tests {
             media_type: mime.into(),
             caption: caption.into(),
             data: data.into(),
+        }
+    }
+
+    /// A `tg_message` frame for one op, with the parts every op can carry: a text and a message
+    /// number. An op that ignores one of them ignores it; a test that needs them other takes the
+    /// struct update over this.
+    fn msg(id: &str, op: &str) -> Upstream {
+        Upstream::TgMessage {
+            id: json!(id),
+            op: op.into(),
+            text: Some("hi".into()),
+            reply_to: None,
+            silent: false,
+            message_id: Some(12),
         }
     }
 
@@ -4563,11 +4786,229 @@ mod tests {
     }
 
     #[test]
-    fn a_hub_without_a_bot_answers_a_file_ask_too() {
+    fn a_hub_without_a_bot_answers_file_and_message_asks() {
         let v = no_bot_answer(&ask("f9", "document", "a.bin", "", "", HELLO64));
         assert_eq!(v["type"], "telegram_file_result");
         assert_eq!(v["id"], "f9");
         assert_eq!(v["ok"], json!(false));
         assert_eq!(v["error"], NO_BOT);
+        let v = no_bot_answer(&msg("m9", "send"));
+        assert_eq!(v["type"], "tg_message_result");
+        assert_eq!(v["id"], "m9");
+        assert_eq!(v["ok"], json!(false));
+        assert_eq!(v["error"], NO_BOT);
+    }
+
+    #[tokio::test]
+    async fn every_message_op_goes_to_the_bot_api_with_its_parts() {
+        // send: the text through the same rendering as every send, silent as asked, the reply's
+        // number in `reply_parameters`, and the send's own number comes back.
+        let (api, b) = bridge(Some(4242));
+        let v = b
+            .answer_message(&Upstream::TgMessage {
+                id: json!("m1"),
+                op: "send".into(),
+                text: Some("The plants are watered.".into()),
+                reply_to: Some(812),
+                silent: true,
+                message_id: None,
+            })
+            .await;
+        assert_eq!(
+            (v["type"].as_str(), v["id"].as_str(), v["ok"].as_bool()),
+            (Some("tg_message_result"), Some("m1"), Some(true)),
+            "{v}"
+        );
+        assert_eq!(v["messageId"], json!(9), "a send carries its number: {v}");
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1, "exactly one call went out");
+        assert_eq!(bodies[0].0, "sendMessage");
+        assert_eq!(
+            bodies[0].1,
+            json!({
+                "chat_id": 4242,
+                "text": "The plants are watered.",
+                "parse_mode": "HTML",
+                "disable_notification": true,
+                "reply_parameters": {"message_id": 812, "allow_sending_without_reply": true},
+            })
+        );
+        drop(bodies);
+
+        // edit: the text through the same rendering; no number comes back.
+        let (api, b) = bridge(Some(4242));
+        let v = b.answer_message(&msg("m2", "edit")).await;
+        assert_eq!(v["ok"], json!(true), "{v}");
+        assert!(
+            v.get("messageId").is_none(),
+            "an edit carries no number: {v}"
+        );
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(bodies[0].0, "editMessageText");
+        assert_eq!(
+            bodies[0].1,
+            json!({"chat_id": 4242, "message_id": 12, "text": "hi", "parse_mode": "HTML"})
+        );
+        drop(bodies);
+
+        // pin: pinned without a notification.
+        let (api, b) = bridge(Some(4242));
+        let v = b.answer_message(&msg("m3", "pin")).await;
+        assert_eq!(v["ok"], json!(true), "{v}");
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(bodies[0].0, "pinChatMessage");
+        assert_eq!(
+            bodies[0].1,
+            json!({"chat_id": 4242, "message_id": 12, "disable_notification": true})
+        );
+        drop(bodies);
+
+        // unpin: with a number, that message; without one, the most recent pin.
+        let (api, b) = bridge(Some(4242));
+        let v = b.answer_message(&msg("m4", "unpin")).await;
+        assert_eq!(v["ok"], json!(true), "{v}");
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(bodies[0].0, "unpinChatMessage");
+        assert_eq!(bodies[0].1, json!({"chat_id": 4242, "message_id": 12}));
+        drop(bodies);
+        let (api, b) = bridge(Some(4242));
+        b.answer_message(&Upstream::TgMessage {
+            id: json!("m5"),
+            op: "unpin".into(),
+            text: Some("hi".into()),
+            reply_to: None,
+            silent: false,
+            message_id: None,
+        })
+        .await;
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(
+            bodies[0].1,
+            json!({"chat_id": 4242}),
+            "no number: the most recent pin comes down"
+        );
+
+        // delete: the message goes.
+        let (api, b) = bridge(Some(4242));
+        let v = b.answer_message(&msg("m6", "delete")).await;
+        assert_eq!(v["ok"], json!(true), "{v}");
+        let bodies = api.bodies.lock().unwrap();
+        assert_eq!(bodies[0].0, "deleteMessage");
+        assert_eq!(bodies[0].1, json!({"chat_id": 4242, "message_id": 12}));
+    }
+
+    #[tokio::test]
+    async fn an_edit_the_bot_api_calls_unmodified_counts_as_done() {
+        let (api, b) = bridge(Some(4242));
+        api.fail
+            .lock()
+            .unwrap()
+            .insert("editMessageText".into(), "message is not modified".into());
+        let v = b.answer_message(&msg("m1", "edit")).await;
+        assert_eq!(
+            v["ok"],
+            json!(true),
+            "the phone already shows the text: {v}"
+        );
+        let calls = api.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "one attempt, then done: {calls:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_never_reaches_the_bot_api() {
+        let (api, b) = bridge(Some(4242));
+        let long = "x".repeat(MAX_TEXT + 1);
+        let m = |id: &str,
+                 op: &str,
+                 text: Option<&str>,
+                 reply_to: Option<i64>,
+                 message_id: Option<i64>| {
+            Upstream::TgMessage {
+                id: json!(id),
+                op: op.into(),
+                text: text.map(str::to_owned),
+                reply_to,
+                silent: false,
+                message_id,
+            }
+        };
+        for (label, up) in [
+            ("unknown op", m("r1", "frobnicate", None, None, None)),
+            ("empty text", m("r2", "send", Some("  "), None, None)),
+            ("no text", m("r3", "send", None, None, None)),
+            (
+                "send over the limit",
+                m("r4", "send", Some(long.as_str()), None, None),
+            ),
+            ("reply to no message", m("r5", "send", None, Some(0), None)),
+            ("edit without a number", m("r6", "edit", None, None, None)),
+            (
+                "edit over the limit",
+                m("r7", "edit", Some(long.as_str()), None, None),
+            ),
+            ("pin without a number", m("r8", "pin", None, None, None)),
+            (
+                "unpin with a bad number",
+                m("r9", "unpin", None, None, Some(0)),
+            ),
+            (
+                "delete without a number",
+                m("r10", "delete", None, None, None),
+            ),
+            (
+                "delete with a bad number",
+                m("r11", "delete", None, None, Some(-1)),
+            ),
+        ] {
+            let v = b.answer_message(&up).await;
+            assert_eq!(v["type"], "tg_message_result", "{label}: {v}");
+            assert_eq!(v["ok"], json!(false), "{label}: {v}");
+            assert!(
+                v["error"].as_str().is_some_and(|e| !e.is_empty()),
+                "{label}: {v}"
+            );
+        }
+        assert!(
+            api.calls.lock().unwrap().is_empty(),
+            "no refusal reached the Bot API"
+        );
+
+        // No linked account: no chat for any op, and nothing goes out.
+        let (api, b) = bridge_on(
+            &TelegramConfig {
+                allowed: vec![],
+                ..cfg()
+            },
+            None,
+        );
+        let v = b.answer_message(&msg("r12", "send")).await;
+        assert_eq!(v["ok"], json!(false), "{v}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("no linked Telegram account"),
+            "{v}"
+        );
+        assert!(api.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_message_ask_reaches_the_persons_bridge_or_says_why() {
+        let (api, b) = bridge(Some(4242));
+        // A bot with one bridge answers for that bridge's person.
+        let tel = Telegram::single(b.clone());
+        let v = tel.answer_message(0, &msg("m1", "send")).await;
+        assert_eq!(v["ok"], json!(true), "{v}");
+        assert_eq!(api.calls.lock().unwrap().len(), 1);
+        // Another person has no bridge: answered with why, not with a wait.
+        let v = tel.answer_message(99, &msg("m2", "send")).await;
+        assert_eq!(v["type"], "tg_message_result");
+        assert_eq!(v["ok"], json!(false), "{v}");
+        assert_eq!(
+            api.calls.lock().unwrap().len(),
+            1,
+            "the unlinked person's message was not sent"
+        );
     }
 }

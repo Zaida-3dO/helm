@@ -32,6 +32,8 @@
 //! | hub → Helm | `tg_group_result` | `id`, `ok`, and for a send `messageId`; or `ok` false with `error` (a plain sentence, or the Bot API's own words) |
 //! | Helm → hub | `tg_file` | `id` (answered back on the result), `personId`, `kind` (`photo`, `video` or `document`), `name` (the file's name for Telegram's UI; the hub keeps only a basename of up to 200 characters), `mediaType` (MIME, or empty), `data` (the file itself in base64, at most 50 MiB once decoded), `caption` (may be empty; the hub cuts it to the Bot API's caption length): put one file on that person's phone. Answered with `telegram_file_result`. Only this frame type may pass [`MAX_FRAME`]; its ceiling is [`MAX_FILE_FRAME`] |
 //! | hub → Helm | `telegram_file_result` | `id`, `ok`; or `ok` false with `error` (a plain sentence, never the bot token) |
+//! | Helm → hub | `tg_message` | `id` (answered back on the result), `personId` (optional), `op`: `send` (`text` 1-4000 characters, optional `replyTo` message number, `silent`), `edit` (`messageId`, `text`), `pin` (`messageId`; pinned silently), `unpin` (optional `messageId`; none is the most recent pin), `delete` (`messageId`): send, edit, pin, unpin or delete one message in that person's private chat. Only honoured for a PC that acts for the person; announced as the `tg_message` welcome feature. Answered with `tg_message_result` |
+//! | hub → Helm | `tg_message_result` | `id`, `ok`, and for a send `messageId`; or `ok` false with `error` (a plain sentence, or the Bot API's own words, never the token) |
 //! | Helm → hub | `telegram_status` | `text`, `personId` (optional): the one live status message, edited in place |
 //! | Helm → hub | `telegram_final` | `text`, `personId` (optional): the turn's answer, sent as a new message |
 //! | Helm → hub | `telegram_notify` | `text`, `personId` (optional): a message Helm starts (an alert), sent as a new message; the live status is left alone |
@@ -283,6 +285,21 @@ pub enum Upstream {
         media_type: String,
         caption: String,
         data: String,
+    },
+    /// A profile asks the bot to send, edit, pin, unpin or delete one message in a private
+    /// chat: `op` is `send` (`text`, optional `reply_to` and `silent`), `edit` (`text` and
+    /// `message_id`), `pin` or `delete` (`message_id`) or `unpin` (optional `message_id`;
+    /// none is the most recent pin). Answered by `telegram.rs` down the line that asked,
+    /// with `tg_message_result`; whose phone it is comes from the frame's `personId`,
+    /// checked by `lines.rs` like every other person-named frame. A `replyTo` or
+    /// `messageId` that is not a whole number arrives as 0, which is refused.
+    TgMessage {
+        id: Value,
+        op: String,
+        text: Option<String>,
+        reply_to: Option<i64>,
+        silent: bool,
+        message_id: Option<i64>,
     },
     DevPush {
         to: String,
@@ -556,12 +573,14 @@ pub struct Line {
 
 type StateHook = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
 
-/// The features this line announces on welcome: the index's own, plus `html` when the hub
-/// renders Telegram text as HTML (a bot is configured and `HUB_TELEGRAM_FORMAT` is `html`).
-/// `crate::index::FEATURES` itself is left alone: the index answers with it too, and `html` is
-/// not an index feature.
+/// The features this line announces on welcome: the index's own, `tg_message` (every hub takes
+/// the frame; one without a bot answers it with why), and `html` when the hub renders Telegram
+/// text as HTML (a bot is configured and `HUB_TELEGRAM_FORMAT` is `html`).
+/// `crate::index::FEATURES` itself is left alone: the index answers with it too, and neither
+/// `html` nor `tg_message` is an index feature.
 pub fn welcome_features(html: bool) -> Vec<&'static str> {
     let mut features = crate::index::FEATURES.to_vec();
+    features.push("tg_message");
     if html {
         features.push("html");
     }
@@ -1296,6 +1315,32 @@ impl Line {
                 }
                 _ => false,
             },
+            // A send, edit, pin, unpin or delete on a private chat. Anything with an id is
+            // passed on, so a bad op or a missing message number is answered with why rather
+            // than left to time out; what the Bot API's own arguments must be is checked
+            // there. A frame with no id is dropped: there is nothing to answer it on.
+            Some("tg_message") => match v.get("id") {
+                Some(id) if id.is_string() || id.is_number() => {
+                    let num = |k: &str| match v.get(k) {
+                        None | Some(Value::Null) => None,
+                        Some(n) => Some(n.as_i64().unwrap_or(0)),
+                    };
+                    self.upstream
+                        .send((
+                            claimed,
+                            Upstream::TgMessage {
+                                id: id.clone(),
+                                op: s("op").unwrap_or_default(),
+                                text: s("text"),
+                                reply_to: num("replyTo"),
+                                silent: v.get("silent").and_then(Value::as_bool).unwrap_or(false),
+                                message_id: num("messageId"),
+                            },
+                        ))
+                        .is_ok()
+                }
+                _ => false,
+            },
             Some("dev") => match (v.get("id"), s("to"), s("op")) {
                 (Some(id), Some(to), Some(op)) if id.is_string() || id.is_number() => {
                     let args = match v.get("args") {
@@ -1719,6 +1764,72 @@ mod tests {
         }
         assert!(!line.receive(gen, r#"{"type":"tg_group","op":"send"}"#));
         assert!(up.try_recv().is_err(), "nothing malformed went upstream");
+        // The message frames: every op comes up named with its person and with its parts; a bad
+        // op or a malformed message number still comes up so it can be answered with why.
+        let long = "x".repeat(4001);
+        for (frame, who, want) in [
+            (
+                json!({"type": "tg_message", "id": "m1", "personId": "7", "op": "send",
+                       "text": "hi", "replyTo": 12, "silent": true}),
+                Some("7"),
+                ("send", Some("hi"), Some(12), true, None),
+            ),
+            (
+                json!({"type": "tg_message", "id": 5, "op": "edit", "messageId": 12,
+                       "text": "ho"}),
+                None,
+                ("edit", Some("ho"), None, false, Some(12)),
+            ),
+            (
+                json!({"type": "tg_message", "id": "m3", "op": "pin", "messageId": 12}),
+                None,
+                ("pin", None, None, false, Some(12)),
+            ),
+            (
+                json!({"type": "tg_message", "id": "m4", "op": "unpin"}),
+                None,
+                ("unpin", None, None, false, None),
+            ),
+            (
+                json!({"type": "tg_message", "id": "m5", "op": "delete", "messageId": 12}),
+                None,
+                ("delete", None, None, false, Some(12)),
+            ),
+            (
+                json!({"type": "tg_message", "id": "m6", "op": "frobnicate"}),
+                None,
+                ("frobnicate", None, None, false, None),
+            ),
+            (
+                json!({"type": "tg_message", "id": "m7", "op": "edit",
+                       "messageId": "twelve", "text": long.as_str()}),
+                None,
+                ("edit", Some(long.as_str()), None, false, Some(0)),
+            ),
+        ] {
+            assert!(line.receive(gen, &frame.to_string()), "{frame}");
+            let (claimed, got) = up.try_recv().unwrap();
+            assert_eq!(claimed.as_deref(), who, "{frame}");
+            let Upstream::TgMessage {
+                id,
+                op,
+                text,
+                reply_to,
+                silent,
+                message_id,
+            } = got
+            else {
+                panic!("{frame} came up as {got:?}");
+            };
+            assert_eq!(id, frame["id"]);
+            assert_eq!(
+                (op.as_str(), text.as_deref(), reply_to, silent, message_id),
+                want,
+                "{frame}"
+            );
+        }
+        // A frame with no id is dropped: there is nothing to answer it on.
+        assert!(!line.receive(gen, r#"{"type":"tg_message","op":"send","text":"hi"}"#));
     }
 
     #[tokio::test]

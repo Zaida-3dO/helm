@@ -335,6 +335,13 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
 - Helm can also speak first (`telegram_notify`: a chat telling the user its work is finished, or
   an alert while the user is away). That arrives as a new message too, and leaves a live status
   message where it is.
+- **A message on request.** A PC can ask the hub to send, edit, pin, unpin or delete one message in
+  the user's private chat (`tg_message`) and is answered with `tg_message_result` on the line that
+  asked: for a send, the number the Bot API gave the message; otherwise a plain sentence saying
+  why nothing went, or the Bot API's own words with the token taken out. Only a PC that acts for
+  that user may ask, and the hub announces the feature on welcome, so an older Helm never waits on
+  an answer that cannot come. An edit the Bot API answers "message is not modified" counts as
+  done: the phone already shows the text.
 - **Files.** Every message that carries a file is fetched with `getFile` and goes down the line
   as one `telegram` frame with the file attached: a document of any type, a photo, a video, an
   animation, a video note, an audio file or a voice note. Pictures Helm shows (still PNG, JPEG and

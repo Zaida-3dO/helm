@@ -391,6 +391,41 @@ impl Lines {
                             own_line.send(&crate::telegram::no_bot_answer(&up));
                         }
                     },
+                    // A profile asking the bot to send, edit, pin, unpin or delete a message
+                    // in a private chat. Answered on the line that asked, on a task of its
+                    // own: it waits for the Bot API. Whose phone is checked before the bridge
+                    // sees it, exactly as for a file ask: an unnamed ask goes to this machine's
+                    // own person, and one naming someone else only lands if this machine may
+                    // act for them.
+                    up @ Upstream::TgMessage { .. } => match lines.telegram() {
+                        Some(bot) => {
+                            let target = match &claimed {
+                                None => person_id,
+                                Some(p) => match p.trim().parse::<i64>() {
+                                    Ok(pid) if lines.may_act_as(client_id, pid) => pid,
+                                    _ => {
+                                        // The named person is machine-controlled text of any
+                                        // length; the log line keeps a bounded copy.
+                                        let shown: String = p.chars().take(60).collect();
+                                        eprintln!(
+                                            "relay: refused a message ask from {machine} naming person {shown:?}"
+                                        );
+                                        own_line
+                                            .send(&crate::telegram::message_not_yours_answer(&up));
+                                        continue;
+                                    }
+                                },
+                            };
+                            let line = own_line.clone();
+                            tokio::spawn(async move {
+                                let frame = bot.answer_message(target, &up).await;
+                                line.send(&frame);
+                            });
+                        }
+                        None => {
+                            own_line.send(&crate::telegram::no_bot_answer(&up));
+                        }
+                    },
                     Upstream::Dev {
                         id,
                         to,
@@ -1010,6 +1045,31 @@ mod tests {
         Arc::new(Mutex::new(r))
     }
 
+    /// A Bot API that answers every call as fine: a test that only needs a bot bound, never a
+    /// call made, uses this.
+    struct SilentApi;
+
+    impl crate::telegram::TelegramApi for SilentApi {
+        fn call<'a>(&'a self, _method: &'a str, _body: Value) -> crate::telegram::ApiFuture<'a> {
+            Box::pin(async { Ok(json!({ "message_id": 1 })) })
+        }
+    }
+
+    /// A bot with one bridge, bound to `lines`, so a Telegram ask reaches the person check.
+    fn bound_bot(lines: &Lines) -> Arc<crate::telegram::Telegram> {
+        let bridge = Arc::new(crate::telegram::Bridge::new(
+            Arc::new(SilentApi),
+            Arc::new(Line::new().0),
+            &crate::telegram::TelegramConfig {
+                allowed: vec![1],
+                ..Default::default()
+            },
+        ));
+        let bot = Arc::new(crate::telegram::Telegram::single(bridge));
+        lines.bind_telegram(&bot);
+        bot
+    }
+
     #[tokio::test]
     async fn lines_coexist_replace_per_client_and_route_by_person_and_activity() {
         let registry = registry();
@@ -1131,6 +1191,10 @@ mod tests {
         };
         let (lines, mut up) = Lines::new(registry.clone());
         let lines = Arc::new(lines);
+        // A bot is bound so the message ask at the end reaches the person check, not the
+        // no-bot answer; its bridge speaks for person 0, which is fine: the ask below is
+        // refused before any bridge is looked for.
+        let _bot = bound_bot(&lines);
         let dline = lines.line_for(&cl(desk, bea, "Bea", "desk"));
         let lline = lines.line_for(&cl(laptop, kim, "Kim", "laptop"));
         let (tx_d, mut rx_d) = mpsc::unbounded_channel();
@@ -1506,6 +1570,27 @@ mod tests {
             (refused["id"].as_str(), refused["ok"].as_bool()),
             (Some("rp3"), Some(false)),
             "the refusal was answered with {refused}"
+        );
+        // A message ask naming a person this PC may not act for is answered at once, not
+        // left to time out, and nothing is sent.
+        assert!(lline.receive(
+            gl,
+            &json!({"type": "tg_message", "id": "tm1", "personId": "404", "op": "send",
+                    "text": "hi", "silent": false})
+            .to_string()
+        ));
+        let msg_refused = wait_frames(&mut rx_l2, "tg_message_result").await.remove(0);
+        assert_eq!(
+            (msg_refused["id"].as_str(), msg_refused["ok"].as_bool()),
+            (Some("tm1"), Some(false)),
+            "the message refusal was answered with {msg_refused}"
+        );
+        assert!(
+            msg_refused["error"]
+                .as_str()
+                .unwrap()
+                .contains("may not send or change messages"),
+            "{msg_refused}"
         );
         // No PC acts for a stranger, however it is named.
         assert!(lines.route_for(404, Channel::Telegram).is_none());
