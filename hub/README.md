@@ -89,17 +89,17 @@ is read on every request, so a revoke takes effect at once.
 | `memory:rw` | the memory tools |
 | `relay` | `/relay`: this machine's own line |
 | `app` | the Helm tools forwarded down the caller's own person's lines (below) |
-| `peer` | the household questions a machine's line may ask (below) |
+| `peer` | the household questions a machine's line may ask, and the household library (below) |
 | `telegram` | `POST /telegram/update` only: a forwarder for a shared bot (below). It stands alone |
-| `voice` | `/voice/*` only: a phone's voice line (below). It stands alone |
+| `voice` | `/voice/*` and the library's phone side (status, album list, upload): a phone's voice line (below). It stands alone |
 | `speaker` | `/speaker/*` only: a room speaker's line (below). It stands alone |
 | `remote` | `POST /remote/api/call` only: the Remote page's calls (below). It stands alone |
 
 A paired machine gets `memory:rw,relay,app,peer`. `/mcp` needs a memory or `app` scope, `/relay`
 needs `relay`, and a token with neither cannot reach what it has no scope for. A `voice` token
-reaches nothing but `/voice/*`, a `speaker` token nothing but `/speaker/*`, and a `remote` token
-nothing but the Remote page's call: `/mcp`, `/relay`, `/telegram/update` and the other scopes'
-routes answer them with 403. A new kind of
+reaches nothing but `/voice/*` and the library's phone routes, a `speaker` token nothing but
+`/speaker/*`, and a `remote` token nothing but the Remote page's call: `/mcp`, `/relay`,
+`/telegram/update` and the other scopes' routes answer them with 403. A new kind of
 caller is a new scope in `src/auth.rs` that its route checks with `Client::has`.
 
 Tokens are held only as SHA-256 digests and compared in constant time. `GET /health` is the one
@@ -643,6 +643,50 @@ voice frames.
 ignores the voice frames and never acknowledges a turn. Put the `voice` token in the phone's
 settings, never in the repo or the chat.
 
+## The library
+
+The household library is where a phone shares photos and files and every machine reads them. An
+upload arrives as a stream and is never held whole in memory; the hub keeps the bytes beside its
+database and the machines follow a changes feed. It is on by default; `HUB_LIBRARY=off` switches
+it away, and then every library route answers 404.
+
+| Route | Scope | |
+|---|---|---|
+| `GET /library/status` | voice, peer | the version, the limits and how much is stored |
+| `GET /library/albums` | voice, peer | the albums in view by default, each with its count |
+| `POST /library/albums` | peer | `{name, scope?}` makes an album |
+| `PATCH /library/albums/{id}` | peer | rename or rescope one |
+| `DELETE /library/albums/{id}` | peer | take an album out; its items stay |
+| `POST /library/upload` | voice, peer | one file, raw, described by an `X-Library-Meta` header |
+| `GET /library/changes?since=&limit=` | peer | everything that changed since a number, in order |
+| `GET /library/items/{id}/original` | peer | the file as it was shared |
+| `GET /library/items/{id}/preview` | peer | the picture a machine draws as a thumbnail |
+| `GET /library/items/{id}/readable` | peer | a copy every machine can open |
+| `PATCH /library/items/{id}` | peer | `{caption?, scope?, albums?: {add?, remove?}}` |
+| `DELETE /library/items/{id}` | peer | take an item out; it can come back for 7 days |
+| `POST /library/items/{id}/restore` | peer | bring a deleted item back |
+
+A phone (a `voice` token) reaches the status, the album list and an upload; everything else needs
+a `peer` token, which a paired machine gets. An upload describes itself with a base64url JSON
+`X-Library-Meta` header (`clientId`, `part` — `original`, `preview` or `readable` — `name`, and
+optionally `caption`, `album`, `albumName`, `scope`, `takenAt`, `sourceChat`, `sourceLabel`) and
+sends the file as the raw body with a `Content-Length`. The same `clientId` with the same bytes
+comes back as it is; with different bytes it is a conflict. The hub holds four uploads at once (a
+fifth is told 429); a part has its own limit (an original 100 MB by default, a preview 1 MB, a
+readable copy 40 MB) and the whole library a quota (20 GB by default; 507 when full). A preview
+must be a picture the hub can draw (JPEG, PNG or WebP). The blob routes answer with the file's
+hash as the `ETag` and honour a single open-ended `Range`.
+
+Every machine's line hears `{"type": "lib_changed", "seq": n}` when something changes, and follows
+up with `GET /library/changes`. The built-in album ("Sent from mobile") takes what a phone shares
+without naming an album; items that sit there past `HUB_LIBRARY_INBOX_DAYS` are taken out by an
+hourly sweep, deleted items are purged after 7 days, and blobs no row references any more are
+removed. The sweep and every piece of database and file work run on the blocking pool.
+
+Environment: `HUB_LIBRARY` (on or off), `HUB_LIBRARY_MAX_ITEM_MB` (1 to 1024, default 100),
+`HUB_LIBRARY_MAX_GB` (1 to 4096, default 20), `HUB_LIBRARY_INBOX_DAYS` (0 to 3650, default 30; 0
+means never).
+
 ## The speaker line
 
 A room speaker — a Home Assistant voice satellite — reaches a person's Helm the way a phone's
@@ -893,4 +937,5 @@ transcribed 16 MiB, attachments held for a reply 6 MiB and the voice outbox's at
 one relay frame of up to 4 MiB per line. With everything full at once that is about 320 MB, so
 `compose.snippet.yml` gives the container 512 MB (`mem_limit: 512m`). A hub that never receives
 Telegram files stays far below that; a smaller limit only risks the container being restarted when
-the queues fill.
+the queues fill. A library upload is streamed to disk and never held in memory, so it adds nothing
+to this peak.

@@ -36,7 +36,7 @@ services:
       # - HUB_WAKE_BROADCAST=<lan-broadcast-address> # for udp; e.g. the LAN's .255 address
       # - HUB_WATCHDOG_SECS=180 # exit (and so restart) when hung this long; 0 turns it off
     volumes:
-      - ./helm-hub/data:/data # hub.db (SQLite, WAL)
+      - ./helm-hub/data:/data # hub.db (SQLite, WAL) and library/ (the household library's blobs)
       - /path/to/memory-folder:/mnt/memory:ro # source for `helm-hub import`
     ports:
       - "<host-port>:8000" # LAN and VPN only; never behind a public proxy
