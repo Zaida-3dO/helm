@@ -9,6 +9,10 @@
 //! to? A turn counts as unfinished when it has no closing reply at all (the turn's last step was
 //! a tool, or its text is blank). A child that wrote its parent a message after the message it
 //! last received is reporting, whatever its last words were.
+//!
+//! It also answers the question about a local model's turn that ended with a tool call written
+//! out as text ([`wrote_tool_call_as_text`]): the model meant to call a tool, the call never ran,
+//! and the chat sits idle with markup for a reply.
 
 use rusqlite::{OptionalExtension, Transaction};
 
@@ -90,6 +94,70 @@ pub fn turn_why(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Option<Unf
         Some((role, text)) if role == "assistant" && !text.trim().is_empty() => None,
         _ => Some(Unfinished::NoReport),
     })
+}
+
+/// Whether a reply is a tool call written out as text: it starts (after any blank space) with
+/// `<tool_call>` or `<function=`, or is mostly such markup. A reply that explains the format
+/// around a code fence is not one, and neither is prose that quotes a tag.
+pub fn is_tool_call_markup(text: &str) -> bool {
+    const OPENERS: [(&str, &str); 2] = [
+        ("<tool_call>", "</tool_call>"),
+        ("<function=", "</function>"),
+    ];
+    let text = text.trim();
+    if OPENERS.iter().any(|(open, _)| text.starts_with(open)) {
+        return true;
+    }
+    if text.is_empty() || text.contains("```") {
+        return false;
+    }
+    // The bytes the markup blocks take up: from each opener to its closer, blocks inside one
+    // another counted once. An opener whose closer never came counts as the tag alone.
+    let mut markup = 0;
+    let mut at = 0;
+    while let Some((start, (open, close))) = OPENERS
+        .iter()
+        .filter_map(|o| text[at..].find(o.0).map(|i| (at + i, *o)))
+        .min_by_key(|(i, _)| *i)
+    {
+        let end = text[start..]
+            .find(close)
+            .map_or(start + open.len(), |i| start + i + close.len());
+        markup += end - start;
+        at = end;
+    }
+    markup * 5 >= text.len() * 4
+}
+
+/// Whether the chat's just-ended turn closed with a reply that is a tool call written as text:
+/// the newest step is an assistant message that ran no tool and reads as such markup
+/// ([`is_tool_call_markup`]).
+pub fn wrote_tool_call_as_text(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<bool> {
+    let run_start = run_start(tx, chat)?;
+    let last: Option<(String, String, bool)> = tx
+        .query_row(
+            "SELECT role, text, COALESCE(json_array_length(details, '$.tools'), 0) > 0
+             FROM messages
+             WHERE chat_id = ?1 AND active = 1 AND timestamp >= ?2
+               AND role NOT IN ('user', 'context')
+             ORDER BY id DESC LIMIT 1",
+            rusqlite::params![chat, run_start],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(last.is_some_and(|(role, text, ran_tool)| {
+        role == "assistant" && !ran_tool && is_tool_call_markup(&text)
+    }))
+}
+
+/// The line a local chat is sent once when its turn ended with a tool call written as text.
+pub const TOOL_CALL_NUDGE: &str = "Helm noticed that your last reply was a tool call written out as text, so nothing ran. Make the call itself instead of writing it in your reply, then carry on with the task.";
+
+/// The note the parent gets when its child's tool calls kept coming out as text.
+pub fn tool_call_note(title: &str) -> String {
+    format!(
+        "Helm noticed: your subchat \"{title}\" is on a local model whose tool calls came out as          text, twice in a row, so the work did not run. It is idle now. Read it, then send it a          message to carry on, switch its model, or take the work back."
+    )
 }
 
 /// The start of the chat's latest run, 0 when it has never had one.
@@ -280,6 +348,76 @@ mod tests {
                 db.snapshot(|tx| turn_why(tx, "solo")).unwrap(),
                 want_why,
                 "{label}"
+            );
+        }
+    }
+
+    /// Which replies read as a tool call written out as text, and which turns count.
+    #[test]
+    fn a_tool_call_written_as_text_is_told_from_one_that_ran_or_one_explained() {
+        // (reply text, want)
+        let replies = [
+            ("<tool_call>
+<function=Bash>
+<parameter=command>
+ls
+</parameter>
+</function>
+</tool_call>", true),
+            ("  
+<function=Read>
+<parameter=file_path>
+a.rs
+</parameter>", true),
+            // Mostly markup, a short lead-in before it.
+            ("Checking.
+<tool_call>{\"name\": \"Bash\", \"arguments\": {\"command\": \"ls -la src\"}}</tool_call>", true),
+            // Explaining the format, with a fence: left alone.
+            ("A call looks like this:
+```
+<tool_call>{}</tool_call>
+```
+Put it in the reply.", false),
+            // Prose that quotes a tag: left alone.
+            ("The model printed a <tool_call> tag in its answer, and the long explanation that follows is about why the template does that and how to change it.", false),
+            ("Done: all twelve tests pass.", false),
+            ("", false),
+        ];
+        for (text, want) in replies {
+            assert_eq!(is_tool_call_markup(text), want, "{text}");
+        }
+        // (role, details, text, want): a reply that ran a tool is not one.
+        let turns = [
+            ("assistant", "{}", "<tool_call>{}</tool_call>", true),
+            (
+                "assistant",
+                "{\"tools\": [{\"id\": \"t\"}]}",
+                "<tool_call>{}</tool_call>",
+                false,
+            ),
+            ("toolResult", "{}", "<tool_call>{}</tool_call>", false),
+            ("assistant", "{}", "All done.", false),
+        ];
+        for (role, details, text, want) in turns {
+            let (_d, db) = crate::schema::tests::temp_db();
+            db.write(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO projects (id, name, created_at) VALUES ('p', 'P', 1);
+                     INSERT INTO chats (id, project_id, title, status, created_at, updated_at)
+                     VALUES ('c', 'p', 'C', 'idle', 1, 1);
+                     INSERT INTO runs (id, chat_id, status, started_at) VALUES ('r', 'c', 'complete', 100);",
+                )?;
+                tx.execute(
+                    "INSERT INTO messages (chat_id, source_key, role, text, details, timestamp)
+                     VALUES ('c', 'm1', ?1, ?2, ?3, 200)",
+                    rusqlite::params![role, text, details],
+                )
+            })
+            .unwrap();
+            assert_eq!(
+                db.snapshot(|tx| wrote_tool_call_as_text(tx, "c")).unwrap(),
+                want,
+                "{role} {details} {text}"
             );
         }
     }

@@ -271,6 +271,13 @@ struct Actor {
     /// When those notes reached the parent in the last hour: a child that never reports costs
     /// its parent at most [`UNREPORTED_NOTES_PER_HOUR`] turns an hour, however often it is nudged.
     unreported_at: Vec<Instant>,
+    /// A local model's turn ended with a tool call written as text and the chat was sent the
+    /// nudge ([`Self::markup_nudge`] is that message): a second such turn in a row raises the
+    /// flag instead. Cleared by a turn that ends well, by the flag, and by any other message
+    /// opening a turn.
+    markup_nudged: bool,
+    /// The submission id of the nudge sent for [`Self::markup_nudged`].
+    markup_nudge: Option<String>,
     /// The open turn has produced something: an assistant message began or a tool call started.
     /// A turn that has acted is never opened again by a provider switch (its side effects would
     /// repeat); the change waits for the next idle point instead.
@@ -494,6 +501,8 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         silent_noted_at: None,
         unreported_noted: false,
         unreported_at: Vec::new(),
+        markup_nudged: false,
+        markup_nudge: None,
         switch_restart: None,
         stopping: None,
         stop_ended: false,
@@ -2084,6 +2093,77 @@ impl Actor {
         );
     }
 
+    /// A local model's turn that ended with a tool call written out as text did nothing: the
+    /// chat is sent one line to make the call itself. A second such turn right after it means
+    /// the model cannot, so the chat is flagged for the person ("the local model's tool calls
+    /// failed") and the parent, if any, is told. Only a chat that is idle, not archived, and
+    /// runs on a local model is looked at; a turn that ends any other way clears the count.
+    fn check_tool_call_text(&mut self) {
+        if self.archived || self.retiring || !self.is_local_chat() {
+            return;
+        }
+        let id = self.chat_id.clone();
+        let wrote = self
+            .sh
+            .db
+            .snapshot(|tx| crate::childnote::wrote_tool_call_as_text(tx, &id))
+            .unwrap_or(false);
+        if !wrote {
+            self.markup_nudged = false;
+            return;
+        }
+        if !self.markup_nudged {
+            self.markup_nudged = true;
+            let sid = uuid::Uuid::new_v4().to_string();
+            self.markup_nudge = Some(sid.clone());
+            let sh = self.sh.clone();
+            self.sh.handle.spawn(async move {
+                let rt = crate::runtime::ChatRuntime { sh };
+                let sent = crate::submit::host_send(
+                    &rt,
+                    crate::submit::HostSend {
+                        chat_id: &id,
+                        submission_id: &sid,
+                        text: crate::childnote::TOOL_CALL_NUDGE,
+                        origin: crate::types::SubmissionOrigin::App,
+                        page: None,
+                        kind: Some(crate::types::MessageKind::Nudge),
+                        wait: None,
+                    },
+                );
+                if let Err(e) = sent {
+                    log::debug!("tool call nudge not sent to {id}: {}", e.message);
+                }
+            });
+            return;
+        }
+        self.markup_nudged = false;
+        let filed = self.write(|t| {
+            crate::flags::file(
+                t,
+                &id,
+                "The local model's tool calls failed: it wrote them out as text again after being asked not to.",
+                "Tool calls came out as text twice in a row, so nothing ran.",
+                "normal",
+                now(),
+            )
+        });
+        if filed
+            .flatten()
+            .is_some_and(|f| f != crate::flags::Filed::Duplicate)
+        {
+            crate::attention::publish(&self.sh);
+        }
+        let Some(chat) = self.chat() else { return };
+        if let Some(parent) = chat.parent_chat_id.clone() {
+            self.send_note_to_parent(
+                parent,
+                crate::childnote::tool_call_note(&chat.title),
+                "failed-tool-calls",
+            );
+        }
+    }
+
     /// Send `text` into the parent as the app, off the actor's task. A refusal is logged only.
     fn send_note_to_parent(&self, parent: String, text: String, what: &'static str) {
         let sh = self.sh.clone();
@@ -2855,6 +2935,9 @@ impl Actor {
             self.turn_opened_by = Some(sid.to_owned());
             self.turn_acted = false;
             self.unreported_noted = false;
+            if self.markup_nudge.as_deref() != Some(sid) {
+                self.markup_nudged = false;
+            }
             self.sample_tree_base();
         }
         let row = if !busy {
@@ -5220,6 +5303,7 @@ impl Actor {
                         self.complete_turn();
                         if outcome == "complete" {
                             self.notify_parent_unreported();
+                            self.check_tool_call_text();
                         }
                     }
                 }

@@ -4289,6 +4289,117 @@ async fn a_child_that_ends_its_turn_unfinished_tells_its_parent_once_per_spell()
     h.until("a second note", |h| notes(h).len() == 2).await;
 }
 
+/// A local model that writes its tool call out as text in its reply does nothing: the chat is
+/// sent one line to make the call itself, and a second such turn right after raises the flag and
+/// tells the parent. A reply that explains the format, and a turn on a Claude model, are left
+/// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_turn_that_writes_its_tool_call_as_text_is_nudged_once_then_flagged() {
+    const MARKUP: &str = "<tool_call>
+<function=Bash>
+<parameter=command>
+ls
+</parameter>
+</function>
+</tool_call>";
+    let mut h = harness();
+    h.rt.set_local_models(Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        routine: Mutex::new(None),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    }));
+    let parent = h.create().await;
+    let chat = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": &chat, "model": "local/ollama/qwen3:8b"}),
+    )
+    .await
+    .unwrap();
+    h.db.write(|tx| {
+        tx.execute(
+            "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
+            [&parent, &chat],
+        )
+    })
+    .unwrap();
+    let nudges = |h: &H| {
+        h.col(&format!(
+            "SELECT COUNT(*) FROM submissions WHERE chat_id = '{chat}'              AND text LIKE '%tool call written out as text%'"
+        ))
+    };
+    let flags = |h: &H| {
+        h.col(&format!(
+            "SELECT question FROM chat_flags WHERE chat_id = '{chat}'"
+        ))
+    };
+    let notes = |h: &H| {
+        h.col(&format!(
+            "SELECT COUNT(*) FROM submissions WHERE chat_id = '{parent}'              AND text LIKE 'Helm noticed:%tool calls came out as text%'"
+        ))
+    };
+    h.send(&chat, "list the files", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let turn = |w: FakeWorker, mid: &'static str, text: &'static str| async move {
+        w.emit(json!({"type": "agent_start"})).await;
+        w.emit(json!({"type": "message_start", "message": {"id": mid, "role": "assistant", "content": []}}))
+            .await;
+        w.emit(json!({"type": "message_end", "message": {"id": mid, "role": "assistant", "content": [{"type": "text", "text": text}], "status": "complete"}}))
+            .await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        w
+    };
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    let mut w = turn(w, "m1", MARKUP).await;
+    // One nudge goes out, as the next prompt; the chat is not flagged yet.
+    let p = w.expect("prompt").await;
+    assert!(
+        p["text"]
+            .as_str()
+            .unwrap()
+            .contains("tool call written out as text"),
+        "{p}"
+    );
+    assert!(flags(&h).is_empty() && notes(&h) == ["0"]);
+    ack(&w, &p).await;
+    let mut w = turn(w, "m2", MARKUP).await;
+    // Markup again right after the nudge: the flag and the note to the parent, and no third try.
+    h.until("flagged", |h| flags(h).len() == 1).await;
+    assert!(
+        flags(&h)[0].contains("tool calls failed"),
+        "{:?}",
+        flags(&h)
+    );
+    h.until("the parent was told", |h| notes(h) == ["1"]).await;
+    assert!(w.no_command_for(Duration::from_millis(300)).await.is_none());
+    assert_eq!(nudges(&h), ["1"], "one nudge only");
+    // A turn that explains the format is left alone.
+    h.send(&chat, "how do I write a call?", "default").await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    let mut w = turn(
+        w,
+        "m3",
+        "Write it like this:
+```
+<tool_call>{}</tool_call>
+```
+and send it as the reply.",
+    )
+    .await;
+    h.until("idle", |h| h.status(&chat) == "idle").await;
+    assert!(w.no_command_for(Duration::from_millis(300)).await.is_none());
+    assert_eq!(nudges(&h), ["1"], "an explanation is not nudged");
+}
+
 /// A muted chat leaves the badge and every group, but keep-awake still counts it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_muted_chat_is_out_of_the_badge_but_still_busy() {
@@ -8421,11 +8532,23 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
 /// The automatic trigger, one pass over every case that leaves a chat alone: the setting off,
 /// context below it, no usage recorded, a side chat, an archived chat, a busy chat, a message
 /// on its way, a successor that has not worked on its own — and the rows that fire. The asked-again case rides the in-flight guard in the firing row: the
-/// roll over it starts is still running when its turn ends.
+/// roll over it starts is still running when its turn ends. The window rows: a local chat's line
+/// is a share of its server's window (65,536 tokens here, so 29,282), a Claude chat's 90% of its
+/// own, whatever the setting says.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
     let h = harness();
     attach_ops_host(&h);
+    h.rt.set_local_models(Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        routine: Mutex::new(None),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    }));
     let asked = |chat: &str| {
         h.col(&format!(
             "SELECT COUNT(*) FROM submissions WHERE chat_id = '{chat}' \
@@ -8488,6 +8611,34 @@ async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
         ),
         ("over the line", 100, 999, "", true),
         ("exactly at the line", 100, 100, "", true),
+        (
+            "a local chat past a share of its window",
+            300_000,
+            30_000,
+            "UPDATE chats SET provider = 'ollama', model = 'qwen3:8b' WHERE id = '{c}';",
+            true,
+        ),
+        (
+            "a local chat under a share of its window",
+            300_000,
+            29_000,
+            "UPDATE chats SET provider = 'ollama', model = 'qwen3:8b' WHERE id = '{c}';",
+            false,
+        ),
+        (
+            "a Claude chat past 90% of its window",
+            300_000,
+            190_000,
+            "",
+            true,
+        ),
+        (
+            "a Claude chat with a million-token window",
+            300_000,
+            230_000,
+            "UPDATE chats SET model = 'claude-fable-5.5[1m]' WHERE id = '{c}';",
+            false,
+        ),
         (
             "a successor that has worked",
             100,
