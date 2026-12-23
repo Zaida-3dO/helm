@@ -121,6 +121,9 @@ export interface ModelRow {
   search: string;
   /** The row is an image model: picking it makes the chat a picture chat. */
   picture?: boolean;
+  /** The model is ready on the graphics card now (a loaded local model, a running ComfyUI): the
+   * status wears a small mark so it stands out at a glance. */
+  ready?: boolean;
 }
 
 /** The ids of image models start with this; a chat on one is a picture chat. */
@@ -169,6 +172,7 @@ function localRow(m: LocalModelInfo): ModelRow {
     title: m.name,
     name: m.name,
     detail: localStatus(m),
+    ready: m.reachable && m.loaded === true,
     disabled: down,
     // A server that did not answer and that Helm cannot start: the tooltip says what to do.
     hint: down ? `${m.server} did not answer. Check that it is running, or look in Settings → Local models.` : undefined,
@@ -216,6 +220,7 @@ function imageRow(m: ImageModelInfo, loadedText: string | null, locked: boolean)
     title: m.name,
     name: m.name,
     detail: parts.join(' · '),
+    ready: !locked && m.status === 'running',
     disabled: locked,
     hint: locked ? PICTURES_NEW_CHAT_HINT : off ? 'Turn on image generation in Settings → Image generation' : undefined,
     group: 'Pictures',

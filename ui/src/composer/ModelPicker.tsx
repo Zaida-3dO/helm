@@ -255,7 +255,7 @@ function ModelEffortPicker({
         value: r.id,
         title: r.title,
         text: `${r.title} ${r.detail} ${r.search}`,
-        subtitle: r.detail || undefined,
+        subtitle: r.detail ? <span className={`model-picker-status${r.ready ? ' ready' : ''}`}>{r.detail}</span> : undefined,
         disabled: r.disabled,
         muted: !!r.opensSettings,
         group: r.group,

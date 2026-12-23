@@ -357,6 +357,22 @@
 .model-picker-line .ui-icon {
   color: var(--secondary);
 }
+/* A row's one status; a model ready on the card now gets a small accent dot before it. */
+.model-picker-status.ready::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+}
+@media (forced-colors: active) {
+  .model-picker-status.ready::before {
+    background: Highlight;
+  }
+}
 /* With fewer lines under it, the model list gets the room to scan. */
 .ui-picker-pop.model-picker-pop {
   max-height: min(560px, calc(100vh - 24px));
