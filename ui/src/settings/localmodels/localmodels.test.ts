@@ -50,7 +50,15 @@ test('server drafts: what is refused before asking the host, what changed, and w
     [{ draftFile: 'models/d.gguf' }, /draft model file/],
     [{ args: 'x'.repeat(1001) }, /1000/],
     [{ needGb: 0 }, /1 to 256/],
+    // Options the host refuses are named on the card, before Save.
+    [{ args: '-ngl 999 --port 9000' }, /can't hold --port/],
+    [{ args: '--host=0.0.0.0' }, /can't hold --host/],
+    [{ args: '-hf org/model' }, /can't hold -hf/],
+    [{ args: 'LLAMA_ARG_MODEL=x.gguf -ngl 9' }, /can't hold LLAMA_ARG_MODEL/],
+    [{ args: 'HF_TOKEN=abc' }, /can't hold HF_TOKEN/],
   ];
+  // Settings Helm leaves to the server pass: a thinking budget set through the environment, the GPU layers.
+  assert.equal(draftProblem({ ...llama, args: 'LLAMA_ARG_THINK_BUDGET=0 -ngl 999 -c 65536' }), null);
   for (const [patch, want] of llamaProblems) assert.match(draftProblem({ ...llama, ...patch }) ?? '', want, JSON.stringify(patch));
   // What a card says about the server, and numbers kept inside their range.
   assert.deepEqual(reachText(view()), { text: 'Not checked yet', tone: 'idle' });

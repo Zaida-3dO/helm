@@ -235,7 +235,7 @@ export function ImageGenPane() {
           </Button>
         </div>
       </SettingRow>
-      <div className="setting-desc imagegen-note">Helm attaches to a ComfyUI you start yourself, and never starts or stops it. Chats make pictures with the app_make_image tool.</div>
+      <div className="setting-desc imagegen-note">Helm attaches to a ComfyUI you start yourself, and never starts or stops it. Chats make pictures when you ask for them.</div>
       {error && (
         <div className="ui-field-error" role="alert" data-testid="imagegen-error">
           {error}

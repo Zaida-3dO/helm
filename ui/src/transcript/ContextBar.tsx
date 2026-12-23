@@ -34,8 +34,13 @@ export interface ContextBarProps {
  * button does not read as broken. */
 const WAIT_HINT = 'Available when the turn ends';
 
+/** The wait, on its own beside the buttons it is about, where it is seen with them. */
 function Hint() {
-  return <span className="muted"> {WAIT_HINT}.</span>;
+  return (
+    <span className="context-bar-wait" data-testid="context-bar-wait">
+      {WAIT_HINT}
+    </span>
+  );
 }
 
 /** With no window stated, a percent that still earns showing the line. */
@@ -53,8 +58,7 @@ export function ContextBar({ chat, rows, host, hasNewer, busy, onRollOver, onSwi
   if (tokens < CONTEXT_SHOWN_TOKENS && (pct ?? 0) < SHOWN_PCT && verdict.kind === 'small') {
     return null;
   }
-  const where = pct !== null ? ` of ${compactCount(window!)} (${Math.round(pct)}%)` : '';
-  const label = `${compactCount(tokens)} tokens of context${where}`;
+  const label = pct !== null ? `${compactCount(tokens)} of ${compactCount(window!)} tokens (${Math.round(pct)}%)` : `${compactCount(tokens)} tokens of context`;
   const title =
     `About ${tokens.toLocaleString()} tokens are in this chat's context` +
     (pct !== null
@@ -74,10 +78,10 @@ export function ContextBar({ chat, rows, host, hasNewer, busy, onRollOver, onSwi
     return (
       <div className="context-bar" data-testid="context-too-big" role="status">
         <span title={title}>
-          This chat is bigger than {mine} handles well ({compactCount(tokens)} of about{' '}
-          {compactCount(verdict.comfort)} tokens). Consider {stepUp}.
-          {busy && <Hint />}
+          This chat is bigger than {mine} handles well ({compactCount(tokens)} tokens; it works well up to about{' '}
+          {compactCount(verdict.comfort)}). Consider {stepUp}.
         </span>
+        {busy && <Hint />}
         <Button variant="primary" disabled={busy} title={busy ? WAIT_HINT : undefined} onClick={() => onSwitchModel(verdict.suggest)} data-testid="switch-model-button">
           Switch to {stepUp}
         </Button>
@@ -89,7 +93,8 @@ export function ContextBar({ chat, rows, host, hasNewer, busy, onRollOver, onSwi
   }
   return (
     <div className="context-bar" data-testid="context-bar" role="status">
-      <span title={title}>This chat is large ({label}). A fresh chat with a hand-off keeps the work moving faster.{busy && <Hint />}</span>
+      <span title={title}>This chat is large ({label}). A fresh chat with a hand-off keeps the work moving faster.</span>
+      {busy && <Hint />}
       <Button variant="secondary" disabled={busy} title={busy ? WAIT_HINT : undefined} onClick={onRollOver} data-testid="roll-over-button">
         Roll over
       </Button>

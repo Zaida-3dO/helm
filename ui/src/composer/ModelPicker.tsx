@@ -391,7 +391,7 @@ function ModelEffortPicker({
           title={working ? 'A roll over can start when the current turn ends.' : undefined}
           onClick={offerRollOver}
         >
-          {working ? 'Roll over into it when the turn ends' : 'Roll over into it'}
+          {working ? 'Roll over after this turn' : 'Roll over into it'}
         </button>
       )}
       {rollSpec && <ConfirmDialog spec={rollSpec} onClose={() => setRollSpec(null)} />}

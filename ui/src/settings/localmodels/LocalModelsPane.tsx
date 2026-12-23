@@ -14,6 +14,7 @@ import { localModelsOps, type SettingsPatch } from './api.ts';
 import {
   clampTo,
   COMPARE_OPTIONS,
+  draftIssue,
   draftProblem,
   gamesProblem,
   hide,
@@ -41,8 +42,12 @@ import {
   type ServerDraft,
   type TestResult,
   type ToolsSetup,
+  type DraftField,
 } from './model.ts';
 import './localmodels.css';
+
+/** The llama.cpp fields whose problem is said under the field itself (they show while Helm starts the server). */
+const LLAMA_FIELDS: readonly DraftField[] = ['program', 'modelFile', 'draftFile', 'args', 'needGb'];
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -58,6 +63,8 @@ export function LocalModelsPane() {
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  /** Why the host refused the last Save servers, said beside the button. */
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gamesText, setGamesText] = useState<string | null>(null);
   const [hiddenDraft, setHiddenDraft] = useState<string | null>(null);
@@ -111,10 +118,16 @@ export function LocalModelsPane() {
 
   const saveServers = () =>
     run(async () => {
-      const s = await ops.saveServers(drafts);
-      setState(s);
-      setDrafts(s.servers.map(toDraft));
-      setNote('Saved.');
+      setSaveError(null);
+      try {
+        const s = await ops.saveServers(drafts);
+        setState(s);
+        setDrafts(s.servers.map(toDraft));
+        setNote('Saved.');
+      } catch (e) {
+        // Said next to the button that was pressed, not at the foot of the pane.
+        setSaveError(errorText(e));
+      }
     });
 
   const saveSettings = (patch: SettingsPatch) =>
@@ -232,7 +245,10 @@ export function LocalModelsPane() {
           const edited = !saved || !sameDrafts([d], [saved]);
           const reach = reachText(view);
           const t = d.id ? tests[d.id] : undefined;
-          const p = draftProblem(d);
+          const issue = draftIssue(d);
+          const p = issue?.text ?? null;
+          // A llama.cpp field's problem is said under that field; the card's foot says the rest.
+          const atField = d.kind === 'llamacpp' && d.autoStart && issue !== null && LLAMA_FIELDS.includes(issue.field);
           return (
             <div className="lm-server" key={d.key} data-testid={`localmodels-server-${d.id || d.key}`} data-server-id={d.id}>
               <div className="lm-server-head">
@@ -252,7 +268,7 @@ export function LocalModelsPane() {
                     aria-label="Server address"
                     data-testid="localmodels-url"
                     spellCheck={false}
-                    placeholder="http://127.0.0.1:8080"
+                    placeholder="e.g. http://127.0.0.1:8080"
                     value={d.baseUrl}
                     onChange={(e) => patchDraft(d.key, { baseUrl: e.target.value })}
                   />
@@ -309,7 +325,7 @@ export function LocalModelsPane() {
                   )}
                 </>
               )}
-              {d.kind === 'llamacpp' && <LlamaFields d={d} patch={(p) => patchDraft(d.key, p)} />}
+              {d.kind === 'llamacpp' && <LlamaFields d={d} patch={(p) => patchDraft(d.key, p)} issue={edited ? issue : null} />}
               {(d.kind !== 'ollama' || view?.hasKey) && (
                 <div className="lm-field lm-key">
                   <span className="lm-label">Key</span>
@@ -364,7 +380,7 @@ export function LocalModelsPane() {
                   {t === 'running' ? 'Testing…' : 'Test'}
                 </Button>
               </div>
-              {p && edited && (
+              {p && edited && !atField && (
                 <div className="ui-field-error" role="alert" data-testid="localmodels-draft-problem">
                   {p}
                 </div>
@@ -392,6 +408,11 @@ export function LocalModelsPane() {
             Save servers
           </Button>
         </div>
+        {saveError && (
+          <div className="ui-field-error lm-save-error" role="alert" data-testid="localmodels-save-error">
+            {saveError}
+          </div>
+        )}
       </section>
 
       <section className="lm-section" data-testid="localmodels-names">
@@ -670,14 +691,23 @@ export function LocalModelsPane() {
 }
 
 /** A llama.cpp server's own fields. Without a program Helm only talks to whatever answers at the address; with one (and a model
- * file) it starts the server when a chat needs it and stops only the process it started. */
-function LlamaFields({ d, patch }: { d: ServerDraft; patch: (p: Partial<ServerDraft>) => void }) {
-  const text = (label: string, testId: string, field: 'model' | 'program' | 'modelFile' | 'draftFile' | 'args', placeholder: string) => (
+ * file) it starts the server when a chat needs it and stops only the process it started. A problem with one of these fields is said
+ * under that field, where the person is typing. */
+function LlamaFields({ d, patch, issue }: { d: ServerDraft; patch: (p: Partial<ServerDraft>) => void; issue: { field: DraftField; text: string } | null }) {
+  const problemAt = (field: DraftField) =>
+    issue?.field === field ? (
+      <div className="ui-field-error" role="alert" data-testid="localmodels-field-problem" data-field={field}>
+        {issue.text}
+      </div>
+    ) : null;
+  const text = (label: string, testId: string, field: 'model' | 'program' | 'modelFile' | 'draftFile' | 'args', placeholder: string, hint?: string) => (
     <div className="lm-field">
       <label>
         <span className="lm-label">{label}</span>
-        <TextInput aria-label={label} data-testid={testId} spellCheck={false} placeholder={placeholder} value={d[field]} onChange={(e) => patch({ [field]: e.target.value })} />
+        <TextInput aria-label={label} aria-invalid={issue?.field === field ? true : undefined} data-testid={testId} spellCheck={false} placeholder={placeholder} value={d[field]} onChange={(e) => patch({ [field]: e.target.value })} />
       </label>
+      {field !== 'model' && problemAt(field)}
+      {hint && <p className="lm-help">{hint}</p>}
     </div>
   );
   return (
@@ -688,33 +718,43 @@ function LlamaFields({ d, patch }: { d: ServerDraft; patch: (p: Partial<ServerDr
       </div>
       {d.autoStart && (
         <>
-          {text('Program', 'localmodels-program', 'program', 'C:\\llama.cpp\\llama-server.exe')}
-          {text('Model file', 'localmodels-model-file', 'modelFile', 'C:\\models\\model.gguf (a llama.cpp GGUF model)')}
+          {text('Program', 'localmodels-program', 'program', 'e.g. C:\\llama.cpp\\llama-server.exe')}
+          {text('Model file', 'localmodels-model-file', 'modelFile', 'e.g. C:\\models\\model.gguf (a llama.cpp GGUF model)')}
           {text('Draft model file', 'localmodels-draft-file', 'draftFile', 'Optional: a smaller GGUF model for faster answers')}
-          {text('Launch options', 'localmodels-args', 'args', LLAMA_ARGS_EXAMPLE)}
+          {text(
+            'Launch options',
+            'localmodels-args',
+            'args',
+            `e.g. ${LLAMA_ARGS_EXAMPLE}`,
+            'Options that set the model, address or key, or that download a model, are refused. Thinking is set when the server starts: for a version that does not think, add a second llama.cpp server on another port with LLAMA_ARG_THINK_BUDGET=0 at the start of its launch options. Only one of the two fits on the card at a time, so starting one stops the other.',
+          )}
           <div className="lm-field">
             <label>
               <span className="lm-label">Memory it needs</span>
-              <TextInput
-                aria-label="Memory it needs (GB)"
-                data-testid="localmodels-need"
-                inputMode="numeric"
-                placeholder="GB; empty works it out from the model file"
-                value={d.needGb == null ? '' : String(d.needGb)}
-                onChange={(e) => {
-                  const t = e.target.value.trim();
-                  const n = Number(t);
-                  patch({ needGb: t === '' || !Number.isFinite(n) ? null : Math.round(n) });
-                }}
-              />
+              <span className="lm-with-unit">
+                <TextInput
+                  aria-label="Memory it needs (GB)"
+                  aria-invalid={issue?.field === 'needGb' ? true : undefined}
+                  data-testid="localmodels-need"
+                  inputMode="numeric"
+                  placeholder="Leave empty to work it out"
+                  value={d.needGb == null ? '' : String(d.needGb)}
+                  onChange={(e) => {
+                    const t = e.target.value.trim();
+                    const n = Number(t);
+                    patch({ needGb: t === '' || !Number.isFinite(n) ? null : Math.round(n) });
+                  }}
+                />
+                <span className="lm-unit">GB</span>
+              </span>
             </label>
+            {problemAt('needGb')}
           </div>
         </>
       )}
       <p className="lm-help lm-llama-help">
         With no program, Helm only talks to the server at this address and never starts or stops it. With a program and a model file, Helm starts it when a chat needs it (freeing graphics memory first) and stops only the
-        process it started. Thinking is set when the server starts: for a version that does not think, add a second llama.cpp server on another port with LLAMA_ARG_THINK_BUDGET=0 at the start of its launch options. Only
-        one of the two fits on the card at a time, so starting one stops the other. Options that set the model, address or key, or that download a model, are refused.
+        process it started.
       </p>
     </>
   );

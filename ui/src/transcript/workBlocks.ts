@@ -84,6 +84,8 @@ export type Item =
       /** What the group holds, counted for its label. */
       tools: number;
       thoughts: number;
+      /** A local chat's working notes folded into the group: written text, not thinking. */
+      notes: number;
       messages: number;
       /** The reader has opened this group, so its rows follow the header. */
       open: boolean;
@@ -111,11 +113,13 @@ export function revealKey(turnKey: string): string {
 }
 
 /** The group header's words: what it holds, how long it took, and (live) what it is doing now. */
-export function foldLabel(g: { tools: number; thoughts: number; messages: number; elapsedMs: number; working?: string }): string {
+export function foldLabel(g: { tools: number; thoughts: number; notes?: number; messages: number; elapsedMs: number; working?: string }): string {
   const parts: string[] = [];
+  const notes = g.notes ?? 0;
   if (g.working) parts.push(g.working);
   if (g.tools > 0) parts.push(`${g.tools} tool call${g.tools === 1 ? '' : 's'}`);
   if (g.thoughts > 0) parts.push(`${g.thoughts} thought${g.thoughts === 1 ? '' : 's'}`);
+  if (notes > 0) parts.push(`${notes} note${notes === 1 ? '' : 's'}`);
   if (g.messages > 0) parts.push(`${g.messages} message${g.messages === 1 ? '' : 's'}`);
   if (g.elapsedMs > 0) parts.push(`worked for ${formatElapsed(g.elapsedMs)}`);
   return parts.join(' · ');
@@ -179,6 +183,10 @@ function isStubNote(r: MessageRow): boolean {
 /** Tools that put a question to the person: the note written just before one frames the question. */
 const ASKS_PERSON = /(^|__)(AskUserQuestion|ExitPlanMode|app_offer_options|app_telegram_ask)$/;
 
+/** A working note this long is an answer in its own right (the agent wrote it, then went on to
+ * save a memory or send it somewhere), so it stays in the flow however its response ended. */
+const LONG_NOTE = 400;
+
 /**
  * A working note: text the agent wrote in the same response as the tool calls that follow it (the
  * response stopped to run them), such as "Reading the config next:" or "Hand-over received,
@@ -186,12 +194,14 @@ const ASKS_PERSON = /(^|__)(AskUserQuestion|ExitPlanMode|app_offer_options|app_t
  * work group with the calls it led to, its thinking with it. The response's own stop reason
  * decides, never its wording. Only a chat on a local model folds them: local models write one
  * before almost every call, while Claude writes few, and those few are milestones the reader
- * keeps. Two kinds always stay in the flow: the turn's last text (the layout keeps the reply out of
- * the group, so a turn's answer is never hidden), and a note leading into a question for the
- * person, since it frames the question.
+ * keeps. Three kinds always stay in the flow: the turn's last text (the layout keeps the reply out
+ * of the group, so a turn's answer is never hidden), a note leading into a question for the
+ * person, since it frames the question, and a long note, which is an answer however its response
+ * ended (the size of the text decides, not its words).
  */
 function isWorkingNote(r: MessageRow): boolean {
   if (!isNote(r) || r.details?.stopReason !== 'tool_use' || alwaysShown(r) || isQuietReply(r)) return false;
+  if (r.text.trim().length >= LONG_NOTE) return false;
   return !(r.details.tools ?? []).some((t) => ASKS_PERSON.test(t.name));
 }
 
@@ -433,7 +443,8 @@ export function layout(
         elapsedMs: Math.max(0, grp[grp.length - 1]!.timestamp - grp[0]!.timestamp),
         failed: grp.filter((r) => r.role === 'toolResult' && toolStatus(r) === 'failed').length,
         tools: grp.filter((r) => !isBlank(r) && r.role === 'toolResult').length,
-        thoughts: grp.filter((r) => !isBlank(r) && r.role === 'assistant' && (r.thinking.trim() !== '' || localNote(r))).length,
+        thoughts: grp.filter((r) => !isBlank(r) && r.role === 'assistant' && r.thinking.trim() !== '' && !localNote(r)).length,
+        notes: grp.filter((r) => !isBlank(r) && localNote(r)).length,
         messages: grp.filter((r) => !isBlank(r) && r.role === 'user').length,
         open: groupOpen,
         live: !settled,

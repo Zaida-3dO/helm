@@ -32,7 +32,7 @@ import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOver
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
 import { chatMenuItems, projectMenuItems } from './menus.ts';
-import { buildList, chatAncestors, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxCount, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
+import { buildList, chatAncestors, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxRows, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
 import { patchExpanded } from './state.ts';
 import { setVisibleOrder } from './rowOrder.ts';
 import { SidebarTop } from './SidebarTop.tsx';
@@ -230,18 +230,20 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devOps, remoteKey]);
   const remoteNeedsYouIds = useMemo(() => new Set([...remoteIds.filter((id) => other.chats.get(id)?.needsAttention), ...remoteAttn.needsYou.map((r) => r.chatId)]), [remoteIds, other.chats, remoteAttn]);
-  // The Flagged tile counts the other PC's chats shown here too: this PC's summary never holds them.
-  const remoteCount = useMemo(
+  const remoteFlagReasons = useMemo(() => new Map(remoteAttn.flagged.map((f) => [f.chatId, f.reason])), [remoteAttn]);
+  // The other PC's chats shown here that wait on the person: this PC's summary never holds them, so
+  // the Flagged tile counts them and the Flagged list shows them (read only), the same chats both times.
+  const remoteInbox = useMemo(
     () =>
-      remoteInboxCount(
+      remoteInboxRows(
         other.rows,
         new Set(remoteIds.filter((id) => other.chats.get(id)?.unread.markToken != null)),
         remoteNeedsYouIds,
-        new Set(remoteAttn.flagged.map((f) => f.chatId)),
+        remoteFlagReasons,
       ),
-    [other.rows, other.chats, remoteIds, remoteNeedsYouIds, remoteAttn],
+    [other.rows, other.chats, remoteIds, remoteNeedsYouIds, remoteFlagReasons],
   );
-  const remoteFlagReasons = useMemo(() => new Map(remoteAttn.flagged.map((f) => [f.chatId, f.reason])), [remoteAttn]);
+  const remoteCount = remoteInbox.length;
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [collapsedItems, setCollapsedItems] = useState<Set<string>>(() => new Set());
@@ -958,7 +960,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {cost && <CostDialog api={api} target={cost} onClose={() => setCost(null)} />}
-      {inboxOpen && <AttentionInbox summary={scopedAttention} ops={ops} onOpen={onSelect} onClose={() => setInboxOpen(false)} />}
+      {inboxOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onSelect} onClose={() => setInboxOpen(false)} />}
       {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} onOpen={onSelect} onClose={() => setQueueOpen(false)} />}
       <ItemPickerHost />
       {preview && !menu && !drag && (

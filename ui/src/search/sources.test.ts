@@ -91,9 +91,13 @@ test('the files source searches the chat folder through quick_open and opens an 
   const src = filesSource({ api, chatId: () => 'c1', cwd: () => 'C:/work/app', openFile: (p) => opened.push(p) });
   const rows = await src.run('ma', new AbortController().signal);
   assert.deepEqual(calls[0], { op: 'quick_open', args: { chatId: 'c1', query: 'ma' } });
-  assert.deepEqual(rows.map((r) => [r.title, r.subtitle, r.tag]), [['main.ts', 'src', undefined], ['README.md', undefined, undefined], ['ui', 'src', 'folder']]);
+  // Only the path that holds the typed letters as written shows.
+  assert.deepEqual(rows.map((r) => [r.title, r.subtitle, r.tag]), [['main.ts', 'src', undefined]]);
   rows[0]!.open();
   assert.deepEqual(opened, ['C:/work/app/src/main.ts']);
+  // Nothing holds them: every answer shows, a folder tagged as one.
+  const loose = await src.run('mts', new AbortController().signal);
+  assert.deepEqual(loose.map((r) => [r.title, r.subtitle, r.tag]), [['main.ts', 'src', undefined], ['README.md', undefined, undefined], ['ui', 'src', 'folder']]);
 });
 
 test('file matches are no looser than chat matches: scattered letters show only when nothing holds the words', async () => {

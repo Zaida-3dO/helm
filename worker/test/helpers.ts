@@ -99,3 +99,12 @@ export async function waitReceived(s: Started, pred: (r: Json) => boolean, timeo
 export function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
+
+/** The prompt text a start appended: the file named after `--append-system-prompt-file` (how a
+ * current CLI takes it), else the text after `--append-system-prompt`; "" when neither is there. */
+export function appendedPrompt(argv: string[]): string {
+  const file = argv.indexOf("--append-system-prompt-file");
+  if (file >= 0 && argv[file + 1]) return fs.readFileSync(argv[file + 1], "utf8");
+  const inline = argv.indexOf("--append-system-prompt");
+  return inline >= 0 ? (argv[inline + 1] ?? "") : "";
+}
