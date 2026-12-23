@@ -8686,6 +8686,169 @@ pub fn attach_ops_host(h: &H) {
     });
 }
 
+/// One host-tool call from a chat's worker, answered as the worker reads it.
+async fn worker_call(
+    h: &H,
+    w: &FakeWorker,
+    chat: &str,
+    call: &str,
+    op: &str,
+    args: Value,
+) -> Value {
+    let id = uuid::Uuid::new_v4().to_string();
+    let dir = crate::hostcalls::tools_dir(&h.profile.path(""), chat).join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    w.emit(
+        json!({"type": "chat_request", "id": id, "operation": op, "args": args,
+                  "caller": {"child": false, "toolCallId": call}}),
+    )
+    .await;
+    for _ in 0..500 {
+        if let Ok(b) = std::fs::read(dir.join("response.json")) {
+            return serde_json::from_slice(&b).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no answer to {op}");
+}
+
+/// A chat that archives itself in the same step as another call is archived once its turn is
+/// over, and only if that call worked. A hand-off message sent beside the archive lands, and the
+/// chat is archived after; a call that failed, or had not come back when the turn ended, leaves
+/// the chat open with a notice that names the call and why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
+    let mut h = harness();
+    let mut reg = helm_hosttools::HostToolRegistry::new();
+    crate::tools::register_host_tools(&mut reg);
+    h.rt.attach_host(crate::hostcalls::HostSeam {
+        ctx: h.api.ctx().clone(),
+        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(reg)).with_ops(h.api.clone())),
+        lines: Arc::new(helm_hosttools::WorkerLines::new()),
+    });
+    let receiver = h.create().await;
+    let missing = uuid::Uuid::new_v4().to_string();
+    // (the call made beside the archive, the chat it messages, what the notice must say)
+    for (label, to, notice) in [
+        ("worked", receiver.as_str(), ""),
+        (
+            "failed",
+            missing.as_str(),
+            "app_send_message failed (There is no chat with that id.",
+        ),
+        (
+            "unfinished",
+            "",
+            "Bash had not finished when the turn ended",
+        ),
+    ] {
+        let (chat, _, w) = running_turn(&mut h).await;
+        let (send_tool, send_args) = match label {
+            "unfinished" => ("Bash", json!({"command": "sleep 600"})),
+            _ => (
+                "mcp__helm__app_send_message",
+                json!({"chatId": to, "message": "Ana's hand-off", "kind": "completed", "mode": "steer"}),
+            ),
+        };
+        let archive_args = json!({"chatId": chat, "archived": true});
+        // One step of the model: both calls in the same message.
+        w.emit(json!({"type": "message_end", "message": {"id": "msg_step", "role": "assistant", "status": "complete", "content": [
+            {"type": "toolCall", "id": "tc_send", "name": send_tool, "arguments": send_args},
+            {"type": "toolCall", "id": "tc_archive", "name": "mcp__helm__app_set_chat_archived", "arguments": archive_args}]}}))
+            .await;
+        for (id, name, args) in [
+            ("tc_send", send_tool, &send_args),
+            (
+                "tc_archive",
+                "mcp__helm__app_set_chat_archived",
+                &archive_args,
+            ),
+        ] {
+            w.emit(json!({"type": "tool_execution_start", "toolCallId": id, "toolName": name, "args": args, "stoppable": false}))
+                .await;
+        }
+        let (sent, archive) = if label == "unfinished" {
+            let archive = worker_call(
+                &h,
+                &w,
+                &chat,
+                "tc_archive",
+                "app_set_chat_archived",
+                archive_args,
+            )
+            .await;
+            (None, archive)
+        } else {
+            let (sent, archive) = tokio::join!(
+                worker_call(
+                    &h,
+                    &w,
+                    &chat,
+                    "tc_send",
+                    "app_send_message",
+                    send_args.clone()
+                ),
+                worker_call(
+                    &h,
+                    &w,
+                    &chat,
+                    "tc_archive",
+                    "app_set_chat_archived",
+                    archive_args
+                )
+            );
+            (Some(sent), archive)
+        };
+        assert_eq!(archive["ok"], true, "{label}: {archive}");
+        assert_eq!(archive["result"]["archivePending"], true, "{label}");
+        if let Some(sent) = &sent {
+            let (failed, text) = match sent["ok"] == true {
+                true => (false, sent["result"].to_string()),
+                false => (true, sent["error"].as_str().unwrap_or_default().to_owned()),
+            };
+            w.emit(json!({"type": "tool_execution_end", "toolCallId": "tc_send", "toolName": send_tool, "result": {"text": text}, "isError": failed}))
+                .await;
+        }
+        w.emit(json!({"type": "tool_execution_end", "toolCallId": "tc_archive", "toolName": "mcp__helm__app_set_chat_archived", "result": {"text": archive["result"].to_string()}, "isError": false}))
+            .await;
+        let archived = format!("SELECT archived FROM chats WHERE id = '{chat}'");
+        assert_eq!(
+            h.col(&archived),
+            ["0"],
+            "{label}: held until the turn is over"
+        );
+        // The worker ends the turn once the step has returned.
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        let notices = format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context' AND text LIKE 'This chat was not archived%'"
+        );
+        if label == "worked" {
+            h.until("archived once the turn is over", |h| {
+                h.col(&archived) == ["1"]
+            })
+            .await;
+            assert_eq!(
+                h.col(&format!(
+                    "SELECT COUNT(*) FROM submissions WHERE chat_id = '{receiver}' AND text LIKE '%Ana''s hand-off%'"
+                )),
+                ["1"],
+                "the hand-off landed"
+            );
+            assert!(h.col(&notices).is_empty());
+            // The receiving chat was started by the message: take its worker out of the way.
+            let _receiver_worker = h.worker().await;
+        } else {
+            h.until("a notice names the call", |h| !h.col(&notices).is_empty())
+                .await;
+            let text = h.col(&notices).remove(0);
+            assert!(text.contains(notice), "{label}: {text}");
+            assert!(text.contains("It stays open"), "{label}: {text}");
+            assert_eq!(h.col(&archived), ["0"], "{label}: stays open");
+        }
+    }
+}
+
 /// A quiet chat grown past the roll-over setting runs the same flow the button runs, at the end
 /// of its turn: the hand-off request goes out while the chat is idle, and the turn's end inside
 /// that roll over is not itself a roll-over trigger (the in-flight guard holds).

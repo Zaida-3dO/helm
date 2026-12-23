@@ -200,6 +200,9 @@ export class StreamTranslator {
   private readonly streamed = new Set<string>();
   private readonly toolNames = new Map<string, string>();
   private readonly openTools = new Set<string>();
+  /** Tool call id → the calls of the assistant message that made it, itself included (this turn). */
+  private readonly steps = new Map<string, string[]>();
+  private readonly stepByMessage = new Map<string, string[]>();
   private retry: { attempt: number } | undefined;
   /** The model the main conversation's last reply came from, as the API named it. */
   private lastModel: string | undefined;
@@ -227,6 +230,16 @@ export class StreamTranslator {
   /** Subagents that have started and not ended. */
   get runningSubagents(): number {
     return this.subagents.size;
+  }
+
+  /** An assistant message is still being written: it may yet name more tool calls. */
+  get streaming(): boolean {
+    return this.live !== undefined;
+  }
+
+  /** The tool calls made by the assistant message that made `toolCallId`, itself included. */
+  stepOf(toolCallId: string): readonly string[] {
+    return this.steps.get(toolCallId) ?? [toolCallId];
   }
 
   /** Returns true if the record was something the translator understands. */
@@ -374,6 +387,16 @@ export class StreamTranslator {
         type: "message_end",
         message: { id, role: "assistant", content, model: m.model, stopReason: m.stop_reason, usage: m.usage, status: "complete" },
       });
+    }
+    // One message can reach us as several records (one per block): its calls are gathered by its id.
+    const made = content.flatMap((b) => (b.type === "toolCall" && b.id ? [b.id] : []));
+    if (made.length > 0) {
+      const step = this.stepByMessage.get(id) ?? [];
+      this.stepByMessage.set(id, step);
+      for (const callId of made) {
+        if (!step.includes(callId)) step.push(callId);
+        this.steps.set(callId, step);
+      }
     }
     for (const b of content) {
       if (b.type !== "toolCall" || !b.id || this.openTools.has(b.id)) continue;
@@ -620,6 +643,8 @@ export class StreamTranslator {
     else this.resolveRetry(isError ? "failed" : "recovered");
     this.endForegroundSubagents(stopping ? "stopped" : "failed", stopping ? "Stopped by the user." : "The turn ended before this agent finished.");
     this.closeOpenTools(stopping ? "Stopped by the user." : "The turn ended before this tool finished.");
+    this.steps.clear();
+    this.stepByMessage.clear();
     const u = obj(rec.usage);
     const e: Json = {
       type: "usage",

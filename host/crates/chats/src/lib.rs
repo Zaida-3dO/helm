@@ -95,6 +95,7 @@ mod runtime_tests;
 pub mod schema;
 pub mod seams;
 pub mod search_source;
+mod selfarchive;
 pub mod send_behavior;
 pub mod session_log;
 pub mod shown_images;

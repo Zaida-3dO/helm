@@ -1707,7 +1707,9 @@ impl Actor {
         // (below), on a fresh worker: the stop was on purpose, so no outage watch will.
         let carry = self.switch_continue.take();
         // Whatever the worker had not settled is unknowable now, busy or not: a message left
-        // "accepted" by a worker that went away must not outlive it.
+        // "accepted" by a worker that went away must not outlive it. A self-archive it was
+        // holding for the turn's end goes with it.
+        crate::selfarchive::forget(&self.chat_id);
         self.mark_in_flight_uncertain();
         if self.status().is_busy() {
             // A turn that was still waiting on its local model to be made ready dies with the
@@ -2854,8 +2856,10 @@ impl Actor {
     /// deadline (the kill path is the ordinary stop deadline). Nothing sends from here on.
     fn on_archived(&mut self) {
         self.archived = true;
-        // An archived chat rolls over no more: a roll over it asked for is dropped.
+        // An archived chat rolls over no more: a roll over it asked for is dropped, and so is a
+        // self-archive it was holding.
         crate::rollover::turn_stopped(&self.chat_id);
+        crate::selfarchive::forget(&self.chat_id);
         // An archived chat announces nothing (the completion is not written for it), but the hold
         // and the busy mark go.
         self.release_stop_hold(true);
@@ -4935,6 +4939,13 @@ impl Actor {
     fn on_quiet_after(&mut self, stopped: bool) {
         if self.status().is_busy() {
             return;
+        }
+        // A self-archive held for this turn's end: carried out if the step went well, dropped
+        // when the turn was stopped on purpose.
+        if stopped {
+            crate::selfarchive::forget(&self.chat_id);
+        } else {
+            crate::selfarchive::on_turn_end(&self.sh, &self.chat_id);
         }
         if self.retiring && !self.finished {
             // An archived chat's turn is over: close its worker (on_exit ends the actor).

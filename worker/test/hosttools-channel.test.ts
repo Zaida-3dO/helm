@@ -98,7 +98,7 @@ const TOOLS: HostTool[] = [
   { name: "app_set_chat_archived", description: "Archive a chat.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: true },
 ];
 
-function server(answer: (r: Json) => Json | null, bridge?: McpBridgeLike, onEndTurn?: () => void) {
+function server(answer: (r: Json) => Json | null, bridge?: McpBridgeLike, onEndTurn?: (toolCallId?: string) => void) {
   const dir = tmp();
   const h = fakeHost(dir, answer);
   const s = new HostToolServer({ hostTools: TOOLS, channel: new RequestChannel({ dir, emit: h.emit }), bridge, onEndTurn });
@@ -177,11 +177,65 @@ test("app_list_tools searches 10 per page", async () => {
   assert.equal(p2.result.nextOffset, undefined);
 });
 
-test("a self-archive with archivePending ends the turn", async () => {
+test("a self-archive with archivePending asks to end the turn, naming the call that asked", async () => {
+  const asked: (string | undefined)[] = [];
+  const { s } = server(() => ({ ok: true, result: { archivePending: true } }), undefined, (id) => asked.push(id));
+  await s.call("app_set_chat_archived", { chatId: "x", archived: true }, { child: false, toolCallId: "tu7" });
+  assert.deepEqual(asked, ["tu7"]);
+});
+
+test("a self-archive ends the turn only once the rest of its step has returned, and not at all if one call failed", async () => {
+  const { SelfArchiveHold } = await import("../src/drivers/claude/selfarchive.ts");
+  const state = { open: new Set<string>(), streaming: false, failed: new Set<string>() };
   let ended = 0;
-  const { s } = server(() => ({ ok: true, result: { archivePending: true } }), undefined, () => ended++);
-  await s.call("app_set_chat_archived", { chatId: "x", archived: true }, root);
+  const hold = new SelfArchiveHold(
+    { open: () => state.open, stepOf: () => ["send", "archive"], streaming: () => state.streaming, failed: (id) => state.failed.has(id) },
+    () => ended++,
+    { settleMs: 5, graceMs: 60 },
+  );
+  const pause = (ms = 25) => new Promise((r) => setTimeout(r, ms));
+  // The hand-off sent beside the archive call is still running: the turn is not cut.
+  state.open = new Set(["send", "archive"]);
+  hold.request("archive");
+  await pause();
+  assert.equal(ended, 0, "the hand-off is still running");
+  state.open = new Set(["archive"]);
+  hold.check();
+  await pause();
+  assert.equal(ended, 1, "ended once it returned");
+  // A message still being written may yet name more calls.
+  state.streaming = true;
+  hold.request("archive");
+  await pause();
   assert.equal(ended, 1);
+  state.streaming = false;
+  hold.check();
+  await pause();
+  assert.equal(ended, 2);
+  // A call of the step failed: the turn carries on so the chat reads the error.
+  state.failed.add("send");
+  hold.request("archive");
+  await pause();
+  assert.equal(ended, 2, "no interrupt after a failure");
+  state.failed.clear();
+  // The archive call not seen running yet: wait for it, but not for ever.
+  state.open = new Set();
+  hold.request("archive");
+  await pause();
+  assert.equal(ended, 2, "its step is not known yet");
+  await pause(60);
+  assert.equal(ended, 3, "ended after the grace");
+  // A call that never names itself cannot be waited for: ended as before.
+  hold.request(undefined);
+  assert.equal(ended, 4);
+  // A turn that ends first drops the request.
+  state.open = new Set(["send", "archive"]);
+  hold.request("archive");
+  hold.clear();
+  state.open = new Set(["archive"]);
+  hold.check();
+  await pause();
+  assert.equal(ended, 4);
 });
 
 test("attribution: hook records match calls by tool and input; unmatched calls count as a child's", async () => {

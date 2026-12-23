@@ -19,6 +19,7 @@ import { BUDGET_HOOK_ID, SubagentBudget, subagentRule } from "./limits.ts";
 import { isLongCommandLevel, LongCommandPolicy, PROMPT_RULE, SHELL_TOOLS_MATCHER } from "./longcmd.ts";
 import { LANDING_GUARD_HOOK_ID, LANDING_GUARD_MATCHER, LandingGuard } from "./guard.ts";
 import { RULE_NOTES_HOOK_ID, RuleNotes } from "./rulenotes.ts";
+import { SelfArchiveHold } from "./selfarchive.ts";
 import { agentsArg, appendMode, cliVersion } from "./cliversion.ts";
 import { assertNotShim, resolveClaude, type Resolved } from "./resolve.ts";
 import { NATIVE_SCHEDULE_MATCHER, SCHEDULE_REDIRECT_HOOK_ID, scheduleRedirect } from "./schedulecalls.ts";
@@ -220,6 +221,10 @@ export class ClaudeDriver implements Driver {
   private resolved: Resolved | undefined;
   private readonly longCommands: LongCommandPolicy;
   private readonly liveTools = new Map<string, LiveTool>();
+  /** Tool calls of this turn that ended with an error. */
+  private readonly failedTools = new Set<string>();
+  /** Holds back the interrupt a self-archive asks for until the rest of its step has returned. */
+  private readonly selfArchive: SelfArchiveHold;
   /** task id → tool call id, from task_started. */
   private readonly taskTools = new Map<string, string>();
   /** Tool call ids that belong to subagents (exempt from the long-command rule). */
@@ -272,6 +277,17 @@ export class ClaudeDriver implements Driver {
     const level = launch.sendBehavior?.longCommands;
     this.longCommands = new LongCommandPolicy(isLongCommandLevel(level) ? level : "off");
     this.translator = new StreamTranslator({ emit: (e) => this.onTranslated(e), diag: deps.diag });
+    this.selfArchive = new SelfArchiveHold(
+      {
+        open: () => this.liveTools.keys(),
+        stepOf: (id) => this.translator.stepOf(id),
+        streaming: () => this.translator.streaming,
+        failed: (id) => this.failedTools.has(id),
+      },
+      () => {
+        if (this.turnOpen) this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`self-archive interrupt failed: ${e.message}`));
+      },
+    );
     const skip = c.skipPermissions === true;
     const autoAllow = () => skip && (this.pickedMode === undefined || this.pickedMode === "bypassPermissions");
     this.interactions = new Interactions({
@@ -303,10 +319,8 @@ export class ClaudeDriver implements Driver {
         outputCap: c.toolOutputCap === true ? { maxChars: DEFAULT_MAX_CHARS, save: fileSaver(launch.chatId) } : undefined,
         channel,
         notify: (text) => this.ch.emit({ type: "notice", text }),
-        // A successful self-archive ends the turn.
-        onEndTurn: () => {
-          if (this.turnOpen) this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`self-archive interrupt failed: ${e.message}`));
-        },
+        // A successful self-archive ends the turn, once the other calls of its step have returned.
+        onEndTurn: (toolCallId) => this.selfArchive.request(toolCallId),
       });
       // A local model server is told the whole surface as parse-only names: a reply that writes a
       // call for a tool the chat was not shown should be understood, not printed. It rides every
@@ -459,15 +473,19 @@ export class ClaudeDriver implements Driver {
         command: typeof args.command === "string" ? args.command : undefined,
       });
       this.ch.emit({ ...e, stoppable: false });
+      this.selfArchive.check();
       return;
     }
     if (e.type === "tool_execution_end") {
       const t = this.liveTools.get(String(e.toolCallId));
       if (t?.taskId) this.taskTools.delete(t.taskId);
       this.liveTools.delete(String(e.toolCallId));
+      if (e.isError === true) this.failedTools.add(String(e.toolCallId));
       this.quietSince = Date.now();
       this.reportShellChanges(String(e.toolCallId));
+      this.selfArchive.check();
     }
+    if (e.type === "message_end") this.selfArchive.check();
     if (e.type === "compaction_start") {
       if (this.compacting || this.autoCompacting) return;
       this.autoCompacting = true;
@@ -574,6 +592,7 @@ export class ClaudeDriver implements Driver {
     if (this.dead || this.shuttingDown) return;
     this.dead = true;
     clearTimeout(this.stopTimer);
+    this.selfArchive.clear();
     this.translator.abandon("The worker lost Claude Code before this finished.");
     this.interactions.dismissAll();
     for (const c of this.controls.values()) {
@@ -1000,6 +1019,8 @@ export class ClaudeDriver implements Driver {
     }
     const wasOpen = this.turnOpen;
     this.turnOpen = false;
+    this.selfArchive.clear();
+    this.failedTools.clear();
     if (!wasOpen && !wasStopping) return;
     const e: Json = { type: "agent_settled", outcome };
     // Send now ended the turn: the host shows it as superseded by the user's message.

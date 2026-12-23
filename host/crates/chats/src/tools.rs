@@ -2377,6 +2377,9 @@ async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, 
     }
 }
 
+/// What a chat is told when it archives itself, and what the tool's own text says.
+const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked. If one fails or has not finished, the chat stays open and a notice names the call, so you can fix it and archive again.";
+
 async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
     let archived = a
@@ -2390,21 +2393,12 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         return meta(&ctx, &id);
     }
     if id == ctx.caller_chat_id {
-        // Self-archive: the worker ends this turn; archive once the chat is idle.
-        let c2 = ctx.clone();
-        let id2 = id.clone();
-        tokio::spawn(async move {
-            if wait_idle(&c2, &id2, Duration::from_secs(600))
-                .await
-                .unwrap_or(false)
-            {
-                if let Err(e) = c2.op("chat_archive", json!({"chatId": id2})).await {
-                    log::warn!("self-archive of {id2}: {}", e.public);
-                }
-            }
-        });
+        // Self-archive: nothing is archived now. The worker ends the turn once the step's other
+        // calls have returned, and the chat is archived when the turn is over if they all worked.
         let mut m = meta(&ctx, &id)?;
+        crate::selfarchive::request(&id, ctx.tool_call_id.as_deref());
         m["archivePending"] = json!(true);
+        m["note"] = json!(SELF_ARCHIVE_NOTE);
         return Ok(m);
     }
     // A working chat is archived at once; the host stops it in the background.
@@ -2716,7 +2710,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_set_chat_archived",
-            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself ends your turn; it is archived once the turn is over.{EXPLICIT}"),
+            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself is held, not done at once: your turn ends after every other tool call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked. If one failed or had not finished, the chat is not archived and stays open, and a notice names the call and its error, so you can fix it and archive again.{EXPLICIT}"),
             obj(
                 json!({"chatId": id, "archived": {"type": "boolean"}, "stopFirst": {"type": "boolean"}}),
                 &["chatId", "archived"],

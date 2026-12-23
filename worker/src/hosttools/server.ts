@@ -87,8 +87,8 @@ export interface ServerOptions {
    * sends every listed schema in every request. */
   local?: boolean;
   bridge?: McpBridgeLike;
-  /** A successful self-archive with `archivePending: true` ends the turn. */
-  onEndTurn?: () => void;
+  /** A successful self-archive with `archivePending: true` ends the turn; `toolCallId` is the call that asked. */
+  onEndTurn?: (toolCallId?: string) => void;
   /** Cut very long tool results to a head and a tail. Absent: results pass whole. */
   outputCap?: OutputCap;
   /** Tells the user something in the transcript (a moved call finished). */
@@ -404,7 +404,7 @@ export class HostToolServer {
       caller: { child: caller.child, ...(caller.toolCallId ? { toolCallId: caller.toolCallId } : {}) },
       signal,
     });
-    if (r.ok && (name === "app_set_chat_archived" || name === "app_chat") && (r.result as Json | null)?.archivePending === true) this.o.onEndTurn?.();
+    if (r.ok && (name === "app_set_chat_archived" || name === "app_chat") && (r.result as Json | null)?.archivePending === true) this.o.onEndTurn?.(caller.toolCallId);
     return r;
   }
 
