@@ -41,6 +41,9 @@ pub struct SearchHit {
     pub snippet: String,
     /// The chat matched by title and has no matching text.
     pub title_only: bool,
+    /// The name of the PC the chat runs on when that is another PC of the household (what was
+    /// searched is this PC's copy of it); null for a chat that runs on this PC.
+    pub device: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

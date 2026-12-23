@@ -17,4 +17,9 @@ snippet: string,
 /**
  * The chat matched by title and has no matching text.
  */
-titleOnly: boolean, };
+titleOnly: boolean, 
+/**
+ * The name of the PC the chat runs on when that is another PC of the household (what was
+ * searched is this PC's copy of it); null for a chat that runs on this PC.
+ */
+device: string | null, };
