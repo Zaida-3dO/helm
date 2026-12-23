@@ -3,7 +3,8 @@
 //! - A query that looks like a path (`~`, a drive, `/`, `./`, `../`, or anything with a slash)
 //!   completes the folder it names: the entries whose name starts with the last segment (then
 //!   those that contain it), folders first, at most 50.
-//! - Any other query ranks the chat's project files by fuzzy subsequence match. The index is a
+//! - Any other query ranks the chat's project files: whole names and name starts first, then the
+//!   query at a word start, then inside a word, then its letters scattered in order. The index is a
 //!   bounded walk of the project folder: it never follows links, skips dot-folders and build noise,
 //!   stops at 100,000 names or 3 seconds (the result says when it was partial), and is cached for
 //!   60 s for up to 3 projects.
@@ -113,37 +114,88 @@ pub fn complete(
     })
 }
 
-/// Fuzzy subsequence score of `q` against `cand` (both lowercase), or None when it does not match.
-/// Name matches beat path matches; word starts and contiguous runs score higher; shorter wins ties.
+/// How far apart two tiers of [`fuzzy_score`] are: more than any score inside one tier.
+const TIER: i64 = 1_000_000;
+
+/// How closely `q` (lowercase) matches the path `cand`, or None when it does not match at all.
+/// Tiers, best first: the file's name, or its name without the extension, is the query; the name
+/// starts with it; it starts a word inside the name (after `_`, `-`, `.` or a space, or where
+/// lower case turns to upper); it starts a folder name or a word in one; it sits inside the name
+/// mid-word; its letters appear in order in the name; in order anywhere in the path. So "ming"
+/// puts `ming.rs`, `MingClient.ts` and `useMing.ts` above `timing.rs`, and that above
+/// `MemindexSettings.ts`. Within a tier word starts and contiguous runs score higher, and a
+/// shorter path wins ties.
 pub fn fuzzy_score(q: &str, cand: &str) -> Option<i64> {
     if q.is_empty() {
         return None;
     }
-    let name_at = cand.rfind(['\\', '/']).map(|i| i + 1).unwrap_or(0);
-    let run = |hay: &str| -> Option<i64> {
-        let hb: Vec<char> = hay.chars().collect();
+    let orig: Vec<char> = cand.chars().collect();
+    // One char for one char, so a position in `low` is the same position in `orig`.
+    let low: Vec<char> = orig
+        .iter()
+        .map(|c| c.to_lowercase().next().unwrap_or(*c))
+        .collect();
+    let q: Vec<char> = q.chars().collect();
+    let word_start = |i: usize| {
+        i == 0
+            || matches!(orig[i - 1], '\\' | '/' | '_' | '-' | '.' | ' ')
+            || (orig[i - 1].is_lowercase() && orig[i].is_uppercase())
+    };
+    // Where `q` sits whole inside `low[from..to]`.
+    let (hay, needle) = (&low[..], &q[..]);
+    let found = move |from: usize, to: usize| {
+        (from..(to + 1).saturating_sub(needle.len()))
+            .filter(move |&i| hay[i..i + needle.len()] == *needle)
+    };
+    let run = |from: usize| -> Option<i64> {
         let mut score = 0i64;
-        let mut hi = 0usize;
+        let mut hi = from;
         let mut prev: Option<usize> = None;
-        for qc in q.chars() {
-            let found = (hi..hb.len()).find(|&i| hb[i] == qc)?;
-            let at_word = found == 0 || matches!(hb[found - 1], '\\' | '/' | '_' | '-' | '.' | ' ');
+        for qc in &q {
+            let at = (hi..low.len()).find(|&i| low[i] == *qc)?;
             score += 1;
-            if at_word {
+            if word_start(at) {
                 score += 8;
             }
-            if prev == Some(found.wrapping_sub(1)) {
+            if prev == Some(at.wrapping_sub(1)) {
                 score += 5;
             }
-            prev = Some(found);
-            hi = found + 1;
+            prev = Some(at);
+            hi = at + 1;
         }
         Some(score)
     };
-    if let Some(s) = run(&cand[name_at..]) {
-        return Some(1000 + s * 10 - cand.len() as i64);
-    }
-    run(cand).map(|s| s * 10 - cand.len() as i64)
+    let name_at = low
+        .iter()
+        .rposition(|c| matches!(c, '\\' | '/'))
+        .map_or(0, |i| i + 1);
+    let name = &low[name_at..];
+    // The name up to its extension; a leading dot (`.gitignore`) is part of the name.
+    let stem_end = name
+        .iter()
+        .skip(1)
+        .position(|&c| c == '.')
+        .map_or(name.len(), |p| p + 1);
+    let tier = if name == &q[..] || name[..stem_end] == q[..] {
+        6
+    } else if name.starts_with(&q) {
+        5
+    } else if found(name_at, low.len()).any(word_start) {
+        4
+    } else if found(0, name_at).any(word_start) {
+        3
+    } else if found(name_at, low.len()).next().is_some() {
+        2
+    } else if run(name_at).is_some() {
+        1
+    } else if run(0).is_some() {
+        0
+    } else {
+        return None;
+    };
+    let from = if matches!(tier, 0 | 3) { 0 } else { name_at };
+    let s = run(from).unwrap_or(0);
+    Some(tier * TIER + s * 10 - orig.len() as i64)
 }
 
 struct Index {
@@ -234,16 +286,14 @@ pub fn fuzzy(
     // Nothing in a listing that is not brand new: read the folder again once.
     if age.is_some_and(|a| a >= RECHECK_AFTER)
         && !partial
-        && !names
-            .iter()
-            .any(|rel| fuzzy_score(&ql, &rel.to_lowercase()).is_some())
+        && !names.iter().any(|rel| fuzzy_score(&ql, rel).is_some())
     {
         return fuzzy(q, &folder, roots, true);
     }
     let mut items: Vec<QuickItem> = names
         .iter()
         .filter_map(|rel| {
-            fuzzy_score(&ql, &rel.to_lowercase()).map(|score| QuickItem {
+            fuzzy_score(&ql, rel).map(|score| QuickItem {
                 path: folder.join(rel).to_string_lossy().into_owned(),
                 label: rel.clone(),
                 kind: "file",
@@ -274,6 +324,22 @@ mod tests {
         assert!(c > d, "word starts beat mid-word letters");
         assert!(fuzzy_score("xyz", r"src\app.ts").is_none());
         assert!(fuzzy_score("", "a").is_none());
+        // Closer matches always lead, whatever the lengths: the whole name, a name start, a word
+        // start inside the name, a folder, the letters mid-word, then scattered through the name,
+        // then scattered through the path.
+        let best_first = [
+            r"lib\ming.rs",
+            r"src\MingClient.ts",
+            r"src\hooks\useMing.ts",
+            r"ming\readme.md",
+            r"src\timing.rs",
+            r"src\settings\MemindexSettingsChanges.ts",
+            r"m\i\n\g.txt",
+        ];
+        let mut ranked = best_first.to_vec();
+        ranked.reverse();
+        ranked.sort_by_key(|c| std::cmp::Reverse(fuzzy_score("ming", c).unwrap()));
+        assert_eq!(ranked, best_first);
     }
 
     #[test]
