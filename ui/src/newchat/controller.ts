@@ -9,7 +9,8 @@
 import { ApiError, type Api } from '../api/client.ts';
 import type { ChatOps, SendExtras } from '../api/ops.ts';
 import type { ProjectNode, SidebarRow } from '../api/projects.ts';
-import type { ChatRecord, SendAction, Submission } from '../api/types.ts';
+import type { ChatRecord, LocalModelInfo, SendAction, Submission } from '../api/types.ts';
+import { previewPick, type SourceModels } from '../settings/localmodels/model.ts';
 import { appendBlock, withItemContext } from '../tasks/context.ts';
 import { deviceOps, type RemoteProject } from '../devices/api.ts';
 import { discardUntouched } from './api.ts';
@@ -54,6 +55,9 @@ export interface Draft {
   revision: number;
   model: string | null;
   effort: string | null;
+  /** The user picked the model or effort here. Until then both only show what the chat will open
+   *  on, and the host makes the pick (the app's model list, else the new-chat default). */
+  chosen?: boolean;
   images: Map<string, LocalImage>;
   /** References (files, folders, chats) added to the draft, by the id the composer holds them under. */
   refs: Map<string, LocalRef>;
@@ -491,6 +495,7 @@ export class NewChatController {
       } else {
         if (model !== undefined) d.model = model;
         if (effort !== undefined) d.effort = effort;
+        if (model !== undefined || effort !== undefined) d.chosen = true;
       }
       this.changed();
     }
@@ -578,8 +583,11 @@ export class NewChatController {
         cwd: folder,
         ...(projectId ? { projectId } : {}),
         ...(boardId ? { boardId } : {}),
-        ...(d.model ? { model: d.model } : {}),
-        ...(d.effort ? { effort: d.effort } : {}),
+        // A model or effort the user picked is sent as chosen. Otherwise the host picks, from the
+        // app's own model list (the first loaded on the graphics card, else the first usable),
+        // else the new-chat default: what the chip showed was only a preview of that.
+        ...(d.chosen && d.model ? { model: d.model } : {}),
+        ...(d.chosen && d.effort ? { effort: d.effort } : {}),
         // The user starts this chat: it begins in the permission mode they last picked.
         startInLastMode: true,
       });
@@ -705,14 +713,22 @@ export class NewChatController {
 
   private newDraft(env: NewChatEnv, projectId: string | null): Draft {
     const d = this.makeDraft(env, projectId);
-    // The chat is made on Settings > Runtime's default model, so the chip should read it too.
-    void env
-      .api<{ model?: string | null } | null>('runtime_settings_get', {})
-      .then((r) => {
-        if (r?.model && this.draft === d && d.model === null) {
-          d.model = r.model;
-          this.changed();
-        }
+    // The chat opens on the app's model list (Settings > Local models) when it has one, else on
+    // Settings > Runtime's default model, so the chip reads the same, as far as the last check of
+    // the servers knows. A list or catalogue that cannot be read leaves the default.
+    void Promise.all([
+      env.api<{ model?: string | null } | null>('runtime_settings_get', {}),
+      env.api<{ sourceModels?: Partial<SourceModels> } | null>('local_models_state', {}).catch(() => null),
+      env.api<{ local?: LocalModelInfo[] } | null>('model_catalogue', { harness: 'claude' }).catch(() => null),
+    ])
+      .then(([r, lists, cat]) => {
+        if (this.draft !== d || d.model !== null || d.chosen) return;
+        const pick = previewPick(lists?.sourceModels?.app ?? [], cat?.local ?? []);
+        const model = pick?.model ?? r?.model ?? null;
+        if (!model) return;
+        d.model = model;
+        if (pick?.effort) d.effort = pick.effort;
+        this.changed();
       })
       .catch(() => undefined);
     return d;

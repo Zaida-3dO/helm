@@ -2,7 +2,7 @@
 // write-only: no op returns it, only whether one is set.
 
 import type { Api } from '../../api/client.ts';
-import type { LocalModelsState, RefreshResult, TestResult } from './model.ts';
+import type { LocalModelsState, RefreshResult, SourceModels, TestResult } from './model.ts';
 import { savePayload, type ServerDraft } from './model.ts';
 
 export interface SettingsPatch {
@@ -20,8 +20,10 @@ export interface SettingsPatch {
   stepUp?: Record<string, string>;
   /** Replaces the hide list: names kept out of every model picker. */
   hidden?: string[];
-  /** Replaces the routine-work list: local model ids, in order, at most `routineMax`. */
-  routine?: string[];
+  /** Replaces every source's model list at once: all five sources, each in order, at most
+   * `sourceMax` entries. A source left out is emptied, so a change to one sends the others as
+   * they are (`withSource`). */
+  sourceModels?: SourceModels;
   /** Model id to its two scripts; two empty ones clear that model's. A program runs, so a chat's change needs approval; this page saves directly. */
   scripts?: Record<string, { before: string; after: string }>;
   gameLiftMinutes?: number;

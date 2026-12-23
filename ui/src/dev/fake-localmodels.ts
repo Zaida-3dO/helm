@@ -5,7 +5,7 @@
 
 import { ApiError } from '../api/client.ts';
 import type { LocalModelInfo, OffServer } from '../api/types.ts';
-import type { LocalModelsState, ServerView } from '../settings/localmodels/model.ts';
+import type { LocalModelsState, ServerView, SourceModels } from '../settings/localmodels/model.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
 type Server = Omit<ServerView, 'reachable' | 'note'>;
@@ -71,8 +71,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   const stepUp = new Map<string, string>();
   /** The hide list, and each model's two scripts (none until one is set). */
   let hidden: string[] = [];
-  /** The models routine work opens on, in order. */
-  let routine: string[] = [];
+  /** The models each place a chat starts from opens on, in order, with the effort each runs at. */
+  let sourceModels: SourceModels = { app: [], telegram: [], speakers: [], voice: [], schedules: [] };
   const scripts = new Map<string, { before: string; after: string }>();
   const norm = (n: string) => n.trim().toLowerCase().replace(/:latest$/, '');
   const hiddenBy = (m: Shelved, name: string): 'list' | 'cannot-chat' | undefined =>
@@ -104,8 +104,8 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     }),
     aliasMax: 40,
     hidden,
-    routine,
-    routineMax: 4,
+    sourceModels,
+    sourceMax: 4,
     scriptMax: 4000,
   });
 
@@ -230,15 +230,26 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
           hidden = names.filter((n, i) => names.findIndex((x) => norm(x) === norm(n)) === i);
           cached = cached.length ? rows() : cached;
         }
-        if (Array.isArray(a.routine)) {
-          const ids = (a.routine as unknown[]).map((n) => String(n).trim()).filter(Boolean);
-          const bad = ids.find((id) => !/^local\/[^/]+\/.+/.test(id));
-          if (bad) throw new ApiError('refused', `A routine-work model must be a local model id (local/<server>/<model>), not "${bad}".`);
-          const named = ids.filter((id, i) => ids.indexOf(id) === i);
-          if (named.length > 4) throw new ApiError('refused', 'At most 4 models can be listed for routine work.');
-          const gone = named.map((id) => id.split('/')[1]!).find((sv) => !servers.some((x) => x.id === sv));
-          if (gone) throw new ApiError('refused', `There is no local model server "${gone}" for a routine-work model.`);
-          routine = named;
+        if (a.sourceModels !== undefined) {
+          // The whole set is replaced together, as the host does: a source left out is emptied.
+          if (!a.sourceModels || typeof a.sourceModels !== 'object') throw new ApiError('refused', 'localSourceModels is an object of {app, telegram, speakers, voice, schedules}.');
+          const given = a.sourceModels as Record<string, unknown>;
+          const next: SourceModels = { app: [], telegram: [], speakers: [], voice: [], schedules: [] };
+          for (const key of Object.keys(next) as (keyof SourceModels)[]) {
+            const list = (Array.isArray(given[key]) ? given[key] : []) as { model?: unknown; effort?: unknown }[];
+            if (list.length > 4) throw new ApiError('refused', `At most 4 models can be listed for ${key}.`);
+            for (const e of list) {
+              const model = String(e?.model ?? '').trim();
+              if (!model || /\s/.test(model) || (model.startsWith('local/') && !/^local\/[^/]+\/.+/.test(model)))
+                throw new ApiError('refused', `A model listed for ${key} must be a Claude model id or a local model id (local/<server>/<model>), not "${model}".`);
+              const effort = e.effort == null ? null : String(e.effort);
+              if (effort !== null && !['low', 'medium', 'high', 'xhigh', 'max'].includes(effort)) throw new ApiError('refused', `An effort listed for ${key} must be low, medium, high, xhigh or max, not "${effort}".`);
+              const server = model.startsWith('local/') ? model.split('/')[1]! : null;
+              if (server && !servers.some((x) => x.id === server)) throw new ApiError('refused', `There is no local model server "${server}" for a model listed for ${key}.`);
+              if (!next[key].some((x) => x.model === model)) next[key].push({ model, effort });
+            }
+          }
+          sourceModels = next;
         }
         if (a.scripts && typeof a.scripts === 'object') {
           for (const [id, v] of Object.entries(a.scripts as Record<string, { before?: unknown; after?: unknown }>)) {
