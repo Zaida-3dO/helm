@@ -284,7 +284,8 @@ mod tests {
     fn the_watch_starts_helm_at_most_twice_and_never_over_a_running_one() {
         // (why, what each look at `running` answers in turn (the last repeats), which starts fail,
         //  the outcome, how many starts)
-        let rows: &[(&str, &[bool], &[bool], Outcome, usize)] = &[
+        type Row<'a> = (&'a str, &'a [bool], &'a [bool], Outcome, usize);
+        let rows: &[Row] = &[
             ("already up", &[true], &[], Outcome::AlreadyUp, 0),
             (
                 "down, then up after one start (the look before the start counts)",
