@@ -1805,6 +1805,7 @@ dependencies = [
  "helm-github",
  "helm-governor",
  "helm-hosttools",
+ "helm-imagegen",
  "helm-ipc",
  "helm-itemlinks",
  "helm-launcher",
@@ -2068,6 +2069,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "helm-imagegen"
+version = "2.7.0"
+dependencies = [
+ "helm-core",
+ "helm-hosttools",
+ "helm-ipc",
+ "helm-platform",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ureq",
  "uuid",
 ]
 

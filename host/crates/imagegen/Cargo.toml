@@ -1,0 +1,24 @@
+[package]
+name = "helm-imagegen"
+description = "Pictures made on this PC: the ComfyUI connection, the image models (Ming-Image built in, any ComfyUI workflow beside it), the app_make_image tool and the Settings > Image generation ops."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+helm-core.workspace = true
+helm-ipc.workspace = true
+helm-platform.workspace = true
+helm-hosttools = { path = "../hosttools" }
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+log.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

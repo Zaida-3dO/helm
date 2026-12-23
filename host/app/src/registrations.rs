@@ -33,6 +33,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_updates::register_ops(reg);
     helm_github::register_ops(reg);
     helm_webtools::register_ops(reg);
+    helm_imagegen::register_ops(reg);
     helm_saved::register_ops(reg);
     helm_skills::register_ops(reg);
     helm_claudechats::register_ops(reg);
@@ -69,6 +70,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_spanish::register_migrations(reg);
     helm_waits::register_migrations(reg);
     helm_webtools::register_migrations(reg);
+    helm_imagegen::register_migrations(reg);
     helm_saved::register_migrations(reg);
     helm_profiles::register_migrations(reg);
     helm_pages::register_migrations(reg);
@@ -138,6 +140,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_github::register_services(services, events);
     // The Brave key and the gate that tells launches whether to list web search.
     helm_webtools::register_services(services, events);
+    // The ComfyUI connection behind app_make_image; it contacts nothing until a picture is asked for.
+    helm_imagegen::register_services(services, events);
     // A page pinned from a chat is filed under that chat's profile.
     if let Some(db) = services.get::<helm_core::db::Database>() {
         services.insert(Arc::new(helm_pages::ChatProfileLookup(Arc::new(
@@ -170,6 +174,11 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     ];
     if let Some(web) = services.get::<helm_webtools::WebSearch>() {
         extensions.push(helm_webtools::settings_extension(web));
+    }
+    if let Some(img) = services.get::<helm_imagegen::ImageGen>() {
+        extensions.push(helm_imagegen::settings_extension_with(
+            img.private_roots().to_vec(),
+        ));
     }
     // What a chat may only stage for the user to approve: where the voice goes for dictation, and
     // the governor that can stop chats.
@@ -354,6 +363,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_usage::register_host_tools(&mut reg);
     helm_localmodels::register_host_tools(&mut reg);
     helm_webtools::register_host_tools(&mut reg);
+    helm_imagegen::register_host_tools(&mut reg);
     helm_skills::register_host_tools(&mut reg);
     helm_dictation::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
@@ -809,6 +819,7 @@ mod host_tool_tests {
             "app_background_result",
             "app_usage_summary",
             "app_gpu",
+            "app_make_image",
             "app_list_knowledge",
             "app_save_rule",
             "app_save_memory",
@@ -1021,9 +1032,10 @@ mod surface_tests {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
             // Two more for the Telegram group tools: never core, found on demand, and the only
-            // tools a group's own chat may call.
-            ("default", LaunchKeys::default(), 12_000, 55),
-            ("everything on", everything_on(), 13_000, 67),
+            // tools a group's own chat may call. One more for app_make_image: never core, found
+            // on demand under chats.
+            ("default", LaunchKeys::default(), 12_000, 56),
+            ("everything on", everything_on(), 13_000, 68),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();
