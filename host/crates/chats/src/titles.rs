@@ -824,6 +824,11 @@ pub(crate) fn wants_job(
     tx: &rusqlite::Transaction<'_>,
     chat_id: &str,
 ) -> rusqlite::Result<Option<(bool, Parked)>> {
+    // A picture chat keeps the first line of its first prompt as its title: naming it would start
+    // a Claude helper for a chat that otherwise never runs Claude.
+    if crate::pictures::is_picture_chat(tx, chat_id)? {
+        return Ok(None);
+    }
     let (title, subs, users, forked, titled, parked, attempts): (
         String,
         i64,

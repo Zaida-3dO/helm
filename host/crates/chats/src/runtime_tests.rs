@@ -10810,6 +10810,14 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         h.workers.try_recv().is_err(),
         "no worker starts for a picture chat, not even from typing"
     );
+    // Its title is the prompt's first line, and no naming helper is started for it.
+    assert_eq!(
+        h.col(&format!(
+            "SELECT c.title || '|' || COALESCE(t.job, '') FROM chats c
+             LEFT JOIN chat_titles t ON t.chat_id = c.id WHERE c.id = '{chat}'"
+        )),
+        ["A red fox, in snow!|"]
+    );
 
     // A picture that fails ends as a plain reply, never a failed turn.
     *fake.fail.lock().unwrap() = Some("ComfyUI does not answer at http://127.0.0.1:8188.".into());
