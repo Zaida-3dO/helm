@@ -342,6 +342,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       chatId,
       mentionRepo,
       canSignIn: !isLocalModelId(chat?.model),
+      localModel: isLocalModelId(chat?.model),
       latestAssistantId,
       running: busy,
       interactionOpen,

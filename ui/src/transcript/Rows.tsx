@@ -46,6 +46,9 @@ export interface RowContext {
   interactionOpen: boolean;
   /** Offer "Sign in again" under a sign-in failure. False for a chat on a local model; missing means offer. */
   canSignIn?: boolean;
+  /** The chat runs on a local model now: its text before tool calls folds with the work (see
+   * `layout`). Missing means a Claude chat. */
+  localModel?: boolean;
   /** Transcript element toggles; a missing key is shown. */
   elements?: { tokens?: 'shown' | 'hidden'; turnTime?: 'shown' | 'hidden'; fileChanges?: 'shown' | 'hidden'; timeline?: 'shown' | 'hidden' };
   /** The chat runs on another device (its name): Allow requests wait there, not here. */
