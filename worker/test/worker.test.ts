@@ -176,7 +176,7 @@ describe("launch and handshake", () => {
 
       // A new effort is a new thinking budget, sent to the running process (low turns thinking off).
       const low = await s.host.request({ type: "set_thinking_level", level: "low" });
-      assert.deepEqual(low.data, { effort: "low", applies: "next_turn" });
+      assert.deepEqual(low.data, { effort: "low", applies: "next_step" });
       const sent = s.received().find(ctl("set_max_thinking_tokens"));
       assert.equal((sent?.request as Record<string, unknown>).max_thinking_tokens, 0);
       assert.equal(s.received().some(ctl("apply_flag_settings")), false);
@@ -306,6 +306,8 @@ describe("turns and transcript events", () => {
       assert.equal(usage.cacheReadTokens, 2);
       // The running totals the host measures each turn's share from (modelUsage, subagents included).
       assert.deepEqual(usage.running, { inputTokens: 30, outputTokens: 15, cacheReadTokens: 6, cacheWriteTokens: 3, costUsd: 0.001 });
+      // The window Claude Code reports for the reply's model (its entry is keyed as asked: "[1m]").
+      assert.equal(usage.contextWindow, 1_000_000);
       assert.equal(s.host.ofType("permission_mode")[0]?.mode, "default");
       assert.equal(s.host.ofType("native_session")[0]?.sessionId, "fake-session");
     } finally {
@@ -743,19 +745,21 @@ describe("stop, crash and bad records", () => {
 
 describe("model and effort", () => {
   test("idle changes are sent to Claude and acknowledged", async () => {
-    const s = startWithFixture("streaming");
+    const s = startWithFixture("streaming", { claude: { model: "haiku", effort: "high" } });
     try {
       await s.host.ready();
       const t0 = Date.now();
       const m = await s.host.request({ type: "set_model", model: "sonnet" });
       const e = await s.host.request({ type: "set_thinking_level", level: "max" });
       assert.ok(Date.now() - t0 < 10_000);
-      assert.equal(m.success, true);
-      assert.equal(e.success, true);
+      assert.deepEqual([m.data, e.data], [{ model: "sonnet", applies: "next_step" }, { effort: "max", applies: "next_step" }]);
       const sm = s.received().find(ctl("set_model"));
       assert.equal((sm?.request as Record<string, unknown>).model, "sonnet");
-      const ef = s.received().find(ctl("apply_flag_settings"));
-      assert.deepEqual((ef?.request as Record<string, unknown>).settings, { effortLevel: "max" });
+      // Leaving haiku, which takes no effort, the chat's own effort goes along with the new model.
+      assert.deepEqual(
+        s.received().filter(ctl("apply_flag_settings")).map((r) => (r.request as Record<string, unknown>).settings),
+        [{ effortLevel: "high" }, { effortLevel: "max" }],
+      );
     } finally {
       await s.done();
     }
@@ -772,7 +776,7 @@ describe("model and effort", () => {
     }
   });
 
-  test("two-turns: changes during a turn are acknowledged at once and applied before the next prompt", async () => {
+  test("two-turns: changes during a turn reach Claude at once, for its next step", async () => {
     const s = startWithFixture("two-turns");
     try {
       await s.host.ready();
@@ -780,19 +784,16 @@ describe("model and effort", () => {
       await s.host.waitForType("message_start", 5000, 0);
       const m = await s.host.request({ type: "set_model", model: "opus" });
       const e = await s.host.request({ type: "set_thinking_level", level: "low" });
-      assert.deepEqual(m.data, { model: "opus", applies: "next_turn" });
-      assert.deepEqual(e.data, { effort: "low", applies: "next_turn" });
-      assert.equal(s.received().some(ctl("set_model")), false, "nothing changes mid-turn");
+      assert.deepEqual(m.data, { model: "opus", applies: "next_step" });
+      assert.deepEqual(e.data, { effort: "low", applies: "next_step" });
+      const midTurn = s.received();
+      assert.equal(midTurn.filter(isUser).length, 1, "both were sent inside the first turn");
+      assert.equal((midTurn.find(ctl("set_model"))?.request as Record<string, unknown>).model, "opus");
+      assert.deepEqual((midTurn.find(ctl("apply_flag_settings"))?.request as Record<string, unknown>).settings, { effortLevel: "low" });
       await s.host.waitForType("agent_settled", 5000, 0);
       const r2 = await prompt(s.host, "second");
       assert.equal(r2.success, true);
-      const rec = s.received();
-      const iModel = rec.findIndex(ctl("set_model"));
-      const iEffort = rec.findIndex(ctl("apply_flag_settings"));
-      const users = rec.map((r, i) => (isUser(r) ? i : -1)).filter((i) => i >= 0);
-      assert.equal(users.length, 2);
-      assert.ok(iModel > users[0] && iModel < users[1], "model applied between the turns");
-      assert.ok(iEffort > users[0] && iEffort < users[1], "effort applied between the turns");
+      assert.equal(s.received().filter(ctl("set_model")).length, 1, "nothing is sent a second time before the next prompt");
       const second = await s.host.waitFor((e) => e.type === "agent_settled", 5000, s.host.events.indexOf(s.host.ofType("agent_settled")[0]) + 1);
       assert.equal(second.outcome, "complete");
     } finally {

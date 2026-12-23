@@ -120,6 +120,8 @@ test('a message a page wrote carries its card words; the origin alone makes it o
 test('the notes Helm writes for the agent are recognised; nothing a person or another chat wrote is', () => {
   assert.equal(isHelmNote(row('[Attention] Build: Waiting for an approval\n', 'app')), true);
   assert.equal(isHelmNote(row('[Wait finished] The build is done.', 'app')), true);
+  assert.equal(isHelmNote(row('[Model changed] Carry on with the task.', 'app')), true);
+  assert.equal(isHelmNote(row('[Effort changed] Carry on with the task.', 'app')), true);
   assert.equal(isHelmNote(row('[Attention] typed by hand')), false, 'a typed message is never hidden');
   assert.equal(isHelmNote(row('[Attention] from the phone', 'telegram')), false);
   assert.equal(isHelmNote(row('Something else', 'app')), false);

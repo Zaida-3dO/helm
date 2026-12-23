@@ -520,7 +520,7 @@ pub fn chat_context(
     local_window: &dyn Fn(&str) -> Option<u64>,
     local_fit: LocalFit<'_>,
 ) -> Result<(String, Option<String>, Value), rusqlite::Error> {
-    let (model_id, provider, ctx) = db.snapshot::<_, rusqlite::Error>(|tx| {
+    let (model_id, provider, ctx, reported) = db.snapshot::<_, rusqlite::Error>(|tx| {
         let (model_id, provider): (String, Option<String>) = tx.query_row(
             &format!(
                 "SELECT COALESCE({}, 'default'), provider FROM chats c WHERE c.id = ?1",
@@ -529,20 +529,27 @@ pub fn chat_context(
             [chat_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let reported = helm_chats::turn_usage::reported_window(tx, chat_id, &model_id);
         Ok::<_, rusqlite::Error>((
             model_id,
             provider,
             helm_chats::turn_usage::context_reported_at(tx, chat_id),
+            reported,
         ))
     })?;
-    // The context size and its window: the standard figure for a Claude model id, the server's own
-    // last-reported figure for a local model, unknown when the server has not said.
-    let (window, window_source) = match &provider {
-        None => (
+    // The context size and its window: for a Claude model what Claude Code reported for it in this
+    // chat, else the standard figure for the model id; the server's own last-reported figure for a
+    // local model, unknown when the server has not said.
+    let (window, window_source) = match (&provider, reported) {
+        (None, Some(w)) => (
+            Some(w),
+            "the window Claude Code reported for this model".to_owned(),
+        ),
+        (None, None) => (
             Some(helm_chats::turn_usage::claude_window(&model_id)),
             "the standard window for this kind of Claude model id".to_owned(),
         ),
-        Some(_) => (
+        (Some(_), _) => (
             local_window(&model_id),
             "the size the local model server last reported".to_owned(),
         ),
@@ -1707,8 +1714,13 @@ mod tests {
                                "cacheWriteTokens": 2, "costUsd": c});
             // The provider is the one the turn ran on, which a fixture's local chat is.
             let provider = if chat == "loc" { "local" } else { "claude" };
-            let raw = json!({"type": "usage", "id": key, "timestamp": ts, "nativeSession": sess,
-                             "usage": usage, "running": usage, "provider": provider});
+            let mut raw = json!({"type": "usage", "id": key, "timestamp": ts, "nativeSession": sess,
+                                 "usage": usage, "running": usage, "provider": provider});
+            // Chat a's turns carry the window Claude Code reported for its model.
+            if chat == "a" {
+                raw["model"] = json!("claude-opus");
+                raw["contextWindow"] = json!(200_000);
+            }
             // The context reading comes from the turn's reply row, as the chat shows it.
             tx.execute(
                 "INSERT INTO messages(chat_id, source_key, role, timestamp, details)
@@ -1840,6 +1852,10 @@ mod tests {
         assert_eq!(c["context"]["contextTokens"], 103);
         assert_eq!(c["context"]["measuredAtMs"], 10 * DAY_MS);
         assert_eq!(c["context"]["windowTokens"], 200_000);
+        assert_eq!(
+            c["context"]["windowSource"], "the window Claude Code reported for this model",
+            "the reported window, not the working figure (a million for this id)"
+        );
         assert!((c["context"]["windowPct"].as_f64().unwrap() - 0.05).abs() < 1e-9);
         // 0.75 of the 1.56 every Helm chat cost in the window.
         assert!((c["weeklySharePct"].as_f64().unwrap() - 19.231).abs() < 1e-3);

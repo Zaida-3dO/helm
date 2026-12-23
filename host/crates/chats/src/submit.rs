@@ -1513,14 +1513,11 @@ fn check_model_capacity(
     if !started {
         return Ok(());
     }
-    let window = match target_window(rt, to) {
+    let window = match target_window(rt, chat_id, to) {
         Some(w) => w,
         None => return Ok(()), // nothing trustworthy to compare against: no size rule applies
     };
-    let current = match from {
-        Some(m) => target_window(rt, m),
-        None => Some(crate::turn_usage::claude_window("default")),
-    };
+    let current = target_window(rt, chat_id, from.unwrap_or("default"));
     let here = match rt
         .db()
         .snapshot::<_, rusqlite::Error>(|t| Ok(crate::turn_usage::context_reported_at(t, chat_id)))
@@ -1543,21 +1540,28 @@ fn check_model_capacity(
 }
 
 /// The context window the chosen model gets. A local model's is the figure its server reports;
-/// nothing else to go by, `None` when the server does not say. A Claude model: Helm's own working
-/// figure ([`crate::turn_usage::claude_window`]).
-fn target_window(rt: &ChatRuntime, model_id: &str) -> Option<u64> {
+/// nothing else to go by, `None` when the server does not say. A Claude model: the window Claude
+/// Code reported for it in this chat, else Helm's own working figure
+/// ([`crate::turn_usage::chat_window`]).
+fn target_window(rt: &ChatRuntime, chat_id: &str, model_id: &str) -> Option<u64> {
     match crate::local::split(model_id) {
         Some(_) => rt
             .local_models()
             .and_then(|l| l.catalogue(false).into_iter().find(|m| m.id == model_id))
             .and_then(|m| m.context_tokens),
-        None => Some(crate::turn_usage::claude_window(model_id)),
+        None => rt
+            .db()
+            .snapshot::<_, rusqlite::Error>(|t| {
+                Ok(crate::turn_usage::chat_window(t, chat_id, model_id))
+            })
+            .ok(),
     }
 }
 
 /// `chat_set_model`: store the choice, note it in the transcript (with the agent's stated reason
 /// when an agent changed the model), drop any pending restart continuation (the chat changed), and
-/// apply it from the next turn — across providers the relaunch carries the conversation.
+/// apply it at once when the chat is idle, otherwise from the running turn's next step — across
+/// providers the relaunch carries the conversation.
 pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecord, ApiError> {
     if let Some(e) = a.effort.as_deref() {
         if !crate::catalogue::is_effort(e) {

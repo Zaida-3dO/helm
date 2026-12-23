@@ -131,16 +131,48 @@ pub fn context_reported_at(tx: &Transaction<'_>, chat_id: &str) -> Option<(u64, 
     Some((n(input) + n(read) + n(write), at))
 }
 
-/// The context window a Claude model id gets: the ids that name the longer window take it
-/// (a million tokens), everything else the standard two hundred thousand. Helm's own working
-/// figure — a size rule only ever needs a close enough bound, and the binary's model names are
-/// not asked for their windows.
+/// The context window a Claude model id gets when Claude Code has not reported one for the chat
+/// ([`chat_window`]): a million tokens for current Sonnet and Opus (and the aliases and default,
+/// which name them) and for any id that asks for the longer window (`[1m]`); two hundred
+/// thousand for Haiku and for ids of generation 4 or older. These are the figures the binary
+/// itself reports for those models.
 pub fn claude_window(model_id: &str) -> u64 {
-    if model_id.to_ascii_lowercase().contains("[1m]") {
-        1_000_000
-    } else {
-        200_000
+    let id = model_id.to_ascii_lowercase();
+    if id.contains("[1m]") {
+        return 1_000_000;
     }
+    // The generation is the first number in the id: `claude-opus-4-5`, `claude-3-7-sonnet`.
+    let generation = id
+        .split(['-', '.', '_'])
+        .find_map(|part| part.parse::<u32>().ok().filter(|n| *n < 100));
+    if id.contains("haiku") || generation.is_some_and(|g| g <= 4) {
+        200_000
+    } else {
+        1_000_000
+    }
+}
+
+/// The context window Claude Code last reported in this chat for `model_id` (the chat's model
+/// setting as it stood for that turn, `default` when it had none). `None` when no turn under that
+/// setting reported one.
+pub fn reported_window(tx: &Transaction<'_>, chat_id: &str, model_id: &str) -> Option<u64> {
+    tx.query_row(
+        "SELECT context_window FROM chat_turn_usage
+         WHERE chat_id = ?1 AND model = ?2 AND context_window > 0
+         ORDER BY timestamp DESC, rowid DESC LIMIT 1",
+        [chat_id, model_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|w| u64::try_from(w).ok())
+}
+
+/// The window a Claude chat runs in on `model_id`: the one Claude Code reported for it in this
+/// chat when there is one, otherwise Helm's working figure ([`claude_window`]).
+pub fn chat_window(tx: &Transaction<'_>, chat_id: &str, model_id: &str) -> u64 {
+    reported_window(tx, chat_id, model_id).unwrap_or_else(|| claude_window(model_id))
 }
 
 /// Whether a model switch shrinks the box past what the chat holds: the target window is known,
@@ -195,11 +227,57 @@ mod tests {
 
     #[test]
     fn the_working_window_rule_reads_the_model_id() {
-        assert_eq!(claude_window("claude-fable-5.5[1m]"), 1_000_000);
-        assert_eq!(claude_window("Claude-Opus-9.9[1M]"), 1_000_000);
-        assert_eq!(claude_window("claude-fable-5.5"), 200_000);
-        // Nothing to switch on, and the picker's placeholder.
-        assert_eq!(claude_window(""), 200_000);
-        assert_eq!(claude_window("default"), 200_000);
+        // (model id, window)
+        let table = [
+            ("claude-fable-5.5[1m]", 1_000_000),
+            ("Claude-Opus-9.9[1M]", 1_000_000),
+            ("claude-sonnet-4-5[1m]", 1_000_000),
+            // Current Sonnet and Opus, by id or alias, and the default that names one of them.
+            ("claude-fable-5.5", 1_000_000),
+            ("claude-opus-5-5", 1_000_000),
+            ("claude-sonnet-5-5", 1_000_000),
+            ("opus", 1_000_000),
+            ("sonnet", 1_000_000),
+            ("default", 1_000_000),
+            ("", 1_000_000),
+            // Haiku, and the older generations.
+            ("haiku", 200_000),
+            ("claude-haiku-4-5-20251001", 200_000),
+            ("claude-opus-4-6", 200_000),
+            ("claude-sonnet-4-5-20250929", 200_000),
+            ("claude-3-7-sonnet-20250219", 200_000),
+        ];
+        for (id, window) in table {
+            assert_eq!(claude_window(id), window, "{id}");
+        }
+    }
+
+    /// The window Claude Code reported for the chat's model wins over the working figure; a turn
+    /// under another model setting, another chat, or no report at all leaves the figure in place.
+    #[test]
+    fn the_reported_window_wins_for_the_model_it_was_reported_for() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE chat_turn_usage (chat_id TEXT, timestamp INTEGER, model TEXT,
+                                           context_window INTEGER);
+             INSERT INTO chat_turn_usage VALUES
+               ('a', 1, 'opus', 1000000),
+               ('a', 2, 'opus', 400000),
+               ('a', 3, 'haiku', NULL),
+               ('b', 1, 'sonnet', 300000);",
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        // (chat, model setting, window)
+        let table = [
+            ("a", "opus", 400_000),
+            ("a", "haiku", 200_000),
+            ("a", "sonnet", 1_000_000),
+            ("b", "sonnet", 300_000),
+            ("c", "default", 1_000_000),
+        ];
+        for (chat, model, window) in table {
+            assert_eq!(chat_window(&tx, chat, model), window, "{chat} {model}");
+        }
     }
 }

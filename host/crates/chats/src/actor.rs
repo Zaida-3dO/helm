@@ -247,6 +247,27 @@ struct StopState {
     close_worker: bool,
 }
 
+/// A change a running turn takes at its next step by being stopped there and carried on, because
+/// the worker cannot take it in mid-turn: a new provider (or local model), which needs a fresh
+/// worker, or a local chat's new effort, whose thinking budget Claude Code keeps for a turn's
+/// whole length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepSwitch {
+    Provider,
+    Effort,
+}
+
+impl StepSwitch {
+    /// The note the turn that carries on opens with. It is Helm's, not the user's: the bracketed
+    /// start keeps it out of the transcript, where the notice row says what happened instead.
+    fn carry_on_text(self) -> &'static str {
+        match self {
+            Self::Provider => "[Model changed] This chat was moved to another model while you were working, so that turn was stopped after its last step. Carry on with the task from where it left off: everything up to that point, tool results included, is above.",
+            Self::Effort => "[Effort changed] This chat's effort was changed while you were working, so that turn was stopped after its last step. Carry on with the task from where it left off: everything up to that point, tool results included, is above.",
+        }
+    }
+}
+
 struct Actor {
     sh: Arc<Shared>,
     chat_id: String,
@@ -297,6 +318,15 @@ struct Actor {
     /// A provider switch stopped this turn to restart it: the submission to open the next turn
     /// once the stop has settled, on a fresh worker for the new model.
     switch_restart: Option<String>,
+    /// A change the running turn takes at its next step ([`StepSwitch`]): waiting for a moment
+    /// when no tool call, subagent, card or compaction is running ([`Self::switch_if_safe`]).
+    switch_at_step: Option<StepSwitch>,
+    /// That moment came and the turn is being stopped: once the stop settles, a note from Helm
+    /// carries the turn on, on a fresh worker for a new provider.
+    switch_continue: Option<StepSwitch>,
+    /// Messages sent while a switch was pending or under way: kept from the old worker and the
+    /// old settings, they follow the note that carries the turn on (or open the next turn).
+    held_for_switch: Vec<String>,
     stopping: Option<StopState>,
     /// A Stop ended this run, so an exit before the next run is one Helm asked for, even once
     /// `stopping` has been settled (a worker that ends itself after an interrupt).
@@ -511,6 +541,9 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         markup_nudged: false,
         markup_nudge: None,
         switch_restart: None,
+        switch_at_step: None,
+        switch_continue: None,
+        held_for_switch: Vec::new(),
         stopping: None,
         stop_ended: false,
         stop_close_sent: false,
@@ -1669,6 +1702,10 @@ impl Actor {
         // A switch waiting on this turn's stop is over: the outage watch carries a crashed
         // turn on in its own words, and a half-sent opener must not go out twice.
         self.switch_restart = None;
+        self.switch_at_step = None;
+        // A switch's own stop that the worker did not live through still carries the turn on
+        // (below), on a fresh worker: the stop was on purpose, so no outage watch will.
+        let carry = self.switch_continue.take();
         // Whatever the worker had not settled is unknowable now, busy or not: a message left
         // "accepted" by a worker that went away must not outlive it.
         self.mark_in_flight_uncertain();
@@ -1712,6 +1749,14 @@ impl Actor {
                 // Stopped on purpose, the worker killed: a roll over the chat asked for is
                 // dropped, as it is when the stop ends the turn quietly.
                 crate::rollover::turn_stopped(&self.chat_id);
+                let quitting = self
+                    .sh
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if let Some(kind) = carry.filter(|_| !self.archived && !self.retiring && !quitting)
+                {
+                    self.carry_on(kind);
+                }
                 self.settle_dropped(s.resend);
                 let answer = if s.close_worker {
                     ChatStatus::Stopped
@@ -1733,7 +1778,9 @@ impl Actor {
         }
         // Sends that waited for this exit: handed over now (after an edit, into the turn it
         // opened), or left saved for the next start when the app is quitting.
-        let held = std::mem::take(&mut self.held_for_exit);
+        // Messages a switch kept from this worker go the same way.
+        let mut held = std::mem::take(&mut self.held_for_exit);
+        held.append(&mut self.held_for_switch);
         if !self
             .sh
             .shutting_down
@@ -2932,6 +2979,19 @@ impl Actor {
             self.opening = None;
         }
         let busy = !opening && self.status().is_busy();
+        if busy
+            && (self.switch_at_step.is_some()
+                || self.switch_continue.is_some()
+                || self.switch_restart.is_some())
+        {
+            // The running turn is about to move to a new model or effort: a message sent now
+            // must not go into it on the old one. It waits, and follows the note that carries
+            // the turn on (or opens the next turn).
+            if !self.held_for_switch.iter().any(|h| h == sid) {
+                self.held_for_switch.push(sid.to_owned());
+            }
+            return;
+        }
         if !busy && !opening && self.begin_prepare(sid) {
             return;
         }
@@ -3257,7 +3317,8 @@ impl Actor {
             // A local chat's model is part of its launch, and a worker started for one
             // provider cannot simply be retold to use the other: start a new worker,
             // which resumes the same session binding so the conversation carries
-            // over — now when nothing runs, otherwise at the next idle point. An
+            // over — now when nothing runs, otherwise at the running turn's next step
+            // (or, with only background agents left, the next idle point). An
             // effort-only change is not a provider change: it falls through to the
             // live retelling below, where the worker turns the new effort into the
             // local model's thinking budget without a respawn.
@@ -3268,10 +3329,15 @@ impl Actor {
                     || self.turn_acted
                 {
                     // Something is in flight, or the turn has already replied or run a tool
-                    // (starting it again would repeat what it did): the change lands at the
-                    // next idle point, as it always did.
+                    // (starting it again would repeat what it did). A running turn is stopped at
+                    // its next step and carried on there on the new model; otherwise the change
+                    // lands at the next idle point.
                     self.relaunch_on_idle = true;
                     self.provider_switch_pending = true;
+                    if self.status() == ChatStatus::Running {
+                        self.switch_at_step = Some(StepSwitch::Provider);
+                        self.switch_if_safe();
+                    }
                 } else {
                     // The turn is open but nothing is running: for a local chat this is the
                     // wait in the model server's queue, which is not work in progress. Stop
@@ -3291,6 +3357,15 @@ impl Actor {
             }
             return;
         }
+        if model.is_some() && self.switch_at_step == Some(StepSwitch::Provider) {
+            // Back to the provider the worker runs on before the switch took effect: no switch
+            // is needed any more, and what it held goes to the running turn.
+            self.switch_at_step = None;
+            self.provider_switch_pending = false;
+            self.release_held_for_switch();
+        }
+        // The running worker takes these at once: Claude Code reads the model and effort afresh
+        // for its next request, so the step after the tool calls now running already has them.
         if let Some(m) = model {
             let id = self.request(json!({"type": "set_model", "model": m}), Pending::Model);
             let lim = self.sh.cfg.limits.model_ack;
@@ -3303,6 +3378,99 @@ impl Actor {
             );
             let lim = self.sh.cfg.limits.model_ack;
             self.add_timer(lim, Timer::ModelAck(id));
+            // Except a local chat's thinking budget, which a turn keeps to its end: a running
+            // turn is carried over into a new one at its next step, which starts with the budget.
+            if self.launched_local.is_some()
+                && self.status() == ChatStatus::Running
+                && self.switch_at_step.is_none()
+                && self.switch_continue.is_none()
+                && self.switch_restart.is_none()
+            {
+                self.switch_at_step = Some(StepSwitch::Effort);
+                self.switch_if_safe();
+            }
+        }
+    }
+
+    /// A switch waits on the running turn ([`StepSwitch`]), and this is the moment it can act:
+    /// no tool call, subagent, card or compaction is running, so the model is writing or waiting
+    /// at its server and nothing that is in progress is cut off. The turn is stopped here; once
+    /// the stop settles, [`Self::carry_on`] opens the turn that continues it. Called when the
+    /// change arrives and after every worker record while it waits.
+    fn switch_if_safe(&mut self) {
+        let Some(kind) = self.switch_at_step else {
+            return;
+        };
+        if self.status() != ChatStatus::Running
+            || self.stopping.is_some()
+            || !self.tools.is_empty()
+            || self.agents_running()
+        {
+            return;
+        }
+        {
+            let live = self.live.lock().unwrap();
+            if !live.thread.interactions.is_empty() || live.thread.compacting.is_some() {
+                return;
+            }
+        }
+        self.switch_at_step = None;
+        self.switch_continue = Some(kind);
+        let chat = self.chat();
+        let text = match kind {
+            StepSwitch::Provider => {
+                let to = chat.as_ref().and_then(|c| c.model.clone());
+                let to = to
+                    .as_deref()
+                    .map(|m| crate::local::split(m).map_or(m, |(_, name)| name))
+                    .unwrap_or("the default model");
+                format!(
+                    "The model was changed to {to}: the turn carries on there from its last step."
+                )
+            }
+            StepSwitch::Effort => {
+                let to = chat
+                    .and_then(|c| c.effort)
+                    .unwrap_or_else(|| "default".into());
+                format!("The effort was changed to {to}: the turn carries on with it from its last step.")
+            }
+        };
+        self.context_row(ContextKind::Notice, &text);
+        let (tx, _rx) = oneshot::channel();
+        self.stop(tx, true);
+    }
+
+    /// Open the turn that continues one a switch stopped at its step: one note from Helm, asking
+    /// the model to carry on where the stopped turn left off. It goes through the normal send
+    /// path, so a new provider gets its fresh worker (resuming the same session) for it.
+    fn carry_on(&mut self, kind: StepSwitch) {
+        let sid = uuid::Uuid::new_v4().to_string();
+        let chat = self.chat_id.clone();
+        let saved = self.write(|t| {
+            crate::submit::insert_submission(
+                t,
+                &crate::submit::NewSubmission {
+                    id: &sid,
+                    chat_id: &chat,
+                    text: kind.carry_on_text(),
+                    mode: SubmissionMode::Prompt,
+                    state: SubmissionState::Saved,
+                    origin: SubmissionOrigin::App,
+                    priority: None,
+                    kind: None,
+                    now: now(),
+                },
+            )
+        });
+        if saved.is_some() {
+            self.dispatch(&sid);
+        }
+    }
+
+    /// Hand over the messages a switch held back, in the order they were sent.
+    fn release_held_for_switch(&mut self) {
+        for sid in std::mem::take(&mut self.held_for_switch) {
+            self.dispatch(&sid);
         }
     }
 
@@ -4517,6 +4685,11 @@ impl Actor {
             "chat_cancel" => crate::hostcalls::on_cancel(&mut self.host_calls, &v),
             _ => crate::hostcalls::other_line(&self.sh, &self.chat_id, &v),
         }
+        // A switch waiting for the turn's next step: a call or agent that just ended, a card
+        // answered or a compaction finished may be that step.
+        if self.switch_at_step.is_some() {
+            self.switch_if_safe();
+        }
     }
 
     /// `shell_changes`: the files one shell command changed, as the worker found them. Kept as an
@@ -4844,6 +5017,17 @@ impl Actor {
         if crate::turn_usage::is_empty(&turn) {
             return;
         }
+        // The window Claude Code reports means something for a Claude model only: for a local
+        // model it is the binary's guess, and the server's own figure is the one to go by.
+        let window = v
+            .get("contextWindow")
+            .and_then(Value::as_u64)
+            .filter(|_| !local);
+        let model = window.map(|_| {
+            self.chat()
+                .and_then(|c| c.model)
+                .unwrap_or_else(|| "default".into())
+        });
         self.record(Entry::Usage(crate::session_log::UsageEntry {
             id: format!("s:{}", uuid::Uuid::new_v4()),
             parent_id: None,
@@ -4852,6 +5036,8 @@ impl Actor {
             usage: turn,
             running: self.cost_base.clone(),
             provider: Some(if local { "local" } else { "claude" }.to_owned()),
+            model,
+            context_window: window,
         }));
     }
 
@@ -5316,7 +5502,25 @@ impl Actor {
                         self.relaunch_on_idle = true;
                     }
                 }
+                // A switch stopped the turn at its step: a note from Helm carries it on, on the
+                // new provider's fresh worker. A turn that finished before the stop landed
+                // stands, and a new provider's worker starts at this quiet point instead. A
+                // stop of the user's own while a switch waited ends the wait the same way.
+                self.switch_at_step = None;
+                if let Some(kind) = self.switch_continue.take() {
+                    if outcome == "stopped" || outcome == "interrupted" {
+                        self.carry_on(kind);
+                    } else if kind == StepSwitch::Provider {
+                        self.relaunch_on_idle = true;
+                    }
+                }
                 self.settle_dropped(stop.resend);
+                if stop.resend {
+                    self.release_held_for_switch();
+                } else {
+                    let held = std::mem::take(&mut self.held_for_switch);
+                    self.give_back(held);
+                }
                 self.emit_pending();
                 for r in stop.replies {
                     let _ = r.send(final_status);
@@ -5351,6 +5555,10 @@ impl Actor {
                         }
                     }
                 }
+                // The turn ended by itself while a switch waited for its next step: the change
+                // lands at this idle point instead, and what the switch held opens the next turn.
+                self.switch_at_step = None;
+                self.release_held_for_switch();
             }
         }
         if matches!(outcome, "complete" | "stopped") {

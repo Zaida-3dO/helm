@@ -197,7 +197,9 @@
         },
         "total_cost_usd": 0.001,
         "modelUsage": {
-          "claude-fake": {
+          "claude-fake[1m]": {
+            "canonicalModel": "claude-fake",
+            "contextWindow": 1000000,
             "inputTokens": 30,
             "outputTokens": 15,
             "cacheReadInputTokens": 6,

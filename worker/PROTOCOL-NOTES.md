@@ -30,8 +30,8 @@ shapes, the choices behind them, and what was observed of the real CLI.
 | `prompt` | `{id, submissionId (UUID, required), text, images?:[{data (base64), mimeType}], streamingBehavior?, priority?}`. Refused before `get_state` has been answered. Text over 2 MiB (UTF-8 bytes) is refused. `data` on success: `{submissionId, state:"accepted"}`. |
 | `steer` | Same fields as `prompt`; treated as a prompt with `streamingBehavior: "steer"`. Claude queues it natively and merges it after running tool calls. |
 | `abort` | `{id?}`. The worker always interrupts. `data.state` is `"idle"` (nothing to stop) or `"stopping"`. (Older host builds also sent `continueQueue`/`userOnly`; the worker ignores and does not echo them.) |
-| `set_model` | `{id, model}`. `data: {model, applies:"next_turn"}`. |
-| `set_thinking_level` | `{id, level}`; `level` is one of `low medium high xhigh max`. `data: {effort, applies:"next_turn"}`. |
+| `set_model` | `{id, model}`. `data: {model, applies:"next_step"}`: sent to Claude Code at once, also during a turn (see "Model and effort" below). |
+| `set_thinking_level` | `{id, level}`; `level` is one of `low medium high xhigh max`. `data: {effort, applies}`: `next_step`, or `next_turn` for a local chat during a turn (its thinking budget waits for the next turn). |
 | `extension_ui_response` | `{id, value?, confirmed?, cancelled?, goto?}`; no response. An unknown or stale `id` is ignored. |
 | `shutdown` | No id. Interrupts a running turn, closes the CLI's stdin, waits up to 3 s, then kills the tree. |
 | `compact`, `deliver_now`, `stop_tool`, `withdraw` | See "Delivery, steering and tool control" below. |
@@ -49,7 +49,7 @@ suppressed in `HostChannel` and logged to stderr.
 | `message_end` | `message {id, role, content, model?, stopReason?, usage?, status: complete \| error \| interrupted, errorMessage?, submissionId? (user rows)}`; `usage` is the request's own, in the API's spelling (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`): input and cache counts from `message_start`, the output count from `message_delta` |
 | `tool_execution_start` | `toolCallId, toolName, args` |
 | `tool_execution_end` | `toolCallId, toolName, result {text, content?, images?}, isError`. `images` is `[{mimeType, data}]` (base64): the pictures a tool result carried, at most 6, none over 25 MB decoded; absent when there are none. The host keeps them as the chat's own images on the tool row |
-| `usage` | `inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, durationMs, numTurns, running?`. The token counts are the result line's `usage`: this turn's main conversation only. `costUsd` is `total_cost_usd`, a running total for the whole process. `running {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd}` is the process's running totals, subagents included (`total_cost_usd` and the sum of `modelUsage`); a resumed session starts from its saved totals, and a `/clear` starts them over. The host records each turn's share of them |
+| `usage` | `inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd, durationMs, numTurns, running?`. The token counts are the result line's `usage`: this turn's main conversation only. `costUsd` is `total_cost_usd`, a running total for the whole process. `running {inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd}` is the process's running totals, subagents included (`total_cost_usd` and the sum of `modelUsage`); a resumed session starts from its saved totals, and a `/clear` starts them over. The host records each turn's share of them. `contextWindow?` is the window Claude Code reports for the model the main conversation last ran on (its `modelUsage` entry, matched by name or `canonicalModel`) |
 | `auto_retry_start` | `attempt, maxAttempts, delayMs, errorStatus, errorMessage, waiting:false` |
 | `auto_retry_end` | `state: recovered \| retried \| cancelled \| failed, attempt` |
 | `agent_settled` | `outcome: complete \| error \| stopped \| interrupted, error?, sessionId?` |
@@ -82,11 +82,16 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   `--replay-user-messages`; that echo is the acknowledgement. No echo within 30 s: the prompt is
   answered `{success:false, uncertain:true}` and never written again. A repeated `prompt` with a
   submission id the worker has already seen returns the first answer and writes nothing.
-- **Model and effort:** idle, the worker sends `set_model` or `apply_flag_settings
-  {effortLevel}` control requests and answers after the CLI acknowledges (10 s limit). During a
-  turn it answers at once with `applies:"next_turn"` and sends the control requests just before the
-  next prompt. Both were exercised against the real CLI (2.1.289) by the live smoke test. Effort
-  for a haiku model is remembered but not sent.
+- **Model and effort:** the worker sends `set_model` or `apply_flag_settings {effortLevel}`
+  (`set_max_thinking_tokens` on a local chat) at once, idle or in the middle of a turn, and answers
+  once the CLI acknowledges (10 s limit) with `applies:"next_step"`. Claude Code reads the model and
+  the effort afresh for every model request, so the step after the tool calls now running uses
+  them, and so does every message still waiting. A local chat's thinking budget is the exception:
+  a turn keeps the budget it started with, so that answer says `next_turn`, and the host carries a
+  running local turn over into a new one at its next step. Only while a Stop settles is a change
+  kept and sent just before the next prompt. Effort for a haiku model is remembered but not sent;
+  a later move to a model that takes effort sends it along with the model. What the live smoke test
+  checked: "Model and effort changes during a turn" below.
 - **Stop:** `abort` sends an `interrupt` control request. A `result` that follows a stop settles
   as `stopped`, even when the CLI labels it an error. If no `result`
   arrives within 30 s the worker kills the CLI's process tree, settles the run as `interrupted`,
@@ -184,7 +189,7 @@ tools, hooks and stream-json, with a different place to send its requests.
   effort. The budget is `low` 0 (thinking off), `medium` 4096, `high` 8192, `xhigh` 16384, `max` 32768
   (`LOCAL_THINKING_TOKENS` in `protocol/types.ts`); the launch's own `thinkingTokens` is used only
   when the launch carries no effort. `set_thinking_level` on a local chat sends `set_max_thinking_tokens`
-  instead of `apply_flag_settings`; it applies from the next request.
+  instead of `apply_flag_settings`; it applies from the next turn (a running turn keeps its budget).
 - **Tools.** `WebSearch` is disallowed (it is a server-side tool of Anthropic's API). `WebFetch` stays: it
   fetches on this machine and its summary goes to the small model, which is the local model.
 
@@ -295,6 +300,26 @@ public Agent SDK type definitions; no SDK code is used or copied.
   prompt, carried by `--append-system-prompt-file` (the text itself only on older CLIs). A chat whose profile is not the PC's home profile is launched with
   `--setting-sources project,local`, so the owner's `~/.claude` rules, skills and settings are not
   read for it; its project's own `CLAUDE.md` and `.claude/skills` load as usual.
+
+### Model and effort changes during a turn (claude.exe 2.1.289, 2026-12-23)
+
+Checked by the live smoke test (`worker/test/live`), through the worker, with the change sent while
+the turn's `sleep` command was still running:
+
+- **On the plan:** a haiku turn moved to `sonnet` mid-call. The control request was acknowledged
+  while the command still ran, and the reply after the command came from `claude-sonnet-5-5`, in
+  the same turn (the reply before it from `claude-haiku-4-5-20251001`). The turn's `usage` event
+  carried `contextWindow` 1,000,000, Sonnet's.
+- **Against the fake local server** (a scratch config folder, every other connection refused; an
+  API key for the Claude case so the fake could stand in): after `set_model` and
+  `apply_flag_settings {effortLevel:"low"}` mid-call, the request carrying the command's result
+  named the new model and had `output_config:{effort:"low"}`. On a local chat
+  `set_max_thinking_tokens` mid-call was acknowledged, but the rest of that turn kept the budget it
+  started with (8192); the next turn carried the new one (31999 for `max`).
+- `modelUsage` on the result line carries, per model, `contextWindow`, `maxOutputTokens` and
+  `canonicalModel` besides the counts. Windows read from it for a few ids: current Sonnet, Opus and
+  Fable 1,000,000; generation 4 Sonnet and Opus 200,000 (1,000,000 with `[1m]`); Haiku 200,000; a
+  model the CLI does not know 200,000.
 
 ## Delivery, steering and tool control
 

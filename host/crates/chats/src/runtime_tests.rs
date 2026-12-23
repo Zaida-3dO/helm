@@ -9738,7 +9738,7 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
 /// A provider change while the turn is open but nothing is in flight — the wait in a local
 /// model server's queue is a wait, not work — stops the turn at once and opens it again on
 /// the new model, instead of letting the queued request be answered on the old one. The same
-/// in the other direction. A tool call genuinely running is held to the idle point as before.
+/// in the other direction. A running turn takes the change at its next step instead (below).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
     let mut h = harness();
@@ -9845,58 +9845,161 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
         sid2.as_str(),
         "and its message goes out again"
     );
+}
 
-    // A tool call genuinely running: nothing is stopped now; the change lands at the idle
-    // point after the turn, as it always did.
-    let hc = h.create().await;
-    h.send(&hc, "work", "default").await;
-    let mut hw = h.worker().await;
-    hw.ready().await;
-    let p = hw.expect("prompt").await;
-    ack(&hw, &p).await;
-    hw.emit(json!({"type": "agent_start"})).await;
-    hw.emit(json!({"type": "tool_execution_start", "toolCallId": "tc1", "toolName": "Bash", "args": {"command": "cargo build"}, "stoppable": true}))
-        .await;
-    h.until("the actor has the tool in hand", |h| {
+/// A change made while a turn works takes effect at its next step, not at its end. On the same
+/// provider the worker is told at once (Claude Code applies it to its next request). Across
+/// providers the turn waits only for what is in progress — a running tool call — and is then
+/// stopped and carried on by a worker on the new model, resuming the same session, with one note
+/// from Helm that the transcript shows as a notice rather than as the user's words; a message
+/// sent meanwhile never reaches the old worker and follows the note. A turn that has acted with
+/// nothing in flight is carried on at once, never opened again. A local chat's new effort carries
+/// the turn over on the same worker, since a turn keeps the thinking budget it started with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
+    let mut h = harness();
+    let local = Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b-helm-64k".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    });
+    h.rt.set_local_models(local.clone());
+    let tool_start = |id: &str| json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "Bash", "args": {"command": "cargo build"}, "stoppable": true});
+    let tool_end = |id: &str| json!({"type": "tool_execution_end", "toolCallId": id, "toolName": "Bash", "result": {"text": "done"}, "isError": false});
+    let tool_held = |h: &H, chat: &str, id: &str| {
         !h.col(&format!(
-            "SELECT id FROM messages WHERE chat_id = '{hc}' AND tool_call_id = 'tc1'"
+            "SELECT id FROM messages WHERE chat_id = '{chat}' AND tool_call_id = '{id}'"
         ))
         .is_empty()
+    };
+
+    // Same provider, a call running: the worker hears of the new model and effort at once, and
+    // nothing is stopped.
+    let (sc, _, mut sw) = running_turn(&mut h).await;
+    sw.emit(tool_start("ts1")).await;
+    h.until("the actor has the tool in hand", |h| {
+        tool_held(h, &sc, "ts1")
     })
     .await;
     h.call(
         "chat_set_model",
-        json!({"chatId": &hc, "model": "local/ollama/qwen3:8b"}),
+        json!({"chatId": &sc, "model": "opus", "effort": "low"}),
     )
     .await
     .unwrap();
+    let sm = sw.expect("set_model").await;
+    assert_eq!(sm["model"], "opus");
+    sw.respond(&sm, json!({"model": "opus", "applies": "next_step"}))
+        .await;
+    let se = sw.expect("set_thinking_level").await;
+    assert_eq!(se["level"], "low");
+    sw.respond(&se, json!({"effort": "low", "applies": "next_step"}))
+        .await;
     assert!(
-        hw.no_command_for(Duration::from_millis(200))
+        sw.no_command_for(Duration::from_millis(200))
             .await
             .is_none(),
-        "a running tool call is left alone"
+        "the turn is not stopped for it"
     );
-    hw.emit(json!({"type": "tool_execution_end", "toolCallId": "tc1", "toolName": "Bash", "result": {"text": "done"}, "isError": false}))
-        .await;
-    hw.emit(json!({"type": "agent_settled", "outcome": "complete", "sessionId": "native-held"}))
-        .await;
-    hw.expect("shutdown").await;
 
-    // Between steps of a turn that has already replied and run a tool: nothing is in flight,
-    // but starting the turn again would repeat what it did. The change waits for the idle point
-    // and the opening message is not sent a second time.
+    // Across providers, a call running: left alone until it returns; a message sent meanwhile is
+    // held. At the call's end the turn stops and a worker on the new model carries it on.
+    let cc = h.create().await;
+    let (opener, _) = h.send(&cc, "build it", "default").await;
+    let mut cw = h.worker().await;
+    cw.ready().await;
+    let p = cw.expect("prompt").await;
+    ack(&cw, &p).await;
+    cw.emit(json!({"type": "agent_start"})).await;
+    cw.emit(tool_start("tc1")).await;
+    h.until("the actor has the tool in hand", |h| {
+        tool_held(h, &cc, "tc1")
+    })
+    .await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": &cc, "model": "local/ollama/qwen3:8b"}),
+    )
+    .await
+    .unwrap();
+    let (steer, _) = h.send(&cc, "and run the tests", "default").await;
+    assert!(
+        cw.no_command_for(Duration::from_millis(200))
+            .await
+            .is_none(),
+        "the running call is left alone, and the message does not go into the old turn"
+    );
+    cw.emit(tool_end("tc1")).await;
+    let abort = cw.expect("abort").await;
+    cw.respond(
+        &abort,
+        json!({"state": "stopping", "cancelledSubmissionIds": []}),
+    )
+    .await;
+    cw.emit(json!({"type": "agent_settled", "outcome": "stopped", "sessionId": "native-step"}))
+        .await;
+    cw.expect("shutdown").await;
+    let mut lw = h.worker().await;
+    assert_eq!(
+        (
+            lw.req.local.as_ref().map(|l| l.model.as_str()),
+            lw.req.resume_session_id.as_deref()
+        ),
+        (Some("qwen3:8b-helm-64k"), Some("native-step")),
+        "the new model's worker resumes the same session"
+    );
+    lw.ready().await;
+    let note = lw.expect("prompt").await;
+    assert!(
+        note["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("[Model changed]")),
+        "{note}"
+    );
+    assert_ne!(
+        note["submissionId"],
+        opener.as_str(),
+        "carried on, not opened again"
+    );
+    ack(&lw, &note).await;
+    let held = lw.expect("prompt").await;
+    assert_eq!(
+        held["submissionId"],
+        steer.as_str(),
+        "the held message follows the note"
+    );
+    assert!(
+        texts(&h, &cc)
+            .iter()
+            .any(|t| t.contains("The model was changed to qwen3:8b")),
+        "the transcript says where the turn went"
+    );
+    assert_eq!(
+        h.col(&format!(
+            "SELECT json_extract(details, '$.origin') FROM messages
+             WHERE chat_id = '{cc}' AND role = 'user' AND text LIKE '[Model changed]%'"
+        )),
+        ["app"],
+        "the note is Helm's, not the user's"
+    );
+
+    // A turn that has replied and run a tool, nothing in flight now: carried on at once.
     let bc = h.create().await;
-    h.send(&bc, "ship it", "default").await;
+    let (opener, _) = h.send(&bc, "ship it", "default").await;
     let mut bw = h.worker().await;
     bw.ready().await;
     let p = bw.expect("prompt").await;
     ack(&bw, &p).await;
     bw.emit(json!({"type": "agent_start"})).await;
     reply(&h, &bw, "mb1", "Pushing now.").await;
-    bw.emit(json!({"type": "tool_execution_start", "toolCallId": "tb1", "toolName": "Bash", "args": {"command": "git push"}, "stoppable": true}))
-        .await;
-    bw.emit(json!({"type": "tool_execution_end", "toolCallId": "tb1", "toolName": "Bash", "result": {"text": "pushed"}, "isError": false}))
-        .await;
+    bw.emit(tool_start("tb1")).await;
+    bw.emit(tool_end("tb1")).await;
     h.until("the tool call finished", |h| {
         h.col(&format!(
             "SELECT status FROM messages WHERE chat_id = '{bc}' AND tool_call_id = 'tb1'"
@@ -9909,15 +10012,72 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
     )
     .await
     .unwrap();
-    assert!(
-        bw.no_command_for(Duration::from_millis(200))
-            .await
-            .is_none(),
-        "a turn that has acted is not stopped and opened again"
-    );
-    bw.emit(json!({"type": "agent_settled", "outcome": "complete", "sessionId": "native-b"}))
+    let abort = bw.expect("abort").await;
+    bw.respond(
+        &abort,
+        json!({"state": "stopping", "cancelledSubmissionIds": []}),
+    )
+    .await;
+    bw.emit(json!({"type": "agent_settled", "outcome": "stopped"}))
         .await;
     bw.expect("shutdown").await;
+    let mut bl = h.worker().await;
+    bl.ready().await;
+    let note = bl.expect("prompt").await;
+    assert_ne!(
+        note["submissionId"],
+        opener.as_str(),
+        "its opening message is not sent a second time"
+    );
+
+    // A local chat's new effort, a call running: told to the worker at once, and at the call's
+    // end the turn is carried over into a new one on the same worker.
+    let ec = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": &ec, "model": "local/ollama/qwen3:8b"}),
+    )
+    .await
+    .unwrap();
+    h.send(&ec, "think it through", "default").await;
+    let mut ew = h.worker().await;
+    ew.ready().await;
+    let p = ew.expect("prompt").await;
+    ack(&ew, &p).await;
+    ew.emit(json!({"type": "agent_start"})).await;
+    ew.emit(tool_start("te1")).await;
+    h.until("the actor has the tool in hand", |h| {
+        tool_held(h, &ec, "te1")
+    })
+    .await;
+    h.call("chat_set_model", json!({"chatId": &ec, "effort": "max"}))
+        .await
+        .unwrap();
+    let st = ew.expect("set_thinking_level").await;
+    ew.respond(&st, json!({"effort": "max", "applies": "next_turn"}))
+        .await;
+    assert!(
+        ew.no_command_for(Duration::from_millis(200))
+            .await
+            .is_none(),
+        "the running call is left alone"
+    );
+    ew.emit(tool_end("te1")).await;
+    let abort = ew.expect("abort").await;
+    ew.respond(
+        &abort,
+        json!({"state": "stopping", "cancelledSubmissionIds": []}),
+    )
+    .await;
+    ew.emit(json!({"type": "agent_settled", "outcome": "stopped"}))
+        .await;
+    let note = ew.expect("prompt").await;
+    assert!(
+        note["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("[Effort changed]")),
+        "the same worker carries the turn on: {note}"
+    );
 }
 
 /// A send that lands while the previous worker is still winding down (a relaunch from any

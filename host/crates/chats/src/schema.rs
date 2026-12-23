@@ -230,6 +230,8 @@ fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              cost_usd            REAL NOT NULL,
              running             TEXT NOT NULL,
              provider            TEXT NOT NULL DEFAULT 'claude',
+             model               TEXT,
+             context_window      INTEGER,
              PRIMARY KEY (chat_id, entry_id)
          );
          CREATE INDEX IF NOT EXISTS chat_turn_usage_session ON chat_turn_usage(native_session, timestamp);
@@ -601,6 +603,10 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // How many naming runs a chat has spent: the automatic title keeps retrying on the chat's
         // later sends until a real one lands, and this counts the tries (see [`crate::titles`]).
         ("chat_titles", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+        // A Claude turn's model setting and the context window Claude Code reported for it (see
+        // [`crate::turn_usage::chat_window`]). Null for local turns and older rows.
+        ("chat_turn_usage", "model", "TEXT"),
+        ("chat_turn_usage", "context_window", "INTEGER"),
     ] {
         let has: bool = tx.query_row(
             "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",

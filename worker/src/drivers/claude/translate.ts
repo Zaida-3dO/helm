@@ -135,6 +135,21 @@ function runningTotals(rec: Json): Json | undefined {
   };
 }
 
+/**
+ * The context window Claude Code reports for the model the main conversation last ran on. Each
+ * `modelUsage` entry is keyed by the model name as it was asked for (an alias resolved, a `[1m]`
+ * suffix kept) and carries `canonicalModel` and `contextWindow`; the reply names the canonical
+ * one. Undefined when the line has no window for that model.
+ */
+function contextWindow(rec: Json, model: string | undefined): number | undefined {
+  if (!model) return undefined;
+  const windows = Object.entries(obj(rec.modelUsage))
+    .filter(([name, m]) => name === model || obj(m).canonicalModel === model)
+    .map(([, m]) => num(obj(m).contextWindow) ?? 0)
+    .filter((n) => n > 0);
+  return windows.length > 0 ? Math.max(...windows) : undefined;
+}
+
 function resultText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -184,6 +199,8 @@ export class StreamTranslator {
   private readonly toolNames = new Map<string, string>();
   private readonly openTools = new Set<string>();
   private retry: { attempt: number } | undefined;
+  /** The model the main conversation's last reply came from, as the API named it. */
+  private lastModel: string | undefined;
   private permissionMode: string | undefined;
   private readonly h: TranslatorHooks;
   private readonly subagents = new Map<string, LiveSubagent>();
@@ -245,6 +262,7 @@ export class StreamTranslator {
         // The request's input and cache counts arrive here; message_delta adds the real output count.
         const usage = m.usage && typeof m.usage === "object" ? { ...obj(m.usage) } : undefined;
         this.live = { id, model: typeof m.model === "string" ? m.model : undefined, content: [], toolJson: new Map(), usage };
+        this.lastModel = this.live.model ?? this.lastModel;
         this.streamed.add(id);
         this.h.emit({ type: "message_start", message: { id, role: "assistant", content: [], model: this.live.model } });
         return;
@@ -348,6 +366,7 @@ export class StreamTranslator {
       // No partial stream for this message (partials off, or replayed): emit it whole.
       this.streamed.add(id);
       this.resolveRetry("recovered");
+      if (typeof m.model === "string") this.lastModel = m.model;
       this.h.emit({ type: "message_start", message: { id, role: "assistant", content: [], model: m.model } });
       this.h.emit({
         type: "message_end",
@@ -602,6 +621,8 @@ export class StreamTranslator {
     };
     const running = runningTotals(rec);
     if (running) e.running = running;
+    const window = contextWindow(rec, this.lastModel);
+    if (window !== undefined) e.contextWindow = window;
     this.h.emit(e);
     // A host-requested abort that the harness reports as an error is a cancel.
     if (stopping) return "stopped";

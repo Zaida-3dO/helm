@@ -26,15 +26,16 @@ const SPEAKER_NOTE =
 
 /**
  * A note Helm itself put in the chat for the agent, not something the user wrote or an agent sent:
- * the voice chat's `[Attention]` news, and a `[Wait finished]` line that carries no kind (older
- * chats). It is for the agent, so the transcript does not draw it (the turn it starts still folds
- * and settles as any other). A wait note that carries its kind renders as a minimal card instead,
- * so it is not hidden.
+ * the voice chat's `[Attention]` news, a `[Wait finished]` line that carries no kind (older
+ * chats), and the `[Model changed]` or `[Effort changed]` note that carries a turn on after a
+ * switch (a notice row says what happened). It is for the agent, so the transcript does not draw
+ * it (the turn it starts still folds and settles as any other). A wait note that carries its kind
+ * renders as a minimal card instead, so it is not hidden.
  */
 export function isHelmNote(row: MessageRow): boolean {
   if (row.role !== 'user' || row.details?.origin !== 'app') return false;
   if (row.details.kind) return false;
-  return /^\[(?:Attention|Wait finished)\]/.test(row.text);
+  return /^\[(?:Attention|Wait finished|Model changed|Effort changed)\]/.test(row.text);
 }
 
 /** The words each kind of chat-to-chat message shows as its tag on the card. */

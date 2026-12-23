@@ -1254,18 +1254,23 @@ export class ClaudeDriver implements Driver {
     this.fatal("Claude Code did not settle after Stop and was closed; the chat needs a new worker.");
   }
 
+  /**
+   * Claude Code reads the model and effort afresh for every model request, also in the middle of
+   * a turn, so a change is sent at once: the step after the tool calls now running already uses it,
+   * and so does every message still waiting. Only while a Stop settles is it kept for the next prompt.
+   * The exception is a local chat's thinking budget: Claude Code keeps the one a turn started with
+   * to the turn's end, so that answer says `next_turn` (the host carries the turn over for it).
+   */
   async setModel(cmd: Json): Promise<ResponseBody> {
     const model = typeof cmd.model === "string" ? cmd.model.trim() : "";
     if (!model) return { success: false, error: "set_model needs a model" };
-    if (this.turnOpen) {
+    if (this.stopping) {
       this.pendingModel = model;
-      return { success: true, data: { model, applies: "next_turn" } };
+      return { success: true, data: { model, applies: "next_step" } };
     }
     try {
-      await this.control({ subtype: "set_model", model }, this.limits.modelAckMs);
-      this.model = model;
-      this.pendingModel = undefined;
-      return { success: true, data: { model, applies: "next_turn" } };
+      await this.sendModel(model);
+      return { success: true, data: { model, applies: "next_step" } };
     } catch (e) {
       return { success: false, error: (e as Error).message };
     }
@@ -1274,16 +1279,27 @@ export class ClaudeDriver implements Driver {
   async setThinkingLevel(cmd: Json): Promise<ResponseBody> {
     const level = cmd.level;
     if (!isEffort(level)) return { success: false, error: `unknown effort ${JSON.stringify(level)}; use low, medium, high, xhigh or max` };
-    if (this.turnOpen) {
+    const applies = this.isLocal && this.turnOpen ? "next_turn" : "next_step";
+    if (this.stopping) {
+      this.effort = level;
       this.pendingEffort = level;
-      return { success: true, data: { effort: level, applies: "next_turn" } };
+      return { success: true, data: { effort: level, applies } };
     }
     try {
       await this.applyEffort(level);
-      return { success: true, data: { effort: level, applies: "next_turn" } };
+      return { success: true, data: { effort: level, applies } };
     } catch (e) {
       return { success: false, error: (e as Error).message };
     }
+  }
+
+  /** A model that takes effort after one that did not (haiku) gets the chat's effort with it. */
+  private async sendModel(model: string): Promise<void> {
+    const hadEffort = modelTakesEffort(this.model);
+    await this.control({ subtype: "set_model", model }, this.limits.modelAckMs);
+    this.model = model;
+    this.pendingModel = undefined;
+    if (!this.isLocal && !hadEffort && modelTakesEffort(model)) await this.applyEffort(this.effort);
   }
 
   private async applyEffort(level: string): Promise<void> {
@@ -1298,14 +1314,13 @@ export class ClaudeDriver implements Driver {
     await this.control({ subtype: "apply_flag_settings", settings: { effortLevel: level } }, this.limits.modelAckMs);
   }
 
-  /** Changes made during a turn apply before the next prompt. */
+  /** Changes made while a Stop settled, and the permission-mode pick, apply before the next prompt. */
   private async applyPendingSettings(): Promise<void> {
     if (this.pendingModel) {
       const model = this.pendingModel;
       this.pendingModel = undefined;
       try {
-        await this.control({ subtype: "set_model", model }, this.limits.modelAckMs);
-        this.model = model;
+        await this.sendModel(model);
       } catch (e) {
         this.ch.emit({ type: "notice", text: `Could not switch to model ${model}: ${(e as Error).message}` });
       }

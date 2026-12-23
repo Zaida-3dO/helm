@@ -1,25 +1,29 @@
 // Opt-in smoke test against the real claude executable. Skipped unless HELM_LIVE_CLAUDE=1.
-// It spends a little of the signed-in plan's usage (one haiku turn), so run it once per
-// change, never in a loop. Neutral temp working folder; user settings (and so the user's
-// hooks) are not loaded; CLAUDECODE and credential variables are stripped by the worker.
+// The first test spends a little of the signed-in plan's usage (a haiku step and a sonnet step),
+// so run it once per change, never in a loop. The second spends nothing: the real binary talks to
+// the fake local model server, with a scratch config folder and every outside connection refused.
+// Neutral temp working folder; user settings (and so the user's hooks) are not loaded; CLAUDECODE
+// and credential variables are stripped by the worker.
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { FakeHost } from "../../../fakes/host/fake-host.ts";
+import { FakeHost, type Json } from "../../../fakes/host/fake-host.ts";
+import { startFakeLocalModel } from "../../../fakes/local-model/server.ts";
 import { WORKER } from "../helpers.ts";
 
 const live = process.env.HELM_LIVE_CLAUDE === "1";
 
-function startReal(claude: Record<string, unknown>) {
+function startReal(claude: Record<string, unknown>, env: Record<string, string | undefined> = { ...process.env, CLAUDECODE: "1" }) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "helm-live-"));
   const host = new FakeHost({
     launcher: WORKER,
     launch: { chatId: randomUUID(), harness: "claude", cwd, claude: { settingSources: ["project", "local"], ...claude } },
-    env: { ...process.env, CLAUDECODE: "1" }, // must be stripped before claude sees it
+    env, // CLAUDECODE must be stripped before claude sees it
   });
   return {
     host,
@@ -30,28 +34,38 @@ function startReal(claude: Record<string, unknown>) {
   };
 }
 
-test("live: one haiku turn end to end through the real claude executable", { skip: !live, timeout: 180_000 }, async () => {
-  const { host, done } = startReal({ model: "haiku" });
+const assistants = (host: FakeHost) =>
+  host
+    .ofType("message_end")
+    .map((e) => e.message as { role: string; model?: string; content: { type: string; text?: string }[] })
+    .filter((m) => m.role === "assistant");
+
+test("live: a haiku turn end to end, moved to sonnet while its tool call runs", { skip: !live, timeout: 240_000 }, async () => {
+  const { host, done } = startReal({ model: "haiku", skipPermissions: true });
   try {
     const ready = await host.ready(60_000);
     assert.equal(ready.success, true, String(ready.error));
     const data = ready.data as Record<string, unknown>;
     process.stderr.write(`live: executable ${String(data.executable)} (${String(data.executableSource)}), ${(data.models as unknown[]).length} models\n`);
-    const sid = randomUUID();
-    const r = await host.request({ type: "prompt", submissionId: sid, text: "Reply with exactly one word: pong" }, 60_000);
+    const r = await host.request({ type: "prompt", submissionId: randomUUID(), text: "Use the Bash tool to run `sleep 6`. When it has finished, reply with exactly one word: pong" }, 60_000);
     assert.equal(r.success, true, `prompt: ${JSON.stringify(r)}`);
+    await host.waitFor((e) => e.type === "tool_execution_start", 120_000, 0);
+    const m = await host.request({ type: "set_model", model: "sonnet" }, 10_000);
+    assert.deepEqual(m.data, { model: "sonnet", applies: "next_step" }, JSON.stringify(m));
+    assert.equal(host.ofType("tool_execution_end").length, 0, "the change was made while the call still ran");
     const settled = await host.waitFor((e) => e.type === "agent_settled", 120_000, 0);
     assert.equal(settled.outcome, "complete", JSON.stringify(settled));
-    const text = host
-      .ofType("message_end")
-      .map((e) => e.message as { role: string; content: { type: string; text?: string }[] })
-      .filter((m) => m.role === "assistant")
-      .flatMap((m) => m.content.filter((b) => b.type === "text").map((b) => b.text ?? ""))
-      .join("");
-    process.stderr.write(`live: reply ${JSON.stringify(text)}; events ${[...new Set(host.events.map((e) => e.type))].join(",")}\n`);
+    const said = assistants(host);
+    const text = said.flatMap((a) => a.content.filter((b) => b.type === "text").map((b) => b.text ?? "")).join("");
+    process.stderr.write(`live: reply ${JSON.stringify(text)}; models ${JSON.stringify(said.map((a) => a.model))}\n`);
     assert.match(text, /pong/i);
+    assert.match(String(said[0]?.model), /haiku/, "the step before the call ran on haiku");
+    assert.match(String(said.at(-1)?.model), /sonnet/, "the step after the call ran on sonnet, in the same turn");
     assert.ok(host.ofType("message_update").length > 0, "partial messages streamed");
     assert.equal(host.ofType("usage").length, 1);
+    const window = host.ofType("usage")[0]?.contextWindow;
+    process.stderr.write(`live: reported context window ${String(window)}\n`);
+    assert.ok(Number(window) > 0, "the window Claude Code reports for the model the turn ended on");
     assert.ok(host.ofType("native_session").length >= 1);
     assert.deepEqual(host.violations, []);
   } finally {
@@ -59,17 +73,75 @@ test("live: one haiku turn end to end through the real claude executable", { ski
   }
 });
 
-test("live: model and effort changes are acknowledged by the real CLI (no model request)", { skip: !live, timeout: 120_000 }, async () => {
-  const { host, done } = startReal({});
+test("live: model and effort changes made during a tool call reach the real CLI's next request (nothing spent)", { skip: !live, timeout: 240_000 }, async () => {
+  // Every connection that does not go to the fake server is refused, so nothing leaves the machine.
+  const sink = net.createServer((s) => s.destroy());
+  await new Promise<void>((r) => sink.listen(0, "127.0.0.1", () => r()));
+  const proxy = `http://127.0.0.1:${(sink.address() as net.AddressInfo).port}`;
+  const KEY = "fake-test-key";
+  const models = ["claude-haiku-4-5", "claude-opus-4-5", "fake-flash"].map((name) => ({ name, loaded: true }));
+  // The turn's first request runs one slow command; the request carrying its result answers.
+  const fake = await startFakeLocalModel({
+    key: KEY,
+    models,
+    reply: (body) => {
+      const msgs = (body.messages as Json[] | undefined) ?? [];
+      const last = msgs.at(-1)?.content;
+      if (Array.isArray(last) && last.some((b) => (b as Json).type === "tool_result")) return { text: "done" };
+      const tools = ((body.tools as Json[] | undefined) ?? []).map((t) => t.name);
+      return tools.includes("Bash") ? { toolUse: { name: "Bash", input: { command: "sleep 6", description: "Wait six seconds" } } } : { text: "ok" };
+    },
+  });
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "helm-live-cfg-"));
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|HELM_)/i.test(k)) delete env[k];
+  Object.assign(env, { CLAUDE_CONFIG_DIR: scratch, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+  /** One turn; `changes` are sent once the command runs. The main requests (the ones offering tools) come back. */
+  const turn = async (claude: Json, extra: Record<string, string>, changes: Json[], again = false) => {
+    const from = fake.messages().length;
+    const { host, done } = startReal({ skipPermissions: true, ...claude }, { ...env, ...extra });
+    try {
+      assert.equal((await host.ready(60_000)).success, true);
+      assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Run the wait." }, 60_000)).success, true);
+      await host.waitFor((e) => e.type === "tool_execution_start", 60_000, 0);
+      for (const c of changes) assert.equal((await host.request(c, 10_000)).success, true, JSON.stringify(c));
+      assert.equal(host.ofType("tool_execution_end").length, 0, "the changes were made while the call still ran");
+      await host.waitFor((e) => e.type === "agent_settled", 60_000, 0);
+      if (again) {
+        const n = host.events.length;
+        assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Again." }, 60_000)).success, true);
+        await host.waitFor((e) => e.type === "agent_settled", 60_000, n);
+      }
+      assert.deepEqual(host.violations, []);
+    } finally {
+      await done();
+    }
+    return fake
+      .messages()
+      .slice(from)
+      .map((m) => m.body ?? {})
+      .filter((b) => Array.isArray(b.tools) && b.tools.length > 0);
+  };
   try {
-    const ready = await host.ready(60_000);
-    assert.equal(ready.success, true, String(ready.error));
-    const e = await host.request({ type: "set_thinking_level", level: "low" }, 10_000);
-    assert.equal(e.success, true, `effort: ${JSON.stringify(e)}`);
-    const m = await host.request({ type: "set_model", model: "sonnet" }, 10_000);
-    assert.equal(m.success, true, `model: ${JSON.stringify(m)}`);
-    assert.deepEqual(host.violations, []);
+    // A Claude chat (an API key here, so the fake can stand in): the request after the call names
+    // the new model and carries the new effort.
+    const claude = await turn({ model: "claude-haiku-4-5", effort: "high", apiKeyMode: true }, { ANTHROPIC_API_KEY: KEY, ANTHROPIC_BASE_URL: fake.url }, [
+      { type: "set_model", model: "claude-opus-4-5" },
+      { type: "set_thinking_level", level: "low" },
+    ]);
+    assert.deepEqual(claude.map((b) => b.model), ["claude-haiku-4-5", "claude-opus-4-5"]);
+    assert.deepEqual(claude[1]?.output_config, { effort: "low" });
+    // A local chat's effort is its thinking budget: acknowledged at once, but Claude Code keeps the
+    // turn's budget to its end and the next turn takes the new one. So the host carries a running
+    // local turn over into a new one for it (see the host's model switch).
+    const local = await turn({ model: "fake-flash", effort: "high", local: { baseUrl: fake.url, model: "fake-flash" } }, { HELM_LOCAL_MODEL_KEY: KEY }, [{ type: "set_thinking_level", level: "max" }], true);
+    assert.deepEqual(
+      local.map((b) => (b.thinking as Json | undefined)?.budget_tokens),
+      [8192, 8192, 31999, 31999],
+    );
   } finally {
-    await done();
+    await fake.close();
+    sink.close();
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 });

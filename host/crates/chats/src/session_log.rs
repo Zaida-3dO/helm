@@ -107,6 +107,12 @@ pub struct UsageEntry {
     /// have none, and read as `claude`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// A Claude turn: the chat's model setting it ran under (`default` when none) and the context
+    /// window Claude Code reported for that model, so the chat's window is the binary's own figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
 }
 
 /// The files a shell command changed, found by comparing the checkout before and after it ran.
@@ -757,8 +763,8 @@ pub fn project(
             tx.execute(
                 "INSERT OR IGNORE INTO chat_turn_usage(chat_id, entry_id, timestamp, native_session,
                      input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, running,
-                     provider)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                     provider, model, context_window)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 rusqlite::params![
                     chat_id,
                     u.id,
@@ -771,6 +777,8 @@ pub fn project(
                     t.cost_usd,
                     serde_json::to_string(&u.running).unwrap_or_default(),
                     u.provider.as_deref().unwrap_or("claude"),
+                    u.model,
+                    u.context_window.and_then(|w| i64::try_from(w).ok()),
                 ],
             )?;
         }
