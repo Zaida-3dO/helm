@@ -12,12 +12,20 @@
 //! | `update_check` | blocking | look in the folder now, then the same as `update_status` |
 //! | `update_source_set` | maintenance | `{path}`: choose the folder (`null` clears it), then check |
 //! | `update_prepare` | blocking | re-check the setup file; the running chats the restart would stop |
-//! | `update_install` | async | quit with drafts saved, note the pending update, start the setup file and exit |
+//! | `update_install` | async | `{callerChatId?}`: quit with drafts saved, leave the resume record, start the setup file, note the pending update, start the watchdog and exit |
 //!
-//! An update always leaves a marker (`diagnostics/update-pending.json`, see `helm_core::trail`)
-//! naming the setup's process id. The always-on launcher watches it: when that process ends, it
-//! starts the installed Helm — a failed update included — so a restart to update can never leave
-//! the PC without Helm. An agent does the same thing with the `app_update` host tool.
+//! Three layers bring Helm back after an update. The setup opens Helm itself when it succeeds.
+//! The watchdog (`helm_launcher::relaunch`), started just before Helm exits, waits for the setup
+//! process to end and then starts Helm if it is not running, looking twice; it is what keeps the
+//! promise on every PC, a failed update included. And an update always leaves a marker
+//! (`diagnostics/update-pending.json`, see `helm_core::trail`) naming the setup's process id,
+//! which the always-on launcher watches where it is switched on. A second Helm started by two
+//! layers at once only shows the first one's window.
+//!
+//! Before the setup starts, Helm also leaves `diagnostics/update-resume.json`: the version it
+//! leaves, the version it installs and the chat that asked (`callerChatId`, when an agent ran the
+//! update), so the next run can tell the chats which version they now run. It is removed again if
+//! the setup does not start. An agent does the same thing with the `app_update` host tool.
 //!
 //! The renderer never names the file to run: the host re-checks its own folder setting and picks
 //! the file itself, so a compromised page cannot make Helm run an arbitrary program.
@@ -27,6 +35,7 @@ pub mod scan;
 use helm_core::db::Database;
 use helm_core::lifecycle::{QuitCoordinator, QuitOutcome, Shell, Workers};
 use helm_core::prefs::{self, PrefKey};
+use helm_core::profile::Profile;
 use helm_ipc::{ApiError, AppEvent, EventSink, OpClass, OpCtx, OpRegistry, Services};
 use scan::{Candidate, Version};
 use serde_json::{json, Value};
@@ -43,9 +52,9 @@ const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
 const BUSY_SHOWN: usize = 4;
 /// The flags that make the per-user setup run without questions, replace the running app and
 /// open it again. Never the silent flag: the user watches it happen. The setup's own relaunch is
-/// one layer, not the promise: Helm also leaves a note in its profile that an update is
-/// underway, and the always-on launcher starts the installed Helm once the setup's process has
-/// ended — even if the setup failed — so an update never leaves Helm down.
+/// only the fast way back, and only when it succeeds: the watchdog Helm starts beside it starts
+/// the installed Helm once the setup's process has ended, even if the setup failed, so an update
+/// never leaves Helm down.
 #[cfg_attr(not(windows), allow(dead_code))]
 const SETUP_ARGS: [&str; 3] = ["/P", "/UPDATE", "/R"];
 
@@ -78,11 +87,40 @@ fn launch_detached(path: &Path) -> std::io::Result<u32> {
 }
 
 #[cfg(not(windows))]
-fn launch_detached(_path: &Path) -> std::io::Result<()> {
+fn launch_detached(_path: &Path) -> std::io::Result<u32> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "updating from a setup file works on Windows only",
     ))
+}
+
+/// Starts the watchdog for a setup process and answers the watchdog's process id. The app uses
+/// the launcher program's one-shot mode; tests swap it so nothing is started.
+pub type WatchFn = dyn Fn(&Profile, u32) -> std::io::Result<u32> + Send + Sync;
+
+#[derive(Clone)]
+pub struct RelaunchWatch(pub Arc<WatchFn>);
+
+impl RelaunchWatch {
+    pub fn real() -> Self {
+        RelaunchWatch(Arc::new(helm_launcher::relaunch::spawn_watch))
+    }
+}
+
+/// The longest chat id kept from `callerChatId`.
+const CALLER_ID_MAX: usize = 64;
+
+/// The chat that asked for the update, when the caller named a plausible chat id; anything else
+/// is ignored, since the id only picks which chat gets a note after the restart.
+fn caller_chat_id(args: &Value) -> Option<String> {
+    args.get("callerChatId")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= CALLER_ID_MAX
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .map(str::to_owned)
 }
 
 #[derive(Default)]
@@ -194,6 +232,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     };
     let svc = Arc::new(UpdateService::new(db, events.clone(), current));
     services.insert(Arc::new(SetupLauncher::real()));
+    services.insert(Arc::new(RelaunchWatch::real()));
     services.insert(svc.clone());
     std::thread::Builder::new()
         .name("update-check".into())
@@ -272,12 +311,13 @@ fn update_prepare(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     }))
 }
 
-async fn update_install(ctx: OpCtx, _args: Value) -> Result<Value, ApiError> {
+async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let svc = ctx.services.need::<UpdateService>()?;
     let launcher = ctx.services.need::<SetupLauncher>()?;
     let quit = ctx.services.need::<QuitCoordinator>()?;
     let workers = ctx.services.need::<Workers>()?.0.clone();
     let shell = ctx.services.need::<Shell>()?.0.clone();
+    let caller = caller_chat_id(&args);
     // Refuse before stopping anything when the file is not good.
     svc.candidate()?;
     match quit
@@ -286,34 +326,63 @@ async fn update_install(ctx: OpCtx, _args: Value) -> Result<Value, ApiError> {
     {
         QuitOutcome::Quit { ui_saved, drained } => {
             log::info!("restarting to update (ui saved: {ui_saved}, workers drained: {drained})");
-            // Check once more as late as possible, then start the setup file and leave.
-            let started = svc.candidate().and_then(|(_, path)| {
-                (launcher.0)(&path).map_err(|e| ApiError::internal(e.to_string()))
-            });
-            match started {
-                Ok(setup_pid) => {
-                    // The promise outlives us: leave the note the always-on launcher watches, so
-                    // the installed Helm starts again once the setup's process ends — whatever
-                    // the setup did.
-                    match ctx.services.get::<helm_core::profile::Profile>() {
-                        Some(profile) => helm_core::trail::note_update_pending(
-                            &profile.path("diagnostics"),
-                            setup_pid,
-                            now_ms() as i64,
-                        ),
-                        None => {
-                            log::warn!("update: no profile; the relaunch note was not left")
-                        }
-                    }
-                    log::info!("restarting to update (setup pid {setup_pid})");
-                    shell.exit(0);
-                    Ok(json!({"outcome": "restarting"}))
-                }
+            let profile = ctx.services.get::<Profile>();
+            let diag = profile.as_ref().map(|p| p.path("diagnostics"));
+            // Check once more as late as possible.
+            let (found, path) = match svc.candidate() {
+                Ok(c) => c,
                 Err(e) => {
                     quit.abort();
-                    Err(e)
+                    return Err(e);
                 }
+            };
+            // The resume record goes first, so the next run finds it however it is started; it
+            // is removed again if the setup does not start.
+            match &diag {
+                Some(d) => helm_core::trail::note_update_resume(
+                    d,
+                    &helm_core::trail::UpdateResume {
+                        from: env!("CARGO_PKG_VERSION").to_owned(),
+                        to: found.version.clone(),
+                        caller_chat_id: caller,
+                        at_ms: now_ms() as i64,
+                    },
+                ),
+                None => log::warn!("update: no profile; the resume record was not left"),
             }
+            let setup_pid = match (launcher.0)(&path) {
+                Ok(pid) => pid,
+                Err(e) => {
+                    if let Some(d) = &diag {
+                        helm_core::trail::clear_update_resume(d);
+                    }
+                    quit.abort();
+                    return Err(ApiError::internal(e.to_string()));
+                }
+            };
+            // The promise outlives us: leave the note the always-on launcher watches, and start
+            // the watchdog, so the installed Helm starts again once the setup's process ends,
+            // whatever the setup did. Neither may keep Helm from exiting.
+            match (&profile, &diag) {
+                (Some(p), Some(d)) => {
+                    helm_core::trail::note_update_pending(d, setup_pid, now_ms() as i64);
+                    match ctx.services.get::<RelaunchWatch>() {
+                        Some(watch) => match (watch.0)(p, setup_pid) {
+                            Ok(pid) => log::info!("update: relaunch watch started (pid {pid})"),
+                            Err(e) => log::warn!(
+                                "update: the relaunch watch was not started: {e}; the setup's own relaunch and the launcher remain"
+                            ),
+                        },
+                        None => log::warn!(
+                            "update: no relaunch watch; the setup's own relaunch and the launcher remain"
+                        ),
+                    }
+                }
+                _ => log::warn!("update: no profile; the relaunch note and watch were not left"),
+            }
+            log::info!("restarting to update (setup pid {setup_pid})");
+            shell.exit(0);
+            Ok(json!({"outcome": "restarting"}))
         }
         QuitOutcome::SaveFailed => Ok(json!({"outcome": "save_failed"})),
         QuitOutcome::Busy => Ok(json!({"outcome": "busy"})),
@@ -326,11 +395,10 @@ mod tests {
     use super::*;
     use helm_core::db::MigrationRegistry;
     use helm_core::lifecycle::{AppControl, WorkerDrain};
-    use helm_core::profile::Profile;
     use helm_ipc::RecordingSink;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
     struct FakeShell(AtomicI32);
     impl AppControl for FakeShell {
@@ -373,9 +441,22 @@ mod tests {
         s.insert(quit.clone());
         s.insert(Arc::new(Workers(Arc::new(Busy(6)))));
         s.insert(Arc::new(Shell(shell.clone())));
+        // The setup can be made to fail to start.
+        let refuse = Arc::new(AtomicBool::new(false));
+        let r2 = refuse.clone();
         s.insert(Arc::new(SetupLauncher(Arc::new(move |p| {
+            if r2.load(Ordering::SeqCst) {
+                return Err(std::io::Error::other("refused"));
+            }
             l2.lock().unwrap().push(p.to_path_buf());
             Ok(4242)
+        }))));
+        // The watchdog records the setup it was asked to watch, and starts nothing.
+        let watched: Arc<Mutex<Vec<u32>>> = Arc::default();
+        let w2 = watched.clone();
+        s.insert(Arc::new(RelaunchWatch(Arc::new(move |_, setup_pid| {
+            w2.lock().unwrap().push(setup_pid);
+            Ok(7)
         }))));
         let ctx = OpCtx {
             services: Arc::new(s),
@@ -427,17 +508,54 @@ mod tests {
         assert_eq!(prep["busy"].as_array().unwrap().len(), 4);
         assert_eq!(prep["busyTotal"], 6);
 
-        // Confirm: drafts are saved (the acknowledgement), the setup starts, Helm exits.
-        let q2 = quit.clone();
-        let acker = std::thread::spawn(move || {
-            while !q2.is_quitting() {
-                std::thread::sleep(Duration::from_millis(2));
+        // Only a plausible chat id is kept as the one that asked.
+        for (args, want) in [
+            (json!({"callerChatId": "chat-1"}), Some("chat-1")),
+            (json!({"callerChatId": ""}), None),
+            (json!({"callerChatId": "a/b"}), None),
+            (json!({"callerChatId": "x".repeat(65)}), None),
+            (json!({"callerChatId": 5}), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(caller_chat_id(&args).as_deref(), want, "{args}");
+        }
+
+        // Confirm, with drafts saved (the acknowledgement) each time.
+        let confirm = |args: Value| {
+            let q2 = quit.clone();
+            let acker = std::thread::spawn(move || {
+                while !q2.is_quitting() {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                q2.ui_saved();
+            });
+            let ctx = ctx.clone();
+            async move {
+                let out = update_install(ctx, args).await;
+                acker.join().unwrap();
+                out
             }
-            q2.ui_saved();
-        });
-        let out = update_install(ctx.clone(), Value::Null).await.unwrap();
-        acker.join().unwrap();
+        };
+        let diag = profile.path("diagnostics");
+
+        // The setup does not start: an error, the quit is called off, no resume record is left
+        // and no watchdog is started.
+        refuse.store(true, Ordering::SeqCst);
+        let err = confirm(json!({"callerChatId": "chat-1"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "internal");
+        assert!(!quit.is_quitting());
+        assert!(helm_core::trail::take_update_resume(&diag, helm_core::now_ms()).is_none());
+        assert!(helm_core::trail::read_update_pending(&diag).is_none());
+        assert!(watched.lock().unwrap().is_empty());
+        assert_eq!(shell.0.load(Ordering::SeqCst), 0, "Helm keeps running");
+
+        // The setup starts, the watchdog is started for it, Helm exits.
+        refuse.store(false, Ordering::SeqCst);
+        let out = confirm(json!({"callerChatId": "chat-1"})).await.unwrap();
         assert_eq!(out["outcome"], "restarting");
+        assert_eq!(*watched.lock().unwrap(), vec![4242]);
         assert_eq!(
             *launched.lock().unwrap(),
             vec![setups.join("Helm_0.3.1_x64-setup.exe")]
@@ -449,5 +567,11 @@ mod tests {
             .expect("the pending-update note");
         assert_eq!(pending.setup_pid, 4242);
         assert!(pending.at_ms > 0);
+        // The resume record names both versions and the chat that asked.
+        let resume = helm_core::trail::take_update_resume(&diag, helm_core::now_ms())
+            .expect("the resume record");
+        assert_eq!(resume.from, env!("CARGO_PKG_VERSION"));
+        assert_eq!(resume.to, "0.3.1");
+        assert_eq!(resume.caller_chat_id.as_deref(), Some("chat-1"));
     }
 }

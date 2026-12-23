@@ -10,6 +10,9 @@ publish.workspace = true
 helm-core.workspace = true
 helm-ipc.workspace = true
 helm-platform.workspace = true
+# The update watchdog: the launcher program in its one-shot mode. No cycle, since the launcher
+# depends only on core, ipc and platform.
+helm-launcher = { path = "../launcher" }
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
