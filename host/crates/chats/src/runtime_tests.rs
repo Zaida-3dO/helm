@@ -3252,6 +3252,68 @@ async fn a_restart_continuation_is_sent_once_with_the_native_session() {
     );
 }
 
+/// After an update, a chat that was working is told the versions, and the chat that asked for the
+/// update is told whether it took, even though it had no continuation of its own. Each gets one
+/// prompt and the update's record is taken once. When Helm came back on the old version, the
+/// asker hears that the update did not take and the working chat gets the plain continuation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_note_reaches_the_working_chats_and_the_one_that_asked() {
+    let h = harness();
+    let diagnostics = h.rt.sh.cfg.profile_dir.join("diagnostics");
+    let running = env!("CARGO_PKG_VERSION");
+    let texts = |h: &H, chat: &str| {
+        h.col(&format!(
+            "SELECT text FROM submissions WHERE chat_id = '{chat}' ORDER BY created_at"
+        ))
+    };
+    // (from, the asker's prompt must hold, the working chat's prompt must hold)
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "0.0.1",
+            &["0.0.1", running, "app_update check"],
+            "updated from 0.0.1",
+        ),
+        (
+            running,
+            &["did not take", "app_update check"],
+            crate::submit::CONTINUATION_TEXT,
+        ),
+    ];
+    for (from, asker_holds, working_holds) in cases {
+        let asker = h.create().await;
+        let working = h.create().await;
+        h.db.write(|tx| crate::schema::record_continuation(tx, &working, 1))
+            .unwrap();
+        helm_core::trail::note_update_resume(
+            &diagnostics,
+            &helm_core::trail::UpdateResume {
+                from: (*from).to_owned(),
+                to: "9.9.9".into(),
+                caller_chat_id: Some(asker.clone()),
+                at_ms: helm_core::now_ms(),
+            },
+        );
+        h.rt.start_continuations();
+        h.rt.start_continuations();
+        let said = texts(&h, &asker);
+        assert_eq!(said.len(), 1, "{from}: the asker is told once: {said:?}");
+        for want in *asker_holds {
+            assert!(said[0].contains(want), "{from}: {want} in {}", said[0]);
+        }
+        let said = texts(&h, &working);
+        assert_eq!(
+            said.len(),
+            1,
+            "{from}: the working chat is told once: {said:?}"
+        );
+        assert!(said[0].contains(working_holds), "{from}: {}", said[0]);
+        assert!(
+            !diagnostics.join("update-resume.json").exists(),
+            "{from}: the record is taken"
+        );
+    }
+}
+
 /// Messages an interrupted or closed Helm never handed over are sent at once on the next start,
 /// never held: in a chat with no continuation the first opens a turn and the rest are read as it
 /// works; in a chat that gets a continuation they all follow it as steers. A row an older version

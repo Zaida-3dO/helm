@@ -1614,12 +1614,21 @@ impl ChatRuntime {
         }
     }
 
-    /// Startup: send each chat owed a restart continuation its one fixed prompt, then hand over
-    /// any message an older version left waiting (nothing waits in Helm for a turn to end any
-    /// more): in a chat that just got a continuation they are read at its first tool boundary,
-    /// elsewhere the first starts a turn and the rest are read as it works. Nothing is held.
+    /// Startup: send each chat owed a restart continuation its one prompt, then hand over any
+    /// message an older version left waiting (nothing waits in Helm for a turn to end any more):
+    /// in a chat that just got a continuation they are read at its first tool boundary, elsewhere
+    /// the first starts a turn and the rest are read as it works. Nothing is held.
+    ///
+    /// After an update the prompt names the versions, and the chat that asked for the update is
+    /// told too, even when it had no continuation of its own: its turn ended with the app, so this
+    /// note is how it learns whether the update took. The update's record is taken once.
     pub fn start_continuations(&self) {
-        let ids: Vec<String> = self
+        use rusqlite::OptionalExtension;
+        let update = helm_core::trail::take_update_resume(
+            &self.sh.cfg.profile_dir.join("diagnostics"),
+            helm_core::now_ms(),
+        );
+        let mut ids: Vec<String> = self
             .sh
             .db
             .snapshot(|tx| {
@@ -1631,18 +1640,68 @@ impl ChatRuntime {
                 rows.collect::<rusqlite::Result<Vec<String>>>()
             })
             .unwrap_or_default();
+        let caller = update
+            .as_ref()
+            .and_then(|u| u.caller_chat_id.clone())
+            .filter(|id| {
+                self.sh
+                    .db
+                    .snapshot(|tx| {
+                        tx.query_row("SELECT archived = 0 FROM chats WHERE id = ?1", [id], |r| {
+                            r.get::<_, bool>(0)
+                        })
+                        .optional()
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(false)
+            });
+        if let Some(c) = &caller {
+            if !ids.contains(c) {
+                ids.push(c.clone());
+            }
+        }
+        let now_v = env!("CARGO_PKG_VERSION");
         // What the last run left unsent is read before any continuation is written: a
         // continuation is saved and handed over in one step, and must not be sent a second time
         // as if a shutdown had left it behind.
         let left = self.left_unsent();
         let mut continued: Vec<String> = Vec::new();
         for chat_id in &ids {
-            match crate::submit::continuation(self, chat_id) {
+            let (sent, what) = match &update {
+                Some(u) if caller.as_deref() == Some(chat_id.as_str()) => (
+                    crate::submit::continuation_with(
+                        self,
+                        chat_id,
+                        &crate::submit::update_caller_text(&u.from, &u.to, now_v),
+                        &crate::submit::update_context_text(&u.from, now_v, true),
+                        "update",
+                        false,
+                    ),
+                    "update note",
+                ),
+                Some(u) if u.from != now_v => (
+                    crate::submit::continuation_with(
+                        self,
+                        chat_id,
+                        &crate::submit::update_continuation_text(&u.from, now_v),
+                        &crate::submit::update_context_text(&u.from, now_v, false),
+                        "update",
+                        true,
+                    ),
+                    "update note",
+                ),
+                _ => (
+                    crate::submit::continuation(self, chat_id),
+                    "restart continuation",
+                ),
+            };
+            match sent {
                 Ok(()) => {
-                    log::info!("chat {chat_id}: restart continuation sent");
+                    log::info!("chat {chat_id}: {what} sent");
                     continued.push(chat_id.clone());
                 }
-                Err(e) => log::error!("chat {chat_id}: restart continuation not sent: {e}"),
+                Err(e) => log::error!("chat {chat_id}: {what} not sent: {e}"),
             }
         }
         self.deliver_left_unsent(left, &continued);

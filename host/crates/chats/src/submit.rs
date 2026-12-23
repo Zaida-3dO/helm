@@ -20,6 +20,50 @@ your last turn was cut short. Before you carry on, check the current state (file
 running processes and any command you had started) and do not repeat an action that may already \
 have completed. Then continue the task.";
 
+/// The continuation for a chat that was working when Helm updated itself: the generic guidance,
+/// naming the versions so the chat knows what changed under it.
+pub fn update_continuation_text(from: &str, now: &str) -> String {
+    format!(
+        "Helm was updated from {from} to {now} and restarted while you were working, so your last \
+         turn was cut short. Before you carry on, check the current state (files, branches, \
+         running processes and any command you had started) and do not repeat an action that may \
+         already have completed. Then continue the task."
+    )
+}
+
+/// The note for the chat that started the update. Its turn ended with the app, so it is told what
+/// happened, and whether the update took (the running version is still `from` when it did not).
+pub fn update_caller_text(from: &str, to: &str, now: &str) -> String {
+    if now != from {
+        format!(
+            "You started a Helm update. Helm has restarted: it was {from} and now runs {now}. Run \
+             app_update check to confirm the version, then carry on with your task. Check the \
+             current state first, and do not run the install again."
+        )
+    } else {
+        format!(
+            "You started a Helm update to {to}, but Helm restarted on {now}, so the update did not \
+             take. Run app_update check and tell the person what it reports; do not run the \
+             install again in this turn."
+        )
+    }
+}
+
+/// The transcript line beside an update note: `caller` for the chat that started the update.
+pub fn update_context_text(from: &str, now: &str, caller: bool) -> String {
+    if caller && now == from {
+        format!("Helm restarted on {now} without the update; this chat started the update, so it was told.")
+    } else if caller {
+        format!("Helm updated from {from} to {now} and restarted; this chat started the update, so it was told.")
+    } else {
+        format!("Helm updated from {from} to {now} and restarted; this chat was working, so it was asked to carry on.")
+    }
+}
+
+/// The transcript line beside the generic restart continuation.
+const CONTINUATION_CONTEXT: &str =
+    "Helm restarted; this chat was working, so it was asked to check its state and continue.";
+
 fn sql(e: rusqlite::Error) -> ApiError {
     ApiError::internal(e.to_string())
 }
@@ -1171,41 +1215,73 @@ fn rules_row(
 /// Send the restart continuation (origin `harness`, a plain prompt: it never interrupts and never
 /// follows the user's send mode) and drop the row, so it is sent once.
 pub fn continuation(rt: &ChatRuntime, chat_id: &str) -> Result<(), ApiError> {
+    continuation_with(
+        rt,
+        chat_id,
+        CONTINUATION_TEXT,
+        CONTINUATION_CONTEXT,
+        "restart",
+        true,
+    )
+}
+
+/// Send a continuation prompt with its transcript line (`key` names the line's kind in its
+/// source key) and drop the chat's continuation row, so nothing else is sent for it. With
+/// `need_row` the chat must have had a row; without it the prompt goes to any existing chat that
+/// is not archived (the chat that started an update is told even when it had no row).
+pub fn continuation_with(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    text: &str,
+    context: &str,
+    key: &str,
+    need_row: bool,
+) -> Result<(), ApiError> {
     let sid = uuid::Uuid::new_v4().to_string();
     let now = helm_core::now_ms();
     let dispatch = rt
         .db()
         .write(|tx| {
-            let n = tx.execute("DELETE FROM restart_continuations WHERE chat_id = ?1", [chat_id])?;
-            if n == 0 {
+            let n = tx.execute(
+                "DELETE FROM restart_continuations WHERE chat_id = ?1",
+                [chat_id],
+            )?;
+            if n == 0 && need_row {
                 return Ok(None);
             }
-            let Some((status, _)) = chat_status(tx, chat_id)? else {
+            let Some((status, archived)) = chat_status(tx, chat_id)? else {
                 return Ok(None);
             };
+            if archived && !need_row {
+                return Ok(None);
+            }
             let busy = status.is_busy();
             // A chat already working is not made to wait: the prompt is read at its next boundary.
             let state = SubmissionState::Saved;
-            let mode = if busy { SubmissionMode::Steer } else { SubmissionMode::Prompt };
+            let mode = if busy {
+                SubmissionMode::Steer
+            } else {
+                SubmissionMode::Prompt
+            };
             insert_submission(
                 tx,
                 &NewSubmission {
                     id: &sid,
                     chat_id,
-                    text: CONTINUATION_TEXT,
+                    text,
                     mode,
                     state,
                     origin: SubmissionOrigin::App,
                     priority: None,
                     now,
-                kind: None,
+                    kind: None,
                 },
             )?;
             let artifacts = rt.sh.cfg.artifacts();
             let row = RowWrite {
-                source_key: format!("c:restart:{sid}"),
+                source_key: format!("c:{key}:{sid}"),
                 role: "context",
-                text: "Helm restarted; this chat was working, so it was asked to check its state and continue.".into(),
+                text: context.to_owned(),
                 thinking: String::new(),
                 tool_name: None,
                 tool_call_id: None,
