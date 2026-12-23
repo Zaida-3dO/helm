@@ -810,7 +810,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     enabled: true,
     baseUrl: 'http://127.0.0.1:8188',
     outputFolder: '',
-    needGb: 20,
+    needGb: 28,
     freeAfter: true,
     defaultModel: 'ming-image',
     models: [{ id: 'ming-image', name: 'Ming-Image', workflow: '' }] as { id: string; name: string; workflow: string; steps?: number }[],
