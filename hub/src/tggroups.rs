@@ -130,7 +130,9 @@ impl BotIdentity {
             id: me.get("id").and_then(Value::as_i64)?,
             username: text("username"),
             first_name: text("first_name"),
-            reads_all: me.get("can_read_all_group_messages").and_then(Value::as_bool),
+            reads_all: me
+                .get("can_read_all_group_messages")
+                .and_then(Value::as_bool),
         })
     }
 }

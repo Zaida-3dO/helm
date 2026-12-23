@@ -296,8 +296,7 @@ fn is_fence(line: &str) -> bool {
         return false;
     }
     let rest = &trimmed[ticks..];
-    rest.is_empty()
-        || (!rest.contains('`') && !rest.chars().any(char::is_whitespace))
+    rest.is_empty() || (!rest.contains('`') && !rest.chars().any(char::is_whitespace))
 }
 
 /// A line starting with one to six `#` and a space loses the marks.
@@ -415,9 +414,8 @@ fn paths_to_names(text: &str) -> String {
 /// spaces and ends at whitespace or `) ] " ' , ; < >` (a tag from the bold pass is
 /// never swallowed).
 fn path_at(chars: &[char], start: usize) -> Option<(String, bool, usize)> {
-    let ends = |c: char| {
-        c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | ';' | '<' | '>')
-    };
+    let ends =
+        |c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ',' | ';' | '<' | '>');
     if start >= chars.len() || ends(chars[start]) {
         return None;
     }
@@ -450,6 +448,7 @@ fn split_raw(text: &str, max: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0; // byte index of the current piece
     let mut units = 0; // UTF-16 units in the current piece
+
     // The byte just past the last newline of the current piece, if it has one.
     let mut newline: Option<usize> = None;
     let mut pos = 0; // byte index of the character being looked at
@@ -529,7 +528,11 @@ mod tests {
         row("<s>x</s>", "<s>x</s>", "x");
         row("<strong>x</strong>", "<b>x</b>", "x");
         row("<em>x</em>", "<i>x</i>", "x");
-        row("<blockquote>x</blockquote>", "<blockquote>x</blockquote>", "x");
+        row(
+            "<blockquote>x</blockquote>",
+            "<blockquote>x</blockquote>",
+            "x",
+        );
         row(
             "<blockquote expandable>x</blockquote>",
             "<blockquote expandable>x</blockquote>",
@@ -633,7 +636,9 @@ mod tests {
 
     #[test]
     fn parse_errors_are_recognised_in_any_case() {
-        assert!(is_parse_error("Bad Request: can't parse entities: character is invalid"));
+        assert!(is_parse_error(
+            "Bad Request: can't parse entities: character is invalid"
+        ));
         assert!(is_parse_error("CAN'T PARSE ENTITIES"));
         assert!(is_parse_error("Bad Request: can\u{2019}t parse entities"));
         assert!(!is_parse_error("Bad Request: message to text is too long"));
