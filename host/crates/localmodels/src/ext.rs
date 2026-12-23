@@ -616,12 +616,16 @@ mod tests {
         assert!(apply(SOURCE_MODELS, json!({"app": ["local/strata/a"]}))
             .unwrap_err()
             .contains("model"));
-        assert!(apply(SOURCE_MODELS, json!({"app": [{"model": "local/strata"}]}))
-            .unwrap_err()
-            .contains("Claude model id"));
-        assert!(apply(SOURCE_MODELS, json!({"app": [{"model": "local/gone/x"}]}))
-            .unwrap_err()
-            .contains("no local model server"));
+        assert!(
+            apply(SOURCE_MODELS, json!({"app": [{"model": "local/strata"}]}))
+                .unwrap_err()
+                .contains("Claude model id")
+        );
+        assert!(
+            apply(SOURCE_MODELS, json!({"app": [{"model": "local/gone/x"}]}))
+                .unwrap_err()
+                .contains("no local model server")
+        );
         let claude = json!({"app": [{"model": "opus", "effort": "max"}], "telegram": [], "speakers": [], "voice": [], "schedules": []});
         assert_eq!(
             apply(SOURCE_MODELS, claude).unwrap().1["app"][0]["model"],

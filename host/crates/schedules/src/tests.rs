@@ -1211,10 +1211,7 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
     // The new chat opens on the model and effort the pick gives.
     let (mut svc, sink) = svc(&db);
     svc.source_pick = Some(Arc::new(|| {
-        Some((
-            "local/strata/everyday".to_owned(),
-            Some("high".to_owned()),
-        ))
+        Some(("local/strata/everyday".to_owned(), Some("high".to_owned())))
     }));
     let send = Recording(
         Mutex::new(vec![]),
@@ -1244,7 +1241,10 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
             })
         })
         .unwrap();
-    assert_eq!(effort, "high", "the picked entry's effort rides on the new chat");
+    assert_eq!(
+        effort, "high",
+        "the picked entry's effort rides on the new chat"
+    );
     assert!(
         sent[0].2.contains("created by another chat"),
         "{}",

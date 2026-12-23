@@ -8626,6 +8626,9 @@ All done."),
     );
 }
 
+/// One source's answer to `source_pick`: the source, then the model and effort it picks.
+type SourcePick = (crate::types::ChatSource, (String, Option<String>));
+
 /// A local model server that records how it was used and can hold a preparation until released.
 struct FakeLocal {
     turns: Mutex<Vec<crate::local::LocalTurn>>,
@@ -8637,7 +8640,7 @@ struct FakeLocal {
     refreshed: Mutex<Vec<bool>>,
     queue: Mutex<Option<crate::local::QueueInfo>>,
     /// What `source_pick` answers, by source.
-    picks: Mutex<Vec<(crate::types::ChatSource, (String, Option<String>))>>,
+    picks: Mutex<Vec<SourcePick>>,
     /// What `picture_in_progress` answers.
     picture: Mutex<bool>,
 }
@@ -10764,7 +10767,8 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     assert_eq!(
         h.col(&format!(
             "SELECT tool_name || '|' || title FROM messages m JOIN shown_galleries s
-             ON s.chat_id = m.chat_id AND s.id = json_extract(m.text, '$.galleryId')
+             ON s.chat_id = m.chat_id AND m.role = 'toolResult' AND json_valid(m.text)
+             AND s.id = json_extract(m.text, '$.galleryId')
              WHERE m.chat_id = '{chat}'"
         )),
         ["mcp__helm__app_show_images|Ming-Image 0.2: A red fox, in snow!"]

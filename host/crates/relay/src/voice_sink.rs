@@ -946,10 +946,9 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
     // from the voice source), as Telegram and the speakers do; with no list the voice line keeps
     // its quick Claude model.
     let model = model.map(str::to_owned).or_else(|| {
-        let listed = c
-            .rt
-            .local_models()
-            .is_some_and(|l| !l.source_list(ChatSource::Voice).is_empty());
+        let listed =
+            c.rt.local_models()
+                .is_some_and(|l| !l.source_list(ChatSource::Voice).is_empty());
         (!listed).then(|| voice::FALLBACK_MODEL.to_owned())
     });
     let port = RealPort {
@@ -978,9 +977,7 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
     // opened on the pick, and a roll-over below opens a fresh one on it. A picture in progress
     // waits the move out; the wait is logged.
     if !created {
-        if let Some(waiting) =
-            helm_chats::local::re_pick(&c.rt, &tag.chat_id, ChatSource::Voice)
-        {
+        if let Some(waiting) = helm_chats::local::re_pick(&c.rt, &tag.chat_id, ChatSource::Voice) {
             log::info!("relay: {waiting}");
         }
     }

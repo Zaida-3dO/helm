@@ -2369,10 +2369,16 @@ mod tests {
         assert!(read_lenient(&json!({})).source_models.is_empty());
         let migrated = read_lenient(&json!({"routine": ["local/a/x", "opus", "local/b/y:latest"]}));
         assert!(migrated.source_models.app.is_empty());
-        let want_auto = [SourceEntry {
-            model: "local/a/x".to_owned(),
-            effort: None,
-        }];
+        let want_auto = [
+            SourceEntry {
+                model: "local/a/x".to_owned(),
+                effort: None,
+            },
+            SourceEntry {
+                model: "local/b/y:latest".to_owned(),
+                effort: None,
+            },
+        ];
         assert_eq!(migrated.source_models.telegram, want_auto);
         assert_eq!(migrated.source_models.speakers, want_auto);
         assert_eq!(migrated.source_models.voice, want_auto);

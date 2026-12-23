@@ -319,7 +319,10 @@ mod tests {
             (
                 "a server Helm starts counts as installed while it is down",
                 false,
-                vec![("local/llama/example-30b", None), ("local/ollama/big", None)],
+                vec![
+                    ("local/llama/example-30b", None),
+                    ("local/ollama/big", None),
+                ],
                 with("ollama", m(&[])),
                 vec!["llama"],
                 Some(("local/llama/example-30b", None)),
@@ -335,7 +338,10 @@ mod tests {
             (
                 "a llama.cpp server that answers holds the model it serves",
                 false,
-                vec![("local/ollama/big", None), ("local/llama/example-30b", None)],
+                vec![
+                    ("local/ollama/big", None),
+                    ("local/llama/example-30b", None),
+                ],
                 BTreeMap::from([
                     ("ollama".to_owned(), m(&[])),
                     ("llama".to_owned(), Holds::Serving),
