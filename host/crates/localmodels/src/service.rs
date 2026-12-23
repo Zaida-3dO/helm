@@ -1407,11 +1407,14 @@ impl LocalService {
         (asked, blocker)
     }
 
-    /// Free graphics memory for `need` bytes, by unloading idle models on the other servers. Only
-    /// a model that does not fit makes anything unload; when something must go anyway, the wait
-    /// for memory aims to leave the speech reserve free as well, so speech-to-text still fits
-    /// beside the new model. The reserve on its own never unloads a model. `Err` when models that
-    /// are mid-reply are what stands in the way, or when local models were unloaded meanwhile.
+    /// Make the card ready for `need` bytes of a model about to load: one local text model holds
+    /// the card at a time, so the idle models on every other server are unloaded whatever the
+    /// free memory says. A model that is mid-reply keeps the card until its chat finishes: the
+    /// load waits for it a while (asking again each time the card is read) and is then refused,
+    /// never started beside it. Once the others are gone, the wait for memory aims to leave the
+    /// speech reserve free as well when the model did not fit before, so speech-to-text still
+    /// fits beside it; the reserve on its own never unloads a model. `Err` when a model that is
+    /// mid-reply is what stands in the way, or when local models were unloaded meanwhile.
     fn make_room(
         &self,
         st: &LocalSettings,
@@ -1420,16 +1423,25 @@ impl LocalService {
         need: u64,
         chat_id: &str,
     ) -> Result<(), String> {
-        let Some(free) = self.gpu.free_bytes() else {
-            return Ok(()); // no figure: the server decides, as it would without Helm
-        };
-        if need <= free {
-            return Ok(());
+        let fits = self.gpu.free_bytes().is_none_or(|f| need <= f);
+        let (mut unloaded, mut blocker) = self.unload_idle(st, Some(server.id.as_str()), chat_id);
+        let deadline = Instant::now() + self.timings.memory_wait;
+        while let Some((other, title)) = &blocker {
+            self.refuse_if_locked()?;
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{display} can't load while {other} is answering in {title}. Send again when it finishes."
+                ));
+            }
+            std::thread::sleep(self.timings.memory_poll);
+            let (more, still) = self.unload_idle(st, Some(server.id.as_str()), chat_id);
+            unloaded += more;
+            blocker = still;
         }
-        let (unloaded, blocker) = self.unload_idle(st, Some(server.id.as_str()), chat_id);
         // A server hands its memory back a moment after an unload. The reserve is only waited
-        // for when something was unloaded to make it: otherwise waiting could not change it.
-        let goal = if unloaded > 0 {
+        // for when something was unloaded to make room for a model that did not fit: otherwise
+        // waiting could not change it, or the model has its room already.
+        let goal = if unloaded > 0 && !fits {
             need + self.speech_reserve(st)
         } else {
             need
@@ -1441,19 +1453,11 @@ impl LocalService {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                break;
+                // Nothing more Helm can free, or the model fits without the reserve: let the
+                // server try, as it would without Helm.
+                return Ok(());
             }
             std::thread::sleep(self.timings.memory_poll);
-        }
-        match blocker {
-            Some((other, title)) if self.gpu.free_bytes().is_some_and(|f| f < need) => {
-                Err(format!(
-                    "{display} can't load while {other} is answering in {title}. Send again when it finishes."
-                ))
-            }
-            // Nothing Helm can free, or the model fits without the reserve: let the server try,
-            // as it would without Helm.
-            _ => Ok(()),
         }
     }
 

@@ -1340,14 +1340,15 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
 
 #[test]
 fn the_speech_reserve_never_unloads_on_its_own() {
-    // The memory check unloads only when a model does not fit. When it has to unload anyway, it
-    // waits for the speech reserve to come free as well (seen as more reads of the card), once
+    // A load always unloads the idle model on the other server, whatever the free memory. The
+    // reserve is waited for only when the model did not fit and something was unloaded to make
+    // room: then the wait for it to come free as well shows as more reads of the card, once
     // speech-to-text is set up. Strata's idle model hands back 12 GB when it goes; an Ollama
     // model needs 1.2 times its size.
     for (free_gb, model_gb, reserve_gb, set_up, unloads, waits) in [
-        // Fits: nothing goes, with or without a reserve on top.
-        (7, 5, 2, true, 0, false),
-        (7, 5, 0, true, 0, false),
+        // Fits: Strata's idle model still goes, but the reserve is not waited for.
+        (7, 5, 2, true, 1, false),
+        (7, 5, 0, true, 1, false),
         // Does not fit: Strata's model goes; 16 GB is then more than enough either way.
         (4, 5, 2, true, 1, false),
         (4, 5, 2, false, 1, false),
@@ -2645,6 +2646,106 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         .unwrap_err()
         .contains("did not answer"));
     assert_eq!(r.starter.calls().len(), 1, "never started");
+}
+
+/// One local text model holds the card at a time, whatever the free memory: loading on one
+/// server unloads (or stops) the model on the other, in both directions. A chat answering on the
+/// other model keeps the card until it finishes: the load waits for it, and is then refused,
+/// never started beside it.
+#[test]
+fn one_local_text_model_holds_the_card_at_a_time() {
+    let r = rig_waiting(Duration::from_millis(600));
+    let strata = Arc::new(Mutex::new(StrataState {
+        loaded: Some("qwen-flash".into()),
+    }));
+    let s = fake_strata(strata.clone(), r.free.clone());
+    let llama_url = dead_url();
+    let mut setup = servers(&s.base, &dead_url());
+    setup
+        .servers
+        .as_mut()
+        .unwrap()
+        .push(llama_input(&llama_url, Some("C:/llama/llama-server.exe")));
+    r.svc().save(&setup).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    r.svc().set_key("llama", KEY).unwrap();
+    // Plenty of memory: only the rule, never the free figure, decides anything here.
+    r.free.store(64 * GB, Ordering::SeqCst);
+    let record = || {
+        r.db.snapshot(|tx| crate::launched::get(tx, "llama"))
+            .unwrap()
+    };
+    // The chat answering on a model finishes a moment after the load starts waiting for it.
+    let finish_soon = |chat: &'static str| {
+        let db = r.db.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            db.write(|tx| tx.execute("UPDATE chats SET status = 'idle' WHERE id = ?1", [chat]))
+                .unwrap();
+        })
+    };
+
+    // 1. A chat is answering on Strata's model: the llama.cpp model waits, is refused with the
+    //    same sentence as ever, and is neither started nor loaded beside it. Strata is not asked
+    //    to unload.
+    busy_chat(&r.db, "c-s", "Refactor parser", "strata", "qwen-flash");
+    let began = Instant::now();
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("llama", LLAMA_MODEL), &|_| {})
+            .unwrap_err(),
+        format!("{LLAMA_MODEL} can't load while Strata is answering in Refactor parser. Send again when it finishes.")
+    );
+    assert!(began.elapsed() >= Duration::from_millis(500), "it waited");
+    assert!(r.starter.calls().is_empty(), "nothing was started");
+    assert!(s.calls("POST", "/unload").is_empty());
+
+    // 2. That chat finishes during the wait: Strata's model is unloaded although the card has
+    //    room for both, and the llama.cpp server starts.
+    let (addr, log) = (
+        llama_url.trim_start_matches("http://").to_owned(),
+        Arc::<Mutex<Vec<Req>>>::default(),
+    );
+    r.starter.arm_once(move || {
+        serve(TcpListener::bind(&addr).unwrap(), llama_route(0), log);
+    });
+    let done = finish_soon("c-s");
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("llama", LLAMA_MODEL), &|_| {})
+            .unwrap(),
+        LLAMA_MODEL
+    );
+    done.join().unwrap();
+    assert_eq!(s.calls("POST", "/unload").len(), 1, "Strata's model went");
+    assert_eq!(strata.lock().unwrap().loaded, None);
+    assert_eq!(r.starter.calls().len(), 1);
+    assert_eq!(record().map(|l| l.pid), Some(4242));
+
+    // 3. A chat is answering on the llama.cpp model: a Strata model waits and is refused, and the
+    //    server is not stopped.
+    busy_chat(&r.db, "c-l", "Plan trip", "llama", LLAMA_MODEL);
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("strata", "qwen-flash"), &|_| {})
+            .unwrap_err(),
+        "qwen-flash can't load while Llama is answering in Plan trip. Send again when it finishes."
+    );
+    assert!(r.starter.stops.lock().unwrap().is_empty());
+    assert!(record().is_some(), "the server keeps its record");
+
+    // 4. That chat finishes during the wait: the llama.cpp server is stopped through its record
+    //    although the card has room for both, and the Strata model may load.
+    let done = finish_soon("c-l");
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("strata", "qwen-flash"), &|_| {})
+            .unwrap(),
+        "qwen-flash"
+    );
+    done.join().unwrap();
+    assert_eq!(r.starter.stops.lock().unwrap().as_slice(), ["llama#4242"]);
+    assert_eq!(record(), None);
 }
 
 /// A source chat's model: the servers on the source list are asked only what they hold now. A

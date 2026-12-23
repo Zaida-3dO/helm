@@ -228,8 +228,15 @@ pub fn managed(server: &Server) -> bool {
     server.auto_start && server.program.is_some() && server.model_file.is_some()
 }
 
+/// What one token of the context window takes in graphics memory, in bytes, with a 16-bit cache
+/// for keys and values. A cautious figure for a mid-size model: the real one depends on the
+/// model's layers and heads, which Helm does not read.
+const CONTEXT_BYTES_PER_TOKEN: u64 = 128 * 1024;
+
 /// The graphics memory the server takes, in bytes: the figure in its settings, else its model
-/// files' size and half again (the context and working buffers), else `fallback_gb`.
+/// files' size and half again (the working buffers and a small window), or, when the launch
+/// options set a window large enough that its cache takes more than that, the files with a fifth
+/// for the buffers and the window's cache on top; else `fallback_gb`.
 pub fn need_bytes(server: &Server, fallback_gb: u32) -> u64 {
     const GB: u64 = 1024 * 1024 * 1024;
     if let Some(n) = server.need_gb {
@@ -241,9 +248,37 @@ pub fn need_bytes(server: &Server, fallback_gb: u32) -> u64 {
             .map(|m| m.len())
     };
     match size(&server.model_file) {
-        Some(m) => (m + size(&server.draft_file).unwrap_or(0)) / 2 * 3,
+        Some(m) => {
+            let files = m + size(&server.draft_file).unwrap_or(0);
+            let small_window = files / 2 * 3;
+            match window_bytes(server) {
+                Some(w) => small_window.max(files + files / 5 + w),
+                None => small_window,
+            }
+        }
         None => u64::from(fallback_gb) * GB,
     }
+}
+
+/// The memory the context window set in the launch options takes, cache type included; `None`
+/// when the options set no window.
+fn window_bytes(server: &Server) -> Option<u64> {
+    let tokens = context_from_args(server)?;
+    let (env, words) = words_of(server);
+    let bits = |flags: &[&str], var: &str| {
+        let kind = value_of(&words, flags)
+            .or_else(|| env.iter().find(|(n, _)| n == var).map(|(_, v)| v.as_str()));
+        match kind {
+            Some("f32") => 32,
+            Some("q8_0") => 9,
+            Some("q5_0" | "q5_1") => 6,
+            Some("q4_0" | "q4_1" | "iq4_nl") => 5,
+            _ => 16,
+        }
+    };
+    let keys = bits(&["-ctk", "--cache-type-k"], "LLAMA_ARG_CACHE_TYPE_K");
+    let values = bits(&["-ctv", "--cache-type-v"], "LLAMA_ARG_CACHE_TYPE_V");
+    Some(tokens.saturating_mul(CONTEXT_BYTES_PER_TOKEN * (keys + values) / 32))
 }
 
 /// The host and port to listen on, from the server's plain address (`http://127.0.0.1:8080`);
@@ -419,5 +454,57 @@ mod tests {
             check_args("-ngl 1 FOO=bar").unwrap(),
             (vec![], s(&["-ngl", "1", "FOO=bar"]))
         );
+    }
+
+    #[test]
+    fn the_memory_a_server_needs_counts_the_context_window_its_options_set() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, len: usize| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![0u8; len]).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        // A model of 1,000,000 bytes and a draft of 200,000: 1,800,000 with half again, and a
+        // window of 131,072 tokens takes 128 KiB a token with a 16-bit cache.
+        let (model, draft) = (file("m.gguf", 1_000_000), file("d.gguf", 200_000));
+        let with = |args: Option<&str>, need_gb: Option<u32>| Server {
+            need_gb,
+            ..server("http://127.0.0.1:8080", &model, Some(&draft), args)
+        };
+        for (args, need_gb, want) in [
+            // The figure in the settings wins over everything the options say.
+            (Some("-c 131072"), Some(12), 12 * GIB),
+            // No window set, or one too small to matter: the files and half again.
+            (None, None, 1_800_000),
+            (Some("-ngl 99"), None, 1_800_000),
+            (Some("-c 2"), None, 1_800_000),
+            // A window that matters: the files, a fifth for buffers, and its cache.
+            (Some("-c 4096"), None, 1_200_000 + 240_000 + 4096 * 131_072),
+            (
+                Some("--ctx-size=131072"),
+                None,
+                1_200_000 + 240_000 + 131_072 * 131_072,
+            ),
+            // A smaller cache type takes less: 9 bits a value against 16, for keys and values.
+            (
+                Some("-c 131072 -ctk q8_0 -ctv q8_0"),
+                None,
+                1_200_000 + 240_000 + 131_072 * 73_728,
+            ),
+            (
+                Some("LLAMA_ARG_CACHE_TYPE_K=q4_0 --cache-type-v q8_0 -c 131072"),
+                None,
+                1_200_000 + 240_000 + 131_072 * (131_072 * 14 / 32),
+            ),
+        ] {
+            assert_eq!(need_bytes(&with(args, need_gb), 20), want, "{args:?}");
+        }
+        // Model files that are not there: the fallback figure.
+        let gone = Server {
+            model_file: Some(dir.path().join("none.gguf").to_string_lossy().into_owned()),
+            ..with(Some("-c 131072"), None)
+        };
+        assert_eq!(need_bytes(&gone, 20), 20 * GIB);
     }
 }
