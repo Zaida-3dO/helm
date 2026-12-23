@@ -18,6 +18,10 @@
 //!   process id and the time. It stays until the launcher has seen the setup end and started
 //!   Helm again (or a run proves the update is over): its absence is what closes the promise that
 //!   an update, even a failed one, never leaves Helm down.
+//! - `update-resume.json` — written just before an update starts its setup file: the version it
+//!   leaves, the version it installs, the chat that asked for it (if one did) and the time. The
+//!   next run takes it once, so that chat and the ones that were working can be told which
+//!   version they now run.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -41,6 +45,10 @@ fn unclean_path(diagnostics: &Path) -> PathBuf {
 
 fn update_pending_path(diagnostics: &Path) -> PathBuf {
     diagnostics.join("update-pending.json")
+}
+
+fn update_resume_path(diagnostics: &Path) -> PathBuf {
+    diagnostics.join("update-resume.json")
 }
 
 /// What the run before this one left behind when it never said it had finished.
@@ -177,6 +185,68 @@ pub fn clear_update_pending(diagnostics: &Path) {
     let _ = std::fs::remove_file(update_pending_path(diagnostics));
 }
 
+/// How long an update's resume record stays good. A record older than this belongs to an update
+/// long past, so a start that finds it only drops it.
+pub const UPDATE_RESUME_KEEP_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What an update leaves for the run after it: the version it left, the version it installs, the
+/// chat that asked for it (none when a person clicked the button) and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateResume {
+    pub from: String,
+    pub to: String,
+    pub caller_chat_id: Option<String>,
+    pub at_ms: i64,
+}
+
+/// Leave the resume record for the next run.
+pub fn note_update_resume(diagnostics: &Path, r: &UpdateResume) {
+    if let Err(e) = crate::privfs::create_private_dir_all(diagnostics) {
+        log::warn!("diagnostics folder not ready: {e}");
+    }
+    let mut v = json!({"from": r.from, "to": r.to, "at": r.at_ms});
+    if let Some(id) = &r.caller_chat_id {
+        v["callerChatId"] = json!(id);
+    }
+    write_json(&update_resume_path(diagnostics), &v);
+}
+
+/// Take the resume record: read it, delete it, then use it. Deleting before use means a crash
+/// right after costs at most one missed note and never a second one. `None` when there is none,
+/// when it cannot be read, or when it is older than [`UPDATE_RESUME_KEEP_MS`].
+pub fn take_update_resume(diagnostics: &Path, now_ms: i64) -> Option<UpdateResume> {
+    let path = update_resume_path(diagnostics);
+    let v = read_json(&path)?;
+    let _ = std::fs::remove_file(&path);
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let (Some(from), Some(to), Some(at_ms)) = (
+        text("from"),
+        text("to"),
+        v.get("at").and_then(Value::as_i64),
+    ) else {
+        log::warn!("the update resume record could not be read; it is dropped");
+        return None;
+    };
+    if (now_ms - at_ms).abs() > UPDATE_RESUME_KEEP_MS {
+        log::info!(
+            "the update resume record from {} is too old; it is dropped",
+            clock_text(at_ms)
+        );
+        return None;
+    }
+    Some(UpdateResume {
+        from,
+        to,
+        caller_chat_id: text("callerChatId"),
+        at_ms,
+    })
+}
+
+/// The update did not start: its resume record goes.
+pub fn clear_update_resume(diagnostics: &Path) {
+    let _ = std::fs::remove_file(update_resume_path(diagnostics));
+}
+
 /// One trail time as text a person can read, e.g. `2001-09-09T01:46:40Z`.
 pub fn clock_text(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
@@ -258,6 +328,63 @@ mod tests {
         std::fs::write(run_path(d), b"not json").unwrap();
         let u = start(d, 10_000, "9.9.9").expect("an unreadable record is unclean too");
         assert!(u.previous.is_none());
+    }
+
+    #[test]
+    fn an_update_resume_is_taken_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let full = UpdateResume {
+            from: "1.0.0".into(),
+            to: "1.1.0".into(),
+            caller_chat_id: Some("chat-a".into()),
+            at_ms: 5_000,
+        };
+        enum Disk {
+            Note(UpdateResume),
+            Raw(&'static [u8]),
+            Nothing,
+        }
+        // (why, what is on disk before the take, the time of the take, what the take gives)
+        let rows = [
+            (
+                "written then taken",
+                Disk::Note(full.clone()),
+                6_000,
+                Some(full.clone()),
+            ),
+            ("taken a second time", Disk::Nothing, 6_000, None),
+            (
+                "older than a day",
+                Disk::Note(full.clone()),
+                5_000 + UPDATE_RESUME_KEEP_MS + 1,
+                None,
+            ),
+            ("unreadable", Disk::Raw(b"not json"), 6_000, None),
+            (
+                "no chat asked",
+                Disk::Raw(br#"{"from":"1.0.0","to":"1.1.0","at":5000}"#),
+                6_000,
+                Some(UpdateResume {
+                    caller_chat_id: None,
+                    ..full.clone()
+                }),
+            ),
+        ];
+        for (why, disk, now, want) in rows {
+            match disk {
+                Disk::Note(r) => note_update_resume(d, &r),
+                Disk::Raw(b) => std::fs::write(update_resume_path(d), b).unwrap(),
+                Disk::Nothing => {}
+            }
+            assert_eq!(take_update_resume(d, now), want, "{why}");
+            assert!(!update_resume_path(d).exists(), "{why}: the record is gone");
+        }
+
+        // A record whose update never started is cleared without being taken.
+        note_update_resume(d, &full);
+        clear_update_resume(d);
+        assert!(take_update_resume(d, 6_000).is_none());
     }
 
     #[test]
