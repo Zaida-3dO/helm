@@ -99,6 +99,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_list_schedules", Class::Denied(SCHEDULES)),
     ("app_list_tools", Class::Denied(TOOLS)),
     ("app_list_waiting", Class::Allowed),
+    ("app_make_image", Class::Denied(LOCAL)),
     // Older hubs still ask it before they transcribe. It answers at once and unloads nothing, and
     // only the hub's own speech caller may ask ([`HUB_ONLY`]).
     ("app_make_room_for_speech", Class::Allowed),

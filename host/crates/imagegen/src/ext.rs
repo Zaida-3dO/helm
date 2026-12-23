@@ -1,0 +1,93 @@
+//! `imageGeneration`: the image generation settings as a key chats read and change themselves
+//! through `app_get_settings` and `app_update_settings`, with the usual notice and Undo.
+//!
+//! Nothing in it starts a program or sends anything off this machine: the address must be on this
+//! PC and a workflow file only feeds that ComfyUI. So the whole key is a chat's to change, and no
+//! part of it waits for an approval.
+
+use crate::settings::{self, Settings};
+use helm_hosttools::{SettingsExtension, StagedPart};
+use helm_ipc::AppEvent;
+use rusqlite::Transaction;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub const KEY: &str = "imageGeneration";
+/// The event that tells Settings > Image generation to read again.
+pub const EVENT: &str = "image_gen";
+
+struct ImageGenKey {
+    private: Vec<PathBuf>,
+}
+
+/// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry, keeping pictures
+/// out of Helm's default profile folder.
+pub fn settings_extension() -> Arc<dyn SettingsExtension> {
+    settings_extension_with(settings::private_roots(&[]))
+}
+
+/// The same, keeping pictures out of the given folders too (the running profile's).
+pub fn settings_extension_with(private: Vec<PathBuf>) -> Arc<dyn SettingsExtension> {
+    Arc::new(ImageGenKey { private })
+}
+
+fn sql(e: rusqlite::Error) -> String {
+    format!("The image generation settings could not be saved: {e}")
+}
+
+impl SettingsExtension for ImageGenKey {
+    fn staged_parts(&self, _key: &str) -> &'static [StagedPart] {
+        &[]
+    }
+
+    fn keys(&self) -> Vec<&'static str> {
+        vec![KEY]
+    }
+
+    fn describe(&self, key: &str) -> Option<Value> {
+        (key == KEY).then(|| {
+            json!({
+                "type": "object",
+                "merge": true,
+                "default": Settings::default().to_json(),
+                "about": "Settings > Image generation: chats make pictures with app_make_image through a ComfyUI the user runs on this PC. enabled switches it on. baseUrl is ComfyUI's address (http on 127.0.0.1, localhost or [::1] with a port). outputFolder is where pictures are saved (empty: Pictures\\Helm in the user's home folder; no network share, link or synced folder). needGb is the graphics memory a picture needs, 0 to 48 (0 skips the check). freeAfter asks ComfyUI to unload its models after each call. models lists the image models, [{id, name, workflow, steps?}]: id ming is the built-in Ming-Image 0.2 with an empty workflow; any other has the path of a ComfyUI workflow saved with Export (API), using {{prompt}}, {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} where the call's values go. defaultModel is the id app_make_image uses when it names none. Send only the fields to change; models is replaced whole.",
+            })
+        })
+    }
+
+    fn read(&self, tx: &Transaction<'_>, _key: &str) -> Value {
+        settings::load(tx).to_json()
+    }
+
+    fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        key: &str,
+        value: &Value,
+    ) -> Result<(Value, Value), String> {
+        if key != KEY {
+            return Err(format!("{key} is not an image generation setting."));
+        }
+        let before = settings::load(tx);
+        let after = settings::apply_patch(&before, value, &self.private)?;
+        settings::save(tx, &after).map_err(sql)?;
+        Ok((before.to_json(), after.to_json()))
+    }
+
+    fn restore(&self, tx: &Transaction<'_>, _key: &str, value: &Value) -> Result<(), String> {
+        let s = settings::parse_strict(value, &self.private)?;
+        settings::save(tx, &s).map_err(sql)
+    }
+
+    fn changed_event(&self, _key: &str) -> AppEvent {
+        AppEvent::new(EVENT)
+    }
+
+    fn details(&self, _tx: &Transaction<'_>, _key: &str) -> Option<Value> {
+        Some(json!({
+            "defaultOutputFolder": settings::default_output_folder().to_string_lossy(),
+            "note": "Helm does not start ComfyUI: it must already be running at baseUrl. app_make_image never unloads anything; when the card is full it says how to free it with app_gpu.",
+        }))
+    }
+}

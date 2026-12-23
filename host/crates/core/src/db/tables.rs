@@ -193,6 +193,9 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // Web search: the Claude-chats switch (agents may change it through the settings tools) and
     // the last settings file imported from. The Brave key is in the credential store, not here.
     ("web_search_settings", Tool),
+    // Image generation: the ComfyUI address, the folder and the image models (agents may change it
+    // through the settings tools).
+    ("image_gen_settings", Tool),
     // Profiles (the people who use Helm) and the label each chat carries; chats never change them.
     ("profiles", Tool),
     ("chat_profiles", Tool),

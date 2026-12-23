@@ -42,6 +42,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("knowledge", Access::Direct),
     ("mcpUnencryptedServers", Access::Direct),
     ("webSearchInClaudeChats", Access::Direct),
+    ("imageGeneration", Access::Direct),
     ("telegram", Access::Direct),
     ("voice", Access::Direct),
     ("speaker", Access::Direct),
