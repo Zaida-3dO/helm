@@ -201,6 +201,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_telegram_send",
             "app_telegram_ask",
             "app_telegram_gate",
+            "app_telegram_standing",
             "app_telegram_group_send",
             "app_telegram_group_react",
         ],

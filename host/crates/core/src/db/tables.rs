@@ -231,6 +231,10 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // written by the host and that chat's tool alone, and its one-line-per-day digest stamps.
     ("tg_gate_rows", Data),
     ("tg_gate_digest_days", Data),
+    // What Helm put on a person's phone, and the lines of their pinned standing message; written
+    // by the host and that person's Telegram chat's own tools alone.
+    ("tg_sent", Data),
+    ("tg_standing", Data),
 ];
 
 /// The class of a table, or None when it is unclassified.

@@ -128,8 +128,8 @@ pub mod voice_watch;
 
 pub use agent_settings::{settings_extension, settings_extension_with};
 
-/// The gate ledger tables ([`tg_ledger`]) and the record of what went to the phone
-/// ([`tg_sent`]), registered with the app's migrations.
+/// The gate ledger tables ([`tg_ledger`]) and the record of what went to the phone with the
+/// standing message's lines ([`tg_sent`]), registered with the app's migrations.
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("relay", tg_ledger::init);
     reg.initializer("relay-tg-sent", tg_sent::init);
@@ -302,8 +302,9 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 }
 
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
-/// `app_telegram_gate` ([`tg_gate`]), `app_telegram_group_send` and `app_telegram_group_react`
-/// ([`tg_groups`]), `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
+/// `app_telegram_gate` and `app_telegram_standing` ([`tg_gate`]), `app_telegram_group_send` and
+/// `app_telegram_group_react` ([`tg_groups`]), `app_voice_show` ([`voice_show`]) and
+/// `app_stage_settings` ([`setup`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
     tg_gate::register_host_tools(r);

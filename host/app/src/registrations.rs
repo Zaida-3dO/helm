@@ -811,6 +811,7 @@ mod host_tool_tests {
             "app_telegram_ask",
             "app_telegram_send",
             "app_telegram_gate",
+            "app_telegram_standing",
             "app_telegram_group_send",
             "app_telegram_group_react",
             "app_voice_show",
@@ -1033,9 +1034,10 @@ mod surface_tests {
         for (label, keys, listed_cap, visible_cap) in [
             // Two more for the Telegram group tools: never core, found on demand, and the only
             // tools a group's own chat may call. One more for app_make_image: never core, found
-            // on demand under chats.
-            ("default", LaunchKeys::default(), 12_000, 56),
-            ("everything on", everything_on(), 13_000, 68),
+            // on demand under chats. One more for app_telegram_standing: never core, found on
+            // demand under telegram.
+            ("default", LaunchKeys::default(), 12_000, 57),
+            ("everything on", everything_on(), 13_000, 69),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

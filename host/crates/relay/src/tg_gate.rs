@@ -15,6 +15,10 @@
 //! - **edit** — the row's news replaces the text of the newest message already on the phone,
 //!   silently, when the hub can edit and the person has not written since ([`crate::tg_sent`]).
 //!   It does not count toward the hourly cap. Questions and approvals are never edits.
+//! - **standing** — the row's news becomes one short line, under a key, on the person's standing
+//!   message: one message, sent silently, pinned and edited in place, listing what needs a look
+//!   soon ([`refresh_standing`]). The same key replaces its line. The chat takes lines off again
+//!   with `app_telegram_standing`, and the message goes when the last line does.
 //! - **hold** — kept for the digest; questions and approvals cannot be held.
 //! - **drop** — gone, with a required reason; questions and approvals cannot be dropped.
 //!
@@ -27,7 +31,8 @@
 //! anything nobody decided in time to the phone as it came ([`UNFILTERED`]), takes a finished
 //! batch's cost off the chat's own token limit, and clears rows that long ago went quiet. It never
 //! interrupts an exchange the person is having on their phone, and a chat that starts fresh is
-//! handed everything still open. Items the chat holds for later are gathered into one digest
+//! handed everything still open. Every batch also lists what is already on the phone: the recent
+//! messages and the standing lines. Items the chat holds for later are gathered into one digest
 //! batch ([`digest_batch_text`]) at the hour the person chose, or the moment they come back to
 //! this PC; a digest nobody decides goes to the phone as a list of what is held ([`fallback`]).
 
@@ -37,7 +42,7 @@ use crate::notify::{self, Channel};
 use crate::sink::{self, ChatSink};
 use crate::telegram;
 use crate::tg_ledger::{self, Kind, Row, State};
-use crate::tg_sent::{self, OnPhone, SentKind};
+use crate::tg_sent::{self, OnPhone, SentKind, StandingStep};
 use chrono::{Local, TimeZone};
 use helm_chats::submit::{host_send, HostSend};
 use helm_chats::types::SubmissionOrigin;
@@ -45,7 +50,7 @@ use helm_chats::ChatRuntime;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The most decisions one call may carry.
 const MAX_DECISIONS: usize = 50;
@@ -65,6 +70,7 @@ const URGENT_MARK: &str = "\u{26a0}\u{fe0f}";
 enum Choice {
     Send,
     Edit,
+    Standing,
     Hold,
     Drop,
 }
@@ -83,6 +89,8 @@ struct Decision {
     reply_to: Option<i64>,
     /// For a send: it needs the person today.
     urgent: bool,
+    /// For a standing line: the key it goes under.
+    key: Option<String>,
 }
 
 /// What is to be done with a row.
@@ -98,6 +106,10 @@ pub(crate) enum Action {
         message_id: i64,
         text: String,
     },
+    Standing {
+        key: String,
+        text: String,
+    },
     Hold,
     Drop {
         reason: String,
@@ -110,6 +122,9 @@ const ONLY_ON_SEND: &str = "replyTo and urgent go only with send: an edit makes 
 /// The refusal for an edit missing what it changes.
 const EDIT_NEEDS: &str = "edit needs messageId (the number of the message on the phone) and text \
                           (the whole new text of that message).";
+/// The refusal for a standing line missing its key or its words.
+const STANDING_NEEDS: &str = "standing needs key (a short name for the topic, a-z 0-9 and -) and \
+                              text (its one line on the pinned list).";
 
 fn clean(s: &str, cap: usize) -> String {
     s.trim().chars().take(cap).collect()
@@ -128,6 +143,9 @@ fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
     }
     if d.choice != Choice::Edit && d.message_id.is_some() {
         return Err("messageId goes only with edit: the number of the message it changes.".into());
+    }
+    if d.choice != Choice::Standing && d.key.is_some() {
+        return Err("key goes only with standing: the topic of a line on the pinned list.".into());
     }
     let send = |options: Vec<String>| Action::Send {
         text: d.text.clone().unwrap_or_else(original_text),
@@ -173,15 +191,32 @@ fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
             Choice::Edit => edit_action(d),
             Choice::Drop => drop_action(d),
             Choice::Hold => Err("a digest is sent or dropped, not held again.".into()),
+            Choice::Standing => Err("a digest is sent or dropped; to pin one of its items, \
+                                     decide that item's own row as standing."
+                .into()),
         },
         Kind::Message | Kind::Alert => match d.choice {
             Choice::Send => Ok(send(
                 d.options.clone().unwrap_or_else(|| row.options.clone()),
             )),
             Choice::Edit => edit_action(d),
+            Choice::Standing => standing_action(d),
             Choice::Hold => Ok(Action::Hold),
             Choice::Drop => drop_action(d),
         },
+    }
+}
+
+fn standing_action(d: &Decision) -> Result<Action, String> {
+    match (&d.key, &d.text) {
+        (Some(key), Some(text)) => {
+            tg_sent::check_standing(key, text)?;
+            Ok(Action::Standing {
+                key: key.clone(),
+                text: text.trim().to_owned(),
+            })
+        }
+        _ => Err(STANDING_NEEDS.into()),
     }
 }
 
@@ -239,11 +274,12 @@ fn parse(a: &Value) -> Result<Vec<Decision>, String> {
         let choice = match it.get("action").and_then(Value::as_str) {
             Some("send") => Choice::Send,
             Some("edit") => Choice::Edit,
+            Some("standing") => Choice::Standing,
             Some("hold") => Choice::Hold,
             Some("drop") => Choice::Drop,
             _ => {
                 return Err(format!(
-                    "decision for {id}: action must be send, edit, hold or drop."
+                    "decision for {id}: action must be send, edit, standing, hold or drop."
                 ))
             }
         };
@@ -282,6 +318,12 @@ fn parse(a: &Value) -> Result<Vec<Decision>, String> {
             .and_then(Value::as_str)
             .map(|t| clean(t, MAX_REASON))
             .filter(|t| !t.is_empty());
+        // Cut one past the longest key, so an overlong one is refused rather than shortened.
+        let key = it
+            .get("key")
+            .and_then(Value::as_str)
+            .map(|k| clean(k, tg_sent::MAX_STANDING_KEY + 1))
+            .filter(|k| !k.is_empty());
         out.push(Decision {
             id,
             choice,
@@ -291,6 +333,7 @@ fn parse(a: &Value) -> Result<Vec<Decision>, String> {
             message_id,
             reply_to,
             urgent,
+            key,
         });
     }
     Ok(out)
@@ -587,26 +630,37 @@ fn edit_row(
     json!({"id": &row.id, "state": "sent", "note": format!("edited into message {message_id}")})
 }
 
-fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
-    let decisions = parse(&a).map_err(ToolError::refused)?;
+/// The person whose phone the caller keeps, when the caller is that person's Telegram chat: only
+/// the chat that holds their Telegram tag decides their phone. `nothing` ends a refusal ("nothing
+/// was decided").
+fn callers_phone(
+    ctx: &ToolCtx,
+    db: &helm_core::db::Database,
+    nothing: &str,
+) -> Result<notify::Channel, ToolError> {
     let dir = ctx
         .services
         .get::<helm_core::profile::Profile>()
         .map(|p| p.dir.clone())
         .ok_or_else(|| ToolError::refused("Helm is still starting."))?;
-    let db = ctx
-        .services
-        .get::<helm_core::db::Database>()
-        .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
-    let db: &helm_core::db::Database = &db;
-    // Only the chat that holds this person's Telegram tag decides their phone.
     let ch = notify::owner_channel(db, &dir, &ctx.caller_chat_id)
-        .map_err(|e| ToolError::refused(format!("{e}, so nothing was decided.")))?;
+        .map_err(|e| ToolError::refused(format!("{e}, so {nothing}.")))?;
     if ch.tg_chat.as_deref() != Some(ctx.caller_chat_id.as_str()) {
         return Err(ToolError::refused(
             "Only this person's Telegram chat decides what reaches their phone.",
         ));
     }
+    Ok(ch)
+}
+
+fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
+    let decisions = parse(&a).map_err(ToolError::refused)?;
+    let db = ctx
+        .services
+        .get::<helm_core::db::Database>()
+        .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
+    let db: &helm_core::db::Database = &db;
+    let ch = callers_phone(ctx, db, "nothing was decided")?;
     let open = db
         .snapshot(|tx| tg_ledger::rows(tx, &ch.profile_id, &[State::Pending, State::Held]))
         .unwrap_or_default();
@@ -614,6 +668,9 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
     let sink = ctx.services.get::<ChatSink>();
     let now = helm_core::now_ms();
     let mut results: Vec<Value> = Vec::with_capacity(decisions.len());
+    // Whether a line went onto the standing message: the phone is brought up to date once, after
+    // every decision is applied.
+    let mut standing_changed = false;
     for d in decisions {
         let Some(row) = open.iter().find(|r| r.id == d.id) else {
             results.push(not_open(&d.id));
@@ -637,6 +694,11 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
             }
             Ok(Action::Edit { message_id, text }) => {
                 results.push(edit_row(db, &ch, line.as_ref(), row, message_id, text, now))
+            }
+            Ok(Action::Standing { key, text }) => {
+                let answer = standing_row(db, &ch, row, &key, &text, now);
+                standing_changed |= answer["state"] == "standing";
+                results.push(answer);
             }
             Ok(Action::Send {
                 text,
@@ -702,7 +764,299 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
             }
         }
     }
-    Ok(json!({ "results": results }))
+    let mut answer = json!({ "results": results });
+    if standing_changed {
+        if let Some(note) = standing_note(db, line.as_deref(), &ch, now) {
+            answer["standing"] = json!(note);
+        }
+    }
+    Ok(answer)
+}
+
+/// One `standing` decision, applied: the row's line goes onto the person's standing list under
+/// its key (replacing the line already there with that key) and the row is marked `standing`, in
+/// one step. The phone itself is brought up to date by the caller, once per call.
+fn standing_row(
+    db: &helm_core::db::Database,
+    ch: &notify::Channel,
+    row: &Row,
+    key: &str,
+    text: &str,
+    now: i64,
+) -> Value {
+    // Under the one-sender lock, so the fallback cannot put the same row on the phone meanwhile.
+    let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let put = db.write(|tx| {
+        if !matches!(
+            tg_ledger::state_of(tx, &row.id)?,
+            Some(State::Pending) | Some(State::Held)
+        ) {
+            return Ok(None);
+        }
+        if !tg_sent::standing_set(tx, &ch.profile_id, key, text, now)? {
+            return Ok(Some(false));
+        }
+        tg_ledger::decide(tx, &row.id, State::Standing, Some(text), None, None, now)?;
+        Ok::<_, rusqlite::Error>(Some(true))
+    });
+    match put {
+        Ok(Some(true)) => json!({"id": &row.id, "state": "standing"}),
+        Ok(Some(false)) => json!({
+            "id": &row.id,
+            "state": row.state.as_str(),
+            "note": format!(
+                "the pinned list already has {} lines: take one off with app_telegram_standing, \
+                 or send or hold this instead",
+                tg_sent::MAX_STANDING_LINES
+            ),
+        }),
+        Ok(None) => not_open(&row.id),
+        Err(_) => json!({
+            "id": &row.id,
+            "state": row.state.as_str(),
+            "note": "the line could not be saved; send or hold this instead",
+        }),
+    }
+}
+
+/// Bring the standing message up to date after its lines changed. `None` when the phone shows
+/// them; otherwise a note for the chat saying why not (the lines themselves are kept).
+fn standing_note(
+    db: &helm_core::db::Database,
+    line: Option<&LineHandle>,
+    ch: &notify::Channel,
+    now: i64,
+) -> Option<String> {
+    let why = match line {
+        None => "Helm has no line to the hub".to_owned(),
+        Some(l) => match refresh_standing(db, l, &ch.person, &ch.profile_id, now) {
+            Ok(()) => return None,
+            Err(e) => e,
+        },
+    };
+    Some(format!(
+        "the pinned list on the phone was not updated: {}; the lines are kept and go up with the \
+         next change",
+        clause(&why)
+    ))
+}
+
+/// One refresh of a standing message at a time in this process: two at once could each post a
+/// message of their own.
+static REFRESHING: Mutex<()> = Mutex::new(());
+
+/// Bring the person's standing message in line with their standing lines
+/// ([`tg_sent::standing_plan`]): post and pin it for the first line, edit it in place as lines
+/// change (a failed edit posts a fresh one, pins it and deletes the old), and delete it once the
+/// last line goes (a refused delete edits it to say nothing needs a look and unpins it). Against
+/// a hub that cannot edit or pin messages it does nothing and says so; the lines wait for a hub
+/// that can.
+pub(crate) fn refresh_standing(
+    db: &helm_core::db::Database,
+    line: &LineHandle,
+    person: &str,
+    profile_id: &str,
+    now: i64,
+) -> Result<(), String> {
+    if !line.has_feature(FEATURE_TG_MESSAGE) {
+        return Err("this hub cannot pin or edit messages".into());
+    }
+    let _one = REFRESHING.lock().unwrap_or_else(|p| p.into_inner());
+    let (lines, message) = db
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>((
+                tg_sent::standing_lines(tx, profile_id)?,
+                tg_sent::standing_message(tx, profile_id)?,
+            ))
+        })
+        .map_err(|_| "Helm could not read the pinned list".to_owned())?;
+    let forget = || {
+        if let Err(e) = db.write(|tx| tg_sent::standing_forget(tx, profile_id)) {
+            log::warn!("relay: a removed standing message could not be forgotten: {e}");
+        }
+    };
+    match tg_sent::standing_plan(&lines, message.as_ref(), now) {
+        StandingStep::Nothing => Ok(()),
+        StandingStep::Post { text } => {
+            post_standing(db, line, person, profile_id, &text, None, now)
+        }
+        StandingStep::Edit { message_id, text } => {
+            let edit = TgMessageOp::Edit {
+                message_id,
+                text: &text,
+            };
+            match on_line(line.tg_message(person, edit)) {
+                Ok(_) => {
+                    if let Err(e) =
+                        db.write(|tx| tg_sent::record_edit(tx, profile_id, message_id, &text, now))
+                    {
+                        log::warn!("relay: an edited standing message could not be noted: {e}");
+                    }
+                    Ok(())
+                }
+                // Most likely gone from the phone (the person deleted it): a fresh one replaces
+                // it.
+                Err(_) => post_standing(db, line, person, profile_id, &text, Some(message_id), now),
+            }
+        }
+        StandingStep::Remove { message_id } => {
+            let deleted =
+                on_line(line.tg_message(person, TgMessageOp::Delete { message_id })).is_ok();
+            if deleted || clear_standing(line, person, message_id) {
+                forget();
+                Ok(())
+            } else {
+                Err("the hub could not remove the pinned message".into())
+            }
+        }
+        StandingStep::Clear { message_id } => {
+            if clear_standing(line, person, message_id) {
+                forget();
+                Ok(())
+            } else {
+                Err("the hub could not clear the pinned message".into())
+            }
+        }
+        StandingStep::Forget => {
+            forget();
+            Ok(())
+        }
+    }
+}
+
+/// Send a standing message silently, pin it, and record it in place of the one before; a
+/// `replaces` number is deleted from the phone once the new one is up.
+fn post_standing(
+    db: &helm_core::db::Database,
+    line: &LineHandle,
+    person: &str,
+    profile_id: &str,
+    text: &str,
+    replaces: Option<i64>,
+    now: i64,
+) -> Result<(), String> {
+    let send = TgMessageOp::Send {
+        text,
+        reply_to: None,
+        silent: true,
+    };
+    let number = on_line(line.tg_message(person, send))?;
+    if let Some(n) = number {
+        if let Err(e) = on_line(line.tg_message(person, TgMessageOp::Pin { message_id: n })) {
+            log::warn!("relay: a standing message could not be pinned: {e}");
+        }
+    }
+    if let Some(old) = replaces {
+        // The old one may be gone already; a leftover would only be an old copy.
+        let _ = on_line(line.tg_message(person, TgMessageOp::Delete { message_id: old }));
+    }
+    db.write(|tx| {
+        tg_sent::standing_forget(tx, profile_id)?;
+        tg_sent::record_sent(tx, profile_id, number, SentKind::Standing, text, false, now)
+    })
+    .map_err(|_| "the pinned message went up but could not be recorded".to_owned())
+}
+
+/// A standing message whose last line went but that cannot be deleted: say nothing needs a look
+/// and unpin it. `true` when the edit went (the unpin is best effort).
+fn clear_standing(line: &LineHandle, person: &str, message_id: i64) -> bool {
+    let clear = TgMessageOp::Edit {
+        message_id,
+        text: tg_sent::STANDING_EMPTY,
+    };
+    let edited = on_line(line.tg_message(person, clear)).is_ok();
+    let unpin = TgMessageOp::Unpin {
+        message_id: Some(message_id),
+    };
+    if on_line(line.tg_message(person, unpin)).is_err() {
+        log::warn!("relay: a cleared standing message could not be unpinned");
+    }
+    edited
+}
+
+/// `app_telegram_standing`: put lines on the person's standing message or take them off, then
+/// bring the phone up to date. Only that person's Telegram chat may call it.
+fn standing(ctx: &ToolCtx, a: Value) -> ToolResult {
+    let mut set: Vec<(String, String)> = Vec::new();
+    match a.get("set") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(list)) if list.len() <= tg_sent::MAX_STANDING_LINES => {
+            for it in list {
+                let key = it.get("key").and_then(Value::as_str).unwrap_or("").trim();
+                let text = it.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                tg_sent::check_standing(key, text)
+                    .map_err(|e| ToolError::refused(format!("set {key:?}: {e}")))?;
+                set.push((key.to_owned(), text.to_owned()));
+            }
+        }
+        Some(_) => {
+            return Err(ToolError::refused(format!(
+                "set: at most {} entries of {{key, text}}.",
+                tg_sent::MAX_STANDING_LINES
+            )))
+        }
+    }
+    let remove: Vec<String> = match a.get("remove") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .collect(),
+        Some(_) => return Err(ToolError::refused("remove: a list of keys.")),
+    };
+    let db = ctx
+        .services
+        .get::<helm_core::db::Database>()
+        .ok_or_else(|| ToolError::refused("Helm's database is not available."))?;
+    let db: &helm_core::db::Database = &db;
+    let ch = callers_phone(ctx, db, "nothing was changed")?;
+    let now = helm_core::now_ms();
+    let (changed, full) = db
+        .write(|tx| {
+            let mut changed = false;
+            for k in &remove {
+                changed |= tg_sent::standing_remove(tx, &ch.profile_id, k)?;
+            }
+            let mut full: Vec<String> = Vec::new();
+            for (k, t) in &set {
+                if tg_sent::standing_set(tx, &ch.profile_id, k, t, now)? {
+                    changed = true;
+                } else {
+                    full.push(k.clone());
+                }
+            }
+            Ok::<_, rusqlite::Error>((changed, full))
+        })
+        .map_err(|_| ToolError::refused("The pinned list could not be saved."))?;
+    let mut notes: Vec<String> = Vec::new();
+    if !full.is_empty() {
+        notes.push(format!(
+            "not added, the list already has {} lines: {}",
+            tg_sent::MAX_STANDING_LINES,
+            full.join(", ")
+        ));
+    }
+    if changed {
+        let line = ctx.services.get::<LineHandle>();
+        if let Some(n) = standing_note(db, line.as_deref(), &ch, now) {
+            notes.push(n);
+        }
+    }
+    let lines = db
+        .snapshot(|tx| tg_sent::standing_lines(tx, &ch.profile_id))
+        .unwrap_or_default();
+    let mut answer = json!({
+        "lines": lines
+            .iter()
+            .map(|(k, t)| json!({"key": k, "text": t}))
+            .collect::<Vec<_>>(),
+    });
+    if !notes.is_empty() {
+        answer["note"] = json!(notes.join("; "));
+    }
+    Ok(answer)
 }
 
 /// The answer for a send whose words already went to the phone today.
@@ -884,10 +1238,9 @@ fn fallback(env: &StepEnv, ch: &Channel, now: i64, scale: Option<i64>) {
             fallback_digest(env, ch, row, now);
             continue;
         }
-        let text = format!(
-            "{UNFILTERED} {}",
-            notify::compose(&row.from_title, &row.text)
-        );
+        // The row's own words, with no chat title in front: a title is a chat's name, which
+        // means nothing on the phone.
+        let text = format!("{UNFILTERED} {}", row.text.trim());
         if matches!(row.kind, Kind::Ask | Kind::Approval) {
             let Some(ask_id) = row.ask_id.as_deref() else {
                 // A question with no buttons to send: say what it asked instead of losing it.
@@ -1058,7 +1411,18 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
         .db
         .snapshot(|tx| tg_sent::on_phone(tx, &ch.profile_id, now, hub_edits))
         .unwrap_or_default();
-    let text = batch_text(&listed, &presence, &clock(), &handover, &on_phone);
+    let standing = env
+        .db
+        .snapshot(|tx| tg_sent::standing_lines(tx, &ch.profile_id))
+        .unwrap_or_default();
+    let text = batch_text(
+        &listed,
+        &presence,
+        &clock(),
+        &handover,
+        &on_phone,
+        &standing,
+    );
     let sid = telegram::submission_id(&format!("tg-gate/{}/{}", ch.profile_id, listed[0].id));
     if let Err(e) = host_send(
         &c.rt,
@@ -1453,13 +1817,15 @@ fn on_phone_line(o: &OnPhone) -> String {
 
 /// The message a batch of rows is handed over as. `presence` and `clock` come from the look;
 /// `handover` is what a chat that has just opened inherits from the one before it; `on_phone` is
-/// what Helm sent the person lately, oldest first.
+/// what Helm sent the person lately, oldest first; `standing` is the lines on their standing
+/// message as (key, line).
 pub(crate) fn batch_text(
     rows: &[Row],
     presence: &str,
     clock: &str,
     handover: &[Row],
     on_phone: &[OnPhone],
+    standing: &[(String, String)],
 ) -> String {
     let mut out = format!(
         "{BATCH_MARK} Not from the person. Decide every row with app_telegram_gate, then end the turn with no reply.\n\
@@ -1486,6 +1852,13 @@ pub(crate) fn batch_text(
         for o in on_phone {
             out.push_str(&on_phone_line(o));
             out.push('\n');
+        }
+    }
+    if !standing.is_empty() {
+        out.push('\n');
+        out.push_str("On the pinned list (key: line):\n");
+        for (key, line) in standing {
+            out.push_str(&format!("{key}: {line}\n"));
         }
     }
     out.trim_end().to_owned()
@@ -1516,16 +1889,20 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
              only for questions — exactly as many labels as the question has, each 40 characters \
              at most, so a tap still answers the original choice), edit (messageId and text: the \
              whole new text of the message on the phone that the batch marks can edit; it makes \
-             no sound and does not count toward the hourly limit), hold (kept back for the \
-             digest) or drop (a one-line reason is required). A send may carry replyTo, the \
-             number of a message already on the phone: the new message answers it and pings. \
+             no sound and does not count toward the hourly limit), standing (key and text: one \
+             line, at most 200 characters, on the pinned list of what needs a look soon; key is \
+             1-40 characters of a-z, 0-9 and -, and the same key replaces its line), hold (kept \
+             back for the digest) or drop (a one-line reason is required). A send may carry \
+             replyTo, the number of a message already on the phone: the new message answers it \
+             and pings. \
              urgent: true marks a send that needs them today: it arrives with a warning mark and \
              its first line stands out. The same text twice within a day is refused. Questions \
-             and approvals are always sent as they are, never held, dropped, edited, urgent or \
-             replies. A row already decided answers not open and changes nothing. Sends past 30 \
-             an hour go to held instead of reaching the phone. Answers {results: [{id, state, \
-             note, messageId}]} (messageId: the new message's number, when the hub gave one). \
-             Only this person's Telegram chat may call it.",
+             and approvals are always sent as they are, never held, dropped, edited, pinned, \
+             urgent or replies. A row already decided answers not open and changes nothing. \
+             Sends past 30 an hour go to held instead of reaching the phone. Answers {results: \
+             [{id, state, note, messageId}], standing} (messageId: the new message's number, \
+             when the hub gave one; standing: why the pinned list on the phone was not updated, \
+             when it was not). Only this person's Telegram chat may call it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1537,7 +1914,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string", "minLength": 1, "maxLength": MAX_ID },
-                                "action": { "enum": ["send", "edit", "hold", "drop"] },
+                                "action": { "enum": ["send", "edit", "standing", "hold", "drop"] },
                                 "text": { "type": "string", "maxLength": MAX_DECISION_TEXT },
                                 "options": {
                                     "type": "array",
@@ -1546,7 +1923,12 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                                 "reason": { "type": "string", "maxLength": MAX_REASON },
                                 "messageId": { "type": "integer", "minimum": 1 },
                                 "replyTo": { "type": "integer", "minimum": 1 },
-                                "urgent": { "type": "boolean" }
+                                "urgent": { "type": "boolean" },
+                                "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": tg_sent::MAX_STANDING_KEY
+                                }
                             },
                             "required": ["id", "action"],
                             "additionalProperties": false
@@ -1561,6 +1943,54 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         // be cut off halfway through.
         .timeout_ms(60_000),
         decide,
+    );
+    r.blocking(
+        ToolSpec::write(
+            "app_telegram_standing",
+            "Change the pinned list on this person's phone: one message, sent silently, pinned \
+             and edited in place, that lists what needs a look soon, one short line per topic. \
+             set: [{key, text}] puts lines on it (key: 1-40 characters of a-z, 0-9 and -, naming \
+             the topic; text: one line, at most 200 characters, in plain words; the same key \
+             replaces its line). remove: [key] takes lines off, for example once the thing is \
+             dealt with. When the last line goes the message is removed. At most 20 lines. \
+             Answers {lines: [{key, text}], note} (note: anything not done, such as a hub that \
+             cannot pin messages; the lines are kept either way). Only this person's Telegram \
+             chat may call it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "set": {
+                        "type": "array",
+                        "maxItems": tg_sent::MAX_STANDING_LINES as u64,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": tg_sent::MAX_STANDING_KEY
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": tg_sent::MAX_STANDING_LINE
+                                }
+                            },
+                            "required": ["key", "text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "remove": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 }
+                    }
+                },
+                "additionalProperties": false
+            }),
+        )
+        // Bringing the phone up to date may take a send, a pin and a delete on the hub.
+        .timeout_ms(60_000),
+        standing,
     );
 }
 
@@ -1603,6 +2033,7 @@ mod tests {
             message_id: None,
             reply_to: None,
             urgent: false,
+            key: None,
         }
     }
 
@@ -1617,6 +2048,10 @@ mod tests {
         }
         fn urgent(mut self) -> Self {
             self.urgent = true;
+            self
+        }
+        fn under(mut self, key: &str) -> Self {
+            self.key = Some(key.to_owned());
             self
         }
     }
@@ -1639,6 +2074,7 @@ mod tests {
                 s
             }
             Action::Edit { message_id, text } => format!("edit|{message_id}|{text}"),
+            Action::Standing { key, text } => format!("standing|{key}|{text}"),
             Action::Hold => "hold".into(),
             Action::Drop { reason } => format!("drop|{reason}"),
         }
@@ -1807,6 +2243,75 @@ mod tests {
                 Err("messageId goes only with edit: the number of the message it changes.".into()),
             ),
             (
+                "a message can go onto the pinned list under a key",
+                row(Kind::Message, "Seven plants need water.", &[], None),
+                d(Choice::Standing, Some(" Seven plants need water. "), None, None).under("plants"),
+                Ok("standing|plants|Seven plants need water.".into()),
+            ),
+            (
+                "an alert can too",
+                row(Kind::Alert, "The car is due a service.", &[], None),
+                d(Choice::Standing, Some("The car is due a service."), None, None)
+                    .under("car-service"),
+                Ok("standing|car-service|The car is due a service.".into()),
+            ),
+            (
+                "a standing line needs its key",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, Some("A line."), None, None),
+                Err(STANDING_NEEDS.into()),
+            ),
+            (
+                "a standing line needs its own words",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, None, None, None).under("plants"),
+                Err(STANDING_NEEDS.into()),
+            ),
+            (
+                "a key is lowercase letters, digits and dashes",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, Some("A line."), None, None).under("Car service"),
+                Err(tg_sent::check_standing("Car service", "A line.").unwrap_err()),
+            ),
+            (
+                "a standing line is one line",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, Some("One.\nTwo."), None, None).under("plants"),
+                Err(tg_sent::check_standing("plants", "One.\nTwo.").unwrap_err()),
+            ),
+            (
+                "a standing line is short",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, Some(&"x".repeat(201)), None, None).under("plants"),
+                Err(tg_sent::check_standing("plants", &"x".repeat(201)).unwrap_err()),
+            ),
+            (
+                "a question never goes onto the pinned list",
+                row(Kind::Ask, "Deploy now?", &["Yes", "No"], None),
+                d(Choice::Standing, Some("Deploy?"), None, None).under("deploy"),
+                Err(ALWAYS_SENT.into()),
+            ),
+            (
+                "a digest's items are pinned one by one",
+                row(Kind::Digest, "Two things", &[], Some("dg1")),
+                d(Choice::Standing, Some("Two things."), None, None).under("today"),
+                Err("a digest is sent or dropped; to pin one of its items, decide that item's \
+                     own row as standing."
+                    .into()),
+            ),
+            (
+                "a key belongs to a standing line",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Send, None, None, None).under("plants"),
+                Err("key goes only with standing: the topic of a line on the pinned list.".into()),
+            ),
+            (
+                "a standing line makes no sound",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Standing, Some("A line."), None, None).under("plants").urgent(),
+                Err(ONLY_ON_SEND.into()),
+            ),
+            (
                 "a question is neither urgent nor a reply",
                 row(Kind::Ask, "Deploy now?", &["Yes", "No"], None),
                 d(Choice::Send, None, None, None).urgent(),
@@ -1859,6 +2364,7 @@ mod tests {
         let parsed = parse(&json!({"decisions": [
             {"id": "r1", "action": "edit", "messageId": 812, "text": "Nine plants."},
             {"id": "r2", "action": "send", "replyTo": 812, "urgent": true},
+            {"id": "r3", "action": "standing", "key": "plants", "text": "Nine plants."},
         ]}))
         .unwrap();
         assert_eq!(
@@ -1869,6 +2375,10 @@ mod tests {
                 parsed[1].urgent
             ),
             (Choice::Edit, Some(812), Some(812), true)
+        );
+        assert_eq!(
+            (parsed[2].choice, parsed[2].key.as_deref()),
+            (Choice::Standing, Some("plants"))
         );
         for bad in [
             json!({"id": "r1", "action": "edit", "messageId": 0, "text": "x"}),
@@ -1938,6 +2448,7 @@ mod tests {
             "14:05",
             &[],
             &[],
+            &[],
         );
         assert_eq!(
             got,
@@ -1956,6 +2467,7 @@ mod tests {
             "09:00",
             &[approval.clone(), digest.clone()],
             &[],
+            &[],
         );
         assert_eq!(
             got,
@@ -1970,7 +2482,8 @@ mod tests {
 
         // What Helm sent lately follows, newest last: each with the number to edit or reply to,
         // the time, its words on one line (a long one cut), whether the person wrote since, and
-        // "can edit" on the one an edit is allowed for. One without a number says so.
+        // "can edit" on the one an edit is allowed for. One without a number says so. The lines
+        // on the pinned list come last, each under its key.
         let sent = |n: Option<i64>, text: &str, replied: bool| tg_sent::SentMessage {
             id: 1,
             message_id: n,
@@ -2004,6 +2517,10 @@ mod tests {
             "10:05",
             &[],
             &on_phone,
+            &[
+                ("plants".to_owned(), "Nine plants need water.".to_owned()),
+                ("car".to_owned(), "The car is due a service.".to_owned()),
+            ],
         );
         assert_eq!(
             got,
@@ -2015,7 +2532,10 @@ mod tests {
                  Already on the phone (newest last):\n\
                  message 812 · 09:14 · \"Seven plants need water.\" · replied since\n\
                  a message with no number · 09:30 · \"Dinner is at seven.\" · no reply since\n\
-                 message 815 · 10:02 · \"{}\u{2026}\" · no reply since · can edit",
+                 message 815 · 10:02 · \"{}\u{2026}\" · no reply since · can edit\n\n\
+                 On the pinned list (key: line):\n\
+                 plants: Nine plants need water.\n\
+                 car: The car is due a service.",
                 "a".repeat(159)
             )
         );

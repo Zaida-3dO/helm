@@ -7,6 +7,13 @@
 //! rule for an edit is strict, so an edit never rewrites something the person already answered
 //! or scrolled past: only the newest message of that person, only within a day, and only while
 //! they have not written since. The table lives in the database, so a restart keeps it.
+//!
+//! Beside them sits the standing message: one message per person, sent silently and pinned,
+//! listing what needs a look soon as short lines. Each line has a key, so the same topic replaces
+//! its own line instead of adding another; the message is edited in place as lines come and go,
+//! and goes when the last line does. Its lines live in `tg_standing`; the message itself is a
+//! `tg_sent` row of kind `standing`, which the edit rule, the repeat check and the prune all pass
+//! by, so it is dropped here when the message is deleted or replaced ([`standing_forget`]).
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -34,7 +41,15 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              replied_at INTEGER,
              urgent INTEGER NOT NULL DEFAULT 0
          );
-         CREATE INDEX IF NOT EXISTS tg_sent_by_person ON tg_sent(profile_id, sent_at);",
+         CREATE INDEX IF NOT EXISTS tg_sent_by_person ON tg_sent(profile_id, sent_at);
+         CREATE TABLE IF NOT EXISTS tg_standing (
+             profile_id TEXT NOT NULL,
+             key TEXT NOT NULL,
+             line TEXT NOT NULL,
+             added_at INTEGER NOT NULL,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (profile_id, key)
+         );",
     )
 }
 
@@ -323,6 +338,184 @@ pub(crate) fn clock_at(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+// ---- the standing message ------------------------------------------------------------------
+
+/// The longest key of a standing line.
+pub(crate) const MAX_STANDING_KEY: usize = 40;
+/// The longest standing line.
+pub(crate) const MAX_STANDING_LINE: usize = 200;
+/// The most lines the standing message carries: past that it is no longer a glance.
+pub(crate) const MAX_STANDING_LINES: usize = 20;
+/// Telegram lets a bot delete its own message for this long; an older standing message is
+/// cleared and unpinned instead.
+pub(crate) const STANDING_DELETE_MS: i64 = 48 * 3_600_000;
+/// What a standing message that can no longer be deleted reads once its last line went.
+pub(crate) const STANDING_EMPTY: &str = "Nothing needs a look right now.";
+
+/// Whether `key` and `line` make a standing line: a key of 1 to [`MAX_STANDING_KEY`] lowercase
+/// letters, digits and dashes, and a line of text on one line, at most [`MAX_STANDING_LINE`]
+/// characters. The refusal is a sentence the caller passes on.
+pub(crate) fn check_standing(key: &str, line: &str) -> Result<(), String> {
+    let key_ok = !key.is_empty()
+        && key.chars().count() <= MAX_STANDING_KEY
+        && key
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !key_ok {
+        return Err(format!(
+            "a standing key is 1 to {MAX_STANDING_KEY} characters of a-z, 0-9 and - (for \
+             example plants or car-service)."
+        ));
+    }
+    let line = line.trim();
+    if line.is_empty() || line.contains('\n') || line.chars().count() > MAX_STANDING_LINE {
+        return Err(format!(
+            "a standing line is one line of text, at most {MAX_STANDING_LINE} characters."
+        ));
+    }
+    Ok(())
+}
+
+/// Put a line on this person's standing list, or replace the line with the same key (it keeps
+/// its place). `false`, with nothing changed, when the key is new and the list is full.
+pub(crate) fn standing_set(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    key: &str,
+    line: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    let changed = tx.execute(
+        "UPDATE tg_standing SET line = ?3, updated_at = ?4 WHERE profile_id = ?1 AND key = ?2",
+        params![profile_id, key, line.trim(), now],
+    )?;
+    if changed > 0 {
+        return Ok(true);
+    }
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM tg_standing WHERE profile_id = ?1",
+        [profile_id],
+        |r| r.get(0),
+    )?;
+    if count as usize >= MAX_STANDING_LINES {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO tg_standing (profile_id, key, line, added_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![profile_id, key, line.trim(), now],
+    )?;
+    Ok(true)
+}
+
+/// Take a line off this person's standing list. Answers whether there was one.
+pub(crate) fn standing_remove(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    key: &str,
+) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
+        "DELETE FROM tg_standing WHERE profile_id = ?1 AND key = ?2",
+        params![profile_id, key],
+    )? > 0)
+}
+
+/// This person's standing lines as (key, line), in the order they were first put up.
+pub(crate) fn standing_lines(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = tx.prepare(
+        "SELECT key, line FROM tg_standing WHERE profile_id = ?1 ORDER BY added_at ASC, key ASC",
+    )?;
+    let rows = stmt
+        .query_map([profile_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect();
+    rows
+}
+
+/// The standing message on this person's phone now, if one is.
+pub(crate) fn standing_message(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+) -> rusqlite::Result<Option<SentMessage>> {
+    tx.query_row(
+        &format!(
+            "SELECT {COLUMNS} FROM tg_sent WHERE profile_id = ?1 AND kind = 'standing'
+             ORDER BY sent_at DESC, id DESC LIMIT 1"
+        ),
+        [profile_id],
+        map_row,
+    )
+    .optional()
+}
+
+/// The standing message is gone from the phone (deleted, cleared or replaced): drop its record.
+pub(crate) fn standing_forget(tx: &Transaction<'_>, profile_id: &str) -> rusqlite::Result<usize> {
+    tx.execute(
+        "DELETE FROM tg_sent WHERE profile_id = ?1 AND kind = 'standing'",
+        [profile_id],
+    )
+}
+
+/// The standing message's text: each line as a bullet, with no heading. `None` when there are no
+/// lines, which means no standing message at all.
+pub(crate) fn render_standing(lines: &[(String, String)]) -> Option<String> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        lines
+            .iter()
+            .map(|(_, line)| format!("\u{2022} {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// What bringing the phone up to date with the standing lines takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StandingStep {
+    /// The phone already shows it (or there is nothing, and no message).
+    Nothing,
+    /// Lines but no message Helm can change: send this silently, pin it, and record it in place
+    /// of any earlier record.
+    Post { text: String },
+    /// Edit the message to this text; if the edit fails, post a new one and delete the old.
+    Edit { message_id: i64, text: String },
+    /// No lines left: delete the message; if that is refused, clear it as [`StandingStep::Clear`].
+    Remove { message_id: i64 },
+    /// No lines left and too old to delete: edit it to [`STANDING_EMPTY`] and unpin it.
+    Clear { message_id: i64 },
+    /// No lines left and the record has no number to act on: only the record goes.
+    Forget,
+}
+
+/// The step that brings the standing message in line with `lines`, given the message on the
+/// phone now. Pure: the caller makes the calls to the hub.
+pub(crate) fn standing_plan(
+    lines: &[(String, String)],
+    message: Option<&SentMessage>,
+    now: i64,
+) -> StandingStep {
+    match (render_standing(lines), message) {
+        (None, None) => StandingStep::Nothing,
+        (Some(text), None) => StandingStep::Post { text },
+        (Some(text), Some(m)) => match m.message_id {
+            None => StandingStep::Post { text },
+            Some(_) if m.text == text => StandingStep::Nothing,
+            Some(message_id) => StandingStep::Edit { message_id, text },
+        },
+        (None, Some(m)) => match m.message_id {
+            None => StandingStep::Forget,
+            Some(message_id) if now - m.sent_at >= STANDING_DELETE_MS => {
+                StandingStep::Clear { message_id }
+            }
+            Some(message_id) => StandingStep::Remove { message_id },
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,5 +701,165 @@ mod tests {
             })
             .unwrap();
         assert_eq!(kinds, ["message", "message", "message", "standing"]);
+    }
+
+    #[test]
+    fn the_standing_list_keeps_one_line_per_key_and_its_message_follows_the_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        reg.initializer("relay-tg-sent", init);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        let set = |pid: &str, key: &str, line: &str, at: i64| {
+            db.write(|tx| standing_set(tx, pid, key, line, at)).unwrap()
+        };
+        let lines = |pid: &str| db.snapshot(|tx| standing_lines(tx, pid)).unwrap();
+        let pair = |k: &str, l: &str| (k.to_owned(), l.to_owned());
+
+        // Lines keep the order they first went up in; the same key replaces its line in place;
+        // another person's list is their own.
+        assert!(set("p", "plants", "Seven plants need water.", 1));
+        assert!(set("p", "car", "The car is due a service.", 2));
+        assert!(set("p", "plants", " Nine plants need water. ", 3));
+        assert!(set("q", "plants", "Not yours.", 4));
+        assert_eq!(
+            lines("p"),
+            vec![
+                pair("plants", "Nine plants need water."),
+                pair("car", "The car is due a service.")
+            ]
+        );
+        assert_eq!(
+            render_standing(&lines("p")).as_deref(),
+            Some("\u{2022} Nine plants need water.\n\u{2022} The car is due a service.")
+        );
+        assert_eq!(render_standing(&[]), None, "no lines, no message");
+        assert!(db.write(|tx| standing_remove(tx, "p", "car")).unwrap());
+        assert!(!db.write(|tx| standing_remove(tx, "p", "car")).unwrap());
+        assert_eq!(lines("p"), vec![pair("plants", "Nine plants need water.")]);
+        // A full list takes no new key, but an existing key still changes.
+        for i in 1..MAX_STANDING_LINES {
+            assert!(set("p", &format!("k{i}"), "x", 10 + i as i64));
+        }
+        assert!(!set("p", "one-more", "x", 100), "the list is full");
+        assert!(set("p", "plants", "Ten plants need water.", 101));
+        assert_eq!(lines("p").len(), MAX_STANDING_LINES);
+
+        // Keys and lines: (key, line, accepted)
+        let checks: [(&str, &str, bool); 7] = [
+            ("plants", "Seven plants need water.", true),
+            ("car-service-2", "Book it.", true),
+            ("", "x", false),
+            ("Plants", "x", false),
+            ("bins out", "x", false),
+            ("plants", "two\nlines", false),
+            ("plants", "   ", false),
+        ];
+        for (key, line, ok) in checks {
+            assert_eq!(check_standing(key, line).is_ok(), ok, "{key:?} {line:?}");
+        }
+        assert!(check_standing(&"k".repeat(MAX_STANDING_KEY), "x").is_ok());
+        assert!(check_standing(&"k".repeat(MAX_STANDING_KEY + 1), "x").is_err());
+        assert!(check_standing("k", &"x".repeat(MAX_STANDING_LINE)).is_ok());
+        assert!(check_standing("k", &"x".repeat(MAX_STANDING_LINE + 1)).is_err());
+
+        // What the phone needs, given the lines and the message on it now.
+        let one = vec![pair("plants", "Nine plants need water.")];
+        let shown = "\u{2022} Nine plants need water.";
+        let msg = |n: Option<i64>, text: &str, sent_at: i64| SentMessage {
+            id: 1,
+            message_id: n,
+            kind: SentKind::Standing,
+            text: text.into(),
+            sent_at,
+            edited_at: None,
+            replied_at: None,
+            urgent: false,
+        };
+        let now = 10 * STANDING_DELETE_MS;
+        let fresh = now - 3_600_000;
+        let old = now - STANDING_DELETE_MS;
+        // (what it checks, lines, message on the phone, expected step)
+        type Case<'a> = (
+            &'a str,
+            &'a [(String, String)],
+            Option<SentMessage>,
+            StandingStep,
+        );
+        let cases: Vec<Case> = vec![
+            ("nothing at all", &[], None, StandingStep::Nothing),
+            (
+                "the first line posts it",
+                &one,
+                None,
+                StandingStep::Post { text: shown.into() },
+            ),
+            (
+                "the phone already shows it",
+                &one,
+                Some(msg(Some(5), shown, fresh)),
+                StandingStep::Nothing,
+            ),
+            (
+                "a changed line edits it in place",
+                &one,
+                Some(msg(Some(5), "\u{2022} Seven plants need water.", fresh)),
+                StandingStep::Edit {
+                    message_id: 5,
+                    text: shown.into(),
+                },
+            ),
+            (
+                "an old message is still edited",
+                &one,
+                Some(msg(Some(5), "\u{2022} Seven plants need water.", old)),
+                StandingStep::Edit {
+                    message_id: 5,
+                    text: shown.into(),
+                },
+            ),
+            (
+                "a message with no number is replaced",
+                &one,
+                Some(msg(None, shown, fresh)),
+                StandingStep::Post { text: shown.into() },
+            ),
+            (
+                "the last line gone deletes it",
+                &[],
+                Some(msg(Some(5), shown, fresh)),
+                StandingStep::Remove { message_id: 5 },
+            ),
+            (
+                "too old to delete: cleared and unpinned",
+                &[],
+                Some(msg(Some(5), shown, old)),
+                StandingStep::Clear { message_id: 5 },
+            ),
+            (
+                "a record with no number only goes",
+                &[],
+                Some(msg(None, shown, fresh)),
+                StandingStep::Forget,
+            ),
+        ];
+        for (what, lines, message, want) in cases {
+            assert_eq!(standing_plan(lines, message.as_ref(), now), want, "{what}");
+        }
+
+        // The message's record is found, is never an ordinary message, and goes when forgotten.
+        db.write(|tx| record_sent(tx, "p", Some(30), SentKind::Standing, shown, false, 5))
+            .unwrap();
+        db.write(|tx| record_sent(tx, "p", Some(31), SentKind::Message, "Hello.", false, 6))
+            .unwrap();
+        let standing = db.snapshot(|tx| standing_message(tx, "p")).unwrap();
+        assert_eq!(standing.and_then(|m| m.message_id), Some(30));
+        assert_eq!(db.snapshot(|tx| standing_message(tx, "q")).unwrap(), None);
+        assert_eq!(db.write(|tx| standing_forget(tx, "p")).unwrap(), 1);
+        assert_eq!(db.snapshot(|tx| standing_message(tx, "p")).unwrap(), None);
+        assert_eq!(
+            db.snapshot(|tx| recent(tx, "p", 7)).unwrap().len(),
+            1,
+            "the ordinary message stays"
+        );
     }
 }

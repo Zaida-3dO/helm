@@ -5,10 +5,10 @@
 //! what it says, and (for a question) its option labels. The rows belong to the person, not to a
 //! chat, so when the Telegram chat rotates or starts fresh it inherits everything still open.
 //! A row moves once: `pending` until the person's Telegram chat decides it (`sent`, `held` or
-//! `dropped`), or until the fallback sends it unfiltered (`fallback`). `delivered_at` marks rows
-//! already handed to that chat in a batch, so each is batched once. `digest_id` ties held rows to
-//! the digest that carried them, and `tg_gate_digest_days` remembers which local days a digest
-//! already ran.
+//! `dropped`, or `standing` when its line went onto the pinned standing message), or until the
+//! fallback sends it unfiltered (`fallback`). `delivered_at` marks rows already handed to that
+//! chat in a batch, so each is batched once. `digest_id` ties held rows to the digest that
+//! carried them, and `tg_gate_digest_days` remembers which local days a digest already ran.
 
 use rusqlite::{params, OptionalExtension, Transaction};
 
@@ -70,6 +70,9 @@ pub(crate) enum State {
     Dropped,
     /// Nobody decided in time; Helm sent it as it came.
     Fallback,
+    /// Its line went onto the person's standing message ([`crate::tg_sent`]); `sent_text` is
+    /// that line.
+    Standing,
 }
 
 impl Kind {
@@ -103,6 +106,7 @@ impl State {
             State::Held => "held",
             State::Dropped => "dropped",
             State::Fallback => "fallback",
+            State::Standing => "standing",
         }
     }
 
@@ -113,6 +117,7 @@ impl State {
             "held" => State::Held,
             "dropped" => State::Dropped,
             "fallback" => State::Fallback,
+            "standing" => State::Standing,
             _ => return None,
         })
     }

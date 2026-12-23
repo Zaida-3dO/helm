@@ -106,6 +106,7 @@
     "app_telegram_group_react",
     "app_telegram_group_send",
     "app_telegram_send",
+    "app_telegram_standing",
     "app_this_chat",
     "app_update",
     "app_update_attention",
