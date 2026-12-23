@@ -32,7 +32,7 @@ import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOver
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
 import { chatMenuItems, projectMenuItems } from './menus.ts';
-import { buildList, chatAncestors, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
+import { buildList, chatAncestors, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxCount, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
 import { patchExpanded } from './state.ts';
 import { setVisibleOrder } from './rowOrder.ts';
 import { SidebarTop } from './SidebarTop.tsx';
@@ -170,6 +170,9 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
   // Another device's groups collapse on this screen only: its projects are not ours to change.
   const [remoteShut, setRemoteShut] = useState<ReadonlySet<string>>(() => new Set());
   const remoteProjectIds = useMemo(() => new Set(other.projects.map((p) => p.id)), [other.projects]);
+  // Only the groups that computer listed can be changed there: one it did not list (a board that is
+  // closed or off its task board) is known from a chat alone, with no folder to ask about.
+  const remoteListedIds = useMemo(() => new Set(other.projects.filter((p) => !other.unlisted.has(p.id)).map((p) => p.id)), [other.projects, other.unlisted]);
   const shutRemote = (list: ProjectNode[]) => list.map((p) => (remoteShut.has(p.id) ? { ...p, collapsed: true } : p));
   // A group of another PC is drawn by the same rule as one here: it holds a chat in the current
   // view (or the open chat), or it is a pinned board — a board pinned over there keeps its place
@@ -227,6 +230,17 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devOps, remoteKey]);
   const remoteNeedsYouIds = useMemo(() => new Set([...remoteIds.filter((id) => other.chats.get(id)?.needsAttention), ...remoteAttn.needsYou.map((r) => r.chatId)]), [remoteIds, other.chats, remoteAttn]);
+  // The Flagged tile counts the other PC's chats shown here too: this PC's summary never holds them.
+  const remoteCount = useMemo(
+    () =>
+      remoteInboxCount(
+        other.rows,
+        new Set(remoteIds.filter((id) => other.chats.get(id)?.unread.markToken != null)),
+        remoteNeedsYouIds,
+        new Set(remoteAttn.flagged.map((f) => f.chatId)),
+      ),
+    [other.rows, other.chats, remoteIds, remoteNeedsYouIds, remoteAttn],
+  );
   const remoteFlagReasons = useMemo(() => new Map(remoteAttn.flagged.map((f) => [f.chatId, f.reason])), [remoteAttn]);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -814,6 +828,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
         api={api}
         bus={bus}
         attention={scopedAttention}
+        remoteCount={remoteCount}
         inboxOpen={inboxOpen}
         queueCount={queueCount(queueSnap)}
         queueOpen={queueOpen}
@@ -1021,7 +1036,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
             } else if (p.collapsed !== collapse) void act.updateProject(p, { collapsed: collapse });
           }}
           readOnly={!!remote || remoteProjectIds.has(p.id)}
-          remoteActs={!!remote && remoteProjectIds.has(p.id)}
+          remoteActs={!!remote && remoteListedIds.has(p.id)}
           onPin={() => (remote && remoteProjectIds.has(p.id) ? pinRemoteProject(remote.uid, p) : void act.updateProject(p, { pinned: !p.pinned }))}
           onMove={(dir) => moveProject(p, dir)}
           onNew={() => newChatIn(p)}

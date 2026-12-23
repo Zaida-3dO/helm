@@ -17,6 +17,8 @@
 // board, or when no task board is connected), never just for being pinned or open.
 
 import type { ProjectNode, SidebarRow } from '../api/projects.ts';
+import type { AttentionSummary } from '../api/types.ts';
+import { countText, inboxCount, inboxRows } from '../attention/model.ts';
 import { arrange, type ItemRef } from '../itemlinks/folders.ts';
 import { isBusy } from './status.ts';
 
@@ -499,4 +501,26 @@ export function stepChat(order: readonly string[], current: string | null, dir: 
   const i = current ? order.indexOf(current) : -1;
   if (i < 0) return dir === 1 ? order[0]! : order[order.length - 1]!;
   return order[(i + dir + order.length) % order.length]!;
+}
+
+/** How many of another PC's shown chats wait on the person: those that need them, are flagged,
+ *  stalled or marked unread over there. This PC's attention summary never holds them, so the
+ *  Flagged tile adds this to its own count. Archived chats do not count, as they do not here. */
+export function remoteInboxCount(
+  rows: readonly Pick<SidebarRow, 'chatId' | 'archived' | 'stalled'>[],
+  markedUnread: ReadonlySet<string>,
+  needsYou: ReadonlySet<string>,
+  flagged: ReadonlySet<string>,
+): number {
+  return rows.filter((r) => !r.archived && (r.stalled || markedUnread.has(r.chatId) || needsYou.has(r.chatId) || flagged.has(r.chatId))).length;
+}
+
+/** The Flagged tile's count and its text: this PC's number plus `remote` chats of another PC
+ *  shown in the sidebar, each once, capped at 99+. The "+" of a host that holds more than it
+ *  sent stays. */
+export function flaggedTile(attention: AttentionSummary | null, remote = 0): { count: number; text: string } {
+  const own = inboxCount(attention);
+  const count = own + remote;
+  if (count > 99) return { count, text: '99+' };
+  return { count, text: remote === 0 ? countText(attention) : own > inboxRows(attention).length ? `${count}+` : String(count) };
 }

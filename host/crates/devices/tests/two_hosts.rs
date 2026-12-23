@@ -3336,6 +3336,19 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
         let got = pins(remote.hello_as(person.into()).await.unwrap());
         assert_eq!(got, want, "{person}");
     }
+    // A board's hello entry names the folder project it starts its chats in, and that folder is in
+    // the same hello with its path, so the other PC does not read the board as having no folder.
+    let hello = remote.hello().await.unwrap();
+    let folder_of = |id: &str| {
+        hello
+            .projects
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| (p.folder_id.clone(), p.path.is_empty()))
+    };
+    assert_eq!(folder_of("brd-1"), Some(("proj-w".to_owned(), true)));
+    assert_eq!(folder_of("brd-2"), Some((String::new(), true)));
+    assert_eq!(folder_of("proj-w"), Some((String::new(), false)));
     // The ask names the asking person's profile (none for a person with no profile here), and the
     // projects op files the pin or takes it off for that profile alone.
     for (person, on, profile) in [

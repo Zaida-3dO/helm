@@ -7,7 +7,7 @@ import { SidebarData } from './data.ts';
 import { toast } from '../ui/toasts.ts';
 import { SidebarActions, type ActionDeps } from './actions.ts';
 import { UndoStack } from './undo.ts';
-import { buildList, chatAncestors, groupStatus, headerSubtitle, HEIGHTS, nestRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
+import { buildList, chatAncestors, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
 import { loadMore, readBudget, type PageResult } from './paging.ts';
 import { age, foldStatus, needsYouLabel, rowStateLabel, rowStatusLabel, type FoldSignals } from './status.ts';
 import { layout, visibleRange } from './virtual.ts';
@@ -655,6 +655,27 @@ test('the tile row: how many tiles fit, what goes under More, and the most-recen
   mem.set('helm.sidebar.tiles', '[1,"tasks",null]');
   assert.deepEqual(readOrder(store), ['tasks']);
   assert.doesNotThrow(() => writeOrder(['x'], { getItem: () => null, setItem: () => { throw new Error('full'); } }));
+
+  // The Flagged tile adds the chats of another PC that wait on the person (this PC's own summary never
+  // holds them): needs them, flagged, stalled or marked unread there, each once, archived ones left out.
+  const rowOf = (chatId: string, over: Partial<SidebarRow> = {}) => ({ chatId, archived: false, stalled: false, ...over });
+  const remote = remoteInboxCount(
+    [rowOf('a'), rowOf('b'), rowOf('c', { stalled: true }), rowOf('d'), rowOf('e'), rowOf('f', { archived: true, stalled: true }), rowOf('g')],
+    new Set(['d']),
+    new Set(['a']),
+    new Set(['a', 'b']),
+  );
+  assert.equal(remote, 4, 'a (needs and flagged) counts once, b flagged, c stalled, d marked unread; e is quiet, f archived, g quiet');
+  const own = { badge: 2, needsYou: [{ chatId: 'x' }], flagged: [{ chatId: 'y' }], stalled: [], unread: [] } as unknown as AttentionSummary;
+  assert.deepEqual([flaggedTile(own, 0), flaggedTile(own, 4), flaggedTile(null, 3), flaggedTile(null, 0)], [
+    { count: 2, text: '2' },
+    { count: 6, text: '6' },
+    { count: 3, text: '3' },
+    { count: 0, text: '0' },
+  ]);
+  assert.equal(flaggedTile(own, 120).text, '99+');
+  const more = { ...own, badge: 5 } as AttentionSummary;
+  assert.deepEqual([flaggedTile(more, 0).text, flaggedTile(more, 2).text], ['5+', '7+'], 'a host holding more than it sent keeps its plus');
 });
 
 test('the collapse chevron sits in its own gutter left of the title, in every state', () => {
