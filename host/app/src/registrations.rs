@@ -827,6 +827,7 @@ mod host_tool_tests {
             "app_telegram_standing",
             "app_telegram_group_send",
             "app_telegram_group_react",
+            "app_telegram_group_note",
             "app_voice_show",
             "app_stage_settings",
             "app_list_library",
@@ -1053,12 +1054,12 @@ mod surface_tests {
     fn a_chats_own_tool_list_stays_small_and_every_description_stays_short() {
         let reg = super::host_tools();
         for (label, keys, listed_cap, visible_cap) in [
-            // Two more for the Telegram group tools: never core, found on demand, and the only
+            // Three more for the Telegram group tools: never core, found on demand, and the only
             // tools a group's own chat may call. One more for app_telegram_standing: never core,
             // found on demand under telegram. app_library is the same shape as app_saved — never
             // core, found on demand under library, its eight members aliases.
-            ("default", LaunchKeys::default(), 12_000, 56),
-            ("everything on", everything_on(), 13_000, 68),
+            ("default", LaunchKeys::default(), 12_000, 57),
+            ("everything on", everything_on(), 13_000, 69),
         ] {
             let all = reg.for_launch(&keys);
             let visible: Vec<_> = all.iter().filter(|e| e.alias_of.is_none()).collect();

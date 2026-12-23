@@ -7,7 +7,9 @@
 //! chat changes every field itself, with the Undo notice, except two on the Telegram key:
 //! `approvals` and `remoteAnswers` decide what an answer from outside the app may approve, so a
 //! chat stages them (`app_stage_settings`) and the user approves. The tools decide that before
-//! these adapters run (the key's `staged_parts`); nothing here answers "locked".
+//! these adapters run (the key's `staged_parts`); nothing here answers "locked". One part of the
+//! `telegramGroups` key stages too: a group's `noteLog`, because it lets people in that Telegram
+//! group add lines to a file on this PC, so the user approves where it writes.
 //!
 //! The `voice` key is the voice chat's policy ([`crate::voice::PolicyFile`]): the model and effort
 //! a new voice chat opens with, the idle, age and token limits, and what the attention watch wakes
@@ -794,6 +796,44 @@ fn speaker_io_err(e: std::io::Error) -> String {
 
 pub const GROUPS_KEY: &str = "telegramGroups";
 
+/// The one part of the groups list that needs the user's click: a group's log note, which lets
+/// people in a Telegram group add lines to a file on this PC. Everything else in the list is the
+/// chat's own, and so is taking a `noteLog` back off.
+const NOTE_LOG_PARTS: &[StagedPart] = &[StagedPart::loosening(
+    "groups",
+    "It lets people in a Telegram group add lines to a file on this PC, so you approve where it writes.",
+    note_log_loosens,
+)];
+
+/// Whether a move from the groups list before to the list after sets a group's `noteLog` to a
+/// value the before list did not have for it: the group's note tool would then write to a place
+/// the user has not approved yet. A group added or removed without one, a `noteLog` taken back
+/// off, or a change to any other field is the chat's own.
+fn note_log_loosens(before: &Value, after: &Value) -> bool {
+    let notes = |v: &Value| -> Vec<(String, Value)> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|g| {
+                        let id = g.get("groupId")?.as_str()?;
+                        Some((
+                            id.to_owned(),
+                            g.get("noteLog").cloned().unwrap_or(Value::Null),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (b, a) = (notes(before), notes(after));
+    a.iter().any(|(id, note)| {
+        *note != Value::Null
+            && b.iter()
+                .find(|(o, _)| o == id)
+                .is_none_or(|(_, o)| o != note)
+    })
+}
+
 /// What runs once a change to a person's Telegram groups is committed, given the person's
 /// profile id and their list before and after (an Undo included).
 pub type GroupsChanged = Arc<
@@ -826,8 +866,13 @@ fn groups_json(groups: &[crate::tg_groups::TelegramGroup]) -> Value {
     json!({ "groups": groups })
 }
 
-/// The list in a value, or a sentence naming what is wrong with it.
+/// The list in a value, or a sentence naming what is wrong with it. A reset (`null`) empties the
+/// list, the way a reset of any other key restores its default; taking a log note that way off is
+/// the chat's own, so it is never staged.
 fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, String> {
+    if v.is_null() {
+        return Ok(Vec::new());
+    }
     let list = v.get("groups").filter(|_| v.is_object()).ok_or_else(|| {
         format!(
             "{GROUPS_KEY} must be {{groups: [...]}}, the whole list (see options.{GROUPS_KEY})."
@@ -835,7 +880,7 @@ fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, S
     })?;
     serde_json::from_value(list.clone()).map_err(|e| {
         format!(
-            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen, capture or archive), instructions, enabled and memoryAndBoard: {e}"
+            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen, capture or archive), instructions, enabled, memoryAndBoard and noteLog: {e}"
         )
     })
 }
@@ -854,6 +899,7 @@ fn groups_options() -> Value {
                 "instructions": {"type": "string", "rule": "at most 8000 characters", "about": "The owner's instructions for the group's chat."},
                 "enabled": {"type": "boolean", "about": "Off: the group's messages are dropped."},
                 "memoryAndBoard": {"type": "boolean", "default": false, "about": "On: a listen or capture group's chat may search and save shared memories and use the board. A mention or archive group's chat never may."},
+                "noteLog": {"type": "object", "about": "The log note a capture group keeps: {path: an absolute path ending in .md; people: 1 to 4 names of letters, spaces, - or '; scores: 1 to 5 allowed values, each between 0 and 10}. Capture mode only. Helm never creates the file, and setting or changing it is staged for the user's approval."},
             }},
         },
     })
@@ -901,8 +947,10 @@ impl GroupsPolicy {
 }
 
 impl SettingsExtension for GroupsPolicy {
+    /// A group's `noteLog` is the one part of the list that needs the user's click; the rest of
+    /// the list, and taking a `noteLog` back off, is the chat's own.
     fn staged_parts(&self, _key: &str) -> &'static [StagedPart] {
-        &[]
+        NOTE_LOG_PARTS
     }
 
     fn keys(&self) -> Vec<&'static str> {
@@ -1263,7 +1311,8 @@ mod tests {
     }
 
     /// A chat replaces the whole list of Telegram groups itself, checked as Settings checks it,
-    /// and Undo puts the list back. Nothing about it needs the user's click.
+    /// and Undo puts the list back. Only a group's `noteLog` needs the user's click; the rest of
+    /// the list, and taking a `noteLog` back off, is the chat's own.
     #[test]
     fn a_chat_sets_the_telegram_groups_and_undo_puts_them_back() {
         let e = env();
@@ -1282,7 +1331,46 @@ mod tests {
                 .unwrap()
         };
         let both = settings_extension(&prof);
-        assert!(both.staged_parts(GROUPS_KEY).is_empty());
+        // The one staged part: a group's log note, which lets people in the group write to a
+        // file on this PC. Setting or changing one is staged; everything else is the chat's own.
+        let parts = both.staged_parts(GROUPS_KEY);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].path, "groups");
+        assert!(!parts[0].reason.is_empty());
+        let staged =
+            |before: Value, after: Value| parts.iter().any(|p| p.staged_by(&before, &after));
+        let plain = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "capture",
+                                        "instructions": "Be brief.", "enabled": true,
+                                        "memoryAndBoard": false}]});
+        let plain2 = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "capture",
+                                         "instructions": "Be briefer.", "enabled": true,
+                                         "memoryAndBoard": false}]});
+        let noted = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "capture",
+                                        "instructions": "Be brief.", "enabled": true,
+                                        "memoryAndBoard": false,
+                                        "noteLog": {"path": "C:/notes/team.md", "people": ["Ana"],
+                                                    "scores": [1]}}]});
+        let noted2 = json!({"groups": [{"groupId": "-100200", "name": "Team", "mode": "capture",
+                                         "instructions": "Be brief.", "enabled": true,
+                                         "memoryAndBoard": false,
+                                         "noteLog": {"path": "C:/notes/other.md", "people": ["Ana"],
+                                                     "scores": [1]}}]});
+        let empty = json!({"groups": []});
+        assert!(!staged(empty.clone(), plain.clone()), "a group without one");
+        assert!(staged(empty.clone(), noted.clone()), "setting one");
+        assert!(
+            staged(plain.clone(), noted.clone()),
+            "adding one to a group"
+        );
+        assert!(
+            staged(noted.clone(), noted2.clone()),
+            "moving where it writes"
+        );
+        assert!(!staged(noted.clone(), plain.clone()), "taking one back off");
+        assert!(
+            !staged(plain.clone(), plain2.clone()),
+            "the instructions alone"
+        );
         assert_eq!(both.changed_event(GROUPS_KEY).kind, crate::tg_groups::EVENT);
         assert!(both.describe(GROUPS_KEY).is_some());
         assert_eq!(read(), json!({"groups": []}));
@@ -1317,6 +1405,13 @@ mod tests {
         e.db.write(|tx| Ok::<_, rusqlite::Error>(ext.restore(tx, GROUPS_KEY, &before)))
             .unwrap()
             .unwrap();
+        assert_eq!(read(), json!({"groups": []}));
+
+        // A bare null is the reset every other key gets: whatever the list was, it comes back
+        // empty.
+        apply(one.clone()).unwrap();
+        let (_, after_null) = apply(Value::Null).unwrap();
+        assert_eq!(after_null, json!({"groups": []}));
         assert_eq!(read(), json!({"groups": []}));
 
         // Registered with a hook, a change a chat makes to its person's list, and its Undo, are

@@ -5588,6 +5588,7 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
         instructions: String::new(),
         enabled: true,
         memory_and_board: false,
+        note_log: None,
     };
     tg_groups::save_groups(
         &tg_groups::groups_path(&prof, &pid),

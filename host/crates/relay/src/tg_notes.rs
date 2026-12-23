@@ -1,16 +1,21 @@
-//! The group's log note: a pure editor, with no file or network I/O.
+//! The group's log note: the pure editor, and the tool that calls it.
 //!
 //! A group whose owner set up a log note keeps its entries in a markdown note: month sections
 //! (`### <Month> <YYYY>`, newest first, under the note's opening code block) and, under each,
 //! numbered lines `N. [[YYYY-MM-DD, Ddd]]: Name score; Name score; short title`. The day name is
 //! always computed from the date, and the people and the allowed scores come from the group's
-//! settings, never from a message. This module turns a note's text and one entry into the note's
-//! new text: it places the entry under the right month, keeps the month's lines in date order,
-//! renumbers them, checks the entry, and corrects the newest entry's date, title or scores.
-//! Reading and writing the file, and the tool that calls this, live elsewhere.
+//! settings, never from a message. The editing is pure: it turns a note's text and one entry into
+//! the note's new text — it places the entry under the right month, keeps the month's lines in
+//! date order, renumbers them, checks the entry, and corrects the newest entry's date, title or
+//! scores. The tool at the bottom of this file reads and writes the file around that editor and
+//! answers `app_telegram_group_note`.
 
 use chrono::{Datelike, NaiveDate};
+use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::Path;
 
 /// Where a group's log note lives: the file, the names its lines hold, and the scores they may
 /// take. The owner sets it in the group's settings; it is checked when the settings are saved.
@@ -28,6 +33,52 @@ pub struct NoteLog {
 
 fn default_scores() -> Vec<f64> {
     vec![0.0, 0.5, 1.0]
+}
+
+impl NoteLog {
+    /// Whether the note's own settings check out: an absolute path ending in `.md`, 1 to 4
+    /// people's names of letters, spaces, `-` or `'`, and 1 to 5 allowed scores between 0 and 10.
+    /// The fault, for the settings refusal that names the group around it.
+    pub fn check(&self) -> Result<(), String> {
+        let path = Path::new(&self.path);
+        if self.path.chars().any(char::is_control) {
+            return Err("path cannot hold a line break or a control character".into());
+        }
+        if !path.is_absolute()
+            || path
+                .extension()
+                .is_none_or(|e| !e.eq_ignore_ascii_case("md"))
+        {
+            return Err("path must be an absolute path ending in .md".into());
+        }
+        if !(1..=4).contains(&self.people.len()) {
+            return Err("people must name 1 to 4 people".into());
+        }
+        let mut seen: Vec<&str> = Vec::with_capacity(self.people.len());
+        for p in &self.people {
+            if p.chars().count() > 20 || p.trim().is_empty() || p.trim() != p {
+                return Err(
+                    "each name must be 1 to 20 characters, with no space at its ends".into(),
+                );
+            }
+            if !p
+                .chars()
+                .all(|c| c.is_alphabetic() || c == ' ' || c == '-' || c == '\'')
+            {
+                return Err("names may only hold letters, spaces, - or '".into());
+            }
+            if seen.contains(&p.as_str()) {
+                return Err(format!("{} is listed twice.", p));
+            }
+            seen.push(p);
+        }
+        if !(1..=5).contains(&self.scores.len())
+            || !self.scores.iter().all(|s| (0.0..=10.0).contains(s))
+        {
+            return Err("scores must be 1 to 5 allowed values, each between 0 and 10".into());
+        }
+        Ok(())
+    }
 }
 
 /// One numbered line of the note.
@@ -612,6 +663,360 @@ pub fn newest_month(text: &str, log: &NoteLog) -> Option<(String, Vec<String>)> 
         .map(|i| lines[i].clone())
         .collect();
     Some((month_title(m, y), entries))
+}
+
+// ---- the tool -------------------------------------------------------------------------------
+
+/// The host tool that edits the group's log note.
+pub const NOTE_TOOL: &str = "app_telegram_group_note";
+
+/// How large a note the tool reads and writes: 2 MiB.
+const NOTE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The reaction the host sets on the message an entry came from, once the entry is written.
+const THUMBS_UP: &str = "\u{1F44D}";
+
+/// The note's text: refused when the file is not there, is not regular text, or is over the cap.
+/// The tool never creates the note.
+fn read_note(path: &Path) -> Result<String, ToolError> {
+    let bytes = helm_core::privfs::read_capped(path, NOTE_MAX_BYTES).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ToolError::refused(
+            "The note file is not there; its owner has to create it and set its path in Settings → Hub → Groups, so nothing was written.",
+        ),
+        std::io::ErrorKind::InvalidData => {
+            ToolError::refused("The note is larger than 2 MiB, so nothing was written.")
+        }
+        _ => ToolError::refused(format!("The note could not be read: {e}")),
+    })?;
+    String::from_utf8(bytes)
+        .map_err(|_| ToolError::refused("The note is not valid text, so nothing was written."))
+}
+
+/// The note's new text over it: a temp file beside it, written and flushed, then moved over the
+/// note. The note keeps its own permissions — it is the owner's file, not one of Helm's private
+/// ones, so it is never made owner-only.
+fn write_note(path: &Path, text: &str) -> Result<(), ToolError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| ToolError::refused("The note has no folder, so nothing was written."))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| ToolError::refused("The note has no name, so nothing was written."))?;
+    let temp = parent.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let written = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(ToolError::refused(format!(
+            "The note could not be written: {e}"
+        )));
+    }
+    // Moving the temp over the note is the step that may have happened.
+    if let Err(e) = helm_platform::fs::replace_file(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(ToolError::maybe(format!(
+            "The note could not be written: {e}"
+        )));
+    }
+    Ok(())
+}
+
+/// A date argument as `YYYY-MM-DD`, or the refusal.
+fn parse_day(v: Option<&Value>, what: &str) -> Result<Option<NaiveDate>, ToolError> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let bad = || {
+                ToolError::refused(format!(
+                    "{what} must be a date as YYYY-MM-DD, so nothing was written."
+                ))
+            };
+            let s = v.as_str().ok_or_else(bad)?;
+            NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map(Some)
+                .map_err(|_| bad())
+        }
+    }
+}
+
+/// The scores argument as `{name: score}` pairs, or the refusal.
+fn parse_scores(v: Option<&Value>) -> Result<Option<Vec<(String, f64)>>, ToolError> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let obj = v.as_object().ok_or_else(|| {
+                ToolError::refused(
+                    "scores must be an object of {\"Name\": score}, so nothing was written.",
+                )
+            })?;
+            let mut out = Vec::with_capacity(obj.len());
+            for (name, value) in obj {
+                let score = value.as_f64().ok_or_else(|| {
+                    ToolError::refused(format!(
+                        "the score for {name} must be a number, so nothing was written."
+                    ))
+                })?;
+                out.push((name.clone(), score));
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
+/// One action over the note's text: the edit it makes, or the refusal.
+#[allow(clippy::too_many_arguments)]
+fn compute(
+    action: &str,
+    text: &str,
+    log: &NoteLog,
+    date: Option<NaiveDate>,
+    from: Option<NaiveDate>,
+    scores: Option<&[(String, f64)]>,
+    title: Option<&str>,
+    today: NaiveDate,
+) -> Result<Edit, ToolError> {
+    match action {
+        "append" => {
+            let date = date.ok_or_else(|| {
+                ToolError::refused(
+                    "append needs the entry's date as YYYY-MM-DD, so nothing was written.",
+                )
+            })?;
+            let scores = scores.ok_or_else(|| {
+                ToolError::refused(
+                    "append needs a score for every person, as {\"Name\": score}, so nothing was written.",
+                )
+            })?;
+            let entry = Entry {
+                date,
+                scores: scores.to_vec(),
+                title: title.map(str::to_string),
+            };
+            // The date window lives in check_entry; append itself only checks the fields.
+            check_entry(log, &entry, today).map_err(ToolError::refused)?;
+            append(text, log, &entry).map_err(ToolError::refused)
+        }
+        "correct" => {
+            if date.is_none() && title.is_none() && scores.is_none() {
+                return Err(ToolError::refused(
+                    "correct needs a date, a title or scores to change, so nothing was written.",
+                ));
+            }
+            let c = Correction {
+                from,
+                date,
+                title: title.map(str::to_string),
+                scores: scores.map(|s| s.to_vec()),
+            };
+            correct_latest(text, log, &c, today).map_err(ToolError::refused)
+        }
+        _ => Err(ToolError::refused(
+            "action must be append, correct or list, so nothing was written.",
+        )),
+    }
+}
+
+/// The thumbs-up on the message an entry came from, after the entry is written. `(reacted,
+/// note)`: a failed reaction never undoes the write, and the note says what failed.
+fn react_for_entry(
+    ctx: &ToolCtx,
+    person: &str,
+    group: &crate::tg_groups::ChatGroup,
+    message_id: i64,
+) -> (bool, Option<String>) {
+    let Some(line) = ctx.services.get::<crate::client::LineHandle>() else {
+        return (
+            false,
+            Some(
+                "The entry was written, but the thumbs-up could not be set: Helm has no line to the hub."
+                    .into(),
+            ),
+        );
+    };
+    if line.state() != crate::client::LineState::Online {
+        return (
+            false,
+            Some(
+                "The entry was written, but the thumbs-up could not be set: Helm's line to the hub is not connected (Settings → Hub)."
+                    .into(),
+            ),
+        );
+    }
+    // The tool runs on the blocking pool, which carries the app's runtime.
+    let r = match tokio::runtime::Handle::try_current() {
+        Ok(handle) => handle.block_on(crate::tg_groups::react_one(
+            &line,
+            person,
+            &group.profile_id,
+            &group.group_id,
+            message_id,
+            THUMBS_UP,
+        )),
+        Err(_) => Err(ToolError::refused(
+            "Helm is still starting, so the thumbs-up was not set.",
+        )),
+    };
+    match r {
+        Ok(()) => (true, None),
+        Err(e) => (
+            false,
+            Some(format!(
+                "The entry was written, but the thumbs-up could not be set: {}",
+                e.public
+            )),
+        ),
+    }
+}
+
+/// `app_telegram_group_note`: keep the group's log note — append an entry, correct the newest
+/// one, or list the newest month. Blocking: it reads and writes the note file, and waits on the
+/// hub only for the thumbs-up after a written entry.
+fn note_tool(ctx: &ToolCtx, a: Value) -> ToolResult {
+    let action = a.get("action").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "append" | "correct" | "list") {
+        return Err(ToolError::refused(
+            "action must be append, correct or list, so nothing was written.",
+        ));
+    }
+    let message_id = match a.get("messageId") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().filter(|n| *n > 0).ok_or_else(|| {
+            ToolError::refused(
+                "messageId must be a message number from a message's header, so nothing was written.",
+            )
+        })?),
+    };
+    // The caller's group: its own chat, set up and on.
+    let (chat, group, person) = crate::tg_groups::caller_group(ctx)?;
+    if group.mode != crate::tg_groups::GroupMode::Capture {
+        return Err(ToolError::refused(
+            "Only a capture group keeps a log note, so nothing was written.",
+        ));
+    }
+    let Some(log) = group.note_log.as_ref() else {
+        return Err(ToolError::refused(
+            "This group has no log note set up in Settings → Hub → Groups, so nothing was written.",
+        ));
+    };
+    let path = Path::new(&log.path);
+    if action == "list" {
+        let text = read_note(path)?;
+        let (month, lines) = match newest_month(&text, log) {
+            Some((month, lines)) => (json!(month), json!(lines)),
+            None => (Value::Null, json!([])),
+        };
+        return Ok(json!({
+            "written": false,
+            "already": false,
+            "line": Value::Null,
+            "month": month,
+            "lines": lines,
+            "reacted": false,
+        }));
+    }
+    let title = match a.get("title") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| ToolError::refused("title must be text, so nothing was written."))?,
+        ),
+    };
+    let date = parse_day(a.get("date"), "date")?;
+    let from = parse_day(a.get("from"), "from")?;
+    let scores = parse_scores(a.get("scores"))?;
+    // Compute the edit, then write it, trying once more when the note changed underneath.
+    let mut text = read_note(path)?;
+    let mut retried = false;
+    let edit = loop {
+        let edit = compute(
+            action,
+            &text,
+            log,
+            date,
+            from,
+            scores.as_deref(),
+            title.as_deref(),
+            chrono::Local::now().date_naive(),
+        )?;
+        if edit.already {
+            break edit;
+        }
+        let current = read_note(path)?;
+        if current == text {
+            break edit;
+        }
+        if retried {
+            return Err(ToolError::refused(
+                "The note changed while it was being written; nothing was changed.",
+            ));
+        }
+        retried = true;
+        text = current;
+    };
+    // The entry is in the note. A failed reaction never undoes the write.
+    let mut out = json!({
+        "written": !edit.already,
+        "already": edit.already,
+        "line": edit.line,
+        "month": edit.month,
+        "reacted": false,
+    });
+    if !edit.already {
+        write_note(path, &edit.text)?;
+        if let Some(id) = message_id {
+            let (reacted, note) = react_for_entry(ctx, &person, &chat, id);
+            out["reacted"] = json!(reacted);
+            if let Some(note) = note {
+                out["note"] = json!(note);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The `app_telegram_group_note` host tool. It edits a file on this PC and waits on the hub only
+/// for the thumbs-up, so it runs on the blocking pool and holds its own lock.
+pub fn register_host_tools(r: &mut HostToolRegistry) {
+    r.blocking(
+        ToolSpec::write(
+            NOTE_TOOL,
+            "Keep this group's log note: the markdown file the owner set up in Settings → Hub → \
+             Groups. append: one entry — date (YYYY-MM-DD), a score for every person, and an \
+             optional title. correct: change the newest entry's date, title or scores (from: the \
+             date it is expected to have). list: the newest month's heading and its lines. The \
+             note is never created, and never leaves this PC. When an entry is written and \
+             messageId names the message it came from, Helm puts a thumbs-up on that message. \
+             Answers {written, already, line, month, reacted}; list answers the month and its \
+             lines; note: anything not done. Only a capture group's own chat may call it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "enum": ["append", "correct", "list"] },
+                    "date": { "type": "string" },
+                    "scores": { "type": "object" },
+                    "title": { "type": "string", "maxLength": 80 },
+                    "from": { "type": "string" },
+                    "messageId": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        )
+        .self_locking()
+        .timeout_ms(35_000),
+        note_tool,
+    );
 }
 
 #[cfg(test)]
@@ -1200,5 +1605,411 @@ mod tests {
         assert!(parse_line("1. [[2026-12-18, Fri]]: Ana 1; Carl 1", people).is_none());
         assert!(parse_line("1. [[2026-12-18, Fri]]: Ana one; Ben 1", people).is_none());
         assert!(parse_line("- [[2026-12-18, Fri]]: Ana 1; Ben 1", people).is_none());
+    }
+}
+
+// ---- the tool, end to end over a real note file ------------------------------------------------
+
+#[cfg(test)]
+mod tool_tests {
+    use super::*;
+    use crate::telegram::{self, ActiveTag};
+    use crate::tg_groups::{self, GroupMode, TelegramGroup};
+    use helm_core::db::Database;
+    use helm_hosttools::CallOrigin;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn db_at(dir: &Path) -> Arc<Database> {
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        helm_consent::register_migrations(&mut reg);
+        helm_profiles::register_migrations(&mut reg);
+        helm_devices::register_migrations(&mut reg);
+        Arc::new(Database::open(&dir.join("t.sqlite3"), &reg).unwrap())
+    }
+
+    /// A capture group that keeps a log note, its own tagged chat, a scratch note file, and a
+    /// context for that chat. The line starts down; `up` is what would be sent to the hub.
+    struct Env {
+        _dir: tempfile::TempDir,
+        pdir: PathBuf,
+        db: Arc<Database>,
+        pid: String,
+        gid: String,
+        note: PathBuf,
+        ctx: ToolCtx,
+        line: Arc<crate::client::LineHandle>,
+        up: tokio::sync::mpsc::UnboundedReceiver<(u64, Value)>,
+    }
+
+    fn env() -> Env {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = helm_core::profile::Profile::open(&dir.path().join("prof")).unwrap();
+        let pdir = profile.dir.clone();
+        let db = db_at(dir.path());
+        let pid = db
+            .write(|tx| {
+                helm_profiles::store::link_home_to_person(tx, "person-p", "Sam", 1)
+                    .map_err(|e| rusqlite::Error::InvalidParameterName(e.message()))
+            })
+            .unwrap()
+            .id;
+        let gid = "-100200";
+        let note = dir.path().join("note.md");
+        std::fs::write(&note, "```\n```\n").unwrap();
+        let group = TelegramGroup {
+            group_id: gid.into(),
+            name: "Team".into(),
+            mode: GroupMode::Capture,
+            instructions: String::new(),
+            enabled: true,
+            memory_and_board: false,
+            note_log: Some(NoteLog {
+                path: note.to_string_lossy().into_owned(),
+                people: vec!["Ana".into(), "Ben".into()],
+                scores: vec![0.0, 0.5, 1.0],
+            }),
+        };
+        tg_groups::save_groups(&tg_groups::groups_path(&pdir, &pid), &[group]).unwrap();
+        let gfolder = tg_groups::folder(&pdir, &pid, gid)
+            .to_string_lossy()
+            .into_owned();
+        let chat = db
+            .write(|tx| helm_chats::store::create_chat(tx, &gfolder, None, None, 1))
+            .unwrap();
+        telegram::save_tag(
+            &tg_groups::tag_path(&pdir, &pid, gid),
+            Some(&ActiveTag {
+                chat_id: chat.clone(),
+                started_at: 1,
+                tokens_at_start: 0,
+                gate_tokens: 0,
+            }),
+        )
+        .unwrap();
+        let (line, up) = crate::client::LineHandle::detached_for_tests();
+        let mut services = helm_ipc::Services::new();
+        services.insert(Arc::new(profile));
+        services.insert(db.clone());
+        services.insert(line.clone());
+        let services = Arc::new(services);
+        let ctx = ToolCtx {
+            caller_chat_id: chat,
+            is_child: false,
+            tool_call_id: None,
+            origin: CallOrigin::Agent,
+            services,
+            events: Arc::new(helm_ipc::NullSink),
+            ops: None,
+        };
+        Env {
+            _dir: dir,
+            pdir,
+            db,
+            pid,
+            gid: gid.into(),
+            note,
+            ctx,
+            line,
+            up,
+        }
+    }
+
+    /// A day two days back, and another day in the same month, so a correction never crosses a
+    /// month boundary the note would refuse.
+    fn days() -> (NaiveDate, NaiveDate) {
+        let today = chrono::Local::now().date_naive();
+        let d = today - chrono::Duration::days(2);
+        let d2 = if d.day() > 1 {
+            d - chrono::Duration::days(1)
+        } else {
+            d + chrono::Duration::days(1)
+        };
+        (d, d2)
+    }
+
+    fn refused(r: ToolResult, says: &str) {
+        let e = r.expect_err(says).text();
+        assert!(e.contains(says), "{e} lacks {says}");
+        assert!(e.contains("Nothing changed"), "{e}");
+    }
+
+    #[test]
+    fn the_note_tool_keeps_the_groups_log_note() {
+        let e = env();
+        let (d, d2) = days();
+        let ds = d.format("%Y-%m-%d").to_string();
+        let month = d.format("%B %Y").to_string();
+        let scores = json!({"Ana": 1, "Ben": 0.5});
+        // An append makes the month's heading and the entry under it.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "append", "date": ds, "scores": scores.clone(), "title": "Meet"}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(true));
+        assert_eq!(out["already"], json!(false));
+        assert_eq!(out["month"], json!(month));
+        assert_eq!(out["reacted"], json!(false));
+        let expect = format_line(
+            1,
+            &Entry {
+                date: d,
+                scores: vec![("Ana".into(), 1.0), ("Ben".into(), 0.5)],
+                title: Some("Meet".into()),
+            },
+        );
+        assert_eq!(out["line"], json!(expect));
+        let text = std::fs::read_to_string(&e.note).unwrap();
+        assert!(text.contains(&format!("### {month}")), "{text}");
+        assert!(text.contains(&expect), "{text}");
+        // The same entry again changes nothing.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "append", "date": ds, "scores": scores.clone(), "title": "Meet"}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(false));
+        assert_eq!(out["already"], json!(true));
+        assert_eq!(std::fs::read_to_string(&e.note).unwrap(), text);
+        // The same date with different words is refused.
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "date": ds, "scores": json!({"Ana": 0, "Ben": 1})}),
+            ),
+            "already an entry for that date",
+        );
+        // A correction moves the date within the month.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "correct", "date": d2.format("%Y-%m-%d").to_string()}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(true));
+        let text = std::fs::read_to_string(&e.note).unwrap();
+        assert!(text.contains(&d2.format("%Y-%m-%d").to_string()), "{text}");
+        assert!(!text.contains(&ds), "{text}");
+        // An entry for a month the note already has goes under its heading, not under a second
+        // one. The correction above moved the only entry off `d`, so `d` is free to go back in.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "append", "date": ds, "scores": scores.clone(), "title": "Again"}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(true));
+        let text = std::fs::read_to_string(&e.note).unwrap();
+        assert_eq!(text.matches(&format!("### {month}")).count(), 1, "{text}");
+        // The newest month lists its heading and both of its lines.
+        let out = note_tool(&e.ctx, json!({"action": "list"})).unwrap();
+        assert_eq!(out["written"], json!(false));
+        assert_eq!(out["month"], json!(month));
+        assert_eq!(out["lines"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_note_tool_refuses_everything_but_its_groups_chat() {
+        let e = env();
+        let (d, _) = days();
+        let ds = d.format("%Y-%m-%d").to_string();
+        let scores = json!({"Ana": 1, "Ben": 0.5});
+        // A chat that is not the group's own.
+        let stray =
+            e.db.write(|tx| helm_chats::store::create_chat(tx, "C:/work/other", None, None, 1))
+                .unwrap();
+        let ctx = ToolCtx {
+            caller_chat_id: stray,
+            ..e.ctx.clone()
+        };
+        refused(
+            note_tool(&ctx, json!({"action": "list"})),
+            tg_groups::NOT_A_GROUP,
+        );
+        // Bad arguments, before anything else.
+        refused(
+            note_tool(&e.ctx, json!({"action": "rewrite"})),
+            "action must be append, correct or list",
+        );
+        refused(
+            note_tool(&e.ctx, json!({"action": "list", "messageId": 0})),
+            "messageId must be",
+        );
+        // append needs a date and a score for every person.
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "scores": scores.clone()}),
+            ),
+            "append needs the entry's date",
+        );
+        refused(
+            note_tool(&e.ctx, json!({"action": "append", "date": ds})),
+            "append needs a score for every person",
+        );
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "date": "last Tuesday", "scores": scores.clone()}),
+            ),
+            "date must be a date as YYYY-MM-DD",
+        );
+        // A score the note does not allow, and a person it does not keep.
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "date": ds, "scores": json!({"Ana": 0.7, "Ben": 1})}),
+            ),
+            "is not one this note allows",
+        );
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "date": ds, "scores": json!({"Ana": 1, "Carl": 0.5})}),
+            ),
+            "is not one of the people",
+        );
+        // A date outside the window, and a correction with nothing to change.
+        let old = (chrono::Local::now().date_naive() - chrono::Duration::days(70))
+            .format("%Y-%m-%d")
+            .to_string();
+        refused(
+            note_tool(
+                &e.ctx,
+                json!({"action": "append", "date": old, "scores": scores.clone()}),
+            ),
+            "more than 60 days back",
+        );
+        refused(
+            note_tool(&e.ctx, json!({"action": "correct"})),
+            "correct needs a date, a title or scores",
+        );
+        // The group's own file, re-saved for the group-state cases.
+        let gpath = tg_groups::groups_path(&e.pdir, &e.pid);
+        let noted = NoteLog {
+            path: e.note.to_string_lossy().into_owned(),
+            people: vec!["Ana".into(), "Ben".into()],
+            scores: vec![0.0, 0.5, 1.0],
+        };
+        let base = |mode, note_log, enabled| TelegramGroup {
+            group_id: e.gid.clone(),
+            name: "Team".into(),
+            mode,
+            instructions: String::new(),
+            enabled,
+            memory_and_board: false,
+            note_log,
+        };
+        // The group turned off.
+        tg_groups::save_groups(
+            &gpath,
+            &[base(GroupMode::Capture, Some(noted.clone()), false)],
+        )
+        .unwrap();
+        refused(note_tool(&e.ctx, json!({"action": "list"})), "turned off");
+        // A group that is not in capture mode keeps no log note.
+        tg_groups::save_groups(&gpath, &[base(GroupMode::Mention, None, true)]).unwrap();
+        refused(
+            note_tool(&e.ctx, json!({"action": "list"})),
+            "Only a capture group keeps a log note",
+        );
+        // A capture group with no log note set up.
+        tg_groups::save_groups(&gpath, &[base(GroupMode::Capture, None, true)]).unwrap();
+        refused(
+            note_tool(&e.ctx, json!({"action": "list"})),
+            "no log note set up",
+        );
+        // The note file is not there: refused, and never created.
+        tg_groups::save_groups(&gpath, &[base(GroupMode::Capture, Some(noted), true)]).unwrap();
+        std::fs::remove_file(&e.note).unwrap();
+        refused(
+            note_tool(&e.ctx, json!({"action": "list"})),
+            "The note file is not there",
+        );
+        assert!(!e.note.exists(), "the note was never created");
+    }
+
+    #[test]
+    fn the_thumbs_up_comes_only_after_a_write() {
+        let e = env();
+        let (d, _) = days();
+        let ds = d.format("%Y-%m-%d").to_string();
+        let scores = json!({"Ana": 1, "Ben": 0.5});
+        // No message number: no reaction is even asked for.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "append", "date": ds, "scores": scores.clone()}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(true));
+        assert_eq!(out["reacted"], json!(false));
+        assert!(out.get("note").is_none(), "{out}");
+        // The line is down: the entry is written, the thumbs-up is not set, and the note says so.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "correct", "title": "Moved", "messageId": 5}),
+        )
+        .unwrap();
+        assert_eq!(out["written"], json!(true));
+        assert_eq!(out["reacted"], json!(false));
+        assert!(
+            out["note"].as_str().unwrap().contains("not connected"),
+            "{out}"
+        );
+        let text = std::fs::read_to_string(&e.note).unwrap();
+        assert!(text.contains("Moved"), "{text}");
+        // An entry already there gets no reaction however the message went.
+        let out = note_tool(
+            &e.ctx,
+            json!({"action": "append", "date": ds, "scores": scores, "title": "Moved"}),
+        )
+        .unwrap();
+        assert_eq!(out["already"], json!(true));
+        assert_eq!(out["written"], json!(false));
+        assert_eq!(out["reacted"], json!(false));
+        assert!(out.get("note").is_none(), "{out}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_written_entry_gets_its_thumbs_up_on_the_message() {
+        let mut e = env();
+        e.line.set_online_for_tests();
+        let (d, _) = days();
+        let ds = d.format("%Y-%m-%d").to_string();
+        let seen = ds.clone();
+        let ctx = e.ctx.clone();
+        let call = tokio::task::spawn_blocking(move || {
+            note_tool(
+                &ctx,
+                json!({"action": "append", "date": ds, "scores": json!({"Ana": 1, "Ben": 0.5}), "messageId": 5}),
+            )
+        });
+        let (_, frame) = tokio::time::timeout(Duration::from_secs(5), e.up.recv())
+            .await
+            .expect("a frame within five seconds")
+            .expect("the frame");
+        call.abort();
+        assert_eq!(
+            (
+                frame["type"].as_str(),
+                frame["op"].as_str(),
+                frame["personId"].as_str(),
+                frame["groupId"].as_str(),
+                frame["messageId"].as_i64(),
+                frame["emoji"].as_str()
+            ),
+            (
+                Some("tg_group"),
+                Some("react"),
+                Some("person-p"),
+                Some("-100200"),
+                Some(5),
+                Some("\u{1F44D}")
+            )
+        );
+        // The entry is on disk whatever the hub says about the reaction.
+        let text = std::fs::read_to_string(&e.note).unwrap();
+        assert!(text.contains(&seen), "{text}");
     }
 }

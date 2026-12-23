@@ -776,6 +776,13 @@ mod tests {
         let dictation = helm_dictation::ext::settings_extension();
         let afk = helm_afk::settings_key::settings_extension_with(|| {});
         let gate = helm_gatekeeper::settings_key::settings_extension();
+        // A capture group keeping a log note. The path is the scratch dir's own, so it is an
+        // absolute path on whichever OS the test runs on.
+        let note_path = dir.join("note.md").to_string_lossy().into_owned();
+        let noted_setup = json!({"groups": [{"groupId": "-100200", "name": "Team",
+            "mode": "capture", "instructions": "Be brief.", "enabled": true,
+            "memoryAndBoard": false,
+            "noteLog": {"path": note_path, "people": ["Ana"], "scores": [1]}}]});
         // (extension, key, a state a reset would move, the part that reset stages if any)
         type Row<'a> = (
             &'a Arc<dyn SettingsExtension>,
@@ -819,6 +826,8 @@ mod tests {
             // A bare null on telegram only unsets the model and effort: the two switches stay.
             (&relay, "telegram", json!({"approvals": true}), None),
             (&relay, "telegram", json!({"remoteAnswers": true}), None),
+            // A bare null empties the list, taking any log note with it: that only tightens.
+            (&relay, "telegramGroups", noted_setup, None),
             (
                 &workflow,
                 "orchestrator",

@@ -556,6 +556,7 @@ mod tests {
                     instructions: String::new(),
                     enabled: true,
                     memory_and_board,
+                    note_log: None,
                 }],
             )
             .unwrap();

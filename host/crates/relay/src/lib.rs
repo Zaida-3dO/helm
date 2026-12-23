@@ -310,13 +310,14 @@ pub fn start(handle: &tokio::runtime::Handle, ctx: &OpCtx, tools: Arc<helm_hostt
 }
 
 /// This crate's host tools: `app_telegram_send` and `app_telegram_ask` ([`notify`]),
-/// `app_telegram_gate` and `app_telegram_standing` ([`tg_gate`]), `app_telegram_group_send` and
-/// `app_telegram_group_react` ([`tg_groups`]), `app_voice_show` ([`voice_show`]) and
-/// `app_stage_settings` ([`setup`]).
+/// `app_telegram_gate` and `app_telegram_standing` ([`tg_gate`]), `app_telegram_group_send`,
+/// `app_telegram_group_react` and `app_telegram_group_note` ([`tg_groups`], [`tg_notes`]),
+/// `app_voice_show` ([`voice_show`]) and `app_stage_settings` ([`setup`]).
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     notify::register_host_tools(r);
     tg_gate::register_host_tools(r);
     tg_groups::register_host_tools(r);
+    tg_notes::register_host_tools(r);
     voice_show::register_host_tools(r);
     setup::register_host_tools(r);
 }
