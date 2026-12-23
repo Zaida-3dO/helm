@@ -1,7 +1,9 @@
-//! Running a search: title matches first, then ranked text hits, one per chat.
+//! Running a search: title matches first, then ranked text hits, one per chat; the viewer's own
+//! chats on this PC lead, then theirs on the household's other PCs, then everyone else's here.
 
 use crate::query::{fts_expression, words};
 use crate::rank::{score, snippet};
+use crate::remote;
 use crate::signals::{boost, decayed, Facts};
 use crate::types::*;
 use helm_core::db::Database;
@@ -49,19 +51,84 @@ pub fn run(db: &Database, args: &SearchArgs, now_ms: i64) -> Result<SearchResult
     let fts = fts_expression(&ws);
     let project = args.project_id.as_deref();
     let current = args.current_project_id.as_deref();
-    let (titles, texts) = db
+    let (titles, texts, mine, elsewhere) = db
         .snapshot(|tx| {
             let titles = title_hits(tx, query, args.archived, project, current, now_ms)?;
             let texts = match &fts {
                 Some(f) => text_hits(tx, f, args.archived, project, current, now_ms)?,
                 None => Vec::new(),
             };
-            Ok::<_, rusqlite::Error>((titles, texts))
+            let who = viewer(tx);
+            let mine = own_chats(tx, &who)?;
+            let elsewhere = remote::hits(tx, query, &ws, args.archived, project, &who)?;
+            Ok::<_, rusqlite::Error>((titles, texts, mine, elsewhere))
         })
         .map_err(sql)?;
     Ok(SearchResult {
-        hits: combine(titles, texts, &ws),
+        hits: in_tiers(combine(titles, texts, &ws), mine, elsewhere),
     })
+}
+
+/// Whose chats lead the results.
+pub(crate) enum Who {
+    /// Every profile is shown (or the install has none): every chat counts as the viewer's own.
+    Everyone,
+    /// One profile is shown: its chats here, and those of its household person on other PCs.
+    Profile { id: String, person: Option<String> },
+}
+
+/// The profile the window shows (the home profile when none was chosen), as the sidebar reads it.
+fn viewer(conn: &rusqlite::Connection) -> Who {
+    let chosen =
+        helm_core::prefs::read(conn, "activeProfile").and_then(|v| v.as_str().map(str::to_owned));
+    let id = match chosen {
+        Some(id) if id == "all" => return Who::Everyone,
+        Some(id) => Some(id),
+        None => conn
+            .query_row("SELECT id FROM profiles WHERE is_home = 1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok(),
+    };
+    let Some(id) = id else {
+        return Who::Everyone;
+    };
+    // A profile that is gone (or an install without the profiles table) leads with no one.
+    match conn.query_row(
+        "SELECT hub_person_id FROM profiles WHERE id = ?1",
+        [&id],
+        |r| r.get::<_, Option<String>>(0),
+    ) {
+        Ok(person) => Who::Profile { id, person },
+        Err(_) => Who::Everyone,
+    }
+}
+
+/// The chats here that belong to the viewer's profile or are shared with it; `None` when every
+/// chat counts.
+fn own_chats(tx: &Transaction<'_>, who: &Who) -> rusqlite::Result<Option<HashSet<String>>> {
+    let Who::Profile { id, .. } = who else {
+        return Ok(None);
+    };
+    let mut st = tx.prepare_cached(
+        "SELECT id FROM chats WHERE profile_id = ?1
+         UNION SELECT chat_id FROM chat_shares WHERE profile_id = ?1",
+    )?;
+    let ids = st.query_map([id], |r| r.get::<_, String>(0))?;
+    Ok(Some(ids.collect::<rusqlite::Result<_>>()?))
+}
+
+/// The viewer's chats on this PC first, then theirs on the household's other PCs, then everyone
+/// else's chats here. Within each part the order the hits came in stands (titles, then text).
+fn in_tiers(
+    here: Vec<SearchHit>,
+    mine: Option<HashSet<String>>,
+    elsewhere: Vec<SearchHit>,
+) -> Vec<SearchHit> {
+    let (own, others): (Vec<_>, Vec<_>) = here
+        .into_iter()
+        .partition(|h| mine.as_ref().is_none_or(|m| m.contains(&h.chat_id)));
+    own.into_iter().chain(elsewhere).chain(others).collect()
 }
 
 /// The facts the boost reads, as columns after `c.id`: pinned, status, project, opens, opens time.
@@ -214,6 +281,7 @@ fn combine(titles: Vec<TitleHit>, texts: Vec<TextHit>, words: &[String]) -> Vec<
             message_id: text.map(|h| h.message_id.to_string()),
             snippet: text.map(|h| snippet(&h.text, words)).unwrap_or_default(),
             title_only: text.is_none(),
+            device: None,
         });
     }
     for h in texts
@@ -228,6 +296,7 @@ fn combine(titles: Vec<TitleHit>, texts: Vec<TextHit>, words: &[String]) -> Vec<
             message_id: Some(h.message_id.to_string()),
             snippet: snippet(&h.text, words),
             title_only: false,
+            device: None,
         });
     }
     hits
@@ -688,6 +757,109 @@ mod tests {
         assert_eq!(
             ids(&run(&db, &args("note"), NOW + 1).unwrap()),
             ["note old", "note newer", "note new"]
+        );
+    }
+
+    #[test]
+    fn own_chats_here_lead_then_own_chats_on_other_pcs_then_everyone_elses() {
+        let (_d, db) = db();
+        let plans = chat(&db, "C:/a", "Ming plans", NOW, &[]);
+        let notes = chat(&db, "C:/a", "Ming notes", NOW - 1000, &[]);
+        let talk = chat(
+            &db,
+            "C:/a",
+            "talk",
+            NOW - 2000,
+            &[("user", "met Ming today", 1)],
+        );
+        db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE profiles (id TEXT PRIMARY KEY, name TEXT, is_home INTEGER, hub_person_id TEXT);
+                 INSERT INTO profiles VALUES ('p-me', 'Me', 1, 'per-me'), ('p-you', 'You', 0, NULL);
+                 CREATE TABLE devices (uid TEXT PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE mirror_chats (chat_id TEXT PRIMARY KEY, device_uid TEXT NOT NULL,
+                     record TEXT NOT NULL, person_id TEXT, shared_with TEXT NOT NULL DEFAULT '[]');
+                 CREATE TABLE mirror_rows (chat_id TEXT NOT NULL, row_id INTEGER NOT NULL,
+                     revision INTEGER NOT NULL, ts INTEGER NOT NULL DEFAULT 0, row TEXT NOT NULL);
+                 INSERT INTO devices VALUES ('d-desk', 'Desk PC');",
+            )?;
+            for (id, owner) in [(&plans, "p-me"), (&talk, "p-me"), (&notes, "p-you")] {
+                tx.execute("UPDATE chats SET profile_id = ?2 WHERE id = ?1", [id, owner])?;
+            }
+            // The copy of the desk PC's chats: the viewer's, someone else's, one shared with the
+            // viewer, one whose message only has the letters mid-word, an archived one.
+            for (id, person, shared, title, at, archived) in [
+                ("r-own", "per-me", "[]", "Ming on desk", 3, false),
+                ("r-theirs", "per-you", "[]", "Ming theirs", 2, false),
+                ("r-shared", "per-you", "[\"per-me\"]", "Shared", 1, false),
+                ("r-clock", "per-me", "[]", "Clock", 1, false),
+                ("r-old", "per-me", "[]", "Ming old", 1, true),
+            ] {
+                let record = serde_json::json!({
+                    "title": title, "projectName": "shop", "lastActivityAt": at,
+                    "archived": archived, "sideSourceId": null,
+                });
+                tx.execute(
+                    "INSERT INTO mirror_chats VALUES (?1, 'd-desk', ?2, ?3, ?4)",
+                    params![id, record.to_string(), person, shared],
+                )?;
+            }
+            for (chat, row_id, text) in [("r-shared", 42, "ask Ming first"), ("r-clock", 43, "the timing was off")] {
+                let row = serde_json::json!({ "id": row_id, "role": "assistant", "text": text });
+                tx.execute(
+                    "INSERT INTO mirror_rows VALUES (?1, ?2, 1, ?2, ?3)",
+                    params![chat, row_id, row.to_string()],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+
+        // No profile chosen reads as the home one.
+        let r = run(&db, &args("ming"), NOW).unwrap();
+        assert_eq!(
+            ids(&r),
+            ["Ming plans", "talk", "Ming on desk", "Shared", "Ming notes"]
+        );
+        let devices: Vec<_> = r.hits.iter().map(|h| h.device.as_deref()).collect();
+        assert_eq!(
+            devices,
+            [None, None, Some("Desk PC"), Some("Desk PC"), None]
+        );
+        assert!(r.hits[2].title_only && r.hits[2].project == "shop");
+        assert_eq!(r.hits[3].message_id.as_deref(), Some("42"));
+        assert!(r.hits[3].snippet.contains("ask Ming"));
+
+        // Archived chats on the other PC come in only when asked.
+        let mut a = args("ming");
+        a.archived = true;
+        assert!(ids(&run(&db, &a, NOW).unwrap()).contains(&"Ming old"));
+
+        let show = |profile: &str| {
+            db.write(|tx| {
+                helm_core::prefs::set_raw(tx, "activeProfile", &serde_json::json!(profile))
+                    .map_err(|e| rusqlite::Error::InvalidParameterName(format!("{e:?}")))
+            })
+            .unwrap()
+        };
+        // Every profile shown: every chat here leads, then every chat on the other PC.
+        show("all");
+        assert_eq!(
+            ids(&run(&db, &args("ming"), NOW).unwrap()),
+            [
+                "Ming plans",
+                "Ming notes",
+                "talk",
+                "Ming on desk",
+                "Ming theirs",
+                "Shared"
+            ]
+        );
+        // A profile with no household person: its own chats here first, none from the other PC.
+        show("p-you");
+        assert_eq!(
+            ids(&run(&db, &args("ming"), NOW).unwrap()),
+            ["Ming notes", "Ming plans", "talk"]
         );
     }
 

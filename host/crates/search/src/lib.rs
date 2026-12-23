@@ -11,11 +11,16 @@
 //! twelve words of a query count; each becomes a quoted prefix term and all must match. A chat also
 //! matches when its title contains the whole query, ignoring case, and those chats come first.
 //! Ranking applies the universal-search boost (see `signals`).
+//!
+//! Chats that run on the household's other PCs are searched too, in this PC's copy of them (see
+//! `remote`). The viewer's own chats on this PC come first, then theirs on other PCs, then the
+//! chats of everyone else here; a hit on another PC names that PC.
 
 pub mod bindings;
 mod ops;
 mod query;
 mod rank;
+mod remote;
 mod search;
 mod signals;
 pub mod types;
