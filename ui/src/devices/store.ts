@@ -180,6 +180,8 @@ export interface RemoteListSnapshot {
   hosts: ReadonlyMap<string, string>;
   /** The full records behind the rows, for the chat menu (who a chat belongs to and is shared with). */
   chats: ReadonlyMap<string, RemoteChatRecord>;
+  /** Groups the list only knows from a chat's own stamp: the computer did not list them. */
+  unlisted: ReadonlySet<string>;
   more: boolean;
   loading: boolean;
   error: string | null;
@@ -193,7 +195,10 @@ export interface RemoteQuery {
   archived: boolean;
 }
 
-const BLANK: RemoteListSnapshot = { rows: [], projects: [], hosts: new Map(), chats: new Map(), more: false, loading: false, error: null };
+const BLANK: RemoteListSnapshot = { rows: [], projects: [], hosts: new Map(), chats: new Map(), unlisted: new Set(), more: false, loading: false, error: null };
+
+/** How long a computer's projects stand before a list that looks incomplete reads them again. */
+export const PROJECTS_REREAD_MS = 60_000;
 
 /** The chats of one other computer for one profile, a page at a time. */
 export class RemoteList {
@@ -204,9 +209,11 @@ export class RemoteList {
   private query: RemoteQuery | null = null;
   private seq = 0;
 
-  private readonly ops: Pick<DeviceOps, 'chats'>;
+  private readonly ops: Pick<DeviceOps, 'chats'> & Partial<Pick<DeviceOps, 'refreshProjects'>>;
+  /** When each computer's projects were last read again for this list. */
+  private readAt = new Map<string, number>();
 
-  constructor(ops: Pick<DeviceOps, 'chats'>) {
+  constructor(ops: Pick<DeviceOps, 'chats'> & Partial<Pick<DeviceOps, 'refreshProjects'>>) {
     this.ops = ops;
   }
 
@@ -237,6 +244,7 @@ export class RemoteList {
     this.query = null;
     this.chats = new Map();
     this.projects = new Map();
+    this.readAt = new Map();
     this.snap = BLANK;
     for (const l of [...this.listeners]) l();
   }
@@ -260,9 +268,37 @@ export class RemoteList {
       this.chats = new Map(page.chats.map((c) => [c.id, c]));
       this.projects = new Map(page.projects.map((p) => [p.id, p]));
       this.publish({ more: page.more, loading: false, error: null }, true);
+      void this.rereadProjects(mine, !same);
     } catch (e) {
       if (mine === this.seq) this.publish({ loading: false, error: errorText(e) });
     }
+  }
+
+  /** A computer says its projects when this PC connects to it and nothing pushes a change after, so
+   *  a board it made or gave a folder since then would read as having none here. Ask it again,
+   *  without holding the list up: for a newly chosen list, and for one that shows a board whose
+   *  folder is not known, no more than once a minute. */
+  private async rereadProjects(mine: number, fresh: boolean): Promise<void> {
+    const reread = this.ops.refreshProjects;
+    if (!reread || !this.query) return;
+    const incomplete = this.snap.projects.some((p) => p.kind === 'board' && (this.snap.unlisted.has(p.id) || !p.primaryFolderProjectId));
+    const now = Date.now();
+    const uids = this.query.deviceUid === ALL_DEVICES ? [...new Set(this.snap.hosts.values())].filter((u) => u) : [this.query.deviceUid];
+    const due = uids.filter((u) => fresh || (incomplete && now - (this.readAt.get(u) ?? 0) >= PROJECTS_REREAD_MS));
+    if (due.length === 0) return;
+    for (const u of due) this.readAt.set(u, now);
+    const lists = await Promise.all(due.map((u) => reread(u).catch(() => null)));
+    if (mine !== this.seq) return;
+    let changed = false;
+    for (const p of lists.flat()) {
+      if (!p) continue;
+      const had = this.projects.get(p.id);
+      if (!had || JSON.stringify(had) !== JSON.stringify(p)) {
+        this.projects.set(p.id, p);
+        changed = true;
+      }
+    }
+    if (changed) this.publish({}, true);
   }
 
   /** The next page ("Load more chats"). */

@@ -159,18 +159,27 @@ export function shownRemoteGroups(projects: readonly ProjectNode[], rows: readon
 /**
  * The rows and projects for another computer's chats. A chat whose project the computer did not
  * list gets one made from the name the chat carries, so no chat is left without a group — the
- * same for the board it shows under.
+ * same for the board it shows under. Those made groups are named in `unlisted`: that computer
+ * leaves out a board that is closed, archived or off its task board, so nothing is known of
+ * the folder of one, and it takes no new chat.
  */
-export function remoteList(chats: readonly RemoteChatRecord[], projects: readonly RemoteProject[]): { rows: SidebarRow[]; projects: ProjectNode[] } {
+export function remoteList(chats: readonly RemoteChatRecord[], projects: readonly RemoteProject[]): { rows: SidebarRow[]; projects: ProjectNode[]; unlisted: ReadonlySet<string> } {
   const parents = new Set(chats.map((c) => c.parentChatId).filter((p): p is string => !!p));
   const rows = chats.map((c) => remoteRow(c, parents.has(c.id)));
   const known = new Map(projects.map((p) => [p.id, p]));
+  const unlisted = new Set<string>();
   for (const c of chats) {
-    if (!known.has(c.projectId)) known.set(c.projectId, { id: c.projectId, name: c.projectName ?? 'Chats', colour: c.projectColour ?? null, kind: 'folder' });
-    if (c.boardId && !known.has(c.boardId)) known.set(c.boardId, { id: c.boardId, name: c.boardName ?? 'Boards', colour: c.boardColour ?? null, kind: 'board' });
+    if (!known.has(c.projectId)) {
+      known.set(c.projectId, { id: c.projectId, name: c.projectName ?? 'Chats', colour: c.projectColour ?? null, kind: 'folder' });
+      unlisted.add(c.projectId);
+    }
+    if (c.boardId && !known.has(c.boardId)) {
+      known.set(c.boardId, { id: c.boardId, name: c.boardName ?? 'Boards', colour: c.boardColour ?? null, kind: 'board' });
+      unlisted.add(c.boardId);
+    }
   }
   const counts = new Map<string, number>();
   for (const r of rows) if (!r.archived) counts.set(r.groupProjectId, (counts.get(r.groupProjectId) ?? 0) + 1);
   const nodes = [...known.values()].map((p) => remoteProject(p, counts.get(p.id) ?? 0));
-  return { rows, projects: nodes };
+  return { rows, projects: nodes, unlisted };
 }

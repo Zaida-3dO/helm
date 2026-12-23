@@ -4,6 +4,7 @@ import { ApiError, type Api } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import { chat } from '../dev/fixtures.ts';
 import type { DeviceChats, DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
+import { buildList } from '../sidebar/model.ts';
 import { menuLabel, menuOrder, remoteDevice, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, resolveSelected, scopeNote, shownRemoteGroups, showToggle, stateText } from './model.ts';
 import { DevicesStore, FOCUS_READ_MS, RemoteList } from './store.ts';
 import { composerFor, remoteChatState, remoteHostOf, seenText, unconfirmedText, waitingForApproval } from './state.ts';
@@ -151,6 +152,17 @@ test("another PC's groups: those holding a chat in the view plus pinned boards, 
   assert.deepEqual(shownRemoteGroups(withFolder, [], null).map((p) => p.id), ['b1', 'f1']);
 });
 
+test("another PC's boards read as having a folder when it listed one, and a board it did not list is known only from its chats", () => {
+  const board = (id: string, over: Partial<RemoteProject> = {}): RemoteProject => ({ id, name: id, colour: null, kind: 'board', ...over });
+  const chats = [record('c1', { projectId: 'f1', boardId: 'b1' }), record('c2', { projectId: 'f1', boardId: 'b2' }), record('c3', { projectId: 'f1', boardId: 'b-closed', boardName: 'Closed one' })];
+  const listed = [board('b1', { folderId: 'f1' }), board('b2'), { id: 'f1', name: 'Shop', colour: null, kind: 'folder' as const, path: 'C:/w/f1' }];
+  const { rows, projects, unlisted } = remoteList(chats, listed);
+  // The whole path the sidebar takes: the groups drawn, then each header's "Set folder" flag.
+  const headers = buildList(shownRemoteGroups(projects, rows, null), rows, { view: 'projects', compact: false, expandedChats: new Set(), selectedChatId: null }).flatMap((i) => (i.kind === 'header' ? [[i.project.id, i.needsFolder]] : []));
+  assert.deepEqual(headers, [['b1', false], ['b2', true], ['b-closed', true]], 'a board with its folder listed does not ask for one; one listed with none does');
+  assert.deepEqual([...unlisted], ['b-closed'], 'a board the computer left out (closed, archived, off its task board) is told apart, so the sidebar leaves its header without the action');
+});
+
 test('the devices store follows the choice, falls back to this PC when that device leaves the hub, and puts the choice back if it is not saved', async () => {
   const h = host({ stored: 'lap', devices: list(device('lap', 'Laptop'), device('tab', 'Tablet')) });
   const bus = new EventBus();
@@ -259,6 +271,28 @@ test("another device's chat list pages, refreshes from the first page, and ignor
   assert.deepEqual([rl.snapshot.error, rl.snapshot.rows.length], ['Laptop is offline.', 0]);
   rl.clear();
   assert.deepEqual([rl.snapshot.error, rl.snapshot.more], [null, false]);
+
+  // A computer says its projects only when this PC connects to it, so a board it gave a folder since
+  // then is read again in the background after the first page, and the list follows.
+  const read: string[] = [];
+  const board = { id: 'b1', name: 'Shop', colour: null, kind: 'board' as const };
+  const folder = { id: 'f1', name: 'Folder', colour: null, kind: 'folder' as const, path: 'C:/w/f1' };
+  const reading = new RemoteList({
+    // This PC's copy of the projects is the one the read updates.
+    chats: async () => ({ chats: [record('c0', { boardId: 'b1' })], projects: read.length ? [{ ...board, folderId: 'f1' }, folder] : [board], more: false }),
+    refreshProjects: async (uid: string) => {
+      read.push(uid);
+      return [{ ...board, folderId: 'f1' }, folder];
+    },
+  });
+  await reading.load({ deviceUid: 'lap', profileId: null, archived: false });
+  assert.equal(reading.snapshot.projects.find((p) => p.id === 'b1')?.primaryFolderProjectId, null, 'the first page does not wait for the read');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([read, reading.snapshot.projects.find((p) => p.id === 'b1')?.primaryFolderProjectId, reading.snapshot.projects.find((p) => p.id === 'f1')?.path], [['lap'], 'f1', 'C:/w/f1']);
+  // A refresh of the same list with every board complete does not ask again.
+  await reading.load({ deviceUid: 'lap', profileId: null, archived: false });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(read.length, 1, 'asked once per list, and again only while a board lacks a folder and a minute has passed');
 });
 
 test('a chat on another device reads by the device state: the words, the tone, whether it can be changed', () => {
