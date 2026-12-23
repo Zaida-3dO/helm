@@ -4,6 +4,7 @@ export type { BoardMode } from './BoardMode.ts';
 export type { GateAsk } from './GateAsk.ts';
 export type { GateBrief } from '../GateBrief.ts';
 export type { GateBriefOption } from '../GateBriefOption.ts';
+export type { GateCard } from './GateCard.ts';
 export type { ModeCounts } from './ModeCounts.ts';
 export type { ModeSource } from './ModeSource.ts';
 export type { WorkMode } from './WorkMode.ts';

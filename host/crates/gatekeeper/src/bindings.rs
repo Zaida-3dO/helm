@@ -5,7 +5,7 @@
 //! HELM_UPDATE_BINDINGS=1 cargo test -p helm-gatekeeper bindings_are_current
 //! ```
 
-use crate::store::GateAsk;
+use crate::store::{GateAsk, GateCard};
 use crate::workmode::{BoardMode, Mode, ModeCounts, ModeSource, WorkModeView};
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
@@ -31,6 +31,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
     // The shapes that live in this folder (the working mode's), then the two re-exported ones.
     let own = [
         GateAsk::ident(),
+        GateCard::ident(),
         BoardMode::ident(),
         Mode::ident(),
         ModeCounts::ident(),

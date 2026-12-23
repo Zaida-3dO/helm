@@ -1334,6 +1334,7 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                             )
                             .unwrap(),
                             marker: "Helm answered for you: ship it".into(),
+                            ask_id: "ask-1".into(),
                         },
                     ),
                     Then::Escalated | Then::EscalatedThenAfk => h
@@ -1390,6 +1391,8 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                                 == ["Helm answered for you: ship it"]
                                 && h.col("SELECT json_extract(details, '$.contextKind') FROM messages WHERE role = 'context'")
                                     == [serde_json::to_value(ContextKind::Gatekeeper).unwrap().as_str().unwrap()]
+                                && h.col("SELECT source_key FROM messages WHERE role = 'context'")
+                                    == ["c:ask-1"]
                         })
                         .await;
                         assert!(

@@ -197,6 +197,9 @@ pub enum GateOutcome {
     Decide {
         fields: serde_json::Map<String, Value>,
         marker: String,
+        /// The gatekeeper's record id; the transcript row is written as `c:<ask_id>` so the
+        /// window can find the record from the row; empty means a fresh id.
+        ask_id: String,
     },
     /// This one needs the user: the card stays, shown with the gate's brief on top.
     Escalate { brief: crate::types::GateBrief },

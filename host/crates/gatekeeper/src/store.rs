@@ -53,7 +53,8 @@ fn asks_ddl(name: &str) -> String {
              review        TEXT NOT NULL DEFAULT 'pending'
                  CHECK (review IN ('pending', 'fine', 'should_have_asked', 'didnt_need_me')),
              review_note   TEXT,
-             stop_class    TEXT
+             stop_class    TEXT,
+             answer_note   TEXT
          );"
     )
 }
@@ -66,7 +67,7 @@ const ASK_INDEXES: &str =
              ON gate_asks(verdict, state, review, asked_at DESC);";
 
 /// Every column of `gate_asks`, in the order the rebuild copies them.
-const ASK_COLUMNS: &str = "id, profile_id, chat_id, chat_title, channel, request_ref, asked_at,     question, question_json, verdict, pass_reason, decided_by, model, confidence, risk, reason,     choice, brief_json, took_ms, state, answer, answered_via, answered_at, review, review_note,     stop_class";
+const ASK_COLUMNS: &str = "id, profile_id, chat_id, chat_title, channel, request_ref, asked_at,     question, question_json, verdict, pass_reason, decided_by, model, confidence, risk, reason,     choice, brief_json, took_ms, state, answer, answered_via, answered_at, review, review_note,     stop_class, answer_note";
 
 pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(&format!(
@@ -110,20 +111,28 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          );",
         asks_ddl("gate_asks")
     ))?;
-    add_stop_class(tx)?;
+    add_late_columns(tx)?;
     tx.execute_batch(ASK_INDEXES)?;
     Ok(())
 }
 
-/// The table gained its stop class after the first version was written.
-fn add_stop_class(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    let has_class: bool = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('gate_asks') WHERE name = 'stop_class'",
-        [],
-        |r| r.get::<_, i64>(0).map(|n| n > 0),
-    )?;
-    if !has_class {
-        tx.execute("ALTER TABLE gate_asks ADD COLUMN stop_class TEXT", [])?;
+/// Columns the table gained after the first version was written, in the order they were
+/// added. Each is added only when it is missing.
+const LATE_COLUMNS: &[(&str, &str)] = &[("stop_class", "TEXT"), ("answer_note", "TEXT")];
+
+/// Add every column of [`LATE_COLUMNS`] the table does not have yet. This matters for the
+/// rebuild in [`allow_stop_channel`]: it copies [`ASK_COLUMNS`], so a column must exist
+/// before the copy.
+fn add_late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    for (name, ty) in LATE_COLUMNS {
+        let has: bool = tx.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('gate_asks') WHERE name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0).map(|n| n > 0),
+        )?;
+        if !has {
+            tx.execute(&format!("ALTER TABLE gate_asks ADD COLUMN {name} {ty}"), [])?;
+        }
     }
     Ok(())
 }
@@ -143,7 +152,7 @@ pub fn allow_stop_channel(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     if sql.is_empty() || sql.contains("'stop'") {
         return Ok(());
     }
-    add_stop_class(tx)?;
+    add_late_columns(tx)?;
     tx.execute_batch(&format!(
         "{}
          INSERT INTO gate_asks_rebuilt ({ASK_COLUMNS}) SELECT {ASK_COLUMNS} FROM gate_asks;
@@ -215,6 +224,25 @@ pub fn save_settings(
     Ok(())
 }
 
+/// The question card as it was asked, read back from the record's stored card JSON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+    pub options: Vec<String>,
+    /// Empty when the card offered no descriptions.
+    pub option_descriptions: Vec<String>,
+    pub allow_other: bool,
+}
+
 /// One audit row as the UI and the review list see it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +303,14 @@ pub struct GateAsk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stop_class: Option<String>,
+    /// The reason the user gave with a changed answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub answer_note: Option<String>,
+    /// The card as it was asked; only `gate_get` fills it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub card: Option<GateCard>,
 }
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GateAsk> {
@@ -305,13 +341,15 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GateAsk> {
         review: r.get(22)?,
         review_note: r.get(23)?,
         stop_class: r.get(24)?,
+        answer_note: r.get(25)?,
+        card: None,
     })
 }
 
 const COLS: &str = "id, profile_id, chat_id, chat_title, channel, request_ref, asked_at, \
                     question, verdict, pass_reason, decided_by, model, confidence, risk, \
                     reason, choice, brief_json, took_ms, state, answer, \
-                    answered_via, answered_at, review, review_note, stop_class";
+                    answered_via, answered_at, review, review_note, stop_class, answer_note";
 
 /// Open a card the gate is holding. One row per (chat, request): a re-request of the same id
 /// answers `false` and writes nothing, so a worker replay cannot stack rows.
@@ -550,6 +588,73 @@ pub fn ask(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<GateAsk>> 
         row,
     )
     .optional()
+}
+
+/// The card as it was asked, read from a record's stored card JSON. `None` when the JSON
+/// does not parse, or holds neither options nor a title or a message: there is no card to
+/// show.
+pub fn card_of(question_json: &str) -> Option<GateCard> {
+    let v: Value = serde_json::from_str(question_json).ok()?;
+    let obj = v.as_object()?;
+    let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned);
+    let list = |key: &str| -> Vec<String> {
+        obj.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let card = GateCard {
+        title: text("title"),
+        header: text("header"),
+        message: text("message"),
+        options: list("options"),
+        option_descriptions: list("optionDescriptions"),
+        allow_other: obj
+            .get("allowOther")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    };
+    if card.options.is_empty() && card.title.is_none() && card.message.is_none() {
+        return None;
+    }
+    Some(card)
+}
+
+/// One record with its card ([`card_of`] of the stored JSON); `card` is `None` when the
+/// stored JSON holds no card.
+pub fn ask_with_card(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<GateAsk>> {
+    let Some(mut ask) = ask(tx, id)? else {
+        return Ok(None);
+    };
+    let stored: Option<String> = tx
+        .query_row(
+            "SELECT question_json FROM gate_asks WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    ask.card = stored.as_deref().and_then(card_of);
+    Ok(Some(ask))
+}
+
+/// Record the user's changed answer and its reason, once: the row is written only while it
+/// still has no answer, so a double click stores one answer.
+pub fn set_answer(
+    tx: &Transaction<'_>,
+    id: &str,
+    answer: &str,
+    note: Option<&str>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE gate_asks SET answer = ?1, answer_note = ?3 WHERE id = ?2 AND answer IS NULL",
+        params![answer, id, note],
+    )?;
+    Ok(())
 }
 
 /// Filters for the list: `all`, `decided`, `asked` (the ones that reached the user), `failed`,
@@ -798,6 +903,10 @@ mod tests {
             [("old2", "pending", None), ("old1", "fine", Some("a.txt"))]
         );
         assert!(after.iter().all(|r| r.stop_class.is_none()));
+        assert!(
+            after.iter().all(|r| r.answer_note.is_none()),
+            "the column survived the copy"
+        );
         // Running both again changes nothing.
         db.write(init).unwrap();
         db.write(allow_stop_channel).unwrap();
@@ -1068,9 +1177,54 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(db.write(|tx| veto(tx, "a2", T0 + 8 * DAY + 1)).unwrap());
+        db.write(|tx| set_answer(tx, "a2", "B", Some("why")))
+            .unwrap();
+        let changed = db.snapshot(|tx| ask(tx, "a2")).unwrap().unwrap();
         assert_eq!(
-            db.snapshot(|tx| ask(tx, "a2")).unwrap().unwrap().state,
-            "vetoed"
+            (
+                changed.state.as_str(),
+                changed.answer.as_deref(),
+                changed.answer_note.as_deref()
+            ),
+            ("vetoed", Some("B"), Some("why"))
+        );
+        assert!(db.write(|tx| set_answer(tx, "a2", "C", None)).is_ok());
+        assert_eq!(
+            db.snapshot(|tx| ask(tx, "a2"))
+                .unwrap()
+                .unwrap()
+                .answer
+                .as_deref(),
+            Some("B"),
+            "a second change never replaces the first answer"
+        );
+
+        // The card read from a record's stored JSON.
+        assert_eq!(card_of("{}"), None, "no card in an empty object");
+        assert_eq!(card_of("not json"), None, "malformed JSON is no card");
+        assert_eq!(
+            card_of(
+                r#"{"title": "Pay the invoice?", "header": "Money",
+                     "message": "It is due.", "options": ["Pay", "Wait"],
+                     "optionDescriptions": ["now", "later"], "allowOther": true}"#
+            ),
+            Some(GateCard {
+                title: Some("Pay the invoice?".into()),
+                header: Some("Money".into()),
+                message: Some("It is due.".into()),
+                options: vec!["Pay".into(), "Wait".into()],
+                option_descriptions: vec!["now".into(), "later".into()],
+                allow_other: true,
+            })
+        );
+        assert!(
+            card_of(r#"{"options": ["a"]}"#).unwrap().allow_other,
+            "a missing allowOther reads as true"
+        );
+        assert_eq!(
+            card_of(r#"{"header": "Only a header"}"#),
+            None,
+            "a header alone is no card"
         );
 
         // An escalated row carries the write-up; answering it lets "didn't need me" mark it.

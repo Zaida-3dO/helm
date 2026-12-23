@@ -1138,7 +1138,11 @@ impl Actor {
             return false;
         }
         match outcome {
-            crate::seams::GateOutcome::Decide { mut fields, marker } => {
+            crate::seams::GateOutcome::Decide {
+                mut fields,
+                marker,
+                ask_id,
+            } => {
                 fields.insert("id".into(), json!(id));
                 fields.insert("type".into(), json!("extension_ui_response"));
                 self.send(Value::Object(fields));
@@ -1148,7 +1152,7 @@ impl Actor {
                     .thread
                     .interactions
                     .retain(|i| i.id != id);
-                self.context_row(ContextKind::Gatekeeper, &marker);
+                self.context_row_keyed(&ask_id, ContextKind::Gatekeeper, &marker);
             }
             crate::seams::GateOutcome::Escalate { brief } => {
                 let mut live = self.live.lock().unwrap();
@@ -1295,8 +1299,20 @@ impl Actor {
     }
 
     fn context_row(&mut self, kind: ContextKind, text: &str) {
+        self.context_row_keyed("", kind, text);
+    }
+
+    /// A context row with a chosen id: `key` when it is not empty, else a fresh uuid. A row
+    /// recording an answer the gatekeeper gave for the user carries the record's id as its
+    /// key, so the window can find the record from the row.
+    fn context_row_keyed(&mut self, key: &str, kind: ContextKind, text: &str) {
+        let id = if key.trim().is_empty() {
+            format!("c:{}", uuid::Uuid::new_v4())
+        } else {
+            format!("c:{key}")
+        };
         self.record(Entry::Context(ContextEntry {
-            id: format!("c:{}", uuid::Uuid::new_v4()),
+            id,
             parent_id: None,
             timestamp: now(),
             kind,

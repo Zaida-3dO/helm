@@ -153,6 +153,15 @@ impl GateService {
             .map_err(|e| ApiError::internal(e.to_string()))
     }
 
+    /// One record with its card: the question as asked, every option, and the answer given.
+    /// This is the only read that fills the card, so the list stays light.
+    pub fn get_full(&self, id: &str) -> Result<GateAsk, ApiError> {
+        self.db
+            .snapshot(|tx| store::ask_with_card(tx, id))
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .ok_or_else(|| ApiError::new("not_found", "No gatekeeper record has that id."))
+    }
+
     /// One record, whoever's it is: the list shows the current person's rows first, but any
     /// row can be marked or changed by id.
     fn own(&self, id: &str) -> Result<GateAsk, ApiError> {
@@ -192,14 +201,21 @@ impl GateService {
         Ok(row)
     }
 
-    /// The user changed the answer of a decided row: the chat is told to undo what depended
-    /// on the old one (an archived chat is brought back first, so the message lands), and the
-    /// record leaves the review list. Helm never reverts anything itself.
+    /// The user changed the answer of a decided row: the chat is told what changed and why,
+    /// and to adjust anything it already did on the old answer (an archived chat is brought
+    /// back first, so the message lands), and the record leaves the review list. The chat may
+    /// have acted on the old answer already; the correction says what to undo and to carry on
+    /// with the new one. Helm never reverts anything itself.
     ///
     /// The record is closed first, as one compare-and-set, and only the call that closed it
     /// sends the correction: a double click or a second window can never send it twice. If the
     /// message cannot be sent, the record is put back as it was.
-    pub fn change_answer(&self, id: &str, new_answer: &str) -> Result<GateAsk, ApiError> {
+    pub fn change_answer(
+        &self,
+        id: &str,
+        new_answer: &str,
+        note: Option<&str>,
+    ) -> Result<GateAsk, ApiError> {
         let new_answer = new_answer.trim();
         if new_answer.is_empty() {
             return Err(ApiError::bad_args("The new answer cannot be empty."));
@@ -209,11 +225,23 @@ impl GateService {
                 "The new answer is at most 1000 characters.",
             ));
         }
+        let note = note.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(n) = note {
+            if n.chars().count() > 300 {
+                return Err(ApiError::bad_args("The reason is at most 300 characters."));
+            }
+        }
         let row = self.own(id)?;
         if row.verdict != "decided" {
             return Err(ApiError::new(
                 "refused",
                 "Only a decision Helm made for the user can be changed here.",
+            ));
+        }
+        // A change has to be a change: an answer equal to the one Helm gave is refused.
+        if row.choice.as_deref().map(str::trim) == Some(new_answer) {
+            return Err(ApiError::bad_args(
+                "That is the answer Helm already gave; pick another one.",
             ));
         }
         let now = helm_core::now_ms();
@@ -225,7 +253,7 @@ impl GateService {
             return Err(ApiError::new("refused", "That record is already closed."));
         }
         let chose = row.choice.clone().unwrap_or_default();
-        let text = correction(&chose, &row.question, new_answer);
+        let text = correction(&chose, &row.question, new_answer, note);
         let sub_id = uuid::Uuid::new_v4().to_string();
         let sent = self
             .db
@@ -255,10 +283,7 @@ impl GateService {
         let updated = self
             .db
             .write(|tx| {
-                tx.execute(
-                    "UPDATE gate_asks SET answer = ?1 WHERE id = ?2 AND answer IS NULL",
-                    [new_answer, id],
-                )?;
+                store::set_answer(tx, id, new_answer, note)?;
                 store::ask(tx, id)
             })
             .map_err(|e| ApiError::internal(e.to_string()))?
@@ -318,14 +343,23 @@ impl GateService {
     }
 }
 
-/// The words the correction carries. The chat makes the change, which goes through the
-/// normal review and landing; Helm never reverts anything itself.
-pub fn correction(chose: &str, question: &str, wanted: &str) -> String {
+/// The words the correction carries: what was asked, what Helm answered, what the user
+/// changed it to and why, and the ask to adjust anything already done on the old answer.
+/// The chat makes the change, which goes through the normal review and landing; Helm never
+/// reverts anything itself. Without a why, the ", because ..." part is left out.
+pub fn correction(chose: &str, question: &str, wanted: &str, why: Option<&str>) -> String {
+    let because = why
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(|w| format!(", because {w}"))
+        .unwrap_or_default();
     format!(
-        "Correction from the user: Helm chose \u{ab}{chose}\u{bb} on \u{ab}{question}\u{bb}. \
-         The user wants \u{ab}{wanted}\u{bb}. Undo what depended on \u{ab}{chose}\u{bb} where \
-         you can, through a new reviewed change if it has landed (never by rewriting history), \
-         and say what can't be undone."
+        "Correction from the user: on \u{ab}{question}\u{bb}, Helm answered \u{ab}{chose}\u{bb} \
+         for them. They changed their answer from \u{ab}{chose}\u{bb} to \u{ab}{wanted}\u{bb}\
+         {because}. Adjust what you did: if you already acted on \u{ab}{chose}\u{bb}, undo what \
+         depended on it where you can, through a new reviewed change if it has landed (never by \
+         rewriting history), then carry on with \u{ab}{wanted}\u{bb}, and say what can't be \
+         undone."
     )
 }
 
@@ -607,6 +641,7 @@ fn settle(
                 GateOutcome::Decide {
                     fields,
                     marker: format!("\u{ab}{choice}\u{bb}, because {reason}."),
+                    ask_id: ask_id.to_owned(),
                 },
                 Some((
                     choice.clone(),
@@ -929,7 +964,9 @@ mod tests {
                 "Pay the invoice?",
                 "req-1",
                 "Pay the invoice?",
-                "{}",
+                r#"{"title": "Pay the invoice?", "options": ["Pay", "Wait"],
+                    "optionDescriptions": ["Pay it now", "Wait for the due date"],
+                    "allowOther": true}"#,
                 helm_core::now_ms(),
             )?;
             crate::store::finish_ask(
@@ -953,11 +990,35 @@ mod tests {
         })
         .unwrap();
         let svc = service(&_dir, &db, Arc::new(NoWorker));
+        // The record carries the card as it was asked: the options come back with it.
+        let full = svc.get_full("a1").unwrap();
+        assert_eq!(
+            full.card.unwrap().options,
+            vec!["Pay".to_string(), "Wait".to_string()]
+        );
+        // An answer equal to the one Helm gave is refused, and the record stays open.
+        assert_eq!(
+            svc.change_answer("a1", "Pay", None).unwrap_err().code,
+            "bad_args"
+        );
+        assert_eq!(svc.get("a1").unwrap().unwrap().state, "open");
         // Two changes at once (a double click, or two windows): exactly one closes the record
         // and sends the correction; the other is refused before anything goes out.
         let results: Vec<Result<GateAsk, ApiError>> = std::thread::scope(|s| {
-            let a = s.spawn(|| svc.change_answer("a1", "Use the slower plan"));
-            let b = s.spawn(|| svc.change_answer("a1", "Use the slower plan"));
+            let a = s.spawn(|| {
+                svc.change_answer(
+                    "a1",
+                    "Use the slower plan",
+                    Some("the fast one costs extra"),
+                )
+            });
+            let b = s.spawn(|| {
+                svc.change_answer(
+                    "a1",
+                    "Use the slower plan",
+                    Some("the fast one costs extra"),
+                )
+            });
             vec![a.join().unwrap(), b.join().unwrap()]
         });
         let won: Vec<&GateAsk> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
@@ -981,6 +1042,10 @@ mod tests {
         assert!(rows[0].0.contains("\u{ab}Pay\u{bb}"));
         assert!(rows[0].0.contains("\u{ab}Use the slower plan\u{bb}"));
         assert!(rows[0].0.contains("never by rewriting history"));
+        assert!(rows[0]
+            .0
+            .contains("from \u{ab}Pay\u{bb} to \u{ab}Use the slower plan\u{bb}, because the fast one costs extra"));
+        assert!(rows[0].0.contains("Adjust what you did"));
         // The nudge a stop sends is a note from Helm as well: never the user's own words.
         let nudge_id = uuid::Uuid::new_v4().to_string();
         let _ = crate::stops::Host::send(
@@ -999,11 +1064,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(origin, "app", "a nudge is never typed");
-        // The decided row left the review list and remembers the new answer.
+        // The decided row left the review list and remembers the new answer and its reason.
         let row = svc.get("a1").unwrap().unwrap();
         assert_eq!(row.answer.as_deref(), Some("Use the slower plan"));
+        assert_eq!(row.answer_note.as_deref(), Some("the fast one costs extra"));
         // A second change of the same record is refused: the first closed it.
-        assert!(svc.change_answer("a1", "again").is_err());
+        assert!(svc.change_answer("a1", "again", None).is_err());
 
         // Another person's record is not in the list (it shows the current person's rows), but
         // it can be marked and changed by id like any other.
@@ -1043,7 +1109,16 @@ mod tests {
             "another person's is left out of the list"
         );
         assert_eq!(svc.review("b1", "fine", None).unwrap().review, "fine");
-        assert!(svc.change_answer("b1", "Right").is_ok());
+        assert!(svc.change_answer("b1", "Right", None).is_ok());
+        // A reason over the cap is refused before anything is read or sent: the record is
+        // closed by now, so a "refused" would mean the cap was checked too late.
+        let long = "x".repeat(301);
+        assert_eq!(
+            svc.change_answer("b1", "Something else", Some(&long))
+                .unwrap_err()
+                .code,
+            "bad_args"
+        );
         // The same person sees and acts on it.
         db.write(|tx| {
             helm_core::prefs::set_raw(tx, "activeProfile", &json!("p1"))

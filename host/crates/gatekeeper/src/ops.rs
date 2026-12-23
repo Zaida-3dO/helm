@@ -4,8 +4,9 @@
 //! | op | args | result |
 //! |---|---|---|
 //! | `gate_list` | `{filter?, query?, limit?}` | `{rows: GateAsk[]}` for the current person — `filter` is `all` (default), `decided`, `asked` (the ones kept for the user), `failed` or `review` (decided rows still waiting for the user's mark) |
+//! | `gate_get` | `{id}` | one record with its card as it was asked (the title, message, options and their descriptions); only this op fills the card |
 //! | `gate_review` | `{id, review, note?}` | mark a decided row `fine` or `should_have_asked`, or an escalated one `didnt_need_me` (note at most 300 characters); any other pairing is refused |
-//! | `gate_change_answer` | `{id, answer}` | the user's correction of a decided row; it goes into the chat as an Answer-origin message |
+//! | `gate_change_answer` | `{id, answer, note?}` | the user's correction of a decided row, with an optional reason (at most 300 characters); it goes into the chat as an Answer-origin message |
 //! | `gate_settings_get` | `{}` | the record for the current person, plus the pause state and the bar it implies |
 //! | `gate_settings_save` | `{settings}` | strict save, then the view |
 //! | `workmode_get` | `{chatId?}` | the working mode view: the app's mode, the board the chat is shown under and its own mode, the mode the chat works in and where it was set, every board override, and the counts |
@@ -39,13 +40,17 @@ pub fn register_ops(reg: &mut OpRegistry) {
         )?;
         Ok(json!({ "rows": rows }))
     })
+    .blocking("gate_get", OpClass::Blocking, |ctx, args| {
+        let a: GetArgs = parse(args)?;
+        to_value(&svc(ctx)?.get_full(&a.id)?)
+    })
     .blocking("gate_review", OpClass::Blocking, |ctx, args| {
         let a: ReviewArgs = parse(args)?;
         to_value(&svc(ctx)?.review(&a.id, &a.review, a.note.as_deref())?)
     })
     .blocking("gate_change_answer", OpClass::Maintenance, |ctx, args| {
         let a: ChangeArgs = parse(args)?;
-        to_value(&svc(ctx)?.change_answer(&a.id, &a.answer)?)
+        to_value(&svc(ctx)?.change_answer(&a.id, &a.answer, a.note.as_deref())?)
     })
     .blocking("gate_settings_get", OpClass::Blocking, |ctx, _| {
         to_value(&view(ctx)?)
@@ -294,6 +299,12 @@ struct ListArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct GetArgs {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewArgs {
     id: String,
     review: String,
@@ -306,6 +317,8 @@ struct ReviewArgs {
 struct ChangeArgs {
     id: String,
     answer: String,
+    #[serde(default)]
+    note: Option<String>,
 }
 
 #[derive(Deserialize)]
