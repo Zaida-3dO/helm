@@ -28,21 +28,21 @@ pub fn register(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_queue_action",
             format!(
-                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
+                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
             ),
             obj(
                 json!({
                     "chatId": {"type": "string", "minLength": 36, "maxLength": 36},
                     "action": {
                         "type": "string",
-                        "enum": ["top", "up", "down", "hold", "release", "cancel"]
+                        "enum": ["top", "up", "down", "hold", "release", "cancel", "resend"]
                     },
                 }),
                 &["chatId", "action"],
             ),
         )
         .guidelines(
-            "chatId must name a chat waiting in the queue right now (check app_queue_status first); top, up and down refuse a chat that is not waiting or was parked by hand, and cancel on a chat that is not waiting refuses with its state. hold and release work on any chat: a chat that is not waiting is answered with its state.",
+            "chatId must name a chat waiting in the queue right now (check app_queue_status first); top, up and down refuse a chat that is not waiting or was parked by hand, and cancel on a chat that is not waiting refuses with its state. hold and release work on any chat: a chat that is not waiting is answered with its state. resend works on any chat that is not working: use it when a message to it reads Pending but the queue shows no wait; a chat that is working is left alone.",
         ),
         act,
     );

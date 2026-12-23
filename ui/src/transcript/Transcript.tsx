@@ -6,6 +6,7 @@ import type { ChatOps } from '../api/ops.ts';
 import type { RemoteChatOps } from '../api/devices.ts';
 import type { ChatState, MessageRow, SessionMark, Submission, ThreadState } from '../api/types.ts';
 import { claudeHold, holdLine, waitReason } from '../composer/inFlight.ts';
+import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
 import { FoldRow, NotesTile, ProgressLine, Row, type RowContext } from './Rows.tsx';
 import { VirtualList } from './VirtualList.tsx';
@@ -72,9 +73,12 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
   }, [items]);
   // A held start names itself: the queue hold's line beats what the rows say, and a Claude
   // hold arms the waiting messages' Start anyway button.
+  // The clock ticks while a message waits, so one that has sat on a chat doing nothing offers
+  // Send again without another event.
+  const now = useNowTick((queue?.pending.length ?? 0) > 0);
   const queued = useMemo(
-    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows), rows, claudeHold(queue.chatState)) : []),
-    [queue, rows],
+    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows), rows, claudeHold(queue.chatState), now) : []),
+    [queue, rows, now],
   );
   const keys = useMemo(() => [...items.map(itemKey), ...queued.map((q) => `q:${q.submission.id}`)], [items, queued]);
   const times = useMemo(() => turnTimes(items), [items]);

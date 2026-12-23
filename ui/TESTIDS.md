@@ -89,6 +89,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `queue-withdraw` | Withdraw on a pending steer (only when the worker can withdraw) | |
 | `queue-recover` | Recover an unsent message back to the composer | |
 | `queue-start-anyway` | Start anyway on a message waiting while Claude's plan usage holds the chat's start: force-starts the chat's held send exactly once | |
+| `queue-resend` | Send again on a saved message that has waited 10 s on a chat doing nothing (no turn coming, no wait in the queue): the host hands the chat's saved messages over again | |
 | `background-chip` | Background-tasks chip in the activity dock | `data-count` = number of tasks |
 | `activity-dock` | The live activity dock | |
 | `dock-loading` | The activity dock's second line while a local model is being loaded (its first line is the host's "Loading <model>…"); `data-phase` is `loading` | |

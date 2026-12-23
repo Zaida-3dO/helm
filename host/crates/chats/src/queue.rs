@@ -782,6 +782,20 @@ pub fn action(
                 ));
             }
         }
+        "resend" => {
+            // The way out for a send that sits Pending with no turn opening and no place in the
+            // queue: whatever the chat holds that nothing is moving goes through the gate again
+            // and what was saved goes to Claude, so it either starts or shows its real wait.
+            if rt
+                .command(chat_id, crate::actor::Cmd::Unstick { auto: false })
+                .is_err()
+            {
+                return Err(ApiError::new(
+                    "refused",
+                    "That chat could not be reached just now; its messages are still saved.",
+                ));
+            }
+        }
         "pause" => {
             // Pause is the queue's halt for any chat on this host, whoever's it is: a working
             // chat is told to stop at its next boundary; a waiting one is parked until released.
@@ -825,7 +839,7 @@ pub fn action(
             return Err(ApiError::new(
                 "bad_args",
                 format!(
-                    "The queue knows no action \"{other}\" (top, up, down, move, hold, release, cancel, pause, stop, start_anyway)."
+                    "The queue knows no action \"{other}\" (top, up, down, move, hold, release, cancel, pause, stop, start_anyway, resend)."
                 ),
             ))
         }

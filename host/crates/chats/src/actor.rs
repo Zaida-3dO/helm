@@ -86,6 +86,13 @@ pub(crate) enum Cmd {
     /// windows read full. A per-chat one-shot — the start it opens consumes it, so the next
     /// send is held again like anyone else's.
     QueueStartAnyway,
+    /// Hand over again whatever this chat holds that nothing is moving: a send parked at the
+    /// start that no turn is waiting on, and saved sends that never went to Claude. The user's
+    /// Send again asks for it (`auto` false); the maintenance tick asks when it finds saved
+    /// sends on a chat that is doing nothing (`auto` true), and says so in the log.
+    Unstick {
+        auto: bool,
+    },
     /// The maintenance tick: refresh the chat's live state, and mark it stalled if it has had
     /// no output for `after` (longer for a chat on a local model server, which answers one
     /// request at a time and gaps between outputs in between).
@@ -2410,7 +2417,11 @@ impl Actor {
         // another's, or the idle cap retires the wrong one.
         if !matches!(
             c,
-            Cmd::Retire | Cmd::StallCheck { .. } | Cmd::SendBehavior(_) | Cmd::AfkSweep
+            Cmd::Retire
+                | Cmd::StallCheck { .. }
+                | Cmd::SendBehavior(_)
+                | Cmd::AfkSweep
+                | Cmd::Unstick { auto: true }
         ) {
             self.touch();
         }
@@ -2775,6 +2786,7 @@ impl Actor {
                     }
                 }
             }
+            Cmd::Unstick { auto } => self.unstick(auto),
             Cmd::Retire => {
                 if self.link.is_none() {
                     // No worker to shut down: the actor itself goes (archive, delete).
@@ -2861,6 +2873,22 @@ impl Actor {
             .ok()
             .flatten()
             .flatten();
+        if self.start_wait.is_some() && !self.status().is_busy() {
+            // A wait always belongs to a chat that shows as starting: the tick that reopens it
+            // visits busy chats only. One left behind by a turn that ended some other way would
+            // park this send behind it for ever, so the wait goes through the gate again now,
+            // with this send behind it.
+            let mut waiting: Vec<String> = self
+                .take_held_start()
+                .map(|(first, held)| std::iter::once(first).chain(held).collect())
+                .unwrap_or_default();
+            if !waiting.iter().any(|h| h == sid) {
+                waiting.push(sid.to_owned());
+            }
+            let first = waiting.remove(0);
+            self.restart_prepare(first, waiting);
+            return;
+        }
         if let Some(w) = self.start_wait.as_mut() {
             // The turn is waiting at the model server's start capacity: this send waits in
             // front of it, and the maintenance tick reopens the pair when a place frees.
@@ -5332,9 +5360,94 @@ impl Actor {
                 local.finished(&self.chat_id, server, model);
             }
         }
+        self.reopen_held_start();
         if !self.status().is_busy() {
             self.on_quiet_after(outcome == "stopped");
         }
+    }
+
+    /// A send held at this chat's start (the plan windows, the app's chat limit, a local
+    /// server's cap) waits in a chat that shows as starting, and the maintenance tick reopens it
+    /// from there. A turn that ends while one still waits is not the held one: it is a turn
+    /// Claude Code ran by itself (a background command finished) and it failed or finished with
+    /// the chat's status moved on to idle or interrupted. The held start is not over, so it goes
+    /// through the gate again now: it opens if the gate lets it, and otherwise the chat shows
+    /// as waiting again, with the reason, instead of the send sitting parked unseen.
+    fn reopen_held_start(&mut self) {
+        if self.status().is_busy() {
+            return;
+        }
+        if let Some((sid, held)) = self.take_held_start() {
+            self.restart_prepare(sid, held);
+        }
+    }
+
+    /// The send parked at the start and the ones behind it, taken out of the wait; those that are
+    /// no longer saved (given back, rejected) are left out. `None` when nothing is left.
+    fn take_held_start(&mut self) -> Option<(String, Vec<String>)> {
+        let (first, held) = self.start_wait.take()?;
+        let mut waiting: Vec<String> = std::iter::once(first)
+            .chain(held)
+            .filter(|id| {
+                self.submission(id)
+                    .is_some_and(|s| s.state == SubmissionState::Saved)
+            })
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let first = waiting.remove(0);
+        Some((first, waiting))
+    }
+
+    /// Hand over again what this chat holds that nothing is moving. First a send parked at the
+    /// start that no starting chat stands behind, which goes through the gate again; then, if
+    /// the chat is still doing nothing, every saved send, oldest first (the first opens the
+    /// turn, the rest are read at its first boundary). A chat in the middle of a turn, or one
+    /// whose worker is closing or whose local model is being made ready, is left alone: those
+    /// sends are waiting for something real.
+    fn unstick(&mut self, auto: bool) {
+        if self.archived || self.link_closing || self.prepare.is_some() {
+            return;
+        }
+        let before = self.saved_sends();
+        if before == 0 && self.start_wait.is_none() {
+            return;
+        }
+        // A start that really is held shows as starting: only the user's own ask puts that one
+        // through the gate again.
+        let held_by_hand = !auto && self.start_wait.is_some();
+        if self.status().is_busy() && !held_by_hand {
+            return;
+        }
+        if auto {
+            log::warn!(
+                "chat {}: {before} saved message(s) were waiting with nothing holding them; handing them over again",
+                self.chat_id
+            );
+        }
+        if let Some((sid, held)) = self.take_held_start() {
+            self.restart_prepare(sid, held);
+        }
+        if !self.status().is_busy() && self.start_wait.is_none() && self.prepare.is_none() {
+            self.settle_dropped(true);
+        }
+        self.emit_pending();
+    }
+
+    /// How many sends of this chat are saved and not yet handed to Claude.
+    fn saved_sends(&self) -> usize {
+        let chat = self.chat_id.clone();
+        self.sh
+            .db
+            .snapshot(|t| {
+                t.query_row(
+                    "SELECT count(*) FROM submissions WHERE chat_id = ?1 AND state = 'saved'",
+                    [&chat],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .map_or(0, |n| usize::try_from(n).unwrap_or(0))
     }
 }
 

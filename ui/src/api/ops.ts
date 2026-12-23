@@ -186,6 +186,9 @@ export function chatOps(api: Api) {
     /** Start anyway: force this chat's one waiting send past the Claude plan hold (a per-chat
      *  one-shot on the host; it refuses a chat that does not wait on the plan windows). */
     startAnyway: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'start_anyway' }),
+    /** Send again: the host hands over once more what this chat holds that nothing is moving (a
+     *  message left Pending with no turn opening and no wait in the queue). */
+    sendAgain: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'resend' }),
     /** Whether the idle check is on (it is until switched off). */
     triageEnabled: async () => (await api<{ enabled?: boolean } | null>('preference_get', { key: 'taskTriage' }))?.enabled !== false,
     /** The idle check's switch, alert delay (minutes) and custom prompt ('' for the built-in one). */

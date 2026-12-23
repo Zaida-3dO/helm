@@ -5,10 +5,12 @@
  */
 export type QueueActionArgs = { chatId: string, 
 /**
- * `top`, `up`, `down`, `move`, `hold`, `release`, `cancel`, `pause`, `stop` or
- * `start_anyway`. `pause` tells a working chat to halt at its next boundary (and parks a
- * waiting one); `stop` takes down a working chat's worker at once (and ends a waiting
- * one's wait). Both stamp the acting profile on the target's transcript.
+ * `top`, `up`, `down`, `move`, `hold`, `release`, `cancel`, `pause`, `stop`,
+ * `start_anyway` or `resend`. `pause` tells a working chat to halt at its next boundary (and
+ * parks a waiting one); `stop` takes down a working chat's worker at once (and ends a
+ * waiting one's wait). Both stamp the acting profile on the target's transcript. `resend`
+ * hands over again what a chat holds that nothing is moving: a message left "Pending" with
+ * no turn opening and no place in the queue.
  */
 action: string, 
 /**

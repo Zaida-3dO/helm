@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveKey, sendTooltip, stopTooltip, type KeyContext, type KeyShape } from './keymap.ts';
 import { DRAFT_DEBOUNCE_MS, DraftSaver, nextRevision, takeHostDraft, type Timers } from './drafts.ts';
-import { claudeHold, holdLine, inFlightView, waitReason } from './inFlight.ts';
+import { claudeHold, holdLine, inFlightView, RESEND_AFTER_MS, waitReason } from './inFlight.ts';
 import { row, submission } from '../dev/fixtures.ts';
 import type { MessageRow } from '../api/types.ts';
 import { liveRuns, wrapMarker } from './markup.ts';
@@ -246,6 +246,15 @@ test('a waiting message on a Claude hold offers Start anyway', () => {
   assert.deepEqual(v.map((i) => [i.submission.id, i.label, i.actions]), [['p1', 'Pending', ['startAnyway']]]);
   // No hold: the same row offers nothing it did before.
   assert.deepEqual(inFlightView([submission({ id: 'p2', mode: 'prompt', state: 'saved' })], { capabilities: caps })[0]!.actions, []);
+  // A saved message that has waited on a chat doing nothing is not on its way: Send again.
+  // (quiet: the time now, given only when the chat is idle, interrupted or stopped.)
+  const waited = (extra: { state?: 'saved' | 'accepted'; createdAt: number }, ctx: { quiet?: { now: number }; claudeHold?: boolean }) =>
+    inFlightView([submission({ id: 'w1', mode: 'prompt', state: extra.state ?? 'saved', createdAt: extra.createdAt })], { capabilities: caps, ...ctx })[0]!.actions;
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS } }), ['resend']);
+  assert.deepEqual(waited({ createdAt: 1 }, { quiet: { now: RESEND_AFTER_MS } }), [], 'not yet');
+  assert.deepEqual(waited({ createdAt: 0 }, {}), [], 'a chat that is working holds it for a turn that is coming');
+  assert.deepEqual(waited({ createdAt: 0, state: 'accepted' }, { quiet: { now: RESEND_AFTER_MS } }), ['withdraw'], 'one Claude holds unread is withdrawn, not resent');
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, claudeHold: true }), ['startAnyway'], 'a plan hold has its own button');
 });
 
 test('a send to a device that is away waits and is handed over exactly once, keeping its submission id', () => {

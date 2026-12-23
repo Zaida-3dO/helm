@@ -1016,6 +1016,37 @@ impl ChatRuntime {
                 for h in busy {
                     let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
                 }
+                // A chat that is doing nothing has no business holding a saved send: one that
+                // has sat there for two ticks was never handed over, so it is handed over now.
+                let rt = ChatRuntime { sh: sh.clone() };
+                if !crate::submit::gpu_hold_on(&rt) {
+                    let old = helm_core::now_ms()
+                        - i64::try_from(every.as_millis() * 2).unwrap_or(i64::MAX / 2);
+                    let idle: Vec<(String, ActorHandle)> = sh
+                        .actors
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(_, h)| !h.live.lock().unwrap().thread.status.is_busy())
+                        .map(|(id, h)| (id.clone(), h.clone()))
+                        .collect();
+                    for (chat_id, h) in idle {
+                        let stuck = sh
+                            .db
+                            .snapshot(|tx| {
+                                tx.query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM submissions
+                                     WHERE chat_id = ?1 AND state = 'saved' AND created_at <= ?2)",
+                                    rusqlite::params![chat_id, old],
+                                    |r| r.get::<_, bool>(0),
+                                )
+                            })
+                            .unwrap_or(false);
+                        if stuck {
+                            let _ = enqueue(&h.tx, Cmd::Unstick { auto: true });
+                        }
+                    }
+                }
                 crate::attention::publish(&sh);
                 crate::triage::pass(&sh);
                 crate::finished::pass(&sh);
@@ -1892,7 +1923,7 @@ pub(crate) fn lane(cmd: &Cmd) -> Lane {
         | Cmd::ToolStop { .. }
         | Cmd::Terminate
         | Cmd::Archived => Lane::Interrupt,
-        Cmd::Dispatch(_) | Cmd::ApplyEdit => Lane::Soon,
+        Cmd::Dispatch(_) | Cmd::ApplyEdit | Cmd::Unstick { .. } => Lane::Soon,
         _ => Lane::Other,
     }
 }

@@ -21,7 +21,10 @@ export interface InFlightView {
 
 export type InFlightTone = 'muted' | 'amber' | 'error';
 
-export type InFlightAction = 'withdraw' | 'recover' | 'startAnyway';
+export type InFlightAction = 'withdraw' | 'recover' | 'startAnyway' | 'resend';
+
+/** How long a saved message may sit on a chat that is doing nothing before Send again shows. */
+export const RESEND_AFTER_MS = 10_000;
 
 export interface InFlightContext {
   capabilities: Capabilities;
@@ -31,6 +34,9 @@ export interface InFlightContext {
   /** The chat's start is held by Claude's plan windows (`claudeHold`): each waiting message
    * offers Start anyway. */
   claudeHold?: boolean;
+  /** The chat is doing nothing (idle, interrupted or stopped) and the time now: a saved message
+   * that has waited this long on such a chat is not on its way, so it offers Send again. */
+  quiet?: { now: number };
   /** The rows the transcript holds. A message whose own row is among them is not listed again. */
   rows?: readonly MessageRow[];
 }
@@ -138,6 +144,9 @@ export function inFlightView(pending: Submission[], ctx: InFlightContext): InFli
     if (state === 'uncertain' || state === 'failed') actions.push('recover');
     // A start the plan windows hold: the user may force this one send through.
     if (state === 'pending' && ctx.claudeHold) actions.push('startAnyway');
+    // A message that was saved but never handed over, on a chat with no turn coming and no wait
+    // in the queue: the way out is to hand it over again.
+    if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold) actions.push('resend');
     return { submission: s, state, label: LABELS[state], reason: state === 'pending' ? (ctx.reason ?? NEXT_STEP) : null, tone: toneOf(state), actions };
   });
 }

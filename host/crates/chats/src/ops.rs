@@ -187,8 +187,9 @@ fn queue_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 }
 
 /// `queue_action`: one move on one waiting start — `top`, `up`, `down`, `move`, `hold`,
-/// `release`, `cancel` or `start_anyway` (let a Claude-held start through the plan windows
-/// once) — answering with the fresh summary. `move` takes a `beforeChatId` (or none, for the
+/// `release`, `cancel`, `start_anyway` (let a Claude-held start through the plan windows
+/// once) or `resend` (hand over again what a chat holds that nothing is moving) — answering
+/// with the fresh summary. `move` takes a `beforeChatId` (or none, for the
 /// end of the line). `cancel` gives a waiting send back to its owner (typed text to the draft,
 /// as a refusal would); nothing is ever deleted. `pause` and `stop` work on any chat this host
 /// runs: a working chat is told to halt at its next boundary (`pause`) or its worker is taken

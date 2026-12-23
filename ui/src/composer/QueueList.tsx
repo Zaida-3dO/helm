@@ -17,6 +17,7 @@ import { MessageImages } from '../transcript/MessageImages.tsx';
 import { MessageRefs } from '../transcript/MessageRefs.tsx';
 import { inFlightView, type InFlightView } from './inFlight.ts';
 import { composerApi } from './slots.ts';
+import { useNowTick } from './useNowTick.ts';
 
 export interface QueueListProps {
   pending: Submission[];
@@ -90,6 +91,14 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
             Start anyway
           </button>
         )}
+        {/* A saved message nothing is handing over, on a chat that is doing nothing: the host
+            hands the chat's saved messages over again (it does the same by itself after a
+            while). Like Start anyway it runs on the chat's own PC. */}
+        {!readOnly && !devOps && actions.includes('resend') && (
+          <button type="button" className="pill-btn" data-testid="queue-resend" title="Hand this message over again" onMouseDown={(e) => e.preventDefault()} onClick={() => void ops.sendAgain(chatId).catch(() => undefined)}>
+            Send again
+          </button>
+        )}
       </div>
       <div className="queue-bubble" data-page={s.pageTitle || undefined}>
         {s.pageTitle && (
@@ -105,13 +114,16 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
   );
 }
 
-/** The in-flight messages of a chat, ready to show; empty when none is. */
-export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean): InFlightView[] {
-  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, rows });
+/** The in-flight messages of a chat, ready to show; empty when none is. `now` is the clock the
+ * list is read against: with it, a saved message on a chat that is doing nothing offers Send again. */
+export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number): InFlightView[] {
+  const quiet = thread && now != null && !['starting', 'running', 'stopping'].includes(thread.status) ? { now } : undefined;
+  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows });
 }
 
 export function QueueList({ pending, thread, ops, chatId, readOnly = false, devOps, reason, claudeHold, rows }: QueueListProps) {
-  const items = inFlightItems(pending, thread, reason, rows, claudeHold);
+  const now = useNowTick(pending.length > 0);
+  const items = inFlightItems(pending, thread, reason, rows, claudeHold, now);
   if (!items.length) return null;
   return (
     <div className="queue" data-testid="queue">

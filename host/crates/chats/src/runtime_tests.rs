@@ -2362,6 +2362,141 @@ async fn start_anyway_opens_one_held_send_and_the_next_start_waits_again() {
     .await;
 }
 
+/// Sets the Claude plan's five-hour window to `pct` used, resetting `reset_in` ms from now.
+fn seed_window(h: &H, pct: f64, reset_in: i64) {
+    let now = helm_core::now_ms();
+    let body = json!({ "fiveHour": { "pct": pct, "at": now, "resetsAt": now + reset_in } });
+    h.db.write(move |tx| {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS plan_usage (\
+                 id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL, \
+                 updated_at INTEGER NOT NULL);",
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![body.to_string(), now],
+        )?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+}
+
+/// A held start is not lost when Claude Code runs a turn of its own meanwhile and that turn ends
+/// at the session limit (a background command finished and the CLI carried on by itself). The
+/// chat goes back to showing the wait, and the same send opens the turn once the window opens.
+/// Without it the send sat parked inside the chat with no hold shown, the tick never visited the
+/// chat again (it was no longer busy) and every later send queued behind it for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit() {
+    // The default tick (5 s) is left alone: a tick that lands as the failed turn ends would
+    // reopen the wait by luck and hide the very gap this test is for.
+    let mut h = harness();
+    let (chat, _, mut w) = running_turn(&mut h).await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    h.until("the first turn is over", |h| h.status(&chat) == "idle")
+        .await;
+    // A window that stays used up for the whole test, however loaded the machine is.
+    seed_window(&h, 96.0, 3_600_000);
+    let (sid, _) = h
+        .send(&chat, "while the allowance is used up", "default")
+        .await;
+    let held = |h: &H| {
+        h.status(&chat) == "starting"
+            && h.state(&sid) == "saved"
+            && h.col(&format!(
+                "SELECT reason FROM chat_dispatch_holds WHERE chat_id = '{chat}'"
+            )) == ["claude_capacity"]
+    };
+    h.until("the send is held on the allowance", held).await;
+    // Claude Code's own turn, ended by the limit error.
+    w.emit(json!({"type": "agent_start"})).await;
+    w.emit(json!({
+        "type": "agent_settled",
+        "outcome": "error",
+        "error": "You've hit your session limit · resets 8:40pm (Europe/London)"
+    }))
+    .await;
+    h.until("the failed turn was recorded", |h| {
+        h.col(&format!(
+            "SELECT count(*) FROM runs WHERE chat_id = '{chat}' AND status = 'error'"
+        )) == ["1"]
+    })
+    .await;
+    // The run is written first and the chat settles right after it: give that a moment.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(held(&h), "the held send still waits, shown as waiting");
+    // The allowance comes back and the same send goes through (the next tick reopens it).
+    seed_window(&h, 10.0, 3_600_000);
+    let p = w.expect_within("prompt", Duration::from_secs(15)).await;
+    assert_eq!(
+        p["submissionId"],
+        sid.as_str(),
+        "the held send opens the turn"
+    );
+}
+
+/// The way out for a message that is saved but that nothing is handing to Claude: Send again
+/// (`resend`) hands it over at once, and the tick does the same by itself for one that has sat
+/// for two ticks on a chat doing nothing. A chat that is working is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_send_nothing_is_moving_goes_over_by_resend_or_by_the_tick() {
+    use crate::submit::{insert_submission, NewSubmission};
+    use crate::types::{SubmissionMode, SubmissionOrigin, SubmissionState};
+    // (tick, age of the saved send in ms, whether the user asks for Send again)
+    for (tick, age, by_hand) in [
+        (Duration::from_secs(60), 0_i64, true),
+        (Duration::from_millis(50), 60_000, false),
+    ] {
+        let mut h = harness_with(Limits { tick, ..limits() });
+        let (chat, _, mut w) = running_turn(&mut h).await;
+        if by_hand {
+            // Send again on a chat that is working has nothing to hand over and starts nothing.
+            h.call("queue_action", json!({"chatId": chat, "action": "resend"}))
+                .await
+                .unwrap();
+            assert!(
+                w.no_command_for(Duration::from_millis(300)).await.is_none(),
+                "a working chat is left alone"
+            );
+        }
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("idle", |h| h.status(&chat) == "idle").await;
+        // A send that was saved and never handed over (the bug this guards against).
+        let lost = "lost-send";
+        let created = helm_core::now_ms() - age;
+        h.db.write(|tx| {
+            insert_submission(
+                tx,
+                &NewSubmission {
+                    id: lost,
+                    chat_id: &chat,
+                    text: "never delivered",
+                    mode: SubmissionMode::Prompt,
+                    state: SubmissionState::Saved,
+                    origin: SubmissionOrigin::Typed,
+                    priority: None,
+                    kind: None,
+                    now: created,
+                },
+            )
+        })
+        .unwrap();
+        if by_hand {
+            assert!(
+                w.no_command_for(Duration::from_millis(300)).await.is_none(),
+                "nothing hands it over by itself yet"
+            );
+            h.call("queue_action", json!({"chatId": chat, "action": "resend"}))
+                .await
+                .unwrap();
+        }
+        let p = w.expect_within("prompt", Duration::from_secs(10)).await;
+        assert_eq!(p["submissionId"], lost, "the lost send is handed over");
+    }
+}
+
 /// The queue line, moved by hand: to the front, parked until released, and sent back. Against a
 /// local server's cap of one, where every opening is a real turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
