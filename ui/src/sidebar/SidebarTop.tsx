@@ -1,6 +1,6 @@
 // The top of the sidebar: the 48 px title strip with the hide-sidebar button, the beacon (wheel
 // mark, wordmark, chevron) that opens the Workspace status popover, and the tile row: New and
-// Search, then Flagged, Pages, Queue, Tasks and Schedules in most-recently-used order, with More
+// Search, then Flagged, Pages, Library, Queue, Tasks and Schedules in most-recently-used order, with More
 // for the ones that do not fit.
 //
 // The hide button runs the shell's `sidebar.toggle` command (Ctrl+B) and is drawn only once that
@@ -12,9 +12,11 @@ import type { EventBus } from '../api/events.ts';
 import type { AttentionRow, AttentionSummary } from '../api/types.ts';
 import { dragHandlers } from '../topbar/caption.tsx';
 import { keys, useChord, useLayer } from '../ui/index.ts';
-import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
+import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconImage, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
 import { WheelMark, Wordmark } from '../ui/status/index.ts';
 import { mayMove } from '../shell/motion.ts';
+import { useLibraryEntry } from '../library/LibraryEntry.tsx';
+import { badgeText } from '../library/model.ts';
 import { usePagesEntry } from '../pages/PagesEntry.tsx';
 import { useSchedulesEntry } from '../schedules/SchedulesEntry.tsx';
 import { useTasksEntry } from '../tasks/TasksEntry.tsx';
@@ -71,6 +73,8 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
   const { count, text: countLabel } = flaggedTile(attention, remoteCount);
   const tasks = useTasksEntry(api, bus, remoteChatId);
   const pages = usePagesEntry(api, bus, profileId);
+  const library = useLibraryEntry(api, bus);
+  const libraryBadge = badgeText(library.unseen);
   const schedules = useSchedulesEntry(api, bus, onOpenChat);
   const [saved, setSaved] = useState<string[]>(() => readOrder());
 
@@ -99,6 +103,15 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       onActivate: pages.toggle,
       pressed: pages.open,
       badge: pages.count > 0 ? { text: String(pages.count), label: `${pages.count} pinned pages`, testId: 'nav-pages-count' } : null,
+    },
+    library: {
+      id: 'library',
+      label: 'Library',
+      icon: <IconImage size={20} />,
+      testId: 'nav-library',
+      title: 'Library: pictures and files sent from the phone or filed by chats',
+      onActivate: library.open,
+      badge: libraryBadge ? { text: libraryBadge, label: `${library.unseen} new in the Library`, testId: 'nav-library-count' } : null,
     },
     queue: {
       id: 'queue',

@@ -17,7 +17,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `sidebar-set-folder` | "Set folder" on the header of a board with no folder yet; opens the Primary folder dialog (on another PC's board it opens a menu of that PC's folders) | |
 | `project-pill`, `project-pill-folder` | The top bar's project pill after the chat title: the board the chat is shown under (a searchable picker with "New project…" at the end) and its "Change folder…" row, which moves the chat to another folder on this PC | the pill's current board carries the tick in the popover |
 | `sidebar-titlestrip`, `sidebar-beacon`, `workspace-status` | The sidebar's 48 px title strip, the beacon (mark, wordmark, chevron) and its Workspace status popover | beacon: `aria-expanded` |
-| `sidebar-tiles`, `tile-more`, `tile-more-menu`, `nav-search`, `nav-attention`, `nav-schedules`, `nav-schedules-count` | The sidebar's tile row (a toolbar; New and Search, then Flagged, Queue, Tasks and Schedules in most-recently-used order), its More tile and the menu of views that do not fit, the Search and Flagged tiles, the Schedules tile and its waiting-reminders badge | tiles: `aria-pressed` while a view is open, `aria-disabled` until the Flagged count has loaded; `data-tile-view` on the view tiles |
+| `sidebar-tiles`, `tile-more`, `tile-more-menu`, `nav-search`, `nav-attention`, `nav-schedules`, `nav-schedules-count` | The sidebar's tile row (a toolbar; New and Search, then Flagged, Pages, Library, Queue, Tasks and Schedules in most-recently-used order), its More tile and the menu of views that do not fit, the Search and Flagged tiles, the Schedules tile and its waiting-reminders badge | tiles: `aria-pressed` while a view is open, `aria-disabled` until the Flagged count has loaded; `data-tile-view` on the view tiles |
 | `schedules-view` / `schedules-view-close` / `schedules-pane` / `schedules-settings` / `schedules-open-view` | The schedules view the Schedules tile opens in the main area (in place of the chat), its close button and the schedules list inside it; Settings → Schedules, which only says where schedules are, and its Open schedules button | |
 | `attention-inbox`, `attention-card`, `attention-snooze-menu` | The Needs attention dialog, one card in it, and a card's Snooze menu | card: `data-chat-id`, `data-group` (`needsYou` `flagged` `stalled` `unread`) |
 | `attention-triage-setting`, `chat-flag` | The idle-check switch in the Needs attention dialog, and the flag when a sidebar row's one status icon is may-need-you | `chat-flag`: `data-flag-kind` (`you` waits on an answer · `quiet` the idle check raised it · `under` a chat underneath may need you) |
@@ -260,6 +260,27 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `page-card` / `page-card-overview` / `page-card-toggle` | A page's message in the transcript: the card naming the page, its overview (only while the card is folded), and the button that folds and opens it | `page-card`: `data-page` (the page's name) |
 | `queue-page-card` | A page's message waiting in the queue list, its head naming the page | |
 | `run-page` | The file tab's "Run page" button, shown for an HTML file | |
+
+## Library
+
+| Hook | Element | Attributes |
+|---|---|---|
+| `nav-library` / `nav-library-count` | The sidebar's Library tile (one of the top-row tiles, after Pages) and its count of items arrived since the Library was last opened | |
+| `library-view` | The Library tab (one app-wide tab, opened maximised) | `data-loaded`, `data-state` (`ready` `away` the hub can't be reached and the copy on this PC shows · `blocked` no hub, no Library on this host or no household access) |
+| `library-blocked` / `library-open-hub` / `library-loading` / `library-empty` / `library-away` / `library-error` | The plain-words page shown instead of the Library and its Open hub settings button, the first read, the empty note for the chosen album or search, the hub-away banner, and a failed read with Retry | |
+| `library-rail` / `library-album-all` / `library-album` / `library-inbox-rule` | The album rail, its All entry, one album (Sent from mobile first, then the named ones, each with its count), and the small line under Sent from mobile saying how long it keeps items | `library-album`: `data-album-id`, `data-active`, `data-builtin` (`inbox` on Sent from mobile) |
+| `library-album-new` / `library-album-new-name` / `library-album-more` / `library-album-menu` / `library-album-rename` | New album and its name field (Enter makes it), a named album's More button, its menu (Rename, Share with everyone or Make personal, Delete album) and the rename field | |
+| `library-search` / `library-person` / `library-size` | The top bar's search field, whose items picker (Everyone, Me, each person) and the Small / Large tile switch | |
+| `library-grid` / `library-day` / `library-more` | The grid (a listbox: arrows move, Shift extends, Enter opens, Delete removes, Ctrl+A selects all), one day's section, and Show more | `library-grid`: `data-size`; `library-day`: `data-day` (`yyyy-mm-dd`) |
+| `library-item` / `library-item-caption` / `library-item-owner` / `library-item-expiry` / `library-item-menu` | One tile, its one-line caption (the file name when there is no caption), the owner's initial (someone else's item), the expiry mark (within 5 days of removal) and its right-click menu | `library-item`: `data-item-id`, `data-selected`, `aria-selected` |
+| `library-selection` / `library-selection-count` / `library-move` / `library-copy` / `library-send` / `library-delete` / `library-selection-clear` | The selection bar and its count, Move to…, Copy to…, Send to chat…, Delete and Clear | |
+| `library-album-picker` / `library-chat-picker` | The album picker (Move to, Copy to, Add to album; typing a new name offers New album) and the chat picker for Send to chat | |
+| `library-drawer` / `library-drawer-close` / `library-drawer-preview` / `library-drawer-caption` | The details drawer for one selected item, its close button, its preview (click opens the viewer for a picture) and the caption field (saved on Enter or leaving it) | `library-drawer`: `data-item-id` |
+| `library-drawer-albums` / `library-drawer-album` / `library-drawer-add-album` / `library-drawer-scope` | Its album chips, one chip (its × removes the item from that album), Add to album, and the Everyone / Personal switch | |
+| `library-drawer-owner` / `library-drawer-source` / `library-drawer-expires` | Its owner, where the item came from, and when it expires | |
+| `library-drawer-open` / `library-drawer-reveal` / `library-drawer-send` / `library-drawer-delete` | Open (the viewer for a picture, the default app for a file), Show in folder, Send to chat… and Delete | |
+| `library-viewer` / `library-viewer-image` | The image viewer over the shown pictures and its picture | `library-viewer-image`: `data-state` |
+| `library-settings` / `library-on-arrival` / `library-arrival-chat` / `library-prefetch` / `library-hub-numbers` | Settings → Library: the pane, what happens when new items arrive, the chat to tell, fetching new arrivals at once, and the hub's own numbers (read-only) | |
 
 ## Profiles and the household
 

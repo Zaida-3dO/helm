@@ -8,6 +8,7 @@ import './turns/register.tsx';
 import '../tasks/register.tsx';
 import '../settings/vaults/index.tsx';
 import '../pr/register.tsx';
+import '../library/register.tsx';
 export { SidePanel } from './SidePanel.tsx';
 export type { SidePanelProps } from './SidePanel.tsx';
 export {

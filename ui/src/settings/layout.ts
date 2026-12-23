@@ -21,7 +21,7 @@ export const SETTINGS_TAB_GROUPS: readonly SettingsTabGroupDef[] = [
     ids: ['chat', 'runtime', 'localmodels', 'imagegen', 'queue', 'skills', 'agents', 'memory', 'orchestrator', 'actions', 'schedules', 'afk', 'governor', 'gatekeeper', 'spanish'],
   },
   { title: 'Appearance', ids: ['general', 'appearance', 'shell', 'keyboard'] },
-  { title: 'Tools & integrations', ids: ['projects', 'mcp', 'websearch', 'vaults', 'github', 'saved'] },
+  { title: 'Tools & integrations', ids: ['projects', 'mcp', 'websearch', 'vaults', 'github', 'saved', 'library'] },
   { title: 'Machine & updates', ids: ['profiles', 'devices', 'hub', 'usage', 'data'] },
 ];
 
