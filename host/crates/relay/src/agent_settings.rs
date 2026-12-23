@@ -477,7 +477,7 @@ fn voice_options() -> Value {
         "default": voice_json(&voice::PolicyFile::default()),
         "merge": true,
         "fields": {
-            "model": {"type": "string", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; blank: the app's usual new-chat model; null: the default", "about": "The model a new voice chat opens with."},
+            "model": {"type": "string", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; blank (the default): the routine model when a routine list is set in Settings > Local models, else Claude Sonnet, which answers speech quickly; null: the default", "about": "The model a new voice chat opens with."},
             "effort": {"type": "enum", "allowed": helm_chats::catalogue::EFFORTS, "blankAllowed": true, "nullable": true, "about": "The effort a new voice chat opens with; blank: the app's usual new-chat effort; null: the default."},
             "takeVoice": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's voice line. null: the default, on for the home profile and off for the others; each person can change their own."},
             "idleMinutes": {"type": "integer", "min": 15, "max": 1440, "about": "A message arriving this long after the last one starts a new voice chat."},
@@ -1201,13 +1201,13 @@ mod tests {
                 start["effort"].as_str(),
                 start["idleMinutes"].as_i64()
             ),
-            (Some("claude-sonnet-5-5"), Some("low"), Some(240))
+            (Some(""), Some("low"), Some(240))
         );
         assert_eq!(start["watch"], json!("flags"));
 
         // A chat sets the two fields, and the file holds them.
         let (before, after) = apply(json!({"model": "opus", "effort": "high"})).unwrap();
-        assert_eq!(before["model"], json!("claude-sonnet-5-5"));
+        assert_eq!(before["model"], json!(""));
         assert_eq!(
             (after["model"].as_str(), after["effort"].as_str()),
             (Some("opus"), Some("high"))
@@ -1246,7 +1246,7 @@ mod tests {
         assert!(apply(json!({"idleMinutes": 240, "watch": "flags", "model": "sonnet"})).is_ok());
         assert_eq!(read()["model"], json!("sonnet"));
 
-        // Blank means the app's usual setting; null puts the defaults back; undo restores.
+        // Blank means the usual setting; null puts the defaults back; undo restores.
         apply(json!({"model": "", "effort": ""})).unwrap();
         assert_eq!(
             voice::load_file(&voice::policy_path(&e.dir.path().join("prof")))
@@ -1254,12 +1254,12 @@ mod tests {
             (None, None)
         );
         let (before, after) = apply(json!(null)).unwrap();
-        assert_eq!(after["model"], json!("claude-sonnet-5-5"));
+        assert_eq!(after["model"], json!(""));
         assert_eq!(after["effort"], json!("low"));
         voice_ext_restore(&e, &voice_ext, &before);
-        assert_eq!(read()["model"], json!(""));
+        assert_eq!(read()["effort"], json!(""));
         voice_ext_restore(&e, &voice_ext, &after);
-        assert_eq!(read()["model"], json!("claude-sonnet-5-5"));
+        assert_eq!(read()["effort"], json!("low"));
     }
 
     /// A chat replaces the whole list of Telegram groups itself, checked as Settings checks it,

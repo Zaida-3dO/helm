@@ -111,7 +111,8 @@ pub enum WatchLevel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PolicyFile {
-    /// The model a new voice chat opens with; blank: the app's usual new-chat model.
+    /// The model a new voice chat opens with; blank (the default): the routine model when the
+    /// user has a routine list, else [`FALLBACK_MODEL`].
     #[serde(default = "default_model")]
     pub model: String,
     /// The effort a new voice chat opens with; blank: the app's usual new-chat effort.
@@ -148,8 +149,12 @@ pub struct PolicyFile {
     pub deep_roll_at: u64,
 }
 
+/// The model a voice chat opens on when its saved model is blank and the user has no routine
+/// list: a quick Claude model, since a spoken answer has to come back fast.
+pub const FALLBACK_MODEL: &str = "claude-sonnet-5-5";
+
 fn default_model() -> String {
-    "claude-sonnet-5-5".to_owned()
+    String::new()
 }
 fn default_effort() -> String {
     "low".to_owned()
@@ -913,13 +918,10 @@ mod tests {
             quick_model: String::new(),
             ..PolicyFile::default()
         };
-        assert_eq!(
-            no_lane.new_chat(Lane::Quick),
-            (Some("claude-sonnet-5-5"), Some("low"))
-        );
+        assert_eq!(no_lane.new_chat(Lane::Quick), (None, Some("low")));
         assert_eq!(
             PolicyFile::default().new_chat(Lane::Deep),
-            (Some("claude-sonnet-5-5"), Some("low"))
+            (None, Some("low"))
         );
         assert_eq!(PolicyFile::default().roll_at(Lane::Quick), 16_000);
         assert_eq!(PolicyFile::default().roll_at(Lane::Deep), 48_000);

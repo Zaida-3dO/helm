@@ -707,7 +707,7 @@ impl ChatPort for RealPort<'_> {
         // work: the chat opens on the user's routine local model when one is loaded or
         // installed, else on the new-chat default exactly as before. No board is named, so the
         // chat goes to the default board (no board has the Telegram folder as its own).
-        let mut args = json!({ "cwd": self.folder, "routine": true });
+        let mut args = json!({ "cwd": self.folder });
         // Name the profile the chat is for: `chat_create` then reads that profile's new-chat
         // defaults, not whichever profile happens to be active in the sidebar.
         if let Some(pid) = &self.profile_id {
@@ -735,13 +735,21 @@ impl ChatPort for RealPort<'_> {
             }
             usable
         });
-        if let Some(m) = model {
+        // The routine pick is made here rather than by `chat_create`: it may ask the routine
+        // servers what they hold (a short read each), and `chat_create` runs under the app's
+        // write lock, which no network read should hold up.
+        let routine = match model {
+            Some(_) => None,
+            None => self.rt.local_models().and_then(|l| l.routine_model()),
+        };
+        if let Some(m) = model.or(routine.as_deref()) {
             args["model"] = json!(m);
         }
         if let Some(e) = &self.new_chat_effort {
             args["effort"] = json!(e);
         }
-        let asked = self.new_chat_model.is_some() || self.new_chat_effort.is_some();
+        let asked =
+            self.new_chat_model.is_some() || self.new_chat_effort.is_some() || routine.is_some();
         let first = self
             .handle
             .block_on(self.ops.invoke("chat_create", args.clone()));
@@ -778,7 +786,7 @@ impl ChatPort for RealPort<'_> {
                     crate::telegram::cut_chars(&e.message, 160).0,
                     self.fallback_words()
                 ));
-                let mut plain = json!({ "cwd": self.folder, "routine": true });
+                let mut plain = json!({ "cwd": self.folder });
                 if let Some(pid) = &self.profile_id {
                     plain["profileId"] = json!(pid);
                 }

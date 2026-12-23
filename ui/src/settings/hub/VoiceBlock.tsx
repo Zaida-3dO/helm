@@ -36,8 +36,8 @@ function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
 
-/** What a blank model means for a new chat: the routine model, else the app default. */
-const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, the same model as any other new chat' };
+/** What a blank model means for a new voice chat: the routine model, else Claude Sonnet. */
+const ROUTINE_CHOICE: Choice = { value: '', title: 'Routine model', subtitle: 'The routine-work model from Settings > Local models; without one, Claude Sonnet, which answers speech quickly' };
 /** What a blank quick-lane model means: quick messages open like the others. */
 const LIKE_DEEP_CHOICE: Choice = { value: '', title: 'Like deep messages', subtitle: 'Quick messages open on the model above' };
 
@@ -171,7 +171,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         )}
       </SettingRow>
       {voice && (
-        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. Routine model opens it on the routine-work model from Settings > Local models, or without one on the same model as any other new chat.">
+        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. Routine model opens it on the routine-work model from Settings > Local models, or without one on Claude Sonnet, which answers speech quickly.">
           <Picker
             settings
             label="Model for new voice chats"
