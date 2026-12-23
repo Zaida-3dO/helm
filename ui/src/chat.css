@@ -232,11 +232,16 @@ button.danger {
 
 /* The summary tile for the delivered notes a closed work group holds, sitting just above its
  * header: one quiet line each — sender, kind tag, first sentence. Same left rule as the cards it
- * stands in for, so it reads as part of the same grammar. */
+ * stands in for, so it reads as part of the same grammar. It is a .row, so it sits in the same
+ * column as the cards around it: only its top and bottom margins are its own, and its one track
+ * may shrink below its content, so a long sender name ends in an ellipsis instead of widening the
+ * tile past the pane's edge. */
 .notes-tile {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
-  margin: 6px 0 2px;
+  margin-top: 6px;
+  margin-bottom: 2px;
   padding: 7px 8px 8px 10px;
   border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
 }
@@ -252,7 +257,8 @@ button.danger {
   color: var(--muted);
 }
 .notes-tile-sender {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;

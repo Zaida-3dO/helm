@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { estimateItem, foldLabel, formatElapsed, layout, revealKey, type Item } from './workBlocks.ts';
 import { ESTIMATE } from './virtual.ts';
 import { row } from '../dev/fixtures.ts';
@@ -395,6 +396,60 @@ test('short aside notes fold into the group with their thinking; shape decides, 
   assert.deepEqual(shape(layout(rows2, false)), [1, 2, 'fold[3]']);
 });
 
+test('working notes (text in the same response as the next tool calls) fold with the work; the last text and a question always show', () => {
+  // A note whose response stopped to run tool calls, as the host saves it.
+  const working = (id: number, text: string, tools = ['Bash'], extra: Partial<MessageRow> = {}) =>
+    row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name, args: '{}', truncated: false })) }, ...extra });
+  const call = (id: number, status: 'complete' | 'streaming' = 'complete') => row({ id, role: 'toolResult', toolName: 'Bash', status, timestamp: id * 1000 });
+  const ask = (id: number) => row({ id, role: 'user', text: 'go', timestamp: id * 1000 });
+  const reply = (id: number, text = 'Done: the build is green.') => row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'end_turn' } });
+  const prog = (id: number) =>
+    row({ id, role: 'toolResult', toolName: 'mcp__helm__app_progress', status: 'complete', timestamp: id * 1000, details: { toolArgs: JSON.stringify({ text: 'Rebuilding the tables' }) } });
+  const cases: { name: string; rows: MessageRow[]; live?: boolean; want: (number | string)[] }[] = [
+    {
+      name: 'a narrated turn shows only its reply; every working note folds, thinking and all',
+      rows: [ask(1), working(2, 'Hand-over received, handling it now.', ['Bash'], { thinking: 'five facts to act on' }), call(3), working(4, 'Back to the main topic.'), call(5), reply(6)],
+      want: [1, 6, 'fold[2,3,4,5]'],
+    },
+    {
+      name: 'a note that ended its response (no tool call after it) still speaks to the reader',
+      rows: [ask(1), call(2), row({ id: 3, role: 'assistant', text: 'Smoke test passed.', timestamp: 3000, details: { stopReason: 'end_turn' } }), call(4), reply(5)],
+      want: [1, 3, 5, 'fold[2,4]'],
+    },
+    {
+      name: 'the last text of a turn shows even when its response went on to call a tool',
+      rows: [ask(1), working(2, 'Reading the config.'), call(3), working(4, 'Here is the summary: all four chats moved.', ['mcp__helm__app_telegram_send']), call(5)],
+      want: [1, 4, 'fold[2,3,5]'],
+    },
+    {
+      name: 'a note leading into a question for the person stays in the flow',
+      rows: [ask(1), working(2, 'Two ways to do this; which do you prefer?', ['AskUserQuestion']), call(3), working(4, 'Pick one:', ['mcp__helm__app_offer_options']), call(5), reply(6)],
+      want: [1, 2, 4, 6, 'fold[3,5]'],
+    },
+    {
+      name: 'live, the newest working note stands until a newer note replaces it',
+      rows: [ask(1), working(2, 'Reading the config.'), call(3), working(4, 'Now the tests.'), call(5, 'streaming')],
+      live: true,
+      want: [1, 4, 'fold[2,3,5]'],
+    },
+    {
+      name: 'live, a newer progress line takes over from a working note',
+      rows: [ask(1), working(2, 'Reading the config.'), call(3), prog(4)],
+      live: true,
+      want: [1, 'fold[2,3]', 'progress'],
+    },
+    {
+      name: 'an interrupted or failed note is never folded',
+      rows: [ask(1), working(2, 'Writing the file.', ['Write'], { status: 'interrupted' }), call(3), reply(4)],
+      want: [1, 2, 4, 'fold[3]'],
+    },
+  ];
+  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false)), c.want, c.name);
+  // A working note counts as a thought in the group header, with or without thinking of its own.
+  const fold = layout(cases[0]!.rows, false).find((i) => i.kind === 'fold');
+  assert.equal(fold?.kind === 'fold' && fold.thoughts, 2);
+});
+
 test('the group counts failed tool calls and flags the final answer', () => {
   const rows = [
     row({ id: 1, role: 'user' }),
@@ -665,6 +720,17 @@ test('the delivered notes a closed group hides get an always-visible summary til
   assert.deepEqual(opened.flatMap((i) => (i.kind === 'row' && i.indent ? [i.row.id] : [])), [2, 3, 4], 'the note cards themselves appear');
   // A turn whose group holds no delivered notes gets no tile at all.
   assert.equal(layout(turn(), true).some((i) => i.kind === 'notes'), false);
+  // The tile sits in the transcript column like the cards around it, and a long sender name ends
+  // in an ellipsis at any width rather than widening the tile past the pane.
+  const tsx = readFileSync(new URL('./Rows.tsx', import.meta.url), 'utf8');
+  assert.match(tsx, /className="row notes-tile"/, 'the tile is a row of the column');
+  const css = readFileSync(new URL('../chat.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const body = (sel: string) => css.split('}').find((c) => c.split('{')[0]!.trim() === sel)?.split('{')[1] ?? '';
+  assert.doesNotMatch(body('.notes-tile'), /(^|[;\s])margin(-left)?:/, 'no margin of its own overrides the column offset');
+  assert.match(body('.notes-tile'), /grid-template-columns:\s*minmax\(0,\s*1fr\)/, 'its track can shrink below a long line');
+  const sender = body('.notes-tile-sender');
+  for (const want of [/min-width:\s*0/, /text-overflow:\s*ellipsis/, /white-space:\s*nowrap/, /overflow:\s*hidden/]) assert.match(sender, want);
+  assert.doesNotMatch(sender, /flex:\s*none/, 'the sender may shrink, so the ellipsis can show');
 });
 
 test("a finished app_send_message shows as a card in the sender's flow; a running call still folds", () => {
