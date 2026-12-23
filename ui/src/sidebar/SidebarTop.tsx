@@ -14,11 +14,11 @@ import { dragHandlers } from '../topbar/caption.tsx';
 import { keys, useChord, useLayer } from '../ui/index.ts';
 import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
 import { WheelMark, Wordmark } from '../ui/status/index.ts';
-import { countText, inboxCount } from '../attention/model.ts';
 import { mayMove } from '../shell/motion.ts';
 import { usePagesEntry } from '../pages/PagesEntry.tsx';
 import { useSchedulesEntry } from '../schedules/SchedulesEntry.tsx';
 import { useTasksEntry } from '../tasks/TasksEntry.tsx';
+import { flaggedTile } from './model.ts';
 import { TileRow, type TileSpec } from './Tiles.tsx';
 import { mergeOrder, orderViews, readOrder, touchView, writeOrder, DEFAULT_VIEW_ORDER, type ViewTileId } from './tiles.ts';
 
@@ -35,6 +35,9 @@ export interface SidebarTopProps {
   api: Api;
   bus: EventBus;
   attention: AttentionSummary | null;
+  /** Chats of another PC shown in the sidebar that wait on the person: its own attention summary
+   *  never counts them, so the Flagged tile adds them. */
+  remoteCount?: number;
   /** The Flagged list is open: its tile stays pressed. */
   inboxOpen: boolean;
   /** How many chats wait in the capacity queue, and whether the queue panel is open. */
@@ -59,18 +62,13 @@ function useCommand(id: string): (() => void) | null {
 
 const tipWith = (name: string, chord: string | null | undefined) => (chord ? `${name} · ${chord}` : name);
 
-/** The Flagged tile's count: the host's number, capped at 99+. */
-export function flaggedBadge(attention: AttentionSummary | null): string {
-  const n = inboxCount(attention);
-  return n > 99 ? '99+' : countText(attention);
-}
 
-export function SidebarTop({ api, bus, attention, inboxOpen, queueCount, queueOpen, onQueue, onNewChat, onSearch, onAttention, onOpenChat, remoteChatId, profileId }: SidebarTopProps) {
+export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, queueCount, queueOpen, onQueue, onNewChat, onSearch, onAttention, onOpenChat, remoteChatId, profileId }: SidebarTopProps) {
   const hide = useCommand(SIDEBAR_TOGGLE);
   const hideChord = useChord(SIDEBAR_TOGGLE);
   const newChord = useChord(NEW_CHAT_COMMAND);
   const searchChord = useChord(SEARCH_COMMAND);
-  const count = inboxCount(attention);
+  const { count, text: countLabel } = flaggedTile(attention, remoteCount);
   const tasks = useTasksEntry(api, bus, remoteChatId);
   const pages = usePagesEntry(api, bus, profileId);
   const schedules = useSchedulesEntry(api, bus, onOpenChat);
@@ -88,7 +86,7 @@ export function SidebarTop({ api, bus, attention, inboxOpen, queueCount, queueOp
       testId: 'nav-attention',
       title: attention ? 'Flagged: unfinished work, independent of read state' : 'Checking for unfinished work…',
       onActivate: onAttention,
-      badge: count > 0 ? { text: flaggedBadge(attention), label: `${count} need attention` } : null,
+      badge: count > 0 ? { text: countLabel, label: `${count} need attention` } : null,
       pressed: inboxOpen,
       disabled: attention === null,
     },
