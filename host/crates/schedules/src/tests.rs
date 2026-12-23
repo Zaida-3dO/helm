@@ -537,6 +537,17 @@ fn the_prompt_names_the_schedule_and_carries_the_message() {
     assert!(t.starts_with("[Scheduled prompt] \"Morning x\" (schedule abc)\n"));
     assert!(t.contains("not typed by the user"));
     assert!(t.contains("unless the saved task below gives you explicit instructions"));
+    // A message the run sends leads with the bottom line, and an extra look that found nothing
+    // goes unmentioned; all on the instruction's line, ahead of the saved task.
+    let (head, _) = t.split_once("\n\n").unwrap();
+    assert!(head.contains("lead with the bottom line"));
+    assert!(head.contains("send nothing when nothing is worth their attention"));
+    assert!(head.contains("say nothing about the search"));
+    assert_eq!(
+        head.lines().count(),
+        2,
+        "header line and one instruction line"
+    );
     assert!(!t.contains("another chat"));
     let from = scheduler::frame("T", "abc", "m", Some(("Planner [x]", "c9")), None);
     assert!(from.contains("created by another chat, \"Planner x\" (c9)"));

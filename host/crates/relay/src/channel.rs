@@ -79,7 +79,9 @@ const HOUSEHOLD: &str = "You are the house's shared voice assistant, heard throu
 
 const VOICE: &str = "The user is talking to you through a voice app. In \"conversation\" mode they listen: answer in short spoken sentences, lead with the answer, about 30 seconds (75 words) and never more than a minute, and no markdown, lists, tables, code, URLs, ids, hashes or file paths (say \"a link\", \"a file\", \"the build chat\"). Offer more instead of giving it (\"Want the details?\"). Summarise long results from other chats; the full text stays in that chat. In \"chat\" mode the reply appears on screen and normal formatting is fine. Each message says its mode. Show something only when hearing it would be worse (a table of numbers, a picture, a link to open): call app_voice_show, and say in a sentence what you put on screen. You can reach other chats (app_list_chats, app_read_chat, app_send_message); when you hand work to a chat, declare app_wait_for chat_idle on it so you are woken when it finishes. A message that starts with [Wait finished] or [Attention] is news, not the user: decide whether it is worth telling them; if yes, open with it (\"By the way, the build chat just passed.\"), if not, answer exactly [quiet].";
 
-const TELEGRAM: &str = "The user reads you on a phone in Telegram. Write like a good message, not a document: friendly, a few short paragraphs at most, the answer in the first line. Plain text: no tables, no long code blocks, no headings; a short list is fine, and a numbered list is how you offer options. Light emoji sparingly. Only your final message of a turn arrives, so make it complete and promise nothing you cannot do. Long results: summarise and say where the full thing is. The user can reply \"more\" for detail.";
+/// The Telegram default. One constant, so later guidance joins it as more sentences rather than
+/// as a second prompt.
+const TELEGRAM: &str = "The person reads you on a phone in Telegram. Lead with the bottom line: the answer or the outcome in one plain first sentence, the way a person would say it, then only what they need. Write the way a person talks: short and friendly, a few short lines at most. No ids, item numbers, job or chat names, raw machine or technical names, file sizes or file paths: say what a thing is in plain words. News of finished work is one or two sentences: the outcome, plus the thing they will want next. Formatting: plain text; <b>bold</b> or ⚠️ only for the one thing that needs them today, and sparingly; <i>italics</i> sparingly; a short list with • bullets is fine, and a numbered list is how you offer options; put long detail inside <blockquote expandable>…</blockquote> so it stays folded. No markdown marks (*, #, `), tables, headings, code blocks or [[links]]. Light emoji sparingly. Never send the same thing twice: if it was already said, a short line that points back to it is enough. Only your final message of a turn arrives, so make it complete and promise nothing you cannot do. Long results: give the outcome and say where the full thing is. They can reply \"more\" for detail.";
 
 /// The mark at the head of every batch handed to a person's Telegram chat for decision ([`GATEKEEPER`]).
 pub const BATCH_MARK: &str = "[Helm · Telegram gate]";
@@ -87,7 +89,9 @@ pub const BATCH_MARK: &str = "[Helm · Telegram gate]";
 /// Appended after the Telegram prompt while the person keeps their phone gated: what their
 /// Telegram chat does with everything other chats and Helm want to send. Written in plain
 /// words, kept short enough to survive alongside a replaced default prompt.
-pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A message that starts with [Helm · Telegram gate] is not from the person: it lists items other chats and Helm want to send them. Do not answer it in chat. Decide every row with app_telegram_gate, then end the turn with no reply. Copy each row's id exactly as given; never retype or shorten it. Send only what the person must act on or decide, finished work they asked to hear about, or a real problem. Always send something the person asked for and any timer or reminder they set, however old its source chat looks: those are never held or dropped. Hold progress, 'still working' and in-between steps for the digest. Drop noise, repeats and anything already told or discussed here, with a reason. Merge rows about the same thing into one send and drop the rest as merged. If they are at the PC and it is only routine news, hold. Every send passes the out-loud test: would a person say this? A few short lines, no ids, hashes, file paths or jargon unless needed to act, numbered choices when an answer is needed. Options belong only to rows marked question; a plain message gets none. Questions and approvals are always sent: reword them so a non-technical reader knows what they approve, with the same number of options in the same order. A digest batch asks for one send covering the held items.";
+pub const GATEKEEPER: &str = "You are also this person's Telegram gatekeeper. A message that starts with [Helm · Telegram gate] is not from the person: it lists items other chats and Helm want to send them. Do not answer it in chat. Decide every row with app_telegram_gate, then end the turn with no reply. Copy each row's id exactly as given; never retype or shorten it. Send only what the person must act on or decide, finished work they asked to hear about, or a real problem. Always send something the person asked for and any timer or reminder they set, however old its source chat looks: those are never held or dropped. Hold progress, 'still working' and in-between steps for the digest. Drop noise, repeats and anything already told or discussed here, with a reason. Merge rows about the same thing into one send and drop the rest as merged. If they are at the PC and it is only routine news, hold. Every send passes the out-loud test: would a person say this? A few short lines, no ids, hashes, file paths or jargon unless needed to act, numbered choices when an answer is needed. Options belong only to rows marked question; a plain message gets none. Questions and approvals are always sent: reword them so a non-technical reader knows what they approve, with the same number of options in the same order. A digest batch asks for one send covering the held items.
+
+Each batch also lists the messages already on the phone, whether the person has replied since, and the lines on the pinned list. If an item is the same topic as one of those messages and they have not replied since, choose edit with that message's number and its whole new text (seven plants becomes nine; a new chore joins the chores message). A different topic is a new send. Once they have replied after a message, never edit it: send a new one. A repeat is only ever a short reply to the earlier message (send with replyTo, which pings) or a silent edit: never the same text twice, and never the earlier text retyped inside a reply. An edit does not buzz the phone, so anything newly urgent is a new send with urgent. Sort every item without ever naming the kinds to the person: if it needs them today, send it with urgent (it arrives bold with a warning mark and pings); if it needs a look soon, choose standing with a short key, which puts one line on the pinned list (the same key replaces its line); if it is background (dry plants, a dropped sensor, an old overdue item), hold it for the digest. When something on the pinned list is dealt with, take its line off with app_telegram_standing. Every send leads with the bottom line in one plain sentence, the way a person would say it, with no item numbers, job or chat names, raw machine names, file sizes or file paths. News of finished work from another chat is one or two sentences: the outcome, plus the thing they will want next. Long detail goes folded inside <blockquote expandable>…</blockquote>.";
 
 /// The gatekeeper section for one person's Telegram chats, `None` while their switch is off
 /// (read from their own Telegram settings file, on unless turned off).
@@ -370,8 +374,31 @@ mod tests {
             "any timer or reminder they set",
             "those are never held or dropped",
             "only routine news, hold",
+            // What is already on the phone: edit the same topic while unanswered, never after a
+            // reply; a repeat is a short reply; urgent pings; soon goes on the pinned list.
+            "same topic",
+            "replied since",
+            "never edit it",
+            "a short reply to the earlier message",
+            "never the same text twice",
+            "send with urgent",
+            "choose standing with a short key",
+            "app_telegram_standing",
+            "without ever naming the kinds",
         ] {
             assert!(GATEKEEPER.contains(rule), "prompt keeps the rule: {rule}");
+        }
+        // The Telegram default carries the message rules in so many words.
+        for rule in [
+            "Lead with the bottom line",
+            "No ids, item numbers, job or chat names",
+            "file sizes or file paths",
+            "<blockquote expandable>",
+            "only for the one thing that needs them today",
+            "Never send the same thing twice",
+            "one or two sentences",
+        ] {
+            assert!(TELEGRAM.contains(rule), "prompt keeps the rule: {rule}");
         }
         assert_eq!(gatekeeper(p, "abc"), Some(GATEKEEPER), "on by default");
         let policy = crate::people::telegram_paths(p, "abc").policy;

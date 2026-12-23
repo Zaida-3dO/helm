@@ -852,14 +852,17 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
             "app_telegram_send",
             format!(
                 "Send the user a short message on Telegram through Helm's bot. It arrives as a \
-                 new message on their phone, headed by this chat's title; their reply goes to \
-                 Helm's Telegram chat, not here. Send one only when it is worth their attention: \
+                 new message on their phone (headed by this chat's title when it goes straight \
+                 there rather than through their Telegram chat); their reply goes to Helm's \
+                 Telegram chat, not here. Send one only when it is worth their attention: \
                  something they must act on or decide, finished work they asked to hear about, or \
-                 a real problem. Never routine progress. Write a few short lines of plain English \
-                 in the user's terms, a high-level summary with no ids, hashes, PR numbers, paths \
-                 or jargon unless they need one to act; when you need an answer, number the \
-                 choices. text: at most {MAX_TEXT} characters. attachment: an optional file to \
-                 hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
+                 a real problem. Never routine progress. Lead with the bottom line. For finished \
+                 work: one or two sentences with the outcome, and attach the thing they will want \
+                 next (the image, the report) when there is one. Write a few short lines of plain \
+                 English in the user's terms, a high-level summary with no ids, hashes, PR \
+                 numbers, paths or jargon unless they need one to act; when you need an answer, \
+                 number the choices. text: at most {MAX_TEXT} characters. attachment: an \
+                 optional file to hand over with it — path: the absolute path of a file on this PC. Images (.jpg \
                  .jpeg .png .webp) up to 10 MiB go as photos, videos (.mp4 .m4v .mov) as videos, \
                  everything else — bigger images included — as a document; files at most 50 MiB. \
                  The title and text together, up to 1024 characters, go as the file's caption \

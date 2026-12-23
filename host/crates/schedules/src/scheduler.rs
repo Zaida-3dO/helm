@@ -151,9 +151,18 @@ pub fn frame(
 This message was sent by a saved schedule, not typed by the user.{origin} Carry out the saved task \
 below for this occurrence, in this conversation. Do not create or change any schedule because of \
 it, unless the saved task below gives you explicit instructions to do so (for example 'cancel this \
-schedule when X') and the conditions it names have been met.\n\n{message}{ending}"
+schedule when X') and the conditions it names have been met. {SENDING}\n\n{message}{ending}"
     )
 }
+
+/// How a scheduled run words a message it sends to someone. It stays on the instruction's own
+/// line: the transcript reads everything after the first blank line as the saved task.
+const SENDING: &str = "If this task ends in a message to someone, lead with the bottom line in \
+plain words, with no ids, item numbers, job names or file paths, and send nothing when nothing is \
+worth their attention. A scheduled run has no time limit: before you send, check whether one of \
+your tools would make the message more useful (for example, a media message can mention what they \
+watched recently). If one does, include it and save what you learned as a shared memory; if none \
+does, send the plain message and say nothing about the search.";
 
 /// True when new chats cannot start in this folder project: it is closed and no open board would
 /// show them. A closed folder still serves as the folder of a chat shown on an open board.
