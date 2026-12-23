@@ -118,6 +118,7 @@ pub mod telegram;
 pub mod tg_gate;
 pub mod tg_groups;
 pub mod tg_ledger;
+pub mod tg_sent;
 pub mod voice;
 pub mod voice_es;
 pub mod voice_heard;
@@ -127,9 +128,11 @@ pub mod voice_watch;
 
 pub use agent_settings::{settings_extension, settings_extension_with};
 
-/// The gate ledger tables ([`tg_ledger`]), registered with the app's migrations.
+/// The gate ledger tables ([`tg_ledger`]) and the record of what went to the phone
+/// ([`tg_sent`]), registered with the app's migrations.
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("relay", tg_ledger::init);
+    reg.initializer("relay-tg-sent", tg_sent::init);
 }
 
 use helm_core::credentials::CredentialStore;

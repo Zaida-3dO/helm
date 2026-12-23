@@ -9,6 +9,12 @@
 //!   to `held` instead, never refused outright. A question keeps its original option labels in
 //!   the asks map, so a tapped button still answers the real thing however its labels were
 //!   reworded — but only if exactly that many labels come back, or the decision is refused.
+//!   A send may answer a message already on the phone (`replyTo`, which pings) or be marked
+//!   urgent (a warning mark, and the first line in bold when the hub renders HTML). The same text
+//!   twice within a day is refused: a repeat is a short reply or an edit, never the words again.
+//! - **edit** — the row's news replaces the text of the newest message already on the phone,
+//!   silently, when the hub can edit and the person has not written since ([`crate::tg_sent`]).
+//!   It does not count toward the hourly cap. Questions and approvals are never edits.
 //! - **hold** — kept for the digest; questions and approvals cannot be held.
 //! - **drop** — gone, with a required reason; questions and approvals cannot be dropped.
 //!
@@ -26,11 +32,12 @@
 //! this PC; a digest nobody decides goes to the phone as a list of what is held ([`fallback`]).
 
 use crate::channel::BATCH_MARK;
-use crate::client::{LineHandle, LineState};
+use crate::client::{LineHandle, LineState, TgMessageOp, FEATURE_HTML, FEATURE_TG_MESSAGE};
 use crate::notify::{self, Channel};
 use crate::sink::{self, ChatSink};
 use crate::telegram;
 use crate::tg_ledger::{self, Kind, Row, State};
+use crate::tg_sent::{self, OnPhone, SentKind};
 use chrono::{Local, TimeZone};
 use helm_chats::submit::{host_send, HostSend};
 use helm_chats::types::SubmissionOrigin;
@@ -51,9 +58,13 @@ const MAX_REASON: usize = 300;
 /// Row ids are uuids; anything longer was not handed out by the ledger.
 const MAX_ID: usize = 64;
 
+/// The mark in front of an urgent send.
+const URGENT_MARK: &str = "\u{26a0}\u{fe0f}";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Choice {
     Send,
+    Edit,
     Hold,
     Drop,
 }
@@ -66,15 +77,39 @@ struct Decision {
     text: Option<String>,
     options: Option<Vec<String>>,
     reason: Option<String>,
+    /// For an edit: Telegram's number of the message to change.
+    message_id: Option<i64>,
+    /// For a send: the number of the message on the phone it answers.
+    reply_to: Option<i64>,
+    /// For a send: it needs the person today.
+    urgent: bool,
 }
 
 /// What is to be done with a row.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
-    Send { text: String, options: Vec<String> },
+    Send {
+        text: String,
+        options: Vec<String>,
+        reply_to: Option<i64>,
+        urgent: bool,
+    },
+    Edit {
+        message_id: i64,
+        text: String,
+    },
     Hold,
-    Drop { reason: String },
+    Drop {
+        reason: String,
+    },
 }
+
+/// The refusal for `replyTo` or `urgent` on anything but a send.
+const ONLY_ON_SEND: &str = "replyTo and urgent go only with send: an edit makes no sound, so \
+                            anything newly urgent is a new send.";
+/// The refusal for an edit missing what it changes.
+const EDIT_NEEDS: &str = "edit needs messageId (the number of the message on the phone) and text \
+                          (the whole new text of that message).";
 
 fn clean(s: &str, cap: usize) -> String {
     s.trim().chars().take(cap).collect()
@@ -88,6 +123,18 @@ fn not_open(id: &str) -> Value {
 /// Whether the decision may stand against the row it names. Pure — the caller applies it.
 fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
     let original_text = || row.text.clone();
+    if d.choice != Choice::Send && (d.reply_to.is_some() || d.urgent) {
+        return Err(ONLY_ON_SEND.into());
+    }
+    if d.choice != Choice::Edit && d.message_id.is_some() {
+        return Err("messageId goes only with edit: the number of the message it changes.".into());
+    }
+    let send = |options: Vec<String>| Action::Send {
+        text: d.text.clone().unwrap_or_else(original_text),
+        options,
+        reply_to: d.reply_to,
+        urgent: d.urgent,
+    };
     match row.kind {
         // A question or approval always reaches the phone; only its wording may change, and a
         // tapped button must still land on the original option — same number of labels, same
@@ -96,6 +143,14 @@ fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
             if d.choice != Choice::Send {
                 return Err(
                     "questions and approvals are always sent: send is the only decision allowed."
+                        .into(),
+                );
+            }
+            // Its buttons go up as a new message of their own.
+            if d.reply_to.is_some() || d.urgent {
+                return Err(
+                    "a question goes with its buttons as it is: replyTo and urgent are for \
+                     messages."
                         .into(),
                 );
             }
@@ -111,27 +166,53 @@ fn plan_decision(row: &Row, d: &Decision) -> Result<Action, String> {
                     ))
                 }
             };
-            Ok(Action::Send {
-                text: d.text.clone().unwrap_or_else(original_text),
-                options,
-            })
+            Ok(send(options))
         }
         Kind::Digest => match d.choice {
-            Choice::Send => Ok(Action::Send {
-                text: d.text.clone().unwrap_or_else(original_text),
-                options: d.options.clone().unwrap_or_default(),
-            }),
+            Choice::Send => Ok(send(d.options.clone().unwrap_or_default())),
+            Choice::Edit => edit_action(d),
             Choice::Drop => drop_action(d),
             Choice::Hold => Err("a digest is sent or dropped, not held again.".into()),
         },
         Kind::Message | Kind::Alert => match d.choice {
-            Choice::Send => Ok(Action::Send {
-                text: d.text.clone().unwrap_or_else(original_text),
-                options: d.options.clone().unwrap_or_else(|| row.options.clone()),
-            }),
+            Choice::Send => Ok(send(
+                d.options.clone().unwrap_or_else(|| row.options.clone()),
+            )),
+            Choice::Edit => edit_action(d),
             Choice::Hold => Ok(Action::Hold),
             Choice::Drop => drop_action(d),
         },
+    }
+}
+
+fn edit_action(d: &Decision) -> Result<Action, String> {
+    match (d.message_id, &d.text) {
+        (Some(message_id), Some(text)) => Ok(Action::Edit {
+            message_id,
+            text: text.clone(),
+        }),
+        _ => Err(EDIT_NEEDS.into()),
+    }
+}
+
+/// How an urgent send reads: the warning mark, then its first line (in bold when the hub
+/// renders HTML, plain otherwise so no tag ever shows as text), then the rest as written.
+pub(crate) fn urgent_text(text: &str, html: bool) -> String {
+    let text = text.trim();
+    let text = text.strip_prefix(URGENT_MARK).unwrap_or(text).trim_start();
+    let (first, rest) = match text.split_once('\n') {
+        Some((f, r)) => (f.trim_end(), r.trim_end()),
+        None => (text, ""),
+    };
+    let head = if html {
+        format!("{URGENT_MARK} <b>{first}</b>")
+    } else {
+        format!("{URGENT_MARK} {first}")
+    };
+    if rest.trim().is_empty() {
+        head
+    } else {
+        format!("{head}\n{rest}")
     }
 }
 
@@ -157,13 +238,29 @@ fn parse(a: &Value) -> Result<Vec<Decision>, String> {
         }
         let choice = match it.get("action").and_then(Value::as_str) {
             Some("send") => Choice::Send,
+            Some("edit") => Choice::Edit,
             Some("hold") => Choice::Hold,
             Some("drop") => Choice::Drop,
             _ => {
                 return Err(format!(
-                    "decision for {id}: action must be send, hold or drop."
+                    "decision for {id}: action must be send, edit, hold or drop."
                 ))
             }
+        };
+        let number = |key: &str| match it.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_i64().filter(|n| *n >= 1).map(Some).ok_or_else(|| {
+                format!(
+                    "decision for {id}: {key} must be a message number (a whole number from 1)."
+                )
+            }),
+        };
+        let message_id = number("messageId")?;
+        let reply_to = number("replyTo")?;
+        let urgent = match it.get("urgent") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("decision for {id}: urgent is true or false.")),
         };
         let text = it
             .get("text")
@@ -191,6 +288,9 @@ fn parse(a: &Value) -> Result<Vec<Decision>, String> {
             text,
             options,
             reason,
+            message_id,
+            reply_to,
+            urgent,
         });
     }
     Ok(out)
@@ -242,6 +342,56 @@ fn mark_sent(
 /// one step — otherwise both can put the same row on the phone.
 static SENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Run one request to the hub from a blocking thread (the gate's tool runs on the blocking pool,
+/// which carries the app's runtime).
+fn on_line<T>(f: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::runtime::Handle::try_current()
+        .map_err(|_| "Helm is still starting".to_owned())?
+        .block_on(f)
+}
+
+/// The hub's words as part of a sentence: no closing full stop.
+fn clause(e: &str) -> &str {
+    e.trim().trim_end_matches('.')
+}
+
+/// What putting one message on the phone came to.
+struct PutMessage {
+    /// Telegram's number for it, when the hub said.
+    number: Option<i64>,
+    /// Something the chat should know about how it went.
+    note: Option<&'static str>,
+}
+
+/// Put one message on the phone: through the hub's message op when it offers one (a reply to
+/// `reply_to` when set, and Telegram's number back), else the plain way, which can neither reply
+/// nor say a number. `Err` when it did not go.
+fn put_message(
+    l: &LineHandle,
+    person: &str,
+    text: &str,
+    reply_to: Option<i64>,
+) -> Result<PutMessage, String> {
+    if l.has_feature(FEATURE_TG_MESSAGE) {
+        let number = on_line(l.tg_message(
+            person,
+            TgMessageOp::Send {
+                text,
+                reply_to,
+                silent: false,
+            },
+        ))?;
+        return Ok(PutMessage { number, note: None });
+    }
+    if !l.telegram_notify(person, text) {
+        return Err("the line is down".into());
+    }
+    Ok(PutMessage {
+        number: None,
+        note: reply_to.map(|_| "sent as a new message: this hub cannot reply to an earlier one"),
+    })
+}
+
 /// One `send` decision, applied. The line's own calls answer for a line that is down.
 #[allow(clippy::too_many_arguments)]
 fn send_row(
@@ -252,6 +402,8 @@ fn send_row(
     row: &Row,
     text: String,
     options: Vec<String>,
+    reply_to: Option<i64>,
+    urgent: bool,
     reason: Option<&str>,
     now: i64,
 ) -> Value {
@@ -269,7 +421,7 @@ fn send_row(
     if !matches!(open, Some(State::Pending) | Some(State::Held)) {
         return not_open(&row.id);
     }
-    if matches!(row.kind, Kind::Ask | Kind::Approval) {
+    let put = if matches!(row.kind, Kind::Ask | Kind::Approval) {
         let Some(sink) = sink else {
             return not_sent(row);
         };
@@ -293,6 +445,15 @@ fn send_row(
                             row,
                             &text,
                             Some("its buttons were gone, so it went as a message"),
+                            now,
+                        )?;
+                        tg_sent::record_sent(
+                            tx,
+                            &ch.profile_id,
+                            None,
+                            SentKind::Message,
+                            &text,
+                            false,
                             now,
                         )
                     })
@@ -318,17 +479,112 @@ fn send_row(
             // buttons up. Forgetting it here would only close a prompt still waiting on this PC.
             return not_sent(row);
         }
-    } else if !l.telegram_notify(&ch.person, &text) {
-        return not_sent(row);
-    }
+        // On the phone it is the newest message, though the plain way says no number for it.
+        PutMessage {
+            number: None,
+            note: None,
+        }
+    } else {
+        match put_message(l, &ch.person, &text, reply_to) {
+            Ok(p) => p,
+            Err(e) => {
+                return json!({
+                    "id": &row.id,
+                    "state": row.state.as_str(),
+                    "note": format!("not sent: {}; it will fall back", clause(&e)),
+                })
+            }
+        }
+    };
     let wrote = db
-        .write(|tx| mark_sent(tx, row, &text, reason, now))
+        .write(|tx| {
+            mark_sent(tx, row, &text, reason, now)?;
+            tg_sent::record_sent(
+                tx,
+                &ch.profile_id,
+                put.number,
+                SentKind::Message,
+                &text,
+                urgent,
+                now,
+            )
+        })
         .is_ok();
     if !wrote {
         // The phone has it; the ledger still shows it open and the fallback may send it again.
         log::warn!("relay: a sent Telegram row could not be marked decided");
     }
-    json!({"id": &row.id, "state": "sent"})
+    let mut answer = json!({"id": &row.id, "state": "sent"});
+    if let Some(n) = put.number {
+        answer["messageId"] = json!(n);
+    }
+    if let Some(note) = put.note {
+        answer["note"] = json!(note);
+    }
+    answer
+}
+
+/// One `edit` decision, applied: the row's news replaces the text of a message already on the
+/// phone, if that message may still be edited ([`tg_sent::may_edit`]) and the hub can do it.
+/// Anything else leaves the row open with a note saying why and what to do instead.
+fn edit_row(
+    db: &helm_core::db::Database,
+    ch: &notify::Channel,
+    line: Option<&Arc<LineHandle>>,
+    row: &Row,
+    message_id: i64,
+    text: String,
+    now: i64,
+) -> Value {
+    let refused = |why: &str| {
+        json!({
+            "id": &row.id,
+            "state": row.state.as_str(),
+            "note": format!("cannot edit: {}; send it as a new message", clause(why)),
+        })
+    };
+    let Some(l) = line.filter(|l| l.state() == LineState::Online) else {
+        return refused("the line to the hub is down");
+    };
+    if !l.has_feature(FEATURE_TG_MESSAGE) {
+        return refused("this hub cannot edit messages");
+    }
+    // Under the one-sender lock, like a send: the fallback must not put the same row out while
+    // this edit is on its way.
+    let _sending = SENDING.lock().unwrap_or_else(|p| p.into_inner());
+    let open = db
+        .snapshot(|tx| tg_ledger::state_of(tx, &row.id))
+        .ok()
+        .flatten();
+    if !matches!(open, Some(State::Pending) | Some(State::Held)) {
+        return not_open(&row.id);
+    }
+    match db.snapshot(|tx| {
+        Ok::<_, rusqlite::Error>(tg_sent::may_edit(tx, &ch.profile_id, message_id, now))
+    }) {
+        Ok(Ok(_)) => {}
+        Ok(Err(why)) => return refused(why),
+        Err(_) => return refused("Helm could not read what it sent"),
+    }
+    if let Err(e) = on_line(l.tg_message(
+        &ch.person,
+        TgMessageOp::Edit {
+            message_id,
+            text: &text,
+        },
+    )) {
+        return refused(&e);
+    }
+    let wrote = db
+        .write(|tx| {
+            tg_sent::record_edit(tx, &ch.profile_id, message_id, &text, now)?;
+            mark_sent(tx, row, &text, Some("edited into an earlier message"), now)
+        })
+        .is_ok();
+    if !wrote {
+        log::warn!("relay: an edited Telegram message could not be noted");
+    }
+    json!({"id": &row.id, "state": "sent", "note": format!("edited into message {message_id}")})
 }
 
 fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
@@ -379,7 +635,38 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                     results.push(not_open(&row.id));
                 }
             }
-            Ok(Action::Send { text, options }) => {
+            Ok(Action::Edit { message_id, text }) => {
+                results.push(edit_row(db, &ch, line.as_ref(), row, message_id, text, now))
+            }
+            Ok(Action::Send {
+                text,
+                options,
+                reply_to,
+                urgent,
+            }) => {
+                let html = line.as_ref().is_some_and(|l| l.has_feature(FEATURE_HTML));
+                let text = if urgent {
+                    urgent_text(&text, html)
+                } else {
+                    text
+                };
+                // Never the same words twice: a repeat is a short reply to the earlier message
+                // or an edit of it. A question keeps its buttons whatever went before.
+                let earlier = if matches!(row.kind, Kind::Ask | Kind::Approval) {
+                    None
+                } else {
+                    db.snapshot(|tx| tg_sent::same_text(tx, &ch.profile_id, &text, now))
+                        .ok()
+                        .flatten()
+                };
+                if let Some(e) = earlier {
+                    results.push(json!({
+                        "id": &row.id,
+                        "state": row.state.as_str(),
+                        "note": repeat_note(&e),
+                    }));
+                    continue;
+                }
                 if !notify::PHONE.take(now) {
                     // Too many for one hour: kept, not refused — the next window (or the
                     // digest) carries it.
@@ -406,6 +693,8 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
                         row,
                         text,
                         options,
+                        reply_to,
+                        urgent,
                         d.reason.as_deref(),
                         now,
                     ));
@@ -414,6 +703,18 @@ fn decide(ctx: &ToolCtx, a: Value) -> ToolResult {
         }
     }
     Ok(json!({ "results": results }))
+}
+
+/// The answer for a send whose words already went to the phone today.
+fn repeat_note(earlier: &tg_sent::SentMessage) -> String {
+    let at = tg_sent::clock_at(earlier.sent_at);
+    match earlier.message_id {
+        Some(n) => format!(
+            "not sent: the same text went at {at} (message {n}); reply to it with a short line \
+             (replyTo) or drop it"
+        ),
+        None => format!("not sent: the same text went at {at}; drop it, or send something new"),
+    }
 }
 
 // ---- handing the queue over ----------------------------------------------------------------
@@ -653,13 +954,22 @@ fn fallback_message(env: &StepEnv, ch: &Channel, row: &Row, text: &str, now: i64
     mark_fallback(env, ch, row, text, &row.text, now);
 }
 
-/// The row went to the phone as it came: mark it, and write it into the Telegram chat so a reply
-/// to it there makes sense.
+/// The row went to the phone as it came: mark it, note it among what the phone shows (with no
+/// number, so never editable), and write it into the Telegram chat so a reply to it there makes
+/// sense.
 fn mark_fallback(env: &StepEnv, ch: &Channel, row: &Row, sent: &str, note: &str, now: i64) {
-    if let Err(e) = env
-        .db
-        .write(|tx| tg_ledger::decide(tx, &row.id, State::Fallback, Some(sent), None, None, now))
-    {
+    if let Err(e) = env.db.write(|tx| {
+        tg_ledger::decide(tx, &row.id, State::Fallback, Some(sent), None, None, now)?;
+        tg_sent::record_sent(
+            tx,
+            &ch.profile_id,
+            None,
+            SentKind::Message,
+            sent,
+            false,
+            now,
+        )
+    }) {
         log::warn!("relay: an unfiltered Telegram send could not be marked: {e}");
     }
     let from = if row.from_title.trim().is_empty() {
@@ -742,7 +1052,13 @@ fn deliver(gate: &mut GateLoop, env: &StepEnv, ch: &Channel, now: i64) {
         helm_afk::signals::idle_secs(),
         now,
     );
-    let text = batch_text(&listed, &presence, &clock(), &handover);
+    // What is already on the phone, so the chat can edit or answer it instead of repeating it.
+    let hub_edits = env.line.has_feature(FEATURE_TG_MESSAGE);
+    let on_phone = env
+        .db
+        .snapshot(|tx| tg_sent::on_phone(tx, &ch.profile_id, now, hub_edits))
+        .unwrap_or_default();
+    let text = batch_text(&listed, &presence, &clock(), &handover, &on_phone);
     let sid = telegram::submission_id(&format!("tg-gate/{}/{}", ch.profile_id, listed[0].id));
     if let Err(e) = host_send(
         &c.rt,
@@ -1008,7 +1324,15 @@ fn fallback_digest(env: &StepEnv, ch: &Channel, row: &Row, now: i64) {
             for r in &open {
                 tg_ledger::decide(tx, &r.id, State::Fallback, Some(&text), None, None, now)?;
             }
-            Ok::<_, rusqlite::Error>(())
+            tg_sent::record_sent(
+                tx,
+                &ch.profile_id,
+                None,
+                SentKind::Message,
+                &text,
+                false,
+                now,
+            )
         })
         .is_ok();
     if !wrote {
@@ -1098,9 +1422,45 @@ fn row_line(n: usize, r: &Row) -> String {
     line
 }
 
+/// The longest stretch of an earlier message a batch quotes.
+const ON_PHONE_QUOTE: usize = 160;
+
+/// One message already on the phone as the chat reads it: its number (the one to edit or reply
+/// to), when it went, its words on one line, and whether the person wrote since.
+fn on_phone_line(o: &OnPhone) -> String {
+    let flat = o.msg.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let quote = if flat.chars().count() > ON_PHONE_QUOTE {
+        let cut: String = flat.chars().take(ON_PHONE_QUOTE - 1).collect();
+        format!("{}\u{2026}", cut.trim_end())
+    } else {
+        flat
+    };
+    let what = match o.msg.message_id {
+        Some(n) => format!("message {n}"),
+        None => "a message with no number".to_owned(),
+    };
+    let replied = if o.msg.replied_at.is_some() {
+        "replied since"
+    } else {
+        "no reply since"
+    };
+    let mut line = format!("{what} \u{b7} {} \u{b7} \"{quote}\" \u{b7} {replied}", o.at);
+    if o.can_edit {
+        line.push_str(" \u{b7} can edit");
+    }
+    line
+}
+
 /// The message a batch of rows is handed over as. `presence` and `clock` come from the look;
-/// `handover` is what a chat that has just opened inherits from the one before it.
-pub(crate) fn batch_text(rows: &[Row], presence: &str, clock: &str, handover: &[Row]) -> String {
+/// `handover` is what a chat that has just opened inherits from the one before it; `on_phone` is
+/// what Helm sent the person lately, oldest first.
+pub(crate) fn batch_text(
+    rows: &[Row],
+    presence: &str,
+    clock: &str,
+    handover: &[Row],
+    on_phone: &[OnPhone],
+) -> String {
     let mut out = format!(
         "{BATCH_MARK} Not from the person. Decide every row with app_telegram_gate, then end the turn with no reply.\n\
          Now {clock}. {presence}\n"
@@ -1120,6 +1480,14 @@ pub(crate) fn batch_text(rows: &[Row], presence: &str, clock: &str, handover: &[
             out.push('\n');
         }
     }
+    if !on_phone.is_empty() {
+        out.push('\n');
+        out.push_str("Already on the phone (newest last):\n");
+        for o in on_phone {
+            out.push_str(&on_phone_line(o));
+            out.push('\n');
+        }
+    }
     out.trim_end().to_owned()
 }
 
@@ -1130,10 +1498,10 @@ fn prune(gate: &mut GateLoop, env: &StepEnv, now: i64) {
         return;
     }
     gate.next_prune = now + PRUNE_EVERY_MS;
-    if let Err(e) = env
-        .db
-        .write(|tx| tg_ledger::prune(tx, now - tg_ledger::KEEP_DAYS_MS))
-    {
+    if let Err(e) = env.db.write(|tx| {
+        tg_ledger::prune(tx, now - tg_ledger::KEEP_DAYS_MS)?;
+        tg_sent::prune(tx, now - tg_sent::KEEP_MS)
+    }) {
         log::warn!("relay: old Telegram queue rows could not be cleared: {e}");
     }
 }
@@ -1146,11 +1514,18 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
             "Decide what the items queued for this person on Telegram do, one entry per row id: \
              send (reaches the phone now; text reworded, 2000 characters at most, and options \
              only for questions — exactly as many labels as the question has, each 40 characters \
-             at most, so a tap still answers the original choice), hold (kept back for the \
-             digest) or drop (a one-line reason is required). Questions and approvals are always \
-             sent, never held or dropped. A row already decided answers not open and changes \
-             nothing. Sends past 30 an hour go to held instead of reaching the phone. Answers \
-             {results: [{id, state, note}]}. Only this person's Telegram chat may call it.",
+             at most, so a tap still answers the original choice), edit (messageId and text: the \
+             whole new text of the message on the phone that the batch marks can edit; it makes \
+             no sound and does not count toward the hourly limit), hold (kept back for the \
+             digest) or drop (a one-line reason is required). A send may carry replyTo, the \
+             number of a message already on the phone: the new message answers it and pings. \
+             urgent: true marks a send that needs them today: it arrives with a warning mark and \
+             its first line stands out. The same text twice within a day is refused. Questions \
+             and approvals are always sent as they are, never held, dropped, edited, urgent or \
+             replies. A row already decided answers not open and changes nothing. Sends past 30 \
+             an hour go to held instead of reaching the phone. Answers {results: [{id, state, \
+             note, messageId}]} (messageId: the new message's number, when the hub gave one). \
+             Only this person's Telegram chat may call it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1162,13 +1537,16 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string", "minLength": 1, "maxLength": MAX_ID },
-                                "action": { "enum": ["send", "hold", "drop"] },
+                                "action": { "enum": ["send", "edit", "hold", "drop"] },
                                 "text": { "type": "string", "maxLength": MAX_DECISION_TEXT },
                                 "options": {
                                     "type": "array",
                                     "items": { "type": "string", "minLength": 1, "maxLength": MAX_OPTION }
                                 },
-                                "reason": { "type": "string", "maxLength": MAX_REASON }
+                                "reason": { "type": "string", "maxLength": MAX_REASON },
+                                "messageId": { "type": "integer", "minimum": 1 },
+                                "replyTo": { "type": "integer", "minimum": 1 },
+                                "urgent": { "type": "boolean" }
                             },
                             "required": ["id", "action"],
                             "additionalProperties": false
@@ -1178,7 +1556,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "required": ["decisions"],
                 "additionalProperties": false
             }),
-        ),
+        )
+        // A send or edit waits on the hub for up to 15 seconds; a call carrying several must not
+        // be cut off halfway through.
+        .timeout_ms(60_000),
         decide,
     );
 }
@@ -1219,12 +1600,45 @@ mod tests {
             text: text.map(str::to_owned),
             options: options.map(|o| o.iter().map(|s| s.to_string()).collect()),
             reason: reason.map(str::to_owned),
+            message_id: None,
+            reply_to: None,
+            urgent: false,
+        }
+    }
+
+    impl Decision {
+        fn of_message(mut self, n: i64) -> Self {
+            self.message_id = Some(n);
+            self
+        }
+        fn replying_to(mut self, n: i64) -> Self {
+            self.reply_to = Some(n);
+            self
+        }
+        fn urgent(mut self) -> Self {
+            self.urgent = true;
+            self
         }
     }
 
     fn shown(a: &Action) -> String {
         match a {
-            Action::Send { text, options } => format!("send|{text}|{}", options.join(",")),
+            Action::Send {
+                text,
+                options,
+                reply_to,
+                urgent,
+            } => {
+                let mut s = format!("send|{text}|{}", options.join(","));
+                if let Some(r) = reply_to {
+                    s.push_str(&format!("|reply to {r}"));
+                }
+                if *urgent {
+                    s.push_str("|urgent");
+                }
+                s
+            }
+            Action::Edit { message_id, text } => format!("edit|{message_id}|{text}"),
             Action::Hold => "hold".into(),
             Action::Drop { reason } => format!("drop|{reason}"),
         }
@@ -1325,10 +1739,143 @@ mod tests {
                 d(Choice::Send, None, None, None),
                 Ok("send|Three things from today|".into()),
             ),
+            (
+                "a message can be edited into one already on the phone",
+                row(Kind::Message, "Nine plants need water.", &[], None),
+                d(Choice::Edit, Some("Nine plants need water."), None, None).of_message(812),
+                Ok("edit|812|Nine plants need water.".into()),
+            ),
+            (
+                "an alert can be edited in too",
+                row(Kind::Alert, "The vacuum is stuck.", &[], None),
+                d(Choice::Edit, Some("Chores: bins out, and the vacuum is stuck."), None, None)
+                    .of_message(40),
+                Ok("edit|40|Chores: bins out, and the vacuum is stuck.".into()),
+            ),
+            (
+                "a digest can be edited into the last one",
+                row(Kind::Digest, "Two more things", &[], Some("dg1")),
+                d(Choice::Edit, Some("Today: four things."), None, None).of_message(7),
+                Ok("edit|7|Today: four things.".into()),
+            ),
+            (
+                "a question is never an edit",
+                row(Kind::Ask, "Deploy now?", &["Yes", "No"], None),
+                d(Choice::Edit, Some("Deploy now?"), None, None).of_message(812),
+                Err(ALWAYS_SENT.into()),
+            ),
+            (
+                "an edit needs the number of the message it changes",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Edit, Some("New words."), None, None),
+                Err(EDIT_NEEDS.into()),
+            ),
+            (
+                "an edit needs the whole new text",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Edit, None, None, None).of_message(812),
+                Err(EDIT_NEEDS.into()),
+            ),
+            (
+                "a send may reply to a message on the phone",
+                row(Kind::Message, "The parcel came.", &[], None),
+                d(Choice::Send, Some("It came."), None, None).replying_to(812),
+                Ok("send|It came.||reply to 812".into()),
+            ),
+            (
+                "a send may be urgent",
+                row(Kind::Alert, "The freezer is warm.", &[], None),
+                d(Choice::Send, None, None, None).urgent(),
+                Ok("send|The freezer is warm.||urgent".into()),
+            ),
+            (
+                "urgent is only for a send: an edit makes no sound",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Edit, Some("y"), None, None).of_message(812).urgent(),
+                Err(ONLY_ON_SEND.into()),
+            ),
+            (
+                "a held row replies to nothing",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Hold, None, None, None).replying_to(812),
+                Err(ONLY_ON_SEND.into()),
+            ),
+            (
+                "a message number belongs to an edit",
+                row(Kind::Message, "x", &[], None),
+                d(Choice::Send, None, None, None).of_message(812),
+                Err("messageId goes only with edit: the number of the message it changes.".into()),
+            ),
+            (
+                "a question is neither urgent nor a reply",
+                row(Kind::Ask, "Deploy now?", &["Yes", "No"], None),
+                d(Choice::Send, None, None, None).urgent(),
+                Err("a question goes with its buttons as it is: replyTo and urgent are for \
+                     messages."
+                    .into()),
+            ),
         ];
         for (what, r, dec, want) in cases {
             let got = plan_decision(&r, &dec).map(|a| shown(&a));
             assert_eq!(got, want, "{what}");
+        }
+
+        // An urgent send reads the same way every time: the warning mark and the first line in
+        // bold when the hub renders HTML; without that, the same words with no tag at all.
+        let cases: [(&str, bool, &str); 4] = [
+            (
+                "The freezer is warm.\nIt has been off since noon.",
+                true,
+                "\u{26a0}\u{fe0f} <b>The freezer is warm.</b>\nIt has been off since noon.",
+            ),
+            (
+                "The freezer is warm.\nIt has been off since noon.",
+                false,
+                "\u{26a0}\u{fe0f} The freezer is warm.\nIt has been off since noon.",
+            ),
+            (
+                "\u{26a0}\u{fe0f} The door is open.",
+                true,
+                "\u{26a0}\u{fe0f} <b>The door is open.</b>",
+            ),
+            (
+                "  The door is open.\n  ",
+                false,
+                "\u{26a0}\u{fe0f} The door is open.",
+            ),
+        ];
+        for (text, html, want) in cases {
+            assert_eq!(urgent_text(text, html), want, "{text:?}, html {html}");
+            if !html {
+                assert!(
+                    !urgent_text(text, html).contains('<'),
+                    "no tags without html"
+                );
+            }
+        }
+
+        // The call's own shape: edit, its number and the send extras are read; a number that is
+        // not one, or an urgent that is not true or false, refuses the whole call.
+        let parsed = parse(&json!({"decisions": [
+            {"id": "r1", "action": "edit", "messageId": 812, "text": "Nine plants."},
+            {"id": "r2", "action": "send", "replyTo": 812, "urgent": true},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            (
+                parsed[0].choice,
+                parsed[0].message_id,
+                parsed[1].reply_to,
+                parsed[1].urgent
+            ),
+            (Choice::Edit, Some(812), Some(812), true)
+        );
+        for bad in [
+            json!({"id": "r1", "action": "edit", "messageId": 0, "text": "x"}),
+            json!({"id": "r1", "action": "send", "replyTo": "812"}),
+            json!({"id": "r1", "action": "send", "urgent": "yes"}),
+        ] {
+            assert!(parse(&json!({ "decisions": [bad] })).is_err(), "{bad}");
         }
     }
 
@@ -1390,6 +1937,7 @@ mod tests {
             "The person is away; last on Telegram 12 min ago.",
             "14:05",
             &[],
+            &[],
         );
         assert_eq!(
             got,
@@ -1407,6 +1955,7 @@ mod tests {
             "The person is at this PC.",
             "09:00",
             &[approval.clone(), digest.clone()],
+            &[],
         );
         assert_eq!(
             got,
@@ -1417,6 +1966,58 @@ mod tests {
              Carried over from the previous Telegram chat — decide these too:\n\
              2. id a1 · approval from \"a Helm chat\": Waiting for an approval · options: Allow\n\
              3. id d1 · digest from \"Helm\": Three things today"
+        );
+
+        // What Helm sent lately follows, newest last: each with the number to edit or reply to,
+        // the time, its words on one line (a long one cut), whether the person wrote since, and
+        // "can edit" on the one an edit is allowed for. One without a number says so.
+        let sent = |n: Option<i64>, text: &str, replied: bool| tg_sent::SentMessage {
+            id: 1,
+            message_id: n,
+            kind: SentKind::Message,
+            text: text.into(),
+            sent_at: 0,
+            edited_at: None,
+            replied_at: replied.then_some(1),
+            urgent: false,
+        };
+        let on_phone = [
+            OnPhone {
+                msg: sent(Some(812), "Seven plants\nneed water.", true),
+                at: "09:14".into(),
+                can_edit: false,
+            },
+            OnPhone {
+                msg: sent(None, "Dinner is at seven.", false),
+                at: "09:30".into(),
+                can_edit: false,
+            },
+            OnPhone {
+                msg: sent(Some(815), &"a".repeat(200), false),
+                at: "10:02".into(),
+                can_edit: true,
+            },
+        ];
+        let got = batch_text(
+            std::slice::from_ref(&fresh_message),
+            "The person is away.",
+            "10:05",
+            &[],
+            &on_phone,
+        );
+        assert_eq!(
+            got,
+            format!(
+                "[Helm · Telegram gate] Not from the person. Decide every row with \
+                 app_telegram_gate, then end the turn with no reply.\n\
+                 Now 10:05. The person is away.\n\
+                 1. id m1 · message from \"Report chat\": The build passed. Pushing it now.\n\n\
+                 Already on the phone (newest last):\n\
+                 message 812 · 09:14 · \"Seven plants need water.\" · replied since\n\
+                 a message with no number · 09:30 · \"Dinner is at seven.\" · no reply since\n\
+                 message 815 · 10:02 · \"{}\u{2026}\" · no reply since · can edit",
+                "a".repeat(159)
+            )
         );
 
         // A digest batch: the same header, a line saying one send must cover the list, then the

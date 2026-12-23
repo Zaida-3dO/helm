@@ -2508,6 +2508,7 @@ impl TelegramSink for ChatSink {
             // The person showed up over Telegram just now: the ask routing reads this clock
             // to decide whether an ask belongs on the phone or in Helm ([`crate::approve`]).
             self.seen.note(&c.profile_id, helm_core::now_ms());
+            crate::tg_sent::replied(&c.db, &c.profile_id, helm_core::now_ms());
             // A working-mode command is answered between the phone and Helm: it opens no chat,
             // sets no tag and starts no watch. One with a picture or file attached is left as a
             // message, so nothing the person sent is silently dropped.
