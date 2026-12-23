@@ -14,11 +14,13 @@ description = "Helm hub: shared memory over MCP, the relay line to Helm, and Hel
 [dependencies]
 base64 = "0.22"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
-tokio = { version = "1", features = ["rt", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt", "macros", "net", "signal", "sync", "time"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+# The stream that serves a range of a blob: the library's byte routes stream it, never buffer it.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 # The Telegram Bot API client (rustls on ring, the same stack the desktop host uses).
@@ -29,7 +31,6 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"
 tokio-tungstenite = "0.29"
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [profile.release]
 opt-level = "s"

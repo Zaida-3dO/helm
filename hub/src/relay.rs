@@ -74,6 +74,7 @@
 //! | Helm → hub | `kn_put` | `id`, `layer`, `path`, `baseSeq` (0 for a new file), `sha256`, `deleted`, `body` (base64) |
 //! | hub → Helm | `kn_put_result` | `id`, `ok`, `seq`; or `ok` false with `conflict` (`{seq, sha256}`) or `error` |
 //! | hub → Helm | `kn_changed` | `seq`: some device changed a knowledge file; sent to every `peer` line |
+//! | hub → Helm | `lib_changed` | `seq`: an item or an album of the household library changed; sent to every `peer` line |
 //! | Helm → hub | `speech_beat` | `up` (boolean), `detail` (optional plain sentence): the machine that runs the speech server says whether its own health check answers; sent about once a minute. Handled by the hub itself, never passed to another machine's bridge |
 //! | hub → Helm | `service_down` | `service`, `since`, `personId`, `detail` (optional), `port` (optional): the hub decided an outage for that service; at most one per ten minutes while it runs. `port` is where a machine hosting the service itself can check, and `detail` says why in plain words |
 //! | hub → Helm | `service_up` | `service`, `since`, `back`, `personId`: an outage of that service the PC heard about has ended; one per outage, retried on later healthy ticks until a line carries it |

@@ -3,6 +3,7 @@ use helm_hub::auth::Tokens;
 use helm_hub::embed::{self, QueryEmbedder};
 use helm_hub::heal;
 use helm_hub::import::{check_root, import_dir, parse_args, record_root};
+use helm_hub::library::{Library, Limits};
 use helm_hub::lines::Lines;
 use helm_hub::mcp::Options;
 use helm_hub::registry::Registry;
@@ -87,6 +88,12 @@ ENVIRONMENT:
                               (`client add --scopes speaker`)
   HUB_SPEAKER_IDLE_MINUTES    how long one talk on a speaker stays one conversation after
                               its last turn (3-30, default 5)
+  HUB_LIBRARY                 on (default) or off: the household library, where the phone
+                              shares photos and files and every machine mirrors them
+  HUB_LIBRARY_MAX_ITEM_MB     the most one shared file may be (1-1024, default 100)
+  HUB_LIBRARY_MAX_GB          how much the whole library may hold (1-4096, default 20)
+  HUB_LIBRARY_INBOX_DAYS      how long a file may sit in the phone's inbox album before it
+                              is taken out (0-3650, default 30; 0: never)
   HUB_WAKE                    off (default), udp or ha: how the hub wakes a PC that is off or
                               asleep (only when a person taps Wake or sends /wake). udp sends
                               a magic packet by broadcast; ha asks Home Assistant to
@@ -460,6 +467,13 @@ fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let limits = match Limits::from_env() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("{e}; refusing to start");
+            return ExitCode::FAILURE;
+        }
+    };
     let allow_mutate = std::env::var("HUB_ALLOW_MUTATE").is_ok_and(|v| v == "1" || v == "true");
     let bind = std::env::var("HUB_BIND").unwrap_or_else(|_| "0.0.0.0:8000".into());
     let registry = Arc::new(Mutex::new(registry));
@@ -575,6 +589,32 @@ fn serve() -> ExitCode {
     );
     state.voice = voice.clone();
     state.speaker = speaker.clone();
+    // The household library: where the phone shares photos and files, and every machine reads
+    // them. Its blobs live beside the database; it is off when HUB_LIBRARY=off.
+    let library = match limits {
+        Some(limits) => {
+            let dir = db_path()
+                .parent()
+                .map(|p| p.join("library"))
+                .unwrap_or_else(|| PathBuf::from("library"));
+            match Library::open(&db_path(), dir, limits) {
+                Ok(lib) => {
+                    let lib = Arc::new(lib);
+                    eprintln!("library: on ({})", lib.dir().display());
+                    Some(lib)
+                }
+                Err(e) => {
+                    eprintln!("cannot open the library: {e}; refusing to start");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        None => {
+            eprintln!("library: off (HUB_LIBRARY=off)");
+            None
+        }
+    };
+    state.library = library.clone();
     // Queries are embedded by the asker's PC first, then by this server, else not at all.
     let embed_url = std::env::var("HUB_EMBED_URL").ok();
     let embed_model =
@@ -669,6 +709,39 @@ fn serve() -> ExitCode {
             tokio::spawn(bridge.run(frames));
         } else {
             eprintln!("speaker: off (HUB_SPEAKER=off)");
+        }
+        // The library's sweeper: once an hour it takes out of date items out of the built-in
+        // album, purges what is past its undo window, removes blobs nothing references any more
+        // and clears the leftovers of uploads that never finished. A sweep that changed rows
+        // tells the machines, so their mirrors follow.
+        if let Some(lib) = library {
+            let sweep_lines = lines.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+                loop {
+                    tick.tick().await;
+                    let lib2 = lib.clone();
+                    match tokio::task::spawn_blocking(move || lib2.sweep(now_ms())).await {
+                        Ok(Ok(report)) => {
+                            if report.expired + report.purged + report.blobs + report.tmp > 0 {
+                                eprintln!(
+                                    "library: the sweep took {} out, purged {}, removed {} blob(s) and {} temporary file(s)",
+                                    report.expired, report.purged, report.blobs, report.tmp
+                                );
+                            }
+                            if report.last_seq > 0 {
+                                sweep_lines
+                                    .broadcast_peers(&serde_json::json!({
+                                        "type": "lib_changed",
+                                        "seq": report.last_seq
+                                    }));
+                            }
+                        }
+                        Ok(Err(why)) => eprintln!("library: the sweep failed: {why}"),
+                        Err(_) => eprintln!("library: the sweep could not run"),
+                    }
+                }
+            });
         }
         eprintln!(
             "helm-hub {} listening on {bind}; clients: {}; update/delete {}",

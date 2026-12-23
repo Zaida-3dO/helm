@@ -4,12 +4,15 @@
 //! by another service that already runs the bot, a `telegram`-scope token). The household
 //! questions travel over the relay lines (`peer.rs`), not over HTTP. The phone's `/voice/*`
 //! routes (a `voice`-scope token) are in `voice_http.rs`, the room speaker's `/speaker/*`
-//! routes (a `speaker`-scope token) are in `speaker_http.rs`, and the Remote page and its one
-//! call (`/remote`, a `remote`-scope token for the call) are in `remote.rs`.
+//! routes (a `speaker`-scope token) are in `speaker_http.rs`, the household library's `/library/*`
+//! routes (a `voice` or `peer`-scope token) are in `library_http.rs`, and the Remote page and its
+//! one call (`/remote`, a `remote`-scope token for the call) are in `remote.rs`.
 
 use crate::apptools;
 use crate::auth::{Client, Scope};
 use crate::embed::{self, QueryEmbedder};
+use crate::library::Library;
+use crate::library_http;
 use crate::lines::Lines;
 use crate::mcp::{self, Options};
 use crate::registry::{Registry, RegistryError};
@@ -49,6 +52,8 @@ pub struct AppState {
     pub voice: Option<Arc<VoiceBridge>>,
     /// The room speaker line, or `None` when it is off.
     pub speaker: Option<Arc<SpeakerBridge>>,
+    /// The household library, or `None` when it is switched off.
+    pub library: Option<Arc<Library>>,
     pub pair_limit: PairLimit,
     /// How many calls each Remote-page token has made lately.
     pub remote: remote::Limiter,
@@ -75,6 +80,7 @@ impl AppState {
             telegram,
             voice: None,
             speaker: None,
+            library: None,
             pair_limit: PairLimit::default(),
             remote: remote::Limiter::default(),
         }
@@ -95,6 +101,12 @@ impl AppState {
     /// The same state with the speaker line on.
     pub fn with_speaker(mut self, speaker: Arc<SpeakerBridge>) -> Self {
         self.speaker = Some(speaker);
+        self
+    }
+
+    /// The same state with the household library on.
+    pub fn with_library(mut self, library: Arc<Library>) -> Self {
+        self.library = Some(library);
         self
     }
 }
@@ -153,11 +165,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/remote/app.css", get(remote::style))
         .route("/remote/api/call", post(remote::call))
         .layer(DefaultBodyLimit::max(MAX_REQUEST))
-        // The voice and speaker routes read their own bodies to their own limits (a recording
-        // may be 8 MiB, a speaker clip 1.5 MiB), so they are merged in after the 4 MiB limit and
-        // stay outside it.
+        // The voice, speaker and library routes read their own bodies to their own limits (a
+        // recording may be 8 MiB, a speaker clip 1.5 MiB, a library upload far more, streamed to
+        // disk), so they are merged in after the 4 MiB limit and stay outside it.
         .merge(voice_http::routes())
         .merge(speaker_http::routes())
+        .merge(library_http::routes())
         .with_state(state)
 }
 

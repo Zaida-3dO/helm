@@ -102,6 +102,106 @@ pub fn dimensions(kind: Kind, b: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// A type found in a file's first bytes, for the library's own reading of a file: the four
+/// pictures above, plus the ones the Telegram picture rules do not take (HEIC, HEIF, AVIF) and a
+/// PDF. The picture rules above are unchanged; this is a second reading of the same bytes for a
+/// job that takes any file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+    Heic,
+    Heif,
+    Avif,
+    Pdf,
+}
+
+impl Found {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Found::Png => "image/png",
+            Found::Jpeg => "image/jpeg",
+            Found::Webp => "image/webp",
+            Found::Gif => "image/gif",
+            Found::Heic => "image/heic",
+            Found::Heif => "image/heif",
+            Found::Avif => "image/avif",
+            Found::Pdf => "application/pdf",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Found::Png => "png",
+            Found::Jpeg => "jpg",
+            Found::Webp => "webp",
+            Found::Gif => "gif",
+            Found::Heic => "heic",
+            Found::Heif => "heif",
+            Found::Avif => "avif",
+            Found::Pdf => "pdf",
+        }
+    }
+
+    /// The picture kind [`dimensions`] can read a size from, when this is one of the four.
+    pub fn kind(self) -> Option<Kind> {
+        match self {
+            Found::Png => Some(Kind::Png),
+            Found::Jpeg => Some(Kind::Jpeg),
+            Found::Webp => Some(Kind::Webp),
+            Found::Gif => Some(Kind::Gif),
+            Found::Heic | Found::Heif | Found::Avif | Found::Pdf => None,
+        }
+    }
+}
+
+/// The ISO base-media brands that mean HEIC, HEIF and AVIF. A file whose `ftyp` major brand or
+/// compatible brands hold one of these is that kind; the first family found wins.
+const HEIC_BRANDS: [&str; 8] = [
+    "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs",
+];
+const HEIF_BRANDS: [&str; 2] = ["mif1", "msf1"];
+const AVIF_BRANDS: [&str; 2] = ["avif", "avis"];
+
+/// The type the first bytes start with: the four pictures of [`sniff`], an `ftyp` brand (HEIC,
+/// HEIF, AVIF) or a PDF. `head` is the file's first bytes; an `ftyp` brand needs the first 12.
+pub fn sniff_any(head: &[u8]) -> Option<Found> {
+    if let Some(kind) = sniff(head) {
+        return Some(match kind {
+            Kind::Png => Found::Png,
+            Kind::Jpeg => Found::Jpeg,
+            Kind::Webp => Found::Webp,
+            Kind::Gif => Found::Gif,
+        });
+    }
+    if head.starts_with(b"%PDF") {
+        return Some(Found::Pdf);
+    }
+    // An ISO base media file: bytes 4..8 say "ftyp", 8..12 the major brand, then the compatible
+    // brands in groups of four. Only the first 128 bytes are read, so at most 28 brands.
+    if head.get(4..8) == Some(b"ftyp") {
+        let mut brands: Vec<&str> = Vec::with_capacity(30);
+        let mut at = 8;
+        while at + 4 <= head.len().min(128) {
+            brands.push(std::str::from_utf8(&head[at..at + 4]).unwrap_or("?"));
+            at += 4;
+        }
+        // The first family with a matching brand wins: HEIC before HEIF before AVIF.
+        if brands.iter().any(|b| HEIC_BRANDS.contains(b)) {
+            return Some(Found::Heic);
+        }
+        if brands.iter().any(|b| HEIF_BRANDS.contains(b)) {
+            return Some(Found::Heif);
+        }
+        if brands.iter().any(|b| AVIF_BRANDS.contains(b)) {
+            return Some(Found::Avif);
+        }
+    }
+    None
+}
+
 /// An animated PNG (an `acTL` chunk ahead of the image data) or an animated WebP (the animation
 /// flag in its extended header). A GIF is refused by type, so it is not asked here.
 pub fn is_animated(kind: Kind, b: &[u8]) -> bool {

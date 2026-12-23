@@ -13,6 +13,8 @@ pub mod import;
 pub mod index;
 pub mod knowledge;
 pub mod launcher;
+pub mod library;
+pub mod library_http;
 pub mod lines;
 pub mod mcp;
 pub mod peer;

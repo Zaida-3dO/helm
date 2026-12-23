@@ -9,9 +9,9 @@
 //! | `memory:rw` | the memory tools, writes included |
 //! | `relay` | `/relay`: this machine's own line to Helm |
 //! | `app` | the Helm tools forwarded down the caller's own person's lines |
-//! | `peer` | the household calls (`/peer/*`) |
+//! | `peer` | the household calls (`/peer/*`) and the whole library (`/library/*`) |
 //! | `telegram` | `POST /telegram/update` and nothing else (a forwarder for a shared bot) |
-//! | `voice` | `/voice/*`, the phone's voice line to its owner's Helm, and nothing else |
+//! | `voice` | `/voice/*`, the phone's voice line to its owner's Helm, and the library's phone side (status, album list, upload), and nothing else |
 //! | `remote` | `POST /remote/api/call`, the Remote page's calls to its owner's Helm, and nothing else |
 //! | `speaker` | `/speaker/*`, a room speaker's line to the household's Helm, and nothing else |
 //!
@@ -42,7 +42,7 @@ pub enum Scope {
     App,
     /// May use the household calls.
     Peer,
-    /// The phone's voice line (`/voice/*`); never anything else.
+    /// The phone's voice line (`/voice/*`) and the library's phone side; never anything else.
     Voice,
     /// The Remote page's calls (`/remote/api/call`); never anything else.
     Remote,
