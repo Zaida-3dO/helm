@@ -39,9 +39,21 @@ export interface InFlightContext {
   quiet?: { now: number };
   /** The rows the transcript holds. A message whose own row is among them is not listed again. */
   rows?: readonly MessageRow[];
+  /** The model that will read the message; names it in the plain sentence. Left out means Claude. */
+  reader?: Reader;
 }
 
-const NEXT_STEP = 'Claude reads it at its next step';
+/** Whose model reads a waiting message: a local chat's own model, named where its name is known. */
+export interface Reader {
+  local: boolean;
+  name?: string | null;
+}
+
+/** The plain waiting sentence. A local chat never says Claude: it names its model, or says "The model". */
+export function nextStepLine(reader?: Reader): string {
+  if (!reader?.local) return 'Claude reads it at its next step';
+  return `${reader.name || 'The model'} reads it at its next step`;
+}
 
 /** The live state of a start the Claude plan windows hold: the one case Start anyway answers. */
 export function claudeHold(state: ChatState | null | undefined): boolean {
@@ -63,18 +75,18 @@ export function holdLine(state: ChatState | null | undefined, now: number): stri
 }
 
 /**
- * Why a message Claude holds unread has not been read yet. Claude reads a message between steps,
+ * Why a message the model holds unread has not been read yet. It reads a message between steps,
  * so while a tool call is still running the message waits for it; otherwise it waits for the step
  * that is being written to end. Read from the live tool rows, newest first.
  */
-export function waitReason(rows: readonly MessageRow[]): string {
+export function waitReason(rows: readonly MessageRow[], reader?: Reader): string {
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i]!;
     if (r.role === 'toolResult' && toolStatus(r) === 'running') return `Waiting for ${waitingFor(r)} to finish`;
     // The turn's own start: tools before it are history.
     if (r.role === 'user' && r.details?.mode !== 'steer') break;
   }
-  return NEXT_STEP;
+  return nextStepLine(reader);
 }
 
 /** The running call, in words a user knows: Helm's own tools are "a Helm tool", and a call made
@@ -147,6 +159,6 @@ export function inFlightView(pending: Submission[], ctx: InFlightContext): InFli
     // A message that was saved but never handed over, on a chat with no turn coming and no wait
     // in the queue: the way out is to hand it over again.
     if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold) actions.push('resend');
-    return { submission: s, state, label: LABELS[state], reason: state === 'pending' ? (ctx.reason ?? NEXT_STEP) : null, tone: toneOf(state), actions };
+    return { submission: s, state, label: LABELS[state], reason: state === 'pending' ? (ctx.reason ?? nextStepLine(ctx.reader)) : null, tone: toneOf(state), actions };
   });
 }

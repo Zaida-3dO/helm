@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { BuildQueueEntry, ModelCatalogue, QueueActive, QueueEntry, QueueSummary } from '../api/generated/index.ts';
-import type { ProjectNode } from '../api/projects.ts';
+import type { ProjectNode, SidebarRow } from '../api/projects.ts';
 import type { ProfilesView } from '../api/profiles.ts';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
@@ -17,7 +17,8 @@ import type { QueueStore } from './store.ts';
 import { BuildQueueStore } from './store.ts';
 import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
-import { actionsFor, activeLine, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
+import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
+import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
 import { Button, Dialog, dropBefore, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
 import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconX } from '../ui/icons.tsx';
 import './queue.css';
@@ -46,6 +47,7 @@ export function QueuePanel({
   projects,
   currentProjectId,
   profiles,
+  chats,
   onOpen,
   onClose,
 }: {
@@ -58,10 +60,14 @@ export function QueuePanel({
   currentProjectId: string | null;
   /** The profiles of this install: the tag on a chat that belongs to someone else. */
   profiles: ProfilesView | null;
+  /** The chat list's rows: a working chat shows the model it is on now and any wait at its model
+   * server from its row. A chat the list does not hold shows where its turn opened. */
+  chats?: readonly Pick<SidebarRow, 'chatId' | 'model' | 'local' | 'state'>[];
   onOpen: (chatId: string) => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'chats' | 'build'>('chats');
+  const chatById = useMemo(() => new Map((chats ?? []).map((r) => [r.chatId, r])), [chats]);
   const summary = store.getSnapshot();
   const now = Date.now();
   const claudeUntil = summary != null && summary.claudeFull && summary.claudeUntil != null ? untilText(summary.claudeUntil, now) : null;
@@ -108,7 +114,7 @@ export function QueuePanel({
               {summary.active.length === 0 ? (
                 <p className="queue-empty" data-testid="queue-active-empty">Nothing is working.</p>
               ) : (
-                summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} act={act} onOpen={onOpen} onClose={onClose} profiles={profiles} />)
+                summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} chat={chatById.get(a.chatId)} act={act} onOpen={onOpen} onClose={onClose} profiles={profiles} />)
               )}
               <div className="queue-group" data-testid="queue-group-queued">Waiting{summary.entries.length > 0 ? ` · ${summary.entries.length}` : ''}</div>
               {summary.entries.length === 0 ? (
@@ -149,24 +155,39 @@ function ProfileChip({ profileId, profiles }: { profileId: string | null | undef
 /** A chat with a turn open: open it, pause it at its next boundary, or stop its worker. */
 function ActiveRow({
   entry: a,
+  chat,
   act,
   onOpen,
   onClose,
   profiles,
 }: {
   entry: QueueActive;
+  chat: Pick<SidebarRow, 'chatId' | 'model' | 'local' | 'state'> | undefined;
   act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
   onOpen: (chatId: string) => void;
   onClose: () => void;
   profiles: ProfilesView | null;
 }) {
+  // The model's name can arrive after the row is drawn; a read later re-renders it.
+  useSyncExternalStore(subscribeModelNames, modelNamesVersion);
+  const now = chat ? { local: chat.local, name: modelDisplayName(chat.model), state: chat.state } : undefined;
+  const wait = activeWait(now);
+  const ahead = chat?.state?.kind === 'queued' ? chat.state.ahead : undefined;
   return (
     <div className="queue-row chat-row" data-testid="queue-active-row" data-chat-id={a.chatId}>
       <button type="button" className="queue-open" title="Open this chat" onClick={() => { onClose(); onOpen(a.chatId); }}>
         <span className="queue-title">{a.title}</span>
         <IconExternalLink size={13} />
       </button>
-      <span className="queue-line">{activeLine(a.serverId ? serverName(a.serverId) : null)}</span>
+      <span className="queue-line">
+        {wait && (
+          <span className="sb-queue queue-wait" data-testid="queue-active-wait" role="img" aria-label={wait} title={wait}>
+            <IconPause size={11} />
+            {ahead != null && <span className="sb-queue-n">{ahead}</span>}
+          </span>
+        )}
+        {activeLine(a.serverId ? serverName(a.serverId) : null, now)}
+      </span>
       <span className="queue-chips">
         <ProfileChip profileId={a.profileId} profiles={profiles} />
       </span>

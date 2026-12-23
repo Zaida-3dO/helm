@@ -15,7 +15,7 @@ import type { RemoteChatOps } from '../api/devices.ts';
 import { Glyph } from '../transcript/icons.tsx';
 import { MessageImages } from '../transcript/MessageImages.tsx';
 import { MessageRefs } from '../transcript/MessageRefs.tsx';
-import { inFlightView, type InFlightView } from './inFlight.ts';
+import { inFlightView, type InFlightView, type Reader } from './inFlight.ts';
 import { composerApi } from './slots.ts';
 import { useNowTick } from './useNowTick.ts';
 
@@ -35,6 +35,8 @@ export interface QueueListProps {
   claudeHold?: boolean;
   /** The rows the transcript holds: a message with its own row there is not listed again. */
   rows?: readonly MessageRow[];
+  /** The chat's model, so the waiting sentence names it instead of Claude on a local chat. */
+  reader?: Reader;
 }
 
 const DEFAULT_CAPS = { withdraw: false, deliverNow: false, stopTool: false, compact: false };
@@ -116,14 +118,14 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
 
 /** The in-flight messages of a chat, ready to show; empty when none is. `now` is the clock the
  * list is read against: with it, a saved message on a chat that is doing nothing offers Send again. */
-export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number): InFlightView[] {
+export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number, reader?: Reader): InFlightView[] {
   const quiet = thread && now != null && !['starting', 'running', 'stopping'].includes(thread.status) ? { now } : undefined;
-  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows });
+  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows, reader });
 }
 
-export function QueueList({ pending, thread, ops, chatId, readOnly = false, devOps, reason, claudeHold, rows }: QueueListProps) {
+export function QueueList({ pending, thread, ops, chatId, readOnly = false, devOps, reason, claudeHold, rows, reader }: QueueListProps) {
   const now = useNowTick(pending.length > 0);
-  const items = inFlightItems(pending, thread, reason, rows, claudeHold, now);
+  const items = inFlightItems(pending, thread, reason, rows, claudeHold, now, reader);
   if (!items.length) return null;
   return (
     <div className="queue" data-testid="queue">

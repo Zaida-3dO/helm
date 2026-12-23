@@ -196,6 +196,18 @@ test('wait reason: the running tool of this turn, else the next step', () => {
     [[user, running('Bash', 2), steer, row({ id: 5, role: 'assistant', text: 'ok' })], 'Waiting for Bash to finish'],
     [[row({ id: 0, role: 'toolResult', toolName: 'Bash', status: 'streaming' }), user], 'Claude reads it at its next step'],
   ] as const) assert.equal(waitReason(rows as never), want, JSON.stringify(rows.map((r) => r.id)));
+  // A local chat never says Claude: its badge names the model, or says "The model".
+  const waiting = [submission({ id: 'w1', mode: 'steer', state: 'accepted' })];
+  const caps = { withdraw: true, deliverNow: true, stopTool: false, compact: false };
+  for (const [reader, want] of [
+    [{ local: true, name: 'Qwen 3.5' }, 'Qwen 3.5 reads it at its next step'],
+    [{ local: true, name: null }, 'The model reads it at its next step'],
+    [{ local: false, name: 'Opus 5.5' }, 'Claude reads it at its next step'],
+  ] as const) {
+    assert.equal(waitReason([user], reader), want);
+    assert.equal(inFlightView(waiting, { capabilities: caps, reader })[0]!.reason, want);
+  }
+  assert.equal(waitReason([user, running('Bash')], { local: true, name: 'Qwen 3.5' }), 'Waiting for Bash to finish', 'a running tool is named the same on any chat');
 });
 
 test('the fast-mode bolt: Claude chats only, own pick over default, no guessing', () => {

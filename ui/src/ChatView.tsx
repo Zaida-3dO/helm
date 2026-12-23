@@ -327,15 +327,18 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const interactionOpen = (thread?.interactions.length ?? 0) > 0;
   const mentionRepo = useMentionRepo(shell.api, remote ? undefined : chat?.cwd);
   // chatState rides along so the waiting lines can show the queue hold's own copy (and arm its
-  // Start anyway button) instead of only what the live rows say.
+  // Start anyway button) instead of only what the live rows say. The reader names whose model
+  // reads a waiting message: a local chat never says Claude.
+  const local = isLocalModelId(chat?.model);
+  const reader = useMemo(() => ({ local, name: modelName }), [local, modelName]);
   const queue = useMemo(
     () =>
       view.hasNewer
         ? undefined
         : remote
-          ? { pending: view.pending, thread, ops, devOps, readOnly: !remote.state.live, chatState: chat?.state ?? null }
-          : { pending: view.pending, thread, ops, readOnly: false, chatState: chat?.state ?? null },
-    [view.hasNewer, view.pending, thread, ops, devOps, remote, chat],
+          ? { pending: view.pending, thread, ops, devOps, readOnly: !remote.state.live, chatState: chat?.state ?? null, reader }
+          : { pending: view.pending, thread, ops, readOnly: false, chatState: chat?.state ?? null, reader },
+    [view.hasNewer, view.pending, thread, ops, devOps, remote, chat, reader],
   );
   const ctx: RowContext = useMemo(
     () => ({
@@ -636,7 +639,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       ))}
       {!chat.sideSourceId && <FlagNote chatId={chatId} ops={ops} devOps={remote ? devOps : undefined} />}
       {/* A transcript that is not at its newest page cannot end with them, so they stack here. */}
-      {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows)} claudeHold={claudeHold(chat?.state)} rows={view.rows} />}
+      {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows, reader)} claudeHold={claudeHold(chat?.state)} rows={view.rows} reader={reader} />}
       </div>
       {/* The activity line sits directly on the box, below the in-flight messages. */}
       {thread && <ActivityDock chat={chat} thread={thread} turnStartedAt={turnStartedAt} onStopTool={stopTool} rows={view.hasNewer ? undefined : view.rows} runEndedAt={view.lastRunEndedAt} />}

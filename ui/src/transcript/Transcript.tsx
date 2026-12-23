@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatOps } from '../api/ops.ts';
 import type { RemoteChatOps } from '../api/devices.ts';
 import type { ChatState, MessageRow, SessionMark, Submission, ThreadState } from '../api/types.ts';
-import { claudeHold, holdLine, waitReason } from '../composer/inFlight.ts';
+import { claudeHold, holdLine, waitReason, type Reader } from '../composer/inFlight.ts';
 import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
 import { FoldRow, NotesTile, ProgressLine, Row, type RowContext } from './Rows.tsx';
@@ -31,7 +31,7 @@ export interface TranscriptProps {
    * Messages in flight, shown as the last items of the flow (their keys start `q:`). Leave out for
    * a transcript that is not at its newest page: they could not sit at the end of it.
    */
-  queue?: { pending: Submission[]; thread: ThreadState | null; ops: ChatOps; readOnly: boolean; devOps?: RemoteChatOps; chatState?: ChatState | null };
+  queue?: { pending: Submission[]; thread: ThreadState | null; ops: ChatOps; readOnly: boolean; devOps?: RemoteChatOps; chatState?: ChatState | null; reader?: Reader };
 }
 
 /** A queued message's height before it is measured: a pill and a short bubble. */
@@ -77,7 +77,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
   // Send again without another event.
   const now = useNowTick((queue?.pending.length ?? 0) > 0);
   const queued = useMemo(
-    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows), rows, claudeHold(queue.chatState), now) : []),
+    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows, queue.reader), rows, claudeHold(queue.chatState), now, queue.reader) : []),
     [queue, rows, now],
   );
   const keys = useMemo(() => [...items.map(itemKey), ...queued.map((q) => `q:${q.submission.id}`)], [items, queued]);

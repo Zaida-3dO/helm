@@ -21,7 +21,7 @@ export const CONTINUE: QuickReply = {
   id: 'continue',
   label: 'Continue',
   text: 'continue',
-  hint: "Continue: sends 'continue' so Claude picks up where it stopped",
+  hint: "Continue: sends 'continue' so the chat picks up where it stopped",
 };
 export const YES: QuickReply = { id: 'yes', label: 'Yes', text: 'yes', hint: "Yes: sends 'yes' as your answer" };
 export const NO: QuickReply = { id: 'no', label: 'No', text: 'no', hint: "No: sends 'no' as your answer" };

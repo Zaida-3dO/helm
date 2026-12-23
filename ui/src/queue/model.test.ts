@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLine, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, waitLine } from './model.ts';
+import { activeLine, activeWait, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, waitLine } from './model.ts';
 import type { BuildQueueEntry, QueueEntry, QueueSummary } from '../api/generated/index.ts';
 import { dropBefore } from '../ui/useDragReorder.ts';
 
@@ -53,6 +53,16 @@ test('the wait line names the reason, the place it waits on, the reset time, or 
 test('the working line says where the turn is running, and a profile tag stands for other people', () => {
   assert.equal(activeLine('Strata'), 'on Strata');
   assert.equal(activeLine(null), 'on Claude');
+  // The chat's own current model wins over the place its turn opened on, so a chat switched from
+  // the local model to Opus no longer reads "on Strata".
+  assert.equal(activeLine('Strata', { local: false, name: 'Opus 5.5' }), 'on Opus 5.5');
+  assert.equal(activeLine('Strata', { local: false, name: null }), 'on Claude');
+  assert.equal(activeLine(null, { local: true, name: 'Qwen 3.5' }), 'on Qwen 3.5');
+  // A chat queued behind other work at its model server says so in the chat list's own words.
+  assert.equal(activeLine('Strata', { local: true, name: 'Qwen 3.5', state: { kind: 'queued', ahead: 2 } }), 'Waiting for Qwen 3.5 (2 ahead)');
+  assert.equal(activeLine(null, { local: true, name: null, state: { kind: 'queued' } }), 'Waiting for the local model');
+  assert.equal(activeLine(null, { local: false, name: 'Opus 5.5', state: { kind: 'queued', ahead: 1 } }), 'on Opus 5.5 · Queued 1');
+  assert.deepEqual([activeWait(undefined), activeWait({ local: true, name: 'Qwen 3.5', state: { kind: 'generating', since: 1 } }), activeWait({ local: true, name: 'Qwen 3.5' })], [null, null, null]);
   // The tag only shows for a chat that is not the profile on screen; while all of them are on
   // screen the panel passes the home profile as the current one.
   assert.equal(showsProfile('b', 'a'), true);

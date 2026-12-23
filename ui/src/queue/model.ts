@@ -3,6 +3,9 @@
 // queue's parts live here too, same reason. Pure, so the table test covers it without a host.
 
 import type { BuildQueueEntry, QueueEntry, QueueSummary } from '../api/generated/index.ts';
+import type { ChatState } from '../api/types.ts';
+import { rowStateLabel } from '../sidebar/status.ts';
+import { localWaitLabel } from '../state/localModel.ts';
 
 /** Why a start waits, in one short line. Unknown reasons show as themselves. */
 export const REASON_LABEL: Record<string, string> = {
@@ -35,9 +38,31 @@ export function waitLine(entry: QueueEntry, ahead: number, untilText: string | n
   return why;
 }
 
-/** The line a working chat's row shows: which place its turn is running on. */
-export function activeLine(serverLabel: string | null): string {
-  return serverLabel ? `on ${serverLabel}` : 'on Claude';
+/** What the chat list knows of a working chat right now: the model it is on and its live state. */
+export interface ChatNow {
+  local: boolean;
+  /** The model's display name; null for a Claude chat whose name is not read yet. */
+  name: string | null;
+  state?: ChatState | null;
+}
+
+/** The wait a working chat's row shows when its turn is queued behind other work at its model
+ * server: the words the chat list's own queue mark uses. null when the chat is not queued. */
+export function activeWait(now: ChatNow | undefined): string | null {
+  const state = now?.state;
+  if (!now || state?.kind !== 'queued') return null;
+  return now.local ? localWaitLabel(state.ahead ?? 0, now.name) : (rowStateLabel(state) ?? 'Queued');
+}
+
+/** The line a working chat's row shows: the model its next step runs on, or the wait it is in.
+ * A chat's model can change while its turn is open, so the chat's own current model wins over the
+ * place its turn opened on; a chat the list does not hold falls back to that place. */
+export function activeLine(serverLabel: string | null, now?: ChatNow): string {
+  const wait = activeWait(now);
+  // A local chat's wait already names its model.
+  if (wait && now?.local) return wait;
+  const where = now ? `on ${now.name ?? 'Claude'}` : serverLabel ? `on ${serverLabel}` : 'on Claude';
+  return wait ? `${where} · ${wait}` : where;
 }
 
 /** Whether a row should carry a tag for its profile: it has one, and it is not the profile the

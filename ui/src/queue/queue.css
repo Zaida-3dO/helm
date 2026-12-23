@@ -85,6 +85,12 @@
   white-space: nowrap;
 }
 
+/* A working chat queued at its model server: the chat list's own queue mark, before the words. */
+.queue-line .queue-wait {
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+
 .queue-class {
   grid-area: class;
   color: var(--helm-muted);
