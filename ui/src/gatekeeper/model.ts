@@ -3,6 +3,7 @@
 // a model tier or an internal state back to the reader beyond what they can act on.
 
 import type { GateAsk, GateSettingsView } from './types.ts';
+import { splitRecommended } from '../transcript/interactionModel.ts';
 
 const MIN = 60_000;
 
@@ -135,9 +136,68 @@ export function canReview(ask: GateAsk): boolean {
   return false;
 }
 
-/** "Change answer" stands only on a row Helm answered for the user, before it settles. */
+/** "Change answer" stands on any row Helm answered for the user while the record is unsettled.
+ *  A review mark is a judgement on the decision, not a lock on the answer: a marked row can
+ *  still be changed. */
 export function canChangeAnswer(ask: GateAsk): boolean {
-  return ask.verdict === 'decided' && (ask.state === 'open' || ask.state === 'kept') && ask.review === 'pending';
+  return ask.verdict === 'decided' && (ask.state === 'open' || ask.state === 'kept');
+}
+
+/** The audit id a "decided for you" transcript row points at: its source key names the record
+ *  (`c:<id>`). Any other key — an older row, or a row the dev fake writes — points at nothing. */
+export function askIdOfRow(sourceKey: string | null | undefined): string | null {
+  if (!sourceKey || !sourceKey.startsWith('c:')) return null;
+  return sourceKey.slice(2) || null;
+}
+
+/** One option of a decision card, as the panel below an "Answered for you" row shows it: the
+ *  option's own text, its label without a "(Recommended)" tag, its description, and the marks
+ *  (`helm` is the one Helm chose, `yours` the one the user changed it to). */
+export interface DecisionOption {
+  option: string;
+  label: string;
+  desc?: string;
+  recommended: boolean;
+  helm: boolean;
+  yours: boolean;
+}
+
+/** The card's options for the decision panel: the options as they were asked, or the single
+ *  answer Helm picked when the record carries no card. */
+export function decisionOptions(ask: GateAsk): DecisionOption[] {
+  const options = ask.card?.options ?? (ask.choice ? [ask.choice] : []);
+  const descs = ask.card?.optionDescriptions ?? [];
+  return options.map((option, n) => {
+    const tag = splitRecommended(option);
+    return {
+      option,
+      label: tag.label,
+      desc: descs[n]?.trim() || undefined,
+      recommended: tag.recommended,
+      helm: option === ask.choice,
+      yours: ask.state === 'vetoed' && option === ask.answer,
+    };
+  });
+}
+
+/** What Send would send: the "Something else" text when there is any, else the picked option.
+ *  Null when there is nothing to send, or when it is the answer Helm already gave (the host
+ *  refuses a change that is not a change). */
+export function changeToSend(ask: GateAsk, picked: string | null, other: string): string | null {
+  const value = other.trim() || picked || '';
+  if (!value || value === ask.choice) return null;
+  return value;
+}
+
+/** The line under the options about what the record now says: what the user changed it to and
+ *  why, or that it can no longer be changed. Null while the answer still stands. */
+export function decisionStatus(ask: GateAsk): string | null {
+  if (ask.state === 'vetoed') {
+    const note = ask.answerNote?.trim();
+    return `You changed this to «${ask.answer ?? ''}»${note ? `, because ${note}` : ''}.`;
+  }
+  if (!canChangeAnswer(ask)) return 'This answer can no longer be changed.';
+  return null;
 }
 
 /** The one line of a review row: what was chosen, for what, and why. */

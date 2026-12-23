@@ -645,9 +645,13 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
           c.thread = { ...c.thread, interactions: c.thread.interactions.filter((x) => x.id !== id) };
           emitThread(c);
           emitAttention();
-          const rec = fakeGateAddDecided(c.chat.id, c.chat.title || 'Untitled', 'Which export format?', 'CSV', 'it opens straight in a spreadsheet and the import accepts it back');
+          const rec = fakeGateAddDecided(c.chat.id, c.chat.title || 'Untitled', 'Which export format?', 'CSV', 'it opens straight in a spreadsheet and the import accepts it back', {
+            options: ['CSV', 'JSON'],
+            optionDescriptions: ['Opens straight in a spreadsheet', 'Keeps the nested lists'],
+            allowOther: true,
+          });
           emit({ kind: 'gate', askId: rec.id, chatId: c.chat.id, what: 'decided' });
-          addRow(c, { role: 'context', text: `«CSV», because ${rec.reason}.`, details: { contextKind: 'gatekeeper' } });
+          addRow(c, { role: 'context', text: `«CSV», because ${rec.reason}.`, sourceKey: `c:${rec.id}`, details: { contextKind: 'gatekeeper' } });
           await streamText(c, 'Exported as CSV. If you would rather have JSON, the Needs attention list can change that answer. ', cancelled);
         } else {
           const next: Interaction =

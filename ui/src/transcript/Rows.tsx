@@ -23,7 +23,7 @@ import { Glyph } from './icons.tsx';
 import { SignInAgain } from './SignInAgain.tsx';
 import { isSignInError } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
-import { GatekeeperReviewLink } from '../gatekeeper/ReviewLink.tsx';
+import { GateReview } from '../gatekeeper/DecisionPanel.tsx';
 import { useRowMenu } from '../spanish/RowContextMenu.tsx';
 import { SpanishBody } from '../spanish/SpanishBody.tsx';
 import { stopCheckLine, stopClass, stopKindLabel } from '../gatekeeper/model.ts';
@@ -460,13 +460,17 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         <span className={`context-label${stop ? ' stop-chip' : ''}`} data-testid={stop ? 'stop-row' : undefined} data-class={stop ? stopClass(kind) : undefined}>{label}</span>
         {row.text && <span className={notice ? 'context-notice-text' : 'muted'}> · {row.text}</span>}
         {kind === 'signIn' && ctx.canSignIn !== false && <SignInAgain message="Claude Code could not refresh its sign-in for about half an hour. Sign in again; Helm carries on by itself once it works." />}
-        {/* A decision taken for you can be reviewed or reversed from Settings → Gatekeeper. */}
+        {/* A decision taken for you can be reviewed and changed from its own card, or from
+            Settings → Gatekeeper. */}
         {kind === 'gatekeeper' && (
-          <span className="muted">
-            {' ('}
-            <GatekeeperReviewLink />
-            {')'}
-          </span>
+          <GateReview
+            rowId={row.id}
+            sourceKey={row.sourceKey}
+            chatId={row.chatId}
+            remoteDevice={ctx.remoteDevice}
+            openCards={ctx.openCards}
+            setCardOpen={ctx.setCardOpen}
+          />
         )}
       </div>
     );

@@ -3,10 +3,14 @@ import { test } from 'node:test';
 import type { GateAsk } from './types.ts';
 import {
   agoText,
+  askIdOfRow,
   barNote,
   canChangeAnswer,
   canReview,
+  changeToSend,
   channelLabel,
+  decisionOptions,
+  decisionStatus,
   detailRows,
   frequencyLabel,
   gateLine,
@@ -105,10 +109,11 @@ test('the review list and card lines: wording per verdict, state, channel and ma
   assert.match(barNote({ askFrequency: 'more', bar: 0.9 }), /comes to you more often/);
 });
 
-test('what stands on a row: marks on decided and answered-asked rows only while pending; Change answer only on an unsettled decided row', () => {
+test('what stands on a row: marks on decided and answered-asked rows only while pending; Change answer on any unsettled decided row, marked or not', () => {
   for (const [a, review, change] of [
     [ask(), true, true],
-    [ask({ review: 'fine' }), false, false],
+    [ask({ review: 'fine' }), false, true], // a mark judges the decision; it never locks the answer
+    [ask({ review: 'should_have_asked' }), false, true],
     [ask({ state: 'kept' }), true, true], // a kept row still accepts a mark or a change
     [ask({ state: 'vetoed' }), false, false],
     [ask({ verdict: 'escalated', state: 'answered' }), true, false], // "didn't need me" marks an answered ask
@@ -119,6 +124,48 @@ test('what stands on a row: marks on decided and answered-asked rows only while 
     assert.equal(canReview(a), review, `canReview ${a.verdict}/${a.state}/${a.review}`);
     assert.equal(canChangeAnswer(a), change, `canChangeAnswer ${a.verdict}/${a.state}/${a.review}`);
   }
+});
+
+test('the decision card under a transcript row: the record it names, its options, what Send sends and its status line', () => {
+  for (const [key, want] of [
+    ['c:abc', 'abc'],
+    ['m:1', null], // a row that names no record
+    ['row-3', null],
+    ['c:', null],
+    [undefined, null],
+  ] as const)
+    assert.equal(askIdOfRow(key), want, `askIdOfRow ${key}`);
+
+  const card = { options: ['A', 'B (Recommended)'], optionDescriptions: ['the quick one', 'the safe one'], allowOther: true };
+  const opts = decisionOptions(ask({ choice: 'B (Recommended)', card }));
+  assert.equal(opts.length, 2);
+  assert.deepEqual(opts[0], { option: 'A', label: 'A', desc: 'the quick one', recommended: false, helm: false, yours: false });
+  assert.deepEqual(opts[1], { option: 'B (Recommended)', label: 'B', desc: 'the safe one', recommended: true, helm: true, yours: false });
+  // No card: the one answer Helm picked stands alone. No choice at all: nothing to show.
+  assert.deepEqual(decisionOptions(ask({ choice: 'CSV' })), [
+    { option: 'CSV', label: 'CSV', desc: undefined, recommended: false, helm: true, yours: false },
+  ]);
+  assert.deepEqual(decisionOptions(ask({ choice: undefined })), []);
+  // A changed answer marks the option the user picked as theirs.
+  const vetoed = decisionOptions(
+    ask({ choice: 'A', state: 'vetoed', answer: 'B', card: { options: ['A', 'B'], optionDescriptions: [], allowOther: true } }),
+  );
+  assert.deepEqual(vetoed[0], { option: 'A', label: 'A', desc: undefined, recommended: false, helm: true, yours: false });
+  assert.deepEqual(vetoed[1], { option: 'B', label: 'B', desc: undefined, recommended: false, helm: false, yours: true });
+
+  const row = ask({ choice: 'A' });
+  assert.equal(changeToSend(row, 'A', ''), null, "sending the answer Helm gave is not a change");
+  assert.equal(changeToSend(row, null, '   '), null, "nothing picked and nothing typed sends nothing");
+  assert.equal(changeToSend(row, 'B', ''), 'B', "the picked option sends");
+  assert.equal(changeToSend(row, 'B', '  my own  '), 'my own', "typed text wins over the pick, trimmed");
+
+  assert.equal(decisionStatus(ask({ state: 'vetoed', answer: 'Keep it' })), 'You changed this to «Keep it».');
+  assert.equal(
+    decisionStatus(ask({ state: 'vetoed', answer: 'Keep it', answerNote: 'the old name links from other notes' })),
+    'You changed this to «Keep it», because the old name links from other notes.',
+  );
+  assert.equal(decisionStatus(ask({ verdict: 'failed', state: 'withdrawn' })), 'This answer can no longer be changed.');
+  assert.equal(decisionStatus(ask()), null, "an answer still standing and changeable says nothing");
 });
 
 test('the History detail lists only the facts that are there, in reading order', () => {

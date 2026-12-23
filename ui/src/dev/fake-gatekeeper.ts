@@ -38,6 +38,15 @@ const rows: GateAsk[] = [
     choice: 'CSV',
     tookMs: 2100,
     askedAt: Date.now() - 2 * H,
+    // The card as it was asked, which only `gate_get` carries: the decision card under the
+    // transcript row shows its choices, descriptions and header from here.
+    card: {
+      header: 'Export',
+      message: 'The import accepts any of these back.',
+      options: ['CSV', 'JSON (Recommended)', 'Markdown'],
+      optionDescriptions: ['Opens straight in a spreadsheet', 'Keeps the nested lists', 'Reads well in any editor'],
+      allowOther: true,
+    },
   }),
   ask({
     chatId: 'notes-app',
@@ -157,9 +166,10 @@ let settings = {
 };
 
 /** A decided row from the fake turn script, so a "gate" prompt's decision shows up in the
- *  review list like a real one. */
-export function fakeGateAddDecided(chatId: string, chatTitle: string, question: string, choice: string, reason: string): GateAsk {
-  const r = ask({ chatId, chatTitle, question, verdict: 'decided', state: 'open', decidedBy: 'claude', model: settings.model, confidence: 0.85, risk: 'low', reason, choice, tookMs: 2000, askedAt: Date.now() });
+ *  review list like a real one. `card` is the question as it was asked, which `gate_get`
+ *  carries back to the decision card under the transcript row. */
+export function fakeGateAddDecided(chatId: string, chatTitle: string, question: string, choice: string, reason: string, card?: GateAsk['card']): GateAsk {
+  const r = ask({ chatId, chatTitle, question, verdict: 'decided', state: 'open', decidedBy: 'claude', model: settings.model, confidence: 0.85, risk: 'low', reason, choice, card, tookMs: 2000, askedAt: Date.now() });
   rows.unshift(r);
   return r;
 }
@@ -243,6 +253,11 @@ export function gatekeeperFakeOps(): { prefixes: string[]; handler: FakeOpHandle
         });
         return { rows: keep.slice(0, limit) };
       }
+      if (op === 'gate_get') {
+        const r = rows.find((x) => x.id === a.id);
+        if (!r) throw new Error('no such record');
+        return r;
+      }
       if (op === 'gate_review') {
         const r = rows.find((x) => x.id === a.id);
         if (!r) throw new Error('no such record');
@@ -250,16 +265,23 @@ export function gatekeeperFakeOps(): { prefixes: string[]; handler: FakeOpHandle
         if (!['fine', 'should_have_asked', 'didnt_need_me'].includes(review)) throw new Error('unknown mark');
         r.review = review;
         r.reviewNote = a.note ? String(a.note) : undefined;
+        ctx.emit({ kind: 'gate', askId: r.id, chatId: r.chatId, what: 'review' });
         return r;
       }
       if (op === 'gate_change_answer') {
         const r = rows.find((x) => x.id === a.id);
         if (!r) throw new Error('no such record');
         if (r.verdict !== 'decided' || (r.state !== 'open' && r.state !== 'kept')) throw new Error('only a decided answer can be changed');
+        const answer = String(a.answer ?? '').trim();
+        if (!answer) throw new Error('The new answer cannot be empty.');
+        // A change has to be a change: the host refuses an answer equal to the one Helm gave.
+        if (r.choice?.trim() === answer) throw new Error('That is the answer Helm already gave; pick another one.');
         r.state = 'vetoed';
-        r.answer = String(a.answer);
+        r.answer = answer;
+        r.answerNote = a.note ? String(a.note) : undefined;
         r.answeredVia = 'helm';
         r.answeredAt = Date.now();
+        ctx.emit({ kind: 'gate', askId: r.id, chatId: r.chatId, what: 'changed' });
         return r;
       }
       if (op === 'gate_settings_get') return { ...settings };

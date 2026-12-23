@@ -1,8 +1,9 @@
 // The question gate end to end in the real debug app with the fake claude
 // (fixtures/gatekeeper.json, which also scripts the gatekeeper helper's answers):
 //   - decided: a question card is answered for the user, the transcript gets an "Answered for
-//     you" row, the Needs attention dialog lists it under "Decided for you", and Change answer
-//     lands a correction in the chat;
+//     you" row whose (Review) link opens a decision card, and changing the answer on that card
+//     lands a correction in the chat; the Needs attention dialog still lists it under
+//     "Decided for you" with its own Change answer form;
 //   - escalated: the card stays with the gate's brief and counts in attention; the user answers
 //     it, and Settings → Gatekeeper → History shows both records;
 //   - hang: a helper that never answers lets the card through as a normal one once the helper's
@@ -88,19 +89,36 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       assert.equal(decided.choice, "Rename it");
       assert.equal(await needsYou(chat), false, "a decided card never counts in attention");
 
-      // Needs attention → Decided for you → Change answer.
+      // The Needs attention dialog lists it under "Decided for you"; the change happens on the
+      // transcript's own card, so the dialog is only checked and closed here.
       await page().click(tid("nav-attention"));
-      const row = page().locator(tid("gate-decided-row", `[data-ask-id="${decided.id}"]`));
-      await row.waitFor({ timeout: 20_000 });
-      await row.locator(tid("gate-change-open")).click();
-      await row.locator(tid("gate-change-input")).fill("Keep the old name");
-      await row.locator(tid("gate-change-send")).click();
-      await row.waitFor({ state: "detached", timeout: 20_000 });
+      await page().locator(tid("gate-decided-row", `[data-ask-id="${decided.id}"]`)).waitFor({ timeout: 20_000 });
       await page().keyboard.press("Escape");
+
+      // The row's (Review) link opens the decision card: what Helm chose, why, and the way to
+      // change the answer.
+      await page().locator(tid("gate-review-link")).click();
+      const card = page().locator(tid("gate-decision", `[data-ask-id="${decided.id}"][data-can-change="true"]`));
+      await card.waitFor({ timeout: 20_000 });
+      await card.locator(tid("gate-decision-option", '[data-option="Rename it"][data-chosen="helm"]')).waitFor({ timeout: 5_000 });
+      await card.locator(tid("gate-decision-option", '[data-option="Keep it"]')).waitFor({ timeout: 5_000 });
+      assert.match((await card.textContent()) ?? "", /easy to undo/, "the card shows the gate's reason");
+
+      // Pick another option, say why, and send: the record goes to vetoed and the chat is told.
+      await card.locator(tid("gate-decision-option", '[data-option="Keep it"]')).click();
+      await card.locator(tid("gate-decision-why")).fill("other notes link to the old name");
+      await card.locator(tid("gate-decision-send")).click();
       await waitText(page(), "You said: Correction from the user", 30_000);
-      await waitText(page(), "Keep the old name", 10_000);
+      await waitText(page(), "from «Rename it» to «Keep it», because other notes link to the old name", 30_000);
       const vetoed = await until("the vetoed record", async () => (await gateRows("decided")).find((r) => r.id === decided.id && r.state === "vetoed"));
-      assert.equal(vetoed.answer, "Keep the old name");
+      assert.equal(vetoed.answer, "Keep it");
+      assert.equal(vetoed.answerNote, "other notes link to the old name");
+
+      // The card now reads as changed: no longer changeable, and the new answer marked as the
+      // user's.
+      const changed = page().locator(tid("gate-decision", `[data-ask-id="${decided.id}"][data-state="vetoed"][data-can-change="false"]`));
+      await changed.waitFor({ timeout: 20_000 });
+      await changed.locator(tid("gate-decision-option", '[data-option="Keep it"][data-chosen="yours"]')).waitFor({ timeout: 5_000 });
     } finally {
       await shot(page(), OUT, "gatekeeper-decided");
     }
