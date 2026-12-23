@@ -569,6 +569,13 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
     for (const picker of ["model-picker", "permission-picker"]) {
       await page().click(tid(picker));
       await page().waitForTimeout(300);
+      if (picker === "model-picker") {
+        // The model picker's folded lines (reply length, the key list) open in place: audit them open.
+        await page().click(tid("verbosity-open"));
+        await page().waitForSelector(tid("verbosity-picker"), { timeout: 5_000 });
+        await page().click(tid("picker-keys"));
+        await page().waitForSelector(tid("picker-keys-help"), { timeout: 5_000 });
+      }
       await audit(picker, { textOnly: true });
       await page().keyboard.press("Escape");
     }
