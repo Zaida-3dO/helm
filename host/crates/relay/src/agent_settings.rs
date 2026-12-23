@@ -835,7 +835,7 @@ fn groups_from_json(v: &Value) -> Result<Vec<crate::tg_groups::TelegramGroup>, S
     })?;
     serde_json::from_value(list.clone()).map_err(|e| {
         format!(
-            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen or capture), instructions, enabled and memoryAndBoard: {e}"
+            "{GROUPS_KEY}.groups: each group has groupId, name, mode (mention, listen, capture or archive), instructions, enabled and memoryAndBoard: {e}"
         )
     })
 }
@@ -850,10 +850,10 @@ fn groups_options() -> Value {
             "groups": {"type": "array", "max": crate::tg_groups::MAX_GROUPS, "items": {
                 "groupId": {"type": "string", "rule": "the group's Telegram id: a minus sign and digits, once in the list"},
                 "name": {"type": "string", "rule": "1 to 40 characters on one line"},
-                "mode": {"type": "enum", "allowed": ["mention", "listen", "capture"], "about": "mention: answers only when someone mentions the bot or replies to it; listen: reads everything and speaks when addressed or useful; capture: reads everything, records what it should and acknowledges with a reaction."},
+                "mode": {"type": "enum", "allowed": ["mention", "listen", "capture", "archive"], "about": "mention: answers only when someone mentions the bot or replies to it; listen: reads everything and speaks when addressed or useful; capture: reads everything, records what it should and acknowledges with a reaction; archive: keeps every message in the group's chat for search, starts no turn and never says anything in the group."},
                 "instructions": {"type": "string", "rule": "at most 8000 characters", "about": "The owner's instructions for the group's chat."},
                 "enabled": {"type": "boolean", "about": "Off: the group's messages are dropped."},
-                "memoryAndBoard": {"type": "boolean", "default": false, "about": "On: a listen or capture group's chat may search and save shared memories and use the board. A mention group's chat never may."},
+                "memoryAndBoard": {"type": "boolean", "default": false, "about": "On: a listen or capture group's chat may search and save shared memories and use the board. A mention or archive group's chat never may."},
             }},
         },
     })

@@ -652,7 +652,7 @@ fn groups_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .and_then(|g| {
             serde_json::from_value(g).map_err(|_| {
                 ApiError::bad_args(
-                    "Expected groups: each with groupId, name, mode (mention, listen or capture), instructions and enabled.",
+                    "Expected groups: each with groupId, name, mode (mention, listen, capture or archive), instructions and enabled.",
                 )
             })
         })?;

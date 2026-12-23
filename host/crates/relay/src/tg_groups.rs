@@ -4,13 +4,15 @@
 //! flag that says whether the bot was mentioned. What happens next is decided here, on the PC of
 //! the person the group belongs to, from their file `relay/people/<profileId>/telegram-groups.json`
 //! (Settings → Hub → Groups). Each group has a name, its own instruction text, an on/off switch and
-//! one of three modes:
+//! one of four modes:
 //!
 //! - **mention**: only a message that mentions the bot or replies to it starts a turn. The rest
 //!   are kept in memory as context (the last [`CONTEXT_KEPT`], at most 12 hours old) and arrive
 //!   with the next mention as one block.
 //! - **listen** and **capture**: every message starts a turn, at most [`TURNS_PER_HOUR`] a group
 //!   an hour; past that, messages wait in the same context block for the next turn.
+//! - **archive**: every message is kept in the group's own chat as a plain row for search; no
+//!   turn starts, no worker runs and nothing is ever said in the group.
 //!
 //! A group that is not in the file, or is turned off, is acknowledged and dropped; its id and
 //! title are remembered (the last [`SEEN_KEPT`]) so Settings can offer to add it.
@@ -44,7 +46,7 @@ use crate::people::person_dir;
 use crate::sink::RealPort;
 use crate::telegram::{self, ActiveTag, ChatPort, TagPolicy, TELEGRAM_ORIGIN};
 use chrono::TimeZone;
-use helm_chats::submit::{host_send, HostSend};
+use helm_chats::submit::{append_exchange, host_send, Exchange, HostSend};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
@@ -112,6 +114,9 @@ pub enum GroupMode {
     Listen,
     /// Every message starts a turn; the chat records and acknowledges with reactions.
     Capture,
+    /// Every message is kept in the group's chat for search; no turn starts and nothing is ever
+    /// said in the group.
+    Archive,
 }
 
 /// One group as Settings shows and saves it.
@@ -134,9 +139,9 @@ pub struct TelegramGroup {
 }
 
 /// Whether a group's chat reaches the shared memories and the board: only a listening or
-/// capturing group whose owner turned that on.
+/// capturing group whose owner turned that on. A mention or an archive group never does.
 pub fn may_use_memory_and_board(g: &TelegramGroup) -> bool {
-    g.memory_and_board && g.mode != GroupMode::Mention
+    g.memory_and_board && !matches!(g.mode, GroupMode::Mention | GroupMode::Archive)
 }
 
 fn on() -> bool {
@@ -670,6 +675,8 @@ pub enum Take {
     Held,
     /// A turn: this text goes into the group's chat.
     Turn { group: TelegramGroup, text: String },
+    /// An archive group's message: stored in the group's chat as a plain row, with no turn.
+    Store { group: TelegramGroup, text: String },
 }
 
 /// Decide one message for the person `profile_id` (blocking: it reads their files).
@@ -696,6 +703,12 @@ pub fn take(
         }
         return Take::Drop;
     };
+    if group.mode == GroupMode::Archive {
+        // An archive group never holds context and never counts a turn: every message is stored
+        // on its own, as the header plus the quoted message, so a person can search for it later.
+        let text = compose(&group.name, msg, &[], &chrono::Local);
+        return Take::Store { group, text };
+    }
     let turns = inbox.turns(profile_id, &msg.group_id, now);
     match route(group.mode, msg.mentioned, turns) {
         Route::Context => {
@@ -791,6 +804,62 @@ pub fn place_group(
     }
 }
 
+/// Store one message of an archive group into its group's chat as a plain user row (blocking),
+/// making the chat when there is none: no turn starts, no worker runs and nothing is ever said in
+/// the group. The chat it went to. `Err` leaves the message unacknowledged. `at` is the message's
+/// own time; `now` is used when it has none.
+pub fn store_group(
+    p: &Placing<'_>,
+    group: &TelegramGroup,
+    hub_id: &str,
+    text: &str,
+    at: i64,
+    now: i64,
+) -> Result<String, String> {
+    let folder = crate::sink::plain_path(&folder(p.profile_dir, p.profile_id, &group.group_id));
+    let port = RealPort {
+        db: p.db,
+        rt: p.rt,
+        ops: p.ops,
+        handle: p.handle,
+        folder: &folder,
+        label: "Telegram group",
+        new_chat_model: p.new_chat_model.clone(),
+        new_chat_effort: p.new_chat_effort.clone(),
+        ignored: Mutex::new(None),
+        profile_id: Some(p.profile_id.to_owned()),
+        board_id: p.board_id.clone(),
+    };
+    let tag = tag_path(p.profile_dir, p.profile_id, &group.group_id);
+    let (chat, made) = group_chat(&tag, &port, &group.name, now)?;
+    if made {
+        // As for a group that talks: a kept message must not each raise a toast or an unread row.
+        // Muted, and a roll-over successor stays muted.
+        let muted = p.handle.block_on(
+            p.ops
+                .invoke("chat_mute", json!({ "chatId": chat, "muted": true })),
+        );
+        if muted.is_err() {
+            log::warn!("relay: a Telegram group's chat could not be muted");
+        }
+    }
+    let at = if at > 0 { at } else { now };
+    append_exchange(
+        p.rt,
+        Exchange {
+            chat_id: &chat,
+            submission_id: &submission_id(hub_id),
+            text,
+            origin: TELEGRAM_ORIGIN,
+            notice: None,
+            reply: "",
+            at,
+        },
+    )
+    .map_err(|e| e.message)?;
+    Ok(chat)
+}
+
 /// Whether this hub id was already stored as a turn (a resend after a lost acknowledgement).
 pub fn already_stored(db: &Database, hub_id: &str) -> bool {
     let sid = submission_id(hub_id);
@@ -837,12 +906,17 @@ pub fn mode_text(mode: GroupMode) -> &'static str {
         GroupMode::Mention => "Mode: you answer when spoken to. Each turn is a message that mentions you or replies to you: answer it in the group, briefly, as a reply to that message.",
         GroupMode::Listen => "Mode: you read everything. Most messages are people talking to each other: stay silent unless someone addresses you or you can add something clearly useful, and then keep it short.",
         GroupMode::Capture => "Mode: you record. Read every message, record what your owner's instructions ask for, and acknowledge what you recorded with a reaction rather than a message. Send a message only when someone asks you something directly.",
+        GroupMode::Archive => "Mode: archive. This chat only keeps the group's messages for search; you never speak in the group.",
     }
 }
 
 /// The host tools a group chat keeps, by mode. Helm's web search is listed for the talking modes
-/// and reaches the chat only when it is offered at all.
+/// and reaches the chat only when it is offered at all. An archive group keeps no tools at all:
+/// its chat only keeps the group's messages, and nothing is ever said in the group.
 pub fn tools_for(mode: Option<GroupMode>) -> Vec<String> {
+    if matches!(mode, Some(GroupMode::Archive)) {
+        return vec![];
+    }
     let mut t = vec![SEND_TOOL.to_owned(), REACT_TOOL.to_owned()];
     if matches!(mode, Some(GroupMode::Mention | GroupMode::Listen)) {
         t.push(WEB_SEARCH.to_owned());
@@ -1301,6 +1375,7 @@ mod tests {
         let cases: Vec<(Vec<TelegramGroup>, Option<&str>)> = vec![
             (vec![], None),
             (vec![ok.clone()], None),
+            (vec![group("-400", GroupMode::Archive)], None),
             (many[..20].to_vec(), None),
             (many.clone(), Some("At most 20")),
             (
@@ -1331,11 +1406,15 @@ mod tests {
                 (got, want) => panic!("{got:?}, wanted {want:?}"),
             }
         }
-        // A mode the app does not know is refused when the list is read.
+        // A mode the app does not know is refused when the list is read; the archive mode is known.
         assert!(serde_json::from_value::<TelegramGroup>(
             json!({"groupId": "-1", "name": "T", "mode": "shout"})
         )
         .is_err());
+        assert!(serde_json::from_value::<TelegramGroup>(
+            json!({"groupId": "-1", "name": "T", "mode": "archive"})
+        )
+        .is_ok());
     }
 
     /// What a turn reads: the held context first, then the header, the reply and the message;
@@ -1516,6 +1595,34 @@ mod tests {
             assert!(text.contains("one too many") && text.ends_with("later"));
         }
 
+        // Archive: every message is stored, never held and never a turn; the text is the header
+        // and the quoted message, so a person can search it by sender, date and words.
+        {
+            let inbox = Inbox::default();
+            save_groups(
+                &groups_path(p, pid),
+                &[group("-100200", GroupMode::Archive)],
+            )
+            .unwrap();
+            let stored = take(
+                &inbox,
+                p,
+                pid,
+                &msg("z", 7, "the report is ready", false),
+                T0,
+            );
+            let text = match stored {
+                Take::Store { text, .. } => text,
+                other => panic!("not stored: {other:?}"),
+            };
+            assert!(text.ends_with("> the report is ready"), "{text}");
+            assert!(
+                inbox.context(pid, "-100200", T0).is_empty(),
+                "nothing is held for an archive group"
+            );
+            assert_eq!(inbox.turns(pid, "-100200", T0), 0, "no turn is counted");
+        }
+
         // Turned off, or another group: dropped and seen; the seen list keeps one row per group,
         // newest first.
         let mut off = group("-100200", GroupMode::Listen);
@@ -1636,9 +1743,12 @@ mod tests {
         // A mention group may not have the memories and the board, whatever its switch says.
         let mut mention = group("-400", GroupMode::Mention);
         mention.memory_and_board = true;
+        // An archive group keeps no tools, whatever its switch says.
+        let mut arch = group("-500", GroupMode::Archive);
+        arch.memory_and_board = true;
         save_groups(
             &groups_path(&p, "p1"),
-            &[listen, group("-300", GroupMode::Capture), mention],
+            &[listen, group("-300", GroupMode::Capture), mention, arch],
         )
         .unwrap();
         let at = |pid: &str, gid: &str| folder(&p, pid, gid).to_string_lossy().into_owned();
@@ -1659,6 +1769,11 @@ mod tests {
         for prompt in [&c.system_prompt, &m.system_prompt] {
             assert!(!prompt.contains(MEMORY_AND_BOARD_TEXT), "{prompt}");
         }
+        // An archive group's chat keeps no tools at all, and its prompt says it never speaks.
+        let a = launch(at("p1", "-500")).expect("lean");
+        assert!(a.host_tools.is_empty(), "an archive group keeps no tools");
+        assert!(a.system_prompt.contains(mode_text(GroupMode::Archive)));
+        assert!(!a.system_prompt.contains(MEMORY_AND_BOARD_TEXT));
         // A group no longer set up, a malformed folder, or the area itself: still lean and kept
         // to the two tools, with the built-in text alone.
         for cwd in [

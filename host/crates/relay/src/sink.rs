@@ -2579,6 +2579,30 @@ impl TelegramSink for ChatSink {
                     }
                     return Ok(());
                 }
+                crate::tg_groups::Take::Store { group, text } => {
+                    // An archive group: the message is stored as a plain row, with no turn and no
+                    // worker, and nothing is ever said in the group.
+                    let (c2, dir, hub_id) = (c.clone(), self.profile_dir.clone(), msg.id.clone());
+                    let g2 = group;
+                    let at = msg.sent_at;
+                    tokio::task::spawn_blocking(move || {
+                        let p = crate::tg_groups::Placing {
+                            db: &c2.db,
+                            rt: &c2.rt,
+                            ops: &*c2.ops,
+                            handle: &c2.handle,
+                            profile_dir: &dir,
+                            profile_id: &c2.profile_id,
+                            new_chat_model: c2.new_chat_model.clone(),
+                            new_chat_effort: c2.new_chat_effort.clone(),
+                            board_id: c2.board_id.clone(),
+                        };
+                        crate::tg_groups::store_group(&p, &g2, &hub_id, &text, at, now)
+                    })
+                    .await
+                    .map_err(|_| "The delivery did not finish.".to_owned())??;
+                    return Ok(());
+                }
             };
             let (c2, dir, hub_id) = (c.clone(), self.profile_dir.clone(), msg.id.clone());
             let g2 = group.clone();

@@ -5503,7 +5503,11 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
     };
     tg_groups::save_groups(
         &tg_groups::groups_path(&prof, &pid),
-        &[g("-100", GroupMode::Mention), g("-200", GroupMode::Listen)],
+        &[
+            g("-100", GroupMode::Mention),
+            g("-200", GroupMode::Listen),
+            g("-400", GroupMode::Archive),
+        ],
     )
     .unwrap();
     let chats_in = |gid: &str| -> Vec<(String, String)> {
@@ -5557,6 +5561,52 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
     assert_eq!(chats.len(), 1);
     assert_eq!(subs(&e.db, &chats[0].0).len(), 2);
 
+    // An archive group: every message is kept in its chat as a user row; no turn starts and a
+    // resend stores nothing new. The stored words are found by a full-text query, the way a
+    // person's chat search finds them.
+    sink.deliver_group(group_msg("g1", "-400", 1, "the report is ready", false))
+        .await
+        .unwrap();
+    sink.deliver_group(group_msg(
+        "g2",
+        "-400",
+        2,
+        "pineapple is on the list",
+        false,
+    ))
+    .await
+    .unwrap();
+    sink.deliver_group(group_msg(
+        "g2",
+        "-400",
+        2,
+        "pineapple is on the list",
+        false,
+    ))
+    .await
+    .unwrap();
+    let chats4 = chats_in("-400");
+    assert_eq!(chats4.len(), 1, "one chat for the archive group");
+    let (chat4, title4) = chats4[0].clone();
+    assert_eq!(title4, "Team · Telegram group");
+    let s4 = subs(&e.db, &chat4);
+    assert_eq!(s4.len(), 2, "two messages, and the resend stored once");
+    assert!(
+        s4.iter().all(|s| s.3 == "complete"),
+        "no turn was left dispatching: {s4:?}"
+    );
+    assert!(
+        s4.iter().all(|s| s.1 == "telegram"),
+        "stored as telegram rows"
+    );
+    let hits =
+        e.db.snapshot(|tx| helm_chats::search_source::matching(tx, "pineapple", 10, false))
+            .unwrap();
+    assert!(
+        hits.iter().any(|h| h.chat_id == chat4 && h.role == "user"),
+        "the stored words are searchable: {hits:?}"
+    );
+
     // Not set up here: acknowledged, no chat, and offered in Settings.
     sink.deliver_group(group_msg("f", "-300", 1, "hello?", true))
         .await
@@ -5570,7 +5620,7 @@ async fn group_messages_reach_one_chat_per_group_through_the_sink() {
             .collect::<Vec<_>>(),
         ["-300"]
     );
-    assert_eq!(view.chats.len(), 2);
+    assert_eq!(view.chats.len(), 3);
     // Each group's chat was muted once, when it was made, so its turns raise no toasts.
     let mut muted: Vec<Value> = e
         .ops

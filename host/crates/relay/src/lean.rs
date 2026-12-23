@@ -518,7 +518,7 @@ mod tests {
         assert!(alone.any(), "a group chat narrows its own list");
 
         // With the memory and board servers set up: only a listening or capturing group whose
-        // switch is on reaches them, and a mention group never does.
+        // switch is on reaches them, and a mention or archive group never does.
         use helm_mcp::types::{Transport, TransportKind};
         let server = |id: &str, preset: Option<&str>, port: u16| McpServer {
             id: id.into(),
@@ -560,7 +560,7 @@ mod tests {
             )
             .unwrap();
         };
-        use crate::tg_groups::GroupMode::{Capture, Listen, Mention};
+        use crate::tg_groups::GroupMode::{Archive, Capture, Listen, Mention};
         let both = vec!["helm_hub".to_owned(), "agent_standup".to_owned()];
         for (mode, on, want) in [
             (Mention, true, vec![]),
@@ -568,6 +568,8 @@ mod tests {
             (Listen, false, vec![]),
             (Listen, true, both.clone()),
             (Capture, true, both.clone()),
+            (Archive, true, vec![]),
+            (Archive, false, vec![]),
         ] {
             set(mode, on);
             assert_eq!(servers.allowed(&group_chat), Some(want), "{mode:?} {on}");
