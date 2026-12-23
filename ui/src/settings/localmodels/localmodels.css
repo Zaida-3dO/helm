@@ -184,3 +184,16 @@
   padding-left: 98px;
   font-size: calc(11 * var(--ui-unit));
 }
+/* A number box with its unit beside it. */
+.lm-with-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lm-unit {
+  color: var(--muted);
+}
+/* Save's refusal sits right under the button row. */
+.lm-save-error {
+  text-align: right;
+}

@@ -16,6 +16,13 @@
 //! entirely, and Helm never reads or logs a word of its output: stdin, stdout and stderr all go
 //! nowhere.
 //!
+//! **Strata never starts into a download.** A Strata launch fetches whatever its preset names and
+//! is not on disk (the model files, the engine), and it answers its own "download this?" question
+//! "yes" when no person is at a terminal. So before every Strata start Helm runs Strata's own dry
+//! run for the same preset (`launch --preset <p> --plan --output json`, which changes nothing) and
+//! starts only when that plan downloads nothing and finds the engine installed. A plan that says
+//! otherwise, or that cannot be read, refuses the start with a sentence ([`judge_plan`]).
+//!
 //! The service only starts a Strata its own checks found unreachable, at most one start at a
 //! time. It stops one only when the user (or a game on their list) unloads local models: the
 //! install's own `launch --stop`, which closes every server it launched. Neither is ever done when
@@ -39,6 +46,10 @@ pub struct Started {
 /// What the service asks when a server it needs is not answering. An `Ok` means the launch was
 /// started; the caller then waits for the server to answer its health check.
 pub trait ServerStarter: Send + Sync {
+    /// The check before a start, run before anything is launched: for a Strata, its dry run for
+    /// the same preset must plan no download and find its engine. `Err` is the sentence that says
+    /// why the server was not started. Other kinds have nothing to check.
+    fn preflight(&self, server: &Server) -> Result<(), String>;
     /// Start the server, by its kind. `key` is the server's key, which a llama.cpp server is
     /// given in its environment; a Strata keeps its own.
     fn start(&self, server: &Server, key: Option<&str>) -> Result<Started, String>;
@@ -128,6 +139,79 @@ pub fn launch_plan(python: &Path, folder: &Path, preset: &str) -> (PathBuf, Vec<
     (python.to_path_buf(), args)
 }
 
+/// Strata's dry run for the same launch: the same preset with `--plan --output json`. Strata
+/// prints the plan as one JSON object and exits having changed nothing: no download, no start.
+pub fn dry_run_plan(python: &Path, folder: &Path, preset: &str) -> (PathBuf, Vec<String>) {
+    let script = folder.join("strata.py");
+    let args = vec![
+        script.to_string_lossy().into_owned(),
+        "launch".into(),
+        "--preset".into(),
+        preset.to_owned(),
+        "--plan".into(),
+        "--output".into(),
+        "json".into(),
+    ];
+    (python.to_path_buf(), args)
+}
+
+/// How long Strata's dry run may take before it is killed and the start refused.
+pub const PLAN_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The most of the dry run's output Helm reads.
+const PLAN_CAP: u64 = 1024 * 1024;
+
+/// What Strata's dry run says about starting `preset`: `Ok` only when the plan downloads nothing
+/// and the engine is installed and usable. Anything else, including output that is not a plan,
+/// is the sentence that refuses the start.
+pub fn judge_plan(output: &str, preset: &str) -> Result<(), String> {
+    let unreadable = || {
+        format!(
+            "Strata was not started: its check of the preset {preset} could not be read, so Helm \
+             could not tell whether starting it would download a model first."
+        )
+    };
+    // The plan is one JSON object, normally the only line; take the last line that is one.
+    let doc = std::iter::once(output.trim())
+        .chain(output.lines().rev().map(str::trim))
+        .filter(|l| l.starts_with('{'))
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .ok_or_else(unreadable)?;
+    if doc.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(
+            match doc
+                .pointer("/error/message")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(m) => {
+                    format!("Strata was not started: its check of the preset {preset} said: {m}")
+                }
+                None => unreadable(),
+            },
+        );
+    }
+    let download = doc.pointer("/plan/download").ok_or_else(unreadable)?;
+    let gb = download
+        .get("gb")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(unreadable)?;
+    if gb > 0.0 {
+        return Err(format!(
+            "Strata was not started: its preset {preset} would first download about {gb:.1} GB. \
+             Helm never starts a download. Set a preset whose model is already on this computer \
+             in Settings > Local models."
+        ));
+    }
+    let flag = |k: &str| download.get(k).and_then(serde_json::Value::as_bool);
+    if flag("engine_missing") != Some(false) || flag("engine_usable") == Some(false) {
+        return Err(format!(
+            "Strata was not started: with the preset {preset} it would first download its engine \
+             (none it can use is installed). Helm never starts a download."
+        ));
+    }
+    Ok(())
+}
+
 /// The stop: the folder's `strata.py`, `launch --stop`, which asks nothing.
 pub fn stop_plan(python: &Path, folder: &Path) -> (PathBuf, Vec<String>) {
     let script = folder.join("strata.py");
@@ -142,6 +226,43 @@ pub fn stop_plan(python: &Path, folder: &Path) -> (PathBuf, Vec<String>) {
 pub struct ProcessStarter;
 
 impl ProcessStarter {
+    /// Run Strata's dry run for `server`'s preset and judge it. Its output is read (and only
+    /// read); nothing of it is logged.
+    fn strata_dry_run(server: &Server) -> Result<(), String> {
+        use std::io::Read;
+        let folder = folder_for(server)
+            .ok_or("the Strata folder is not set and the standard one cannot be found")?;
+        let python = python_in(&folder)
+            .ok_or_else(|| format!("no Strata install was found in {}", folder.display()))?;
+        let preset = preset_for(server);
+        let (program, args) = dry_run_plan(&python, &folder, preset);
+        let mut child = crate::task::quiet(&program)
+            .args(args)
+            .current_dir(&folder)
+            .env("PYTHONUTF8", "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Strata's check before starting could not be run: {e}"))?;
+        // Read on a thread of its own, so a full pipe never stalls the wait below; a kill closes
+        // the pipe and ends the read.
+        let out = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(o) = out {
+                let _ = o.take(PLAN_CAP).read_to_string(&mut text);
+            }
+            text
+        });
+        let waited = crate::task::wait_or_kill(child, PLAN_LIMIT);
+        let text = reader.join().unwrap_or_default();
+        if let Err(e) = waited {
+            return Err(format!(
+                "Strata was not started: its check of the preset {preset} failed ({e})."
+            ));
+        }
+        judge_plan(&text, preset)
+    }
+
     fn start_llama(server: &Server, key: Option<&str>) -> Result<Started, String> {
         let plan = crate::llama::launch_plan(server, key)?;
         if !plan.program.is_file() {
@@ -180,6 +301,13 @@ impl ProcessStarter {
 }
 
 impl ServerStarter for ProcessStarter {
+    fn preflight(&self, server: &Server) -> Result<(), String> {
+        match server.kind {
+            LocalServerKind::Strata => Self::strata_dry_run(server),
+            LocalServerKind::Llamacpp | LocalServerKind::Ollama => Ok(()),
+        }
+    }
+
     fn start(&self, server: &Server, key: Option<&str>) -> Result<Started, String> {
         match server.kind {
             LocalServerKind::Llamacpp => return Self::start_llama(server, key),
@@ -338,5 +466,90 @@ mod tests {
             program.to_string_lossy().ends_with("python.exe"),
             "the real interpreter, started directly"
         );
+        // The dry run is the same preset through the same interpreter, asking for the plan only.
+        let (program, args) = dry_run_plan(&python, folder, "Solo");
+        assert_eq!(program, python);
+        assert_eq!(
+            args,
+            [
+                folder.join("strata.py").to_string_lossy(),
+                "launch".into(),
+                "--preset".into(),
+                "Solo".into(),
+                "--plan".into(),
+                "--output".into(),
+                "json".into(),
+            ]
+        );
+        assert!(
+            !args.iter().any(|a| a == "--yes"),
+            "the dry run agrees to nothing"
+        );
+    }
+
+    #[test]
+    fn strata_starts_only_when_its_dry_run_plans_no_download() {
+        let plan = |download: &str| {
+            format!(
+                r#"{{"schema_version": 1, "ok": true, "plan": {{"model": {{}}, "download": {download}}}}}"#
+            )
+        };
+        let ready = r#"{"gb": 0.0, "parts": [], "engine_missing": false, "engine_usable": true}"#;
+        // (why, what the dry run printed, whether the start goes ahead, a word the refusal holds)
+        let rows: Vec<(&str, String, bool, &str)> = vec![
+            ("nothing to download, engine here", plan(ready), true, ""),
+            (
+                "a warning line before the plan",
+                format!("a note\n{}", plan(ready)),
+                true,
+                "",
+            ),
+            (
+                "the model would be downloaded",
+                plan(r#"{"gb": 78.4, "parts": [{"kind": "weights", "gb": 78.4}], "engine_missing": false, "engine_usable": true}"#),
+                false,
+                "78.4 GB",
+            ),
+            (
+                "the engine is missing",
+                plan(r#"{"gb": 0.0, "engine_missing": true, "engine_usable": false}"#),
+                false,
+                "engine",
+            ),
+            (
+                "an installed engine that fails its check",
+                plan(r#"{"gb": 0.0, "engine_missing": false, "engine_usable": false}"#),
+                false,
+                "engine",
+            ),
+            (
+                "the download could not be counted",
+                plan(r#"{"gb": null, "engine_missing": null}"#),
+                false,
+                "could not be read",
+            ),
+            (
+                "no download part at all",
+                r#"{"schema_version": 1, "ok": true, "plan": {}}"#.into(),
+                false,
+                "could not be read",
+            ),
+            (
+                "Strata refused the preset",
+                r#"{"schema_version": 1, "ok": false, "error": {"code": 2, "message": "There is no preset called Solo."}}"#.into(),
+                false,
+                "There is no preset called Solo.",
+            ),
+            ("no output", String::new(), false, "could not be read"),
+            ("not a plan", "Traceback (most recent call last):".into(), false, "could not be read"),
+        ];
+        for (why, out, ok, word) in rows {
+            let got = judge_plan(&out, "Solo");
+            assert_eq!(got.is_ok(), ok, "{why}: {got:?}");
+            if let Err(e) = got {
+                assert!(e.contains(word), "{why}: {e}");
+                assert!(e.starts_with("Strata was not started"), "{why}: {e}");
+            }
+        }
     }
 }

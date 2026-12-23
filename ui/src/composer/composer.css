@@ -322,6 +322,12 @@
   color: var(--muted);
   cursor: var(--cursor-default);
 }
+/* In the composer's toolbar the roll-over offer keeps to one line, so the model's name beside it
+   keeps its room. */
+.composer-dock .model-picker-link {
+  white-space: nowrap;
+  flex: none;
+}
 .model-picker-verbosity {
   display: flex;
   align-items: center;
@@ -338,6 +344,11 @@
 }
 .model-picker-note .model-picker-pictures {
   color: inherit;
+}
+/* It opens Settings: the accent on hover and focus says so. */
+.model-picker-note .model-picker-pictures:hover,
+.model-picker-note .model-picker-pictures:focus-visible {
+  color: var(--accent);
 }
 .model-picker-default {
   display: flex;

@@ -625,3 +625,10 @@
   flex: 1;
   min-width: 0;
 }
+/* While a turn runs: why the buttons beside it wait, set apart from the sentence. */
+.chat-view .context-bar > .context-bar-wait {
+  flex: none;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--text, inherit);
+}

@@ -1049,7 +1049,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={chat.id}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (busy ? 'Steer the running task…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (busy ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
           editable={!chat.archived}
           onChange={onChange}
           onKey={onKey}

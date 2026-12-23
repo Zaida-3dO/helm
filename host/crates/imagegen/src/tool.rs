@@ -5,7 +5,8 @@
 //!
 //! 1. switched off: refuse, naming the setting to switch it on;
 //! 2. one request at a time: a second waits for the first;
-//! 3. a game holds the graphics card (`local_lock_state`): refuse;
+//! 3. a game holds the graphics card, or a local model is loading onto it (`local_lock_state`):
+//!    refuse;
 //! 4. ComfyUI does not answer at its address: refuse (Helm does not start it);
 //! 5. not enough graphics memory free to ComfyUI: refuse with the figures, posting nothing and
 //!    unloading nothing;
@@ -124,7 +125,7 @@ pub(crate) fn arguments(a: &Value) -> Result<Args, ToolError> {
     let side = |k: &str| -> Result<u32, ToolError> {
         let n = whole(obj, k, u64::from(MIN_SIDE), u64::from(MAX_SIDE))?
             .unwrap_or(u64::from(DEFAULT_SIDE)) as u32;
-        if n % 16 != 0 {
+        if !n.is_multiple_of(16) {
             return Err(refused(format!(
                 "{k} must be a multiple of 16 (such as 768, 1024 or 1344)."
             )));
@@ -371,7 +372,7 @@ impl Job {
                 // A job that is in neither the queue nor the history was dropped (ComfyUI was
                 // restarted, or someone cleared its queue). The history is read once more first,
                 // since the job may have finished between the two looks.
-                if empty % QUEUE_CHECK_EVERY == 0
+                if empty.is_multiple_of(QUEUE_CHECK_EVERY)
                     && !self.queued(id)?
                     && self.history(id)?.is_none()
                 {
@@ -535,6 +536,13 @@ impl ImageGen {
         if lock["state"].as_str() == Some("game") {
             return Err(refused(
                 "A game has the graphics card; try again after it closes.",
+            ));
+        }
+        // A local model being started or loaded for a turn may not hold its memory yet, so the
+        // card would look free and both would load onto it.
+        if lock["loading"].as_bool() == Some(true) {
+            return Err(refused(
+                "A local model is loading onto the graphics card; try again in a minute.",
             ));
         }
         let first = args.seed.unwrap_or_else(random_seed);

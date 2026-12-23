@@ -5,7 +5,8 @@
 //! process id and ends it **only** when both the program path and the creation time still match:
 //! a process id the system has since handed to another program is never touched. A process that
 //! is gone, or that no longer matches, only loses its row. Nothing is ever ended by its program
-//! name, and a server Helm did not start (no row) is never stopped.
+//! name, and a server Helm did not start (no row) is never stopped. On Linux the process is pinned
+//! by a process descriptor before the check, and the end is sent through it.
 
 use rusqlite::{OptionalExtension, Transaction};
 use std::time::Duration;
@@ -215,19 +216,43 @@ mod imp {
     }
 
     pub fn stop(rec: &Launched, wait: Duration) -> Result<Ended, String> {
+        // On Linux the process is pinned before it is checked: the end is then sent through the
+        // pin, which reaches that process only, even if its id is handed to another program
+        // between the check and the end.
+        #[cfg(target_os = "linux")]
+        let pin = pin::Pin::open(rec.pid);
+        #[cfg(target_os = "linux")]
+        {
+            if matches!(pin, pin::Opened::Gone) {
+                return Ok(Ended::NotRunning);
+            }
+        }
         match probe(rec.pid) {
             Some((path, created)) if created == rec.created && path == rec.program => {}
             _ => return Ok(Ended::NotRunning),
         }
-        let sent = std::process::Command::new("kill")
-            .args(["-TERM", &rec.pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map_err(|e| format!("it could not be told to end: {e}"))?;
-        if !sent.success() {
-            return Err("it could not be told to end".into());
+        #[cfg(target_os = "linux")]
+        let pinned = match &pin {
+            pin::Opened::Pinned(p) => {
+                p.term()?;
+                true
+            }
+            _ => false,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let pinned = false;
+        if !pinned {
+            // No pin to send through (an older Linux, or another Unix): the end goes by id.
+            let sent = std::process::Command::new("kill")
+                .args(["-TERM", &rec.pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!("it could not be told to end: {e}"))?;
+            if !sent.success() {
+                return Err("it could not be told to end".into());
+            }
         }
         let until = std::time::Instant::now() + wait;
         while std::time::Instant::now() < until {
@@ -240,6 +265,63 @@ mod imp {
             "it was told to end but was still running after {} seconds",
             wait.as_secs()
         ))
+    }
+}
+
+/// A Linux process pinned by a process descriptor (`pidfd_open`), so a signal sent through it
+/// reaches that process and no other.
+#[cfg(target_os = "linux")]
+mod pin {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+
+    pub enum Opened {
+        Pinned(Pin),
+        /// No process has that id.
+        Gone,
+        /// The system cannot pin processes (a kernel older than 5.3).
+        Unsupported,
+    }
+
+    pub struct Pin(OwnedFd);
+
+    impl Pin {
+        pub fn open(pid: u32) -> Opened {
+            let Ok(pid) = libc::pid_t::try_from(pid) else {
+                return Opened::Gone;
+            };
+            // SAFETY: pidfd_open takes a process id and flags, and returns a new descriptor or -1.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if fd < 0 {
+                return match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ESRCH) => Opened::Gone,
+                    _ => Opened::Unsupported,
+                };
+            }
+            // SAFETY: the descriptor was just opened, and is owned here alone.
+            Opened::Pinned(Pin(unsafe { OwnedFd::from_raw_fd(fd as RawFd) }))
+        }
+
+        /// Ask the pinned process to end. One that has already ended is not an error.
+        pub fn term(&self) -> Result<(), String> {
+            // SAFETY: a valid process descriptor, a signal number, no extra signal data, no flags.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    self.0.as_raw_fd(),
+                    libc::SIGTERM,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                )
+            };
+            if rc == 0 {
+                return Ok(());
+            }
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            Err(format!("it could not be told to end: {e}"))
+        }
     }
 }
 

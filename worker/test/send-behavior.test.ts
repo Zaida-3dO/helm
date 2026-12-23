@@ -10,7 +10,7 @@ import { describe, test } from "node:test";
 import type { Json } from "../../fakes/host/fake-host.ts";
 import { DISALLOWED_TOOLS } from "../src/drivers/claude/args.ts";
 import { PROMPT_RULE } from "../src/drivers/claude/longcmd.ts";
-import { prompt, startWithFixture, uuid, waitReceived, type Started } from "./helpers.ts";
+import { appendedPrompt, prompt, startWithFixture, uuid, waitReceived, type Started } from "./helpers.ts";
 
 const ctl = (subtype: string) => (r: Json) => r.type === "control_request" && (r.request as Json)?.subtype === subtype;
 const hookAnswers = (s: Started) =>
@@ -185,7 +185,7 @@ describe("long-command rule", () => {
       const init = s.received().find(ctl("initialize"))!;
       assert.deepEqual((init.request as Json).hooks, { PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-long-commands"] }] });
       const argv = s.fakeStart()?.argv as string[];
-      const append = argv[argv.indexOf("--append-system-prompt") + 1];
+      const append = appendedPrompt(argv);
       assert.equal(append, `Base instructions.\n\n${PROMPT_RULE}`);
       await prompt(s.host, "run the tests in the foreground");
       const settled = await s.host.waitForType("agent_settled", 8000, 0);
@@ -244,7 +244,7 @@ describe("long-command rule", () => {
       await s.host.ready();
       const init = s.received().find(ctl("initialize"))!;
       assert.deepEqual((init.request as Json).hooks, { PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-long-commands"] }] });
-      assert.equal((s.fakeStart()?.argv as string[]).includes("--append-system-prompt"), false);
+      assert.ok(!appendedPrompt(s.fakeStart()?.argv as string[]).includes(PROMPT_RULE), "no prompt rule");
       await prompt(s.host, "run the tests");
       await s.host.waitForType("agent_settled", 5000, 0);
       assert.equal(s.host.ofType("long_command").length, 0);

@@ -153,37 +153,73 @@ export function savePayload(drafts: readonly ServerDraft[]): {
   });
 }
 
+/** Launch options Helm sets itself (the model, address and key) or that would make the server fetch
+ * a model: the host refuses them on save, and the card names them before Save. */
+const REFUSED_OPTIONS = ['-m', '-md', '-mu', '-mmu', '-dr', '--host', '--port', '--api-key', '--api-key-file', '--docker-repo', '--mmproj-url'];
+const REFUSED_OPTION_PREFIXES = ['-hf', '--hf', '--model', '--spec-draft-model', '--spec-draft-hf'];
+
+/** The first launch option (or leading NAME=value word) the host would refuse, or null. */
+export function refusedLaunchOption(args: string): string | null {
+  const words = args.trim().split(/\s+/).filter(Boolean).map((w) => w.replace(/^["']|["']$/g, ''));
+  let i = 0;
+  for (; i < words.length; i++) {
+    const m = /^([A-Z_][A-Z0-9_]*)=/.exec(words[i]!);
+    if (!m) break;
+    const name = m[1]!;
+    const arg = name.startsWith('LLAMA_ARG_') ? name.slice('LLAMA_ARG_'.length) : null;
+    if (name === 'LLAMA_API_KEY' || name === 'HF_TOKEN' || name.startsWith('HF_')) return name;
+    if (arg !== null && (arg.includes('API_KEY') || arg.split('_').some((p) => ['MODEL', 'MODELS', 'HOST', 'PORT', 'HF', 'URL', 'DOCKER'].includes(p)))) return name;
+  }
+  for (; i < words.length; i++) {
+    const flag = words[i]!.split('=')[0]!;
+    if (REFUSED_OPTIONS.includes(flag) || REFUSED_OPTION_PREFIXES.some((p) => flag.startsWith(p))) return flag;
+  }
+  return null;
+}
+
 /** A full path on this computer: a drive path (C:\... or C:/...), or a path from / on Linux. */
 const fullPath = (p: string) => /^[a-z]:[\\/]/i.test(p) || p.startsWith('/');
 
+/** The field a draft's problem is about, so the card can say it under that field. */
+export type DraftField = 'name' | 'baseUrl' | 'program' | 'modelFile' | 'draftFile' | 'args' | 'needGb';
+
 /**
- * A problem with a draft that can be seen without asking the host: no name, or an address that is
- * not plain http to this machine. The host refuses the same on save; this only saves a round trip.
+ * A problem with a draft that can be seen without asking the host, and the field it is about: no
+ * name, an address that is not plain http to this machine, or a llama.cpp field the host would
+ * refuse. The host refuses the same on save; this only saves a round trip.
  */
-export function draftProblem(d: ServerDraft): string | null {
-  if (!d.name.trim()) return 'Give the server a name.';
+export function draftIssue(d: ServerDraft): { field: DraftField; text: string } | null {
+  const at = (field: DraftField, text: string) => ({ field, text });
+  if (!d.name.trim()) return at('name', 'Give the server a name.');
   const url = d.baseUrl.trim();
-  if (!url) return 'Give the address, for example http://127.0.0.1:8080.';
+  if (!url) return at('baseUrl', 'Give the address, for example http://127.0.0.1:8080.');
   let u: URL;
   try {
     u = new URL(url);
   } catch {
-    return 'That address is not a valid URL.';
+    return at('baseUrl', 'That address is not a valid URL.');
   }
   const here = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
-  if (u.protocol !== 'http:' || !here) return 'A local model server must be on this machine and use plain http (127.0.0.1, localhost or ::1).';
+  if (u.protocol !== 'http:' || !here) return at('baseUrl', 'A local model server must be on this machine and use plain http (127.0.0.1, localhost or ::1).');
   if (d.kind === 'llamacpp') {
     const program = d.program.trim();
     const model = d.modelFile.trim();
     const draft = d.draftFile.trim();
-    if (program && (!fullPath(program) || /\.(cmd|bat|ps1|vbs|js|sh)$/i.test(program))) return 'The program must be the full path of the server program, such as C:\\llama.cpp\\llama-server.exe (not a .cmd, .bat or script).';
-    if (program && !model) return 'Give the model file too: Helm starts the server with it.';
-    if (model && (!fullPath(model) || !/\.gguf$/i.test(model))) return 'The model file must be the full path of a .gguf file.';
-    if (draft && (!fullPath(draft) || !/\.gguf$/i.test(draft))) return 'The draft model file must be the full path of a .gguf file.';
-    if (d.args.length > 1000) return 'The launch options can be at most 1000 characters.';
-    if (d.needGb != null && (d.needGb < 1 || d.needGb > 256)) return 'The memory it needs must be from 1 to 256 GB.';
+    if (program && (!fullPath(program) || /\.(cmd|bat|ps1|vbs|js|sh)$/i.test(program))) return at('program', 'The program must be the full path of the server program, such as C:\\llama.cpp\\llama-server.exe (not a .cmd, .bat or script).');
+    if (program && !model) return at('modelFile', 'Give the model file too: Helm starts the server with it.');
+    if (model && (!fullPath(model) || !/\.gguf$/i.test(model))) return at('modelFile', 'The model file must be the full path of a .gguf file.');
+    if (draft && (!fullPath(draft) || !/\.gguf$/i.test(draft))) return at('draftFile', 'The draft model file must be the full path of a .gguf file.');
+    if (d.args.length > 1000) return at('args', 'The launch options can be at most 1000 characters.');
+    const refused = refusedLaunchOption(d.args);
+    if (refused) return at('args', `The launch options can't hold ${refused}: Helm sets the model, address and key from their own fields, and never lets a server download a model.`);
+    if (d.needGb != null && (d.needGb < 1 || d.needGb > 256)) return at('needGb', 'The memory it needs must be from 1 to 256 GB.');
   }
   return null;
+}
+
+/** [`draftIssue`]'s sentence alone. */
+export function draftProblem(d: ServerDraft): string | null {
+  return draftIssue(d)?.text ?? null;
 }
 
 /** What the card says about whether the server answered. */

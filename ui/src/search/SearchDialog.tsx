@@ -157,7 +157,7 @@ function SearchBody({ close }: { close: () => void }) {
   // A source that could not be searched says so in the list below; the empty message is about the rest.
   const nothing = typed && state.status === 'done' && rows.length === 0;
   return (
-    <Dialog title="Search chats" wide onClose={close} testId="search-dialog">
+    <Dialog title="Search" wide onClose={close} testId="search-dialog">
       <div className="search-box">
         <div className="search-field">
           <span className="search-field-icon" aria-hidden="true">

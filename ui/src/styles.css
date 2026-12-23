@@ -1537,6 +1537,17 @@ dd {
   opacity: 0.5;
   cursor: default;
 }
+/* A radio in settings (one choice of several): the same light box, round, with an accent dot, so
+   it never reads as a checkbox. */
+.settings-body .ui-check input[type='radio'] {
+  border-radius: 50%;
+}
+.settings-body .ui-check input[type='radio']::after {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  mask: none;
+}
 /* The setting row pattern panes use. */
 .setting-row {
   display: flex;

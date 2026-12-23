@@ -238,6 +238,7 @@ test('foldLabel says what the group holds, how long it took, and live what it is
   assert.equal(foldLabel({ tools: 0, thoughts: 2, messages: 1, elapsedMs: 0 }), '2 thoughts · 1 message');
   assert.equal(foldLabel({ tools: 3, thoughts: 1, messages: 2, elapsedMs: 65_000 }), '3 tool calls · 1 thought · 2 messages · worked for 1m 5s');
   assert.equal(foldLabel({ tools: 4, thoughts: 1, messages: 0, elapsedMs: 20_000, working: 'reading the config' }), 'reading the config · 4 tool calls · 1 thought · worked for 20s');
+  assert.equal(foldLabel({ tools: 4, thoughts: 1, notes: 2, messages: 0, elapsedMs: 0 }), '4 tool calls · 1 thought · 2 notes');
 });
 
 test('a steer read mid-turn stays in the turn and is never folded, live or settled', () => {
@@ -439,6 +440,11 @@ test('in a local chat, working notes (text in the same response as the next tool
       want: [1, 'fold[2,3]', 'progress'],
     },
     {
+      name: 'a long note is an answer: it stays in the flow though the response went on to save it',
+      rows: [ask(1), working(2, `${'The plan has three parts, each with its own owner and date. '.repeat(8)}`, ['mcp__helm__app_save_memory']), call(3), reply(4, 'Saved.')],
+      want: [1, 2, 4, 'fold[3]'],
+    },
+    {
       name: 'an interrupted or failed note is never folded',
       rows: [ask(1), working(2, 'Writing the file.', ['Write'], { status: 'interrupted' }), call(3), reply(4)],
       want: [1, 2, 4, 'fold[3]'],
@@ -451,9 +457,10 @@ test('in a local chat, working notes (text in the same response as the next tool
     },
   ];
   for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), true, !c.claude)), c.want, c.name);
-  // A working note counts as a thought in the group header, with or without thinking of its own.
+  // A working note counts as a note in the group header (written text, not thinking), with or
+  // without thinking of its own.
   const fold = layout(cases[0]!.rows, false, new Set(), new Map(), true, true).find((i) => i.kind === 'fold');
-  assert.equal(fold?.kind === 'fold' && fold.thoughts, 2);
+  assert.deepEqual(fold?.kind === 'fold' && [fold.notes, fold.thoughts], [2, 0]);
 });
 
 test('the group counts failed tool calls and flags the final answer', () => {

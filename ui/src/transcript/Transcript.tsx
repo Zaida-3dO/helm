@@ -167,6 +167,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
           <FoldRow
             tools={item.tools}
             thoughts={item.thoughts}
+            notes={item.notes}
             messages={item.messages}
             elapsedMs={item.elapsedMs}
             failed={item.failed}

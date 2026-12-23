@@ -35,7 +35,7 @@ export function PicturesLine({ onOpen }: { onOpen: () => void }) {
           shell.openDialog(SETTINGS_DIALOG);
         }}
       >
-        Pictures: {name}
+        Pictures: {name} ›
       </button>
     </div>
   );

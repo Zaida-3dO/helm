@@ -503,16 +503,48 @@ export function stepChat(order: readonly string[], current: string | null, dir: 
   return order[(i + dir + order.length) % order.length]!;
 }
 
-/** How many of another PC's shown chats wait on the person: those that need them, are flagged,
- *  stalled or marked unread over there. This PC's attention summary never holds them, so the
- *  Flagged tile adds this to its own count. Archived chats do not count, as they do not here. */
+/** One of another PC's chats waiting on the person, as the Flagged list shows it (read only there:
+ *  Open is the one action, since the chat runs on the other PC). */
+export interface RemoteInboxRow {
+  chatId: string;
+  title: string;
+  /** Why it waits, in a few words. */
+  why: string;
+}
+
+/** Another PC's shown chats that wait on the person: those that need them, are flagged, stalled or
+ *  marked unread over there. This PC's attention summary never holds them, so the Flagged tile adds
+ *  them to its own count and the Flagged list shows them, the same chats both times. Archived chats
+ *  do not count, as they do not here. */
+export function remoteInboxRows(
+  rows: readonly Pick<SidebarRow, 'chatId' | 'archived' | 'stalled' | 'title'>[],
+  markedUnread: ReadonlySet<string>,
+  needsYou: ReadonlySet<string>,
+  flagged: ReadonlyMap<string, string>,
+): RemoteInboxRow[] {
+  const out: RemoteInboxRow[] = [];
+  for (const r of rows) {
+    if (r.archived) continue;
+    const reason = flagged.get(r.chatId);
+    const why = needsYou.has(r.chatId) ? 'Needs you' : reason !== undefined ? reason || 'Flagged' : r.stalled ? 'Stalled' : markedUnread.has(r.chatId) ? 'Marked unread' : null;
+    if (why) out.push({ chatId: r.chatId, title: r.title || 'Untitled chat', why });
+  }
+  return out;
+}
+
+/** How many chats [`remoteInboxRows`] lists: what the Flagged tile adds to this PC's count. */
 export function remoteInboxCount(
   rows: readonly Pick<SidebarRow, 'chatId' | 'archived' | 'stalled'>[],
   markedUnread: ReadonlySet<string>,
   needsYou: ReadonlySet<string>,
   flagged: ReadonlySet<string>,
 ): number {
-  return rows.filter((r) => !r.archived && (r.stalled || markedUnread.has(r.chatId) || needsYou.has(r.chatId) || flagged.has(r.chatId))).length;
+  return remoteInboxRows(
+    rows.map((r) => ({ ...r, title: '' })),
+    markedUnread,
+    needsYou,
+    new Map([...flagged].map((id) => [id, ''])),
+  ).length;
 }
 
 /** The Flagged tile's count and its text: this PC's number plus `remote` chats of another PC

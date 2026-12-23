@@ -7,7 +7,7 @@ import { SidebarData } from './data.ts';
 import { toast } from '../ui/toasts.ts';
 import { SidebarActions, type ActionDeps } from './actions.ts';
 import { UndoStack } from './undo.ts';
-import { buildList, chatAncestors, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
+import { buildList, chatAncestors, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, remoteInboxRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
 import { loadMore, readBudget, type PageResult } from './paging.ts';
 import { age, foldStatus, needsYouLabel, rowStateLabel, rowStatusLabel, type FoldSignals } from './status.ts';
 import { layout, visibleRange } from './virtual.ts';
@@ -658,7 +658,7 @@ test('the tile row: how many tiles fit, what goes under More, and the most-recen
 
   // The Flagged tile adds the chats of another PC that wait on the person (this PC's own summary never
   // holds them): needs them, flagged, stalled or marked unread there, each once, archived ones left out.
-  const rowOf = (chatId: string, over: Partial<SidebarRow> = {}) => ({ chatId, archived: false, stalled: false, ...over });
+  const rowOf = (chatId: string, over: Partial<SidebarRow> = {}) => ({ chatId, archived: false, stalled: false, title: '', ...over });
   const remote = remoteInboxCount(
     [rowOf('a'), rowOf('b'), rowOf('c', { stalled: true }), rowOf('d'), rowOf('e'), rowOf('f', { archived: true, stalled: true }), rowOf('g')],
     new Set(['d']),
@@ -666,6 +666,19 @@ test('the tile row: how many tiles fit, what goes under More, and the most-recen
     new Set(['a', 'b']),
   );
   assert.equal(remote, 4, 'a (needs and flagged) counts once, b flagged, c stalled, d marked unread; e is quiet, f archived, g quiet');
+  // The Flagged list shows the very chats the tile counts, each with why it waits.
+  const listed = remoteInboxRows(
+    [rowOf('a', { title: 'A' }), rowOf('b', { title: 'B' }), rowOf('c', { stalled: true, title: 'C' }), rowOf('d', { title: '' }), rowOf('f', { archived: true, stalled: true, title: 'F' })],
+    new Set(['d']),
+    new Set(['a']),
+    new Map([['a', 'x'], ['b', 'Left a question open']]),
+  );
+  assert.deepEqual(listed.map((r) => [r.chatId, r.title, r.why]), [
+    ['a', 'A', 'Needs you'],
+    ['b', 'B', 'Left a question open'],
+    ['c', 'C', 'Stalled'],
+    ['d', 'Untitled chat', 'Marked unread'],
+  ]);
   const own = { badge: 2, needsYou: [{ chatId: 'x' }], flagged: [{ chatId: 'y' }], stalled: [], unread: [] } as unknown as AttentionSummary;
   assert.deepEqual([flaggedTile(own, 0), flaggedTile(own, 4), flaggedTile(null, 3), flaggedTile(null, 0)], [
     { count: 2, text: '2' },

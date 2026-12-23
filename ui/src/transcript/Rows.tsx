@@ -535,8 +535,8 @@ export function ProgressLine({ text, pinned }: { text: string; pinned?: boolean 
 
 /** The turn's one work group: what it holds, how many calls failed inside it, and while the turn
  *  runs, a short line naming what the agent is doing now — the transcript's working indicator. */
-export function FoldRow({ tools, thoughts, messages, elapsedMs, failed, open, live, working, onToggle }: { tools: number; thoughts: number; messages: number; elapsedMs: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
-  const label = foldLabel({ tools, thoughts, messages, elapsedMs, ...(live ? { working: working || 'Working' } : {}) });
+export function FoldRow({ tools, thoughts, notes, messages, elapsedMs, failed, open, live, working, onToggle }: { tools: number; thoughts: number; notes: number; messages: number; elapsedMs: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
+  const label = foldLabel({ tools, thoughts, notes, messages, elapsedMs, ...(live ? { working: working || 'Working' } : {}) });
   return (
     <div className={`row row-fold${open ? ' open' : ''}${live ? ' live' : ''}`} data-testid="work-fold-live" data-live={live ? 'true' : undefined}>
       <button

@@ -191,6 +191,10 @@ pub struct LockView {
     pub game: Option<String>,
     /// An unload or a turn back on is still running.
     pub working: bool,
+    /// A local model is being made ready for a turn right now (a server starting, or a model
+    /// loading before its turn): its memory may not show as used yet, so nothing else should
+    /// load onto the card until it is done.
+    pub loading: bool,
     /// One sentence per step of the last unload or turn back on.
     pub report: Vec<String>,
     /// At least one server is switched on and has a known model, so there is something to unload.

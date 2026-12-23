@@ -32,14 +32,25 @@ export interface AttentionActions {
   setTriageSettings?: (s: TriageSettings) => Promise<unknown>;
 }
 
+/** Another computer's chat that waits on the person: shown read only, with Open as its one action. */
+export interface RemoteInboxCard {
+  chatId: string;
+  title: string;
+  why: string;
+}
+
 export interface AttentionInboxProps {
   summary: AttentionSummary | null;
+  /** Another computer's chats shown in the sidebar that wait on the person; the Flagged tile counts them too. */
+  remote?: readonly RemoteInboxCard[];
+  /** That computer's name, when one computer's chats are shown. */
+  remoteName?: string;
   ops: AttentionActions;
   onOpen: (chatId: string) => void;
   onClose: () => void;
 }
 
-export function AttentionInbox({ summary, ops, onOpen, onClose }: AttentionInboxProps) {
+export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, onClose }: AttentionInboxProps) {
   // Null until the setting is read; the host's rows stand until then.
   const [triageOn, setTriageOn] = useState<boolean | null>(null);
   const rows = inboxRows(summary, { flagged: triageOn !== false });
@@ -149,7 +160,7 @@ export function AttentionInbox({ summary, ops, onOpen, onClose }: AttentionInbox
     >
       <div className="att-body">
         {!summary && <p className="att-note">Checking chats…</p>}
-        {summary && rows.length === 0 && failed.length === 0 && (
+        {summary && rows.length === 0 && failed.length === 0 && remote.length === 0 && (
           <div className="att-empty">
             <IconCheck size={20} />
             <strong>Nothing needs you</strong>
@@ -251,6 +262,30 @@ export function AttentionInbox({ summary, ops, onOpen, onClose }: AttentionInbox
                     Retry
                   </Button>
                 )}
+              </div>
+            </article>
+          ))}
+          {remote.map((r) => (
+            <article key={`remote:${r.chatId}`} className="att-card" data-testid="attention-card" data-chat-id={r.chatId} data-group="remote">
+              <header className="att-card-head">
+                <span className="att-card-title">{r.title}</span>
+                <span className="att-card-kind">
+                  <IconFlag size={11} filled />
+                  {r.why}
+                </span>
+              </header>
+              <div className="att-card-project">{remoteName ? `On ${remoteName}` : 'On another computer'}</div>
+              <div className="att-card-actions">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    onOpen(r.chatId);
+                    onClose();
+                  }}
+                >
+                  <IconExternalLink size={13} />
+                  Open
+                </Button>
               </div>
             </article>
           ))}

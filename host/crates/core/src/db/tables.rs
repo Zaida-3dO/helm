@@ -190,6 +190,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("local_model_lock", Tool),
     // The GPU hold a chat sets while it uses the card (app_gpu hold and release).
     ("local_model_hold", Tool),
+    // The llama.cpp processes Helm started, so a stop ends exactly those; written by Helm alone.
+    ("local_launched", Data),
     // Web search: the Claude-chats switch (agents may change it through the settings tools) and
     // the last settings file imported from. The Brave key is in the credential store, not here.
     ("web_search_settings", Tool),

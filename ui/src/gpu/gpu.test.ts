@@ -4,7 +4,7 @@ import { gpuFakeOps } from '../dev/fake-gpu.ts';
 import { gpuOps, type LockView } from './api.ts';
 import { clockTime, comeBackSentence, gpuControl, lockSentence, unloadConfirmLines } from './model.ts';
 
-const lock = (p: Partial<LockView> = {}): LockView => ({ state: 'on', working: false, report: [], anyLocal: true, liftMinutes: 5, ...p });
+const lock = (p: Partial<LockView> = {}): LockView => ({ state: 'on', working: false, loading: false, report: [], anyLocal: true, liftMinutes: 5, ...p });
 
 test('the control: which face shows, what it says and when it is hidden', () => {
   const at = new Date(2026, 10, 13, 21, 4).getTime();

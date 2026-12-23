@@ -335,6 +335,20 @@ fn loaded_names(v: Option<&Value>) -> Vec<String> {
 pub struct Listed {
     pub id: String,
     pub context: Option<u64>,
+    /// False when the server says the model writes no text (an image model, say): it is listed
+    /// but never offered for a chat.
+    pub can_chat: bool,
+}
+
+impl Listed {
+    /// A model known only by name (the one a server's settings name): a chat model, size unknown.
+    pub fn named(id: String) -> Self {
+        Listed {
+            id,
+            context: None,
+            can_chat: true,
+        }
+    }
 }
 
 /// Strata's own window from `/health`'s `max_context`, when it says one. Strata's model list
@@ -376,10 +390,7 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
     let list: Vec<Listed> = arr
         .iter()
         .filter_map(|e| match e {
-            Value::String(s) => Some(Listed {
-                id: s.clone(),
-                context: None,
-            }),
+            Value::String(s) => Some(Listed::named(s.clone())),
             Value::Object(o) => {
                 // A server that also lists models it would have to fetch: those are not offered.
                 if ["downloaded", "installed", "local", "cached"]
@@ -399,9 +410,17 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
                 ]
                 .iter()
                 .find_map(|k| o.get(*k).and_then(num));
+                // A model that says what it outputs and leaves text out makes pictures, not
+                // answers.
+                let can_chat = o
+                    .get("architecture")
+                    .and_then(|a| a.get("output_modalities"))
+                    .and_then(Value::as_array)
+                    .is_none_or(|m| m.iter().any(|x| x.as_str() == Some("text")));
                 Some(Listed {
                     id: id.to_owned(),
                     context,
+                    can_chat,
                 })
             }
             _ => None,
@@ -414,7 +433,7 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
 /// server's settings) counts as served.
 pub fn lists(list: Option<&[Listed]>, model: &str, fallback: Option<&str>) -> bool {
     match list {
-        Some(l) => l.iter().any(|m| m.id == model),
+        Some(l) => l.iter().any(|m| m.id == model && m.can_chat),
         None => fallback == Some(model),
     }
 }
@@ -652,12 +671,10 @@ mod tests {
             vec![
                 Listed {
                     id: "m1".into(),
-                    context: Some(262_144)
+                    context: Some(262_144),
+                    can_chat: true,
                 },
-                Listed {
-                    id: "m2".into(),
-                    context: None
-                }
+                Listed::named("m2".into())
             ]
         );
         assert_eq!(parse_model_list(&json!(["a"])).unwrap().len(), 1);
@@ -670,10 +687,7 @@ mod tests {
         });
         assert_eq!(
             parse_model_list(&llama).unwrap(),
-            vec![Listed {
-                id: "example-30b".into(),
-                context: None
-            }],
+            vec![Listed::named("example-30b".into())],
             "the training maximum in meta is not the window"
         );
         assert_eq!(
@@ -694,6 +708,22 @@ mod tests {
         assert!(
             lists(None, "b", Some("b")) && !lists(None, "c", Some("b")) && !lists(None, "c", None)
         );
+        // A model that says it outputs pictures only is listed but is no chat model; one that
+        // says text (or says nothing) is.
+        let mixed = parse_model_list(&json!({"data": [
+            {"id": "qwen"},
+            {"id": "pictures", "architecture": {"output_modalities": ["image"]}},
+            {"id": "both", "architecture": {"output_modalities": ["text", "image"]}}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            mixed
+                .iter()
+                .map(|m| (m.id.as_str(), m.can_chat))
+                .collect::<Vec<_>>(),
+            [("qwen", true), ("pictures", false), ("both", true)]
+        );
+        assert!(lists(Some(&mixed), "qwen", None) && !lists(Some(&mixed), "pictures", None));
         // `/props`: the window the server runs with, never anything out of range.
         for (v, want) in [
             (

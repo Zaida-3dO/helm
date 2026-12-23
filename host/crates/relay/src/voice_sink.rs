@@ -942,6 +942,15 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         &c.tag_path
     };
     let (model, effort) = c.file.new_chat(lane);
+    // A blank model follows the routine list when the user has one (the port picks the routine
+    // model), as Telegram and the speakers do; with no list the voice line keeps its quick
+    // Claude model.
+    let model = model.map(str::to_owned).or_else(|| {
+        let routine =
+            c.rt.local_models()
+                .is_some_and(|l| !l.routine_list().is_empty());
+        (!routine).then(|| voice::FALLBACK_MODEL.to_owned())
+    });
     let port = RealPort {
         db: &c.db,
         rt: &c.rt,
@@ -949,7 +958,7 @@ pub fn place(c: &Ctx, turn: &VoiceTurn, notes: &[String], now: i64) -> Result<Pl
         handle: &c.handle,
         folder: &c.folder,
         label: "voice",
-        new_chat_model: model.map(str::to_owned),
+        new_chat_model: model,
         new_chat_effort: effort.map(str::to_owned),
         ignored: std::sync::Mutex::new(None),
         profile_id: Some(c.profile_id.clone()),

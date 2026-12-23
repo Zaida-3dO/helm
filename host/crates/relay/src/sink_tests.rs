@@ -3033,7 +3033,8 @@ fn a_voice_note_answers_with_its_transcript_and_nothing_else_does() {
 
 /// A saved local model whose server is set up but switched off, or that its server no longer
 /// lists, is left out when a new Telegram chat opens, so the chat answers on the routine model or
-/// the app default instead of refusing every turn. Every new chat asks for routine work.
+/// the app default instead of refusing every turn. With no usable saved model, the routine model
+/// is picked before the chat is made and passed as its model.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_asked_for() {
     struct Local {
@@ -3054,6 +3055,9 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
         fn routine_list(&self) -> Vec<String> {
             self.routine.clone()
         }
+        fn routine_model(&self) -> Option<String> {
+            self.routine.first().cloned()
+        }
         fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
         }
@@ -3069,23 +3073,26 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
             vec![]
         }
     }
-    // (the server: available, model missing, routine list; the note, if one)
-    let rows: Vec<(bool, bool, Vec<String>, Option<&str>)> = vec![
+    // (the server: available, model missing, routine list; the note, if one; the model asked for)
+    type Row<'a> = (bool, bool, Vec<String>, Option<&'a str>, Option<&'a str>);
+    let rows: Vec<Row> = vec![
         (
             false,
             false,
             vec![],
             Some("so this chat opened on the app default"),
+            None,
         ),
         (
             true,
             true,
             vec!["local/strata/everyday".into()],
             Some("so this chat opened on the routine model or the app default"),
+            Some("local/strata/everyday"),
         ),
-        (true, false, vec![], None),
+        (true, false, vec![], None, Some("local/strata/some-model")),
     ];
-    for (available, missing, routine, note) in rows {
+    for (available, missing, routine, note, want) in rows {
         let e = env();
         e.ctx.rt.set_local_models(Arc::new(Local {
             available,
@@ -3114,14 +3121,10 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_routine_work_is_a
             .map(|(_, a)| a)
             .collect();
         assert_eq!(creates.len(), 1, "{calls:?}");
-        assert_eq!(
-            creates[0].get("model").is_some(),
-            note.is_none(),
-            "{}",
-            creates[0]
-        );
+        assert_eq!(creates[0]["model"].as_str(), want, "{}", creates[0]);
         assert_eq!(creates[0]["effort"].as_str(), Some("high"));
-        assert_eq!(creates[0]["routine"], true, "{}", creates[0]);
+        // The routine pick was made before `chat_create`, outside its write lock.
+        assert!(creates[0].get("routine").is_none(), "{}", creates[0]);
     }
 }
 
@@ -3573,9 +3576,10 @@ async fn voice_turns_enter_one_chat_with_origin_voice_its_mode_note_and_a_new_ch
     assert!(subs(&e.db, &chat3)[0].4.starts_with("[Voice · "));
     let calls = e.ops.calls.lock().unwrap().clone();
     let last = &calls.iter().rfind(|(o, _)| o == "chat_create").unwrap().1;
-    assert!(
-        last.get("model").is_none(),
-        "blank model: the app default, {last}"
+    assert_eq!(
+        last["model"],
+        crate::voice::FALLBACK_MODEL,
+        "blank model and no routine list: the voice line's quick Claude model, {last}"
     );
     assert_eq!(last["effort"], "high");
 }
@@ -3684,10 +3688,7 @@ async fn the_voice_sink_delivers_only_once_wired_and_stop_presence_and_fresh_act
         helm_core::now_ms(),
     );
     assert!(view.chat.is_none());
-    assert_eq!(
-        (view.model.as_str(), view.idle_minutes),
-        ("claude-sonnet-5-5", 240)
-    );
+    assert_eq!((view.model.as_str(), view.idle_minutes), ("", 240));
 }
 
 // ------------------------------------------------------------------ whose answer, and what to show
@@ -4946,7 +4947,8 @@ async fn a_quick_voice_turn_opens_its_own_chat_on_the_quick_model_beside_the_dee
     assert_eq!(deep_tag.chat_id, deep);
     assert_eq!(quick_tag.chat_id, quick);
 
-    // The quick chat opened on the quick model; the deep one stayed on the app default.
+    // The quick chat opened on the quick model; the deep one, its model blank and no routine list
+    // set, on the voice line's quick Claude model.
     let calls = e.ops.calls.lock().unwrap().clone();
     let creates: Vec<&serde_json::Value> = calls
         .iter()
@@ -4958,7 +4960,10 @@ async fn a_quick_voice_turn_opens_its_own_chat_on_the_quick_model_beside_the_dee
         creates[1].get("model").and_then(Value::as_str),
         Some("local/small/quick-one")
     );
-    assert!(creates[0].get("model").is_none());
+    assert_eq!(
+        creates[0].get("model").and_then(Value::as_str),
+        Some(crate::voice::FALLBACK_MODEL)
+    );
 
     // The quick chat's first message points at the live deep one.
     let said = subs(&e.db, &quick);

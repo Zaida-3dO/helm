@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Json } from "../../fakes/host/fake-host.ts";
-import { prompt, startWithFixture } from "./helpers.ts";
+import { appendedPrompt, prompt, startWithFixture } from "./helpers.ts";
 
 const LIST_CHATS = { name: "app_list_chats", description: "List chats.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: false };
 
@@ -288,7 +288,7 @@ test("sub-agent limits register one hook and add a rule to the chat's instructio
       await s.host.ready();
       const argv = (s.fakeStart()?.argv ?? []) as string[];
       const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
-      return { hooks: JSON.stringify(init.hooks), append: argv[argv.indexOf("--append-system-prompt") + 1] ?? "" };
+      return { hooks: JSON.stringify(init.hooks), append: appendedPrompt(argv) };
     } finally {
       await s.done();
     }
@@ -511,7 +511,7 @@ test("every chat is told where the rest of Helm's tools are, and a local chat wh
     try {
       await s.host.ready();
       const argv = (s.fakeStart()?.argv ?? []) as string[];
-      return argv[argv.indexOf("--append-system-prompt") + 1] ?? "";
+      return appendedPrompt(argv);
     } finally {
       await s.done();
     }
