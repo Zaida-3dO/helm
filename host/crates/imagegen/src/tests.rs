@@ -655,6 +655,12 @@ async fn make_image_against_a_stub_comfyui() {
     let m = why(call(json!({"prompt": "a fox"})).await);
     assert!(m.contains("A game has the graphics card"), "{m}");
     assert_eq!(seen(), before);
+    // A local model is starting or loading for a turn: its memory may not show as used yet, so
+    // the picture waits rather than loading beside it.
+    *fake.lock.lock().unwrap() = json!({"state": "on", "anyLocal": true, "loading": true});
+    let m = why(call(json!({"prompt": "a fox"})).await);
+    assert!(m.contains("A local model is loading"), "{m}");
+    assert_eq!(seen(), before);
     *fake.lock.lock().unwrap() = json!({"state": "manual", "anyLocal": true});
 
     // Too little memory free to ComfyUI (3 GB free plus the 1 GB it holds itself): refused with

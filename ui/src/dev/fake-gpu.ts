@@ -35,6 +35,7 @@ export function gpuFakeOps(source: GpuSource): { prefixes: string[]; handler: Fa
     ...(since !== undefined ? { since } : {}),
     ...(state === 'game' ? { game: GAME } : {}),
     working,
+    loading: false,
     report,
     anyLocal: source.anyLocal(),
     liftMinutes: source.liftMinutes(),

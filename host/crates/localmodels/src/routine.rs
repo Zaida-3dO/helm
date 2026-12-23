@@ -111,9 +111,12 @@ pub(crate) fn resolve(
             let (seen, holds) = facts(s);
             let can_start = startable(s);
             let listed = seen.iter().any(|m| same(s.kind, m, model));
-            // Installed: on its last list, or on a server Helm starts that has no list yet. A
+            // Installed: on its last list, or on a llama.cpp server Helm starts that has no list
+            // yet (it serves only the model file its settings name). A Strata loads whatever is
+            // named, fetching it when it is not there, so only its own list counts for it. A
             // server that is down and that Helm does not start would refuse the chat's turns.
-            (listed || can_start)
+            let startable_unlisted = can_start && s.kind != LocalServerKind::Strata;
+            (listed || startable_unlisted)
                 && !missing(s.kind, seen, model)
                 && (can_start || *holds != Holds::Down)
         })
@@ -224,14 +227,15 @@ mod tests {
             ])
         };
         // (why, locked, list, what the servers hold, servers Helm starts, the pick)
-        let rows: Vec<(
-            &str,
+        type Row<'a> = (
+            &'a str,
             bool,
-            Vec<&str>,
+            Vec<&'a str>,
             BTreeMap<String, Holds>,
-            Vec<&str>,
-            Option<&str>,
-        )> = vec![
+            Vec<&'a str>,
+            Option<&'a str>,
+        );
+        let rows: Vec<Row> = vec![
             (
                 "the second entry is loaded: it wins over the first",
                 false,
@@ -290,6 +294,14 @@ mod tests {
                 with("ollama", m(&[])),
                 vec!["llama"],
                 Some("local/llama/example-30b"),
+            ),
+            (
+                "a Strata Helm starts counts only by its list: not listed, it is skipped",
+                false,
+                vec!["local/strata/other", "local/ollama/big"],
+                with("ollama", m(&[])),
+                vec!["strata"],
+                Some("local/ollama/big"),
             ),
             (
                 "a llama.cpp server that answers holds the model it serves",
@@ -382,5 +394,19 @@ mod tests {
         assert!(missing(LocalServerKind::Ollama, &["a:latest".into()], "x"));
         assert!(!missing(LocalServerKind::Ollama, &["a:latest".into()], "a"));
         assert!(!missing(LocalServerKind::Strata, &[], "anything"));
+        // A Strata Helm starts, with no list seen at all, offers nothing.
+        let unseen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let got = resolve(
+            false,
+            &["local/strata/flash".to_owned()],
+            &servers,
+            &unseen,
+            &|_| true,
+            &|_| BTreeMap::from([("strata".to_owned(), Holds::Down)]),
+        );
+        assert_eq!(
+            got, None,
+            "an unknown Strata list is never taken as installed"
+        );
     }
 }

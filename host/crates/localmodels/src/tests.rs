@@ -321,6 +321,9 @@ struct TestStarter {
     stops: Mutex<Vec<String>>,
     /// Whether each start was handed the server's key.
     keyed: Mutex<Vec<bool>>,
+    /// When set, the check before a start refuses with this sentence (a Strata whose dry run
+    /// plans a download).
+    refuse: Mutex<Option<String>>,
 }
 
 impl TestStarter {
@@ -333,6 +336,13 @@ impl TestStarter {
 }
 
 impl crate::starter::ServerStarter for TestStarter {
+    fn preflight(&self, _s: &crate::settings::Server) -> Result<(), String> {
+        match self.refuse.lock().unwrap().clone() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+
     fn start(
         &self,
         s: &crate::settings::Server,
@@ -799,6 +809,22 @@ lines"
         .as_deref()
         .unwrap()
         .contains("could not be started"));
+    // A Strata whose dry run plans a download is never launched, whoever asks: a refresh, Test
+    // or a turn on a model it listed. Each says why.
+    let why = "Strata was not started: its preset Solo would first download about 78.0 GB.";
+    *r.starter.refuse.lock().unwrap() = Some(why.into());
+    r.svc().catalogue(true);
+    assert_eq!(r.svc().view().servers[0].note.as_deref(), Some(why));
+    let t = r.svc().test("strata").unwrap();
+    assert!(!t.ok && t.message == why, "{t:?}");
+    assert_eq!(
+        r.svc()
+            .prepare(&turn("strata", "qwen-flash"), &|_| {})
+            .unwrap_err(),
+        why
+    );
+    assert_eq!(r.starter.calls().len(), 1, "nothing more was launched");
+    *r.starter.refuse.lock().unwrap() = None;
     // Arm the starter: it brings the fake up on the very address the settings hold, and the
     // folder and preset saved with the server reach it.
     let staged_log2 = staged_log.clone();
@@ -1121,6 +1147,18 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
             staged_log2,
         )
     });
+    r.svc().save(&servers(&staged.base, &o.base)).unwrap();
+    // Its list never seen, a Strata that is down is not started for a model: a start would load
+    // (and fetch) whatever is named.
+    assert!(r
+        .svc()
+        .prepare(&turn("strata", "qwen-flash"), &progress)
+        .unwrap_err()
+        .contains("did not list its models"));
+    assert_eq!(r.starter.calls().len(), started, "nothing was started");
+    // Seen once (while it answered at the old address), the model it listed is started for.
+    r.svc().save(&servers(&s.base, &o.base)).unwrap();
+    r.svc().catalogue(true);
     r.svc().save(&servers(&staged.base, &o.base)).unwrap();
     lines.lock().unwrap().clear();
     let got = r
@@ -2524,9 +2562,9 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
 }
 
 /// Routine work's model: the servers on the routine list are asked only what they hold now. A
-/// loaded entry wins; with none loaded the first installed one does; a Strata that is down and
-/// that Helm starts counts as installed but is not started, and nothing is loaded on Ollama. A
-/// model a server no longer lists is known missing.
+/// loaded entry wins; with none loaded the first installed one does; a Strata whose list was
+/// never seen is not installed even when Helm would start it, nothing is started and nothing is
+/// loaded on Ollama. A model a server no longer lists is known missing.
 #[test]
 fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     let r = rig();
@@ -2566,13 +2604,14 @@ fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
         r.svc().routine_model().as_deref(),
         Some("local/ollama/qwen3:8b")
     );
-    // Nothing loaded: the first installed entry, a Strata Helm would start for the turn.
+    // Nothing loaded: the first installed entry. A Strata Helm would start, but whose list was
+    // never seen, is not taken as installed (a start could fetch whatever is named).
     ollama.lock().unwrap().loaded.clear();
     assert_eq!(
         r.svc().routine_model().as_deref(),
-        Some("local/strata/qwen-flash")
+        Some("local/ollama/qwen3:8b")
     );
-    // Strata no longer started by Helm and down: the next installed entry.
+    // Strata not started by Helm and down: the same.
     r.svc().save(&first).unwrap();
     assert_eq!(
         r.svc().routine_model().as_deref(),
@@ -2595,8 +2634,8 @@ fn routine_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     assert!(r.svc().missing("ollama", "gone"));
     assert!(!r.svc().missing("ollama", "llama3"));
     assert!(
-        !r.svc().missing("strata", "anything"),
-        "Strata gave no list"
+        r.svc().missing("strata", "anything"),
+        "Strata gave no list and names no model: nothing is known to be there"
     );
     assert!(!r.svc().missing("nowhere", "x"));
 }

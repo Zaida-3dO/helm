@@ -18,6 +18,12 @@ game?: string,
  */
 working: boolean, 
 /**
+ * A local model is being made ready for a turn right now (a server starting, or a model
+ * loading before its turn): its memory may not show as used yet, so nothing else should
+ * load onto the card until it is done.
+ */
+loading: boolean, 
+/**
  * One sentence per step of the last unload or turn back on.
  */
 report: Array<string>, 

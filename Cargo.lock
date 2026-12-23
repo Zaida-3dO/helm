@@ -2146,6 +2146,7 @@ dependencies = [
  "helm-ipc",
  "helm-platform",
  "helm-usage",
+ "libc",
  "log",
  "rusqlite",
  "serde",

@@ -119,8 +119,11 @@ fn refused_env(name: &str) -> bool {
         })
 }
 
+/// Launch options as checked: the environment words (name, value), then the options.
+pub type CheckedArgs = (Vec<(String, String)>, Vec<String>);
+
 /// Launch options checked: the environment words, then the options. `Err` names the word.
-pub fn check_args(raw: &str) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+pub fn check_args(raw: &str) -> Result<CheckedArgs, String> {
     if raw.chars().count() > MAX_ARGS {
         return Err(format!(
             "the launch options can be at most {MAX_ARGS} characters"

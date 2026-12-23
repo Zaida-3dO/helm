@@ -727,6 +727,9 @@ impl LocalService {
                     .starter
                     .as_ref()
                     .ok_or("Helm cannot start servers: none is set up.")?;
+                // Every start passes its check first: a Strata whose preset would download a
+                // model or its engine is not started, whoever asked (a refresh, Test or a turn).
+                starter.preflight(s)?;
                 note(&format!("Starting {}…", s.name));
                 let _loading = read(&self.gate);
                 self.refuse_if_locked()?;
@@ -901,14 +904,8 @@ impl LocalService {
                     Ok(l) => l,
                     Err(e) => return down(e),
                 };
-                let listed = srv::strata_models(&self.http, &conn).or_else(|| {
-                    s.model.clone().map(|m| {
-                        vec![srv::Listed {
-                            id: m,
-                            context: None,
-                        }]
-                    })
-                });
+                let listed = srv::strata_models(&self.http, &conn)
+                    .or_else(|| s.model.clone().map(|m| vec![srv::Listed::named(m)]));
                 let Some(listed) = listed else {
                     return SeenServer {
                         reachable: true,
@@ -933,7 +930,7 @@ impl LocalService {
                         loaded: Some(loaded.iter().any(|l| l == "*" || l == &m.id)),
                         model: m.id,
                         context_tokens: m.context.or(window),
-                        can_chat: true,
+                        can_chat: m.can_chat,
                         size_bytes: None,
                     })
                     .collect();
@@ -983,14 +980,8 @@ impl LocalService {
             }
             Err(e) => return down(e.say(&s.name, &s.base_url)),
         };
-        let listed = srv::llama_models(&self.http, conn).or_else(|| {
-            llama::expected_model(s).map(|m| {
-                vec![srv::Listed {
-                    id: m,
-                    context: None,
-                }]
-            })
-        });
+        let listed = srv::llama_models(&self.http, conn)
+            .or_else(|| llama::expected_model(s).map(|m| vec![srv::Listed::named(m)]));
         let Some(listed) = listed else {
             return SeenServer {
                 reachable: true,
@@ -1012,7 +1003,7 @@ impl LocalService {
                     loaded: Some(health == srv::Health::Ready),
                     model: m.id,
                     context_tokens: m.context.or(window),
-                    can_chat: true,
+                    can_chat: m.can_chat,
                     size_bytes: None,
                 })
                 .collect(),
@@ -1611,6 +1602,25 @@ impl LocalService {
         turn: &LocalTurn,
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
+        // A Strata that is down is started only for a model it is known to serve: on its
+        // last-seen list, or (with no list seen) the model its settings name. Any other is
+        // refused before anything is launched.
+        if self.can_start(server)
+            && matches!(
+                srv::strata_loaded(&self.http, conn),
+                Err(CallError::Unreachable(_))
+            )
+        {
+            let seen = self.seen_list(&server.id);
+            if !srv::lists(seen.as_deref(), &turn.model, server.model.as_deref()) {
+                return Err(not_served(
+                    server,
+                    &turn.model,
+                    seen.as_deref(),
+                    server.model.as_deref(),
+                ));
+            }
+        }
         let loaded = self.strata_probe(server, conn, progress)?;
         // The first request that names a model makes Strata load it, and fetch it when it is not
         // on the machine: a model the server does not list now is never named.
@@ -1655,12 +1665,7 @@ impl LocalService {
             Err(CallError::Unreachable(_)) if self.can_start(server) => {
                 // A model it would not serve is refused before minutes of loading start.
                 if expected.as_deref() != Some(turn.model.as_str()) {
-                    let would = expected.map(|m| {
-                        vec![srv::Listed {
-                            id: m,
-                            context: None,
-                        }]
-                    });
+                    let would = expected.map(|m| vec![srv::Listed::named(m)]);
                     return Err(not_served(server, &turn.model, would.as_deref(), None));
                 }
                 // A script that fails has already said so on the chat's line; the start goes on.
@@ -1703,7 +1708,11 @@ fn not_served(
     fallback: Option<&str>,
 ) -> String {
     let names: Vec<&str> = match listed {
-        Some(l) => l.iter().map(|m| m.id.as_str()).collect(),
+        Some(l) => l
+            .iter()
+            .filter(|m| m.can_chat)
+            .map(|m| m.id.as_str())
+            .collect(),
         None => fallback.into_iter().collect(),
     };
     let fix = match server.kind {
@@ -1830,6 +1839,9 @@ impl LocalService {
             since: state.since(),
             game: state.game().map(str::to_owned),
             working: p.pending > 0,
+            loading: [&self.loading, &self.starting]
+                .iter()
+                .any(|m| matches!(m.try_lock(), Err(std::sync::TryLockError::WouldBlock))),
             report: p.report.clone(),
             any_local,
             lift_minutes: st.game_lift_minutes,
@@ -2108,14 +2120,17 @@ impl LocalService {
                 }
                 LocalServerKind::Llamacpp => report.push(match self.stop_recorded(s) {
                     Some(Ok(Ended::Stopped)) => format!("{} was stopped.", s.name),
-                    Some(Ok(Ended::NotRunning)) => format!("{} was not running.", s.name),
                     Some(Err(e)) => format!("{} could not be stopped: {e}.", s.name),
-                    // No record: Helm did not start whatever answers there, so it is not Helm's
-                    // to stop.
-                    None => match srv::llama_health(&self.http, &conn) {
-                        Err(CallError::Unreachable(_)) => format!("{} was not running.", s.name),
-                        _ => format!("{} was left running: Helm did not start it.", s.name),
-                    },
+                    // No record, or a record of a process that is gone: Helm did not start
+                    // whatever answers there now, so it is not Helm's to stop.
+                    None | Some(Ok(Ended::NotRunning)) => {
+                        match srv::llama_health(&self.http, &conn) {
+                            Err(CallError::Unreachable(_)) => {
+                                format!("{} was not running.", s.name)
+                            }
+                            _ => format!("{} was left running: Helm did not start it.", s.name),
+                        }
+                    }
                 }),
             }
         }
@@ -2633,11 +2648,34 @@ impl LocalModels for LocalService {
             .get(server_id)
             .map(|l| l.models.iter().map(|m| m.model.clone()).collect())
             .unwrap_or_default();
+        // A Strata loads (and fetches) whatever model a request names, so with no list seen only
+        // the model its settings name counts as there.
+        if s.kind == LocalServerKind::Strata && seen.is_empty() {
+            return s.model.as_deref() != Some(model);
+        }
         routine::missing(s.kind, &seen, model)
     }
 }
 
 impl LocalService {
+    /// A server's last-seen models that can chat, as a list; `None` when none was seen.
+    fn seen_list(&self, server_id: &str) -> Option<Vec<srv::Listed>> {
+        let list: Vec<srv::Listed> = self
+            .seen()
+            .servers
+            .get(server_id)?
+            .models
+            .iter()
+            .filter(|m| m.can_chat)
+            .map(|m| srv::Listed {
+                id: m.model.clone(),
+                context: m.context_tokens,
+                can_chat: true,
+            })
+            .collect();
+        (!list.is_empty()).then_some(list)
+    }
+
     /// Each server's last-seen models that can chat, by server id: what the routine pick counts
     /// as installed.
     fn chat_models_seen(&self, st: &LocalSettings) -> BTreeMap<String, Vec<String>> {
