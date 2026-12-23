@@ -39,6 +39,8 @@
 //!   files and a asked-for hub person (`crate::knowledge_line`), handed to the [`KnowledgeSink`]
 //!   as they came and ignored until one
 //!   is attached.
+//! - `lib_changed`: the household library changed on the hub (the `helm-library` mirror syncs
+//!   its pages from it); handed to the [`LibrarySink`] and ignored until one is attached.
 //! - The first frame up on every line is `sharing` (the household switches), and another goes
 //!   whenever the user changes one. The device announces itself right after it.
 //! - Upward, [`LineHandle`] sends the Telegram status and final answer, and alerts Helm starts
@@ -398,6 +400,16 @@ pub trait IndexSink: Send + Sync {
     /// The hub's welcome on a new line, with the features it offers.
     fn welcome(&self, _features: Vec<String>) {}
     /// A new line is up.
+    fn line_up(&self) {}
+    /// The line is gone.
+    fn line_down(&self) {}
+}
+
+/// Where the hub's library frames go on the PC (the `helm-library` mirror's sync).
+pub trait LibrarySink: Send + Sync {
+    /// A `lib_changed` frame, as the hub sent it: `{type, seq}`.
+    fn frame(&self, frame: Value);
+    /// A new line is up: catch up on anything missed while the line was down.
     fn line_up(&self) {}
     /// The line is gone.
     fn line_down(&self) {}
@@ -895,6 +907,8 @@ pub struct Client {
     knowledge: std::sync::OnceLock<Arc<dyn KnowledgeSink>>,
     /// Where the hub's search-index frames go; they are ignored until it is attached.
     index: std::sync::OnceLock<Arc<dyn IndexSink>>,
+    /// Where the hub's library frames go; they are ignored until it is attached.
+    library: std::sync::OnceLock<Arc<dyn LibrarySink>>,
     /// Does this PC act for that hub person (a profile of theirs is linked here)? Set while
     /// the services are wired; until then every named person passes, as before.
     person_known: std::sync::OnceLock<PersonCheck>,
@@ -977,6 +991,7 @@ impl Client {
             devices: std::sync::OnceLock::new(),
             knowledge: std::sync::OnceLock::new(),
             index: std::sync::OnceLock::new(),
+            library: std::sync::OnceLock::new(),
             person_known: std::sync::OnceLock::new(),
             home_link: std::sync::OnceLock::new(),
             handle: Arc::new(LineHandle {
@@ -1052,6 +1067,11 @@ impl Client {
     /// Give the line the sink for the hub's search-index frames.
     pub fn attach_index(&self, sink: Arc<dyn IndexSink>) {
         let _ = self.index.set(sink);
+    }
+
+    /// Give the line the sink for the hub's library frames.
+    pub fn attach_library(&self, sink: Arc<dyn LibrarySink>) {
+        let _ = self.library.set(sink);
     }
 
     /// Tell the line which hub persons this PC acts for. A frame naming a person the check
@@ -1426,6 +1446,9 @@ impl Client {
         if let Some(i) = self.index.get() {
             i.line_up();
         }
+        if let Some(l) = self.library.get() {
+            l.line_up();
+        }
         if let Some(v) = self.voice.get() {
             v.line_up();
         }
@@ -1491,6 +1514,9 @@ impl Client {
         }
         if let Some(i) = self.index.get() {
             i.line_down();
+        }
+        if let Some(l) = self.library.get() {
+            l.line_down();
         }
     }
 
@@ -1973,6 +1999,11 @@ impl Client {
             ) => {
                 if let Some(i) = self.index.get() {
                     i.frame(v.clone());
+                }
+            }
+            Some("lib_changed") => {
+                if let Some(l) = self.library.get() {
+                    l.frame(v.clone());
                 }
             }
             Some("telegram_stop") => {

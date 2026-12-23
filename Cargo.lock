@@ -1809,6 +1809,7 @@ dependencies = [
  "helm-ipc",
  "helm-itemlinks",
  "helm-launcher",
+ "helm-library",
  "helm-localmodels",
  "helm-mcp",
  "helm-memindex",
@@ -2134,6 +2135,22 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "helm-library"
+version = "2.8.0"
+dependencies = [
+ "helm-core",
+ "helm-hosttools",
+ "helm-ipc",
+ "helm-profiles",
+ "helm-relay",
+ "log",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

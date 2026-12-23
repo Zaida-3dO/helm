@@ -1,0 +1,21 @@
+[package]
+name = "helm-library"
+description = "The household library: a mirror of the hub's shelf of pictures and files on this PC, and the ops that list, read and mark it seen."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+helm-core.workspace = true
+helm-ipc.workspace = true
+helm-relay = { path = "../relay" }
+helm-hosttools = { path = "../hosttools" }
+helm-profiles = { path = "../profiles" }
+serde_json.workspace = true
+rusqlite.workspace = true
+tokio.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -58,6 +58,7 @@ helm-dictation = { path = "../crates/dictation" }
 helm-memindex = { path = "../crates/memindex" }
 helm-spanish = { path = "../crates/spanish" }
 helm-launcher = { path = "../crates/launcher" }
+helm-library = { path = "../crates/library" }
 serde_json.workspace = true
 rusqlite.workspace = true
 tokio.workspace = true

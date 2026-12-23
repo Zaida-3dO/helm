@@ -35,6 +35,7 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_webtools::register_ops(reg);
     helm_imagegen::register_ops(reg);
     helm_saved::register_ops(reg);
+    helm_library::register_ops(reg);
     helm_skills::register_ops(reg);
     helm_claudechats::register_ops(reg);
     helm_backup::register_ops(reg);
@@ -72,6 +73,7 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_webtools::register_migrations(reg);
     helm_imagegen::register_migrations(reg);
     helm_saved::register_migrations(reg);
+    helm_library::register_migrations(reg);
     helm_profiles::register_migrations(reg);
     helm_pages::register_migrations(reg);
     helm_devices::register_migrations(reg);
@@ -109,6 +111,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // The live-dictation session slot the composer's microphone drives.
     helm_dictation::register_services(services);
     helm_relay::register_services(services, events);
+    // The household library's mirror: after the relay, which puts the hub client in place.
+    helm_library::register_services(services, events);
     // The memory indexer drives the hub's search index over that line.
     if let Some(line) = services.get::<helm_relay::index_line::IndexLine>() {
         helm_memindex::register_services(services, events, line);
@@ -359,6 +363,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_workflow::register_host_tools(&mut reg);
     helm_gatekeeper::register_host_tools(&mut reg);
     helm_relay::register_host_tools(&mut reg);
+    helm_library::register_host_tools(&mut reg);
     helm_waits::register_host_tools(&mut reg);
     helm_usage::register_host_tools(&mut reg);
     helm_localmodels::register_host_tools(&mut reg);
@@ -479,6 +484,8 @@ pub fn attach_host_tools(
     helm_waits::start(runtime, &dispatcher.ctx().services);
     // Saved items: the reminder sweep, five seconds at worst.
     helm_saved::start(runtime, &dispatcher.ctx().services);
+    // The household library: the mirror syncs on the line's notices and every ten minutes.
+    helm_library::start(runtime.handle(), dispatcher.ctx());
     // Memory indexing: the thread that keeps the hub's search index current (off until switched on).
     helm_memindex::start(&dispatcher.ctx().services);
 }

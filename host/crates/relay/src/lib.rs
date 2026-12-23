@@ -30,6 +30,7 @@
 //! | [`knowledge_line`] | the household's knowledge files over the line: pull and push, the hub's people as profiles, and the sync loop |
 //! | [`index_line`] | the hub's search index over the line: requests and their answers, and the hub's questions to this PC |
 //! | [`devlink`] | the household's devices over the line: the device crate's frames up and down, and the service that answers other devices |
+//! | [`hub_http`] | plain http to the hub's library routes, with the line's own token |
 //!
 //! Wiring: [`register_services`] adds the line (its [`client::LineHandle`] and
 //! [`client::Client`]) and [`start`] connects it once the host-tool dispatcher exists;
@@ -99,6 +100,7 @@ pub mod devlink;
 pub mod exec;
 pub mod gate;
 pub mod household;
+pub mod hub_http;
 pub mod hub_view;
 pub mod index_line;
 pub mod knowledge_line;
@@ -181,6 +183,10 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         executor.clone(),
         profile.dir.clone(),
     ));
+    // The library's plain-http client: the same saved addresses and token as the line, tried in
+    // the same order. The library crate works through its `LibraryHub` trait.
+    let hub_creds = Arc::clone(&creds);
+    let hub_http = hub_http::HubHttp::new(Arc::new(move || config::effective(&hub_creds)));
     let client = client::Client::new(
         Arc::new(move || config::effective(&creds)),
         executor.clone(),
@@ -255,6 +261,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     services.insert(client.handle());
     services.insert(executor);
     services.insert(client);
+    services.insert(hub_http);
 }
 
 /// Connect the line: hand the executor Helm's host-tool dispatcher and start the client on the
