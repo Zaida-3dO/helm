@@ -264,10 +264,10 @@ pub trait LocalModels: Send + Sync {
         Vec::new()
     }
 
-    /// The routine models the summary picker prefers: the four automatic sources' lists (Telegram,
+    /// The models the summary picker prefers: the four automatic sources' lists (Telegram,
     /// speakers, voice, schedules) merged in order and de-duplicated. Quick: no server is asked.
     /// Coding chats never read it.
-    fn routine_list(&self) -> Vec<String> {
+    fn automatic_source_models(&self) -> Vec<String> {
         Vec::new()
     }
 

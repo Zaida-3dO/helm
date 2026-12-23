@@ -13,7 +13,8 @@
 //!   means one ask per activity burst — an attempt that found nothing to say stamps too, so a
 //!   quiet chat the model could not answer is not asked again until it moves.
 //! - The model is always a local one, so hovers never spend the plan. The pick comes from the
-//!   catalogue Helm already holds: the first of the user's routine models that is loaded, else
+//!   catalogue Helm already holds: the first model on the automatic sources' lists (Telegram,
+//!   speakers, voice, schedules) that is loaded, else
 //!   any loaded Strata or llama.cpp model, else a model on a Strata server that this PC can
 //!   reach, the smallest first. [`pick_summary_model_with`] is the one place that preference
 //!   lives.
@@ -88,20 +89,21 @@ pub fn decide(
     Ask::Go
 }
 
-/// The model a summary asks with no routine list: see [`pick_summary_model_with`].
+/// The model a summary asks with no automatic-source lists: see [`pick_summary_model_with`].
 pub fn pick_summary_model(models: &[LocalModelInfo]) -> Option<&LocalModelInfo> {
     pick_summary_model_with(models, &[])
 }
 
 /// The model a summary asks: always a local one, so no plan minutes pay for a hover. Out of
-/// the servers' last-seen catalogue: the first model on the user's routine list (`routine`,
-/// model ids in order) that is loaded, else any loaded Strata or llama.cpp model, else any model
+/// the servers' last-seen catalogue: the first model on the automatic sources' model lists
+/// (`preferred`: Telegram, speakers, voice and schedules merged, model ids in order; a Claude id
+/// there never matches the local catalogue) that is loaded, else any loaded Strata or llama.cpp model, else any model
 /// on a Strata server this PC can reach, the smallest first. Ollama never carries a hover. A
 /// llama.cpp model counts only while its server answers: the summary job does not go through
 /// the check before a turn, so it could not start one.
 pub fn pick_summary_model_with<'a>(
     models: &'a [LocalModelInfo],
-    routine: &[String],
+    preferred: &[String],
 ) -> Option<&'a LocalModelInfo> {
     let usable = |m: &&LocalModelInfo| match m.kind {
         LocalServerKind::Strata => m.loaded == Some(true) || m.reachable || m.startable,
@@ -109,7 +111,7 @@ pub fn pick_summary_model_with<'a>(
         LocalServerKind::Ollama => false,
     };
     let loaded = |m: &&LocalModelInfo| m.loaded == Some(true) && usable(m);
-    if let Some(m) = routine
+    if let Some(m) = preferred
         .iter()
         .find_map(|id| models.iter().find(|m| &m.id == id).filter(loaded))
     {
@@ -360,7 +362,7 @@ fn start(
         .cloned()
         .ok_or("local models are not available")?;
     let catalogue = lm.catalogue(false);
-    let model = pick_summary_model_with(&catalogue, &lm.routine_list())
+    let model = pick_summary_model_with(&catalogue, &lm.automatic_source_models())
         .ok_or("no local model this PC can reach")?;
     let (server_id, model_name) =
         crate::local::split(&model.id).ok_or("the catalogue gave a strange model id")?;
@@ -595,7 +597,7 @@ mod tests {
                 .map(|m| m.model.as_str()),
             Some("example-30b")
         );
-        // The routine list: its first loaded model wins over a loaded Strata model; an entry
+        // The automatic sources' lists: their first loaded model wins over a loaded Strata model; an entry
         // that is not loaded, or is on Ollama, is passed over.
         let routine = |ids: &[&str]| ids.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
         let llama_up = llama(Some(true), true, false);

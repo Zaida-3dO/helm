@@ -2,10 +2,16 @@
 // and the pure helpers the pane renders with. The key of a server is write-only: `ServerView` only
 // says whether one is set.
 
-import type { CompareModel, LocalModelsState, ModelNameView, Range, ServerView, ToolsSetup } from '../../api/generated/localmodels/index.ts';
-// The bindings' index does not list these two yet, so they are read from their own files.
-import type { SourceEntry } from '../../api/generated/localmodels/SourceEntry.ts';
-import type { SourceModels } from '../../api/generated/localmodels/SourceModels.ts';
+import type {
+  CompareModel,
+  LocalModelsState,
+  ModelNameView,
+  Range,
+  ServerView,
+  SourceEntry,
+  SourceModels,
+  ToolsSetup,
+} from '../../api/generated/localmodels/index.ts';
 import type { ChatSource } from '../../api/generated/index.ts';
 import type { LocalModelInfo } from '../../api/types.ts';
 

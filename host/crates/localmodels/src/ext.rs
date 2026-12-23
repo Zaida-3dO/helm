@@ -212,9 +212,29 @@ fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, Stri
             );
         }
         SOURCE_MODELS => {
-            let sm: settings::SourceModels = serde_json::from_value(v).map_err(|e| {
-                format!("{key} is an object of {{app, telegram, speakers, voice, schedules}}, each a list of {{model, effort?}} entries: {e}")
+            // Only the sources sent change; the others keep their lists.
+            let obj = v.as_object().ok_or_else(|| {
+                format!("{key} is an object of {{app, telegram, speakers, voice, schedules}}, each a list of {{model, effort?}} entries.")
             })?;
+            let mut sm = cur.source_models.clone();
+            for (name, list) in obj {
+                let slot = match name.as_str() {
+                    "app" => &mut sm.app,
+                    "telegram" => &mut sm.telegram,
+                    "speakers" => &mut sm.speakers,
+                    "voice" => &mut sm.voice,
+                    "schedules" => &mut sm.schedules,
+                    _ => {
+                        return Err(format!(
+                            "{key} has no source called {:?}: the sources are app, telegram, speakers, voice and schedules.",
+                            name.chars().take(40).collect::<String>()
+                        ))
+                    }
+                };
+                *slot = serde_json::from_value(list.clone()).map_err(|e| {
+                    format!("{key}.{name} is a list of {{model, effort?}} entries: {e}")
+                })?;
+            }
             c.source_models = Some(sm);
         }
         SCRIPTS => {
@@ -371,7 +391,7 @@ impl SettingsExtension for LocalKeys {
                 "type": "object",
                 "valueType": "object",
                 "default": d.source_models,
-                "about": format!("{PAGE}, Source models: the models each place a chat starts from opens on, in order. An object of {{app, telegram, speakers, voice, schedules}}, each a list of up to {} entries {{model, effort?}} — a Claude model id or a local model id (local/<server>/<model>), and the effort it runs at. A new chat of a source (when it names no model of its own) starts on the first entry already loaded on the graphics card, else the first installed or startable; checking which is loaded never starts a server or loads a model. With none usable, or while local models are unloaded, it uses the new-chat model from Settings > Runtime. Empty lists use it too. The whole set is replaced together: a save sends all five sources.", settings::MAX_SOURCE_MODELS),
+                "about": format!("{PAGE}, Source models: the models each place a chat starts from opens on, in order. An object of {{app, telegram, speakers, voice, schedules}}, each a list of up to {} entries {{model, effort?}} — a Claude model id or a local model id (local/<server>/<model>), and the effort it runs at. A new chat of a source (when it names no model of its own) starts on the first entry already loaded on the graphics card, else the first installed or startable; checking which is loaded never starts a server or loads a model. With none usable, or while local models are unloaded, it uses the new-chat model from Settings > Runtime. Empty lists use it too. Send only the sources to change: each source sent replaces that source's list, and the sources left out keep theirs. A picture model (image/<id>) cannot be listed.", settings::MAX_SOURCE_MODELS),
             })),
             SCRIPTS => Some(json!({
                 "type": "object",
@@ -626,6 +646,22 @@ mod tests {
                 .unwrap_err()
                 .contains("no local model server")
         );
+        // Only the sources sent change: Telegram's list stays when the app's is set, a misspelt
+        // source is refused, and a picture model is never a source's model.
+        let app_only = apply(SOURCE_MODELS, json!({"app": [{"model": "sonnet"}]}))
+            .unwrap()
+            .1;
+        assert_eq!(app_only["telegram"][0]["model"], json!("local/strata/a"));
+        assert_eq!(app_only["app"][0]["model"], json!("sonnet"));
+        assert!(apply(SOURCE_MODELS, json!({"telgram": []}))
+            .unwrap_err()
+            .contains("telgram"));
+        assert!(apply(
+            SOURCE_MODELS,
+            json!({"telegram": [{"model": "image/ming"}]})
+        )
+        .unwrap_err()
+        .contains("picture"));
         let claude = json!({"app": [{"model": "opus", "effort": "max"}], "telegram": [], "speakers": [], "voice": [], "schedules": []});
         assert_eq!(
             apply(SOURCE_MODELS, claude).unwrap().1["app"][0]["model"],

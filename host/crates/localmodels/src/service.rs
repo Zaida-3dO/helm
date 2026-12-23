@@ -2638,7 +2638,7 @@ impl LocalModels for LocalService {
             .collect()
     }
 
-    fn routine_list(&self) -> Vec<String> {
+    fn automatic_source_models(&self) -> Vec<String> {
         let st = self.settings();
         let mut out: Vec<String> = Vec::new();
         for source in [

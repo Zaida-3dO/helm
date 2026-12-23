@@ -641,10 +641,11 @@ fn routine_list<'a>(ids: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 /// A model id a source list may name: a local model id (`local/<server>/<model>`) that is well
-/// formed, or a Claude model id (any plain text that is not a malformed local id).
+/// formed, or a Claude model id (any plain text that is not a malformed local id). Never a picture
+/// model (`image/<id>`): a chat from these places would send its messages to ComfyUI word for word.
 fn source_model_ok(m: &str) -> bool {
     let m = m.trim();
-    if !plain_text(m, MAX_MODEL_ID) {
+    if !plain_text(m, MAX_MODEL_ID) || m.starts_with(helm_chats::local::PICTURE_PREFIX) {
         return false;
     }
     if m.starts_with(helm_chats::local::PREFIX) {
@@ -707,6 +708,11 @@ fn check_source_models(sm: &SourceModels, servers: &[Server]) -> Result<SourceMo
         }
         for e in list {
             let m = e.model.trim();
+            if m.starts_with(helm_chats::local::PICTURE_PREFIX) {
+                return Err(format!(
+                    "A picture model cannot be listed for {name}: picture chats are only started in the app, by picking the picture model for a new chat."
+                ));
+            }
             if !source_model_ok(m) {
                 return Err(format!(
                     "A model listed for {name} must be a Claude model id or a local model id (local/<server>/<model>), not \"{}\".",
@@ -2396,7 +2402,7 @@ mod tests {
                 {"model": "local/a/4"},
                 {"model": "local/a/5"},
             ],
-            "telegram": [{"model": "local/ollama/b", "effort": "max"}],
+            "telegram": [{"model": "image/ming"}, {"model": "local/ollama/b", "effort": "max"}],
         }}));
         assert_eq!(
             read.source_models.app,
