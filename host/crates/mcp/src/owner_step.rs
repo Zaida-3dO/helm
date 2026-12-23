@@ -411,14 +411,18 @@ pub fn check(s: &Step) -> Result<(), String> {
         // other shape is not one the broker issued, and the card is refused rather than filed
         // over an answer that could never match a step.
         let hex = (8..=32).contains(&id.len())
-            && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
         if !hex {
             return Err("The approval id is not one the broker issued.".into());
         }
         // The broker asks about a click, a tick or a key press, and nothing else: running code
         // and a step that carries a value are never answered with an approval id.
         if !matches!(s.verb.as_str(), "click" | "check" | "press") {
-            return Err("An approval answers a click, a tick or a key press, and nothing else.".into());
+            return Err(
+                "An approval answers a click, a tick or a key press, and nothing else.".into(),
+            );
         }
     }
     if s.verb == EVALUATE {

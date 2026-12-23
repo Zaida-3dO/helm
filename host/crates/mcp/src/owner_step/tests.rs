@@ -360,14 +360,22 @@ fn which_steps_get_a_card() {
         },
         Row {
             case: "an approval ask with the broker's own id",
-            args: with(ask("click", "Add to basket"), "approvalId", json!("ab12cd34")),
+            args: with(
+                ask("click", "Add to basket"),
+                "approvalId",
+                json!("ab12cd34"),
+            ),
             refused: None,
         },
         Row {
             case: "an approval ask that may move money, one click",
             args: with(
                 with(
-                    with(ask("click", "Add to basket"), "approvalId", json!("cd45ef56")),
+                    with(
+                        ask("click", "Add to basket"),
+                        "approvalId",
+                        json!("cd45ef56"),
+                    ),
                     "money",
                     json!(true),
                 ),
@@ -387,7 +395,11 @@ fn which_steps_get_a_card() {
         },
         Row {
             case: "an approval id that is not the broker's hex",
-            args: with(ask("click", "Add to basket"), "approvalId", json!("not-a-broker-id")),
+            args: with(
+                ask("click", "Add to basket"),
+                "approvalId",
+                json!("not-a-broker-id"),
+            ),
             refused: Some("not one the broker issued"),
         },
         Row {
@@ -774,7 +786,9 @@ fn approving_an_ask_answers_with_the_brokers_own_id() {
         .as_str()
         .unwrap()
         .to_owned();
-    let r = helm_consent::store::get(&e.db, &e.kinds, &id).unwrap().unwrap();
+    let r = helm_consent::store::get(&e.db, &e.kinds, &id)
+        .unwrap()
+        .unwrap();
     assert!(
         r.summary.contains("may move money"),
         "the card says the broker's money flag: {}",
@@ -803,10 +817,17 @@ fn approving_an_ask_answers_with_the_brokers_own_id() {
         );
         // The first take is the "Done" above: a second attempt with the same id is replayed,
         // and an id the broker never issued is not an answer.
-        assert_eq!(e.worker.verify(l).1, "refused (attached.grant_invalid): replayed");
+        assert_eq!(
+            e.worker.verify(l).1,
+            "refused (attached.grant_invalid): replayed"
+        );
         let mut other = l.clone();
         other["grant"] = json!("approval:00000000");
-        assert!(e.worker.verify(&other).1.contains("No approval with that id"));
+        assert!(e
+            .worker
+            .verify(&other)
+            .1
+            .contains("No approval with that id"));
     }
 }
 
