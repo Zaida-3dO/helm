@@ -376,7 +376,8 @@ fn share_existing(args: &[String]) -> ExitCode {
             }
             if let Err(e) = std::fs::write(&list, text) {
                 eprintln!(
-                    "the move stands (batch {}), but the list of moved ids could not be written: {e};                      `helm-hub share-existing --revert` still undoes it",
+                    "the move stands (batch {}), but the list of moved ids could not be written: {e}; \
+                     `helm-hub share-existing --revert` still undoes it",
                     done.batch
                 );
                 return ExitCode::FAILURE;

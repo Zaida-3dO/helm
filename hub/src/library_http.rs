@@ -392,9 +392,9 @@ async fn post_upload(
         },
         source_chat: meta.source_chat,
         source_label: meta.source_label.unwrap_or_else(|| client.machine.clone()),
-        source_client: client.id,
-        owner_person: client.person_id,
-        changed_by: client.person_id,
+        source_client: acted.id,
+        owner_person: acted.person_id,
+        changed_by: acted.person_id,
         tmp,
         size: streamed.0,
         sha: streamed.1,
@@ -881,13 +881,14 @@ async fn restore_item(
         Ok(g) => g,
         Err(r) => return *r,
     };
-    let _acted = match act_for(&state, &client, &headers) {
+    let acted = match act_for(&state, &client, &headers) {
         Ok(a) => a,
         Err(r) => return *r,
     };
     let lib2 = lib.clone();
     let id2 = id.clone();
-    let out = match tokio::task::spawn_blocking(move || lib2.restore_item(&id2)).await {
+    let changed_by = acted.person_id;
+    let out = match tokio::task::spawn_blocking(move || lib2.restore_item(&id2, changed_by)).await {
         Ok(Ok(out)) => out,
         _ => return broken(),
     };

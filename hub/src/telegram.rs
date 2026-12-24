@@ -1534,25 +1534,31 @@ impl Bridge {
     /// there and reopened at the next, so a `<b>…</b>` pair is never cut in half.
     /// Each piece is rendered for this bridge's format. The other Bot API fields
     /// (`disable_notification`, `reply_markup`, …) go in `extra`. Returns the last
-    /// answer, or the first failure; an empty text sends nothing and says so.
+    /// answer; an empty text sends nothing and says so. Sending stops at the first piece
+    /// that fails: when nothing had gone yet that is the failure, and when earlier pieces
+    /// had, they are already there, so the call counts as sent (and the rest is logged),
+    /// because a caller that tried the whole text again would send those pieces twice.
     async fn send_text(&self, chat: i64, text: &str, extra: Value) -> Result<Value, ApiError> {
         let mut last = None;
-        let mut failed = None;
         for piece in render_pieces(text, MAX_TEXT) {
             match send_piece(&*self.api, self.format, chat, &piece, &extra).await {
                 Ok(v) => last = Some(v),
-                Err(e) => {
-                    failed.get_or_insert(e);
-                }
+                Err(e) => match last {
+                    Some(_) => {
+                        eprintln!(
+                            "telegram: a long message stopped part-way: {}",
+                            e.description
+                        );
+                        break;
+                    }
+                    None => return Err(e),
+                },
             }
         }
-        match failed {
-            Some(e) => Err(e),
-            None => last.ok_or_else(|| ApiError {
-                code: None,
-                description: "the message is empty, so nothing was sent".into(),
-            }),
-        }
+        last.ok_or_else(|| ApiError {
+            code: None,
+            description: "the message is empty, so nothing was sent".into(),
+        })
     }
 
     /// Edit message `message_id` in `chat` to `text`, as the one message it is: the
@@ -4822,7 +4828,7 @@ mod tests {
             "{v}"
         );
         assert_eq!(v["messageId"], json!(9), "a send carries its number: {v}");
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(bodies.len(), 1, "exactly one call went out");
         assert_eq!(bodies[0].0, "sendMessage");
         assert_eq!(
@@ -4845,7 +4851,7 @@ mod tests {
             v.get("messageId").is_none(),
             "an edit carries no number: {v}"
         );
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(bodies[0].0, "editMessageText");
         assert_eq!(
             bodies[0].1,
@@ -4857,7 +4863,7 @@ mod tests {
         let (api, b) = bridge(Some(4242));
         let v = b.answer_message(&msg("m3", "pin")).await;
         assert_eq!(v["ok"], json!(true), "{v}");
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(bodies[0].0, "pinChatMessage");
         assert_eq!(
             bodies[0].1,
@@ -4869,7 +4875,7 @@ mod tests {
         let (api, b) = bridge(Some(4242));
         let v = b.answer_message(&msg("m4", "unpin")).await;
         assert_eq!(v["ok"], json!(true), "{v}");
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(bodies[0].0, "unpinChatMessage");
         assert_eq!(bodies[0].1, json!({"chat_id": 4242, "message_id": 12}));
         drop(bodies);
@@ -4883,7 +4889,7 @@ mod tests {
             message_id: None,
         })
         .await;
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(
             bodies[0].1,
             json!({"chat_id": 4242}),
@@ -4894,7 +4900,7 @@ mod tests {
         let (api, b) = bridge(Some(4242));
         let v = b.answer_message(&msg("m6", "delete")).await;
         assert_eq!(v["ok"], json!(true), "{v}");
-        let bodies = api.bodies.lock().unwrap();
+        let bodies = api.bodies.lock().unwrap().clone();
         assert_eq!(bodies[0].0, "deleteMessage");
         assert_eq!(bodies[0].1, json!({"chat_id": 4242, "message_id": 12}));
     }

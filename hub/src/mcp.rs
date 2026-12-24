@@ -1010,8 +1010,11 @@ fn refuse_secret(args: &Value, keys: &[&str]) -> Result<(), String> {
         .filter_map(|k| args.get(*k).and_then(Value::as_str))
         .any(crate::secrets::looks_like_secret);
     if held {
-        return Err("this looks like it holds a credential (a password, key or token), and a memory              is shared with the household. Leave the secret out and say where it is kept instead."
-            .into());
+        return Err(
+            "this looks like it holds a credential (a password, key or token), and a memory \
+             is shared with the household. Leave the secret out and say where it is kept instead."
+                .into(),
+        );
     }
     Ok(())
 }

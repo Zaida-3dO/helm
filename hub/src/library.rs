@@ -590,9 +590,14 @@ impl Library {
     /// blocking pool.
     pub fn finish_upload(&self, r: &FinishUpload) -> Result<UploadOutcome, String> {
         let limit = self.limits.part_limit(r.part);
-        let head =
-            std::fs::read(&r.tmp).map_err(|e| format!("cannot read the uploaded file: {e}"))?;
-        let head = head.get(..64 * 1024).map(|h| h.to_vec()).unwrap_or(head);
+        // Only the first 64 KiB is judged; the file is never held whole in memory.
+        let mut head = Vec::new();
+        {
+            use std::io::Read;
+            std::fs::File::open(&r.tmp)
+                .and_then(|f| f.take(64 * 1024).read_to_end(&mut head))
+                .map_err(|e| format!("cannot read the uploaded file: {e}"))?;
+        }
         let judged = judge_type(&head, r.declared.as_deref());
         // A preview is what a machine shows: it must be a picture it can draw.
         if r.part == Part::Preview
@@ -1063,7 +1068,7 @@ impl Library {
     }
 
     /// Bring a deleted item back, while its rows are still kept.
-    pub fn restore_item(&self, id: &str) -> Result<ItemRestoreOutcome, String> {
+    pub fn restore_item(&self, id: &str, changed_by: i64) -> Result<ItemRestoreOutcome, String> {
         let mut conn = self.lock();
         let tx = conn
             .transaction()
@@ -1080,10 +1085,10 @@ impl Library {
         let seq = next_seq(&tx).map_err(|e| e.to_string())?;
         tx.execute(
             &format!(
-                "UPDATE lib_items SET deleted_at = NULL, seq = ?2, changed_by = NULL, \
+                "UPDATE lib_items SET deleted_at = NULL, seq = ?2, changed_by = ?3, \
                  updated_at = {NOW} WHERE id = ?1"
             ),
-            params![row.id, seq],
+            params![row.id, seq, changed_by],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;

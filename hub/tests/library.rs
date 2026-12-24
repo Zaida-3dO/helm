@@ -633,6 +633,27 @@ async fn the_household_walk() {
     )
     .await;
     assert_eq!(r.status, 200);
+    let feed = send(
+        &hub,
+        "GET",
+        "/library/changes?since=0",
+        Some(PC),
+        None,
+        &[],
+        &[],
+    )
+    .await
+    .json();
+    let restored = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == json!(item_id))
+        .expect("the restored item is in the feed");
+    assert!(
+        restored["changedBy"].is_number(),
+        "a restore records who did it"
+    );
     let r = send(
         &hub,
         "POST",

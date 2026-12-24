@@ -53,6 +53,8 @@ struct FakeApi {
     /// When set, a `sendMessage` that carries `parse_mode` is refused as unparseable, the way
     /// the Bot API refuses bad markup; the plain resend (no parse mode) still goes through.
     fail_parses: Mutex<bool>,
+    /// When set, every `sendMessage` after this many have gone is refused with a server error.
+    fail_sends_after: Mutex<Option<usize>>,
 }
 
 impl FakeApi {
@@ -92,6 +94,22 @@ impl TelegramApi for FakeApi {
                 Err(ApiError {
                     code: Some(400),
                     description: "Bad Request: can't parse entities: unsupported start tag".into(),
+                })
+            }
+            "sendMessage"
+                if self.fail_sends_after.lock().unwrap().is_some_and(|n| {
+                    self.calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(m, _)| m == "sendMessage")
+                        .count()
+                        > n
+                }) =>
+            {
+                Err(ApiError {
+                    code: Some(500),
+                    description: "Internal Server Error".into(),
                 })
             }
             "sendMessage" => {
@@ -861,6 +879,16 @@ async fn a_long_answer_is_split_on_character_boundaries() {
     assert_eq!(texts.len(), 2);
     assert_eq!(texts[0].chars().count(), 4000);
     assert_eq!(texts[1].chars().count(), 500);
+}
+
+#[tokio::test]
+async fn a_long_send_that_fails_part_way_stops_and_counts_as_sent() {
+    let e = env();
+    *e.api.fail_sends_after.lock().unwrap() = Some(1);
+    let long = "é".repeat(8500);
+    e.bridge.on_final(&long).await;
+    // The first piece went, the second was refused, and the third was never tried.
+    assert_eq!(e.api.sent_texts().len(), 2);
 }
 
 #[tokio::test]
