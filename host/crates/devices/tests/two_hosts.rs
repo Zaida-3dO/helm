@@ -755,6 +755,18 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("set_permission", json!({"chatId": "c1", "mode": "plan"})),
         ("verbosity_get", json!({"chatId": "c1"})),
         ("verbosity_set", json!({"chatId": "c1", "level": "high"})),
+        // A picture chat's count, "Edit this" (and clearing it) and "More like this".
+        ("picture_count_get", json!({"chatId": "c1"})),
+        ("picture_count_set", json!({"chatId": "c1", "count": 2})),
+        (
+            "picture_pick",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 1}),
+        ),
+        ("picture_pick", json!({"chatId": "c1"})),
+        (
+            "picture_variations",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 0}),
+        ),
         ("context_on", json!({"chatId": "c1"})),
         (
             "quick_open",
@@ -828,6 +840,28 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         let st = port.st();
         assert_eq!(st.permission_set[0].mode, "plan");
         assert_eq!(st.verbosity_set[0].level.as_deref(), Some("high"));
+        assert_eq!(
+            st.pictures,
+            [
+                ("picture_count_get".to_owned(), json!({"chatId": "c1"})),
+                (
+                    "picture_count_set".to_owned(),
+                    json!({"chatId": "c1", "count": 2})
+                ),
+                (
+                    "picture_pick".to_owned(),
+                    json!({"chatId": "c1", "galleryId": "g-1", "index": 1})
+                ),
+                (
+                    "picture_pick".to_owned(),
+                    json!({"chatId": "c1", "galleryId": null, "index": null})
+                ),
+                (
+                    "picture_variations".to_owned(),
+                    json!({"chatId": "c1", "galleryId": "g-1", "index": 0})
+                ),
+            ]
+        );
         assert_eq!(st.context_asked, ["c1"]);
         assert_eq!(st.quick_opened[0].query, "main");
         assert!(st.quick_opened[0].reload);
@@ -916,6 +950,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("board_cancel", json!({"chatId": "c1", "requestId": "tr-2"})),
         // The `/` menu's list comes from the chat's own worker: a read, nothing of this PC.
         ("skills", json!({"chatId": "c1"})),
+        ("picture_count_get", json!({"chatId": "c1"})),
     ] {
         assert!(
             b.rpc.call("dev-a", op, args).await.is_ok(),
@@ -960,6 +995,13 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("unstage", json!({"chatId": "c1", "path": "a.rs"})),
         // Promoting or discarding a side chat changes the chat there.
         ("side_resolve", json!({"chatId": "c1", "action": "discard"})),
+        // A picture chat's count, its next round's picture and a new round change it there.
+        ("picture_count_set", json!({"chatId": "c1", "count": 3})),
+        ("picture_pick", json!({"chatId": "c1"})),
+        (
+            "picture_variations",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 0}),
+        ),
     ] {
         let e = b.rpc.call("dev-a", op, args).await.unwrap_err();
         assert_eq!(e.code, code::NOT_ALLOWED, "{op}");
@@ -1707,6 +1749,12 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             "chat_verbosity_set",
             json!({"chatId": "c1", "level": "high"}),
             Ok(json!({"level": "high", "own": true, "default": "low"})),
+        ),
+        // A picture chat's "More like this" starts its round there.
+        (
+            "picture_variations",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 0}),
+            Ok(json!({"submissionId": "s-more"})),
         ),
         (
             "panel_context_get",

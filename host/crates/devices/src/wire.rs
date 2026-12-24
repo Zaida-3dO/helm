@@ -724,6 +724,26 @@ pub struct VerbositySetArgs {
     pub level: Option<String>,
 }
 
+/// A picture chat's count of pictures per message, set on the PC that runs it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PictureCountSetArgs {
+    pub chat_id: String,
+    pub count: u32,
+}
+
+/// One picture of a picture chat's round, by its gallery and place: "Edit this" (no index
+/// clears the pick) or "More like this".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PictureRefArgs {
+    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuickOpenArgs {
@@ -981,6 +1001,13 @@ pub enum Op {
     /// The chat's reply-length level, as the model picker shows it. A read.
     VerbosityGet(ChatIdArgs),
     VerbositySet(VerbositySetArgs),
+    /// A picture chat's count of pictures per message. A read.
+    PictureCountGet(ChatIdArgs),
+    PictureCountSet(PictureCountSetArgs),
+    /// "Edit this": the picture the chat's next round starts from.
+    PicturePick(PictureRefArgs),
+    /// "More like this": a new round of that picture's prompt.
+    PictureVariations(PictureRefArgs),
     /// Whether the side panel's context eye is on for the chat there. A read.
     ContextOn(ChatIdArgs),
     /// The chat's project files matching a mention query, read on the PC that runs it. Runs with
@@ -1138,6 +1165,10 @@ impl Op {
             "set_permission" => Op::SetPermission(args(a)?),
             "verbosity_get" => Op::VerbosityGet(args(a)?),
             "verbosity_set" => Op::VerbositySet(args(a)?),
+            "picture_count_get" => Op::PictureCountGet(args(a)?),
+            "picture_count_set" => Op::PictureCountSet(args(a)?),
+            "picture_pick" => Op::PicturePick(args(a)?),
+            "picture_variations" => Op::PictureVariations(args(a)?),
             "context_on" => Op::ContextOn(args(a)?),
             "quick_open" => Op::QuickOpen(args(a)?),
             "chat_folder" => Op::ChatFolder(args(a)?),
@@ -1241,6 +1272,9 @@ impl Op {
                 | Op::MoveProfile(_)
                 | Op::SetPermission(_)
                 | Op::VerbositySet(_)
+                | Op::PictureCountSet(_)
+                | Op::PicturePick(_)
+                | Op::PictureVariations(_)
                 | Op::Stage(_)
                 | Op::Unstage(_)
                 | Op::Warm(_)

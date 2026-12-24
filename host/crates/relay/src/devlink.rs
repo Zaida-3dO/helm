@@ -316,6 +316,24 @@ impl ChatPort for ChannelPort {
     ) -> BoxFut<'_, PortResult<Value>> {
         self.port.verbosity_set(a)
     }
+    fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.port.picture_count_get(chat_id)
+    }
+    fn picture_count_set(
+        &self,
+        a: helm_devices::wire::PictureCountSetArgs,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port.picture_count_set(a)
+    }
+    fn picture_pick(&self, a: helm_devices::wire::PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.port.picture_pick(a)
+    }
+    fn picture_variations(
+        &self,
+        a: helm_devices::wire::PictureRefArgs,
+    ) -> BoxFut<'_, PortResult<Value>> {
+        self.port.picture_variations(a)
+    }
     fn context_on(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.port.context_on(chat_id)
     }

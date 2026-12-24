@@ -14,11 +14,11 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
     DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
-    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo, ProfileInfo,
-    ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
-    ResendArgs, RollOverArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
-    MAX_BLOB_BYTES,
+    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
+    PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
+    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SetModelArgs,
+    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
+    ToolStopArgs, VerbositySetArgs, WireError, MAX_BLOB_BYTES,
 };
 use base64::Engine as _;
 use helm_chats::submit::{self, HostFile, HostImage, HostSend};
@@ -1697,6 +1697,47 @@ impl ChatPort for HostPort {
                 args["level"] = json!(l);
             }
             self.op("chat_verbosity_set", args).await
+        })
+    }
+
+    fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&chat_id)?;
+            self.op("picture_count_get", json!({ "chatId": chat_id }))
+                .await
+        })
+    }
+
+    fn picture_count_set(&self, a: PictureCountSetArgs) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            self.op(
+                "picture_count_set",
+                json!({ "chatId": a.chat_id, "count": a.count }),
+            )
+            .await
+        })
+    }
+
+    fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            self.op(
+                "picture_pick_reference",
+                json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index }),
+            )
+            .await
+        })
+    }
+
+    fn picture_variations(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            self.op(
+                "picture_variations",
+                json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index }),
+            )
+            .await
         })
     }
 

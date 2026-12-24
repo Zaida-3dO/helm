@@ -24,11 +24,11 @@ use crate::wire::{
     CreateArgs, DefaultsArgs, DeviceFrame, DeviceInfo, DevicePerson, EditOpenArgs, FastModeArgs,
     ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, Hello, MoveProfileArgs, MuteArgs, Op,
     OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice,
-    ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs,
-    RollOverArgs, SendArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
-    MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS, MAX_SEND_BYTES, MAX_UPLOAD_BYTES,
-    SUB_ROWS,
+    PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs,
+    RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SendArgs, SetModelArgs, SetPermissionArgs,
+    ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs,
+    VerbositySetArgs, WireError, MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS,
+    MAX_SEND_BYTES, MAX_UPLOAD_BYTES, SUB_ROWS,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -268,6 +268,13 @@ pub trait ChatPort: Send + Sync {
     /// The chat's reply-length level, as the model picker reads it.
     fn verbosity_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     fn verbosity_set(&self, a: VerbositySetArgs) -> BoxFut<'_, PortResult<Value>>;
+    /// A picture chat's count of pictures per message, and the picture its next round starts
+    /// from ("Edit this") or a new round like one picture ("More like this"), answered as the
+    /// local ops answer.
+    fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
+    fn picture_count_set(&self, a: PictureCountSetArgs) -> BoxFut<'_, PortResult<Value>>;
+    fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>>;
+    fn picture_variations(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>>;
     /// Whether the side panel's context eye is on for the chat here.
     fn context_on(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     /// The chat's project files matching the mention query, looked up here.
@@ -1120,6 +1127,10 @@ impl Inner {
             }
             Op::VerbosityGet(a) => done(self.port.verbosity_get(a.chat_id).await?),
             Op::VerbositySet(a) => done(self.port.verbosity_set(a).await?),
+            Op::PictureCountGet(a) => done(self.port.picture_count_get(a.chat_id).await?),
+            Op::PictureCountSet(a) => done(self.port.picture_count_set(a).await?),
+            Op::PicturePick(a) => done(self.port.picture_pick(a).await?),
+            Op::PictureVariations(a) => done(self.port.picture_variations(a).await?),
             Op::ContextOn(a) => done(self.port.context_on(a.chat_id).await?),
             Op::QuickOpen(a) => done(self.port.quick_open(a).await?),
             Op::ChatFolder(a) => done(self.port.chat_folder(a.chat_id).await?),

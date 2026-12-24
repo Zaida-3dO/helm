@@ -7,10 +7,11 @@ use crate::wire::{
     code, AnswerArgs, ArchiveArgs, AttachmentGetArgs, BlobReadArgs, BlobRef, BoardCancelArgs,
     BoardReadArgs, CheckpointArgs, ConsentDecideArgs, CreateArgs, DefaultsArgs, DeviceInfo,
     DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
-    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo, ProfileInfo,
-    ProjectCreateArgs, ProjectInfo, ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs,
-    ResendArgs, RollOverArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
-    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
+    OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
+    PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
+    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SetModelArgs,
+    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
+    ToolStopArgs, VerbositySetArgs, WireError,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -180,6 +181,8 @@ pub struct FakeState {
     pub profiles_moved: Vec<MoveProfileArgs>,
     pub permission_set: Vec<SetPermissionArgs>,
     pub verbosity_set: Vec<VerbositySetArgs>,
+    /// Each picture-chat call: the wire op and its arguments.
+    pub pictures: Vec<(String, Value)>,
     pub context_asked: Vec<String>,
     pub quick_opened: Vec<QuickOpenArgs>,
     pub folders_asked: Vec<String>,
@@ -771,6 +774,39 @@ impl ChatPort for FakePort {
             .iter()
             .any(|v| v.chat_id == chat_id && v.level.is_some());
         ready(Ok(json!({ "level": level, "own": own, "default": "low" })))
+    }
+
+    fn picture_count_get(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.st()
+            .pictures
+            .push(("picture_count_get".into(), json!({ "chatId": chat_id })));
+        ready(Ok(
+            json!({ "chatId": chat_id, "count": 4, "min": 1, "max": 6, "reference": null }),
+        ))
+    }
+
+    fn picture_count_set(&self, a: PictureCountSetArgs) -> BoxFut<'_, PortResult<Value>> {
+        let answer = json!({ "chatId": a.chat_id, "count": a.count });
+        self.st()
+            .pictures
+            .push(("picture_count_set".into(), answer.clone()));
+        ready(Ok(answer))
+    }
+
+    fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
+        let answer = json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index });
+        self.st()
+            .pictures
+            .push(("picture_pick".into(), answer.clone()));
+        ready(Ok(answer))
+    }
+
+    fn picture_variations(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
+        self.st().pictures.push((
+            "picture_variations".into(),
+            json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index }),
+        ));
+        ready(Ok(json!({ "submissionId": "s-more" })))
     }
 
     fn verbosity_set(&self, a: VerbositySetArgs) -> BoxFut<'_, PortResult<Value>> {

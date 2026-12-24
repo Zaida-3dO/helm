@@ -1481,6 +1481,7 @@ fn read_op(op: &str) -> Option<&'static str> {
         "chat_stack" => "chat_stack",
         "stack_find" => "stack_find",
         "chat_verbosity_get" => "verbosity_get",
+        "picture_count_get" => "picture_count_get",
         "panel_context_get" => "context_on",
         "quick_open" => "quick_open",
         "checkpoint_info" => "checkpoint",
@@ -1989,6 +1990,11 @@ impl RemoteChats for Mirror {
             // that asked reads that answer exactly as it does on a chat that runs here.
             if let Some(wire) = match op.as_str() {
                 "chat_verbosity_set" => Some("verbosity_set"),
+                // A picture chat's count, "Edit this" and "More like this"; the round a
+                // variation starts shows on the copy through the device's news.
+                "picture_count_set" => Some("picture_count_set"),
+                "picture_pick_reference" => Some("picture_pick"),
+                "picture_variations" => Some("picture_variations"),
                 "tool_stop" => Some("tool_stop"),
                 "chat_fork" => Some("fork"),
                 "chat_roll_over" => Some("roll_over"),
