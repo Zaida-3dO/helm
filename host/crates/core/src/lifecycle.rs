@@ -28,6 +28,10 @@ pub const SESSION_END_DRAIN_TIMEOUT: Duration = Duration::from_millis(2500);
 pub trait WorkerDrain: Send + Sync {
     /// Human-readable lines for the confirmation, one per running chat.
     fn running_work(&self) -> Vec<String>;
+    /// How many worker processes are alive now, working or idle.
+    fn live_workers(&self) -> usize {
+        0
+    }
     /// Send every worker its shutdown line and wait for them to exit.
     fn drain(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }

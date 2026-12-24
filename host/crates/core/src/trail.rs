@@ -268,15 +268,17 @@ pub fn clock_text(ms: i64) -> String {
     format!("{y:0>4}-{m:0>2}-{d:0>2}T{h:0>2}:{mi:0>2}:{s:0>2}Z")
 }
 
-/// Rewrite the heartbeat. Cheap and best-effort: a failed write is only a warning. The two
-/// figures of what the process is using (`working_set_bytes`, `handle_count`) ride when the
-/// platform can say them; a `None` leaves its figure out, so a heartbeat without them is a
-/// heartbeat from a platform that cannot measure.
+/// Rewrite the heartbeat. Cheap and best-effort: a failed write is only a warning. `working` is
+/// how many chats are working and `workers` how many worker processes are alive (an idle chat
+/// keeps its worker for a while). The two figures of what the process is using
+/// (`working_set_bytes`, `handle_count`) ride when the platform can say them; a `None` leaves its
+/// figure out, so a heartbeat without them is a heartbeat from a platform that cannot measure.
 pub fn heartbeat(
     diagnostics: &Path,
     now_ms: i64,
     uptime_secs: u64,
     working: usize,
+    workers: usize,
     working_set_bytes: Option<u64>,
     handle_count: Option<u32>,
 ) {
@@ -285,6 +287,7 @@ pub fn heartbeat(
         "pid": std::process::id(),
         "uptimeS": uptime_secs,
         "working": working,
+        "workers": workers,
     });
     if let Some(b) = working_set_bytes {
         v["workingSetBytes"] = json!(b);
@@ -313,10 +316,11 @@ mod tests {
 
         // Heartbeats land while it runs, with the process's figures when they are given and
         // without them when the platform cannot say.
-        heartbeat(d, 2_500, 1, 3, Some(64 * 1024 * 1024), Some(120));
+        heartbeat(d, 2_500, 1, 3, 5, Some(64 * 1024 * 1024), Some(120));
         let hb = read_json(&heartbeat_path(d)).unwrap();
         assert_eq!(hb["at"], json!(2_500));
         assert_eq!(hb["working"], json!(3));
+        assert_eq!(hb["workers"], json!(5));
         assert_eq!(hb["workingSetBytes"], json!(64 * 1024 * 1024));
         assert_eq!(hb["handleCount"], json!(120));
 
@@ -334,7 +338,7 @@ mod tests {
         note_exit_reason("app exit");
         record_exit(d, 4_500); // this one closes orderly too, before the cut-short one starts
         assert!(start(d, 5_000, "9.9.9").is_none());
-        heartbeat(d, 5_500, 1, 2, None, None);
+        heartbeat(d, 5_500, 1, 2, 2, None, None);
         let u = start(d, 9_000, "9.9.9").expect("the previous run never closed");
         assert_eq!(u.previous.as_ref().unwrap()["startedAt"], json!(5_000));
         assert_eq!(u.last_heartbeat.as_ref().unwrap()["at"], json!(5_500));

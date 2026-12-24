@@ -2018,6 +2018,16 @@ impl helm_core::lifecycle::WorkerDrain for RuntimeDrain {
     fn running_work(&self) -> Vec<String> {
         self.0.running_titles()
     }
+    fn live_workers(&self) -> usize {
+        self.0
+            .sh
+            .actors
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|h| h.live.lock().unwrap().has_worker)
+            .count()
+    }
     fn drain(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             let rt = self.0.clone();
