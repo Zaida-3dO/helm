@@ -1277,6 +1277,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
         // Claude Code's own default is listed as the CLI lists it; the picker shows no row for it.
         { id: 'default', name: 'Default', description: 'The model Claude Code picks by default', bestFor: 'Claude Code picks the model', resolvesTo: 'claude-sonnet-5' },
         { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for complex, careful work', resolvesTo: '' },
+        // The version before keeps a row of its own for a while after a newer one appears.
+        { id: 'claude-opus-5-4', name: 'Opus 5.4', description: 'The version before', bestFor: 'The version before', resolvesTo: '' },
         { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Long-form writing', bestFor: 'Best for the hardest problems', resolvesTo: '' },
         { id: 'claude-sonnet-5', name: 'Sonnet 5.5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
         { id: 'claude-haiku-5', name: 'Haiku 4.5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },

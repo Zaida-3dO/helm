@@ -1,7 +1,8 @@
-// The dev fake host's graphics-card lock (the top-bar control and Settings → Local models' Graphics
-// card section in a plain browser). Unload stores the lock at once and finishes a moment later, as
+// The dev fake host's graphics-card lock (the model picker's padlock and Settings → Local models'
+// Graphics card section in a plain browser). Unload stores the lock at once and finishes a moment later, as
 // the real one does; the `local_lock` event says when. `?gpu=game` in the page URL starts with a game
-// holding the lock and `?gpu=manual` with an unload already done. Nothing here touches a server.
+// holding the lock, `?gpu=manual` with an unload already done and `?gpu=hold` with a chat's note that
+// it is using the card. Nothing here touches a server.
 //
 // Dev builds only. fakeHost.ts imports this file, so this file only imports types from it.
 
@@ -17,6 +18,7 @@ export function gpuFakeOps(source: GpuSource): { prefixes: string[]; handler: Fa
   const start = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('gpu') : null;
   let state: LockView['state'] = start === 'game' ? 'game' : start === 'manual' ? 'manual' : 'on';
   let since: number | undefined = state === 'on' ? undefined : Date.now() - 20 * 60_000;
+  const opened = Date.now();
   let working = false;
   let report: string[] = state === 'manual' ? doneReport() : [];
 
@@ -40,6 +42,7 @@ export function gpuFakeOps(source: GpuSource): { prefixes: string[]; handler: Fa
     anyLocal: source.anyLocal(),
     liftMinutes: source.liftMinutes(),
     ...(source.restartTask() ? { restartTask: source.restartTask() } : {}),
+    ...(start === 'hold' ? { holdReason: 'Benchmark running', holdUntil: opened + 2 * 3_600_000, holdBy: 'Compare two models' } : {}),
   });
 
   const handler: FakeOpHandler = (op, _a, ctx) => {

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { catalogueChoices, commitPatch, effortKind, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localModelChoices, localModelName, localNote, localServerId, modelRows, nextChoice, openGroupsFor, resolveModel, shortName, starFor, stepEffort, thinkingLabel, triggerLabel, triggerParts, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
+import { catalogueChoices, commitPatch, effortKind, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localModelChoices, localModelName, localNote, localServerId, modelRows, nextChoice, openGroupsFor, resolveModel, shortName, starFor, stepEffort, thinkingLabel, triggerLabel, triggerParts, UNLOADED_HINT, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
 import { afterTurn, newPick, permissionTooltip, pickedMode, setPickedMode, shownMode } from './permission.ts';
 import { sendLabel } from './keymap.ts';
 import { prettyLocalModelId, prettyModelName } from '../state/localModel.ts';
 import { ensureLabels, invalidateLocalLabels, modelDisplayName, primeLocalLabels } from '../state/modelNames.ts';
+import { foldBand, holdHeading } from '../ui/pickerHold.ts';
 import type { Api } from '../api/client.ts';
 import type { ModelCatalogue } from '../api/types.ts';
 
@@ -55,6 +56,21 @@ test('rows: the catalogue, then the chat model as a disabled row when it is not 
   const odd = modelRows(cat, 'claude-old');
   assert.equal(odd.length, 3);
   assert.deepEqual([odd[2]!.id, odd[2]!.disabled, odd[2]!.detail], ['claude-old', true, 'not in the list now']);
+  // A version whose row has gone still reads as its name, and still finds itself by its id.
+  for (const [id, title, detail] of [
+    ['claude-opus-5-4', 'Opus 5.4', 'no longer listed'],
+    ['claude-sonnet-5-4[1m]', 'Sonnet 5.4 (1M context)', 'no longer listed'],
+    ['claude-haiku-4-5-20251001', 'Haiku 4.5', 'no longer listed'],
+    ['claude-old', 'claude-old', 'not in the list now'],
+    ['sonnet', 'sonnet', 'not in the list now'],
+  ] as const) {
+    const gone = modelRows(cat, id).at(-1)!;
+    assert.deepEqual([gone.id, gone.title, gone.name, gone.detail, gone.disabled], [id, title, title, detail, true]);
+    assert.deepEqual(filterRows([gone], id).length, 1);
+  }
+  // While it is listed, the version before is an ordinary row, in the host's order.
+  const both = modelRows({ ...cat, models: [cat.models[0]!, { ...cat.models[0]!, id: 'claude-opus-5-4', name: 'Opus 5.4' }, cat.models[1]!] }, 'claude-opus-5-4');
+  assert.deepEqual(both.map((r) => [r.id, r.title, r.disabled]), [['opus', 'Opus 5.5 (1M)', false], ['claude-opus-5-4', 'Opus 5.4', false], ['haiku', 'Haiku 5', false]]);
   assert.deepEqual(
     filterRows(rows, 'HAI').map((r) => r.id),
     ['haiku'],
@@ -103,6 +119,8 @@ test('local models: their own group, one short status each, greyed only when the
     ],
   );
   assert.match(open[6]!.hint ?? '', /Ollama \(office\) did not answer/);
+  // While local models are unloaded the greyed row points at the padlock instead of a server fault.
+  assert.deepEqual(modelRows(localCat, 'opus', { unloaded: true }).filter((r) => r.hint).map((r) => [r.id, r.hint]), [['local/office/big:30b', UNLOADED_HINT]]);
   assert.equal(open[4]!.hint, undefined, 'a Strata that can be started needs no warning tooltip');
   assert.equal(modelRows(cat, 'opus').some((r) => r.group), false);
   assert.deepEqual(filterRows(open, 'strata').map((r) => r.id), ['local/strata/qwen-flash', 'local/strata/qwen-coder', 'local/strata/down:14b']);
@@ -169,8 +187,13 @@ test('the picker rows: no row for the CLI default, stars, effort only where a mo
     ['local/office/big:30b', 'local/office/big:30b', 'on'],
   ] as const) assert.equal(star(id, def), want, `${id} with ${def} as the default`);
   assert.equal(starFor({ id: 'local-off/lab', opensSettings: 'localmodels', disabled: false }, null), null);
-  // The effort stops: Claude's effort, a local model's thinking, nothing for Haiku or a picture model.
-  assert.deepEqual(['opus', 'sonnet[1m]', 'haiku', 'claude-haiku-4-5', 'local/strata/qwen-flash', 'image/ming', null].map(effortKind), ['effort', 'effort', null, null, 'thinking', null, null]);
+  // The effort stops: Claude's effort (Haiku from generation 5 on, and its alias), a local model's
+  // thinking, nothing for an older Haiku or a picture model.
+  for (const [want, ids] of [
+    ['effort', ['opus', 'sonnet[1m]', 'haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-20270101', 'claude-haiku-10-1', 'claude-opus-4-5']],
+    ['thinking', ['local/strata/qwen-flash', 'local/strata/my-haiku-4-5']],
+    [null, ['claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'claude-3-5-haiku-20241022', 'claude-3-haiku-20240307', 'image/ming', null]],
+  ] as const) for (const id of ids) assert.equal(effortKind(id), want, String(id));
   // A pick: the same model takes the stops' effort; another starts at its last effort unless the stops
   // were moved first; a model without effort, or a picture model, keeps the chat's.
   const now = { model: 'opus', effort: 'xhigh' };
@@ -180,7 +203,8 @@ test('the picker rows: no row for the CLI default, stars, effort only where a mo
     ['local/strata/qwen-coder', 'xhigh', { model: 'local/strata/qwen-coder', effort: 'high' }],
     ['local/strata/qwen-coder', 'max', { model: 'local/strata/qwen-coder', effort: 'max' }],
     ['local/strata/qwen-flash', 'xhigh', { model: 'local/strata/qwen-flash', effort: 'xhigh' }],
-    ['haiku', 'low', { model: 'haiku', effort: 'xhigh' }],
+    ['haiku', 'xhigh', { model: 'haiku', effort: 'low' }],
+    ['claude-haiku-4-5', 'low', { model: 'claude-haiku-4-5', effort: 'xhigh' }],
     ['image/ming', 'xhigh', { model: 'image/ming', effort: 'xhigh' }],
   ] as const) assert.deepEqual(nextChoice(now, target, draft, withDefault.lastEfforts), want, `${target} with the stops at ${draft || 'nothing'}`);
   // Only the section holding the current model opens; an unlisted model opens the first; no headings, nothing to fold.
@@ -409,4 +433,43 @@ test('pictures: image models are ordinary rows under their own heading, only for
   ] as const) assert.equal(unloadsFor(withImages, target), want, target);
   assert.equal(unloadsFor({ local: [] }, 'local/strata/qwen-coder'), null, 'nothing loaded: nothing to ask');
   assert.equal(unloadsFor(null, 'local/strata/qwen-coder'), null);
+});
+
+test('the picker is as tall as its rows, and the clicked heading stays put as far as there is room', () => {
+  // The side is chosen once, for every section open.
+  const button = { left: 100, top: 900, width: 80, height: 30 };
+  assert.deepEqual(foldBand(button, 500, 1000), { above: true, lo: 8, hi: 896 });
+  assert.deepEqual(foldBand({ ...button, top: 100 }, 500, 1000), { above: false, lo: 134, hi: 992 });
+  assert.equal(foldBand({ ...button, top: 400 }, 800, 1000).above, false, 'fits neither side: the roomier one');
+  assert.equal(foldBand({ ...button, top: 600 }, 800, 1000).above, true);
+
+  const up = { above: true, lo: 8, hi: 896 };
+  const down = { above: false, lo: 134, hi: 992 };
+  // Where a heading ends up on screen once the popover is placed as told.
+  const lands = (b: typeof up, h: number, headTop: number, r: { gap: number; scroll: number }) => (b.above ? b.hi - r.gap - h : b.lo + r.gap) + headTop - r.scroll;
+  const held = { gap: 0, scroll: 0, maxScroll: 0 };
+  for (const [name, band, now, want, stays] of [
+    // Above its button, 400 tall: the first section (heading 80 down, at 576) closes and takes 240 away.
+    ['above, closing: the popover lifts off its button', up, { ...held, height: 160, headTop: 80, at: 576 }, { gap: 240, scroll: 0 }, true],
+    // Then the section under it opens, 120 tall: it grows into the gap.
+    ['above, opening into the gap', up, { ...held, gap: 240, height: 280, headTop: 108, at: 604 }, { gap: 120, scroll: 0 }, true],
+    // Touching the button there is nowhere to grow but up, so the heading moves by what the rows need.
+    ['above, opening with no gap', up, { ...held, height: 520, headTop: 340, at: 836 }, { gap: 0, scroll: 0 }, false],
+    // A second click there closes it again, held to where the heading was first clicked.
+    ['above, and closing again', up, { ...held, height: 400, headTop: 340, at: 836 }, { gap: 0, scroll: 0 }, true],
+    ['below, opening or closing', down, { ...held, height: 520, headTop: 340, at: 474 }, { gap: 0, scroll: 0 }, true],
+    // Taller than the room: the list scrolls and the popover stays.
+    ['a full window scrolls instead', up, { gap: 0, scroll: 200, maxScroll: 300, height: 888, headTop: 700, at: 400 }, { gap: 0, scroll: 308 - 8 }, false],
+    ['a full window scrolls to the heading', up, { gap: 0, scroll: 200, maxScroll: 400, height: 888, headTop: 700, at: 400 }, { gap: 0, scroll: 308 }, true],
+    // Scrolled below its button, a section above closes and nothing is left to scroll.
+    ['below, closing while scrolled', down, { ...held, scroll: 250, height: 300, headTop: 100, at: 500 }, { gap: 266, scroll: 0 }, true],
+    ['part of a pixel is no move', down, { ...held, height: 300, headTop: 100, at: 234.6 }, { gap: 0, scroll: 0 }, false],
+    ['a key, or the pointer elsewhere: back beside the button', up, { ...held, gap: 240, height: 280, headTop: 108, at: null }, { gap: 0, scroll: 0 }, false],
+  ] as const) {
+    const got = holdHeading(band, now);
+    assert.deepEqual(got, want, name);
+    if (stays) assert.equal(lands(band, now.height, now.headTop, got), now.at, name);
+    // Whatever was asked, the popover never leaves its side of the button or the window.
+    assert.ok(got.gap >= 0 && now.height + got.gap <= band.hi - band.lo, name);
+  }
 });

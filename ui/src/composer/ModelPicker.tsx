@@ -11,7 +11,7 @@
 // ComfyUI running) and a star: filled on the model new chats open on, shown on hover on the others,
 // and a click makes that model the default with the effort last picked for it. Picture models have
 // no star: they can never be the default. The current model's row opens to show its effort stops,
-// only for a model that takes one (not Haiku, not an image model); a local model's stops set how
+// only for a model that takes one (not an older Haiku, not an image model); a local model's stops set how
 // much it thinks. Picking another model starts it at the effort last picked for it. The key list
 // sits behind "Keys" beside the esc hint. Settings → Runtime uses the same picker for the new-chat
 // default, without the image models, without stars (the ticked model is the default there) and
@@ -22,7 +22,8 @@
 // opens (or the picker opens on it), at most once every 15 seconds; a list that has no Local
 // section yet is checked when the picker opens, so servers never seen can appear, but only where a
 // local server is set up and switched on. The check never starts a server, and a closed section
-// asks nothing.
+// asks nothing. While the graphics card is reserved a padlock beside the Local heading says why, who
+// holds it and until when, and offers to turn local models back on where they are unloaded.
 //
 // A chat can change its text model at any time, between Claude and a local server in either
 // direction: the next turn runs on the new model with the conversation carried over. A switch that
@@ -43,6 +44,9 @@ import { remoteChatOps } from '../api/devices.ts';
 import { primeImageLabels, useModelDisplayName } from '../state/modelNames.ts';
 import { rollOverChat } from '../sidebar/actions.ts';
 import { ConfirmDialog, Tooltip, type ConfirmSpec } from '../ui/index.ts';
+import { useGpuActions, useLockView } from '../gpu/GpuControl.tsx';
+import { GpuPadlock } from '../gpu/GpuPadlock.tsx';
+import { padlock } from '../gpu/model.ts';
 import { requestPane } from '../settings/registry.ts';
 import { localModelsOps } from '../settings/localmodels/api.ts';
 import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
@@ -248,6 +252,12 @@ function ModelEffortPicker({
     };
   }, [read, deviceUid]);
 
+  // The graphics card's lock, read while the list is open. Another PC's chat uses that PC's card.
+  const lock = useLockView(open && !deviceUid);
+  const gpu = useGpuActions(lock.view, lock.set);
+  const held = padlock(lock.view, Date.now());
+  const unloaded = held?.canTurnOn ?? false;
+
   const efforts = catalogue?.efforts?.length ? catalogue.efforts : FALLBACK_EFFORTS;
   // A chat with no model of its own, or one on Claude Code's `default`, shows the model that
   // resolves to; the new-chat default with none is "Claude Code's default".
@@ -256,9 +266,9 @@ function ModelEffortPicker({
   const started = chat?.started ?? false;
   const rows = useMemo(() => {
     // Only a chat's own picker lists the image models: the new-chat default stays a text model.
-    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null, { pictures: !settingsRow, started });
+    const listed = modelRows(catalogue, model === DEFAULT_MODEL ? null : model || null, { pictures: !settingsRow, started, unloaded });
     return source.allowDefaultModel && model === DEFAULT_MODEL ? withDefaultRow(listed, DEFAULT_MODEL) : listed;
-  }, [catalogue, model, source.allowDefaultModel, settingsRow, started]);
+  }, [catalogue, model, source.allowDefaultModel, settingsRow, started, unloaded]);
   // The model new chats open on, as a row: a default still on Claude Code's own reads as the model
   // it resolves to, except in Settings, where that choice is a row of its own.
   const savedDefault = starred !== undefined ? starred : source.defaultModel !== undefined ? source.defaultModel : (catalogue?.defaultModel ?? null);
@@ -293,6 +303,16 @@ function ModelEffortPicker({
       .catch(() => setNotes(['The local servers could not be checked.']))
       .finally(() => setChecking(false));
   }, [deviceUid, ops]);
+
+  // Local models came back while the list is open: ask the servers again.
+  const wasUnloaded = useRef(false);
+  useEffect(() => {
+    if (open && wasUnloaded.current && lock.view && !unloaded) {
+      lastCheckAt = 0;
+      if (openGroups.has('Local')) check();
+    }
+    wasUnloaded.current = unloaded;
+  }, [open, unloaded, lock.view, openGroups, check]);
 
   const close = (focus = true) => {
     setOpen(false);
@@ -389,6 +409,22 @@ function ModelEffortPicker({
       return;
     }
     void apply(patch);
+  };
+
+  /** The padlock's offer: what is holding the card, and turning local models back on. */
+  const offerTurnOn = () => {
+    if (!held) return;
+    close(false);
+    setConfirm({
+      title: 'Turn local models back on?',
+      body: held.lines.join(' '),
+      confirm: 'Turn back on',
+      onConfirm: () =>
+        gpu.turnOn().then(() => {
+          // The next look at the list asks the servers afresh.
+          lastCheckAt = 0;
+        }),
+    });
   };
 
   /** The roll over this chat's too-large refusal points at, confirmed before anything runs. */
@@ -551,9 +587,6 @@ function ModelEffortPicker({
       {open && (
         <PickerPopover
           anchor={trigger}
-          // Placed again when models come or go; a section opening or closing keeps the list's
-          // height (see Picker.tsx), so it moves nothing.
-          placeKey={`${options.length}`}
           value={model}
           options={options}
           label="Model"
@@ -574,7 +607,20 @@ function ModelEffortPicker({
           openGroups={openGroups}
           onToggleGroup={toggleGroup}
           groupTestId="model-group-toggle"
-          groupNote={(g) => (g === 'Local' && !deviceUid && note ? <span data-testid="local-note">{note}</span> : null)}
+          groupNote={(g) => (g === 'Local' && !deviceUid && note && !checking ? <span data-testid="local-note">{note}</span> : null)}
+          groupExtra={(g) =>
+            g === 'Local' && !deviceUid ? (
+              <span className="model-picker-group-end">
+                {/* A check comes and goes in a moment: beside the heading it moves no rows. */}
+                {checking && openGroups.has(g) && (
+                  <span className="model-picker-checking" data-testid="local-note">
+                    {note}
+                  </span>
+                )}
+                {held && <GpuPadlock view={held} onTurnOn={offerTurnOn} />}
+              </span>
+            ) : null
+          }
           rowExtra={stops}
           onClose={() => close()}
           onPick={(id) => commit(id)}

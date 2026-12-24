@@ -1,7 +1,39 @@
-/* The graphics-card controls now live in Settings → Local models (the top bar's unload button and
-   "GPU reserved" pill are gone, so their rules left too). The unload confirm's second line. */
+/* The unload confirm's second line. */
 
 .gpu-confirm-line {
   display: block;
   margin-top: 8px;
+}
+
+/* The model picker's padlock, at the right of the Local heading. */
+.gpu-padlock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--secondary);
+}
+button.gpu-padlock {
+  cursor: var(--cursor-pointer);
+}
+button.gpu-padlock:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.gpu-padlock-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 260px;
+  white-space: normal;
+  font-size: 11px;
+  font-weight: 400;
+}
+.gpu-padlock-tip strong {
+  font-weight: 590;
 }

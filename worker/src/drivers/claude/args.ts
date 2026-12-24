@@ -5,9 +5,18 @@ import { DEFAULT_EFFORT, isEffort, type ClaudeLaunch } from "../../protocol/type
 import { localPinnedEnv } from "./env.ts";
 import { gatesWanted } from "./gates.ts";
 
-/** Haiku models take no effort setting, and neither does a local model: its effort is a thinking budget instead. */
+/** The generation in a full Haiku id, after the family (`claude-haiku-4-5`) or before it in the older names (`claude-3-5-haiku-...`). */
+const HAIKU_GENERATION = /haiku-(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})(?:-\d{1,2})?-haiku/i;
+
+/**
+ * Haiku takes an effort from generation 5 on; the bare alias means the newest one, so it does too.
+ * A local model takes none: its effort is a thinking budget instead. The model picker shows the
+ * effort stops by the same rule (`effortKind` in `ui/src/composer/modelEffort.ts`).
+ */
 export function modelTakesEffort(model: string | undefined, local = false): boolean {
-  return !local && (!model || !/haiku/i.test(model));
+  if (local) return false;
+  const m = HAIKU_GENERATION.exec(model ?? "");
+  return !m || Number(m[1] ?? m[2]) >= 5;
 }
 
 /**

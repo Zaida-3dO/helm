@@ -13,16 +13,19 @@
 // and, for the row that wants it, a line drawn under it as part of the row (`rowExtra`).
 //
 // A popover that opens above its control is held by its bottom edge, so a list that shrinks while
-// searching stays next to the control. A folding list keeps one height while nothing is typed (the
-// height it needs with every section open, as far as the window allows), so opening or closing a
-// section moves nothing on screen: the toggled heading stays under the pointer and the rows scroll
-// inside the list. A click on a row that lands just after a toggle is ignored, since it was most
-// likely aimed at the heading.
+// searching stays next to the control. A folding list is only as tall as its rows, so opening or
+// closing a section changes its height: the list scrolls or the popover moves to keep the clicked
+// heading under the pointer (pickerHold.ts), and the popover goes back beside its control once the
+// pointer has left it. Where there is no room for that the heading has to move, so until the
+// pointer moves too, a click still belongs to that heading: it puts the section back as it was
+// instead of picking the row that slid under the pointer. A click on a row just after the list
+// changed height is ignored for the same reason.
 
-import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './controls.tsx';
 import { useLayer } from './hooks.ts';
+import { foldBand, holdHeading, type Band } from './pickerHold.ts';
 import { layoutSize, nextIndex, placeBelow } from './place.ts';
 
 export interface PickerOption<T extends string> {
@@ -124,17 +127,24 @@ export interface PickerPopoverProps<T extends string> {
   onToggleGroup?: (group: string) => void;
   /** A line under an open section's heading, or null for none. */
   groupNote?: (group: string) => ReactNode;
+  /** Drawn at the right of a section's heading, outside its toggle, so it may hold a control. */
+  groupExtra?: (group: string) => ReactNode;
   /** Drawn under a row, as part of it (the effort stops under the current model). */
   rowExtra?: (option: PickerOption<T>) => ReactNode;
   /** The test id each section toggle carries (with `data-group` naming the section). */
   groupTestId?: string;
   /** The popover is placed once when it opens, and again each time this changes (content that
-   *  changes its size, which may no longer fit where it was put). */
+   *  changes its size, which may no longer fit where it was put). A folding list needs none: it
+   *  follows its own height. */
   placeKey?: string;
 }
 
 /** How long after a section toggle (or the list changing height) a click on a row is ignored. */
 const SETTLE_MS = 300;
+/** How far the pointer may drift, in pixels, and still count as resting where it clicked. */
+const RESTING_PX = 3;
+/** How long after the pointer leaves a popover held away from its control it goes back beside it. */
+const RETURN_MS = 250;
 
 /** The height a list's rows take, read from its first and last child rather than the list's own
  *  box (which may be held taller than its rows). */
@@ -144,11 +154,31 @@ function contentHeight(list: HTMLElement): number {
   return first && last ? last.offsetTop + last.offsetHeight - first.offsetTop : 0;
 }
 
-/** A plain row's height in a list, for estimating the rows of a closed section. */
+/** A plain row's height in a list, for estimating the rows of a closed section when choosing the
+ *  side the popover opens on. */
 function rowHeight(list: HTMLElement): number {
   const rows = [...list.querySelectorAll<HTMLElement>('.ui-picker-option:not(.extra)')].filter((r) => !r.closest('.ui-picker-row.expanded'));
   return rows.length ? Math.max(...rows.map((r) => r.offsetHeight)) : 44;
 }
+
+/** How far a list has to scroll to show the first rows of the section under `head`; 0 when they
+ *  show already, or the section is closed. */
+function hiddenBelow(list: HTMLElement, head: HTMLElement): number {
+  let row = head.closest('.ui-picker-group-row')?.nextElementSibling as HTMLElement | null | undefined;
+  let bottom = 0;
+  for (let n = 0; row && n < 2 && !row.matches('.ui-picker-group-row'); n++) {
+    bottom = row.offsetTop + row.offsetHeight;
+    row = row.nextElementSibling as HTMLElement | null;
+  }
+  return Math.max(0, bottom - (list.offsetTop + list.scrollTop + list.clientHeight));
+}
+
+interface Point {
+  x: number;
+  y: number;
+}
+const near = (a: Point, b: Point) => Math.abs(a.x - b.x) <= RESTING_PX && Math.abs(a.y - b.y) <= RESTING_PX;
+const pointOf = (e: MouseEvent): Point => ({ x: e.clientX, y: e.clientY });
 
 /** A place the keys can stop in the list: a section toggle, or a row. */
 type Entry<T extends string> = { kind: 'group'; group: string } | { kind: 'option'; o: PickerOption<T> };
@@ -177,6 +207,7 @@ export function PickerPopover<T extends string>({
   openGroups,
   onToggleGroup,
   groupNote,
+  groupExtra,
   rowExtra,
   groupTestId,
   placeKey,
@@ -185,17 +216,29 @@ export function PickerPopover<T extends string>({
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
-  // Placed above its control, the popover is held by its bottom edge (`bottom` set, `top` not).
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
-  // A folding list's held height (see the file comment), and when the list last moved under the
-  // pointer.
-  const [held, setHeld] = useState<number | null>(null);
+  // Placed above its control, the popover is held by its bottom edge (`bottom` set, `top` not). A
+  // folding list has a band beside its control instead, and moves inside it (`gap`).
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number; band?: Band } | null>(null);
+  const [gap, setGap] = useState(0);
+  // Going back beside its control is the one move that is eased.
+  const [returning, setReturning] = useState(false);
   const settledAt = useRef(0);
-  // The heading just toggled and where it sat on screen, to keep it there.
-  const toggled = useRef<{ group: string; top: number } | null>(null);
+  // The heading just toggled and where it sat on screen, to keep it there. Toggled by key there is
+  // no pointer to keep it under (`at` null).
+  const toggled = useRef<{ group: string; at: number | null } | null>(null);
+  // The heading last clicked and where it sat, until the pointer moves away from the spot.
+  const resting = useRef<(Point & { group: string; at: number }) | null>(null);
+  // Where the pointer was last seen, and whether it is over the popover.
+  const pointer = useRef<Point | null>(null);
+  const inside = useRef(false);
+  // Where the pointer was when the rows last moved under it: rows that arrive under a still
+  // pointer do not take the highlight.
+  const still = useRef<Point | null>(null);
+  // The heights the list was last held at, to tell a change from an ordinary render.
+  const shape = useRef('');
   // The first section heading in view and where it sat on screen at the last render or scroll, so
   // rows arriving or leaving (a check changing the Local rows) do not move it.
-  const anchored = useRef<{ group: string; top: number } | null>(null);
+  const anchored = useRef<{ group: string; at: number } | null>(null);
   const noteAnchor = () => {
     const el = list.current;
     if (!el) return;
@@ -203,7 +246,7 @@ export function PickerPopover<T extends string>({
     for (const head of el.querySelectorAll<HTMLElement>('[data-group]')) {
       const top = head.getBoundingClientRect().top;
       if (top >= edge - 1) {
-        anchored.current = { group: head.dataset.group!, top };
+        anchored.current = { group: head.dataset.group!, at: top };
         return;
       }
     }
@@ -230,56 +273,61 @@ export function PickerPopover<T extends string>({
   const activeEntry = entries[active];
   useLayer('popover', true, onClose);
   useLayer('search', true, () => setQ(''), () => q.length > 0);
-  // A folding list's height: what its rows need with every section open (a closed section's rows
-  // estimated from the rows shown), within the room the window has beside the control. Set when it
-  // opens and again when the list gains or loses rows; it only grows while the popover is open.
-  useLayoutEffect(() => {
-    const el = list.current;
-    const a = anchor.current?.getBoundingClientRect();
-    if (!openGroups || !el || !pop.current || !a) return;
-    const closed = options.filter((o) => o.group && !openGroups.has(o.group)).length;
-    const want = contentHeight(el) + closed * rowHeight(el);
-    const chrome = pop.current.offsetHeight - el.offsetHeight;
-    // The gap to the control and the window's margin, plus a pixel or two for rounding, so the
-    // popover still fits on the side it was measured for.
-    const room = Math.floor(Math.max(a.top, innerHeight - a.top - a.height)) - 4 - 8 - 2 - chrome;
-    const next = Math.max(0, Math.min(want, room));
-    setHeld((h) => {
-      if (h !== null && next <= h) return h;
-      settledAt.current = Date.now();
-      return next;
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.length]);
   useLayoutEffect(() => {
     const a = anchor.current?.getBoundingClientRect();
-    if (a && pop.current) {
-      const size = layoutSize(pop.current);
-      const placed = placeBelow(a, size, { width: innerWidth, height: innerHeight }, 4);
-      const left = alignEnd ? Math.max(8, a.left + a.width - size.width) : placed.left;
-      setPos(placed.above ? { left, bottom: innerHeight - (placed.top + size.height) } : { left, top: placed.top });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placeKey, held]);
-  // The rows changing (or the held height growing to take them) keeps the heading in view where
-  // it was, the way opening or closing a section does.
-  useLayoutEffect(() => {
-    const was = anchored.current;
+    const box = pop.current;
+    if (!a || !box) return;
+    const size = layoutSize(box);
+    const placed = placeBelow(a, size, { width: innerWidth, height: innerHeight }, 4);
+    const left = alignEnd ? Math.max(8, a.left + a.width - size.width) : placed.left;
     const el = list.current;
-    if (toggled.current || !was || !el) return;
-    const head = el.querySelector<HTMLElement>(`[data-group="${CSS.escape(was.group)}"]`);
-    if (head) el.scrollTop += head.getBoundingClientRect().top - was.top;
+    if (openGroups && el) {
+      // The side is chosen for every section open (a closed one's rows estimated from the rows
+      // shown), so it never has to change while the popover is open.
+      const closed = options.filter((o) => o.group && !openGroups.has(o.group)).length;
+      const full = size.height - el.offsetHeight + contentHeight(el) + closed * rowHeight(el);
+      setPos((was) => ({ left, band: was?.band ?? foldBand(a, full, innerHeight) }));
+    } else setPos(placed.above ? { left, bottom: innerHeight - (placed.top + size.height) } : { left, top: placed.top });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.length, held]);
-  // Opening or closing a section keeps its heading where it was on screen.
+  }, [placeKey]);
+  // A folding list that changed height (a section toggled, rows arriving or leaving, a search):
+  // the toggled heading, else the first one in view, stays where it was as far as there is room.
+  const band = pos?.band;
   useLayoutEffect(() => {
-    const t = toggled.current;
     const el = list.current;
+    const box = pop.current;
+    if (!band || !el || !box) return;
+    const heads = [...el.querySelectorAll<HTMLElement>('[data-group]')];
+    const now = [box.offsetHeight, el.scrollHeight, ...heads.map((h) => h.offsetTop)].join();
+    const hold = toggled.current;
     toggled.current = null;
-    const head = t && el?.querySelector<HTMLElement>(`[data-group="${CSS.escape(t.group)}"]`);
-    if (t && el && head) el.scrollTop += head.getBoundingClientRect().top - t.top;
-  }, [openGroups]);
+    if (now === shape.current && !hold) return;
+    const first = shape.current === '';
+    shape.current = now;
+    if (first) return;
+    if (!q) settledAt.current = Date.now();
+    still.current = pointer.current;
+    const keep = hold ?? (inside.current ? anchored.current : null);
+    const head = keep && heads.find((h) => h.dataset.group === keep.group);
+    const next = holdHeading(band, {
+      gap,
+      scroll: el.scrollTop,
+      height: box.offsetHeight,
+      maxScroll: el.scrollHeight - el.clientHeight,
+      headTop: head ? box.clientTop + head.offsetTop : 0,
+      at: head ? keep.at : null,
+    });
+    if (next.scroll !== el.scrollTop) el.scrollTop = next.scroll;
+    // Held at the foot of a list that is full already, a section would open out of sight.
+    if (hold && head) el.scrollTop += hiddenBelow(el, head);
+    if (next.gap !== gap) {
+      setReturning(false);
+      setGap(next.gap);
+    }
+  });
   useLayoutEffect(noteAnchor);
+  const leaving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(leaving.current), []);
   // The popover is hidden until placed, and a hidden field cannot take focus: focus it once shown.
   const shownOnce = pos !== null;
   useLayoutEffect(() => {
@@ -292,23 +340,80 @@ export function PickerPopover<T extends string>({
   const pick = (o: PickerOption<T> | undefined) => {
     if (o && !o.disabled) onPick(o.value, q);
   };
-  const toggle = (group: string) => {
+  /** Open or close a section. `click` is where the pointer clicked it, absent for a key; `at` is
+   *  where the heading belongs on screen, when that is not where it is now. */
+  const toggle = (group: string, click?: Point, at?: number) => {
     const head = list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(group)}"]`);
-    if (head) toggled.current = { group, top: head.getBoundingClientRect().top };
+    const keep = click && head ? (at ?? head.getBoundingClientRect().top) : null;
+    toggled.current = { group, at: keep };
+    resting.current = click && keep !== null ? { ...click, group, at: keep } : null;
+    if (click) pointer.current = click;
     settledAt.current = Date.now();
+    setReturning(false);
+    setActiveKey(`g:${group}`);
     onToggleGroup?.(group);
+  };
+  /** The pointer reached a row or a heading: highlight it, unless it was the list that moved. */
+  const hover = (key: string, e: MouseEvent) => {
+    pointer.current = pointOf(e);
+    if (still.current && near(still.current, pointer.current)) return;
+    still.current = null;
+    setActiveKey(key);
+  };
+  const moved = (e: MouseEvent) => {
+    const at = pointOf(e);
+    pointer.current = at;
+    if (resting.current && !near(resting.current, at)) resting.current = null;
+    if (still.current && !near(still.current, at)) {
+      // The row that slid under the pointer is highlighted once the pointer itself moves.
+      still.current = null;
+      const on = (e.target as Element).closest<HTMLElement>('[data-value], [data-group]');
+      if (on) setActiveKey(on.dataset.group !== undefined ? `g:${on.dataset.group}` : `o:${on.dataset.value}`);
+    }
+  };
+  const place = (): CSSProperties => {
+    if (!pos) return { left: 0, top: 0, visibility: 'hidden' };
+    const { left, top, bottom } = pos;
+    if (!band) return { left, ...(bottom !== undefined ? { bottom } : { top }) };
+    return { left, maxHeight: band.hi - band.lo, ...(band.above ? { bottom: innerHeight - band.hi + gap } : { top: band.lo + gap }) };
   };
   return createPortal(
     <>
       <div className="ui-dismiss clear" onMouseDown={onClose} />
       <div
         ref={pop}
-        className={`ui-picker-pop${searchable ? ' searchable' : ''}${pos?.bottom !== undefined ? ' above' : ''}${className ? ` ${className}` : ''}`}
+        className={`ui-picker-pop${searchable ? ' searchable' : ''}${pos?.bottom !== undefined || band?.above ? ' above' : ''}${returning ? ' returning' : ''}${className ? ` ${className}` : ''}`}
         data-testid={testId}
-        style={{
-          left: pos?.left ?? 0,
-          ...(pos?.bottom !== undefined ? { bottom: pos.bottom } : { top: pos?.top ?? 0 }),
-          visibility: pos ? 'visible' : 'hidden',
+        style={place()}
+        onMouseEnter={() => {
+          inside.current = true;
+          clearTimeout(leaving.current);
+        }}
+        onMouseLeave={() => {
+          inside.current = false;
+          resting.current = null;
+          clearTimeout(leaving.current);
+          if (gap === 0) return;
+          leaving.current = setTimeout(() => {
+            setReturning(true);
+            setGap(0);
+          }, RETURN_MS);
+        }}
+        onMouseMoveCapture={moved}
+        onWheelCapture={() => {
+          resting.current = null;
+          still.current = null;
+        }}
+        onMouseDownCapture={(e) => {
+          // The press of such a click (below) lands on a row, which would take the focus.
+          if (resting.current && near(resting.current, pointOf(e))) e.preventDefault();
+        }}
+        onClickCapture={(e) => {
+          const r = resting.current;
+          // `detail` is 0 for a click made by a key.
+          if (!r || e.detail === 0 || !near(r, pointOf(e))) return;
+          e.stopPropagation();
+          toggle(r.group, r, r.at);
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -344,6 +449,7 @@ export function PickerPopover<T extends string>({
               value={q}
               onChange={(e) => {
                 setQ(e.target.value);
+                resting.current = null;
                 setActiveKey(null);
               }}
             />
@@ -356,12 +462,12 @@ export function PickerPopover<T extends string>({
           aria-label={label}
           tabIndex={searchable ? -1 : 0}
           onScroll={noteAnchor}
-          style={folding && held !== null ? { height: held } : undefined}
         >
           {shown.length === 0 && <div className="ui-picker-empty">No matches</div>}
           {shown.map((o, i) => {
             const head = o.group && o.group !== shown[i - 1]?.group ? o.group : null;
             const note = head && folding && isOpen(head) ? groupNote?.(head) : null;
+            const atRight = head ? groupExtra?.(head) : null;
             const under = isOpen(o.group) ? rowExtra?.(o) : null;
             const row = (
               <div
@@ -371,7 +477,7 @@ export function PickerPopover<T extends string>({
                 className={`ui-picker-option${activeEntry?.kind === 'option' && activeEntry.o === o ? ' active' : ''}${o === extra ? ' extra' : ''}${o.muted ? ' muted' : ''}`}
                 data-value={o.value}
                 title={o.hint}
-                onMouseEnter={() => setActiveKey(`o:${o.value}`)}
+                onMouseEnter={(e) => hover(`o:${o.value}`, e)}
                 onClick={() => {
                   if (Date.now() - settledAt.current >= SETTLE_MS) pick(o);
                 }}
@@ -386,28 +492,34 @@ export function PickerPopover<T extends string>({
             );
             return (
               <Fragment key={o.value}>
-                {head &&
-                  (folding ? (
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      className={`ui-picker-group toggle${activeEntry?.kind === 'group' && activeEntry.group === head ? ' active' : ''}`}
-                      aria-expanded={isOpen(head)}
-                      data-testid={groupTestId}
-                      data-group={head}
-                      onMouseEnter={() => setActiveKey(`g:${head}`)}
-                      onClick={() => toggle(head)}
-                    >
-                      <span className={`ui-picker-group-chevron${isOpen(head) ? ' open' : ''}`} aria-hidden="true">
-                        <Icon name="chevron-right" size={11} />
-                      </span>
-                      {head}
-                    </button>
-                  ) : (
-                    <div className="ui-picker-group" role="presentation">
-                      {head}
-                    </div>
-                  ))}
+                {head && (
+                  <div className="ui-picker-group-row" role="presentation">
+                    {folding ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        className={`ui-picker-group toggle${activeEntry?.kind === 'group' && activeEntry.group === head ? ' active' : ''}`}
+                        aria-expanded={isOpen(head)}
+                        data-testid={groupTestId}
+                        data-group={head}
+                        onMouseEnter={(e) => hover(`g:${head}`, e)}
+                        // The search box keeps the focus, so typing still searches.
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => toggle(head, e.detail === 0 ? undefined : pointOf(e))}
+                      >
+                        <span className={`ui-picker-group-chevron${isOpen(head) ? ' open' : ''}`} aria-hidden="true">
+                          <Icon name="chevron-right" size={11} />
+                        </span>
+                        {head}
+                      </button>
+                    ) : (
+                      <div className="ui-picker-group" role="presentation">
+                        {head}
+                      </div>
+                    )}
+                    {atRight}
+                  </div>
+                )}
                 {note && <div className="ui-picker-group-note">{note}</div>}
                 {isOpen(o.group) &&
                   (under ? (

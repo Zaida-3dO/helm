@@ -72,7 +72,7 @@ steering and tool control" for why it is delivery and not the acknowledgement.
 - **Flags:** `-p`, stream-json in and out, `--verbose`, `--include-partial-messages`,
   `--replay-user-messages`, `--permission-prompt-tool stdio`, `--setting-sources user,project,local`
   (`claude.settingSources` overrides it: a chat for someone other than the PC's own person gets
-  `project,local`), `--model`, `--effort` (omitted for haiku models), and when asked
+  `project,local`), `--model`, `--effort` (omitted for Haiku before generation 5), and when asked
   `--permission-mode bypassPermissions`, `--resume`, `--append-system-prompt-file` (the whole
   appended prompt goes into `system-append.md` beside launch.json on any CLI that takes the flag —
   2.1.0 or newer, or a version that cannot be read; older CLIs get `--append-system-prompt` with
@@ -91,7 +91,7 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   them, and so does every message still waiting. A local chat's thinking budget is the exception:
   a turn keeps the budget it started with, so that answer says `next_turn`, and the host carries a
   running local turn over into a new one at its next step. Only while a Stop settles is a change
-  kept and sent just before the next prompt. Effort for a haiku model is remembered but not sent;
+  kept and sent just before the next prompt. Effort for a Haiku before generation 5 is remembered but not sent;
   a later move to a model that takes effort sends it along with the model. What the live smoke test
   checked: "Model and effort changes during a turn" below.
 - **Stop:** `abort` sends an `interrupt` control request. A `result` that follows a stop settles

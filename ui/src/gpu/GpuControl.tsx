@@ -1,7 +1,6 @@
 // The graphics-card state and actions, shared by the Graphics card section of
-// Settings → Local models and by nothing else: the top bar used to carry an unload button and a
-// "GPU reserved" pill, and both moved to Settings (a chat can do the same through the app_gpu
-// tool). The hooks below read the host's lock view and drive unload (with its confirm dialog),
+// Settings → Local models and the model picker's padlock (a chat can do the same through the
+// app_gpu tool). The hooks below read the host's lock view and drive unload (with its confirm dialog),
 // turning back on, and keeping models off after a game.
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -13,11 +12,16 @@ import './gpu.css';
 
 const errorText = (e: unknown) => String((e as Error).message ?? e);
 
-/** The host's lock view, kept fresh by its `local_lock` event (and `local_models`, which carries the servers' on/off switch). */
-export function useLockView(): { view: LockView | null; set: (v: LockView) => void } {
+/** The host's lock view, kept fresh by its `local_lock` event (and `local_models`, which carries the
+ *  servers' on/off switch). It is null, and nothing is read, while `enabled` is false. */
+export function useLockView(enabled = true): { view: LockView | null; set: (v: LockView) => void } {
   const shell = useShell();
   const [view, setView] = useState<LockView | null>(null);
   useEffect(() => {
+    if (!enabled) {
+      setView(null);
+      return;
+    }
     const ops = gpuOps(shell.api);
     let live = true;
     const read = () =>
@@ -31,7 +35,7 @@ export function useLockView(): { view: LockView | null; set: (v: LockView) => vo
       live = false;
       offs.forEach((off) => off());
     };
-  }, [shell]);
+  }, [shell, enabled]);
   return { view, set: setView };
 }
 

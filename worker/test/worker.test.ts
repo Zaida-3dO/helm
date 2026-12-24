@@ -745,7 +745,7 @@ describe("stop, crash and bad records", () => {
 
 describe("model and effort", () => {
   test("idle changes are sent to Claude and acknowledged", async () => {
-    const s = startWithFixture("streaming", { claude: { model: "haiku", effort: "high" } });
+    const s = startWithFixture("streaming", { claude: { model: "claude-haiku-4-5", effort: "high" } });
     try {
       await s.host.ready();
       const t0 = Date.now();
@@ -755,7 +755,7 @@ describe("model and effort", () => {
       assert.deepEqual([m.data, e.data], [{ model: "sonnet", applies: "next_step" }, { effort: "max", applies: "next_step" }]);
       const sm = s.received().find(ctl("set_model"));
       assert.equal((sm?.request as Record<string, unknown>).model, "sonnet");
-      // Leaving haiku, which takes no effort, the chat's own effort goes along with the new model.
+      // Leaving an older Haiku, which takes no effort, the chat's own effort goes along with the new model.
       assert.deepEqual(
         s.received().filter(ctl("apply_flag_settings")).map((r) => (r.request as Record<string, unknown>).settings),
         [{ effortLevel: "high" }, { effortLevel: "max" }],

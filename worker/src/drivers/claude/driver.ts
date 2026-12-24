@@ -1322,7 +1322,7 @@ export class ClaudeDriver implements Driver {
     }
   }
 
-  /** A model that takes effort after one that did not (haiku) gets the chat's effort with it. */
+  /** A model that takes effort after one that did not (an older Haiku) gets the chat's effort with it. */
   private async sendModel(model: string): Promise<void> {
     const hadEffort = modelTakesEffort(this.model);
     await this.control({ subtype: "set_model", model }, this.limits.modelAckMs);

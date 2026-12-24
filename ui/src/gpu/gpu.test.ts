@@ -2,32 +2,26 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gpuFakeOps } from '../dev/fake-gpu.ts';
 import { gpuOps, type LockView } from './api.ts';
-import { clockTime, comeBackSentence, gpuControl, lockSentence, unloadConfirmLines } from './model.ts';
+import { clockTime, comeBackSentence, lockSentence, padlock, unloadConfirmLines } from './model.ts';
 
 const lock = (p: Partial<LockView> = {}): LockView => ({ state: 'on', working: false, loading: false, report: [], anyLocal: true, liftMinutes: 5, ...p });
 
-test('the control: which face shows, what it says and when it is hidden', () => {
-  const at = new Date(2026, 10, 13, 21, 4).getTime();
-  const rows: [string, LockView | null, Parameters<typeof gpuControl>[1], Partial<ReturnType<typeof gpuControl>>][] = [
-    ['not read yet', null, 'wide', { face: 'none' }],
-    ['unlocked, a server on', lock(), 'wide', { face: 'unload', label: 'Unload local models' }],
-    ['unlocked, a server on, mid bar', lock(), 'mid', { face: 'unload' }],
-    ['unlocked, narrow bar', lock(), 'narrow', { face: 'none' }],
-    ['unlocked, tight bar', lock(), 'tight', { face: 'none' }],
-    ['unlocked, no server on', lock({ anyLocal: false }), 'wide', { face: 'none' }],
-    ['unloaded by the user', lock({ state: 'manual', since: at }), 'wide', { face: 'locked', label: 'GPU reserved', lock: 'manual', tooltip: 'Local models are unloaded since 21:04', working: false }],
-    ['the pill stays in the tightest bar', lock({ state: 'manual', since: at }), 'tight', { face: 'locked', lock: 'manual' }],
-    ['the pill shows with no server on', lock({ state: 'manual', since: at, anyLocal: false }), 'wide', { face: 'locked' }],
-    ['held by a game', lock({ state: 'game', game: 'game.exe', since: at }), 'narrow', { face: 'locked', lock: 'game', tooltip: 'Local models are unloaded while game.exe runs' }],
-    ['unloading', lock({ state: 'manual', since: at, working: true }), 'wide', { face: 'locked', label: 'Unloading…', working: true }],
-    ['turning back on: no popover to open', lock({ working: true }), 'wide', { face: 'locked', label: 'Turning local models back on…', working: true, lock: undefined, keepOff: undefined }],
-    ['a game lock offers to keep models off', lock({ state: 'game', game: 'game.exe', since: at }), 'wide', { keepOff: true }],
-    ['a manual lock does not', lock({ state: 'manual', since: at }), 'wide', { keepOff: false }],
-  ];
-  for (const [name, view, tier, want] of rows) {
-    const got = gpuControl(view, tier);
-    for (const [k, v] of Object.entries(want)) assert.equal((got as unknown as Record<string, unknown>)[k], v, `${name}: ${k}`);
-  }
+test('the padlock: when it shows, what it says and whether it can turn models back on', () => {
+  const at = (h: number, m: number) => new Date(2026, 10, 13, h, m).getTime();
+  const now = at(21, 30);
+  const hold = { holdReason: 'Benchmark running', holdUntil: at(22, 15) };
+  const off = ['Local models are unloaded since 21:04.', 'They stay off until you turn them back on.'];
+  for (const [name, view, want] of [
+    ['not read yet', null, null],
+    ['the card is free', lock(), null],
+    ['models coming back on', lock({ working: true }), null],
+    ['unloaded by the user', lock({ state: 'manual', since: at(21, 4) }), { lines: off, canTurnOn: true }],
+    ['held by a game', lock({ state: 'game', game: 'game.exe', since: at(21, 4) }), { lines: ['Local models are unloaded while game.exe runs.', 'They come back 5 minutes after it closes, or turn them back on here.'], canTurnOn: true }],
+    ['a chat is using the card', lock({ ...hold, holdBy: 'Compare two models' }), { lines: ['Benchmark running.', 'Held by “Compare two models” until 22:15.'], canTurnOn: false }],
+    ['a note the user set', lock(hold), { lines: ['Benchmark running.', 'Held until 22:15.'], canTurnOn: false }],
+    ['a note that has run out', lock({ ...hold, holdUntil: now }), null],
+    ['unloaded, and a chat says why', lock({ ...hold, state: 'manual', since: at(21, 4) }), { lines: [...off, 'Benchmark running.', 'Held until 22:15.'], canTurnOn: true }],
+  ] as const) assert.deepEqual(padlock(view, now), want, name);
   assert.equal(clockTime(new Date(2026, 0, 2, 7, 5).getTime()), '07:05');
   assert.equal(lockSentence(lock({ state: 'game' })), 'Local models are unloaded while a game runs');
   assert.equal(comeBackSentence({ state: 'game', liftMinutes: 5 }), 'They come back 5 minutes after it closes, or turn them back on here.');

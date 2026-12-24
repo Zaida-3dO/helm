@@ -390,14 +390,48 @@
     transition: none;
   }
 }
-/* With fewer lines under it, the model list gets the room to scan: in a usual window every section
-   (Claude, Local, Pictures) shows without scrolling. */
+/* The model list is as tall as its rows, up to the room beside its control (Picker.tsx sets that
+   height): the rows scroll past it, and the heading and the search box keep their size. */
 .ui-picker-pop.model-picker-pop {
   width: calc(380 * var(--ui-unit));
   max-height: calc(100vh - 24px);
 }
-.model-picker-pop .ui-picker-list {
-  max-height: min(500px, calc(100vh - 220px));
+.model-picker-pop > :not(.ui-picker-list) {
+  flex: none;
+}
+/* Held away from its control while the pointer is on it, it goes back in one short move. */
+.model-picker-pop.returning {
+  transition:
+    top 160ms ease-out,
+    bottom 160ms ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-picker-pop.returning {
+    transition: none;
+  }
+}
+:root[data-effects='quiet'] .model-picker-pop.returning {
+  transition: none;
+}
+/* A section's heading, and what stands at its right: a check under way, the padlock. */
+.model-picker-pop .ui-picker-group-row {
+  display: flex;
+  align-items: center;
+}
+.model-picker-pop .ui-picker-group-row > .ui-picker-group {
+  flex: 1;
+  min-width: 0;
+}
+.model-picker-group-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding-right: calc(9 * var(--ui-unit));
+}
+.model-picker-checking {
+  font-size: calc(10 * var(--ui-unit));
+  color: var(--muted);
 }
 /* A model row is a name and what it is best for: the two lines sit close. */
 .model-picker-pop .ui-picker-option {

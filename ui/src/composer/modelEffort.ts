@@ -2,6 +2,7 @@
 
 import type { ImageModelInfo, LocalModelInfo, ModelCatalogue, OffServer } from '../api/types.ts';
 import { prettyModelName } from '../state/localModel.ts';
+import { claudeModelName } from '../state/modelNames.ts';
 
 const EFFORT_LABELS: Record<string, string> = {
   off: 'No thinking',
@@ -97,13 +98,16 @@ export function triggerParts(modelName: string, effort: string, local = false, p
 
 /**
  * What the effort stops set for a model, or null when it has none: Claude's effort, a local
- * model's thinking (the worker turns the stop into a thinking budget), and nothing for Haiku,
- * which takes no effort, or for an image model.
+ * model's thinking (the worker turns the stop into a thinking budget), and nothing for an image
+ * model or a Haiku before generation 5, which takes no effort. The bare alias means the newest
+ * Haiku. The worker sends the effort by the same rule (`modelTakesEffort` in
+ * `worker/src/drivers/claude/args.ts`).
  */
 export function effortKind(id: string | null | undefined): 'effort' | 'thinking' | null {
   if (!id || isPictureModel(id)) return null;
   if (isLocalModel(id)) return 'thinking';
-  return /haiku/i.test(id) ? null : 'effort';
+  const haiku = /^Haiku (\d+)/.exec(claudeModelName(id) ?? '');
+  return haiku && Number(haiku[1]) < 5 ? null : 'effort';
 }
 
 /**
@@ -229,7 +233,10 @@ function localDescription(m: LocalModelInfo): string {
   return parts.join(' · ');
 }
 
-function localRow(m: LocalModelInfo): ModelRow {
+/** What a local row's tooltip says while local models are unloaded. */
+export const UNLOADED_HINT = 'Local models are unloaded. The padlock beside Local turns them back on.';
+
+function localRow(m: LocalModelInfo, unloaded = false): ModelRow {
   const alias = userAlias(m.name, m.model);
   const down = !m.reachable && !m.startable;
   return {
@@ -242,7 +249,7 @@ function localRow(m: LocalModelInfo): ModelRow {
     ready: m.reachable && m.loaded === true,
     disabled: down,
     // A server that did not answer and that Helm cannot start: the tooltip says what to do.
-    hint: down ? `${m.server} did not answer. Check that it is running, or look in Settings → Local models.` : undefined,
+    hint: down && unloaded ? UNLOADED_HINT : down ? `${m.server} did not answer. Check that it is running, or look in Settings → Local models.` : undefined,
     group: 'Local',
     // An alias is searchable by the default name it stands for, so nobody has to remember which
     // pet name belongs to which model.
@@ -351,12 +358,23 @@ export function catalogueChoices(c: { models: readonly { id: string; name: strin
   ];
 }
 
+/** The name of a Claude model the lists no longer hold: "Opus 5.5" for an older version's full id,
+ *  which keeps running after its row has gone, else the id itself. */
+function unlistedClaude(id: string): { name: string; known: boolean } {
+  const name = claudeModelName(id);
+  if (!name || !/\d/.test(name)) return { name: id, known: false };
+  return { name: /\[1m\]$/i.test(id) ? `${name} (1M context)` : name, known: true };
+}
+
 /** What the picker's rows depend on besides the catalogue and the current model. */
 export interface RowOptions {
   /** List the image models under Pictures (a chat's picker only). */
   pictures?: boolean;
   /** The chat's first turn has run: a text chat that has started cannot become a picture chat. */
   started?: boolean;
+  /** Local models are unloaded to free the graphics card: their rows say so, not that a server
+   *  failed to answer. */
+  unloaded?: boolean;
 }
 
 /**
@@ -385,7 +403,7 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
   current = resolveModel(catalogue, current);
   if (current === DEFAULT_ALIAS) current = null;
   const shownLocal = visibleLocal(catalogue?.local, current);
-  const local = shownLocal.map(localRow);
+  const local = shownLocal.map((m) => localRow(m, opts.unloaded));
   for (const [i, r] of local.entries()) {
     if (local.some((o, j) => j !== i && o.title === r.title)) r.detail = `${shownLocal[i]!.server} · ${r.detail}`;
   }
@@ -402,7 +420,10 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
     } else if (isPictureModel(current)) {
       const name = current.slice(IMAGE_PREFIX.length);
       pictures.push({ id: current, title: name, name, detail: 'not in the list now', bestFor: 'Makes pictures', disabled: true, group: 'Pictures', search: current, picture: true });
-    } else claude.push({ id: current, title: current, name: current, detail: 'not in the list now', bestFor: 'Claude', disabled: true, group: 'Claude', search: current });
+    } else {
+      const { name, known } = unlistedClaude(current);
+      claude.push({ id: current, title: name, name, detail: known ? 'no longer listed' : 'not in the list now', bestFor: 'Claude', disabled: true, group: 'Claude', search: current });
+    }
   }
   const rows = [...claude, ...local, ...pictures];
   // Headings only help when there is more than one section.

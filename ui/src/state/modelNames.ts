@@ -4,9 +4,8 @@
 // for a chat that runs elsewhere the labels come from that PC's own catalogue, so its aliases show
 // there as they do there.
 //
-// A chat cannot rename a model: aliases live in the local-model settings, which only the Settings
-// page saves (the agents' settings keys deliberately hold no alias map), so nothing else can
-// relabel a model behind the user's back.
+// Names live in the local-model settings, saved by the Settings page or by a chat (which shows a
+// notice with Undo). Either way the host says `local_models` and the labels are read again.
 
 import { useEffect, useSyncExternalStore } from 'react';
 import type { Api } from '../api/client.ts';

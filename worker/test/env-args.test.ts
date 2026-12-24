@@ -187,11 +187,14 @@ test("stream-json both ways, partial messages, replayed user messages, stdio per
   assert.ok(!normal.includes("--tools") && !normal.includes("--system-prompt"), "an ordinary chat keeps Claude Code's own tools and prompt");
 });
 
-test("effort defaults to xhigh; haiku gets none; an unknown effort falls back to the default", () => {
+test("effort defaults to xhigh; Haiku before generation 5 gets none; an unknown effort falls back to the default", () => {
   assert.equal(flag(buildClaudeArgs({}), "--effort"), "xhigh");
   assert.equal(flag(buildClaudeArgs({ effort: "low", model: "opus" }), "--effort"), "low");
   assert.equal(flag(buildClaudeArgs({ effort: "bogus" }), "--effort"), "xhigh");
-  assert.equal(buildClaudeArgs({ model: "haiku", effort: "low" }).includes("--effort"), false);
+  for (const model of ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022", "claude-3-haiku-20240307"])
+    assert.equal(buildClaudeArgs({ model, effort: "low" }).includes("--effort"), false, model);
+  for (const model of ["haiku", "haiku[1m]", "claude-haiku-5", "claude-haiku-5-5", "claude-haiku-5-20270101", "claude-haiku-10-1", "claude-opus-4-5"])
+    assert.equal(flag(buildClaudeArgs({ model, effort: "low" }), "--effort"), "low", model);
   assert.equal(flag(buildClaudeArgs({ model: "haiku" }), "--model"), "haiku");
 });
 
