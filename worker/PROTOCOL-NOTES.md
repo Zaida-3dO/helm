@@ -27,7 +27,7 @@ shapes, the choices behind them, and what was observed of the real CLI.
 | Command | Our shape and answer |
 |---|---|
 | `get_state` | `{id}`. Answered once the CLI's `initialize` control request has been acknowledged. `data`: `{harness, executable, executableSource, model, effort, models:[{id,name,description}]}`. Local ready timeout: the control timeout, 60 s. |
-| `prompt` | `{id, submissionId (UUID, required), text, images?:[{data (base64), mimeType}], streamingBehavior?, priority?}`. Refused before `get_state` has been answered. Text over 2 MiB (UTF-8 bytes) is refused. `data` on success: `{submissionId, state:"accepted"}`. |
+| `prompt` | `{id, submissionId (UUID, required), text, images?:[{data (base64), mimeType}], streamingBehavior?, priority?, again?}`. Refused before `get_state` has been answered. Text over 2 MiB (UTF-8 bytes) is refused. `data` on success: `{submissionId, state:"accepted"}`. |
 | `steer` | Same fields as `prompt`; treated as a prompt with `streamingBehavior: "steer"`. Claude queues it natively and merges it after running tool calls. |
 | `abort` | `{id?}`. The worker always interrupts. `data.state` is `"idle"` (nothing to stop) or `"stopping"`. (Older host builds also sent `continueQueue`/`userOnly`; the worker ignores and does not echo them.) |
 | `set_model` | `{id, model}`. `data: {model, applies:"next_step"}`: sent to Claude Code at once, also during a turn (see "Model and effort" below). |
@@ -81,7 +81,9 @@ steering and tool control" for why it is delivery and not the acknowledgement.
 - **Submission ack:** the CLI echoes each user message (with our uuid) because of
   `--replay-user-messages`; that echo is the acknowledgement. No echo within 30 s: the prompt is
   answered `{success:false, uncertain:true}` and never written again. A repeated `prompt` with a
-  submission id the worker has already seen returns the first answer and writes nothing.
+  submission id the worker has already seen returns the first answer and writes nothing, unless
+  Claude dropped it unread or the prompt says `again: true` (Claude read it, but the turn it opened
+  never answered it). Either goes out under a fresh uuid, and events still name the submission id.
 - **Model and effort:** the worker sends `set_model` or `apply_flag_settings {effortLevel}`
   (`set_max_thinking_tokens` on a local chat) at once, idle or in the middle of a turn, and answers
   once the CLI acknowledges (10 s limit) with `applies:"next_step"`. Claude Code reads the model and
@@ -320,6 +322,19 @@ the turn's `sleep` command was still running:
   `canonicalModel` besides the counts. Windows read from it for a few ids: current Sonnet, Opus and
   Fable 1,000,000; generation 4 Sonnet and Opus 200,000 (1,000,000 with `[1m]`); Haiku 200,000; a
   model the CLI does not know 200,000.
+
+### A model Claude no longer runs, and a message sent twice (claude.exe 2.1.358, 2026-12-24)
+
+Probed once, with a made-up Opus id:
+
+- **Launched on it:** `initialize` succeeds. The first message is queued, started and echoed as
+  usual, then comes an assistant message with model `<synthetic>`, `error:"model_not_found"` and the
+  text "There's an issue with the selected model (<id>). It may not exist or you may not have access
+  to it. ...", and a `result` with `is_error:true`, `subtype:"success"` and the same text. The
+  process stays usable: after `set_model` to a good model the next message is answered.
+- **`set_model` to it:** a control error, "Model '<id>' not found". The model in use stays.
+- **The same message uuid again** is never run a second time. In the same process it is only echoed;
+  after `--resume` in a new one it is echoed and reported `completed`, with no turn and no `result`.
 
 ## Delivery, steering and tool control
 

@@ -10,6 +10,7 @@
 //! | [`store`] | chat rows, drafts, submissions and transcript pages |
 //! | [`session_log`] | the session log, its projection and repair (`SESSION-FORMAT.md`) |
 //! | [`catalogue`] | the Claude model catalogue |
+//! | `model_refusal` | a model Claude no longer runs: what the refusal names and what replaces it |
 //! | [`clock`] | the revision clock for UI events |
 //! | [`runtime`] | the runtime service, the worker spawner seam, quit drain |
 //! | `actor` | one task per chat: worker, streaming, tools, interactions, Stop, timers |
@@ -78,6 +79,7 @@ mod latency_tests;
 pub mod local;
 pub mod manage;
 pub mod message_images;
+mod model_refusal;
 pub mod mute;
 pub mod ops;
 pub mod outage;

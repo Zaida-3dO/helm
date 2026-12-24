@@ -239,8 +239,27 @@ fn current_id_at(profile_dir: &Path, id: &str, now: i64) -> String {
     ) {
         return id.to_owned();
     }
+    alias_like(family, id)
+}
+
+/// A family's alias, in the long-context form when `id` is.
+fn alias_like(family: &str, id: &str) -> String {
     let long = id.trim().to_ascii_lowercase().ends_with("[1m]");
     format!("{family}{}", if long { "[1m]" } else { "" })
+}
+
+/// The row of a full Claude id's family, which means its newest version: `opus` for
+/// `claude-opus-5-5`. `None` for an alias and for an id that names no known family.
+pub(crate) fn family_row(id: &str) -> Option<String> {
+    if !id.trim().to_ascii_lowercase().starts_with("claude-") {
+        return None;
+    }
+    family_of(id).map(|family| alias_like(family, id))
+}
+
+/// A family's row in words ("Opus"), and any other id as it is.
+pub(crate) fn row_name(id: &str) -> String {
+    family_of(id).map_or_else(|| id.to_owned(), family_title)
 }
 
 /// The words that tell the user `id` now opens as `now_id`, the first time only: `None` when they

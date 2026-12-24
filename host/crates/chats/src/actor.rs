@@ -25,7 +25,7 @@ use crate::store;
 use crate::types::*;
 use helm_workers::WorkerOutput;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -314,6 +314,15 @@ struct Actor {
     /// A turn that has acted is never opened again by a provider switch (its side effects would
     /// repeat); the change waits for the next idle point instead.
     turn_acted: bool,
+    /// How many assistant messages and tool calls the open turn has begun. A turn refused for its
+    /// model has begun one, the refusal ([`crate::model_refusal`]).
+    turn_outputs: u32,
+    /// The message sent again after its model was refused: once per message, so a second refusal
+    /// is shown as the error it is.
+    refused_once: Option<String>,
+    /// Messages Claude has read before and must read again. Claude Code never runs a message id
+    /// twice, in the same process or a resumed session, so these go under a fresh one.
+    read_before: HashSet<String>,
     /// How many processes the worker's kill-group held when the worker was ready and when the
     /// turn opened, whichever is larger: what a chat's own helpers (native tool servers, a
     /// language server) keep running all the time. Only a tree grown past it means something the
@@ -549,6 +558,9 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         turn_opener: None,
         turn_opened_by: None,
         turn_acted: false,
+        turn_outputs: 0,
+        refused_once: None,
+        read_before: HashSet::new(),
         tree_base: 2,
         silent_noted_at: None,
         unreported_noted: false,
@@ -1915,6 +1927,7 @@ impl Actor {
         self.stream.clear();
         self.turn_opened_by = None;
         self.turn_acted = false;
+        self.turn_outputs = 0;
         if self.state.is_some() {
             self.publish_state(None);
         }
@@ -3132,6 +3145,7 @@ impl Actor {
             self.turn_opener = Some(sid.to_owned());
             self.turn_opened_by = Some(sid.to_owned());
             self.turn_acted = false;
+            self.turn_outputs = 0;
             self.unreported_noted = false;
             if self.markup_nudge.as_deref() != Some(sid) {
                 self.markup_nudged = false;
@@ -3175,7 +3189,13 @@ impl Actor {
                 tool_name: None,
                 tool_call_id: None,
                 status: "saved",
-                timestamp: now(),
+                // A message sent again keeps its place, above what its first try left behind.
+                timestamp: self
+                    .read_before
+                    .contains(sid)
+                    .then(|| self.row_time(&format!("u:{sid}")))
+                    .flatten()
+                    .unwrap_or_else(now),
                 details,
                 entry_id: None,
                 parent_id: None,
@@ -3232,6 +3252,9 @@ impl Actor {
             self.emit_rows(std::slice::from_ref(&row.source_key));
         }
         let mut cmd = json!({"type": "prompt", "submissionId": sid, "text": sub.text});
+        if self.read_before.remove(sid) {
+            cmd["again"] = json!(true);
+        }
         let context: Option<String> = self
             .sh
             .db
@@ -4342,6 +4365,21 @@ impl Actor {
             .partition(|(t, _)| *t <= now_i);
         self.timers = rest;
         for (_, t) in due {
+            // A worker that is only starting has read nothing yet, and while Claude Code is being
+            // updated no worker starts. That wait is not the start's own: its limits count from
+            // the end of the update.
+            let starting = match &t {
+                Timer::Ack(id) if self.pending.contains_key(id) => Some(self.sh.cfg.limits.ack),
+                Timer::ModelAck(id) if self.pending.contains_key(id) => {
+                    Some(self.sh.cfg.limits.model_ack)
+                }
+                Timer::StartReady => Some(self.sh.cfg.limits.start_ready),
+                _ => None,
+            };
+            if let Some(left) = starting.and_then(crate::model_refusal::left_after_update) {
+                self.add_timer(left, t);
+                continue;
+            }
             match t {
                 Timer::Ack(id) => {
                     if let Some(Pending::Prompt { submission_id }) = self.pending.remove(&id) {
@@ -4604,6 +4642,7 @@ impl Actor {
                 let role = str_of(&msg, "role").unwrap_or_default();
                 if role == "assistant" {
                     self.turn_acted = true;
+                    self.turn_outputs += 1;
                     let key = self.msg_key(&str_of(&msg, "id").unwrap_or_default());
                     self.stream.insert(
                         key.clone(),
@@ -4644,6 +4683,7 @@ impl Actor {
             "usage" => self.on_turn_usage(&v),
             "tool_execution_start" => {
                 self.turn_acted = true;
+                self.turn_outputs += 1;
                 let id = str_of(&v, "toolCallId").unwrap_or_default();
                 let name = str_of(&v, "toolName").unwrap_or_default();
                 let args = v.get("args").map(Value::to_string).unwrap_or_default();
@@ -5238,6 +5278,16 @@ impl Actor {
         }
     }
 
+    /// When the row with this key was written, if there is one.
+    fn row_time(&self, key: &str) -> Option<i64> {
+        self.sh
+            .db
+            .snapshot(|t| store::message_by_key(t, &self.chat_id, key))
+            .ok()
+            .flatten()
+            .map(|m| m.timestamp)
+    }
+
     fn msg_key(&self, message_id: &str) -> String {
         match &self.run_id {
             Some(run) => format!("m:{run}:{message_id}"),
@@ -5365,14 +5415,7 @@ impl Actor {
             let entry = MessageEntry {
                 id: format!("u:{sid}"),
                 parent_id: None,
-                timestamp: self
-                    .sh
-                    .db
-                    .snapshot(|t| store::message_by_key(t, &self.chat_id, &format!("u:{sid}")))
-                    .ok()
-                    .flatten()
-                    .map(|m| m.timestamp)
-                    .unwrap_or_else(now),
+                timestamp: self.row_time(&format!("u:{sid}")).unwrap_or_else(now),
                 role: MessageRole::User,
                 text: sub.as_ref().map(|s| s.text.clone()).unwrap_or(text),
                 thinking: String::new(),
@@ -5615,7 +5658,12 @@ impl Actor {
                     self.settle("stopped", None);
                 }
             }
-            Pending::Model => {}
+            Pending::Model => {
+                let refused = str_of(&Value::Object(r), "error").filter(|_| !ok);
+                if let Some(e) = refused {
+                    self.model_change_refused(&e);
+                }
+            }
             Pending::Withdraw {
                 submission_id,
                 reply,
@@ -5783,6 +5831,8 @@ impl Actor {
                                 [&sid],
                             )
                         });
+                        // The stopped turn may have read it already.
+                        self.read_before.insert(sid.clone());
                         self.dispatch(&sid);
                     } else {
                         self.relaunch_on_idle = true;
@@ -5817,6 +5867,9 @@ impl Actor {
                     // An unread steer opens the CLI's next turn by itself; keep the chat running.
                     self.flush();
                     return;
+                }
+                if self.resend_on_family_model(outcome, error.as_deref()) {
+                    return; // the same turn, opened again
                 }
                 let (status, err) = match outcome {
                     "complete" => (ChatStatus::Idle, None),
@@ -5858,6 +5911,95 @@ impl Actor {
         if !self.status().is_busy() {
             self.on_quiet_after(outcome == "stopped");
         }
+    }
+
+    /// A turn Claude refused because its model has gone, before anything was answered or done: move
+    /// the chat to the family's newest model, say so in one line, and send the turn's message
+    /// again. The chat stays busy throughout, so nothing that waits for the turn to end sees an
+    /// end. `false` leaves the failed turn to end as any other.
+    fn resend_on_family_model(&mut self, outcome: &str, error: Option<&str>) -> bool {
+        let refused = error
+            .filter(|_| outcome == "error")
+            .and_then(crate::model_refusal::refused_by_turn);
+        let (Some(refused), Some(sid)) = (refused, self.turn_opened_by.clone()) else {
+            return false;
+        };
+        // The one thing the turn began must be the refusal itself.
+        let refusal_row = self
+            .last_error_row
+            .as_deref()
+            .is_some_and(|k| k.starts_with(&self.msg_key("")));
+        let nothing_else = self.turn_outputs == 0 || (self.turn_outputs == 1 && refusal_row);
+        let quitting = self
+            .sh
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if !nothing_else
+            || self.refused_once.as_deref() == Some(sid.as_str())
+            || self.launched_local.is_some()
+            || self.link.is_none()
+            || self.link_closing
+            || self.edit_waiting
+            || self.archived
+            || self.retiring
+            || quitting
+        {
+            return false;
+        }
+        let Some((from, to)) = self.model_after_refusal(refused) else {
+            return false;
+        };
+        self.refused_once = Some(sid.clone());
+        if refusal_row {
+            self.mark_retry(RetryState::Retried, 1);
+        }
+        self.end_run(ChatStatus::Starting, None, outcome);
+        self.move_to_model(&from, &to, true);
+        self.write(|t| {
+            t.execute(
+                "UPDATE submissions SET state = 'saved', mode = 'prompt' WHERE id = ?1",
+                [&sid],
+            )
+        });
+        self.read_before.insert(sid.clone());
+        self.opening = Some(sid.clone());
+        self.dispatch(&sid);
+        true
+    }
+
+    /// Claude Code would not change to the model the chat was just set to, and still runs the one
+    /// before: the chat moves to the family's newest instead of naming a model it is not on. Any
+    /// other failure to change stays as it was.
+    fn model_change_refused(&mut self, error: &str) {
+        let refused = crate::model_refusal::refused_by_change(error);
+        if let Some((from, to)) = refused.and_then(|m| self.model_after_refusal(m)) {
+            self.move_to_model(&from, &to, false);
+        }
+    }
+
+    /// The chat's model and the one it moves to, when `refused` is the chat's own.
+    fn model_after_refusal(&self, refused: &str) -> Option<(String, String)> {
+        let from = self.chat()?.model?;
+        let to = crate::model_refusal::replacement(&from, refused)?;
+        Some((from, to))
+    }
+
+    /// Set the chat to `to` because Claude refused `from`, and tell the worker.
+    fn move_to_model(&mut self, from: &str, to: &str, resent: bool) {
+        log::warn!("chat {}: {from} was refused, moving to {to}", self.chat_id);
+        let id = self.chat_id.clone();
+        self.write(|t| {
+            t.execute(
+                "UPDATE chats SET model = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![to, now(), id],
+            )
+        });
+        self.context_row(
+            ContextKind::ModelChange,
+            &crate::model_refusal::moved_line(from, to, resent),
+        );
+        self.apply_model(Some(to.to_owned()), None);
+        self.emit_chat();
     }
 
     /// A send held at this chat's start (the plan windows, the app's chat limit, a local

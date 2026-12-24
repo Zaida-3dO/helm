@@ -1,0 +1,14 @@
+{
+  "description": "A model Claude no longer runs: turns on it are refused, and so is a change to it. On any other model each prompt is answered with its own text.",
+  "refusedModels": ["claude-opus-5-5"],
+  "steps": [
+    {
+      "repeat": [
+        { "await": { "type": "user" }, "as": "p", "timeoutMs": 600000 },
+        { "init": { "tools": [] } },
+        { "text": "You said: {{p.message.content.0.text}}" },
+        { "result": "done" }
+      ]
+    }
+  ]
+}

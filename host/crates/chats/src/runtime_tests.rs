@@ -812,6 +812,169 @@ async fn a_failed_turn_leaves_nothing_held() {
     assert_eq!(p["submissionId"], next.as_str());
 }
 
+/// A turn Claude refused because its model has gone moves the chat to the family's newest model
+/// and sends the message again: once per message, only when nothing else came of the turn, and
+/// never for a model of no known family. The chat never looks finished in between. A change to
+/// such a model, refused by a running worker, moves the chat too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once_more() {
+    async fn refuse(w: &FakeWorker, message: &str, model: &str) {
+        let error = format!("There's an issue with the selected model ({model}). It may not exist or you may not have access to it. Run --model to pick a different model.");
+        w.emit(json!({"type": "message_start", "message": {"id": message, "role": "assistant", "content": []}}))
+            .await;
+        w.emit(json!({"type": "message_end", "message": {"id": message, "role": "assistant", "content": [{"type": "text", "text": error}], "status": "error", "errorMessage": error}}))
+            .await;
+        w.emit(json!({"type": "agent_settled", "outcome": "error", "error": error}))
+            .await;
+    }
+    const OLD: &str = "claude-opus-5-5";
+    const LINE: &str = "context:Opus 5.5 is not available, so this chat now uses the newest Opus.";
+    // (the chat's model, a tool ran before the refusal, the resend is refused too, sent again)
+    for (model, acted, twice, again) in [
+        (OLD, false, false, true),
+        (OLD, false, true, true),
+        (OLD, true, false, false),
+        ("claude-nova-1", false, false, false),
+    ] {
+        let case = format!("{model}, acted {acted}, twice {twice}");
+        let mut h = harness();
+        let chat = h.create().await;
+        h.call("chat_set_model", json!({"chatId": chat, "model": model}))
+            .await
+            .unwrap();
+        let (sid, _) = h.send(&chat, "start", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        assert!(
+            p.get("again").is_none(),
+            "{case}: a first send is not marked"
+        );
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
+            .await;
+        echo(&w, &sid).await;
+        h.until("running", |h| h.status(&chat) == "running").await;
+        if acted {
+            w.emit(json!({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "Bash", "args": {"command": "ls"}}))
+                .await;
+            w.emit(json!({"type": "tool_execution_end", "toolCallId": "t1", "toolName": "Bash", "result": {"text": "x"}, "isError": false}))
+                .await;
+        }
+        let model_of = |h: &H| h.col(&format!("SELECT model FROM chats WHERE id = '{chat}'"));
+        let error_of = |h: &H| h.col(&format!("SELECT error FROM chats WHERE id = '{chat}'"));
+        refuse(&w, "e1", model).await;
+        if !again {
+            h.until("the turn failed", |h| h.status(&chat) == "interrupted")
+                .await;
+            assert!(error_of(&h)[0].starts_with("There's an issue"), "{case}");
+            assert_eq!(model_of(&h), [model], "{case}: the chat keeps its model");
+            let more = w.no_command_for(Duration::from_millis(150)).await;
+            assert!(more.is_none(), "{case}: nothing is sent, got {more:?}");
+            continue;
+        }
+        // The worker hears of the model before the message, on the same process.
+        let to = w.next().await;
+        assert_eq!(
+            (&to["type"], &to["model"]),
+            (&json!("set_model"), &json!("opus"))
+        );
+        w.respond(&to, json!({"model": "opus", "applies": "next_step"}))
+            .await;
+        let p = w.next().await;
+        assert_eq!(p["type"], "prompt", "{case}");
+        assert_eq!(p["submissionId"], sid.as_str(), "{case}: the same message");
+        assert_eq!(p["again"], true, "{case}: marked, or Claude would skip it");
+        assert!(
+            p.get("streamingBehavior").is_none(),
+            "{case}: it opens a turn"
+        );
+        assert_eq!(h.status(&chat), "starting", "{case}");
+        assert_eq!(model_of(&h), ["opus"], "{case}");
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        h.until("running again", |h| h.status(&chat) == "running")
+            .await;
+        if twice {
+            refuse(&w, "e2", "claude-opus-5-6").await;
+            h.until("the second refusal stands", |h| {
+                h.status(&chat) == "interrupted"
+            })
+            .await;
+            assert!(error_of(&h)[0].contains("claude-opus-5-6"), "{case}");
+            let more = w.no_command_for(Duration::from_millis(150)).await;
+            assert!(more.is_none(), "{case}: one more try only, got {more:?}");
+        } else {
+            w.emit(json!({"type": "message_start", "message": {"id": "m1", "role": "assistant", "content": []}}))
+                .await;
+            w.emit(json!({"type": "message_end", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": "hi"}], "status": "complete"}}))
+                .await;
+            w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+                .await;
+            h.until("idle", |h| h.status(&chat) == "idle").await;
+            assert_eq!(h.state(&sid), "complete");
+            assert_eq!(error_of(&h), ["NULL"]);
+        }
+        let texts = texts(&h, &chat);
+        let one = |t: &str| texts.iter().filter(|x| x.as_str() == t).count();
+        assert_eq!(one("user:start"), 1, "{case}: {texts:?}");
+        let line = format!("{LINE} The message was sent again.");
+        assert_eq!(one(&line), 1, "{case}: {texts:?}");
+        assert!(
+            texts.iter().position(|t| t == "user:start") < texts.iter().position(|t| *t == line),
+            "{case}: the message keeps its place: {texts:?}"
+        );
+    }
+
+    // Picked in a running chat: the worker's Claude Code says no and stays on the model before.
+    let mut h = harness();
+    let (chat, _, mut w) = running_turn(&mut h).await;
+    h.call("chat_set_model", json!({"chatId": chat, "model": OLD}))
+        .await
+        .unwrap();
+    let c = w.expect("set_model").await;
+    w.emit(json!({"type": "response", "id": c["id"], "command": "set_model", "success": false, "error": format!("Model '{OLD}' not found")}))
+        .await;
+    assert_eq!(w.expect("set_model").await["model"], "opus");
+    assert_eq!(h.status(&chat), "running", "the turn goes on");
+    assert!(texts(&h, &chat).iter().any(|t| t == LINE));
+}
+
+/// While Claude Code is being updated no worker starts, so none of a start's limits run out: they
+/// count from the end of the update, and then apply as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_that_waits_for_an_update_keeps_its_whole_time() {
+    // (the message's own limit is the short one, or the start's)
+    for ack_is_short in [true, false] {
+        let short = Duration::from_millis(600);
+        let mut h = harness_with(Limits {
+            ack: if ack_is_short { short } else { limits().ack },
+            start_ready: if ack_is_short {
+                limits().start_ready
+            } else {
+                short
+            },
+            ..limits()
+        });
+        let hold = helm_workers::claude_gate::gate()
+            .try_update()
+            .expect("nothing here starts Claude Code");
+        let chat = h.create().await;
+        h.send(&chat, "start", "default").await;
+        let _w = h.worker().await;
+        tokio::time::sleep(short * 3).await;
+        assert_eq!(h.status(&chat), "starting", "ack: {ack_is_short}");
+        let freed = std::time::Instant::now();
+        drop(hold);
+        h.until("the limit applies after the update", |h| {
+            h.status(&chat) == "interrupted"
+        })
+        .await;
+        assert!(freed.elapsed() >= short, "ack: {ack_is_short}");
+    }
+}
+
 /// A chat whose worker never shows Claude Code read the opening message is ended with a plain
 /// error once the start limit passes, and its worker is closed so the next send starts a new one;
 /// a worker that does show it (the turn opens) is left alone.
@@ -10400,6 +10563,10 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
         p["submissionId"],
         sid.as_str(),
         "the turn's opening message is sent again, not a fresh one"
+    );
+    assert_eq!(
+        p["again"], true,
+        "marked, since Claude Code skips a message id it has read"
     );
     assert!(
         p.get("streamingBehavior").is_none(),

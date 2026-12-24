@@ -14,7 +14,12 @@
 // Everything it receives is appended to $FAKE_CLAUDE_LOG.
 //
 // Fixture: { "description", "replay"?: bool, "lifecycle"?: bool, "autoInterrupt"?: bool,
-//            "autoBackground"?: bool (answer background_tasks with {backgrounded:true}), "steps": Step[] }
+//            "autoBackground"?: bool (answer background_tasks with {backgrounded:true}),
+//            "refusedModels"?: string[], "steps": Step[] }
+// "refusedModels" are ids Claude no longer runs. While the model in use (--model, then set_model) is
+// one of them, a message that would open a turn is refused the way claude 2.1.358 does it (a
+// synthetic message and a failed result) and never reaches the script; set_model to one is answered
+// with an error and the model in use stays.
 // Raw steps:
 //   { "await": <partial record>, "as"?: name, "timeoutMs"?: n }  wait for a matching stdin record
 //   { "emit": <record> }                    write one record; "{{name.path}}" strings are filled in
@@ -76,6 +81,7 @@ const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as {
   lifecycle?: boolean;
   autoInterrupt?: boolean;
   autoBackground?: boolean;
+  refusedModels?: string[];
   sessionId?: string;
 };
 const flags = process.argv.slice(3);
@@ -113,6 +119,9 @@ log({ kind: "start", argv: flags, envKeys: Object.keys(process.env).sort(), env,
 const replay = fixture.replay !== false && flags.includes("--replay-user-messages");
 const lifecycle = replay && fixture.lifecycle !== false;
 const autoInterrupt = fixture.autoInterrupt !== false;
+const refusedModels = new Set(fixture.refusedModels ?? []);
+/** The model in use: the launch flag's, until a set_model. */
+let model = flags.includes("--model") ? (flags[flags.indexOf("--model") + 1] ?? "") : "";
 let hung = false;
 let stdinClosed = false;
 const seenUuids = new Set<string>();
@@ -242,7 +251,14 @@ function autoAnswer(rec: Json): void {
     }
     case "get_binary_version":
       return ok({ version: "0.0.0-fake" });
-    case "set_model":
+    case "set_model": {
+      const to = String(req.model ?? "");
+      if (refusedModels.has(to)) {
+        return out({ type: "control_response", response: { subtype: "error", request_id: rec.request_id, error: `Model '${to}' not found` } });
+      }
+      model = to;
+      return ok({});
+    }
     case "set_max_thinking_tokens":
     case "apply_flag_settings":
     case "set_permission_mode":
@@ -287,6 +303,7 @@ function forget(uuid: string): void {
 function onRecord(rec: Json): void {
   log({ kind: "in", rec });
   if (hung) return;
+  if (rec.type === "user" && !busy && refusedModels.has(model)) return refuseTurn(rec);
   autoAnswer(rec);
   if (waiter && matches(rec, waiter.match)) {
     const w = waiter;
@@ -295,6 +312,22 @@ function onRecord(rec: Json): void {
     return;
   }
   inbox.push(rec);
+}
+
+/** The turn a message opens on a refused model: read, answered with the refusal, over. */
+function refuseTurn(rec: Json): void {
+  const seen = typeof rec.uuid === "string" && seenUuids.has(rec.uuid);
+  autoAnswer(rec);
+  if (seen) return; // a message id is only ever run once
+  const text = `There's an issue with the selected model (${model}). It may not exist or you may not have access to it. Run --model to pick a different model.`;
+  out({
+    type: "assistant",
+    message: { id: `msg_fake_${++msgSeq}`, model: "<synthetic>", role: "assistant", stop_reason: "stop_sequence", content: [{ type: "text", text }] },
+    parent_tool_use_id: null,
+    session_id: SESSION,
+    error: "model_not_found",
+  });
+  endTurn({ type: "result", subtype: "success", is_error: true, api_error_status: 404, result: text, session_id: SESSION, total_cost_usd: 0, modelUsage: {}, duration_ms: 5, num_turns: 1 });
 }
 
 function awaitRecord(match: Json, timeoutMs: number): Promise<Json> {

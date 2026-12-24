@@ -22,6 +22,8 @@ const CANCEL_LOOK: Duration = Duration::from_millis(200);
 struct State {
     launches: usize,
     updating: bool,
+    /// When the last update let go.
+    freed: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -94,6 +96,17 @@ impl Gate {
     pub fn updating(&self) -> bool {
         self.state().updating
     }
+
+    /// When starts were last held up: now while an update runs, else the moment the last one let
+    /// go. `None` when none has run. A limit on how long a start may take counts from here, since
+    /// the wait is not the start's own.
+    pub fn last_held(&self) -> Option<Instant> {
+        let st = self.state();
+        if st.updating {
+            return Some(Instant::now());
+        }
+        st.freed
+    }
 }
 
 impl Drop for LaunchPass {
@@ -104,7 +117,11 @@ impl Drop for LaunchPass {
 
 impl Drop for UpdateHold {
     fn drop(&mut self) {
-        self.0.state().updating = false;
+        {
+            let mut st = self.0.state();
+            st.updating = false;
+            st.freed = Some(Instant::now());
+        }
         self.0.changed.notify_all();
     }
 }
@@ -121,10 +138,13 @@ mod tests {
         let b = g.launch(None, None).unwrap();
         assert!(g.try_update().is_none());
         drop(a);
-        assert!(g.try_update().is_none());
+        assert!(g.try_update().is_none() && g.last_held().is_none());
         drop(b);
         let hold = g.try_update().unwrap();
         assert!(g.updating() && g.try_update().is_none());
+        // While it runs, starts are being held up now; afterwards, until the moment it let go.
+        let during = g.last_held().unwrap();
+        assert!(g.last_held().unwrap() >= during);
         // A start with a deadline or a set cancel flag gives up; it never goes ahead.
         let soon = Some(Instant::now() + Duration::from_millis(30));
         assert!(g.launch(soon, None).is_none());
@@ -139,6 +159,8 @@ mod tests {
         });
         assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
         drop(hold);
+        let freed = g.last_held().unwrap();
+        assert!(freed > during && g.last_held() == Some(freed));
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
         waiting.join().unwrap();
         // An update that panics lets go too.

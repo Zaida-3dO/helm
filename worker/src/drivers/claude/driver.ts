@@ -1060,10 +1060,12 @@ export class ClaudeDriver implements Driver {
     const existing = this.subs.get(sid);
     // Idempotent: never sent twice. The exception is a message Claude dropped unread (a Stop with
     // the queue cancelled, a withdrawal): the host sends it again as the next turn, and it has to
-    // reach Claude again, under a fresh uuid in case Claude remembers the old one.
-    if (existing && !(existing.dropped && !existing.delivered)) return existing.result;
+    // reach Claude again, under a fresh uuid in case Claude remembers the old one. So does one the
+    // host marks `again`: Claude read it, but the turn it opened never got to answer it.
+    const again = cmd.again === true;
+    if (existing && !again && !(existing.dropped && !existing.delivered)) return existing.result;
     if (existing) this.wireAliases.delete(existing.wire);
-    const wire = existing ? randomUUID() : sid;
+    const wire = existing || again ? randomUUID() : sid;
     const text = typeof cmd.text === "string" ? cmd.text : "";
     if (Buffer.byteLength(text, "utf8") > MAX_SUBMISSION_TEXT_BYTES) {
       return { success: false, error: "message text is over the 2 MB limit" };

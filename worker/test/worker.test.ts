@@ -765,6 +765,42 @@ describe("model and effort", () => {
     }
   });
 
+  test("a refused model fails the turn, and the message goes again under a fresh id", async () => {
+    const s = startWithFixture("refused-model", { claude: { model: "claude-opus-5-5" } });
+    const refusal = /^There's an issue with the selected model \(claude-opus-5-5\)/;
+    try {
+      await s.host.ready();
+      const sid = uuid();
+      assert.equal((await prompt(s.host, "hello", {}, sid)).success, true);
+      const failed = await s.host.waitForType("agent_settled", 5000, 0);
+      assert.equal(failed.outcome, "error");
+      assert.match(String(failed.error), refusal);
+      const row = s.host.ofType("message_end").map((e) => e.message as Record<string, unknown>).find((m) => m.role === "assistant");
+      assert.equal(row?.status, "error");
+      assert.match(String(row?.errorMessage), refusal);
+
+      const same = await s.host.request({ type: "set_model", model: "claude-opus-5-5" });
+      assert.deepEqual([same.success, same.error], [false, "Model 'claude-opus-5-5' not found"]);
+      assert.equal((await s.host.request({ type: "set_model", model: "opus" })).success, true);
+
+      // Without the mark a message id is written once, whatever became of it.
+      assert.equal((await prompt(s.host, "hello", {}, sid)).success, true);
+      assert.equal(s.received().filter(isUser).length, 1);
+      const from = s.host.events.length;
+      assert.equal((await prompt(s.host, "hello", { again: true }, sid)).success, true);
+      const done = await s.host.waitForType("agent_settled", 5000, from);
+      assert.equal(done.outcome, "complete");
+      const sent = s.received().filter(isUser).map((r) => r.uuid);
+      assert.equal(sent.length, 2);
+      assert.equal(sent[0], sid);
+      assert.notEqual(sent[1], sid, "Claude Code skips an id it has read");
+      const read = s.host.events.slice(from).find((e) => e.type === "submission_delivered");
+      assert.equal(read?.submissionId, sid, "the host still hears of its own id");
+    } finally {
+      await s.done();
+    }
+  });
+
   test("an unknown effort is refused", async () => {
     const s = startWithFixture("streaming");
     try {
