@@ -88,6 +88,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  Reply,
   Rocket,
   RotateCcw,
   RotateCw,
@@ -158,6 +159,8 @@ export const IconWand = kitIcon(Wand, 'wand');
 export const IconChat = kitIcon(MessageSquare, 'message-square');
 /** A message that came from Telegram (a paper plane, not Telegram's own mark). */
 export const IconPaperPlane = kitIcon(Send, 'send');
+/** Reply to one message. */
+export const IconReply = kitIcon(Reply, 'reply');
 
 // Top bar and the chat menu.
 /** Fork: the branch glyph. */

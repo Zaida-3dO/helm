@@ -36,7 +36,7 @@ export interface InteractionAnswer {
 /** What `attachment_list` answers: a chat's attachments that are not sent yet. */
 export interface StagedAttachments {
   images: Array<{ id: string; name: string; mime: string; size: number; width: number; height: number }>;
-  refs: Array<{ id: string; kind: 'file' | 'folder' | 'chat'; target: string; name: string }>;
+  refs: Array<{ id: string; kind: 'file' | 'folder' | 'chat' | 'message'; target: string; name: string }>;
 }
 
 /** The optional parts of a send. */
@@ -151,6 +151,9 @@ export function chatOps(api: Api) {
     /** A file or folder (`path`, absolute) or another chat (`chat`, its id) by reference. */
     attachRef: (chatId: string, kind: 'path' | 'chat', target: string) =>
       api<{ attachmentId: string; kind: 'file' | 'folder' | 'chat'; name: string }>('attachment_ref', { chatId, kind, target }),
+    /** The message being replied to, by its link; its name is its first words. */
+    attachMessage: (chatId: string, link: string) =>
+      api<{ attachmentId: string; kind: 'message'; name: string }>('attachment_ref', { chatId, kind: 'message', target: link }),
     /** Pasted text kept as a file for the next send (a very long paste), attached by reference. */
     attachText: (chatId: string, name: string, text: string) =>
       api<{ attachmentId: string; kind: 'file' | 'folder' | 'chat'; name: string; target: string }>('attachment_text_put', { chatId, name, text }),

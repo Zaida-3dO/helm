@@ -44,6 +44,7 @@ import { fakeGateAddDecided, fakeGateAddStop, gatekeeperFakeOps } from './fake-g
 import { localModelsFakeOps } from './fake-localmodels.ts';
 import { memindexFakeOps } from './fake-memindex.ts';
 import { gpuFakeOps } from './fake-gpu.ts';
+import { messageExcerpt } from '../composer/reply.ts';
 import { spanishFakeOps } from './fake-spanish.ts';
 import { orchestratorFakeOps } from './fake-orchestrator.ts';
 import { newChatFakeOps } from '../newchat/fake.ts';
@@ -767,7 +768,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
           emitThread(c);
           const rec = fakeGateAddStop(c.chat.id, c.chat.title || 'Untitled', 'Start the next step?', 'asked', 'the next step', 'the plan names the next step and it is easy to undo');
           emit({ kind: 'gate', askId: rec.id, chatId: c.chat.id, what: 'decided' });
-          addRow(c, { role: 'user', text: '[Helm · Run to completion] Carry on without asking. Go ahead with: «the next step». (You were about to ask: «Start the next step?».)' });
+          addRow(c, { role: 'user', text: '[Helm · Run to completion] Carry on without asking. Go ahead with: «the next step». (You were about to ask: «Start the next step?».)', details: { origin: 'app', kind: 'nudge' } });
           await streamText(c, 'Carrying on: I took the next step and kept it easy to undo. ', cancelled);
         }
       }
@@ -1435,8 +1436,11 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     attachment_ref: (a) => {
       const target = String(a.target);
       const chatId = String(a.chatId);
-      const name = a.kind === 'chat' ? find(String(target)).chat.title : target.split(/[\\/]/).filter(Boolean).pop() ?? target;
-      const kind = a.kind === 'chat' ? 'chat' : /\.[a-z0-9]+$/i.test(name) ? 'file' : 'folder';
+      const link = a.kind === 'message' ? /^helm:\/\/chats\/([^/]+)\/messages\/(\d+)$/.exec(target) : null;
+      const replied = link ? find(String(link[1])).rows.find((r) => r.id === Number(link[2])) : undefined;
+      if (a.kind === 'message' && !replied) throw { code: 'not_found', message: 'That message no longer exists or has no text.' };
+      const name = replied ? messageExcerpt(replied.text) : a.kind === 'chat' ? find(String(target)).chat.title : target.split(/[\\/]/).filter(Boolean).pop() ?? target;
+      const kind = replied ? 'message' : a.kind === 'chat' ? 'chat' : /\.[a-z0-9]+$/i.test(name) ? 'file' : 'folder';
       // Attaching the same thing twice stages it once, as the host's does.
       for (const [id, r] of sentRefList) {
         if (r.chatId === chatId && r.kind === kind && r.target === target && r.sent === null) return { attachmentId: id, kind: r.kind, name: r.name };

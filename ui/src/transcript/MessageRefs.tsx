@@ -1,5 +1,6 @@
-// The files, folders and chats the user attached by reference, as chips in their bubble. The row
-// carries each one's kind, name and target (details.refs). A chat chip opens that chat. When the
+// The files, folders, chats and replied-to messages the user attached by reference, as chips in
+// their bubble. The row carries each one's kind, name and target (details.refs). A message chip
+// goes to that message, wherever its chat lives now. A chat chip opens that chat. When the
 // referenced session rolled over — its archived row leaves the sidebar — the chip follows it: it
 // opens where that chat lives now, and only reads as archived when there is nowhere to follow.
 
@@ -7,7 +8,8 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ChatOps } from '../api/ops.ts';
 import type { MessageRef } from '../api/generated/MessageRef.ts';
 import { useShell } from '../shell/context.ts';
-import { IconChat, IconFileText, IconFolder } from '../ui/icons.tsx';
+import { handleLink } from '../panel/links.ts';
+import { IconChat, IconFileText, IconFolder, IconReply } from '../ui/icons.tsx';
 import { chatChipTarget, chatRefOpens } from './rowMeta.ts';
 
 // The successor of each rolled-over reference we have asked about. An entry lands only when the
@@ -56,13 +58,20 @@ export function MessageRefs({ refs }: { refs: MessageRef[] | undefined }) {
   return (
     <div className="msg-refs" data-testid="message-refs">
       {refs.map((r, i) => {
-        const icon = r.kind === 'chat' ? <IconChat size={13} /> : r.kind === 'folder' ? <IconFolder size={13} /> : <IconFileText size={13} />;
+        const icon = r.kind === 'message' ? <IconReply size={13} /> : r.kind === 'chat' ? <IconChat size={13} /> : r.kind === 'folder' ? <IconFolder size={13} /> : <IconFileText size={13} />;
         const body = (
           <>
             {icon}
             <span className="msg-ref-name">{r.name}</span>
           </>
         );
+        if (r.kind === 'message') {
+          return (
+            <button key={`${r.target}-${i}`} type="button" className="msg-ref msg-ref-message" data-kind="message" title={`Go to this message: ${r.name}`} onClick={() => void handleLink({ kind: 'chat', href: r.target }, { chatId: null })}>
+              {body}
+            </button>
+          );
+        }
         if (r.kind !== 'chat') {
           return (
             <span key={`${r.target}-${i}`} className={`msg-ref msg-ref-${r.kind}`} data-kind={r.kind} title={r.target}>

@@ -1,16 +1,25 @@
 // Attachments by reference: files and folders as absolute paths,
-// other chats by id. The host checks them and names them to the agent as data on send. Pure parts,
+// other chats by id, a message being replied to by its link. The host checks them and names them to the agent as data on send. Pure parts,
 // so they are tested.
 
 export interface AttachedRef {
   id: string;
-  kind: 'file' | 'folder' | 'chat';
+  kind: 'file' | 'folder' | 'chat' | 'message';
+  /** The file's or folder's name, the chat's title, or the first words of the message. */
   name: string;
-  /** The path, or the referenced chat's id. */
+  /** The path, the referenced chat's id, or the message's link. */
   target: string;
 }
 
-/** At most this many attachments (images, files, folders and chats together) per message. */
+/** What a chip says it is, under its name. */
+export const REF_KIND_LABEL: Record<AttachedRef['kind'], string> = {
+  file: 'File reference',
+  folder: 'Folder reference',
+  chat: 'Chat reference',
+  message: 'Replying to this message',
+};
+
+/** At most this many attachments (images, files, folders, chats and messages together) per message. */
 export const MAX_ATTACHMENTS = 20;
 
 /** How many more may be added; 0 at the limit. */

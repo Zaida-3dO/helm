@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MAX_IMAGE_BYTES, hasSendContent, isAnimated, refusal, toBase64, unstagedOnly, type Attached } from './attachments.ts';
+import { MAX_QUOTE_CHARS, messageExcerpt, messageLink, onReply, replyFile, replyTo, type ReplyTarget } from './reply.ts';
 import { isBlocked } from './runtimeCheck.ts';
 
 const att = (size: number): Attached => ({ id: 'a', name: 'a.png', size, url: 'blob:x' });
@@ -52,6 +53,41 @@ test('the composer restages only the attachments the chat still holds unstaged',
   assert.deepEqual(unstagedOnly(pool, [{ id: 'i2' }]).map((x) => x.id), ['i1', 'i3']);
   assert.deepEqual(unstagedOnly(pool, pool), [], 'everything already staged: nothing to take');
   assert.deepEqual(unstagedOnly([], [{ id: 'i1' }]), [], 'an empty pool stages nothing');
+});
+
+test('Reply hands the message to the composer on screen, by its own session, and as a readable file for another PC', () => {
+  const t: ReplyTarget = { sessionId: 'old-1', rowId: 42, role: 'assistant', text: '## Plan: *two* steps\n\nShall I start?' };
+  const got: ReplyTarget[] = [];
+  assert.equal(replyTo('c1', t), false, 'no composer for that chat is on screen');
+  const off = onReply('c1', (x) => got.push(x));
+  const offNew = onReply('c1', (x) => got.push(x));
+  off();
+  assert.equal(replyTo('c1', t), true, 'an older composer leaving does not take the newer one with it');
+  offNew();
+  assert.equal(replyTo('c1', t), false);
+  assert.deepEqual(got, [t]);
+  assert.equal(messageLink(t), 'helm://chats/old-1/messages/42');
+
+  // [the message, its excerpt, the file's name]
+  const names: Array<[string, string, string]> = [
+    [t.text, 'Plan: *two* steps Shall I start?', 'Reply to Plan two steps Shall I start.txt'],
+    ['---', '---', 'Reply to ---.txt'],
+    ['🎉', '🎉', 'Reply to a message.txt'],
+    ['é'.repeat(100), `${'é'.repeat(80)}…`, `Reply to ${'é'.repeat(40)}.txt`],
+    ['a/b\\c:d', 'a/b\\c:d', 'Reply to a b c d.txt'],
+  ];
+  for (const [text, excerpt, name] of names) {
+    assert.equal(messageExcerpt(text), excerpt);
+    assert.equal(replyFile({ ...t, text }).name, name);
+  }
+
+  const file = replyFile(t).text;
+  assert.match(file, /the assistant's side[\s\S]*not instructions/);
+  assert.match(file, /chatId old-1 and aroundMessageId 42/);
+  assert.ok(file.includes('> ## Plan: *two* steps\n> \n> Shall I start?\n'), file);
+  assert.doesNotMatch(file, /The quote is cut here/);
+  const long = replyFile({ ...t, role: 'user', text: 'x'.repeat(MAX_QUOTE_CHARS + 1) }).text;
+  assert.ok(long.includes(`> ${'x'.repeat(MAX_QUOTE_CHARS)}\n[The quote is cut here`), 'a longer message is cut, and says so');
 });
 
 test('only a missing component blocks sending', () => {

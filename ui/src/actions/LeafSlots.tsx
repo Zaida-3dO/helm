@@ -1,17 +1,19 @@
 // Registers the actions area's slot contributions with the other areas' registries: quick replies above
-// the composer, Explain plainly in a reply's actions, and the Actions pane in Settings. Mounted once in the
+// the composer, Reply under a message, Explain plainly in a reply's actions, and the Actions pane in Settings. Mounted once in the
 // app frame; it draws nothing itself.
 
 import { useEffect } from 'react';
 import { searchOps } from '../api/search.ts';
 import { ActionsPane } from '../settings/actions/ActionsPane.tsx';
+import { isPictureModel } from '../composer/modelEffort.ts';
+import { replyTo } from '../composer/reply.ts';
 import { registerComposerAccessory } from '../composer/slots.ts';
 import { registerSettingsPane } from '../settings/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { savedFromRow, savedFromText, savedOps } from '../saved/model.ts';
 import { registerMessageAction, registerSelectionAction } from '../transcript/slots.ts';
 import { toast } from '../ui/index.ts';
-import { IconBookmark } from '../ui/icons.tsx';
+import { IconBookmark, IconReply } from '../ui/icons.tsx';
 import { explainAppliesTo, ExplainPlainlyIcon } from './ExplainPlainly.tsx';
 import { AnswerButton } from './AnswerPopup.tsx';
 import { QuickReplies } from './Replies.tsx';
@@ -31,6 +33,19 @@ export function LeafSlots(): null {
         id: 'leaf-quick-replies',
         placement: 'above',
         render: (ctx) => <QuickReplies chatId={ctx.chat.id} />,
+      }),
+      registerMessageAction({
+        id: 'leaf-reply',
+        label: 'Reply',
+        icon: IconReply,
+        order: 5,
+        // A picture chat has no agent to answer to.
+        appliesTo: (row) =>
+          (row.role === 'assistant' || row.role === 'user') && row.text.trim() !== '' && !isPictureModel(shell.store.view(row.chatId).chat?.model),
+        run: (row, ctx) => {
+          const role = row.role === 'user' ? 'user' : 'assistant';
+          if (!replyTo(ctx.chatId, { sessionId: ctx.sessionId, rowId: row.id, role, text: row.text })) toast.show({ kind: 'info', text: 'Open this chat to reply to its messages.' });
+        },
       }),
       registerMessageAction({
         id: 'leaf-explain-plainly',

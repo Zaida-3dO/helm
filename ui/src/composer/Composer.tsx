@@ -12,14 +12,15 @@ import { DraftSaver, takeHostDraft } from './drafts.ts';
 import { Editor, type EditorHandle } from './Editor.tsx';
 import { resolveKey, sendLabel, sendTooltip, stopTooltip, type KeyContext, type SendShortcut } from './keymap.ts';
 import { Button } from '../ui/controls.tsx';
-import { IconAttach, IconBolt, IconChat, IconFileText as IconFile, IconFolder, IconFolderPlus, IconSparkles, IconX } from '../ui/icons.tsx';
+import { IconAttach, IconBolt, IconChat, IconFileText as IconFile, IconFolder, IconFolderPlus, IconReply, IconSparkles, IconX } from '../ui/icons.tsx';
 import { remoteChatOps } from '../api/devices.ts';
 import { FAST_MODE_TITLE, fastModeShown, fastModeVisible } from './fastMode.ts';
 import { SetupBanner, useRuntimeCheck } from './SetupBanner.tsx';
 import { useGpuHold } from './GpuHold.tsx';
 import { ContextStatus, ContextStatusRemote } from './ContextStatus.tsx';
 import { useShell } from '../shell/context.ts';
-import { addRef, dropLandsIn, parseFileDrop, pathName, roomLeft, type AttachedRef } from './refs.ts';
+import { addRef, dropLandsIn, parseFileDrop, pathName, REF_KIND_LABEL, roomLeft, type AttachedRef } from './refs.ts';
+import { messageExcerpt, messageLink, onReply, replyFile, type ReplyTarget } from './reply.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { PictureCount, PictureReference } from './PictureCount.tsx';
@@ -267,7 +268,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     },
     [ops, devOps, chat.id, remote],
   );
-  // Files, folders and chats by reference.
+  // Files, folders, chats and replied-to messages by reference.
   const [refs, setRefs] = useState<AttachedRef[]>([]);
   const refsRef = useRef<AttachedRef[]>([]);
   refsRef.current = refs;
@@ -300,6 +301,39 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     },
     [ops, devOps, chat.id, remote],
   );
+  // Reply under a message: that message rides the next send as a chip, and the cursor is ready for
+  // the answer. A picture chat has no agent to read it, so it takes none.
+  const replying = useRef(new Set<string>());
+  const attachReply = useCallback(
+    async (t: ReplyTarget) => {
+      editor.current?.focus();
+      setError(null);
+      const target = messageLink(t);
+      // The same message twice is one reply, also while the first click is still on its way.
+      if (replying.current.has(target) || refsRef.current.some((r) => r.target === target)) return;
+      if (roomLeft(attachedRef.current.length, refsRef.current.length) === 0) {
+        setError('A message can carry at most 20 attachments.');
+        return;
+      }
+      replying.current.add(target);
+      try {
+        if (remote) {
+          const id = (await devOps.attach({ chatId: chat.id, kind: 'text', ...replyFile(t) })).attachmentId;
+          refsRef.current = addRef(refsRef.current, { id, kind: 'message', name: messageExcerpt(t.text), target });
+        } else {
+          const r = await ops.attachMessage(chat.id, target);
+          refsRef.current = addRef(refsRef.current, { id: r.attachmentId, kind: r.kind, name: r.name, target });
+        }
+        setRefs(refsRef.current);
+      } catch (e) {
+        setError(e instanceof ApiError ? e.message : String(e));
+      } finally {
+        replying.current.delete(target);
+      }
+    },
+    [ops, devOps, chat.id, remote],
+  );
+  useEffect(() => (picture ? undefined : onReply(chat.id, (t) => void attachReply(t))), [chat.id, picture, attachReply]);
   const pickFiles = async () => {
     setError(null);
     try {
@@ -1054,11 +1088,11 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         {refs.length > 0 && (
           <div className="composer-refs" data-testid="composer-refs">
             {refs.map((r) => (
-              <span key={r.id} className={`composer-ref composer-ref-${r.kind}`} title={r.kind === 'chat' ? r.name : r.target} data-kind={r.kind}>
-                <span className="composer-ref-icon">{r.kind === 'chat' ? <IconChat size={14} /> : r.kind === 'folder' ? <IconFolder size={14} /> : <IconFile size={14} />}</span>
+              <span key={r.id} className={`composer-ref composer-ref-${r.kind}`} title={r.kind === 'chat' || r.kind === 'message' ? r.name : r.target} data-kind={r.kind}>
+                <span className="composer-ref-icon">{r.kind === 'message' ? <IconReply size={14} /> : r.kind === 'chat' ? <IconChat size={14} /> : r.kind === 'folder' ? <IconFolder size={14} /> : <IconFile size={14} />}</span>
                 <span className="composer-ref-text">
                   <span className="composer-ref-name">{r.name}</span>
-                  <span className="composer-ref-kind">{r.kind === 'chat' ? 'Chat reference' : r.kind === 'folder' ? 'Folder reference' : 'File reference'}</span>
+                  <span className="composer-ref-kind">{REF_KIND_LABEL[r.kind]}</span>
                 </span>
                 <button
                   type="button"
