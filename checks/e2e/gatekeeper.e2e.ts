@@ -92,6 +92,7 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       // The Needs attention dialog lists it under "Decided for you"; the change happens on the
       // transcript's own card, so the dialog is only checked and closed here.
       await page().click(tid("nav-attention"));
+      await page().click(`${tid("attention-tabs")} [data-tab="decided"]`);
       await page().locator(tid("gate-decided-row", `[data-ask-id="${decided.id}"]`)).waitFor({ timeout: 20_000 });
       await page().keyboard.press("Escape");
 
@@ -276,6 +277,7 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
 
       // It joins "Decided for you", and Change answer lands a correction in the chat.
       await page2().click(tid("nav-attention"));
+      await page2().click(`${tid("attention-tabs")} [data-tab="decided"]`);
       const row = page2().locator(tid("gate-decided-row", `[data-ask-id="${decided.id}"]`));
       await row.waitFor({ timeout: 20_000 });
       await row.locator(tid("gate-change-open")).click();

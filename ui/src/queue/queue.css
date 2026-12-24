@@ -17,11 +17,29 @@
   border-bottom: 1px solid var(--helm-border);
 }
 
+/* Room for a title beside a waiting row's five controls. */
+.ui-dialog.wide.queue-dialog {
+  width: 760px;
+}
+
+/* One set of columns for a whole section, so its rows line up: the title takes the spare room,
+   the others are as wide as their longest entry. */
+.queue-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(40%) auto auto;
+  column-gap: 12px;
+}
+
 /* A chat row in the chat queue: one line — title, why it waits or where it runs, its tags,
-   and the controls at the right hand — instead of the old stacked scatter. */
+   and the controls at the right hand. */
 .queue-row.chat-row {
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) auto auto;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   grid-template-areas: "open line chips actions";
+}
+
+.chat-row .queue-actions {
+  justify-content: flex-end;
 }
 
 /* The group headers: chats working, then chats waiting. */
@@ -56,6 +74,7 @@
   grid-area: open;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   min-width: 0;
   background: none;
@@ -64,6 +83,14 @@
   cursor: pointer;
   text-align: left;
   padding: 0;
+}
+
+.queue-open:hover:not(:disabled) {
+  background: none;
+}
+
+.queue-open svg {
+  flex: none;
 }
 
 .queue-open:hover .queue-title {

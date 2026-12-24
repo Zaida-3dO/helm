@@ -15,7 +15,7 @@ import {
   frequencyLabel,
   gateLine,
   reviewLabel,
-  reviewLine,
+  reviewParts,
   stateLabel,
   stopCheckLine,
   stopClass,
@@ -97,12 +97,16 @@ test('the review list and card lines: wording per verdict, state, channel and ma
   ] as const)
     assert.equal(got, want);
 
-  assert.equal(
-    reviewLine(ask({ choice: 'CSV', reason: 'it opens in a spreadsheet' })),
-    'Helm chose «CSV» for “Which export format?” because it opens in a spreadsheet.',
-  );
-  assert.equal(reviewLine(ask({ choice: 'CSV' })), 'Helm chose «CSV» for “Which export format?”.');
-  assert.equal(reviewLine(ask({ choice: undefined })), 'Helm chose an answer for “Which export format?”.');
+  for (const [choice, reason, answer, why] of [
+    ['CSV', 'it opens in a spreadsheet', 'CSV', 'It opens in a spreadsheet.'],
+    ['CSV (Recommended)', 'It only stops the files moving..', 'CSV', 'It only stops the files moving.'],
+    ['CSV', 'iOS opens it!', 'CSV', 'iOS opens it!'], // a name keeps its own capitals
+    ['CSV', 'export.csv is already there', 'CSV', 'export.csv is already there.'], // so does a file
+    ['CSV', 'the rest can wait...', 'CSV', 'The rest can wait...'],
+    ['CSV', '  ', 'CSV', null],
+    [undefined, undefined, 'An answer', null],
+  ] as const)
+    assert.deepEqual(reviewParts(ask({ choice, reason })), { question: 'Which export format?', answer, reason: why }, `reviewParts ${reason}`);
 
   assert.equal(barNote({ askFrequency: 'balanced', bar: 0.75 }), 'Helm answers safe questions when it is at least 75% sure.');
   assert.match(barNote({ askFrequency: 'less', bar: 0.6 }), /comes to you rarely/);

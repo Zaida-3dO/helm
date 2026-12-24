@@ -200,11 +200,29 @@ export function decisionStatus(ask: GateAsk): string | null {
   return null;
 }
 
-/** The one line of a review row: what was chosen, for what, and why. */
-export function reviewLine(ask: GateAsk): string {
-  const choice = ask.choice ? `«${ask.choice}»` : 'an answer';
+/** The parts of a review row, each shown on its own: what was asked, what Helm chose and why. */
+export interface ReviewParts {
+  question: string;
+  answer: string;
+  /** Null when the record gives no reason. */
+  reason: string | null;
+}
+
+export function reviewParts(ask: GateAsk): ReviewParts {
   const reason = ask.reason?.trim();
-  return `Helm chose ${choice} for “${ask.question}”${reason ? ` because ${reason}` : ''}.`;
+  return {
+    question: ask.question.trim(),
+    answer: ask.choice ? splitRecommended(ask.choice).label : 'An answer',
+    reason: reason ? asSentence(reason) : null,
+  };
+}
+
+/** A reason as a sentence of its own: a capital first and exactly one closing mark. A first word
+ *  with capitals, dots or digits in it (a name, a file) is left as written. */
+function asSentence(text: string): string {
+  const once = text.replace(/(?<!\.)\.\.$/, '.');
+  const capital = /^[a-z]+(?=[\s,]|$)/.test(once) ? once[0]!.toUpperCase() + once.slice(1) : once;
+  return /[.!?…]["'”’»)\]]*$/.test(capital) ? capital : `${capital}.`;
 }
 
 /** The frequency pick's word. */
@@ -229,7 +247,8 @@ export function detailRows(ask: GateAsk): Array<{ label: string; value: string }
   if (ask.model) out.push({ label: 'Judged by', value: ask.model });
   if (ask.confidence !== undefined) out.push({ label: 'Confidence', value: `${Math.round(ask.confidence * 100)}%` });
   if (ask.risk) out.push({ label: 'Risk', value: ask.risk === 'low' ? 'Low' : ask.risk === 'high' ? 'High' : 'Medium' });
-  if (ask.reason) out.push({ label: 'Because', value: ask.reason });
+  const reason = reviewParts(ask).reason;
+  if (reason) out.push({ label: 'Because', value: reason });
   if (ask.choice) out.push({ label: 'Chose', value: `«${ask.choice}»` });
   const state = stateLabel(ask.state);
   if (state) out.push({ label: 'Status', value: state });

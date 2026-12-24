@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, PillTabs, TextArea, TextInput } from '../../ui/index.ts';
 import { gateOps } from '../../gatekeeper/api.ts';
-import { agoText, barNote, channelLabel, detailRows, reviewLine, verdictLabel } from '../../gatekeeper/model.ts';
+import { agoText, barNote, channelLabel, detailRows, reviewParts, verdictLabel } from '../../gatekeeper/model.ts';
 import type { GateAsk, GateHistoryFilter, GateSettingsEdit, GateSettingsView } from '../../gatekeeper/types.ts';
 import { workmodeOps } from '../../workmode/api.ts';
 import { modeLabel } from '../../workmode/model.ts';
@@ -215,7 +215,8 @@ function GatekeeperPane() {
           <div key={r.id}>
             <div className="gk-row" data-testid="gate-history-row" data-ask-id={r.id} data-verdict={r.verdict}>
               <button type="button" className="gk-row-question" onClick={() => setOpen((o) => (o === r.id ? null : r.id))} aria-expanded={open === r.id}>
-                <span className="gk-row-line">{r.verdict === 'decided' ? reviewLine(r) : `${channelLabel(r.channel)}: ${r.question}`}</span>
+                <span className="gk-row-line">{r.verdict === 'decided' ? reviewParts(r).question : `${channelLabel(r.channel)}: ${r.question}`}</span>
+                {r.verdict === 'decided' && <span className="gk-row-answer">{reviewParts(r).answer}</span>}
                 <span className="gk-row-where">
                   {r.chatTitle || 'Untitled'} · {agoText(Date.now(), r.askedAt)}
                 </span>

@@ -144,36 +144,22 @@
   color: var(--gk-bad);
 }
 
-/* The Needs attention inbox's "Decided for you" section at its foot. */
+/* The Needs attention inbox's "Decided for you" tab: the question, the answer, then the chat and
+   age on one line, with the three actions as icons at the right. */
 
 .att-decided {
-  margin-top: 18px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.att-decided-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--secondary);
-}
-
-.att-decided-note {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--muted);
-}
-
 .att-decided-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px dashed var(--line);
+  gap: 6px 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--surface);
 }
@@ -187,28 +173,82 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  flex: 1;
 }
 
-.att-decided-line {
+.att-decided-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
   font-size: 12px;
+  font-weight: 600;
   color: var(--text);
 }
 
-.att-decided-where {
+.att-decided-answer {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.att-decided-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
+}
+
+/* The chat link and "Why" read as words in the line, not as buttons. */
+.att-decided-meta button {
+  justify-content: flex-start;
+  gap: 2px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
+
+.att-decided-meta button:hover:not(:disabled) {
+  background: none;
+  color: var(--text);
+}
+
+.att-decided-where span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.att-decided-meta .att-decided-why {
+  flex: none;
+}
+
+.att-decided-why[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.att-decided-reason {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
 }
 
 .att-decided-actions {
   display: flex;
-  flex: none;
-  gap: 6px;
+  gap: 2px;
 }
 
 .att-change {
+  grid-column: 1 / -1;
   display: flex;
-  flex: 1;
   gap: 6px;
   min-width: 0;
 }
@@ -317,6 +357,8 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 2px;
   text-align: left;
   background: none;
@@ -327,9 +369,21 @@
   cursor: pointer;
 }
 
+.gk-row-question:hover:not(:disabled) {
+  background: none;
+}
+
 .gk-row-line {
   font-size: 12px;
   color: var(--text);
+}
+
+.gk-row-answer {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--secondary);
 }
 
 .gk-row-where {

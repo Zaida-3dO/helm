@@ -93,11 +93,12 @@ export function QueuePanel({
       onClose={onClose}
       wide
       padded
+      className="queue-dialog"
       testId="queue-panel"
       intro={
         tab === 'chats'
-          ? 'Chats working now and chats whose turn is waiting to open. A waiting chat keeps its message saved and opens on its own when its place frees; pause and stop reach any chat this PC runs, whoever it belongs to.'
-          : 'Features queued to build one after another. Helm starts a waiting entry only when the build before it has settled, one at a time.'
+          ? 'Chats working now, and chats waiting for their turn to open.'
+          : 'Features queued to build one after another.'
       }
     >
       <div className="queue-tabs" data-testid="queue-tabs">
@@ -110,17 +111,24 @@ export function QueuePanel({
             <p className="queue-empty">Checking the queue…</p>
           ) : (
             <>
-              <div className="queue-group" data-testid="queue-group-active">Working{summary.active.length > 0 ? ` · ${summary.active.length}` : ''}</div>
-              {summary.active.length === 0 ? (
-                <p className="queue-empty" data-testid="queue-active-empty">Nothing is working.</p>
-              ) : (
-                summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} chat={chatById.get(a.chatId)} act={act} onOpen={onOpen} onClose={onClose} profiles={profiles} />)
+              {summary.active.length === 0 && summary.entries.length === 0 && (
+                <p className="queue-empty" data-testid="queue-empty">Nothing is working or waiting.</p>
               )}
-              <div className="queue-group" data-testid="queue-group-queued">Waiting{summary.entries.length > 0 ? ` · ${summary.entries.length}` : ''}</div>
-              {summary.entries.length === 0 ? (
-                <p className="queue-empty" data-testid="queue-empty">Nothing is waiting.</p>
-              ) : (
-                summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)
+              {summary.active.length > 0 && (
+                <>
+                  <div className="queue-group" data-testid="queue-group-active">Working · {summary.active.length}</div>
+                  <div className="queue-list">
+                    {summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} chat={chatById.get(a.chatId)} act={act} onOpen={onOpen} onClose={onClose} profiles={profiles} />)}
+                  </div>
+                </>
+              )}
+              {summary.entries.length > 0 && (
+                <>
+                  <div className="queue-group" data-testid="queue-group-queued">Waiting · {summary.entries.length}</div>
+                  <div className="queue-list">
+                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)}
+                  </div>
+                </>
               )}
               {summary.claudeQueued > 0 || summary.claudeFull ? (
                 <span className="queue-foot" data-testid="queue-claude-foot">{claudeLine(summary, now)}</span>
