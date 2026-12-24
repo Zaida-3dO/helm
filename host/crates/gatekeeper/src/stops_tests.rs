@@ -20,7 +20,7 @@ struct Fake {
     late: AtomicBool,
     sent: Mutex<Vec<(String, String, String)>>,
     needs_user: AtomicBool,
-    own_jobs: AtomicBool,
+    own_job: Mutex<Option<i64>>,
 }
 
 impl Host for Fake {
@@ -46,8 +46,8 @@ impl Host for Fake {
     fn waiting_on_user(&self, _: &str) -> bool {
         self.needs_user.load(Ordering::SeqCst)
     }
-    fn own_jobs(&self, _: &str) -> bool {
-        self.own_jobs.load(Ordering::SeqCst)
+    fn own_job_since(&self, _: &str) -> Option<i64> {
+        *self.own_job.lock().unwrap()
     }
     fn changed(&self) {}
     fn shutting_down(&self) -> bool {
@@ -588,7 +588,8 @@ fn a_chat_that_wakes_itself_gets_no_new_nudges_and_no_second_flag() {
     let ask = |q: &str| Some(Ok(carry_on(q, "Start it")));
 
     // Its own background job still runs: it is let stop quietly, and no model is asked.
-    t.fake.own_jobs.store(true, Ordering::SeqCst);
+    let minutes_ago = |m: i64| Some(helm_core::now_ms() - m * 60_000);
+    *t.fake.own_job.lock().unwrap() = minutes_ago(29);
     let a = t.run("own", None);
     assert_eq!(
         (a.verdict.as_str(), a.pass_reason.as_deref()),
@@ -600,7 +601,14 @@ fn a_chat_that_wakes_itself_gets_no_new_nudges_and_no_second_flag() {
         (0, 0, None),
         "no nudge, no judgement and no flag"
     );
-    t.fake.own_jobs.store(false, Ordering::SeqCst);
+    // One that has run for longer (a dev server) is not what the chat waits for: judged as usual.
+    *t.fake.own_job.lock().unwrap() = minutes_ago(31);
+    let old = t.run("old", done());
+    assert_eq!(
+        (old.pass_reason.as_deref(), t.helper_calls()),
+        (Some("done"), 1)
+    );
+    *t.fake.own_job.lock().unwrap() = None;
 
     // Three nudges, then a stop with one flag.
     for n in 0..3 {
@@ -654,4 +662,17 @@ fn a_chat_that_wakes_itself_gets_no_new_nudges_and_no_second_flag() {
             line: Some("Run finished: 1 choice was made for you on the way.".into())
         }
     );
+
+    // A turn that ends plainly finishes the work as well, without a look from the judge: what
+    // another chat hands over after it starts a new count, and what came before does not.
+    let t = self::t();
+    t.mode(Some(workmode::Mode::Run));
+    t.run("p0", ask("Start step one?"));
+    t.user_says("other_chat", helm_core::now_ms());
+    assert_eq!(t.chain(), 1);
+    t.say(&t.chat, "Phase two is merged and the tests pass.");
+    assert!(!t.held(&t.chat, "p1"));
+    assert_eq!(t.chain(), 1, "the count itself stays");
+    t.user_says("other_chat", helm_core::now_ms() + 60_000);
+    assert_eq!(t.chain(), 0);
 }

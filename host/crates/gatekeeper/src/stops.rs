@@ -9,7 +9,8 @@
 //! runs on a thread of its own:
 //!
 //! 1. a chat that already needs the user (a pending permission, a flag, a card) is simply let
-//!    stop, and so is one whose own background jobs still run: they wake it when they end;
+//!    stop, and so is one whose own background jobs still run: they wake it when they end (a job
+//!    that has run for [`OWN_JOB_MS`] is taken for one that never ends, a dev server say);
 //! 2. chats it started that are still working get a nudge to wait for them properly;
 //! 3. otherwise the short-lived helper reads the end of the conversation and classifies it, and
 //!    the host decides ([`crate::stoproute::route`]).
@@ -48,6 +49,10 @@ use std::time::Duration;
 /// How much of the last message the helper reads.
 const LAST_CHARS: usize = 6_000;
 
+/// How long a background job counts as something the chat waits for. A test run or a build ends
+/// and wakes the chat; a dev server or a watcher never does, and must not keep the judge away.
+const OWN_JOB_MS: i64 = 30 * 60_000;
+
 /// Plan usage, as a percentage the host trusts, if there is one.
 pub trait UsageProbe: Send + Sync {
     fn used_pct(&self, now: i64) -> Option<f64>;
@@ -73,8 +78,9 @@ pub trait Host: Send + Sync {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), String>;
     /// Whether the chat is waiting on the user for something it asked.
     fn waiting_on_user(&self, chat_id: &str) -> bool;
-    /// Whether background jobs the chat started itself are still running.
-    fn own_jobs(&self, chat_id: &str) -> bool;
+    /// When the newest of the background jobs the chat started itself, and that still run, was
+    /// started (Unix ms).
+    fn own_job_since(&self, chat_id: &str) -> Option<i64>;
     /// Something that changes what needs the user happened.
     fn changed(&self);
     fn shutting_down(&self) -> bool;
@@ -119,9 +125,9 @@ impl Host for ChatRuntime {
         })
     }
 
-    fn own_jobs(&self, chat_id: &str) -> bool {
-        self.live_thread(chat_id)
-            .is_some_and(|t| !t.background_tasks.is_empty())
+    fn own_job_since(&self, chat_id: &str) -> Option<i64> {
+        let live = self.live_thread(chat_id)?;
+        live.background_tasks.iter().map(|b| b.started_at).max()
     }
 
     fn changed(&self) {
@@ -275,10 +281,15 @@ impl StopGate {
         let Some(seen) = self.see(chat_id) else {
             return Offered::Pass;
         };
-        if seen.skip.is_some() {
+        let now = helm_core::now_ms();
+        if let Some(skip) = seen.skip {
+            // It ended without asking for anything: what it had is finished, so work handed to it
+            // from now on starts a new count.
+            if skip == Skip::NotAStop {
+                let _ = self.db.write(|tx| store::note_end(tx, chat_id, now));
+            }
             return Offered::Pass;
         }
-        let now = helm_core::now_ms();
         let ask_id = uuid::Uuid::new_v4().to_string();
         let slot = match self.gate.lock().admit(now) {
             Ok(s) => s,
@@ -348,7 +359,8 @@ impl StopGate {
             // What it waits on is already in front of the user.
             return Decided::quiet("needs_you");
         }
-        if self.host.own_jobs(&h.chat_id) {
+        let job = self.host.own_job_since(&h.chat_id);
+        if job.is_some_and(|since| now - since < OWN_JOB_MS) {
             // Its own job wakes it when it ends: it waits on that, not on the user.
             return Decided::quiet("own_jobs");
         }

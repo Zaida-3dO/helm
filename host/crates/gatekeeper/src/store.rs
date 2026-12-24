@@ -618,6 +618,16 @@ pub fn note_done(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Res
     Ok(())
 }
 
+/// The chat's turn ended plainly, with nothing to judge. Like [`note_done`], except that nobody
+/// was told of the nudges, so they stay to be told.
+pub fn note_end(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE gate_stop_chains SET done_at = ?2 WHERE chat_id = ?1",
+        params![chat_id, now],
+    )?;
+    Ok(())
+}
+
 /// The run is over: the next stop starts a new count.
 pub fn end_chain(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM gate_stop_chains WHERE chat_id = ?1", [chat_id])?;
