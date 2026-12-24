@@ -1212,9 +1212,12 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     model_catalogue: (a) => typeof a.deviceUid === 'string' ? remoteFakeCatalogue(a.deviceUid) : ({
       harness: 'claude',
       models: [
+        // Claude Code's own default is listed as the CLI lists it; the picker shows no row for it.
+        { id: 'default', name: 'Default', description: 'The model Claude Code picks by default', bestFor: 'Claude Code picks the model', resolvesTo: 'claude-sonnet-5' },
         { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for hard problems and long, careful work', resolvesTo: '' },
-        { id: 'claude-sonnet-5', name: 'Sonnet 5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
-        { id: 'claude-haiku-5', name: 'Haiku 5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
+        { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Long-form writing', bestFor: 'Best for writing and long-form thinking', resolvesTo: '' },
+        { id: 'claude-sonnet-5', name: 'Sonnet 5.5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
+        { id: 'claude-haiku-5', name: 'Haiku 4.5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
       ],
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       defaultEffort: 'xhigh',

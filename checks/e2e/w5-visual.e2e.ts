@@ -574,10 +574,11 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
       await page().click(tid(picker));
       await page().waitForTimeout(300);
       if (picker === "model-picker") {
-        // The model picker's folded lines (reply length, the key list) open in place: audit them open.
-        await page().click(tid("verbosity-open"));
-        await page().waitForSelector(tid("verbosity-picker"), { timeout: 5_000 });
-        await page().click(tid("picker-keys"));
+        // Only the current model's section is open: open every folded one, then show the key list
+        // (a tooltip on "Keys"), and audit it all open.
+        const folded = page().locator(`${tid("model-group-toggle")}[aria-expanded="false"]`);
+        for (let n = await folded.count(); n > 0; n--) await folded.first().click();
+        await page().hover(tid("picker-keys"));
         await page().waitForSelector(tid("picker-keys-help"), { timeout: 5_000 });
       }
       await audit(picker, { textOnly: true });

@@ -93,9 +93,16 @@ export function chatOps(api: Api) {
       api<ChatRecord>('chat_set_sidebar_state', { chatId, state }),
     /** The composer's permission-mode pick; applies from the next turn. */
     setPermissionMode: (chatId: string, mode: string) => api<{ mode: string }>('chat_set_permission_mode', { chatId, mode }),
-    catalogue: (refresh = false) => api<ModelCatalogue>('model_catalogue', { harness: 'claude', refresh }),
-    /** Asks the local model servers what they have (the catalogue never does); the model picker asks once each time it opens. */
+    /** The models a picker lists. `profileId` names the person whose new-chat default and last
+     *  efforts come with it (a chat's own person); without it, the person acting now. */
+    catalogue: (refresh = false, profileId?: string) =>
+      api<ModelCatalogue>('model_catalogue', { harness: 'claude', refresh, ...(profileId ? { profileId } : {}) }),
+    /** Asks the local model servers what they have, starting one that is set to start when needed
+     *  (the catalogue never asks). Settings → Local models uses it. */
     refreshLocalModels: () => api<{ models: LocalModelInfo[]; notes: string[] }>('local_models_refresh', {}),
+    /** Asks every local model server what it has and which model is loaded, never starting one:
+     *  the model picker's check when its Local section opens. */
+    checkLocalModels: () => api<{ models: LocalModelInfo[]; notes: string[] }>('local_models_check', {}),
     /** Prepares a local chat's model the moment the user starts typing, so the first send is not held up. */
     warm: (chatId: string) => api<null>('chat_warm', { chatId }),
     stopTool: (chatId: string, toolCallId: string) => api<{ stopped: boolean }>('tool_stop', { chatId, toolCallId }),

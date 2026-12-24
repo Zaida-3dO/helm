@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { catalogueChoices, commitPatch, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localHint, localModelChoices, localModelName, localServerId, modelRows, shortName, stepEffort, thinkingLabel, triggerLabel, triggerParts, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
+import { catalogueChoices, commitPatch, effortKind, effortLabel, filterRows, formatContext, isLocalModel, isPictureModel, loadedLocalName, localModelChoices, localModelName, localNote, localServerId, modelRows, nextChoice, openGroupsFor, resolveModel, shortName, starFor, stepEffort, thinkingLabel, triggerLabel, triggerParts, unloadsFor, visibleLocal, withDefaultRow } from './modelEffort.ts';
 import { afterTurn, newPick, permissionTooltip, pickedMode, setPickedMode, shownMode } from './permission.ts';
 import { sendLabel } from './keymap.ts';
 import { prettyLocalModelId, prettyModelName } from '../state/localModel.ts';
@@ -11,8 +11,8 @@ import type { ModelCatalogue } from '../api/types.ts';
 const cat: ModelCatalogue = {
   harness: 'claude',
   models: [
-    { id: 'opus', name: 'Opus 5.5 (1M)', description: 'Most capable', bestFor: '', resolvesTo: '' },
-    { id: 'haiku', name: 'Haiku 5', description: '', bestFor: '', resolvesTo: '' },
+    { id: 'opus', name: 'Opus 5.5 (1M)', description: 'Most capable', bestFor: 'Best for hard problems', resolvesTo: '' },
+    { id: 'haiku', name: 'Haiku 5', description: '', bestFor: 'Best for quick tasks', resolvesTo: '' },
   ],
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   defaultEffort: 'xhigh',
@@ -45,10 +45,11 @@ test('Left/Right step the effort and stop at the ends', () => {
 test('rows: the catalogue, then the chat model as a disabled row when it is not listed', () => {
   const rows = modelRows(cat, 'opus');
   assert.deepEqual(
-    rows.map((r) => [r.id, r.title, r.detail, r.disabled]),
+    rows.map((r) => [r.id, r.title, r.bestFor, r.detail, r.disabled]),
     [
-      ['opus', 'Opus 5.5', '', false],
-      ['haiku', 'Haiku 5', '', false],
+      // The whole versioned name, so "Opus 5.5" and "Opus 5.5 (1M)" stay apart; the best-for line under it.
+      ['opus', 'Opus 5.5 (1M)', 'Best for hard problems', '', false],
+      ['haiku', 'Haiku 5', 'Best for quick tasks', '', false],
     ],
   );
   const odd = modelRows(cat, 'claude-old');
@@ -119,12 +120,14 @@ test('local models: their own group, one short status each, greyed only when the
   assert.equal(gone.at(-1)!.detail, 'not in the list now');
   assert.equal(gone.at(-1)!.title, 'Old', 'before the servers have been asked, a local model reads as the short name made from it, never the raw id');
   assert.equal(localModelName('local/ollama/org/llama:3b'), 'org/llama:3b');
-  // The servers are only asked on "Check servers": until then the picker says so, and says if the check found nothing.
-  assert.deepEqual([localHint(cat, false), localHint(cat, true), localHint(localCat, false)], ['Local models: not checked yet', 'Local models: none found', 'Local models']);
-  assert.equal(localHint(null, false), 'Local models: not checked yet');
-  // A server that answered but has something to report says it in the footer instead.
-  assert.equal(localHint(localCat, true, ['Strata answered but listed no models.']), 'Strata answered but listed no models.');
-  assert.equal(localHint(localCat, false, ['', '  ', 'Strata could not be started.']), 'Strata could not be started.', 'the first real note wins');
+  // The servers are asked when the Local section opens: the line under its heading says a check is
+  // under way, then what a server had to say, or that the check found nothing; otherwise nothing.
+  assert.deepEqual(
+    [localNote(localCat, true, false), localNote(cat, false, true), localNote(localCat, false, true), localNote(cat, false, false), localNote(null, false, false)],
+    ['Checking the local servers…', 'No local models found', null, null, null],
+  );
+  assert.equal(localNote(localCat, false, true, ['Strata answered but listed no models.']), 'Strata answered but listed no models.');
+  assert.equal(localNote(localCat, false, false, ['', '  ', 'Strata could not be started.']), 'Strata could not be started.', 'the first real note wins');
   // Settings → Runtime's plain list gets the same models, with the server in the description.
   assert.deepEqual(localModelChoices(localCat.local).map((c) => [c.name, c.description]).slice(0, 2), [['Qwen Flash', 'qwen-flash · Strata · 256k · loaded'], ['Qwen Coder', 'qwen-coder · Strata · 128k']]);
   assert.deepEqual(localModelChoices(undefined), []);
@@ -135,6 +138,57 @@ test('local models: their own group, one short status each, greyed only when the
   // Reply length steps along its three stops and stops at the ends, like the effort.
   const levels = ['low', 'medium', 'high'];
   assert.deepEqual([stepEffort(levels, 'low', -1), stepEffort(levels, 'low', 1), stepEffort(levels, 'high', 1), stepEffort(levels, 'unknown', 1)], ['low', 'medium', 'high', 'low']);
+});
+
+test('the picker rows: no row for the CLI default, stars, effort only where a model takes it, one section open', () => {
+  const withDefault: ModelCatalogue = {
+    ...localCat,
+    models: [{ id: 'default', name: 'Default', description: '', bestFor: 'Claude Code picks the model', resolvesTo: 'opus' }, ...cat.models],
+    images: [{ id: 'image/ming', name: 'Ming', status: 'running', bestFor: 'Makes pictures from a description' }],
+    lastEfforts: { haiku: 'low', opus: 'medium', 'local/strata/qwen-coder': 'high' },
+  };
+  const rows = modelRows(withDefault, 'opus', { pictures: true });
+  // No "Default" row; every row has a best-for line, an older host's empty one filled from what is known.
+  assert.equal(rows.some((r) => r.id === 'default'), false);
+  assert.deepEqual(rows.filter((r) => !r.bestFor).map((r) => r.id), []);
+  assert.equal(rows.find((r) => r.id === 'local/strata/qwen-flash')!.bestFor, 'Runs on this PC');
+  assert.equal(rows.find((r) => r.id === 'image/ming')!.bestFor, 'Makes pictures from a description');
+  // A chat still on `default` reads as the model it resolves to; with nothing to resolve to it is no row at all.
+  assert.deepEqual([resolveModel(withDefault, 'default'), resolveModel(withDefault, 'haiku'), resolveModel(cat, 'default'), resolveModel(null, null)], ['opus', 'haiku', 'default', null]);
+  assert.equal(modelRows(cat, 'default').length, cat.models.length, 'never a greyed "default" row');
+  // Stars: filled on the default, offered on any text model that can be chosen, never on a picture
+  // model, a switched-off server or a model whose server is down (unless it already is the default).
+  const star = (id: string, def: string | null) => starFor(rows.find((r) => r.id === id)!, def);
+  for (const [id, def, want] of [
+    ['opus', 'opus', 'on'],
+    ['haiku', 'opus', 'off'],
+    ['local/strata/qwen-coder', 'opus', 'off'],
+    ['image/ming', 'opus', null],
+    ['image/ming', 'image/ming', null],
+    ['local/office/big:30b', 'opus', null],
+    ['local/office/big:30b', 'local/office/big:30b', 'on'],
+  ] as const) assert.equal(star(id, def), want, `${id} with ${def} as the default`);
+  assert.equal(starFor({ id: 'local-off/lab', opensSettings: 'localmodels', disabled: false }, null), null);
+  // The effort stops: Claude's effort, a local model's thinking, nothing for Haiku or a picture model.
+  assert.deepEqual(['opus', 'sonnet[1m]', 'haiku', 'claude-haiku-4-5', 'local/strata/qwen-flash', 'image/ming', null].map(effortKind), ['effort', 'effort', null, null, 'thinking', null, null]);
+  // A pick: the same model takes the stops' effort; another starts at its last effort unless the stops
+  // were moved first; a model without effort, or a picture model, keeps the chat's.
+  const now = { model: 'opus', effort: 'xhigh' };
+  for (const [target, draft, want] of [
+    ['opus', 'low', { model: 'opus', effort: 'low' }],
+    ['opus', '', { model: 'opus', effort: 'xhigh' }],
+    ['local/strata/qwen-coder', 'xhigh', { model: 'local/strata/qwen-coder', effort: 'high' }],
+    ['local/strata/qwen-coder', 'max', { model: 'local/strata/qwen-coder', effort: 'max' }],
+    ['local/strata/qwen-flash', 'xhigh', { model: 'local/strata/qwen-flash', effort: 'xhigh' }],
+    ['haiku', 'low', { model: 'haiku', effort: 'xhigh' }],
+    ['image/ming', 'xhigh', { model: 'image/ming', effort: 'xhigh' }],
+  ] as const) assert.deepEqual(nextChoice(now, target, draft, withDefault.lastEfforts), want, `${target} with the stops at ${draft || 'nothing'}`);
+  // Only the section holding the current model opens; an unlisted model opens the first; no headings, nothing to fold.
+  assert.deepEqual(openGroupsFor(rows, 'opus'), ['Claude']);
+  assert.deepEqual(openGroupsFor(rows, 'local/strata/qwen-coder'), ['Local']);
+  assert.deepEqual(openGroupsFor(rows, 'image/ming'), ['Pictures']);
+  assert.deepEqual(openGroupsFor(rows, 'nowhere'), ['Claude']);
+  assert.deepEqual(openGroupsFor(modelRows(cat, 'opus'), 'opus'), []);
 });
 
 test('a commit sends only what changed, and nothing when nothing did', () => {
@@ -197,13 +251,15 @@ test('references: twenty attachments in all, one chip per target, drops hit-test
 test('a local model id reads as a person would say it, not as the server writes it', () => {
   for (const [raw, want] of [
     ['qwen3.8-flash-next-iq3_s', 'Qwen 3.8'],
-    ['qwen3:32b', 'Qwen 3 32B'],
-    ['qwen3:8b-instruct-q4_K_M', 'Qwen 3 8B'],
+    // With a version the size is left out ("Qwen 4", not "Qwen 4 35B"); the host brings it back
+    // only where two models would share a name.
+    ['qwen3:32b', 'Qwen 3'],
+    ['qwen3:8b-instruct-q4_K_M', 'Qwen 3'],
     ['llama3.2:latest', 'Llama 3.2'],
     ['hf.co/org/llama:3b', 'Llama 3B'],
-    ['llama-3.1-8b-instruct-q8_0.gguf', 'Llama 3.1 8B'],
+    ['llama-3.1-8b-instruct-q8_0.gguf', 'Llama 3.1'],
     ['gpt-oss-20b', 'Gpt 20B'],
-    ['gemma-3-27b-it-q4-k-m', 'Gemma 3 27B'],
+    ['gemma-3-27b-it-q4-k-m', 'Gemma 3'],
     ['mistral', 'Mistral'],
     ['12345', '12345'],
     ['', ''],
@@ -248,7 +304,7 @@ test('model display names: the settings alias first, else the name made from the
   assert.equal(modelDisplayName('local/strata/qwen3.8-flash-next-iq3_s'), 'Jane');
   assert.equal(modelDisplayName('local/ollama/llama3.2:latest'), 'Llama 3.2');
   // A local model nobody listed yet still reads as its short name, never as its id.
-  assert.equal(modelDisplayName('local/strata/gemma-3-27b-it-q4_k_m'), 'Gemma 3 27B');
+  assert.equal(modelDisplayName('local/strata/gemma-3-27b-it-q4_k_m'), 'Gemma 3');
   // A Claude id has no name of its own here; the catalogue carries those.
   assert.equal(modelDisplayName('opus'), null);
   // Another PC's labels come from that PC's own list, so its aliases show here as they do there.
@@ -320,19 +376,19 @@ test('pictures: image models are ordinary rows under their own heading, only for
   assert.deepEqual(
     pics.map((r) => [r.id, r.detail, r.disabled, r.opensSettings ?? null, r.hint ?? null]),
     [
-      ['image/ming', 'Image only · ComfyUI running', false, null, unloads],
-      ['image/sketch', 'Image only · starts ComfyUI', false, null, unloads],
-      ['image/down', 'Image only · ComfyUI not running', false, null, unloads],
-      ['image/off', 'Image only · turn it on in Settings', false, 'imagegen', 'Turn on image generation in Settings → Image generation'],
+      ['image/ming', 'ComfyUI running', false, null, unloads],
+      ['image/sketch', 'starts ComfyUI', false, null, unloads],
+      ['image/down', 'ComfyUI not running', false, null, unloads],
+      ['image/off', 'turn it on in Settings', false, 'imagegen', 'Turn on image generation in Settings → Image generation'],
     ],
   );
   assert.equal(loadedLocalName(withImages), 'Qwen Flash');
   // Nothing loaded: no unload hint.
   const idle = modelRows({ ...withImages, local: [] }, 'opus', { pictures: true }).find((r) => r.id === 'image/ming')!;
-  assert.deepEqual([idle.detail, idle.hint], ['Image only · ComfyUI running', undefined]);
+  assert.deepEqual([idle.detail, idle.hint], ['ComfyUI running', undefined]);
   // A text chat that has started: the image rows are greyed, with the reason in view and in the tooltip.
   const started = modelRows(withImages, 'opus', { pictures: true, started: true }).filter((r) => r.picture);
-  assert.deepEqual([...new Set(started.map((r) => [r.disabled, r.detail].join(' | ')))], ['true | Image only · only in a new chat']);
+  assert.deepEqual([...new Set(started.map((r) => [r.disabled, r.detail].join(' | ')))], ['true | only in a new chat']);
   assert.match(started[0]!.hint ?? '', /Start a new chat/);
   // A picture chat that has started can still move to a text model, or to another image model.
   const pictureChat = modelRows(withImages, 'image/ming', { pictures: true, started: true });

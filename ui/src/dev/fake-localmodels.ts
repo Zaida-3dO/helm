@@ -146,6 +146,12 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
         for (const s of servers) if (s.enabled) asked.set(s.id, SHELF[s.id]?.answers === true);
         cached = rows();
         return { models: cached, notes: [] };
+      // The model picker's check: the same answer after a moment, so its "checking" line shows.
+      // Nothing in the fake starts a server either way.
+      case 'local_models_check':
+        for (const s of servers) if (s.enabled) asked.set(s.id, SHELF[s.id]?.answers === true);
+        cached = rows();
+        return new Promise((resolve) => setTimeout(() => resolve({ models: cached, notes: [] }), 700));
       case 'local_models_save': {
         if (Array.isArray(a.servers)) {
           const next: Server[] = [];

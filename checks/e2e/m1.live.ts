@@ -41,6 +41,9 @@ function workFolder(files: Record<string, string> = {}): string {
 async function haikuChat(files: Record<string, string> = {}): Promise<string> {
   const id = await newChat(page(), workFolder(files));
   await page().click(tid("model-picker"));
+  // Only the current model's section opens with the picker: open Claude's first if it is folded.
+  const claude = page().locator(`${tid("model-group-toggle")}[data-group="Claude"][aria-expanded="false"]`);
+  if ((await claude.count()) > 0) await claude.click();
   await page().click(`${tid("model-picker-pop")} [role="option"]:has-text("Haiku")`);
   await page().waitForTimeout(500);
   return id;

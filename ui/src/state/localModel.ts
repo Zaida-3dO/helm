@@ -34,9 +34,11 @@ export function isLocalModelId(id: string | null | undefined): boolean {
   return !!id && id.startsWith('local/');
 }
 
-// A local model's own name as a person would call it, when nobody named it: the family, the
-// version and the size, without the quantisation, "instruct" or tags. The same reading the host
-// uses for its default names, so the app never ships a raw id like `qwen3.8-flash-next-iq3_s`.
+// A local model's own name as a person would call it, when nobody named it: the family and the
+// version (the size only when there is no version), without the quantisation, "instruct" or tags.
+// The same reading the host uses for its default names, so the app never ships a raw id like
+// `qwen3.8-flash-next-iq3_s`. The host brings the size back where two models would otherwise
+// share a name; this fallback names one model at a time, so it never needs to.
 const NOISE = ['instruct', 'chat', 'latest', 'gguf', 'it', 'text'];
 
 /** A quantisation or file-format token: `q4_k_m`, `iq3_s`, `fp16`, `bf16`, `int8`, `awq`... */
@@ -104,7 +106,8 @@ export function prettyModelName(model: string): string {
     inQuant = false;
     // Everything else only distinguishes this model from its siblings; the short name leaves it out.
   }
-  const base = [family ? capitalise(family) : null, version, size].filter((x): x is string => !!x);
+  // With a version the name is short ("Qwen 4"); without one the size is what tells it apart.
+  const base = [family ? capitalise(family) : null, version ?? size].filter((x): x is string => !!x);
   // Nothing to go on: the name as the server gives it.
   return base.length ? base.join(' ') : model;
 }

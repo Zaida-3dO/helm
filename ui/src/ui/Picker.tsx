@@ -5,8 +5,12 @@
 // The popover itself is `PickerPopover`, the one look every picker shares: a heading with an `esc`
 // key hint, a search field with a magnifier, rows with a highlight track and accent bar, a tick on
 // the current value, and a key-hint footer. A control that needs its own trigger (or an extra row
-// above the hints, like the effort stops) uses `PickerPopover` directly; `Picker` is the plain
-// trigger-plus-popover pairing.
+// above the hints) uses `PickerPopover` directly; `Picker` is the plain trigger-plus-popover pairing.
+//
+// A long list split into sections can let them fold (`openGroups`): each heading becomes a toggle
+// the keys can stop on (Enter opens or closes it), a closed section's rows are skipped, and a
+// search shows every match whatever is folded. A row can carry something at its right (`trailing`)
+// and, for the row that wants it, a line drawn under it as part of the row (`rowExtra`).
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -27,6 +31,9 @@ export interface PickerOption<T extends string> {
   group?: string;
   /** The option's tooltip, for saying why it is disabled. */
   hint?: string;
+  /** Drawn at the row's right, before the tick (a status tag, a star). A control in it must stop
+   *  its click from reaching the row, which would pick it. */
+  trailing?: ReactNode;
 }
 
 export interface PickerProps<T extends string> {
@@ -99,7 +106,30 @@ export interface PickerPopoverProps<T extends string> {
   alignEnd?: boolean;
   /** Leave out the key-hint footer: a control that offers its own way to show the keys. */
   hideHints?: boolean;
+  /** Drawn in the heading row before the `esc` hint (a control's own key list, say). */
+  headingExtra?: ReactNode;
+  /**
+   * The sections that are open, when the sections fold: each heading becomes a toggle and the
+   * rows of a closed one are left out (a search still shows every match). Left out, nothing folds.
+   */
+  openGroups?: ReadonlySet<string>;
+  /** A section heading was toggled, by click or by Enter on it. */
+  onToggleGroup?: (group: string) => void;
+  /** A line under an open section's heading, or null for none. */
+  groupNote?: (group: string) => ReactNode;
+  /** Drawn under a row, as part of it (the effort stops under the current model). */
+  rowExtra?: (option: PickerOption<T>) => ReactNode;
+  /** The test id each section toggle carries (with `data-group` naming the section). */
+  groupTestId?: string;
+  /** The popover is placed once when it opens, and again each time this changes (a section that
+   *  opens makes it taller, which may no longer fit where it was put). */
+  placeKey?: string;
 }
+
+/** A place the keys can stop in the list: a section toggle, or a row. */
+type Entry<T extends string> = { kind: 'group'; group: string } | { kind: 'option'; o: PickerOption<T> };
+
+const entryKey = <T extends string>(e: Entry<T>) => (e.kind === 'group' ? `g:${e.group}` : `o:${e.o.value}`);
 
 /** The shared picker popover (see the file comment). Mount it while open. */
 export function PickerPopover<T extends string>({
@@ -119,6 +149,13 @@ export function PickerPopover<T extends string>({
   className,
   alignEnd,
   hideHints,
+  headingExtra,
+  openGroups,
+  onToggleGroup,
+  groupNote,
+  rowExtra,
+  groupTestId,
+  placeKey,
 }: PickerPopoverProps<T>) {
   const pop = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -127,7 +164,22 @@ export function PickerPopover<T extends string>({
   const matches = useMemo(() => filterOptions(options, q), [options, q]);
   const extra = extraOption?.(q, matches.length) ?? null;
   const shown = useMemo(() => (extra ? [...matches, extra] : matches), [matches, extra]);
-  const [active, setActive] = useState(() => Math.max(0, options.findIndex((o) => o.value === value)));
+  // Sections fold only while nothing is typed: a search shows every match.
+  const folding = !!openGroups && !q.trim();
+  const isOpen = (group: string | undefined) => !folding || !group || openGroups!.has(group);
+  const entries = useMemo(() => {
+    const out: Entry<T>[] = [];
+    shown.forEach((o, i) => {
+      if (folding && o.group && o.group !== shown[i - 1]?.group) out.push({ kind: 'group', group: o.group });
+      if (!folding || !o.group || openGroups!.has(o.group)) out.push({ kind: 'option', o });
+    });
+    return out;
+  }, [shown, folding, openGroups]);
+  // The highlighted entry, by key rather than position, so folding a section above it keeps it;
+  // when it is gone (typing, or its section closed) the first entry is highlighted.
+  const [activeKey, setActiveKey] = useState<string | null>(() => (value === null ? null : `o:${value}`));
+  const active = Math.max(0, activeKey === null ? 0 : entries.findIndex((e) => entryKey(e) === activeKey));
+  const activeEntry = entries[active];
   useLayer('popover', true, onClose);
   useLayer('search', true, () => setQ(''), () => q.length > 0);
   useLayoutEffect(() => {
@@ -139,14 +191,15 @@ export function PickerPopover<T extends string>({
       setPos(placed);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [placeKey]);
   // The popover is hidden until placed, and a hidden field cannot take focus: focus it once shown.
+  const shownOnce = pos !== null;
   useLayoutEffect(() => {
-    if (pos) (search.current ?? pop.current?.querySelector<HTMLElement>('[role="listbox"]'))?.focus();
-  }, [pos]);
+    if (shownOnce) (search.current ?? pop.current?.querySelector<HTMLElement>('[role="listbox"]'))?.focus();
+  }, [shownOnce]);
   useLayoutEffect(() => {
-    pop.current?.querySelector('.ui-picker-option.active')?.scrollIntoView?.({ block: 'nearest' });
-  }, [active]);
+    pop.current?.querySelector('.ui-picker-option.active, .ui-picker-group.active')?.scrollIntoView?.({ block: 'nearest' });
+  }, [active, activeKey]);
   const choices = matches.filter((o) => !o.disabled && !o.muted).length;
   const pick = (o: PickerOption<T> | undefined) => {
     if (o && !o.disabled) onPick(o.value, q);
@@ -162,17 +215,22 @@ export function PickerPopover<T extends string>({
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
-            setActive(nextIndex(active, e.key === 'ArrowDown' ? 1 : -1, shown.map((o) => !!o.disabled)));
+            const next = entries[nextIndex(active, e.key === 'ArrowDown' ? 1 : -1, entries.map((x) => x.kind === 'option' && !!x.o.disabled))];
+            if (next) setActiveKey(entryKey(next));
           } else if (e.key === 'Enter') {
             e.preventDefault();
-            pick(shown[active]);
+            if (activeEntry?.kind === 'group') onToggleGroup?.(activeEntry.group);
+            else pick(activeEntry?.o);
           }
         }}
       >
         {heading && (
           <div className="ui-picker-heading">
             <span>{heading}</span>
-            <kbd>esc</kbd>
+            <span className="ui-picker-heading-end">
+              {headingExtra}
+              <kbd>esc</kbd>
+            </span>
           </div>
         )}
         {searchable && (
@@ -188,38 +246,73 @@ export function PickerPopover<T extends string>({
               value={q}
               onChange={(e) => {
                 setQ(e.target.value);
-                setActive(0);
+                setActiveKey(null);
               }}
             />
           </div>
         )}
         <div className="ui-picker-list" role="listbox" aria-label={label} tabIndex={searchable ? -1 : 0}>
           {shown.length === 0 && <div className="ui-picker-empty">No matches</div>}
-          {shown.map((o, i) => (
-            <Fragment key={o.value}>
-              {o.group && o.group !== shown[i - 1]?.group && (
-                <div className="ui-picker-group" role="presentation">
-                  {o.group}
-                </div>
-              )}
+          {shown.map((o, i) => {
+            const head = o.group && o.group !== shown[i - 1]?.group ? o.group : null;
+            const note = head && folding && isOpen(head) ? groupNote?.(head) : null;
+            const under = isOpen(o.group) ? rowExtra?.(o) : null;
+            const row = (
               <div
                 role="option"
                 aria-selected={o.value === value}
                 aria-disabled={o.disabled || undefined}
-                className={`ui-picker-option${i === active ? ' active' : ''}${o === extra ? ' extra' : ''}${o.muted ? ' muted' : ''}`}
+                className={`ui-picker-option${activeEntry?.kind === 'option' && activeEntry.o === o ? ' active' : ''}${o === extra ? ' extra' : ''}${o.muted ? ' muted' : ''}`}
                 data-value={o.value}
                 title={o.hint}
-                onMouseEnter={() => setActive(i)}
+                onMouseEnter={() => setActiveKey(`o:${o.value}`)}
                 onClick={() => pick(o)}
               >
                 <div className="ui-picker-text">
                   <div className="ui-picker-title">{o.title}</div>
                   {o.subtitle && <div className="ui-picker-sub">{o.subtitle}</div>}
                 </div>
+                {o.trailing}
                 {o.value === value && <Icon name="check" />}
               </div>
-            </Fragment>
-          ))}
+            );
+            return (
+              <Fragment key={o.value}>
+                {head &&
+                  (folding ? (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      className={`ui-picker-group toggle${activeEntry?.kind === 'group' && activeEntry.group === head ? ' active' : ''}`}
+                      aria-expanded={isOpen(head)}
+                      data-testid={groupTestId}
+                      data-group={head}
+                      onMouseEnter={() => setActiveKey(`g:${head}`)}
+                      onClick={() => onToggleGroup?.(head)}
+                    >
+                      <span className={`ui-picker-group-chevron${isOpen(head) ? ' open' : ''}`} aria-hidden="true">
+                        <Icon name="chevron-right" size={11} />
+                      </span>
+                      {head}
+                    </button>
+                  ) : (
+                    <div className="ui-picker-group" role="presentation">
+                      {head}
+                    </div>
+                  ))}
+                {note && <div className="ui-picker-group-note">{note}</div>}
+                {isOpen(o.group) &&
+                  (under ? (
+                    <div className="ui-picker-row expanded">
+                      {row}
+                      <div className="ui-picker-row-extra">{under}</div>
+                    </div>
+                  ) : (
+                    row
+                  ))}
+              </Fragment>
+            );
+          })}
         </div>
         {footer}
         {!hideHints && (

@@ -43,16 +43,21 @@ export function localServerId(id: string | null | undefined): string | null {
 }
 
 /**
- * The line beside the picker's "Check servers" button. Helm asks the local servers only when the
- * user does, so the list shows what they said last time; `checked` is whether this picker has
- * asked. A server that answered but has something to say (it lists no models, say) says it here.
+ * The line under the picker's Local heading, or null for none. The servers are asked when the
+ * section opens, so the rows show what they said last until the answer is in: `checking` says
+ * so. A server that answered but has something to say (it lists no models, say) says it here,
+ * and a check that found nothing says that.
  */
-export function localHint(catalogue: ModelCatalogue | null, checked: boolean, notes: readonly string[] = []): string {
+export function localNote(catalogue: ModelCatalogue | null, checking: boolean, checked: boolean, notes: readonly string[] = []): string | null {
+  if (checking) return 'Checking the local servers…';
   const note = notes.find((n) => n.trim());
   if (note) return note;
-  if ((catalogue?.local?.length ?? 0) > 0) return 'Local models';
-  return checked ? 'Local models: none found' : 'Local models: not checked yet';
+  if (checked && (catalogue?.local?.length ?? 0) === 0) return 'No local models found';
+  return null;
 }
+
+/** How long a check of the local servers stands before opening the Local section asks again. */
+export const LOCAL_CHECK_MS = 15_000;
 
 /** The model's own name inside a local model id (`local/<server>/<model>`). */
 export function localModelName(id: string): string {
@@ -90,6 +95,64 @@ export function triggerParts(modelName: string, effort: string, local = false, p
   return { name: shortName(modelName), rest: effortLabel(effort) };
 }
 
+/**
+ * What the effort stops set for a model, or null when it has none: Claude's effort, a local
+ * model's thinking (the worker turns the stop into a thinking budget), and nothing for Haiku,
+ * which takes no effort, or for an image model.
+ */
+export function effortKind(id: string | null | undefined): 'effort' | 'thinking' | null {
+  if (!id || isPictureModel(id)) return null;
+  if (isLocalModel(id)) return 'thinking';
+  return /haiku/i.test(id) ? null : 'effort';
+}
+
+/**
+ * The model and effort a pick commits. A switch to another model starts at the effort last picked
+ * for it, unless the stops were moved before choosing; a model without effort keeps the chat's
+ * (so a later switch back finds it), as does a picture model.
+ */
+export function nextChoice(
+  current: { model: string; effort: string },
+  target: string,
+  draft: string,
+  lastEfforts: Partial<Record<string, string>> = {},
+): { model: string; effort: string } {
+  if (!effortKind(target)) return { model: target, effort: current.effort };
+  if (target === current.model) return { model: target, effort: draft || current.effort };
+  const moved = !!draft && draft !== current.effort;
+  return { model: target, effort: moved ? draft : (lastEfforts[target] ?? current.effort) };
+}
+
+/**
+ * The star at a row's right: `on` for the model new chats open on (always shown), `off` for one
+ * that can become it (shown on hover), null for none. A picture model can never be the default,
+ * and neither can a row that only points at Settings or a model that cannot be chosen now.
+ */
+export function starFor(row: Pick<ModelRow, 'id' | 'picture' | 'opensSettings' | 'disabled'>, defaultModel: string | null): 'on' | 'off' | null {
+  if (row.picture || row.opensSettings) return null;
+  if (row.id === defaultModel) return 'on';
+  return row.disabled ? null : 'off';
+}
+
+/** The sections open when the picker opens: only the one holding the current model (the first
+ *  section when the current model is not listed). A list without headings has none to fold. */
+export function openGroupsFor(rows: readonly Pick<ModelRow, 'id' | 'group'>[], current: string | null): RowGroup[] {
+  const group = rows.find((r) => r.id === current)?.group ?? rows.find((r) => r.group)?.group;
+  return group ? [group] : [];
+}
+
+/** Claude Code's own default as a model id: never a row of its own in a chat's picker. */
+const DEFAULT_ALIAS = 'default';
+
+/**
+ * The model a choice stands for in the lists: a chat or setting still on Claude Code's `default`
+ * shows as the model it resolves to, when the catalogue says which; otherwise it stays itself.
+ */
+export function resolveModel(catalogue: Pick<ModelCatalogue, 'models'> | null, id: string | null): string | null {
+  if (id !== DEFAULT_ALIAS) return id;
+  return catalogue?.models.find((m) => m.id === DEFAULT_ALIAS)?.resolvesTo || id;
+}
+
 /** One step left (-1) or right (+1) along the efforts, stopping at the ends. */
 export function stepEffort(efforts: string[], current: string, dir: -1 | 1): string {
   if (efforts.length === 0) return current;
@@ -106,9 +169,11 @@ export interface ModelRow {
   title: string;
   /** The name the trigger and the chip use (the same friendly name). */
   name: string;
-  /** One short status under the name ("loaded", "starts when you use it"); empty when there is
-   * nothing worth saying (a Claude model). */
+  /** One short status, drawn as a small tag at the row's right ("loaded", "starts when you use
+   * it"); empty when there is nothing worth saying (a Claude model). */
   detail: string;
+  /** The line under the name: what the model is best for. Every listed model has one. */
+  bestFor: string;
   disabled: boolean;
   /** The section the row sits in: Claude, Local or Pictures. Left out when the list has only one. */
   group?: RowGroup;
@@ -172,6 +237,8 @@ function localRow(m: LocalModelInfo): ModelRow {
     title: m.name,
     name: m.name,
     detail: localStatus(m),
+    // An older host on another PC sends no line: say the one fact that holds for every local model.
+    bestFor: m.bestFor || 'Runs on this PC',
     ready: m.reachable && m.loaded === true,
     disabled: down,
     // A server that did not answer and that Helm cannot start: the tooltip says what to do.
@@ -187,7 +254,7 @@ function localRow(m: LocalModelInfo): ModelRow {
 export const OFF_HINT = 'Turn it on in Settings → Local models';
 
 function offRow(s: OffServer): ModelRow {
-  return { id: `local-off/${s.id}`, title: `${s.name} is off`, name: s.name, detail: 'turn it on in Settings', disabled: false, hint: OFF_HINT, group: 'Local', opensSettings: 'localmodels', search: s.id };
+  return { id: `local-off/${s.id}`, title: `${s.name} is off`, name: s.name, detail: '', bestFor: 'Turn it on in Settings', disabled: false, hint: OFF_HINT, group: 'Local', opensSettings: 'localmodels', search: s.id };
 }
 
 /** How ComfyUI stands for an image model, in a few words. */
@@ -202,8 +269,7 @@ const IMAGE_STATUS: Record<ImageModelInfo['status'], string> = {
 export const PICTURES_NEW_CHAT_HINT = 'A chat that has started on a text model cannot switch to pictures. Start a new chat to make pictures.';
 
 /**
- * An image model's row: an ordinary row under Pictures, marked "image only" with how ComfyUI
- * stands, on one short line. While a local text model is loaded the row's tooltip says that model
+ * An image model's row: an ordinary row under Pictures, with how ComfyUI stands as its tag. While a local text model is loaded the row's tooltip says that model
  * is unloaded while pictures are made, since both cannot share the graphics card. A text chat that
  * has started cannot become a picture chat: its rows are greyed with the reason in view.
  */
@@ -215,7 +281,8 @@ function imageRow(m: ImageModelInfo, loadedText: string | null, locked: boolean)
     id: m.id,
     title: m.name,
     name: m.name,
-    detail: `Image only · ${status}`,
+    detail: status,
+    bestFor: m.bestFor || 'Makes pictures',
     ready: !locked && m.status === 'running',
     disabled: locked,
     hint: locked ? PICTURES_NEW_CHAT_HINT : off ? 'Turn on image generation in Settings → Image generation' : unloads,
@@ -297,19 +364,26 @@ export interface RowOptions {
  * models. When the chat's model is not among them it gets a disabled row, so the current choice is
  * never silently replaced. A chat can change its text model at any time, in either direction: the
  * conversation carries over. A local server that did not answer greys its rows with the reason.
- * Each row carries one friendly name and one short status; where two local models share a name,
- * the server is added to tell them apart.
+ * Each row carries one friendly name (a Claude model's with its version), a line saying what it is
+ * best for and one short status; where two local models share a name, the server is added to tell
+ * them apart. Claude Code's own `default` is never a row: a choice still on it reads as the model
+ * it resolves to (`resolveModel`), or as no choice when the catalogue does not say.
  */
 export function modelRows(catalogue: ModelCatalogue | null, current: string | null, opts: RowOptions = {}): ModelRow[] {
-  const claude: ModelRow[] = (catalogue?.models ?? []).map((m) => ({
-    id: m.id,
-    title: shortName(m.name),
-    name: shortName(m.name),
-    detail: '',
-    disabled: false,
-    group: 'Claude',
-    search: `${m.id} ${m.name} claude`,
-  }));
+  const claude: ModelRow[] = (catalogue?.models ?? [])
+    .filter((m) => m.id !== DEFAULT_ALIAS)
+    .map((m) => ({
+      id: m.id,
+      title: m.name,
+      name: m.name,
+      detail: '',
+      bestFor: m.bestFor || m.description || 'Claude',
+      disabled: false,
+      group: 'Claude',
+      search: `${m.id} ${m.name} claude`,
+    }));
+  current = resolveModel(catalogue, current);
+  if (current === DEFAULT_ALIAS) current = null;
   const shownLocal = visibleLocal(catalogue?.local, current);
   const local = shownLocal.map(localRow);
   for (const [i, r] of local.entries()) {
@@ -324,11 +398,11 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
     // short name made from its id, never as the raw id.
     if (isLocalModel(current)) {
       const pretty = prettyModelName(localModelName(current));
-      local.push({ id: current, title: pretty, name: pretty, detail: 'not in the list now', disabled: true, group: 'Local', search: current });
+      local.push({ id: current, title: pretty, name: pretty, detail: 'not in the list now', bestFor: 'Runs on this PC', disabled: true, group: 'Local', search: current });
     } else if (isPictureModel(current)) {
       const name = current.slice(IMAGE_PREFIX.length);
-      pictures.push({ id: current, title: name, name, detail: 'Image only · not in the list now', disabled: true, group: 'Pictures', search: current, picture: true });
-    } else claude.push({ id: current, title: current, name: current, detail: 'not in the list now', disabled: true, group: 'Claude', search: current });
+      pictures.push({ id: current, title: name, name, detail: 'not in the list now', bestFor: 'Makes pictures', disabled: true, group: 'Pictures', search: current, picture: true });
+    } else claude.push({ id: current, title: current, name: current, detail: 'not in the list now', bestFor: 'Claude', disabled: true, group: 'Claude', search: current });
   }
   const rows = [...claude, ...local, ...pictures];
   // Headings only help when there is more than one section.
@@ -337,20 +411,26 @@ export function modelRows(catalogue: ModelCatalogue | null, current: string | nu
 }
 
 /**
- * "Claude Code's default" as the first row, under Claude when the list has headings. The new-chat
- * default offers it: choosing it stores no model, so Claude Code picks its own.
+ * "Claude Code's default" as the first row, under Claude when the list has headings. Only a
+ * new-chat default already set to it offers it (it stores no model, so Claude Code picks its own);
+ * once another model is chosen it is not offered again.
  */
 export function withDefaultRow(rows: ModelRow[], id: string): ModelRow[] {
-  const row: ModelRow = { id, title: "Claude Code's default", name: "Claude Code's default", detail: 'Claude Code picks the model', disabled: false, search: id };
+  const row: ModelRow = { id, title: "Claude Code's default", name: "Claude Code's default", detail: '', bestFor: 'Claude Code picks the model', disabled: false, search: id };
   if (rows.some((r) => r.group)) row.group = 'Claude';
   return [row, ...rows];
 }
 
-/** Rows whose title, status or search words contain the query (case-insensitive). */
+/** Rows whose title, best-for line, status or search words contain the query (case-insensitive). */
 export function filterRows(rows: ModelRow[], q: string): ModelRow[] {
   const s = q.trim().toLowerCase();
   if (!s) return rows;
-  return rows.filter((r) => `${r.title} ${r.detail} ${r.search}`.toLowerCase().includes(s));
+  return rows.filter((r) => rowSearchText(r).toLowerCase().includes(s));
+}
+
+/** What a search of the picker matches a row by. */
+export function rowSearchText(r: ModelRow): string {
+  return `${r.title} ${r.bestFor} ${r.detail} ${r.search}`;
 }
 
 /** What a commit changes: only the parts that differ from the chat's current choice. */
