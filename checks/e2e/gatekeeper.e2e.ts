@@ -125,6 +125,7 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
   });
 
   test("K2: an unclear, hard-to-undo question goes to the user with a brief, and History shows both", async () => {
+    let settingsOpen = false;
     try {
       const chat = await newChat(page(), work);
       await sendText("gate flow two");
@@ -139,15 +140,18 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       await waitText(page(), "Kept the backups.", 30_000);
       await until("attention cleared", async () => !(await needsYou(chat)), 20_000);
 
-      // Settings → Gatekeeper → History lists the decided one and the escalated one.
+      // Settings → Chat & agents → Gatekeeper → History lists the decided one and the escalated one.
       await page().keyboard.press("Control+Comma");
+      settingsOpen = true;
+      await page().click('.settings-group-tab[data-group="Chat & agents"]');
       await page().getByRole("tab", { name: "Gatekeeper", exact: true }).click();
       await page().waitForSelector(tid("settings-gatekeeper"), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", '[data-verdict="decided"]'), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", `[data-ask-id="${asked.id}"][data-verdict="escalated"]`), { timeout: 20_000 });
-      await page().keyboard.press("Escape");
     } finally {
       await shot(page(), OUT, "gatekeeper-escalated");
+      // Close Settings even when a step failed, so the next test starts on the chat.
+      if (settingsOpen) await page().keyboard.press("Escape");
     }
   });
 
@@ -246,8 +250,17 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
       await waitText(page2(), "Shall I go ahead with the next step?", 60_000);
       assert.ok(await lineSeen, "the checking line shows while the stop is judged");
 
-      // The answer is a nudge from Helm, and the chat carries on with the default.
-      await waitText(page2(), "Carry on without asking", 60_000);
+      // The answer is a nudge from Helm, and the chat carries on with the default. The nudge is a
+      // note from Helm: a card of its own while the turn runs, a line in the notes tile once the
+      // turn's work is folded, so it is looked for in either.
+      await page2().waitForFunction(
+        (t) =>
+          [...document.querySelectorAll('[data-testid="note-card"], [data-testid="notes-tile-row"], [data-testid="transcript-row"]')].some((r) =>
+            (r.textContent ?? "").includes(t),
+          ),
+        "Carry on without asking",
+        { timeout: 60_000 },
+      );
       await waitText(page2(), "All finished. Done.", 60_000);
       assert.equal(await needsYou2(chat), false, "a nudged stop is not counted against the chat");
       assert.equal(await page2().locator(tid("stop-row")).count(), 0, "a nudge writes no stop row");
