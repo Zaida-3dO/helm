@@ -19,13 +19,15 @@ const MIN_SECRET = 4;
  *    hex run is never touched on its own, so git commit ids and file hashes stay readable.
  *  - well-known prefixed tokens are redacted wherever they appear: sk-..., ghp_/gho_/ghu_/ghs_/ghr_
  *    and github_pat_..., xoxa-/xoxb-/xoxp-..., AKIA... and JWTs (eyJ... with two dots).
- *  - a run that is not glued to its keyword is caught per line: a run of 32 or more characters of
- *    letters, digits, "-" and "_" that holds at least one letter and one digit is redacted when a
- *    credential keyword (token, key, secret, authorization, bearer, and credential-style names
- *    such as access_token) sits at a word boundary earlier on the same line. The same exclusions
- *    hold (a paging word's "token" is not a keyword, "monkey" does not hand its "key" on), the
- *    run's character set holds neither kind of slash, so a path survives it, and a lone commit id
- *    stays readable because no keyword names it and a single-kind run is no secret.
+ *  - a run that is not glued to its keyword is caught when it follows soon after: the first run of
+ *    32 or more characters of letters, digits, "-" and "_" (at least one letter and one digit)
+ *    within a short distance after a credential keyword (token, key, secret, authorization, bearer,
+ *    and credential-style names such as access_token) at a word boundary, in the same clause: a
+ *    quote that ends a JSON string, a comma, a brace, a bracket, a semicolon or the end of a
+ *    sentence closes it. Only that one run is taken, and never a canonical UUID, a bare 40- or
+ *    64-character hex run (a commit id, a file hash) or a run right after "/" or "\" (a path
+ *    segment): ids a tool hands out for the next call stay usable. The same exclusions as above
+ *    hold (a paging word's "token" is not a keyword, "monkey" does not hand its "key" on).
  */
 /*
  * The keyword only counts as a name of its own or as the end of a credential-style name
@@ -77,34 +79,52 @@ const PREFIXED = new RegExp(
   "g",
 );
 
-// The keyword of the per-line rule: the same word-boundary and paging exclusions as above, over
-// the credential keywords a reply or a tool output tends to name in words ("the token for the
-// job is ...").
+// The keyword of the late rule: the same word-boundary and paging exclusions as above, over the
+// credential keywords a reply or a tool output tends to name in words ("the token for the job is
+// ...").
 const LATE_KEYWORD = new RegExp(
   NOT_PAGING +
     String.raw`(?:(?:access|refresh|client|session|x-api|api)[-_])?(?:token|key|secret|authorization|bearer)` +
     String.raw`(?![A-Za-z0-9_-])`,
-  "i",
+  "gi",
 );
-// A secret-shaped run: base64url letters, digits, "-" and "_". Neither kind of slash is in the
-// set, so a path never matches; the callback below also asks for a letter and a digit, so a long
-// single-kind word (or a bare commit id of one kind) is left alone.
-const LATE_RUN = /[A-Za-z0-9_-]{32,}/g;
+// A secret-shaped run: base64url letters, digits, "-" and "_". Neither kind of slash is in the set.
+const LATE_RUN = /[A-Za-z0-9_-]{32,}/;
+// How far after its keyword a run may start and still be the keyword's value.
+const LATE_REACH = 40;
+// What closes the keyword's clause: the end of a JSON string (a quote before ":", ",", "}" or
+// "]"), a comma, a semicolon, a brace or bracket, or a full stop that ends a sentence.
+const CLAUSE_END = /"\s*[:,}\]]|[,;{}[\]]|\.(?:\s|$)/;
+// Ids that are handed out to be used again, never secrets by shape alone.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const BARE_HEX = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
-/** Redacts a secret-shaped run that sits after a credential keyword earlier on the same line. */
+/** Redacts the one secret-shaped run that follows a credential keyword in its clause. */
 function redactLateRuns(text: string): string {
   return text
     .split("\n")
     .map((line) => {
-      const keyword = LATE_KEYWORD.exec(line);
-      if (!keyword) return line;
-      const after = keyword.index + keyword[0].length;
-      return (
-        line.slice(0, after) +
-        line
-          .slice(after)
-          .replace(LATE_RUN, (run) => (/[A-Za-z]/.test(run) && /[0-9]/.test(run) ? REDACTED : run))
-      );
+      let out = "";
+      let from = 0;
+      LATE_KEYWORD.lastIndex = 0;
+      for (let k = LATE_KEYWORD.exec(line); k; k = LATE_KEYWORD.exec(line)) {
+        const after = k.index + k[0].length;
+        if (after < from) continue;
+        let clause = line.slice(after);
+        const close = CLAUSE_END.exec(clause);
+        if (close) clause = clause.slice(0, close.index);
+        const run = LATE_RUN.exec(clause);
+        if (!run || run.index > LATE_REACH) continue;
+        const value = run[0];
+        const before = run.index > 0 ? clause[run.index - 1] : "";
+        if (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) continue;
+        if (before === "/" || before === "\\" || UUID.test(value) || BARE_HEX.test(value)) continue;
+        const at = after + run.index;
+        out += line.slice(from, at) + REDACTED;
+        from = at + value.length;
+        LATE_KEYWORD.lastIndex = from;
+      }
+      return out + line.slice(from);
     })
     .join("\n");
 }

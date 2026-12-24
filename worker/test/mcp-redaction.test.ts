@@ -115,9 +115,26 @@ test("secret-looking runs are redacted by shape; git ids and prose are not", () 
     // other keyed run when nothing asks to keep it.
     [`{"key": "${LEASE}"}`, `{"key": "[redacted]"}`],
     [`{"api_key": "${"c".repeat(40)}"}`, `{"api_key": "[redacted]"}`],
-    // The per-line rule: a credential keyword earlier on the line catches a run glued to nothing.
-    [`the token for the job is ${sha}`, `the token for the job is [redacted]`],
-    [`the key for the job is ${sha} and it expired`, `the key for the job is [redacted] and it expired`],
+    // The late rule: a credential keyword shortly before, in the same clause, catches a run glued
+    // to nothing. A bare commit id is not taken that way.
+    [`the token for the job is ${"Ab3".repeat(12)}`, `the token for the job is [redacted]`],
+    [`the key for the job is ${"Ab3".repeat(12)} and it expired`, `the key for the job is [redacted] and it expired`],
+    [`Merged the key fix as ${sha} on main`, `Merged the key fix as ${sha} on main`],
+    // Ids in a one-line JSON answer stay usable: the keyword's value ends at its quote, and a UUID
+    // is never a secret by shape.
+    [
+      `[{"key":"ABC-12","id":"9a71a784-5b2f-4c1e-8e8a-1234567890ab"},{"key":"ABC-13","id":"0f04ef70-1111-4c1e-8e8a-1234567890ab"}]`,
+      `[{"key":"ABC-12","id":"9a71a784-5b2f-4c1e-8e8a-1234567890ab"},{"key":"ABC-13","id":"0f04ef70-1111-4c1e-8e8a-1234567890ab"}]`,
+    ],
+    // A path segment is not a value, even with no slash inside the run.
+    [
+      `the session key is stored at C:\\Users\\x\\sessions\\7097e906-f956-4d9a-977f-ead67f4257a3.json`,
+      `the session key is stored at C:\\Users\\x\\sessions\\7097e906-f956-4d9a-977f-ead67f4257a3.json`,
+    ],
+    [`the key is in /srv/sessions/${"Ab3".repeat(12)}.json`, `the key is in /srv/sessions/${"Ab3".repeat(12)}.json`],
+    [`the key is in C:\\sessions\\${"Ab3".repeat(12)}.json`, `the key is in C:\\sessions\\${"Ab3".repeat(12)}.json`],
+    // Only the one run after the keyword is taken: a later run in the line stays.
+    [`token ${"Ab3".repeat(12)} for run ${"Cd4".repeat(12)}`, `token [redacted] for run ${"Cd4".repeat(12)}`],
     // A path after the keyword survives: the run's character set holds no slash.
     [`the key for the report is src/components/settings/runtime/UpgradeCommand`, `the key for the report is src/components/settings/runtime/UpgradeCommand`],
     // A paging word's "token" is not a keyword, and a keyword on an earlier line does not reach.
