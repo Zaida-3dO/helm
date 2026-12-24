@@ -1,6 +1,6 @@
 [package]
 name = "helm-updates"
-description = "Update from a local folder: finds a newer setup file, and on the user's say-so quits Helm and runs it."
+description = "Updates: Helm itself from a setup file in a local folder, on the user's say-so, and Claude Code through its own update command."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,9 @@ publish.workspace = true
 helm-core.workspace = true
 helm-ipc.workspace = true
 helm-platform.workspace = true
+helm-workers.workspace = true
+helm-chats.workspace = true
+helm-hosttools = { path = "../hosttools" }
 # The update watchdog: the launcher program in its one-shot mode. No cycle, since the launcher
 # depends only on core, ipc and platform.
 helm-launcher = { path = "../launcher" }

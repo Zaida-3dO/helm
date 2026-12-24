@@ -144,3 +144,10 @@
 .rt-token-paste .ui-input {
   width: 260px;
 }
+
+/* The update row's two lines. */
+.rt-update {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

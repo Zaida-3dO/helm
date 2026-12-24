@@ -68,12 +68,32 @@ mod win {
             }
         }
 
+        /// A job for something that must finish even if Helm quits first: closing it leaves its
+        /// processes running, and only [`terminate`](Self::terminate) ends them.
+        pub fn outliving() -> io::Result<Self> {
+            // SAFETY: a plain Win32 call; the handle is owned by the returned value.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Job { handle })
+        }
+
+        /// [`assign`](Self::assign) for a process started with the standard library.
+        pub fn assign_std(&self, child: &std::process::Child) -> io::Result<()> {
+            self.assign_raw(std::os::windows::io::AsRawHandle::as_raw_handle(child))
+        }
+
         /// Put a spawned process (and so its future children) into the job.
         pub fn assign(&self, child: &tokio::process::Child) -> io::Result<()> {
             let raw = child
                 .raw_handle()
                 .ok_or_else(|| io::Error::other("the process has already exited"))?;
-            // SAFETY: `raw` is the live process handle owned by `child`.
+            self.assign_raw(raw)
+        }
+
+        fn assign_raw(&self, raw: std::os::windows::io::RawHandle) -> io::Result<()> {
+            // SAFETY: `raw` is the live process handle owned by the caller's child.
             let ok = unsafe { AssignProcessToJobObject(self.handle, raw as HANDLE) };
             if ok == 0 {
                 return Err(io::Error::last_os_error());
@@ -178,6 +198,8 @@ mod unix {
     /// The worker's process group. The command must be spawned with `process_group(0)`.
     pub struct Job {
         pgid: AtomicI32,
+        /// End the group when this is dropped.
+        ends_on_drop: bool,
     }
 
     impl Job {
@@ -186,7 +208,23 @@ mod unix {
         pub fn new(_low: bool) -> io::Result<Self> {
             Ok(Job {
                 pgid: AtomicI32::new(0),
+                ends_on_drop: true,
             })
+        }
+
+        /// A job for something that must finish even if Helm quits first: only
+        /// [`terminate`](Self::terminate) ends its processes.
+        pub fn outliving() -> io::Result<Self> {
+            Ok(Job {
+                pgid: AtomicI32::new(0),
+                ends_on_drop: false,
+            })
+        }
+
+        /// [`assign`](Self::assign) for a process started with the standard library.
+        pub fn assign_std(&self, child: &std::process::Child) -> io::Result<()> {
+            self.pgid.store(child.id() as i32, Ordering::SeqCst);
+            Ok(())
         }
 
         pub fn assign(&self, child: &tokio::process::Child) -> io::Result<()> {
@@ -215,7 +253,9 @@ mod unix {
 
     impl Drop for Job {
         fn drop(&mut self) {
-            self.terminate();
+            if self.ends_on_drop {
+                self.terminate();
+            }
         }
     }
 }

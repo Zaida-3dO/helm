@@ -26,6 +26,7 @@ import {
   type SubagentScope,
 } from './model.ts';
 import { ClaudeTokenRow } from './ClaudeTokenRow.tsx';
+import { ClaudeUpdateRow } from './ClaudeUpdateRow.tsx';
 import { UpgradeCommand } from './UpgradeCommand.tsx';
 import './runtime.css';
 
@@ -73,11 +74,17 @@ export function RuntimePane() {
   const unready = !status || !statusLine(status.node).ready || !statusLine(status.claude).ready;
   useEffect(() => {
     if (!unready) return;
-    const quiet = () =>
+    // One at a time: while Claude Code is being updated, an answer waits for the update to end.
+    let asking = false;
+    const quiet = () => {
+      if (asking) return;
+      asking = true;
       void shell
         .api<RuntimeStatus>('runtime_status', {})
         .then(setStatus)
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => (asking = false));
+    };
     const timer = setInterval(quiet, RECHECK_MS);
     window.addEventListener('focus', quiet);
     return () => {
@@ -217,6 +224,7 @@ export function RuntimePane() {
         <h3>Claude Code</h3>
         <p className="rt-help">These apply when a chat's worker next starts; a chat that is working keeps what it started with.</p>
         <ClaudeTokenRow />
+        <ClaudeUpdateRow onUpdated={check} />
         <SettingRow title="Claude Code executable" description="Leave empty and Helm finds it (claude on PATH, ~/.local/bin, or the VS Code extension). A wrapper script such as claude.cmd is refused.">
           <TextInput
             className="rt-exe"

@@ -31,7 +31,7 @@ import './settings/usage/index.tsx';
 import './settings/schedules/index.tsx';
 import './settings/queue/index.tsx';
 import './settings/orchestrator/index.tsx';
-import './settings/runtime/index.tsx';
+import { RuntimeNotices } from './settings/runtime/index.tsx';
 import './settings/github/index.tsx';
 import './settings/websearch/index.tsx';
 import './settings/skills/index.tsx';
@@ -323,6 +323,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
         <SavedDueNotice /> {/* the one notice for saved items that came due */}
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
+        <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
         <SettingsToast api={shell.api} bus={shell.bus} onOpenChat={(id) => shell.select(id)} /> {/* settings-change toast */}
       </main>
       <ErrorBoundary name="side panel" resetKey={chatId}>

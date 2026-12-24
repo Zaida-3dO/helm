@@ -7,7 +7,7 @@ use helm_workers::launch::{test_claude, ClaudeRuntime};
 use helm_workers::node::{resolve_node, NodeLookup};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The helper's own deadline for the binary's answer, and the host's, a little longer.
 const HELPER_TIMEOUT_MS: u64 = 60_000;
@@ -93,10 +93,16 @@ impl ProcessReader {
         let Some(script) = &self.script else {
             return Err("Helm could not find its usage helper.".into());
         };
+        // The time limit includes any wait for a Claude Code update to end.
+        let deadline = Instant::now() + timeout;
+        let _pass = helm_workers::claude_gate::gate()
+            .launch(Some(deadline), None)
+            .ok_or("Claude Code is being updated")?;
         let env = helm_workers::env::base_environment();
         let node = resolve_node(&NodeLookup::for_worker(&env)).map_err(|e| e.to_string())?;
         let low = ClaudeRuntime::load(&self.profile_dir).0.low_priority;
-        run_helper(&node.path, script, env.into_pairs(), job, timeout, low)
+        let left = deadline.saturating_duration_since(Instant::now());
+        run_helper(&node.path, script, env.into_pairs(), job, left, low)
     }
 }
 

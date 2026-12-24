@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, replyLength, sourceLabel, statusLine, tokenRow, turnOptions } from './model.ts';
+import { claudeUpdateRow, DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, replyLength, sourceLabel, statusLine, tokenRow, turnOptions, type ClaudeUpdateStatus } from './model.ts';
 
 test('a found component shows its version and where it came from; a missing one shows why', () => {
   assert.deepEqual(statusLine({ path: 'C:/node/node.exe', source: 'PATH', version: 'v24.14.0', problem: null }), {
@@ -87,4 +87,33 @@ test('the sign-in row shows no token, a saved token, one near its year, and one 
   for (const bad of ['', 'sk-ant-short', 'sk-ant-api03-AbC123_def-GHI456jklMNO789', `${good} extra`, 'hello world']) {
     assert.equal(looksLikeToken(bad), false, bad);
   }
+});
+
+test('the update row says what is happening, how the last check went, and when Claude Code may be old', () => {
+  const day = 86_400_000;
+  const now = Date.UTC(2026, 11, 24, 12);
+  const base: ClaudeUpdateStatus = { enabled: true, unavailable: null, doing: 'idle', waitingFor: 0, checkedAt: now - day, okAt: now - day, outcome: 'current', from: '2.1.9', to: '2.1.9', message: null };
+  for (const [change, state, line, extra, button] of [
+    [{}, 'ok', /^2\.1\.9 is the newest version\. Checked 23 Dec/, /^$/, 'Update now'],
+    [{ outcome: 'updated', to: '2.1.10' }, 'ok', /^Updated from 2\.1\.9 to 2\.1\.10 on 23 Dec/, /^$/, 'Update now'],
+    [{ outcome: 'updated', from: null }, 'ok', /^Updated to 2\.1\.9 on/, /^$/, 'Update now'],
+    [{ outcome: 'failed', message: 'No network.' }, 'failed', /failed: No network\.$/, /^$/, 'Update now'],
+    [{ outcome: null, checkedAt: null, okAt: null }, 'never', /^Not checked yet/, /^$/, 'Update now'],
+    [{ doing: 'waiting', waitingFor: 1 }, 'waiting', /^Waits for 1 working chat, /, /^$/, 'Cancel'],
+    [{ doing: 'waiting', waitingFor: 3 }, 'waiting', /^Waits for 3 working chats, /, /^$/, 'Cancel'],
+    [{ doing: 'waiting' }, 'waiting', /^Waits for a start of Claude Code/, /^$/, 'Cancel'],
+    [{ doing: 'updating' }, 'updating', /^Updating now/, /^$/, 'Update now'],
+    [{ okAt: now - 7 * day + 1 }, 'ok', /./, /^$/, 'Update now'],
+    [{ okAt: now - 7 * day }, 'ok', /./, /7 days ago/, 'Update now'],
+    [{ enabled: false, okAt: now - 9 * day }, 'ok', /./, /^Off: /, 'Update now'],
+    [{ unavailable: 'It is elsewhere.', enabled: false }, 'unavailable', /^It is elsewhere\.$/, /^$/, 'Update now'],
+  ] as [Partial<ClaudeUpdateStatus>, string, RegExp, RegExp, string][]) {
+    const row = claudeUpdateRow({ ...base, ...change }, now);
+    const what = JSON.stringify(change);
+    assert.equal(row.state, state, what);
+    assert.match(row.line, line, what);
+    assert.match(row.extra, extra, what);
+    assert.equal(row.button, button, what);
+  }
+  assert.equal(claudeUpdateRow(null, now).state, 'checking');
 });

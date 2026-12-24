@@ -196,3 +196,58 @@ export function looksLikeToken(text: string): boolean {
   const t = text.trim();
   return /^sk-ant-[A-Za-z0-9_-]{13,}$/.test(t) && !t.startsWith('sk-ant-api');
 }
+
+/** What `claude_update_status` answers (host/crates/updates/src/claude_code.rs). Times are Unix ms. */
+export interface ClaudeUpdateStatus {
+  /** Helm updates Claude Code by itself, at most once a day. */
+  enabled: boolean;
+  /** Why Helm does not update this Claude Code at all; null when it does. */
+  unavailable: string | null;
+  doing: 'idle' | 'waiting' | 'updating';
+  /** How many working chats a waiting update waits for. */
+  waitingFor: number;
+  /** The last time an update ran, and the last time one ended well. */
+  checkedAt: number | null;
+  okAt: number | null;
+  outcome: 'updated' | 'current' | 'failed' | null;
+  from: string | null;
+  to: string | null;
+  /** Why the last one failed. */
+  message: string | null;
+}
+
+/** Past this many days without a check that worked, the row says Claude Code may be old. */
+const UPDATE_OLD_DAYS = 7;
+
+export type ClaudeUpdateRowState = 'checking' | 'unavailable' | 'updating' | 'waiting' | 'failed' | 'ok' | 'never';
+
+/** What the update row says as of `now`: its line, one more when something is worth knowing, and
+ * the button's words. */
+export function claudeUpdateRow(s: ClaudeUpdateStatus | null, now: number): { state: ClaudeUpdateRowState; line: string; extra: string; button: string } {
+  const button = s?.doing === 'waiting' ? 'Cancel' : 'Update now';
+  if (!s) return { state: 'checking', line: 'Checking…', extra: '', button };
+  if (s.unavailable) return { state: 'unavailable', line: s.unavailable, extra: '', button };
+  const days = s.okAt === null ? 0 : Math.floor((now - s.okAt) / DAY_MS);
+  const extra = !s.enabled
+    ? 'Off: Helm does not update it by itself, so it can fall behind.'
+    : days >= UPDATE_OLD_DAYS
+      ? `The last check that worked was ${days} days ago, so Claude Code may be old.`
+      : '';
+  if (s.doing === 'updating') return { state: 'updating', line: 'Updating now. A chat that starts in the meantime waits for it, at most about two minutes.', extra, button };
+  if (s.doing === 'waiting') {
+    const n = s.waitingFor;
+    const line = n > 0 ? `Waits for ${n} working ${n === 1 ? 'chat' : 'chats'}, then updates.` : 'Waits for a start of Claude Code to finish, then updates.';
+    return { state: 'waiting', line, extra, button };
+  }
+  const when = s.checkedAt === null ? '' : new Date(s.checkedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  switch (s.outcome) {
+    case 'updated':
+      return { state: 'ok', line: s.from ? `Updated from ${s.from} to ${s.to} on ${when}.` : `Updated to ${s.to} on ${when}.`, extra, button };
+    case 'current':
+      return { state: 'ok', line: `${s.to} is the newest version. Checked ${when}.`, extra, button };
+    case 'failed':
+      return { state: 'failed', line: `The update on ${when} failed: ${(s.message ?? 'no reason given').replace(/\.$/, '')}.`, extra, button };
+    default:
+      return { state: 'never', line: 'Not checked yet. Helm checks once a day, when no chat has worked for 10 minutes.', extra: s.enabled ? '' : extra, button };
+  }
+}

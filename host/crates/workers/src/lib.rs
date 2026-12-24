@@ -3,6 +3,7 @@
 //! | Module | Holds |
 //! |---|---|
 //! | [`job`] | One kill-on-close Job Object per worker tree (a process group on Linux), optionally holding it at below-normal priority |
+//! | [`claude_gate`] | The one lock between starting Claude Code and updating it |
 //! | [`contrib`] | Launch contributors: `PATH` prefixes, variables and system-prompt fragments from other crates |
 //! | [`env`] | The worker environment: registry variables plus identity variables |
 //! | [`node`] | Finding Node (`HELM_NODE_PATH`, then `PATH`), refusing shims and old versions |
@@ -14,6 +15,7 @@
 //!
 //! This crate knows nothing about chats; `helm-chats` drives it.
 
+pub mod claude_gate;
 pub mod contrib;
 pub mod env;
 pub mod job;
@@ -24,4 +26,4 @@ pub mod process;
 pub mod stage;
 pub mod status;
 
-pub use process::{spawn, SpawnSpec, WorkerOutput, WorkerProcess, MAX_RECORD_BYTES};
+pub use process::{spawn, spawn_held, SpawnSpec, WorkerOutput, WorkerProcess, MAX_RECORD_BYTES};

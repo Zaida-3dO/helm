@@ -234,6 +234,10 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     if let Some(afk) = services.get::<helm_afk::AfkService>() {
         extensions.push(helm_afk::settings_key::settings_extension(afk));
     }
+    // Whether Helm keeps Claude Code up to date by itself.
+    if let Some(claude) = services.get::<helm_updates::claude_code::ClaudeUpdates>() {
+        extensions.push(helm_updates::claude_code::settings_extension(claude));
+    }
     extensions.push(helm_gatekeeper::settings_key::settings_extension());
     extensions.push(helm_actions::settings_extension());
     extensions.push(helm_schedules::settings_key::settings_extension());

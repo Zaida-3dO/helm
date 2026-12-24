@@ -31,6 +31,7 @@ pub mod shell;
 pub mod stream;
 
 use helm_ipc::{ApiError, AppEvent, EventSink, OpClass, OpCtx, OpRegistry, Services};
+use helm_workers::claude_gate::LaunchPass;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -268,6 +269,7 @@ impl TerminalManager {
             },
             a.cols,
             a.rows,
+            None,
         )
     }
 
@@ -304,6 +306,9 @@ impl TerminalManager {
         save: Option<TokenSink>,
     ) -> Result<TerminalSession, String> {
         let token_flow = save.is_some();
+        // The session runs Claude Code for as long as it is open, so it waits for a running update
+        // and no update starts until it has ended.
+        let pass = helm_workers::claude_gate::gate().launch(None, None);
         let mut current = self.sign_in.lock().unwrap();
         // A second request shows the sign-in that is already running, if it is the same kind.
         if let Some((id, _)) = current.as_ref().filter(|(_, kind)| *kind == token_flow) {
@@ -331,7 +336,7 @@ impl TerminalManager {
             Some(save) => setup_token_launch(claude, env, save),
             None => sign_in_launch(claude, env),
         };
-        let s = self.spawn(cwd, launch, cols, rows)?;
+        let s = self.spawn(cwd, launch, cols, rows, pass)?;
         *current = Some((s.id.clone(), token_flow));
         Ok(s)
     }
@@ -342,6 +347,7 @@ impl TerminalManager {
         launch: Launch,
         cols: u16,
         rows: u16,
+        pass: Option<LaunchPass>,
     ) -> Result<TerminalSession, String> {
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -430,7 +436,7 @@ impl TerminalManager {
             id.clone(),
             launch.catch_token.clone(),
         );
-        spawn_waiter(session, child, self.events.clone(), id);
+        spawn_waiter(session, child, self.events.clone(), id, pass);
         Ok(meta)
     }
 
@@ -642,9 +648,11 @@ fn spawn_waiter(
     mut child: Box<dyn portable_pty::Child + Send + Sync>,
     events: Arc<dyn EventSink>,
     id: String,
+    pass: Option<LaunchPass>,
 ) {
     std::thread::spawn(move || {
         let code = child.wait().map(|st| st.exit_code() as i64).unwrap_or(-1);
+        drop(pass);
         s.running.store(false, Ordering::SeqCst);
         s.flow.close();
         events.emit(

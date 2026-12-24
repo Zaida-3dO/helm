@@ -586,7 +586,11 @@ impl Spawner for ProcessSpawner {
         let launch_path = launch
             .write(&worker_dir)
             .map_err(|e| format!("Helm could not write the launch file: {e}"))?;
-        let (proc_, rx) = helm_workers::spawn(SpawnSpec {
+        // Never in the middle of a Claude Code update: the start waits for it to end.
+        let pass = helm_workers::claude_gate::gate()
+            .launch(None, Some(&self.closing))
+            .ok_or("Helm is quitting")?;
+        let spec = SpawnSpec {
             node: node.path,
             script: main,
             launch: launch_path,
@@ -594,8 +598,9 @@ impl Spawner for ProcessSpawner {
             env: env.into_pairs(),
             max_record_bytes: MAX_RECORD_BYTES,
             low_priority: runtime.low_priority,
-        })
-        .map_err(|e| format!("Helm could not start the worker: {e}"))?;
+        };
+        let (proc_, rx) = helm_workers::spawn_held(spec, Some(pass))
+            .map_err(|e| format!("Helm could not start the worker: {e}"))?;
         Ok((Arc::new(ProcessLink(proc_)), rx))
     }
 
@@ -746,6 +751,12 @@ impl ProcessSpawner {
         timeout: Duration,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
+        // The job's time limit includes any wait for a Claude Code update to end, and the pass is
+        // held until the job is over: it starts Claude Code at a moment only the helper knows.
+        let deadline = Instant::now() + timeout;
+        let _pass = helm_workers::claude_gate::gate()
+            .launch(Some(deadline), cancel)
+            .ok_or("Claude Code is being updated")?;
         let script = self
             .worker_source
             .as_ref()
@@ -763,6 +774,10 @@ impl ProcessSpawner {
         );
         let node = resolve_node(&NodeLookup::for_worker(&env)).map_err(|e| e.to_string())?;
         let mut job = job.clone();
+        // A saved background model that is no longer offered runs as its family's newest.
+        if let Some(m) = job.get("model").and_then(Value::as_str) {
+            job["model"] = Value::String(crate::catalogue::current_id(&self.profile_dir, m));
+        }
         let local = job.get("localKey").is_some();
         // A background job routed at a local model server carries that server's key. It travels
         // like a worker launch does: as one environment variable the helper reads once, never in
@@ -793,7 +808,7 @@ impl ProcessSpawner {
             &script,
             env.into_pairs(),
             &job,
-            timeout,
+            deadline.saturating_duration_since(Instant::now()),
             low,
             cancel,
         )

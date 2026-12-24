@@ -113,6 +113,7 @@ A small always-on service for a home server:
 - Native notifications with Reply and Continue, a tray icon, an optional desktop pet, and small
   celebrations when work finishes.
 - Backup, staged restore and export of your whole profile, and updates installed from a folder.
+- Claude Code kept up to date by itself while no chat is working, or on the spot from Settings.
 - A feedback store: tell Helm (or let your agents tell it) what got in the way.
 
 ## Getting started

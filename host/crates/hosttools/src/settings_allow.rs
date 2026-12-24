@@ -70,6 +70,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("scheduleEndScripts", Access::Direct),
     ("subagentLimits", Access::Direct),
     ("subagentHardStop", Access::Direct),
+    ("claudeAutoUpdate", Access::Direct),
     // Settings in a crate's own table.
     ("usageGovernor", Access::Direct),
     ("dictation", Access::Direct),

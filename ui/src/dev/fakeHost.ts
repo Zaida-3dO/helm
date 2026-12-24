@@ -31,6 +31,7 @@ import { cardsFakeOps, fakeBoard, fakeGallery, fakePreviewFrame, fakeRound, land
 import type { PictureRound, PictureSlot } from '../api/generated/index.ts';
 import { usageFakeOps } from './fake-usage.ts';
 import { updatesFakeOps } from './fake-updates.ts';
+import { claudeUpdateFakeOps } from './fake-claude-update.ts';
 import { itemLinksFakeOps } from './fake-itemlinks.ts';
 import { hubFakeOps } from './fake-hub.ts';
 import { profilesFakeOps } from './fake-profiles.ts';
@@ -81,6 +82,7 @@ export function registerFakeOps(prefixes: string[], handler: FakeOpHandler): voi
 { const cards = cardsFakeOps(); registerFakeOps(cards.prefixes, cards.handler); }
 { const us = usageFakeOps(); registerFakeOps(us.prefixes, us.handler); }
 { const up = updatesFakeOps(); registerFakeOps(up.prefixes, up.handler); }
+{ const cu = claudeUpdateFakeOps(); registerFakeOps(cu.prefixes, cu.handler); }
 { const il = itemLinksFakeOps(); registerFakeOps(il.prefixes, il.handler); }
 { const oc = orchestratorFakeOps(); registerFakeOps(oc.prefixes, oc.handler); }
 { const nc = newChatFakeOps(); registerFakeOps(nc.prefixes, nc.handler); }

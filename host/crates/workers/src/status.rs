@@ -160,7 +160,15 @@ pub fn resolve_claude(
 }
 
 /// `<path> --version`, first line, at most [`VERSION_TIMEOUT`]. `None` when it did not answer.
+/// While Claude Code is being updated it waits for the update to end first.
 pub fn claude_version(path: &Path) -> Option<String> {
+    let _pass = crate::claude_gate::gate().launch(None, None)?;
+    version_within(path, VERSION_TIMEOUT)
+}
+
+/// [`claude_version`] without waiting for an update, for the update itself, which checks the
+/// program before it lets anything start it.
+pub fn version_within(path: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = std::process::Command::new(path);
     cmd.arg("--version")
         .stdin(std::process::Stdio::null())
@@ -179,10 +187,11 @@ pub fn claude_version(path: &Path) -> Option<String> {
         let _ = std::io::Read::read_to_string(&mut out, &mut s);
         let _ = tx.send(s);
     });
-    let text = match rx.recv_timeout(VERSION_TIMEOUT) {
+    let text = match rx.recv_timeout(timeout) {
         Ok(s) => s,
         Err(_) => {
             let _ = child.kill();
+            let _ = child.wait();
             return None;
         }
     };

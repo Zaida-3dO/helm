@@ -1,4 +1,5 @@
-//! Updating Helm from a folder on this computer.
+//! Updating Helm from a folder on this computer, and Claude Code through its own update command
+//! ([`claude_code`]). The rest of this page is about Helm itself.
 //!
 //! There is no update feed and nothing is downloaded. The user points Helm at the folder where the
 //! installer build writes `Helm_<version>_x64-setup.exe` (Settings, General). After launch and then
@@ -30,6 +31,8 @@
 //! The renderer never names the file to run: the host re-checks its own folder setting and picks
 //! the file itself, so a compromised page cannot make Helm run an arbitrary program.
 
+pub mod claude_code;
+mod claude_run;
 pub mod scan;
 
 use helm_core::db::Database;
@@ -218,10 +221,12 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("update_source_set", OpClass::Maintenance, update_source_set)
         .blocking("update_prepare", OpClass::Blocking, update_prepare)
         .async_op("update_install", update_install);
+    claude_code::register_ops(reg);
 }
 
-/// Adds the service and starts the periodic look: once shortly after launch, then every 10 minutes.
+/// Adds the services and starts the periodic look for a setup file: once shortly after launch, then every 10 minutes.
 pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
+    claude_code::register_services(services, events);
     let Some(db) = services.get::<Database>() else {
         log::error!("helm-updates: database missing; update checks are off");
         return;

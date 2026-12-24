@@ -2517,10 +2517,13 @@ dependencies = [
 name = "helm-updates"
 version = "2.11.0"
 dependencies = [
+ "helm-chats",
  "helm-core",
+ "helm-hosttools",
  "helm-ipc",
  "helm-launcher",
  "helm-platform",
+ "helm-workers",
  "log",
  "rusqlite",
  "serde",

@@ -7,6 +7,7 @@
 //! - **stderr** is diagnostics only; the last [`STDERR_KEEP`] bytes are kept for failure messages.
 //! - **stdin** takes one command per line; dropping the [`WorkerProcess`] closes it.
 
+use crate::claude_gate::LaunchPass;
 use crate::job::{self, Job};
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -108,6 +109,15 @@ impl WorkerProcess {
 
 /// Start the worker. Outputs arrive on the returned channel, ending with exactly one `Exited`.
 pub fn spawn(spec: SpawnSpec) -> std::io::Result<(WorkerProcess, mpsc::Receiver<WorkerOutput>)> {
+    spawn_held(spec, None)
+}
+
+/// [`spawn`], holding `pass` until the worker has started Claude Code: it starts it once, before
+/// it answers `get_state`, so the pass is let go at that answer, or when the worker ends.
+pub fn spawn_held(
+    spec: SpawnSpec,
+    mut pass: Option<LaunchPass>,
+) -> std::io::Result<(WorkerProcess, mpsc::Receiver<WorkerOutput>)> {
     let mut cmd = tokio::process::Command::new(&spec.node);
     cmd.arg(&spec.script)
         .arg(&spec.launch)
@@ -166,13 +176,14 @@ pub fn spawn(spec: SpawnSpec) -> std::io::Result<(WorkerProcess, mpsc::Receiver<
     let limit = spec.max_record_bytes;
     let by_host2 = by_host.clone();
     tokio::spawn(async move {
-        let fault = read_records(&mut stdout, limit, &out_tx).await;
+        let fault = read_records(&mut stdout, limit, &out_tx, &mut pass).await;
         if let Some(f) = fault {
             by_host2.store(true, Ordering::SeqCst);
             job2.terminate();
             let _ = out_tx.send(WorkerOutput::Fault(f)).await;
         }
         let status = child.wait().await.ok();
+        drop(pass);
         // Counted at once, while this task still holds the job: what the worker started may
         // outlive it only until the job is closed.
         let job_active = job2.active_processes();
@@ -216,6 +227,7 @@ async fn read_records(
     stdout: &mut (impl AsyncReadExt + Unpin),
     limit: usize,
     out: &mpsc::Sender<WorkerOutput>,
+    pass: &mut Option<LaunchPass>,
 ) -> Option<String> {
     let mut pending: Vec<u8> = Vec::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -239,7 +251,7 @@ async fn read_records(
                 if line.len() > limit {
                     return Some("too_long".into());
                 }
-                if let Some(f) = emit_line(&line, out).await {
+                if let Some(f) = emit_line(&line, out, pass).await {
                     return Some(f);
                 }
             }
@@ -251,13 +263,22 @@ async fn read_records(
     }
 }
 
-async fn emit_line(line: &[u8], out: &mpsc::Sender<WorkerOutput>) -> Option<String> {
+async fn emit_line(
+    line: &[u8],
+    out: &mpsc::Sender<WorkerOutput>,
+    pass: &mut Option<LaunchPass>,
+) -> Option<String> {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     if line.iter().all(|b| b.is_ascii_whitespace()) {
         return None;
     }
     match serde_json::from_slice::<Value>(line) {
         Ok(Value::Object(m)) => {
+            if m.get("type").and_then(Value::as_str) == Some("response")
+                && m.get("command").and_then(Value::as_str) == Some("get_state")
+            {
+                pass.take();
+            }
             let _ = out.send(WorkerOutput::Record(m)).await;
             None
         }
@@ -303,6 +324,53 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The pass to start Claude Code is held until the worker answers `get_state`, and no longer:
+    /// the worker is still running when it is let go. A worker that ends without answering lets it
+    /// go too.
+    #[tokio::test]
+    async fn the_launch_pass_is_held_until_get_state_is_answered_or_the_worker_ends() {
+        let node = resolve_node(&NodeLookup::from_env()).expect("node installed");
+        for (script, answers) in [
+            (
+                "process.stdin.once('data', () => process.stdout.write(\
+                 JSON.stringify({type:'response', id:'ready', command:'get_state'})+'\\n'));",
+                true,
+            ),
+            ("process.stdin.once('data', () => process.exit(3));", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("w.js");
+            std::fs::write(&file, script).unwrap();
+            let gate: Arc<crate::claude_gate::Gate> = Default::default();
+            let (proc_, mut rx) = spawn_held(
+                SpawnSpec {
+                    node: node.path.clone(),
+                    script: file.clone(),
+                    launch: file,
+                    cwd: dir.path().to_path_buf(),
+                    env: crate::env::EnvMap::from_process().into_pairs(),
+                    max_record_bytes: MAX_RECORD_BYTES,
+                    low_priority: false,
+                },
+                gate.launch(None, None),
+            )
+            .unwrap();
+            assert!(gate.try_update().is_none(), "held while it starts");
+            assert!(proc_.send(&json!({"type": "get_state", "id": "ready"})));
+            let first = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                matches!(first, WorkerOutput::Record(_)),
+                answers,
+                "{first:?}"
+            );
+            assert!(gate.try_update().is_some(), "let go: {first:?}");
+            proc_.terminate();
+        }
     }
 
     #[tokio::test]
