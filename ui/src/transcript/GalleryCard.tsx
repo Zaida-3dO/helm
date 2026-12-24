@@ -112,8 +112,7 @@ function RoundGallery({ chatId, gallery, round, remote }: { chatId: string; gall
   const previews = usePreviews(chatId, gallery.galleryId, making);
   const [viewing, setViewing] = useState<number | null>(null);
   const fileMenu = useImageFileMenu();
-  // Another PC's chat is not held by this PC's host: there is no pick to ask it about.
-  const reference = usePictureState(chatId, !remote)?.reference;
+  const reference = usePictureState(chatId)?.reference;
   // The viewer steps through the stored pictures from the first on; a gap ends it.
   const viewable = useMemo(() => {
     const byIndex = new Map(gallery.images.map((im) => [im.index, im]));
@@ -162,8 +161,8 @@ function RoundGallery({ chatId, gallery, round, remote }: { chatId: string; gall
             picked={reference?.galleryId === gallery.galleryId && reference.index === t.index}
             onOpen={() => setViewing(t.index)}
             onContextMenu={t.state === 'ready' ? fileMenu.open(fileOf(t.index)) : undefined}
-            onEdit={remote ? undefined : () => void editThis(t.index, reference?.galleryId === gallery.galleryId && reference.index === t.index)}
-            onMore={remote ? undefined : () => moreLikeThis(t.index)}
+            onEdit={() => void editThis(t.index, reference?.galleryId === gallery.galleryId && reference.index === t.index)}
+            onMore={() => moreLikeThis(t.index)}
           />
         ))}
       </div>
@@ -219,8 +218,8 @@ interface RoundTileProps {
   picked: boolean;
   onOpen: () => void;
   onContextMenu?: (e: MouseEvent) => void;
-  onEdit?: () => void;
-  onMore?: () => void;
+  onEdit: () => void;
+  onMore: () => void;
 }
 
 function RoundTileView({ chatId, galleryId, tile, alt, ratio, preview, canOpen, picked, onOpen, onContextMenu, onEdit, onMore }: RoundTileProps) {
@@ -240,18 +239,14 @@ function RoundTileView({ chatId, galleryId, tile, alt, ratio, preview, canOpen, 
           Editing
         </span>
       )}
-      {ready && (onEdit || onMore) && (
+      {ready && (
         <span className="pr-actions">
-          {onEdit && (
-            <button type="button" className="pr-action" data-testid="picture-edit" aria-pressed={picked} title={picked ? 'The next picture starts from this one: press to start from scratch instead' : 'Make the next picture from this one'} onClick={onEdit}>
-              {picked ? 'Editing' : 'Edit this'}
-            </button>
-          )}
-          {onMore && (
-            <button type="button" className="pr-action" data-testid="picture-more" title="Make more pictures like this one" onClick={onMore}>
-              More like this
-            </button>
-          )}
+          <button type="button" className="pr-action" data-testid="picture-edit" aria-pressed={picked} title={picked ? 'The next picture starts from this one: press to start from scratch instead' : 'Make the next picture from this one'} onClick={onEdit}>
+            {picked ? 'Editing' : 'Edit this'}
+          </button>
+          <button type="button" className="pr-action" data-testid="picture-more" title="Make more pictures like this one" onClick={onMore}>
+            More like this
+          </button>
         </span>
       )}
     </div>

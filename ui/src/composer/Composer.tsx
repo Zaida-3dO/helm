@@ -164,7 +164,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const runtime = useRuntimeCheck();
   // A picture chat makes a picture from each message: no agent, so no permission mode or fast mode.
   const picture = isPictureModel(chat.model);
-  // The count and the picked picture live in the host for a chat that exists on this PC.
+  // The count and the picked picture live in the host of the PC that runs the chat.
   const pictureControls = pictureControlsShown(picture, !!remote);
   // The picked picture exists only in a chat that has been started: a new chat has no rounds to pick from.
   const pictureState = usePictureState(chat.id, pictureControls && !newChatDraft);
@@ -1110,7 +1110,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <div className="composer-bar">
           <div className="composer-selects">
             <ModelPicker chat={chat} ops={ops} loading={checking} deviceUid={remote?.deviceUid} />
-            {pictureControls && <PictureCount chatId={newChatDraft ? null : chat.id} />}
+            {/* A new chat aimed at another PC has no count to set yet: the one here is this PC's. */}
+            {pictureControls && !(newChatDraft && remote) && <PictureCount chatId={newChatDraft ? null : chat.id} />}
             {permissionMenuVisible(showPermissionMenu, picture) && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
             {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
             {toolbarStart.map((a) => (

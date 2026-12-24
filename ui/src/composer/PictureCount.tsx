@@ -1,14 +1,14 @@
 // What a picture chat's composer adds: a count of how many pictures each message makes, and the
 // chip that says the next round starts from a picture ("Edit this" on a picture, or one attached).
 
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { pictureOps } from '../api/ops.ts';
 import { useShell } from '../shell/context.ts';
 import { ShownThumb } from '../transcript/GalleryCard.tsx';
 import { Button } from '../ui/controls.tsx';
 import { IconX } from '../ui/icons.tsx';
 import { toast } from '../ui/index.ts';
-import { pickReference, putPictureState, usePictureState, words } from './pictureState.ts';
+import { pickReference, putPictureState, rereadPictureState, usePictureFailure, usePictureState, words } from './pictureState.ts';
 
 /**
  * How many pictures each message makes: one pill with a step each way. A new chat that has not
@@ -18,7 +18,18 @@ export function PictureCount({ chatId }: { chatId: string | null }) {
   const { api } = useShell();
   const ops = useMemo(() => pictureOps(api), [api]);
   const state = usePictureState(chatId);
-  if (!state) return null;
+  const failure = usePictureFailure(chatId);
+  useEffect(() => {
+    if (chatId !== null) rereadPictureState(api, chatId);
+  }, [api, chatId]);
+  if (!state) {
+    // Say why there is no count: the first sentence in the pill, all of it on hover.
+    return failure ? (
+      <span className="picture-count" title={failure} data-testid="picture-count-unavailable" style={{ padding: '3px 8px' }}>
+        {failure.split('. ')[0]}
+      </span>
+    ) : null;
+  }
   const key = chatId ?? '';
   const set = (count: number) => {
     if (count === state.count) return;

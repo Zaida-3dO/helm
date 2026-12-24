@@ -235,11 +235,11 @@ test('the permission menu is hidden unless the setting is on, and never in a pic
   for (const [shown, picture, want] of [[false, false, false], [false, true, false], [true, false, true], [true, true, false]] as const) assert.equal(permissionMenuVisible(shown, picture), want, `${shown} ${picture}`);
 });
 
-test('a picture chat hides the gather switch and shows the count only where the chat lives on this PC', () => {
-  // [picture, remote] -> [gather hidden, count shown]: a new chat has no flag of its own, it shows the count like any chat on this PC
+test('a picture chat hides the gather switch and shows the count wherever the chat runs', () => {
+  // [picture, remote] -> [gather hidden, count shown]: a new chat has no flag of its own, it shows the count like any other chat
   const rows: Array<[boolean, boolean, boolean, boolean]> = [
     [true, false, true, true],
-    [true, true, true, false],
+    [true, true, true, true],
     [false, false, false, false],
     [false, true, true, false],
   ];
