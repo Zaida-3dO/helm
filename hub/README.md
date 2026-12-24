@@ -456,7 +456,9 @@ chat of its own. Nothing about groups changes the private chats above.
 ### Receiving updates: polling or a shared bot
 
 Only one process may consume a bot's updates. With `HUB_TELEGRAM_RECEIVE=poll` (the default) the
-hub is that process and long-polls `getUpdates` itself. To use a bot that another service already
+hub is that process and long-polls `getUpdates` itself, 10 seconds at a time. A poll that stalls
+is given up and logged with the step that hung (sending, waiting for the answer or reading it), and
+the next one starts on a new connection. To use a bot that another service already
 runs, set `HUB_TELEGRAM_RECEIVE=off`: the hub never calls `getUpdates`, but it still calls `getMe`
 for the bot's name and still sends, edits and deletes messages with the bot token. That service's
 forwarder then posts the updates meant for Helm:

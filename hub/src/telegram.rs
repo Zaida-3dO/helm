@@ -139,9 +139,11 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// line. Helm retries a busy chat for less than this before giving up without an ack.
 pub const RESEND_AFTER: Duration = Duration::from_secs(45);
 /// How long one `getUpdates` long poll waits for a message. Kept short: a home router may drop
-/// a connection that is idle much longer, and then the poll hangs until the request timeout, so a
+/// a connection that is idle much longer, and then the poll hangs until it times out, so a
 /// message sent meanwhile waits for the next poll.
-pub const POLL_SECONDS: u64 = 25;
+pub const POLL_SECONDS: u64 = 10;
+/// How long every call but the long poll may take, start to finish.
+const CALL_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long to wait before the rest of a long message is sent again after a piece failed.
 pub const SEND_RETRY_AFTER: Duration = Duration::from_secs(2);
 /// The longest wait for a rate-limited piece: a longer one is given up on. Kept short because
@@ -3573,8 +3575,8 @@ impl Poller {
             }
             Ok(_) => Vec::new(),
             Err(e) => {
-                // How long the call ran before it failed says where it hung: a few seconds is a
-                // refusal or a lookup error, the full request limit is a stall.
+                // One line per failed poll: a stall names the step that hung, and the time is
+                // how long the whole call ran.
                 eprintln!(
                     "telegram: getUpdates failed after {} s: {}",
                     started.elapsed().as_secs(),
@@ -4347,6 +4349,28 @@ fn upload_multipart(
     body
 }
 
+/// The longest each step of a long poll may take before the poll is given up as stalled. Each
+/// step has its own limit, so the log can name the one that hung.
+#[derive(Debug, Clone, Copy)]
+pub struct PollLimits {
+    /// Writing the request out (the headers, then the body).
+    pub send: Duration,
+    /// Waiting for the answer to begin. The Bot API holds it back for up to [`POLL_SECONDS`].
+    pub wait: Duration,
+    /// Reading the answer's body.
+    pub read: Duration,
+}
+
+impl Default for PollLimits {
+    fn default() -> Self {
+        PollLimits {
+            send: Duration::from_secs(5),
+            wait: Duration::from_secs(POLL_SECONDS + 5),
+            read: Duration::from_secs(5),
+        }
+    }
+}
+
 /// The Bot API over HTTPS (or plain http for a local fake).
 pub struct HttpApi {
     base: String,
@@ -4358,22 +4382,50 @@ pub struct HttpApi {
     /// being told, and the next poll then waits on it until the request limit. Behind a lock
     /// so a poll that stalled can swap in a fresh agent.
     poll_agent: Mutex<ureq::Agent>,
+    poll_limits: PollLimits,
 }
 
-/// An HTTP agent for the Bot API. A long poll plus headroom bounds a call; any other call
-/// answers well inside it. With `pooled` off the agent keeps no idle connection.
-fn bot_agent(pooled: bool) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(POLL_SECONDS + 15)))
+/// An HTTP agent for the Bot API. With `poll` it is the long poll's: each step has its own
+/// limit and no connection is kept idle. Without it one limit bounds the whole call.
+fn bot_agent(poll: Option<PollLimits>) -> ureq::Agent {
+    let builder = ureq::Agent::config_builder()
         // A name that does not resolve or a host that does not answer a connection is given up
-        // on well before the long poll's limit, and the error then says which step stalled.
+        // on early, and the error then says which step stalled.
         .timeout_resolve(Some(Duration::from_secs(10)))
         .timeout_connect(Some(Duration::from_secs(10)))
         .http_status_as_error(false);
-    if !pooled {
-        builder = builder.max_idle_connections(0);
-    }
+    let builder = match poll {
+        Some(limits) => builder
+            .max_idle_connections(0)
+            .timeout_send_request(Some(limits.send))
+            .timeout_send_body(Some(limits.send))
+            .timeout_recv_response(Some(limits.wait))
+            .timeout_recv_body(Some(limits.read)),
+        None => builder.timeout_global(Some(CALL_TIMEOUT)),
+    };
     builder.build().into()
+}
+
+/// Why a call got no usable answer. A step that ran out of time is named; anything else is told
+/// in the client's own words, run through [`scrub`].
+fn call_failed(what: &str, e: &ureq::Error, token: &str) -> ApiError {
+    let step = match e {
+        ureq::Error::Timeout(ureq::Timeout::Resolve) => Some("looking up the address"),
+        ureq::Error::Timeout(ureq::Timeout::Connect) => Some("connecting"),
+        ureq::Error::Timeout(ureq::Timeout::SendRequest | ureq::Timeout::SendBody) => {
+            Some("sending")
+        }
+        ureq::Error::Timeout(ureq::Timeout::RecvResponse) => Some("waiting for the answer"),
+        ureq::Error::Timeout(ureq::Timeout::RecvBody) => Some("reading the answer"),
+        _ => None,
+    };
+    ApiError {
+        code: None,
+        description: match step {
+            Some(step) => format!("stalled while {step}"),
+            None => scrub(format!("{what}: {e}"), token),
+        },
+    }
 }
 
 impl HttpApi {
@@ -4381,9 +4433,18 @@ impl HttpApi {
         HttpApi {
             base: base.trim_end_matches('/').to_owned(),
             token: token.to_owned(),
-            agent: bot_agent(true),
-            poll_agent: Mutex::new(bot_agent(false)),
+            agent: bot_agent(None),
+            poll_agent: Mutex::new(bot_agent(Some(PollLimits::default()))),
+            poll_limits: PollLimits::default(),
         }
+    }
+
+    /// Other limits for the steps of a long poll.
+    #[doc(hidden)]
+    pub fn with_poll_limits(mut self, limits: PollLimits) -> Self {
+        self.poll_agent = Mutex::new(bot_agent(Some(limits)));
+        self.poll_limits = limits;
+        self
     }
 
     fn call_blocking(
@@ -4392,11 +4453,17 @@ impl HttpApi {
         token: &str,
         body: &Value,
     ) -> Result<Value, ApiError> {
-        let mut resp = agent.post(url).send_json(body).map_err(|e| ApiError {
-            code: None,
-            description: scrub(format!("request failed: {e}"), token),
-        })?;
-        let v: Value = resp.body_mut().read_json().map_err(|e| ApiError {
+        let mut resp = agent
+            .post(url)
+            .send_json(body)
+            .map_err(|e| call_failed("request failed", &e, token))?;
+        // The whole body first, then the JSON: parsing straight off the connection would bury a
+        // stall inside a parse error.
+        let bytes = resp
+            .body_mut()
+            .read_to_vec()
+            .map_err(|e| call_failed("unreadable reply", &e, token))?;
+        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError {
             code: None,
             description: scrub(format!("unreadable reply: {e}"), token),
         })?;
@@ -4463,6 +4530,7 @@ impl TelegramApi for HttpApi {
             self.agent.clone()
         };
         let token = self.token.clone();
+        let limits = self.poll_limits;
         Box::pin(async move {
             let answer = tokio::task::spawn_blocking(move || {
                 Self::call_blocking(&agent, &url, &token, &body)
@@ -4477,7 +4545,8 @@ impl TelegramApi for HttpApi {
             // A poll that failed without an answer from the Bot API (a stall, a reset) leaves
             // its agent behind and the next poll starts on a new one.
             if polling && matches!(&answer, Err(e) if e.code.is_none()) {
-                *self.poll_agent.lock().unwrap_or_else(|p| p.into_inner()) = bot_agent(false);
+                *self.poll_agent.lock().unwrap_or_else(|p| p.into_inner()) =
+                    bot_agent(Some(limits));
             }
             answer
         })

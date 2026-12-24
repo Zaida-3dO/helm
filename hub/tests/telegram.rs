@@ -16,10 +16,10 @@ use helm_hub::store::Store;
 use helm_hub::stt::{SttError, SttFailure, SttFuture, SttHealed, SttHealth};
 use helm_hub::telegram::{
     now_ms, parse_allowed, parse_bounded, parse_format, parse_receive, size_text, ApiError,
-    ApiFuture, Bridge, Files, Handled, HttpFiles, HttpVoice, Receive, SttConfig, Telegram,
-    TelegramApi, TelegramConfig, Voice, VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED, JOIN_LIMIT,
-    JOIN_WINDOW, LONG_PART, MAX_JOINED, POLL_SECONDS, QUEUED, STILL_TRANSCRIBING, STT_DOWN,
-    STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT, TAP_STALE, TEXT_ONLY, VOICE_OFF,
+    ApiFuture, Bridge, Files, Handled, HttpFiles, HttpVoice, PollLimits, Receive, SttConfig,
+    Telegram, TelegramApi, TelegramConfig, Voice, VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED,
+    JOIN_LIMIT, JOIN_WINDOW, LONG_PART, MAX_JOINED, POLL_SECONDS, QUEUED, STILL_TRANSCRIBING,
+    STT_DOWN, STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT, TAP_STALE, TEXT_ONLY, VOICE_OFF,
 };
 use helm_hub::tgformat::Format;
 use helm_hub::tggroups::{
@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
@@ -3743,4 +3744,84 @@ async fn the_bot_speaks_in_a_listed_group_only_for_its_person() {
     let refused = group_result(&mut drx).await;
     assert_eq!(refused["error"], TOO_MANY);
     assert_eq!(group_calls().len(), 20, "the 21st call reached Telegram");
+}
+
+/// Read one request off `sock`, headers and body.
+async fn read_request(sock: &mut tokio::net::TcpStream) {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = sock.read(&mut buf).await.unwrap();
+        assert!(n > 0, "the request ended early");
+        got.extend_from_slice(&buf[..n]);
+        let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
+        let length: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |v| v.trim().parse().unwrap());
+        if got.len() >= end + 4 + length {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_poll_names_the_step_that_hung_and_the_next_one_recovers() {
+    /// The answer's head and the first bytes of its body; the rest never comes.
+    const HALF: &str = "HTTP/1.1 200 OK\r\nContent-Length: 64\r\n\r\n{\"ok\":";
+    const WHOLE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 23\r\nConnection: close\r\n\r\n\
+                         {\"ok\":true,\"result\":[]}";
+    const TOKEN: &str = "123456:fake-bot-token-for-polls";
+    // What the server does with the first connection, the request's size, and the step named.
+    let rows: [(&str, bool, Option<&str>, usize, &str); 3] = [
+        // More than the socket buffers hold, to a server that reads none of it.
+        ("sending", false, None, 64 << 20, "stalled while sending"),
+        (
+            "waiting",
+            true,
+            None,
+            0,
+            "stalled while waiting for the answer",
+        ),
+        (
+            "reading",
+            true,
+            Some(HALF),
+            0,
+            "stalled while reading the answer",
+        ),
+    ];
+    for (name, reads, reply, size, want) in rows {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stalled, _) = listener.accept().await.unwrap();
+            if reads {
+                read_request(&mut stalled).await;
+            }
+            if let Some(reply) = reply {
+                stalled.write_all(reply.as_bytes()).await.unwrap();
+            }
+            // The first connection stays open and silent while the next poll is answered.
+            let (mut next, _) = listener.accept().await.unwrap();
+            read_request(&mut next).await;
+            next.write_all(WHOLE.as_bytes()).await.unwrap();
+            next.shutdown().await.unwrap();
+            stalled
+        });
+        let api = helm_hub::telegram::HttpApi::new(&base, TOKEN).with_poll_limits(PollLimits {
+            send: Duration::from_millis(500),
+            wait: Duration::from_millis(500),
+            read: Duration::from_millis(500),
+        });
+        let body = json!({ "timeout": POLL_SECONDS, "padding": "x".repeat(size) });
+        let e = api.call("getUpdates", body).await.unwrap_err();
+        assert_eq!((e.code, e.description.as_str()), (None, want), "{name}");
+        let next = api.call("getUpdates", json!({})).await;
+        assert_eq!(next, Ok(json!([])), "{name}");
+        server.await.unwrap();
+    }
 }
