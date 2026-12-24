@@ -511,6 +511,9 @@ fn settings_rules() {
     );
     put_raw(&json!({"models": [{"id": "old", "name": "Old", "workflow": flow}]}).to_string());
     assert_eq!(load().models[0].best_for, settings::FALLBACK_BEST_FOR);
+    // The built-in model saved before the line existed keeps its own line.
+    put_raw(r#"{"models": [{"id": "ming", "name": "Ming-Image 0.2", "workflow": ""}]}"#);
+    assert_eq!(load().models[0].best_for, settings::BUILTIN_BEST_FOR);
     put_raw(
         r#"{"enabled": true, "baseUrl": "http://example.com:1", "needGb": 500, "defaultModel": "gone"}"#,
     );
@@ -759,6 +762,9 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                 ("POST", "/prompt") => {
                     g.posts.push(body.clone());
                     if g.mode == Mode::RefusesGraph {
+                        // A refused job never reaches the queue.
+                        let id = body["prompt_id"].as_str().unwrap_or_default().to_owned();
+                        g.polls.insert(id, u32::MAX);
                         json(
                             &mut s,
                             400,
@@ -813,11 +819,18 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                     )
                 }
                 ("GET", "/queue") => {
-                    let running: Vec<Value> = if g.mode == Mode::Stuck {
-                        g.posts.iter().map(|p| json!([1, p["prompt_id"]])).collect()
-                    } else {
-                        Vec::new()
-                    };
+                    // A posted job stays listed until its history says it is done, as in a real
+                    // ComfyUI (a stuck one never leaves).
+                    let running: Vec<Value> = g
+                        .posts
+                        .iter()
+                        .filter(|p| {
+                            let id = p["prompt_id"].as_str().unwrap_or_default();
+                            g.mode == Mode::Stuck
+                                || g.polls.get(id).copied().unwrap_or(0) <= g.empty_polls
+                        })
+                        .map(|p| json!([1, p["prompt_id"]]))
+                        .collect();
                     json(
                         &mut s,
                         200,
@@ -850,6 +863,8 @@ fn a_picture_against_a_stub_comfyui() {
     let out = dir.path().join("out");
     let mut reg = MigrationRegistry::new();
     register_migrations(&mut reg);
+    // The record of a ComfyUI Helm started lives in the local model servers' table.
+    helm_localmodels::register_migrations(&mut reg);
     let db = Arc::new(Database::open(&dir.path().join("t.db"), &reg).unwrap());
     let limits = Limits {
         reach: Duration::from_secs(2),
@@ -973,6 +988,7 @@ fn a_picture_against_a_stub_comfyui() {
     let before = seen();
     heard.plans.lock().unwrap().clear();
     heard.landed.lock().unwrap().clear();
+    heard.previews.lock().unwrap().clear();
     stub.lock().unwrap().empty_polls = 40;
     let made = make_n("ming", "A red fox, in snow!", 3).unwrap();
     stub.lock().unwrap().empty_polls = 2;

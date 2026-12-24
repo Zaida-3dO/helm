@@ -447,8 +447,14 @@ fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim();
+        // Settings saved before the line existed: the built-in model keeps its own line, any
+        // other gets the plain one.
         let best_for = if best_for.is_empty() && !strict {
-            FALLBACK_BEST_FOR
+            if id == BUILTIN_ID {
+                BUILTIN_BEST_FOR
+            } else {
+                FALLBACK_BEST_FOR
+            }
         } else {
             best_for
         };
