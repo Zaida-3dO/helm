@@ -10,7 +10,7 @@
 //!   the hard-to-undo word list ([`crate::route::hard_to_undo`]) is a blocker whatever the model
 //!   said;
 //! - "the plan limit" is checked against the usage reading and the local work that remains;
-//! - a chain of nudges is bounded: three, and never the same question twice.
+//! - a chain of nudges is bounded: three until the user writes, and never the same question twice.
 //!
 //! Anything unclear lets the chat stop, which is what happens with no judge at all.
 
@@ -25,7 +25,7 @@ pub const STOP_CAPS: Caps = Caps {
     per_hour: 30,
 };
 
-/// Nudges in one run before the chat is let stop.
+/// Nudges a chat gets, until the user writes, before it is let stop.
 pub const MAX_NUDGES: i64 = 3;
 
 /// How much of the end of a message is read for a question, a stop line or a hard-to-undo step.
@@ -61,10 +61,87 @@ pub fn looks_like_stop(last: &str) -> bool {
         return true;
     }
     let lower = end.to_lowercase();
-    lower
+    says_stopped(&end) || STOP_PHRASES.iter().any(|p| lower.contains(p))
+}
+
+/// What a chat that is collecting the user's items says, in the form [`normalise`] gives it.
+const GATHER_PHRASES: &[&str] = &[
+    "say go when done",
+    "say go when you re done",
+    "say go when you are done",
+    "say go when you have finished",
+    "say go once you re done",
+    "say go once you are done",
+    "say go when that s all",
+    "say go when that is all",
+    "tell me when that s all",
+    "tell me when that is all",
+    "let me know when that s all",
+    "let me know when that is all",
+    "when that s everything",
+    "when that is everything",
+    "anything else to add",
+    "anything else for the list",
+    "is there more to come",
+    "send me the rest",
+];
+
+/// What the user hands over one by one.
+const LIST_WORDS: &[&str] = &["list", "items", "feedback", "requests", "points", "ideas"];
+
+/// Whether a chat's last message says it is still collecting a list from the user, or waiting for
+/// the rest of one. It has asked for nothing: the next step is the user's next item, so telling it
+/// to carry on would start work on half a list. Collecting or waiting for anything else (logs, the
+/// rest of the tests) does not count, and neither does a message that says why it stopped.
+pub fn is_gathering(last: &str) -> bool {
+    let end = tail(last, TAIL_CHARS);
+    if says_stopped(&end) {
+        return false;
+    }
+    let text = normalise(&end);
+    let words: Vec<&str> = text.split(' ').collect();
+    let padded = format!(" {text} ");
+    if GATHER_PHRASES
+        .iter()
+        .any(|p| padded.contains(&format!(" {p} ")))
+    {
+        return true;
+    }
+    (0..words.len()).any(|i| {
+        let next = |n: usize| words.get(i + n).copied().unwrap_or("");
+        match words[i] {
+            // "Collecting your list", "gathering the rest of your feedback".
+            "collecting" | "gathering" | "noting" => {
+                let near = &words[i + 1..words.len().min(i + 7)];
+                near.iter()
+                    .position(|w| LIST_WORDS.contains(w))
+                    .is_some_and(|at| {
+                        near[..at].contains(&"your")
+                            || (near[at] == "list" && near[..at] == ["the"])
+                    })
+            }
+            // "Waiting for the rest", but not "for the rest to finish" or "of the tests".
+            "wait" | "waiting" if matches!(next(1), "for" | "on") => {
+                (next(2), next(3)) == ("the", "rest")
+                    && match next(4) {
+                        "to" => false,
+                        "of" => {
+                            matches!(next(5), "your" | "it" | "them")
+                                || (next(5) == "the" && LIST_WORDS.contains(&next(6)))
+                        }
+                        _ => true,
+                    }
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether the text has a line saying the chat stopped, and why.
+fn says_stopped(text: &str) -> bool {
+    text.to_lowercase()
         .lines()
         .any(|l| l.trim_start().starts_with("stopped:"))
-        || STOP_PHRASES.iter().any(|p| lower.contains(p))
 }
 
 /// What the host knows of a turn end before it asks any model.
@@ -96,6 +173,8 @@ pub enum Skip {
     SideChat,
     LiveConversation,
     NotAStop,
+    /// It is collecting a list from the user, and the list is not finished.
+    Gathering,
     OpenWait,
 }
 
@@ -113,6 +192,8 @@ pub fn pre_model(p: &Pre<'_>) -> Option<Skip> {
         Some(Skip::LiveConversation)
     } else if !looks_like_stop(p.last) {
         Some(Skip::NotAStop)
+    } else if is_gathering(p.last) {
+        Some(Skip::Gathering)
     } else if p.open_wait {
         Some(Skip::OpenWait)
     } else {
@@ -210,7 +291,7 @@ pub struct Facts<'a> {
     pub usage: Usage,
     /// Local-model chats working or with a message waiting.
     pub local_working: i64,
-    /// Nudges already sent in this run, and the question the last one answered.
+    /// Nudges already sent since the user last wrote, and the question the last one answered.
     pub nudges: i64,
     pub last_nudge_question: &'a str,
     /// The chat's last assistant message.
@@ -277,6 +358,12 @@ pub fn normalise(q: &str) -> String {
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Whether two questions ask the same thing. An empty one asks nothing, so it matches none.
+pub fn same_question(a: &str, b: &str) -> bool {
+    let a = normalise(a);
+    !a.is_empty() && a == normalise(b)
 }
 
 fn stop(kind: StopKind, line: impl Into<String>) -> Route {
@@ -385,8 +472,7 @@ pub fn bound(nudge: Nudge, f: &Facts<'_>) -> Route {
             format!("Still asking after {MAX_NUDGES} nudges: \u{ab}{question}\u{bb}"),
         );
     }
-    if !f.last_nudge_question.is_empty() && normalise(&question) == normalise(f.last_nudge_question)
-    {
+    if same_question(&question, f.last_nudge_question) {
         return stop(
             StopKind::Asked,
             format!("Asked the same thing again: \u{ab}{question}\u{bb}"),
@@ -521,6 +607,42 @@ mod tests {
                 "a declared wait",
                 |p| p.open_wait = true,
                 Some(Skip::OpenWait),
+            ),
+            // A chat collecting the user's list asks for nothing yet.
+            (
+                "collecting a list",
+                |p| p.last = "Noted, that is three. Still collecting your list, say go when done?",
+                Some(Skip::Gathering),
+            ),
+            (
+                "waiting for the rest",
+                |p| p.last = "I have it and I'm waiting for the rest. Let me know.",
+                Some(Skip::Gathering),
+            ),
+            (
+                "the end of a list, in other words",
+                |p| p.last = "Got it. Tell me when that\u{2019}s all and I'll confirm the plan.",
+                Some(Skip::Gathering),
+            ),
+            (
+                "waiting for the rest of something else",
+                |p| p.last = "Waiting for the rest of the tests. Shall I start phase two?",
+                None,
+            ),
+            (
+                "collecting something else",
+                |p| p.last = "I am collecting the logs now. Shall I start phase two after that?",
+                None,
+            ),
+            (
+                "go for a step is not the end of a list",
+                |p| p.last = "The build is ready. Say go when you want it installed; your go?",
+                None,
+            ),
+            (
+                "a message that says why it stopped",
+                |p| p.last = "I was collecting your list.\nStopped: blocker, I need a sign-in.",
+                None,
             ),
             // The first matching row wins.
             (

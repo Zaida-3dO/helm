@@ -233,6 +233,7 @@ test("the stop prompt states the classes and the user's-own-words rule and carri
         /Classify it as exactly one of/,
         /optional extras after finished work is still "done"/,
         /a step that cannot be undone/,
+        /collecting a list from the user .* waiting for the rest/,
         /check this against the facts below/,
         /Only the user's own words count as the user asking/,
         /app is Helm's own note and other_chat is another chat/,

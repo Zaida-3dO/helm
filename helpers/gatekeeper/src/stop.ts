@@ -109,7 +109,7 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
     parts.push(
       "A coding-assistant chat has ended a turn and looks like it is about to stop and wait for its user. The user set Helm to run to completion, so unless stopping truly is right Helm will tell the chat to carry on with a sensible default and record the choice for the user to review. Classify this end of turn.",
       'Classify it as exactly one of:',
-      '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done".',
+      '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done". So is a chat that is collecting a list from the user (requests, feedback) and says it is waiting for the rest, or for the user to say the list is complete: there is no step to carry on with, and starting on half a list would be wrong.',
       '- "continue": the chat stopped only to ask permission for its next step, and a reasonable, easy-to-undo default exists. Name what it was about to ask ("question") and the default to take instead ("default").',
       '- "blocker": only the user can clear it: a sign-in or credential, a click only they can make, money, live customer data, or a step that cannot be undone.',
       '- "limit": the chat stopped because the plan\'s usage limit has been reached; check this against the facts below.',

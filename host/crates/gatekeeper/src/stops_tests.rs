@@ -20,6 +20,7 @@ struct Fake {
     late: AtomicBool,
     sent: Mutex<Vec<(String, String, String)>>,
     needs_user: AtomicBool,
+    own_jobs: AtomicBool,
 }
 
 impl Host for Fake {
@@ -44,6 +45,9 @@ impl Host for Fake {
     }
     fn waiting_on_user(&self, _: &str) -> bool {
         self.needs_user.load(Ordering::SeqCst)
+    }
+    fn own_jobs(&self, _: &str) -> bool {
+        self.own_jobs.load(Ordering::SeqCst)
     }
     fn changed(&self) {}
     fn shutting_down(&self) -> bool {
@@ -201,7 +205,14 @@ impl T {
         self.db
             .write(|tx| store::chain(tx, &self.chat, helm_core::now_ms()))
             .unwrap()
-            .0
+            .nudges
+    }
+
+    /// Start the count of nudges again, as the user writing would.
+    fn end_chain(&self) {
+        self.db
+            .write(|tx| store::end_chain(tx, &self.chat))
+            .unwrap();
     }
 
     fn nudge(&self, question: &str) {
@@ -368,7 +379,7 @@ fn what_the_judge_does_with_each_answer() {
     assert_eq!(job["facts"]["childrenBusy"], 0);
     assert!(job["last"].as_str().unwrap().contains("phase two"));
 
-    // The same question again: the chat is let stop and flagged, and the run is over.
+    // The same question again: the chat is let stop and flagged, and the count stays.
     let b = t.run("b", Some(Ok(carry_on("start PHASE two", "Start it"))));
     assert_eq!(
         (b.verdict.as_str(), b.stop_class.as_deref()),
@@ -390,8 +401,8 @@ fn what_the_judge_does_with_each_answer() {
     assert_eq!(priority, "normal");
     assert_eq!(
         (t.chain(), t.sent().len()),
-        (0, 1),
-        "the run is over, and no second nudge"
+        (1, 1),
+        "no second nudge, and stopping gives no new allowance"
     );
     t.sql("DELETE FROM chat_flags", &[]);
 
@@ -450,7 +461,8 @@ fn what_the_judge_does_with_each_answer() {
             line: Some("Run finished: 2 choices were made for you on the way.".into())
         }
     );
-    assert_eq!(t.chain(), 0, "a finished run starts the count again");
+    assert_eq!(t.chain(), 6, "finishing gives no new allowance");
+    t.end_chain();
 
     // A verdict that finds no hold (the user wrote first) changes nothing else.
     t.fake.late.store(true, Ordering::SeqCst);
@@ -502,14 +514,14 @@ fn what_the_judge_does_with_each_answer() {
         .contains("1 chats you started are still working"));
     assert_eq!(t.helper_calls(), calls);
     t.sql("UPDATE chats SET status = 'idle' WHERE id = ?1", &[&child]);
-    t.db.write(|tx| store::end_chain(tx, &t.chat)).unwrap();
+    t.end_chain();
 
     // The plan limit is checked against the reading and the local work that remains.
     let limit = json!({"class": "limit", "reason": "the plan is used up"});
     let k = t.run("k", Some(Ok(limit.clone())));
     assert_eq!(k.verdict, "decided", "usage is at 40%: carry on");
     assert!(t.sent().last().unwrap().contains("40%"));
-    t.db.write(|tx| store::end_chain(tx, &t.chat)).unwrap();
+    t.end_chain();
     *t.usage.0.lock().unwrap() = Some(91.0);
     let l = t.run("l", Some(Ok(limit.clone())));
     assert_eq!(l.stop_class.as_deref(), Some("limit"));
@@ -522,7 +534,7 @@ fn what_the_judge_does_with_each_answer() {
     let m = t.run("m", Some(Ok(limit.clone())));
     assert_eq!(m.verdict, "decided", "local work remains");
     assert!(t.sent().last().unwrap().contains("local-model chats"));
-    t.db.write(|tx| store::end_chain(tx, &t.chat)).unwrap();
+    t.end_chain();
     t.sql("UPDATE chats SET status = 'idle' WHERE id = ?1", &[&local]);
     *t.usage.0.lock().unwrap() = None;
     let n = t.run("n", Some(Ok(limit)));
@@ -565,5 +577,81 @@ fn what_the_judge_does_with_each_answer() {
     assert!(
         !t2.held(&t2.chat.clone(), "x3"),
         "paused after three failures"
+    );
+}
+
+#[test]
+fn a_chat_that_wakes_itself_gets_no_new_nudges_and_no_second_flag() {
+    let t = t();
+    t.mode(Some(workmode::Mode::Run));
+    let done = || Some(Ok(json!({"class": "done", "reason": "all finished"})));
+    let ask = |q: &str| Some(Ok(carry_on(q, "Start it")));
+
+    // Its own background job still runs: it is let stop quietly, and no model is asked.
+    t.fake.own_jobs.store(true, Ordering::SeqCst);
+    let a = t.run("own", None);
+    assert_eq!(
+        (a.verdict.as_str(), a.pass_reason.as_deref()),
+        ("passed", Some("own_jobs"))
+    );
+    assert_eq!(t.last_verdict(), StopOutcome::Done { line: None });
+    assert_eq!(
+        (t.sent().len(), t.helper_calls(), t.flag()),
+        (0, 0, None),
+        "no nudge, no judgement and no flag"
+    );
+    t.fake.own_jobs.store(false, Ordering::SeqCst);
+
+    // Three nudges, then a stop with one flag.
+    for n in 0..3 {
+        let r = t.run(&format!("n{n}"), ask(&format!("Start step {n}?")));
+        assert_eq!(r.verdict, "decided", "nudge {n}");
+    }
+    let stopped = t.run("s0", ask("Start step four?"));
+    assert_eq!(stopped.stop_class.as_deref(), Some("asked"));
+    assert!(t.flag().is_some());
+    t.sql("DELETE FROM chat_flags", &[]);
+
+    // It wakes by itself and asks the same: no nudge, no second row and no second flag. A new
+    // question may be raised, still without a nudge, and does not count the same choices again.
+    let again = t.run("s1", ask("start step FOUR"));
+    assert_eq!(
+        (again.verdict.as_str(), again.pass_reason.as_deref()),
+        ("passed", Some("asked_before"))
+    );
+    assert_eq!(t.last_verdict(), StopOutcome::Done { line: None });
+    assert!(t.flag().is_none());
+    let new = t.run("s2", ask("Start step five?"));
+    assert_eq!(new.stop_class.as_deref(), Some("asked"));
+    assert!(t.flag().is_some());
+    match t.last_verdict() {
+        StopOutcome::Stop { line, .. } => assert!(!line.contains("made for you"), "{line}"),
+        o => panic!("{o:?}"),
+    }
+    t.sql("DELETE FROM chat_flags", &[]);
+    assert_eq!(t.sent().len(), 3);
+
+    // The same after it finishes: waking itself brings no new allowance, and the choices are
+    // counted for the user once.
+    t.run("d0", done());
+    assert_eq!(t.last_verdict(), StopOutcome::Done { line: None });
+    let woke = t.run("s3", ask("Start step six?"));
+    assert_eq!(woke.stop_class.as_deref(), Some("asked"));
+    assert_eq!((t.sent().len(), t.chain()), (3, 3));
+
+    // Work from another chat after it finished starts a new count; before that it does not.
+    t.user_says("other_chat", helm_core::now_ms() + 10);
+    assert_eq!(t.chain(), 3, "it was stopped, not finished");
+    t.run("d1", done());
+    t.user_says("other_chat", helm_core::now_ms() + 60_000);
+    let fresh = t.run("n3", ask("Start step seven?"));
+    assert_eq!(fresh.verdict, "decided");
+    assert_eq!((t.sent().len(), t.chain()), (4, 1));
+    t.run("d2", done());
+    assert_eq!(
+        t.last_verdict(),
+        StopOutcome::Done {
+            line: Some("Run finished: 1 choice was made for you on the way.".into())
+        }
     );
 }

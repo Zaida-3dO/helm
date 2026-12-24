@@ -6,7 +6,8 @@
 // A turn shows as: the person's message, then every message meant for the reader, in order — notes
 // the agent wrote to the reader, the person's own mid-turn steers, relayed user actions, the
 // subagent cards, errors, interruptions, retries, context rows, the cards an agent puts in the
-// chat (a gallery of pictures, an option board) — and the turn's final reply with its recap.
+// chat (a gallery of pictures, an option board), Helm's nudges to carry on — and the turn's final
+// reply with its recap.
 // Under all of that sits ONE collapsed work group holding the turn's whole working life: every
 // tool call (failed calls fold like passed ones), the blank messages tool calls are saved under,
 // thinking blocks with no text of their own, the compact cards of messages from other chats,
@@ -35,6 +36,10 @@
 // sees that news arrived without unfolding the turn's work; opening the group still shows the full
 // cards, and then the tile steps aside. This holds mid-turn as much as after it settles: a steer
 // or a schedule note landing while the agent works is never invisible.
+//
+// A nudge from Helm ("Carry on without asking") is one quiet line where it fired, so the reader
+// sees which reply it answered. Nudges with nothing visible between them share one line with a
+// count. A nudge another chat sent is a message like any other and folds as one.
 //
 // The chat's first message is never folded, whoever sent it: an opener written by another chat, a
 // schedule or the app stands in the flow as its card, so the reader can always see what the chat
@@ -99,6 +104,9 @@ export type Item =
   // The delivered notes folded in a closed work group, summarised above its header: one short line
   // each, so incoming messages are never invisible behind the fold. Absent while the group is open.
   | { kind: 'notes'; key: string; turnKey: string; rows: MessageRow[] }
+  // Helm's nudges to carry on, one line where they fired; `rows` are the ones that share it, oldest
+  // first, and `row` is the first of them.
+  | { kind: 'nudges'; key: string; row: MessageRow; rows: MessageRow[] }
   // A declared progress line (an app_progress call): one short line on what the agent is doing.
   // The newest one stands under the turn's work group, the newest thing in the turn; `pinned`
   // marks one kept in the flow above the person's mid-turn message, as the mark of where the
@@ -133,6 +141,16 @@ export function foldLabel(g: { tools: number; thoughts: number; notes?: number; 
 export function opensTurn(r: MessageRow): boolean {
   if (r.role !== 'user' || r.details?.mode === 'steer') return false;
   return !isHelmNote(r) && !agentNote(r);
+}
+
+/** A nudge Helm itself sent (the working mode telling the agent to carry on), not one another chat wrote. */
+export function isHelmNudge(r: MessageRow): boolean {
+  return r.role === 'user' && r.details?.origin === 'app' && r.details.kind === 'nudge';
+}
+
+/** What a nudge says, without the bracketed line start that tells the agent who wrote it. */
+export function nudgeText(r: MessageRow): string {
+  return r.text.replace(/^\[Helm\b[^\]\n]*\]\s*/, '').trim();
 }
 
 /** A notice row: what a refusal or a give-back leaves in the transcript (the default kind). */
@@ -211,11 +229,11 @@ function isWorkingNote(r: MessageRow): boolean {
  * with no text of their own, short aside notes, and the compact cards of messages that came from
  * another chat, a schedule or the app (a local chat's working notes join them in `layout`). The
  * person's own rows (a typed or action-button send, Telegram, a mid-turn steer, a relayed user
- * action), gallery and option cards, the card an app_send_message call shows on this side,
- * subagent calls, notes, context rows, stopped calls and failures stay visible.
+ * action), Helm's own nudges, gallery and option cards, the card an app_send_message call shows on
+ * this side, subagent calls, notes, context rows, stopped calls and failures stay visible.
  */
 function groupable(r: MessageRow): boolean {
-  if (r.role === 'user') return !!agentNote(r) && !isHelmNote(r) && !isUserAction(r);
+  if (r.role === 'user') return !!agentNote(r) && !isHelmNote(r) && !isUserAction(r) && !isHelmNudge(r);
   if (r.role === 'toolResult') return r.status !== 'interrupted' && !isCardRow(r) && !isSentCardRow(r) && !isAgentRow(r);
   if (r.role === 'assistant') return !alwaysShown(r) && !isQuietReply(r) && (isBlank(r) || (!!r.thinking.trim() && !isNote(r)) || isStubNote(r));
   return false;
@@ -358,7 +376,7 @@ export function layout(
       if (progressText(r)) {
         latestProg = j;
         lastUnpinned = j;
-      } else if (r.role === 'user' && !folds(r) && !isHelmNote(r) && lastUnpinned >= 0) {
+      } else if (r.role === 'user' && !folds(r) && !isHelmNote(r) && !isHelmNudge(r) && lastUnpinned >= 0) {
         pinned.add(lastUnpinned);
         lastUnpinned = -1;
       } else if (isNote(r) && !isStubNote(r) && !isQuietReply(r)) {
@@ -410,6 +428,13 @@ export function layout(
         continue;
       }
       if (j === currentProg || inGroup(j) || undrawn(r)) continue;
+      if (isHelmNudge(r)) {
+        const above = items[items.length - 1];
+        if (above?.kind === 'nudges') above.rows.push(r);
+        else items.push({ kind: 'nudges', key: `ng:${r.id}`, row: r, rows: [r] });
+        prevShown = r;
+        continue;
+      }
       const next = nextShown(j);
       items.push({
         kind: 'row',
@@ -511,6 +536,7 @@ export function estimateItem(item: Item | undefined): number {
   if (item.kind === 'divider') return 34;
   // One quiet line per note (three at most shown, the rest folded into a "+N more" line).
   if (item.kind === 'notes') return 16 + 26 * Math.min(item.rows.length, 3);
+  if (item.kind === 'nudges') return 28;
   // A single muted line, capped short by the tool.
   if (item.kind === 'progress') return 36;
   // A header and two cards a line.

@@ -8,10 +8,15 @@
 //! do not look like a stop and chats with a declared wait. The rest are held, and the judging
 //! runs on a thread of its own:
 //!
-//! 1. a chat that already needs the user (a pending permission, a flag, a card) is simply done;
+//! 1. a chat that already needs the user (a pending permission, a flag, a card) is simply let
+//!    stop, and so is one whose own background jobs still run: they wake it when they end;
 //! 2. chats it started that are still working get a nudge to wait for them properly;
 //! 3. otherwise the short-lived helper reads the end of the conversation and classifies it, and
 //!    the host decides ([`crate::stoproute::route`]).
+//!
+//! The nudges are counted until the user writes in the chat (see [`crate::store::chain`]), so a
+//! chat that keeps waking itself does not get a new allowance after each stop, and a stop it was
+//! already flagged for is not filed twice.
 //!
 //! The thread ends with [`Host::verdict`], which the actor applies only while the hold is still
 //! its own: a verdict that arrives after the user wrote, the deadline passed or the chat closed
@@ -68,6 +73,8 @@ pub trait Host: Send + Sync {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), String>;
     /// Whether the chat is waiting on the user for something it asked.
     fn waiting_on_user(&self, chat_id: &str) -> bool;
+    /// Whether background jobs the chat started itself are still running.
+    fn own_jobs(&self, chat_id: &str) -> bool;
     /// Something that changes what needs the user happened.
     fn changed(&self);
     fn shutting_down(&self) -> bool;
@@ -110,6 +117,11 @@ impl Host for ChatRuntime {
             s.needs_you.iter().any(|r| r.chat_id == chat_id)
                 || s.muted.iter().any(|r| r.chat_id == chat_id)
         })
+    }
+
+    fn own_jobs(&self, chat_id: &str) -> bool {
+        self.live_thread(chat_id)
+            .is_some_and(|t| !t.background_tasks.is_empty())
     }
 
     fn changed(&self) {
@@ -334,11 +346,11 @@ impl StopGate {
         }
         if self.host.waiting_on_user(&h.chat_id) {
             // What it waits on is already in front of the user.
-            return Decided {
-                call: Call::Done,
-                pass_reason: Some("needs_you"),
-                ..failed()
-            };
+            return Decided::quiet("needs_you");
+        }
+        if self.host.own_jobs(&h.chat_id) {
+            // Its own job wakes it when it ends: it waits on that, not on the user.
+            return Decided::quiet("own_jobs");
         }
         let Ok(read) = self.read_facts(&h.chat_id, h.settings.bar(), now) else {
             return failed();
@@ -361,18 +373,16 @@ impl StopGate {
             };
             return Decided {
                 call,
-                nudges: read.nudges,
+                nudges: read.untold(),
                 by: "rule",
                 ..failed()
-            };
+            }
+            .unless_repeated(&read.chain);
         }
         // The helper runs only when a slot is free, within the time the hold leaves it.
         if !self.gate.wait_to_run(*slot, self.host.wait_for_slot()) {
             log::info!("the stop judge was busy too long for chat {}", h.chat_id);
-            return Decided {
-                nudges: read.nudges,
-                ..failed()
-            };
+            return failed();
         }
         *slot = Slot::Running;
         let mut job = json!({
@@ -384,8 +394,8 @@ impl StopGate {
                 "usedPct": read.used_pct,
                 "band": read.band,
                 "localWorking": read.local_working,
-                "nudges": read.nudges,
-                "lastNudgeQuestion": read.last_nudge_question,
+                "nudges": read.chain.nudges,
+                "lastNudgeQuestion": read.chain.last_question,
                 "childrenBusy": read.children_busy,
             },
             "policy": h.settings.policy_text(),
@@ -419,10 +429,7 @@ impl StopGate {
             if !self.host.shutting_down() && self.gate.lock().note_failure(helm_core::now_ms()) {
                 log::warn!("the stop judge paused itself after repeated failures");
             }
-            return Decided {
-                nudges: read.nudges,
-                ..failed()
-            };
+            return failed();
         };
         let call = match stoproute::route(&answer, &facts) {
             Route::Continue(n) => Call::Continue(n),
@@ -436,14 +443,15 @@ impl StopGate {
         Decided {
             call,
             answer: Some(answer),
-            nudges: read.nudges,
+            nudges: read.untold(),
             by: "claude",
             ..failed()
         }
+        .unless_repeated(&read.chain)
     }
 
     fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
-        let (nudges, last_nudge_question) = self.db.write(|tx| store::chain(tx, chat_id, now))?;
+        let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
         let used = self.usage.as_ref().and_then(|u| u.used_pct(now));
         self.db.snapshot(|tx| {
             let title: String =
@@ -480,8 +488,7 @@ impl StopGate {
                 usage,
                 local_working: local_working(tx)?,
                 children_busy: children_busy(tx, chat_id)?,
-                nudges,
-                last_nudge_question,
+                chain,
                 bar,
             })
         })
@@ -541,6 +548,7 @@ impl StopGate {
                 line,
                 question: asked,
             } => {
+                let raised = stop_key(&asked, &line).to_owned();
                 let line = scrubbed(&line, 300);
                 let shown = match d.nudges {
                     0 => line.clone(),
@@ -556,7 +564,9 @@ impl StopGate {
                 rec.reason = Some(line.clone());
                 rec.confidence = confidence;
                 if applied {
-                    let _ = self.db.write(|tx| store::end_chain(tx, chat));
+                    let _ = self
+                        .db
+                        .write(|tx| store::note_stop(tx, chat, class_word(kind), &raised, now));
                     self.flag(
                         chat,
                         &Some(scrubbed(&asked, 300))
@@ -592,8 +602,9 @@ impl StopGate {
                 rec.pass_reason = Some(d.pass_reason.unwrap_or("done"));
                 rec.reason = Some(scrubbed(&reason, 240)).filter(|r| !r.is_empty());
                 rec.confidence = confidence;
-                if applied {
-                    let _ = self.db.write(|tx| store::end_chain(tx, chat));
+                // A chat let stop without a look at its work has not finished it.
+                if applied && d.pass_reason.is_none() {
+                    let _ = self.db.write(|tx| store::note_done(tx, chat, now));
                 }
                 applied
             }
@@ -721,6 +732,7 @@ struct Decided {
     pass_reason: Option<&'static str>,
     /// `claude` after a model's answer, `rule` for the host's own table.
     by: &'static str,
+    /// Nudges the user has not been told about yet.
     nudges: i64,
 }
 
@@ -733,6 +745,46 @@ impl Decided {
             by: "rule",
             nudges: 0,
         }
+    }
+
+    /// Let the chat stop, saying nothing: no nudge, no stop row, no flag.
+    fn quiet(why: &'static str) -> Self {
+        Self {
+            call: Call::Done,
+            pass_reason: Some(why),
+            ..Self::failed()
+        }
+    }
+
+    /// A stop the user was already told about is not told again: the chat woke by itself and
+    /// ended on the same question, and the user has not written since.
+    fn unless_repeated(self, chain: &store::Chain) -> Self {
+        match &self.call {
+            Call::Stop {
+                kind,
+                line,
+                question,
+            } if class_word(*kind) == chain.stop_class
+                && stoproute::same_question(stop_key(question, line), &chain.stop_question) =>
+            {
+                Self {
+                    call: Call::Done,
+                    pass_reason: Some("asked_before"),
+                    nudges: 0,
+                    ..self
+                }
+            }
+            _ => self,
+        }
+    }
+}
+
+/// What a stop is recognised by when it comes back: its question, or its line when it has none.
+fn stop_key<'a>(question: &'a str, line: &'a str) -> &'a str {
+    if question.trim().is_empty() {
+        line
+    } else {
+        question
     }
 }
 
@@ -771,19 +823,23 @@ struct Read {
     usage: Usage,
     local_working: i64,
     children_busy: i64,
-    nudges: i64,
-    last_nudge_question: String,
+    chain: store::Chain,
     bar: f64,
 }
 
 impl Read {
+    /// Nudges the user has not been told about yet.
+    fn untold(&self) -> i64 {
+        (self.chain.nudges - self.chain.told).max(0)
+    }
+
     fn facts(&self) -> Facts<'_> {
         Facts {
             bar: self.bar,
             usage: self.usage,
             local_working: self.local_working,
-            nudges: self.nudges,
-            last_nudge_question: &self.last_nudge_question,
+            nudges: self.chain.nudges,
+            last_nudge_question: &self.chain.last_question,
             last: &self.last,
         }
     }

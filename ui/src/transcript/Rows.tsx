@@ -28,7 +28,7 @@ import { useRowMenu } from '../spanish/RowContextMenu.tsx';
 import { SpanishBody } from '../spanish/SpanishBody.tsx';
 import { stopCheckLine, stopClass, stopKindLabel } from '../gatekeeper/model.ts';
 import { usePacedText, useThinkingPreview } from './usePaced.ts';
-import { foldLabel, type RowFlags } from './workBlocks.ts';
+import { foldLabel, nudgeText, type RowFlags } from './workBlocks.ts';
 
 export interface RowContext {
   canStopTool: (row: MessageRow) => boolean;
@@ -535,6 +535,44 @@ export function ProgressLine({ text, pinned }: { text: string; pinned?: boolean 
   return (
     <div className={`row row-progress${pinned ? ' pinned' : ''}`} data-testid="progress-line" data-pinned={pinned ? 'true' : undefined}>
       <span className="progress-text">{text}</span>
+    </div>
+  );
+}
+
+/**
+ * Helm's nudges to carry on, as one quiet line where they fired: the start of the newest one, and
+ * how many share the line. A click opens the full text of each.
+ */
+export function NudgeLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
+  const first = rows[0]!;
+  const newest = rows[rows.length - 1]!;
+  const [local, setLocal] = useState(false);
+  // Kept under the first nudge, so the line stays open when another one joins it.
+  const open = ctx.openCards ? ctx.openCards.has(first.id) : local;
+  const toggle = () => (ctx.setCardOpen ? ctx.setCardOpen(first.id, !open) : setLocal(!local));
+  return (
+    <div className="row row-nudge" data-testid="transcript-row" data-status={newest.status} data-role="user" data-row-id={first.id}>
+      <div className={`nudge-line${open ? ' open' : ''}`} data-testid="note-card" data-variant="nudge-line" data-kind="app" data-count={rows.length}>
+        <button type="button" className="nudge-line-head" data-testid="note-card-toggle" onClick={toggle} aria-expanded={open} title={open ? 'Hide the full message' : 'Show the full message'}>
+          <Glyph name="chevron" size={11} className="nudge-line-chevron" />
+          <span className="nudge-line-text">Helm: {nudgeText(newest)}</span>
+          {rows.length > 1 && (
+            <span className="nudge-line-count" title={`Helm sent ${rows.length} of these in a row`}>
+              ×{rows.length}
+            </span>
+          )}
+        </button>
+        {open && (
+          <div className="nudge-line-body" data-testid="note-card-body">
+            {rows.map((r) => (
+              <div key={r.id} className="nudge-line-message" title={messageTimeLabel(r.timestamp, Date.now())}>
+                <Markdown text={nudgeText(r)} onLink={(t) => ctx.onLink(t, r.chatId)} />
+              </div>
+            ))}
+            <div className="note-card-note muted">Helm wrote this for the agent, not the user, and it is not approval.</div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

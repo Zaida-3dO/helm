@@ -8,7 +8,7 @@ import type { ChatState, MessageRow, SessionMark, Submission, ThreadState } from
 import { claudeHold, holdLine, waitReason, type Reader } from '../composer/inFlight.ts';
 import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
-import { FoldRow, NotesTile, ProgressLine, Row, type RowContext } from './Rows.tsx';
+import { FoldRow, NotesTile, NudgeLine, ProgressLine, Row, type RowContext } from './Rows.tsx';
 import { VirtualList } from './VirtualList.tsx';
 import { skillsByReply, turnTimes } from './rowMeta.ts';
 import { estimateItem, layout, opensTurn, revealKey, type Item } from './workBlocks.ts';
@@ -61,12 +61,12 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
   );
   const local = ctx.localModel === true;
   const items = useMemo(() => layout(rows, live, expanded, dividers, !hasOlder, local), [rows, live, expanded, dividers, hasOlder, local]);
-  // A row inside a subagent group is found under the group's key.
+  // A row inside a subagent group, or on a shared nudge line, is found under that item's key.
   const byKey = useMemo(() => {
     const m = new Map<string, Item>();
     for (const i of items) {
       m.set(itemKey(i), i);
-      if (i.kind === 'agents') i.rows.forEach((r) => m.set(`r:${r.id}`, i));
+      if (i.kind === 'agents' || i.kind === 'nudges') i.rows.forEach((r) => m.set(`r:${r.id}`, i));
       if (i.kind === 'progress') m.set(`r:${i.row.id}`, i);
     }
     return m;
@@ -166,6 +166,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         if (item.kind === 'divider') return <SessionDivider title={item.title} rolledOverAt={item.rolledOverAt} />;
         if (item.kind === 'agents') return <AgentGroup rows={item.rows} flags={item.flags} ctx={ctx} />;
         if (item.kind === 'progress') return <ProgressLine text={item.text} pinned={item.pinned} />;
+        if (item.kind === 'nudges') return <NudgeLine rows={item.rows} ctx={ctx} />;
         if (item.kind === 'notes') return <NotesTile rows={item.rows} />;
         return (
           <FoldRow

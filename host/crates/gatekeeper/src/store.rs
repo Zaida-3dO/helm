@@ -77,12 +77,19 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          );
          {}
          -- Where a chat's run of automatic nudges stands: how many were sent, and the last
-         -- question one answered. It ends with the run, or when the user writes in the chat.
+         -- question one answered. It ends when the user writes in the chat; a stop or a finished
+         -- run keeps it, so a chat its own jobs keep waking does not get a new allowance each time.
          CREATE TABLE IF NOT EXISTS gate_stop_chains (
              chat_id        TEXT NOT NULL PRIMARY KEY,
              started_at     INTEGER NOT NULL,
              nudges         INTEGER NOT NULL DEFAULT 0,
-             last_question  TEXT NOT NULL DEFAULT ''
+             last_question  TEXT NOT NULL DEFAULT '',
+             -- How many of the nudges the user has been told about, when the chat last finished
+             -- its work, and the class and question of the last stop put in front of the user.
+             told           INTEGER NOT NULL DEFAULT 0,
+             done_at        INTEGER,
+             stop_class     TEXT NOT NULL DEFAULT '',
+             stop_question  TEXT NOT NULL DEFAULT ''
          );
          -- A board's own working mode; no row means the app's.
          CREATE TABLE IF NOT EXISTS board_working_modes (
@@ -112,6 +119,7 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         asks_ddl("gate_asks")
     ))?;
     add_late_columns(tx)?;
+    add_columns(tx, "gate_stop_chains", CHAIN_COLUMNS)?;
     tx.execute_batch(ASK_INDEXES)?;
     Ok(())
 }
@@ -120,18 +128,35 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// added. Each is added only when it is missing.
 const LATE_COLUMNS: &[(&str, &str)] = &[("stop_class", "TEXT"), ("answer_note", "TEXT")];
 
+/// The same for `gate_stop_chains`: a count kept past a stop or a finished run came later.
+const CHAIN_COLUMNS: &[(&str, &str)] = &[
+    ("told", "INTEGER NOT NULL DEFAULT 0"),
+    ("done_at", "INTEGER"),
+    ("stop_class", "TEXT NOT NULL DEFAULT ''"),
+    ("stop_question", "TEXT NOT NULL DEFAULT ''"),
+];
+
 /// Add every column of [`LATE_COLUMNS`] the table does not have yet. This matters for the
 /// rebuild in [`allow_stop_channel`]: it copies [`ASK_COLUMNS`], so a column must exist
 /// before the copy.
 fn add_late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    for (name, ty) in LATE_COLUMNS {
+    add_columns(tx, "gate_asks", LATE_COLUMNS)
+}
+
+/// Add the columns `table` does not have yet.
+fn add_columns(
+    tx: &Transaction<'_>,
+    table: &str,
+    columns: &[(&str, &str)],
+) -> rusqlite::Result<()> {
+    for (name, ty) in columns {
         let has: bool = tx.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('gate_asks') WHERE name = ?1",
-            [name],
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            [table, name],
             |r| r.get::<_, i64>(0).map(|n| n > 0),
         )?;
         if !has {
-            tx.execute(&format!("ALTER TABLE gate_asks ADD COLUMN {name} {ty}"), [])?;
+            tx.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {ty}"), [])?;
         }
     }
     Ok(())
@@ -476,45 +501,78 @@ pub fn pass_stop(
 }
 
 /// The kinds of message that are the user's own side of a conversation: they end a run of
-/// nudges. Notes Helm or another chat sent do not.
+/// nudges. Notes from Helm never do.
 const USER_SIDE: &str =
     "'typed', 'answer', 'remote', 'telegram', 'voice', 'speaker', 'action', 'page', 'notification'";
+
+/// New work handed to the chat by something other than the user: once the chat has finished what
+/// it had, it starts a new run.
+const HANDED_WORK: &str = "'other_chat', 'schedule'";
 
 /// A run of nudges older than this starts again.
 pub const CHAIN_MAX_AGE_MS: i64 = 6 * 3_600_000;
 
-/// Where the chat's current run of nudges stands: how many were sent and the last question
-/// one answered. A run ends when the user writes in the chat after it started, or after six
-/// hours; either way it reads as not started.
-pub fn chain(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<(i64, String)> {
-    let row: Option<(i64, i64, String)> = tx
+/// Where a chat's run of nudges stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Chain {
+    /// Nudges sent in the run.
+    pub nudges: i64,
+    /// The question the last one answered.
+    pub last_question: String,
+    /// How many of the nudges the user has already been told about.
+    pub told: i64,
+    /// The class and question of the last stop put in front of the user.
+    pub stop_class: String,
+    pub stop_question: String,
+}
+
+/// Where the chat's current run of nudges stands. A run ends when the user writes in the chat
+/// after it started, when another chat or a schedule hands it work after it finished, or after
+/// six hours; then it reads as not started. Stopping or finishing alone does not end it.
+pub fn chain(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<Chain> {
+    let row: Option<(i64, Option<i64>, Chain)> = tx
         .query_row(
-            "SELECT started_at, nudges, last_question FROM gate_stop_chains WHERE chat_id = ?1",
+            "SELECT started_at, done_at, nudges, last_question, told, stop_class, stop_question
+             FROM gate_stop_chains WHERE chat_id = ?1",
             [chat_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    Chain {
+                        nudges: r.get(2)?,
+                        last_question: r.get(3)?,
+                        told: r.get(4)?,
+                        stop_class: r.get(5)?,
+                        stop_question: r.get(6)?,
+                    },
+                ))
+            },
         )
         .optional()?;
-    let Some((started, nudges, last)) = row else {
-        return Ok((0, String::new()));
+    let Some((started, done, chain)) = row else {
+        return Ok(Chain::default());
     };
-    let spoke: bool = tx.query_row(
+    let fresh: bool = tx.query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM submissions s
                             JOIN submission_meta m ON m.submission_id = s.id
-                            WHERE s.chat_id = ?1 AND s.created_at > ?2
-                              AND m.origin IN ({USER_SIDE}))"
+                            WHERE s.chat_id = ?1
+                              AND ((s.created_at > ?2 AND m.origin IN ({USER_SIDE}))
+                                OR (s.created_at > ?3 AND m.origin IN ({HANDED_WORK}))))"
         ),
-        params![chat_id, started],
+        // With no finished run the second bound is NULL, which nothing is later than.
+        params![chat_id, started, done],
         |r| r.get(0),
     )?;
-    if spoke || now - started > CHAIN_MAX_AGE_MS {
+    if fresh || now - started > CHAIN_MAX_AGE_MS {
         end_chain(tx, chat_id)?;
-        return Ok((0, String::new()));
+        return Ok(Chain::default());
     }
-    Ok((nudges, last))
+    Ok(chain)
 }
 
-/// Count one more nudge, remembering the question it answered.
+/// Count one more nudge, remembering the question it answered. The chat is busy again.
 pub fn add_nudge(
     tx: &Transaction<'_>,
     chat_id: &str,
@@ -524,8 +582,38 @@ pub fn add_nudge(
     tx.execute(
         "INSERT INTO gate_stop_chains (chat_id, started_at, nudges, last_question)
          VALUES (?1, ?2, 1, ?3)
-         ON CONFLICT(chat_id) DO UPDATE SET nudges = nudges + 1, last_question = ?3",
+         ON CONFLICT(chat_id) DO UPDATE
+             SET nudges = nudges + 1, last_question = ?3, done_at = NULL",
         params![chat_id, now, question],
+    )?;
+    Ok(())
+}
+
+/// A stop was put in front of the user, with the count of nudges so far. The count goes on: only
+/// the user, or time, starts a new one.
+pub fn note_stop(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    class: &str,
+    question: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO gate_stop_chains (chat_id, started_at, stop_class, stop_question)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(chat_id) DO UPDATE
+             SET told = nudges, done_at = NULL, stop_class = ?3, stop_question = ?4",
+        params![chat_id, now, class, question],
+    )?;
+    Ok(())
+}
+
+/// The chat finished its work, and the user was told how many nudges it took. Work handed over
+/// from now on starts a new count.
+pub fn note_done(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE gate_stop_chains SET told = nudges, done_at = ?2 WHERE chat_id = ?1",
+        params![chat_id, now],
     )?;
     Ok(())
 }
@@ -977,13 +1065,15 @@ mod tests {
         );
 
         // The count of nudges in a run: it grows, the user writing ends it, Helm's own notes
-        // do not, and a run left for hours starts again.
+        // do not, and a run left for hours starts again. Stopping keeps it; so does finishing,
+        // until another chat or a schedule hands over more work.
         let add = |q: &str, at: i64| db.write(|tx| add_nudge(tx, &chat, q, at)).unwrap();
         let state = |at: i64| db.write(|tx| chain(tx, &chat, at)).unwrap();
-        assert_eq!(state(T0), (0, String::new()));
+        assert_eq!(state(T0), Chain::default());
         add("one", T0);
         add("two", T0 + 1);
-        assert_eq!(state(T0 + 2), (2, "two".into()));
+        let s = state(T0 + 2);
+        assert_eq!((s.nudges, s.last_question.as_str(), s.told), (2, "two", 0));
         let says = |id: &str, origin: &str, at: i64| {
             db.write(|tx| {
                 tx.execute(
@@ -1002,27 +1092,52 @@ mod tests {
         says("note-b", "other_chat", T0 + 6);
         says("note-c", "typed", T0 - 5);
         assert_eq!(
-            state(T0 + 7).0,
+            state(T0 + 7).nudges,
             2,
             "notes, and words from before the run, never end it"
         );
         says("note-d", "telegram", T0 + 8);
         assert_eq!(
             state(T0 + 9),
-            (0, String::new()),
+            Chain::default(),
             "the user writing ends the run"
         );
+        let stop = |at: i64| db.write(|tx| note_stop(tx, &chat, "asked", "Go?", at));
+        let done = |at: i64| db.write(|tx| note_done(tx, &chat, at));
         add("three", T0 + 20);
-        assert_eq!(state(T0 + 21).0, 1);
+        stop(T0 + 21).unwrap();
+        says("note-e", "other_chat", T0 + 22);
+        let s = state(T0 + 23);
         assert_eq!(
-            state(T0 + 20 + CHAIN_MAX_AGE_MS + 1).0,
+            (s.nudges, s.told, s.stop_question.as_str()),
+            (1, 1, "Go?"),
+            "a stop keeps the count, whatever another chat sends"
+        );
+        done(T0 + 24).unwrap();
+        says("note-f", "app", T0 + 25);
+        assert_eq!(state(T0 + 26).nudges, 1, "finishing keeps it too");
+        add("four", T0 + 27);
+        says("note-g", "schedule", T0 + 28);
+        let s = state(T0 + 29);
+        assert_eq!((s.nudges, s.told), (2, 1), "nudged again: not finished");
+        done(T0 + 30).unwrap();
+        says("note-h", "schedule", T0 + 31);
+        assert_eq!(
+            state(T0 + 32),
+            Chain::default(),
+            "new work after a finished run starts a new count"
+        );
+        add("five", T0 + 40);
+        assert_eq!(state(T0 + 41).nudges, 1);
+        assert_eq!(
+            state(T0 + 40 + CHAIN_MAX_AGE_MS + 1).nudges,
             0,
             "an old run starts again"
         );
-        add("four", T0 + 30);
-        db.write(|tx| prune(tx, T0 + 30 + CHAIN_MAX_AGE_MS + 1))
+        add("six", T0 + 50);
+        db.write(|tx| prune(tx, T0 + 50 + CHAIN_MAX_AGE_MS + 1))
             .unwrap();
-        assert_eq!(state(T0 + 31).0, 0);
+        assert_eq!(state(T0 + 51).nudges, 0);
     }
 
     #[test]

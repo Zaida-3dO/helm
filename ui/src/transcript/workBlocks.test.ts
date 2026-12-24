@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { estimateItem, foldLabel, formatElapsed, layout, revealKey, type Item } from './workBlocks.ts';
+import { estimateItem, foldLabel, formatElapsed, layout, nudgeText, revealKey, type Item } from './workBlocks.ts';
 import { ESTIMATE } from './virtual.ts';
 import { row } from '../dev/fixtures.ts';
 import { recapLine } from './recapText.ts';
@@ -709,6 +709,24 @@ test('turns without a typed opener, helm notes, replaced progress lines and sett
     },
   ];
   for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), c.atStart ?? true)), c.want, c.name);
+});
+
+test("Helm's nudges are one quiet line each where they fired, and neighbours with nothing visible between them share it", () => {
+  const nudge = (id: number, origin: 'app' | 'other_chat' = 'app') =>
+    row({ id, role: 'user', text: '[Helm · Run to completion] Carry on without asking. Go ahead with: «phase two».', details: { origin, kind: 'nudge' } });
+  const note = (id: number, text: string) => row({ id, role: 'assistant', text });
+  const call = (id: number) => row({ id, role: 'toolResult', toolName: 'Bash' });
+  const user = row({ id: 1, role: 'user', text: 'do it', timestamp: 0 });
+  const cases: { name: string; rows: MessageRow[]; live?: boolean; open?: boolean; want: (string | number)[] }[] = [
+    { name: 'one nudge stands between the two replies, not in the group under them', rows: [user, call(2), note(3, 'Shall I go on?'), nudge(4), call(5), note(6, 'done')], want: [1, 3, 'nudges[4]', 6, 'fold[2,5]'] },
+    { name: 'three in a row are one line, whatever folded work ran between them', rows: [user, note(2, 'Shall I?'), nudge(3), call(4), nudge(5), nudge(6), note(7, 'done')], want: [1, 2, 'nudges[3,5,6]', 7, 'fold[4]'] },
+    { name: 'a reply between two keeps them apart', rows: [user, note(2, 'Shall I?'), nudge(3), note(4, 'And now?'), nudge(5), note(6, 'done')], want: [1, 2, 'nudges[3]', 4, 'nudges[5]', 6] },
+    { name: 'while the agent works on, the work stands under the line', rows: [user, note(2, 'Shall I?'), nudge(3), call(4)], live: true, want: [1, 2, 'nudges[3]', 'fold[4]'] },
+    { name: 'opening the work leaves the line where it was', rows: [user, note(2, 'Shall I?'), nudge(3), call(4)], open: true, want: [1, 2, 'nudges[3]', 'fold[4]', 4] },
+    { name: 'a nudge from another chat is a message like any other', rows: [user, note(2, 'Shall I?'), nudge(3, 'other_chat'), note(4, 'done')], want: [1, 2, 4, 'notes[3]', 'fold[3]'] },
+  ];
+  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(c.open ? [revealKey(user.sourceKey)] : []))), c.want, c.name);
+  assert.equal(nudgeText(nudge(1)), 'Carry on without asking. Go ahead with: «phase two».', 'the line leaves out the marker meant for the agent');
 });
 
 test('the delivered notes a closed group hides get an always-visible summary tile above its header; opened, the cards show and no tile', () => {

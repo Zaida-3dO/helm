@@ -277,6 +277,65 @@ button.danger {
   margin-top: 2px;
 }
 
+/* Helm's nudge to the agent to carry on: one quiet line where it fired, no card and no rule, so it
+ * reads as a mark in the timeline rather than as a message. A click opens the full text. */
+.row-nudge {
+  padding: 2px 0;
+}
+.nudge-line {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.nudge-line-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.nudge-line-head:hover:not(:disabled) {
+  background: none;
+  color: var(--secondary);
+}
+.nudge-line-chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+}
+.nudge-line.open .nudge-line-chevron {
+  transform: rotate(90deg);
+}
+.nudge-line-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nudge-line-count {
+  flex: none;
+  font-weight: 600;
+}
+.nudge-line-body {
+  margin: 4px 0 6px 5px;
+  padding-left: 11px;
+  border-left: 1px solid var(--line);
+  color: var(--secondary);
+}
+.nudge-line-message + .nudge-line-message {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
 /* What a finished app_send_message looks like on the sender's side: who it went to (linked), the
  * kind tag, and the first line of the message. The same left-rule language as the note card reads
  * back at you that you get. */
