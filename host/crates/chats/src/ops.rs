@@ -631,8 +631,12 @@ fn check_still_installed(ctx: &OpCtx, model: Option<&str>) -> Result<(), ApiErro
 }
 
 /// Whether a default model can be used for a new chat: a Claude model always, a local one when its
-/// server is set up and switched on and still lists it.
+/// server is set up and switched on and still lists it. An image model never: a chat that names no
+/// model must not turn into a picture chat.
 fn default_usable(ctx: &OpCtx, model: &str) -> bool {
+    if model.starts_with(crate::local::PICTURE_PREFIX) {
+        return false;
+    }
     if !model.starts_with(crate::local::PREFIX) {
         return true;
     }
@@ -1031,12 +1035,29 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     if let Some(p) = crate::pictures::seam_of(&ctx.services) {
         cat.images = p.catalogue();
     }
-    // The effort a new chat starts with is Settings → Runtime's default.
+    // What a new chat starts with is Settings → Runtime's default for the person asking: the
+    // effort, the model (for the picker's filled star; never a picture model) and the last effort
+    // that person picked for each model.
     if let Some(db) = ctx.services.get::<Database>() {
-        if let Ok((_, effort)) = db
-            .snapshot(|tx| Ok::<_, rusqlite::Error>(crate::runtime_settings::new_chat_defaults(tx)))
-        {
+        let named = a
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned);
+        if let Ok((model, effort, last)) = db.snapshot(|tx| {
+            let who = named.or_else(|| helm_core::prefs::acting_profile(tx));
+            let (model, effort) =
+                crate::runtime_settings::new_chat_defaults_for(tx, who.as_deref());
+            Ok::<_, rusqlite::Error>((
+                model,
+                effort,
+                helm_core::prefs::model_efforts(tx, who.as_deref()),
+            ))
+        }) {
             cat.default_effort = effort;
+            cat.default_model = model.filter(|m| !m.starts_with(crate::local::PICTURE_PREFIX));
+            cat.last_efforts = last;
         }
     }
     to_value(&cat)

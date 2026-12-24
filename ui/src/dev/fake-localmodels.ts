@@ -12,7 +12,7 @@ type Server = Omit<ServerView, 'reachable' | 'note'>;
 
 /** What each made-up server lists, and whether it answers. The "office" one never does. */
 /** `embeddingOnly` marks a model its server says cannot chat. */
-type Shelved = Omit<LocalModelInfo, 'server' | 'kind' | 'reachable' | 'startable' | 'hidden'> & { embeddingOnly?: boolean };
+type Shelved = Omit<LocalModelInfo, 'server' | 'kind' | 'reachable' | 'startable' | 'hidden' | 'bestFor'> & { embeddingOnly?: boolean };
 const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
   strata: {
     answers: true,
@@ -33,6 +33,9 @@ const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
   // A llama.cpp server Helm starts when a chat needs it: down until then, its model offered as startable.
   llama: { answers: false, models: [{ id: 'local/llama/example-30b-q4_k_m', model: 'example-30b-q4_k_m', name: 'Example 30B', contextTokens: 131072, loaded: false }] },
 };
+
+/** The line Helm ships for a model family (only Qwen has one); the picker says "Runs on this PC" for the rest. */
+const defaultBestFor = (model: string): string | undefined => (/^qwen/i.test(model) ? 'Best for coding and long-running tasks' : undefined);
 
 /** A llama.cpp server Helm starts itself: set to, with its program and model file named. */
 const managed = (s: { kind: string; autoStart: boolean; program?: string; modelFile?: string }) => s.kind === 'llamacpp' && s.autoStart && !!s.program && !!s.modelFile;
@@ -69,6 +72,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   /** What each model works well up to (tokens), and which model to suggest when a chat outgrows it; both only as the user set them. */
   const comfort = new Map<string, number>();
   const ceilings = new Map<string, number>();
+  const bestFor = new Map<string, string>();
   const stepUp = new Map<string, string>();
   /** The hide list, and each model's two scripts (none until one is set). */
   let hidden: string[] = [];
@@ -102,9 +106,10 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     modelNames: allRows().map((m) => {
       const shelved = SHELF[m.id.split('/')[1]!]?.models.find((x) => x.id === m.id);
       const by = shelved ? hiddenBy(shelved, m.name) : undefined;
-      return { id: m.id, model: m.model, server: m.server, defaultName: shelved?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}), ...(ceilings.has(m.id) ? { ceilingTokens: ceilings.get(m.id)! } : {}), hidden: by !== undefined, ...(by ? { hiddenBy: by } : {}), beforeScript: scripts.get(m.id)?.before ?? '', afterScript: scripts.get(m.id)?.after ?? '' };
+      return { id: m.id, model: m.model, server: m.server, defaultName: shelved?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}), ...(ceilings.has(m.id) ? { ceilingTokens: ceilings.get(m.id)! } : {}), ...(bestFor.has(m.id) ? { bestFor: bestFor.get(m.id)! } : {}), defaultBestFor: defaultBestFor(m.model) ?? '', hidden: by !== undefined, ...(by ? { hiddenBy: by } : {}), beforeScript: scripts.get(m.id)?.before ?? '', afterScript: scripts.get(m.id)?.after ?? '' };
     }),
     aliasMax: 40,
+    bestForMax: 80,
     hidden,
     sourceModels,
     sourceMax: 4,
@@ -123,6 +128,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
           ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}),
           ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}),
           name: aliases.get(m.id) ?? m.name,
+          bestFor: bestFor.get(m.id) ?? defaultBestFor(m.model) ?? 'Runs on this PC',
           server: s.name,
           kind: s.kind,
           reachable: SHELF[s.id]?.answers === true,
@@ -221,6 +227,16 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
             if (!Number.isInteger(n) || (n !== 0 && (n < 4096 || n > 2000000))) throw new ApiError('refused', 'The largest context a model can hold must be a whole number from 4096 to 2000000 (0 clears it).');
             if (n === 0) ceilings.delete(id);
             else ceilings.set(id, n);
+          }
+          cached = cached.length ? rows() : cached;
+        }
+        if (a.bestFor && typeof a.bestFor === 'object') {
+          for (const [id, text] of Object.entries(a.bestFor as Record<string, unknown>)) {
+            const line = String(text).trim();
+            if (!id.startsWith('local/')) throw new ApiError('refused', 'That is not a local model.');
+            if (line.length > 80) throw new ApiError('refused', 'What a model is best for must be one line of text, up to 80 characters.');
+            if (line) bestFor.set(id, line);
+            else bestFor.delete(id);
           }
           cached = cached.length ? rows() : cached;
         }

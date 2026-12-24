@@ -1651,6 +1651,7 @@ impl Actor {
         let models =
             crate::catalogue::from_get_state(&data).filter(|_| self.launched_local.is_none());
         if let Some(models) = models {
+            crate::catalogue::note_versions(&self.sh.cfg.profile_dir, &data);
             if crate::catalogue::store(&self.sh.cfg.profile_dir, models).is_ok() {
                 self.emit(ChatEvent::Catalogue {
                     harness: Harness::Claude,
@@ -5522,6 +5523,7 @@ impl Actor {
                 let models = crate::catalogue::from_get_state(&data)
                     .filter(|_| self.launched_local.is_none());
                 if let Some(models) = models {
+                    crate::catalogue::note_versions(&self.sh.cfg.profile_dir, &data);
                     if crate::catalogue::store(&self.sh.cfg.profile_dir, models).is_ok() {
                         stored = true;
                         self.emit(ChatEvent::Catalogue {

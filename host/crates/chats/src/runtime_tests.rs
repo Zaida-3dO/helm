@@ -9405,6 +9405,7 @@ impl crate::local::LocalModels for FakeLocal {
             reachable: true,
             startable: false,
             hidden: false,
+            best_for: "Runs on this PC".into(),
         }]
     }
 }
@@ -11762,6 +11763,7 @@ impl crate::pictures::Pictures for FakePictures {
             id: "image/ming".into(),
             name: "Ming-Image 0.2".into(),
             status: crate::types::ImageStatus::Running,
+            best_for: "Makes pictures".into(),
         }]
     }
 

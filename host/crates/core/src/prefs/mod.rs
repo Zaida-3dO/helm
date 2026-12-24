@@ -145,6 +145,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     SELECTED_DEVICE,
     IDE_CONTEXT,
     SHOW_PERMISSION_MENU,
+    MODEL_EFFORTS,
     TITLES_LOCAL_VIA_CLAUDE,
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
@@ -181,6 +182,20 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
 /// `{profileId: {model, effort, responseVerbosity}}`, each field optional. A field a profile has
 /// not set reads from `newChat` and `responseVerbosity`, which stay as the install-wide fallback.
 pub const PROFILE_DEFAULTS: PrefKey = PrefKey::classified("profileDefaults");
+
+/// The last effort each profile picked for each model: `{profileId: {model: effort}}`. A chat
+/// switched to a model, or a model made the default for new chats, starts at its entry. With no
+/// profile yet the entry sits under [`NO_PROFILE`].
+pub const MODEL_EFFORTS: PrefKey = PrefKey::classified("modelEfforts");
+
+/// The key of the install-wide entry in [`MODEL_EFFORTS`], for an install with no profile.
+pub const NO_PROFILE: &str = "default";
+
+/// A chat model that names a picture model; one can never be the default for new chats.
+const PICTURE_MODEL_PREFIX: &str = "image/";
+
+/// The most models one profile keeps a last effort for.
+const MODEL_EFFORTS_EACH: usize = 128;
 
 /// Whether `id` can key a profile's entry: 1 to 64 visible bytes.
 fn usable_profile_id(id: &str) -> bool {
@@ -553,6 +568,14 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         }
         "customColours" => validate_custom_colours(value),
         "profileDefaults" => validate_profile_defaults(value),
+        "newChat" => match value.get("model").and_then(Value::as_str) {
+            Some(m) if m.trim().starts_with(PICTURE_MODEL_PREFIX) => Err(PrefError::Invalid {
+                key: k,
+                why: "a picture model cannot be the default for new chats",
+            }),
+            _ => Ok(()),
+        },
+        "modelEfforts" => validate_model_efforts(value),
         "desktopPet" => validate_desktop_pet(value),
         "keybindings" => validate_keybindings(value),
         _ => Ok(()),
@@ -666,8 +689,11 @@ fn validate_profile_defaults(value: &Value) -> Result<(), PrefError> {
             let ok = match name.as_str() {
                 "model" => {
                     v.is_null()
-                        || v.as_str()
-                            .is_some_and(|m| m.len() <= 200 && !m.chars().any(char::is_control))
+                        || v.as_str().is_some_and(|m| {
+                            m.len() <= 200
+                                && !m.chars().any(char::is_control)
+                                && !m.trim().starts_with(PICTURE_MODEL_PREFIX)
+                        })
                 }
                 "effort" => v.as_str().is_some_and(|e| !e.is_empty() && e.len() <= 16),
                 "responseVerbosity" => matches!(v.as_str(), Some("low" | "medium" | "high")),
@@ -676,6 +702,97 @@ fn validate_profile_defaults(value: &Value) -> Result<(), PrefError> {
             if !ok {
                 return Err(bad(
                     "model is a name or null, effort is a short word, responseVerbosity is low, medium or high",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The last effort `profile` picked for each model, by model id (empty when none).
+pub fn model_efforts(
+    conn: &Connection,
+    profile: Option<&str>,
+) -> std::collections::BTreeMap<String, String> {
+    read(conn, MODEL_EFFORTS.name())
+        .as_ref()
+        .and_then(|all| all.get(profile.unwrap_or(NO_PROFILE)))
+        .and_then(Value::as_object)
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Remember `effort` as the last one `profile` picked for `model`; other models and other
+/// profiles keep theirs. A profile that would hold too many models drops another one.
+pub fn set_model_effort(
+    tx: &Transaction<'_>,
+    profile: Option<&str>,
+    model: &str,
+    effort: &str,
+) -> Result<(), PrefError> {
+    let who = profile.unwrap_or(NO_PROFILE);
+    if !usable_profile_id(who) {
+        return Err(PrefError::Invalid {
+            key: "modelEfforts",
+            why: "profile keys must be 1 to 64 visible bytes",
+        });
+    }
+    let mut all = match read(tx, MODEL_EFFORTS.name()) {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let mut entry = match all.remove(who) {
+        Some(Value::Object(e)) => e,
+        _ => serde_json::Map::new(),
+    };
+    entry.insert(model.to_owned(), Value::String(effort.to_owned()));
+    while entry.len() > MODEL_EFFORTS_EACH {
+        let Some(first) = entry.keys().find(|k| k.as_str() != model).cloned() else {
+            break;
+        };
+        entry.remove(&first);
+    }
+    all.insert(who.to_owned(), Value::Object(entry));
+    set(tx, MODEL_EFFORTS, &Value::Object(all))
+}
+
+/// `modelEfforts`: at most 16 entries keyed by a profile id of 1 to 64 bytes; each holds up to 128
+/// models (a name of at most 200 bytes) with an effort that is a short lowercase word. The host
+/// checks an effort against the catalogue when it saves one.
+fn validate_model_efforts(value: &Value) -> Result<(), PrefError> {
+    let bad = |why: &'static str| PrefError::Invalid {
+        key: "modelEfforts",
+        why,
+    };
+    let Some(map) = value.as_object() else {
+        return Err(bad("must be an object keyed by profile"));
+    };
+    if map.len() > 16 {
+        return Err(bad("has more than 16 entries"));
+    }
+    for (profile, entry) in map {
+        if !usable_profile_id(profile) {
+            return Err(bad("profile keys must be 1 to 64 visible bytes"));
+        }
+        let Some(models) = entry.as_object() else {
+            return Err(bad("each entry must be {model: effort}"));
+        };
+        if models.len() > MODEL_EFFORTS_EACH {
+            return Err(bad("an entry has more than 128 models"));
+        }
+        for (model, effort) in models {
+            let model_ok =
+                !model.is_empty() && model.len() <= 200 && !model.chars().any(char::is_control);
+            let effort_ok = effort.as_str().is_some_and(|e| {
+                !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_lowercase())
+            });
+            if !model_ok || !effort_ok {
+                return Err(bad(
+                    "models are names of at most 200 bytes, efforts are short lowercase words",
                 ));
             }
         }
@@ -935,6 +1052,13 @@ mod tests {
             ("selectedDevice", Value::Null, json!("")),
             ("ideContext", json!(true), json!(1)),
             ("showPermissionMenu", json!(true), json!("yes")),
+            (
+                "modelEfforts",
+                json!({"p-1": {"opus": "high", "local/s/m": "low"}}),
+                json!({"p-1": {"opus": "HIGH"}}),
+            ),
+            ("modelEfforts", json!({"p-1": {}}), json!({"": {}})),
+            ("modelEfforts", json!({}), json!({"p-1": "high"})),
             ("titlesLocalViaClaude", json!(false), json!("no")),
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),

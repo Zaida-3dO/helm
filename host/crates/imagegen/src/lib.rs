@@ -187,6 +187,7 @@ impl ImageGen {
                 id: helm_chats::local::picture_id(&m.id),
                 name: m.name.clone(),
                 status,
+                best_for: m.best_for.clone(),
             })
             .collect()
     }

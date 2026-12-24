@@ -43,4 +43,9 @@ startable: boolean,
  * says it cannot chat (an embedding model). The row stays so a chat already on it, and
  * Settings, still know it.
  */
-hidden: boolean, };
+hidden: boolean, 
+/**
+ * One line saying what the model is best for: the one the user wrote, else its family's, else
+ * a plain fact ("Runs on this PC").
+ */
+bestFor: string, };

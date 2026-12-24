@@ -1666,6 +1666,12 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
                     params![e, now, a.chat_id],
                 )?;
             }
+            crate::runtime_settings::remember_model_effort(
+                tx,
+                &before.profile_id,
+                a.model.as_deref().or(before.model.as_deref()),
+                a.effort.as_deref(),
+            );
             tx.execute(
                 "DELETE FROM restart_continuations WHERE chat_id = ?1",
                 [&a.chat_id],

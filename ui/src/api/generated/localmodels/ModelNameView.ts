@@ -40,6 +40,15 @@ stepUp?: string,
  */
 ceilingTokens?: number, 
 /**
+ * The line the user wrote for what this model is best for; absent means none.
+ */
+bestFor?: string, 
+/**
+ * The line shipped for this model's family; empty when there is none. With neither this nor
+ * `best_for`, the picker shows a plain fact and the card says a line is missing.
+ */
+defaultBestFor: string, 
+/**
  * Kept out of every model picker. It stays listed here.
  */
 hidden: boolean, 

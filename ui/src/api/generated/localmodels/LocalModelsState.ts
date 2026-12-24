@@ -41,6 +41,10 @@ modelNames: Array<ModelNameView>,
  */
 aliasMax: number, 
 /**
+ * The longest a model's "best for" line may be, in characters.
+ */
+bestForMax: number, 
+/**
  * Names kept out of every picker (the hide list), as saved.
  */
 hidden: Array<string>, 

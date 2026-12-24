@@ -14,6 +14,8 @@ export interface SettingsPatch {
   games?: string[];
   /** Model id to the name the user gives it; an empty string clears that model's name. */
   aliases?: Record<string, string>;
+  /** Model id to the line saying what it is best for; an empty string clears it and goes back to the shipped line. */
+  bestFor?: Record<string, string>;
   /** Model id to the chat size it works well up to, in tokens; 0 clears one and falls back to 70% of its window. */
   comfort?: Record<string, number>;
   /** Model id to another local model id suggested when a chat outgrows it; an empty string clears one. */

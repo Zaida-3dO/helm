@@ -23,6 +23,10 @@
   width: 140px;
 }
 
+.imagegen-pane .imagegen-bestfor {
+  width: 220px;
+}
+
 .imagegen-pane .imagegen-number {
   width: 72px;
 }

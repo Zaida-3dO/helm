@@ -141,6 +141,9 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // (`{profileId: {model, effort, responseVerbosity}}`); `newChat` and `responseVerbosity`
     // are what a profile with no entry of its own falls back to.
     ("profileDefaults", Internal),
+    // The last effort each person picked for each model (`{profileId: {model: effort}}`): a chat
+    // switched to that model, or the model made the default, starts at it.
+    ("modelEfforts", DIRECT),
     // The device whose chats New creates and the sidebar toggle shows (a device uid); unset is
     // this device.
     ("selectedDevice", Internal),

@@ -458,6 +458,7 @@ mod tests {
             reachable,
             startable,
             hidden: false,
+            best_for: String::new(),
         }
     }
 

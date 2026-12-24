@@ -6,6 +6,7 @@
 
 use crate::types::{CatalogueSource, Harness, ModelCatalogue, ModelInfo, SkillInfo};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -33,6 +34,7 @@ fn fallback_models() -> Vec<ModelInfo> {
             "Opus (1M context)",
             "Most capable, long context",
         ),
+        ("fable", "Fable", "Anthropic's Fable model"),
         ("sonnet", "Sonnet", "Fast and capable"),
         (
             "sonnet[1m]",
@@ -46,6 +48,8 @@ fn fallback_models() -> Vec<ModelInfo> {
         id: id.into(),
         name: name.into(),
         description: description.into(),
+        best_for: String::new(),
+        resolves_to: String::new(),
     })
     .collect()
 }
@@ -60,7 +64,237 @@ fn catalogue(models: Vec<ModelInfo>, source: CatalogueSource) -> ModelCatalogue 
         local: Vec::new(),
         off_servers: Vec::new(),
         images: Vec::new(),
+        default_model: None,
+        last_efforts: Default::default(),
     }
+}
+
+// ---- Versions and "best for" lines ----
+//
+// The CLI lists models by alias ("opus", "sonnet[1m]") with names that carry no version, so the
+// picker could not say which Opus a row is. Helm keeps a table of each family's current version,
+// and corrects it from what Claude Code reports: a model's description that starts with the
+// family and a version ("Opus 4.5 · ..."), or a full model id ("claude-opus-5-5-...").
+
+/// The model families Helm knows, as the CLI's aliases write them.
+const FAMILIES: [&str; 4] = ["opus", "sonnet", "fable", "haiku"];
+
+/// The current version of each family, until Claude Code reports a newer one.
+const BUILT_IN_VERSIONS: [(&str, &str); 4] = [
+    ("opus", "5.5"),
+    ("sonnet", "5.5"),
+    ("fable", "5.1"),
+    ("haiku", "4.5"),
+];
+
+const VERSIONS_MAX: u64 = 16 * 1024;
+/// The line for the `[1m]` (long context) form of any family.
+const LONG_CONTEXT_BEST_FOR: &str = "Best for very long chats and big codebases";
+const DEFAULT_BEST_FOR: &str = "Whichever model Claude Code picks for you";
+const FALLBACK_BEST_FOR: &str = "A Claude model";
+/// The longest "best for" line, in characters.
+const BEST_FOR_MAX: usize = 80;
+
+fn versions_path(profile_dir: &Path) -> PathBuf {
+    profile_dir.join("catalogue").join("versions.json")
+}
+
+/// What Claude Code last reported for each family, by family alias.
+fn learned_versions(profile_dir: &Path) -> BTreeMap<String, String> {
+    helm_core::privfs::read_capped(&versions_path(profile_dir), VERSIONS_MAX)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// A version as people write it: digits and dots, starting and ending with a digit ("5.5").
+fn is_version(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 8
+        && s.starts_with(|c: char| c.is_ascii_digit())
+        && s.ends_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// The family of a model id: a plain alias (`opus`, `sonnet[1m]`) or a full id naming one
+/// (`claude-opus-5-5-20260101`). `default` and the other aliases name no single family.
+fn family_of(id: &str) -> Option<&'static str> {
+    let id = id.trim().to_ascii_lowercase();
+    let id = id.strip_suffix("[1m]").unwrap_or(&id);
+    id.split('-')
+        .find_map(|t| FAMILIES.iter().find(|f| **f == t).copied())
+}
+
+/// The family and version a full model id names: "claude-opus-5-5-20260101" is opus 5.5, and the
+/// older "claude-3-5-sonnet-20241022" is sonnet 3.5. A date (eight digits) is not a version.
+fn version_from_id(id: &str) -> Option<(&'static str, String)> {
+    let id = id.trim().to_ascii_lowercase();
+    let tokens: Vec<&str> = id.split('-').collect();
+    let at = tokens.iter().position(|t| FAMILIES.contains(t))?;
+    let family = FAMILIES.iter().find(|f| **f == tokens[at]).copied()?;
+    let small = |t: &str| (1..=2).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit());
+    let after: Vec<&str> = tokens[at + 1..]
+        .iter()
+        .copied()
+        .take(2)
+        .take_while(|t| small(t))
+        .collect();
+    let numbers = if after.is_empty() {
+        // The older order puts the version before the family, after "claude".
+        let mut before: Vec<&str> = tokens[..at]
+            .iter()
+            .rev()
+            .copied()
+            .take_while(|t| small(t))
+            .collect();
+        before.reverse();
+        before
+    } else {
+        after
+    };
+    (!numbers.is_empty() && numbers.len() <= 2).then(|| (family, numbers.join(".")))
+}
+
+/// The family and version a description starts with ("Opus 4.5 · Most capable ...").
+fn version_from_description(desc: &str) -> Option<(&'static str, String)> {
+    let mut words = desc.split_whitespace();
+    let first = words.next()?.to_ascii_lowercase();
+    let family = FAMILIES.iter().find(|f| **f == first).copied()?;
+    let version = words.next()?;
+    is_version(version).then(|| (family, version.to_owned()))
+}
+
+/// Remember the versions a `get_state` answer reports (descriptions that start with a family and
+/// a version, and the full id of the model the worker runs), so a model Claude Code moves to a
+/// newer version is named for it from the next picker open. Writes only when something changed.
+pub fn note_versions(profile_dir: &Path, data: &Value) {
+    let mut found: Vec<(&'static str, String)> = data
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|m| m.get("id").and_then(Value::as_str) != Some("default"))
+        .filter_map(|m| version_from_description(m.get("description")?.as_str()?))
+        .collect();
+    if let Some(running) = data.get("model").and_then(Value::as_str) {
+        found.extend(version_from_id(running));
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut known = learned_versions(profile_dir);
+    let before = known.clone();
+    for (family, version) in found {
+        known.insert(family.to_owned(), version);
+    }
+    if known == before {
+        return;
+    }
+    let path = versions_path(profile_dir);
+    if let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec(&known)) {
+        if helm_core::privfs::create_private_dir_all(dir).is_ok() {
+            let _ = helm_core::privfs::write_atomic(&path, &bytes);
+        }
+    }
+}
+
+/// The line shipped for a family: what it is best for, in a few words.
+fn family_best_for(family: &str) -> Option<&'static str> {
+    match family {
+        "opus" => Some("Best for hard problems and long, careful work"),
+        "sonnet" => Some("Best for everyday coding and writing"),
+        "haiku" => Some("Best for quick, simple tasks"),
+        _ => None,
+    }
+}
+
+/// The CLI's own description, cut down to one short line: a leading "Family 1.2 · " is dropped,
+/// and a long one stops at a word.
+fn line_from_description(desc: &str) -> String {
+    let desc = desc.trim();
+    let body = match desc.split_once(" · ") {
+        Some((head, rest)) if version_from_description(head).is_some() => rest,
+        _ => desc,
+    };
+    let mut out = String::new();
+    for word in body.split_whitespace() {
+        let next = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
+        if next > BEST_FOR_MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// The name with its family's version after the first word ("Opus (1M context)" becomes "Opus 5.5
+/// (1M context)"). A name that already holds a number, or does not start with the family, stays.
+fn versioned_name(name: &str, family: &str, version: &str) -> String {
+    if name.chars().any(|c| c.is_ascii_digit()) {
+        return name.to_owned();
+    }
+    match name.split_once(' ') {
+        Some((first, rest)) if first.eq_ignore_ascii_case(family) => {
+            format!("{first} {version} {rest}")
+        }
+        None if name.eq_ignore_ascii_case(family) => format!("{name} {version}"),
+        _ => name.to_owned(),
+    }
+}
+
+/// A model as the picker lists it: its versioned name and a "best for" line (never empty). The
+/// CLI's own list carries neither.
+fn decorate(mut m: ModelInfo, learned: &BTreeMap<String, String>) -> ModelInfo {
+    let long = m.id.trim().to_ascii_lowercase().ends_with("[1m]");
+    let family = family_of(&m.id);
+    if let Some(family) = family {
+        let version = learned.get(family).map(String::as_str).or_else(|| {
+            BUILT_IN_VERSIONS
+                .iter()
+                .find(|(f, _)| *f == family)
+                .map(|(_, v)| *v)
+        });
+        if let Some(version) = version {
+            m.name = versioned_name(&m.name, family, version);
+        }
+    }
+    if m.id == "default" && m.resolves_to.is_empty() {
+        // "Use the default model (currently Sonnet 4.5)".
+        let lower = m.description.to_ascii_lowercase();
+        if let Some((_, after)) = lower.split_once("currently ") {
+            m.resolves_to = after
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .and_then(|w| FAMILIES.iter().find(|f| **f == w))
+                .map(|f| (*f).to_owned())
+                .unwrap_or_default();
+        }
+    }
+    if m.best_for.trim().is_empty() {
+        m.best_for = if m.id == "default" {
+            DEFAULT_BEST_FOR.to_owned()
+        } else if long && family.is_some() {
+            LONG_CONTEXT_BEST_FOR.to_owned()
+        } else if let Some(line) = family.and_then(family_best_for) {
+            line.to_owned()
+        } else {
+            let line = line_from_description(&m.description);
+            if line.is_empty() {
+                FALLBACK_BEST_FOR.to_owned()
+            } else {
+                line
+            }
+        };
+    }
+    m
+}
+
+fn decorated(profile_dir: &Path, models: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    let learned = learned_versions(profile_dir);
+    models.into_iter().map(|m| decorate(m, &learned)).collect()
 }
 
 /// The cached catalogue, or the fallback list.
@@ -70,8 +304,11 @@ pub fn load(profile_dir: &Path) -> ModelCatalogue {
         .and_then(|b| serde_json::from_slice::<Vec<ModelInfo>>(&b).ok())
         .filter(|m| !m.is_empty());
     match cached {
-        Some(models) => catalogue(models, CatalogueSource::Cache),
-        None => catalogue(fallback_models(), CatalogueSource::Fallback),
+        Some(models) => catalogue(decorated(profile_dir, models), CatalogueSource::Cache),
+        None => catalogue(
+            decorated(profile_dir, fallback_models()),
+            CatalogueSource::Fallback,
+        ),
     }
 }
 
@@ -94,6 +331,8 @@ pub fn from_get_state(data: &Value) -> Option<Vec<ModelInfo>> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                best_for: String::new(),
+                resolves_to: String::new(),
                 id,
             })
         })
@@ -107,7 +346,10 @@ pub fn store(profile_dir: &Path, models: Vec<ModelInfo>) -> std::io::Result<Mode
     helm_core::privfs::create_private_dir_all(path.parent().unwrap())?;
     let bytes = serde_json::to_vec(&models).map_err(std::io::Error::other)?;
     helm_core::privfs::write_atomic(&path, &bytes)?;
-    Ok(catalogue(models, CatalogueSource::Cli))
+    Ok(catalogue(
+        decorated(profile_dir, models),
+        CatalogueSource::Cli,
+    ))
 }
 
 // ---- The skills each folder last reported ----
@@ -256,6 +498,34 @@ mod tests {
         assert_eq!(c.default_effort, "xhigh");
         assert_eq!(c.efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert!(c.models.iter().any(|m| m.id == "haiku"));
+        // Every model carries a version in its name (the families Helm knows) and a line saying
+        // what it is best for.
+        let named: Vec<(&str, &str)> = c
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("default", "Default"),
+                ("opus", "Opus 5.5"),
+                ("opus[1m]", "Opus 5.5 (1M context)"),
+                ("fable", "Fable 5.1"),
+                ("sonnet", "Sonnet 5.5"),
+                ("sonnet[1m]", "Sonnet 5.5 (1M context)"),
+                ("haiku", "Haiku 4.5"),
+            ]
+        );
+        assert!(c.models.iter().all(|m| !m.best_for.trim().is_empty()));
+        assert_eq!(
+            c.models[1].best_for,
+            "Best for hard problems and long, careful work"
+        );
+        assert_eq!(
+            c.models[2].best_for,
+            "Best for very long chats and big codebases"
+        );
         let models = from_get_state(&json!({"models": [{"id": "claude-x", "name": "X"}]})).unwrap();
         assert_eq!(
             store(dir.path(), models).unwrap().source,
@@ -264,6 +534,86 @@ mod tests {
         let c = load(dir.path());
         assert_eq!(c.source, CatalogueSource::Cache);
         assert_eq!(c.models[0].id, "claude-x");
+        assert_eq!(c.models[0].best_for, "A Claude model");
         assert!(from_get_state(&json!({"models": []})).is_none());
+    }
+
+    #[test]
+    fn versions_follow_what_claude_code_reports() {
+        // Ids and descriptions read as a family and a version; a date is not a version.
+        for (id, want) in [
+            ("claude-opus-5-5-20260101", Some(("opus", "5.5"))),
+            ("claude-sonnet-5-20260101", Some(("sonnet", "5"))),
+            ("claude-3-5-sonnet-20241022", Some(("sonnet", "3.5"))),
+            ("claude-fable-5-1", Some(("fable", "5.1"))),
+            ("opus", None),
+            ("claude-x", None),
+        ] {
+            assert_eq!(
+                version_from_id(id).map(|(f, v)| (f, v)),
+                want.map(|(f, v)| (f, v.to_owned())),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            version_from_description("Opus 4.7 · Most capable"),
+            Some(("opus", "4.7".to_owned()))
+        );
+        assert_eq!(version_from_description("Opus is the most capable"), None);
+        assert_eq!(family_of("sonnet[1m]"), Some("sonnet"));
+        assert_eq!(family_of("default"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        // A newer Opus and Haiku in the CLI's own descriptions rename the rows; the default row's
+        // sentence only says what it resolves to, and a family it does not mention keeps the table.
+        note_versions(
+            dir.path(),
+            &json!({
+                "model": "claude-sonnet-5-6-20270101",
+                "models": [
+                    {"id": "default", "name": "Default", "description": "Use the default model (currently Sonnet 5.6)"},
+                    {"id": "opus", "name": "Opus", "description": "Opus 6 · Most capable for complex work"},
+                    {"id": "haiku", "name": "Haiku", "description": "Fast and light"},
+                ]
+            }),
+        );
+        let c = load(dir.path());
+        let named: Vec<(&str, &str)> = c
+            .models
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect();
+        assert!(named.contains(&("opus", "Opus 6")), "{named:?}");
+        assert!(named.contains(&("sonnet", "Sonnet 5.6")), "{named:?}");
+        assert!(named.contains(&("haiku", "Haiku 4.5")), "{named:?}");
+        // A name that already holds a number is the CLI's own and stays as it is.
+        let d = decorate(
+            ModelInfo {
+                id: "opus".into(),
+                name: "Opus 4.1".into(),
+                description: String::new(),
+                best_for: String::new(),
+                resolves_to: String::new(),
+            },
+            &BTreeMap::new(),
+        );
+        assert_eq!(d.name, "Opus 4.1");
+        // The default row says which family it resolves to, from its own description.
+        let models = from_get_state(&json!({"models": [
+            {"id": "default", "name": "Default", "description": "Use the default model (currently Sonnet 5.6)"},
+            {"id": "fable", "name": "Fable", "description": "Fable 5.1 · Great for steady, careful work across long tasks and many files at once, in one go"},
+        ]}))
+        .unwrap();
+        let c = store(dir.path(), models).unwrap();
+        assert_eq!(c.models[0].resolves_to, "sonnet");
+        assert_eq!(
+            c.models[0].best_for,
+            "Whichever model Claude Code picks for you"
+        );
+        // The CLI's description is the line for a family Helm ships none for: cut to a short line.
+        assert_eq!(
+            c.models[1].best_for,
+            "Great for steady, careful work across long tasks and many files at once, in one"
+        );
     }
 }

@@ -465,6 +465,9 @@ export function LocalModelsPane() {
           What each model is called in the model picker and on a chat's chip. The grey text is the name Helm makes from the model's own; type a name of your own to replace it, or clear the field to go back. The list is what the servers last said: use Check servers to refresh it.
         </p>
         <p className="lm-help">
+          The line under a model in the model picker says what it is best for. Helm ships one for the models it knows; for any other the picker shows "Runs on this PC" until you write one here.
+        </p>
+        <p className="lm-help">
           The largest context a model can hold is what a chat moving to it is held to: a chat already bigger is offered a roll over instead. Until you set it, Helm takes what the server says (the model's training maximum, or the window it runs with when that is larger). Set it for a model stretched past its native length, whose server reports less than it can hold.
         </p>
         {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
@@ -479,6 +482,16 @@ export function LocalModelsPane() {
               maxLength={s?.aliasMax}
               disabled={!s || busy}
               onSave={(v) => void saveSettings({ aliases: { [m.id]: v } })}
+            />
+            <TextRow
+              testId={`localmodels-bestfor-${m.id}`}
+              title={`What ${m.model} is best for`}
+              description={m.bestFor || m.defaultBestFor ? `${m.server}: the line under it in the model picker.` : `${m.server}: no line yet, so the picker says "Runs on this PC". Write one.`}
+              placeholder={m.defaultBestFor || 'Runs on this PC'}
+              value={m.bestFor ?? ''}
+              maxLength={s?.bestForMax}
+              disabled={!s || busy}
+              onSave={(v) => void saveSettings({ bestFor: { [m.id]: v } })}
             />
             <ComfortRow
               testId={`localmodels-ceiling-${m.id}`}

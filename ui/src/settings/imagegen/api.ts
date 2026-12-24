@@ -6,6 +6,8 @@ import type { Api } from '../../api/client.ts';
 export interface ImageModel {
   id: string;
   name: string;
+  /** One line saying what the model is best for: the picker's subtitle. Every model needs one. */
+  bestFor: string;
   /** The path of a ComfyUI API workflow; empty for the built-in model. */
   workflow: string;
   steps?: number;

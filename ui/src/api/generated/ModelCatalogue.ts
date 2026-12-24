@@ -22,4 +22,14 @@ offServers: Array<OffServer>,
  * switched off the models are still listed, each with the status `off`, so the picker can
  * say why the row cannot be chosen.
  */
-images: Array<ImageModelInfo>, };
+images: Array<ImageModelInfo>, 
+/**
+ * The model new chats open on for the person asking (a Claude alias or a local model's id);
+ * `null` is Claude Code's own default. The picker fills that row's star. Never a picture model.
+ */
+defaultModel: string | null, 
+/**
+ * The last effort picked for each model by the person asking, by model id: switching a chat to
+ * a model, or making it the default, starts at its entry.
+ */
+lastEfforts: { [key in string]?: string }, };

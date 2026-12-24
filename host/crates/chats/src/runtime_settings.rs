@@ -142,6 +142,26 @@ pub fn start_in_default_mode(db: &Database, chat_id: &str) {
     }
 }
 
+/// Remembers an effort picked in a chat as the last one its owner chose for the chat's model, so
+/// the picker offers it again when that model is chosen or made the default. No pick, a picture
+/// model or a failed write changes nothing: the model change itself never depends on it.
+pub fn remember_model_effort(
+    tx: &rusqlite::Transaction<'_>,
+    profile: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) {
+    let Some(effort) = effort.filter(|e| catalogue::is_effort(e)) else {
+        return;
+    };
+    let model = model.unwrap_or("default");
+    if model.starts_with(crate::local::PICTURE_PREFIX) {
+        return;
+    }
+    let profile = Some(profile).filter(|p| !p.is_empty());
+    let _ = helm_core::prefs::set_model_effort(tx, profile, model, effort);
+}
+
 /// The reply length new chats start with for one profile: what it has chosen, else the
 /// install-wide default (`low` when unset).
 pub fn verbosity_for(conn: &rusqlite::Connection, profile: Option<&str>) -> String {
@@ -328,6 +348,11 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     if let Some(m) = p.model.as_deref() {
         if m.len() > MAX_MODEL_BYTES || m.chars().any(char::is_control) {
             return Err(ApiError::bad_args("That model name is not valid."));
+        }
+        if m.trim().starts_with(crate::local::PICTURE_PREFIX) {
+            return Err(ApiError::bad_args(
+                "A picture model cannot be the default for new chats: pick a text model.",
+            ));
         }
     }
     if let Some(x) = p.executable.as_deref() {
@@ -624,6 +649,82 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cat["defaultEffort"], "high");
+        // Every Claude model in it says what it is best for, and the default is the saved one.
+        assert_eq!(cat["defaultModel"], Value::Null);
+        assert!(cat["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| !m["bestFor"].as_str().unwrap_or("").is_empty()));
+        // A picture model can never be the default for new chats: a save refuses it, and a stored
+        // one (an older install, or a chat's direct write) starts the chat on Claude's default.
+        let bad = api("runtime_settings_save", json!({"model": "image/ming"}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, "bad_args");
+        h.db.write(|tx| {
+            helm_core::prefs::set_raw(
+                tx,
+                NEW_CHAT,
+                &json!({"harness": "claude", "model": "image/ming", "effort": "high"}),
+            )
+            .map_err(|_| rusqlite::Error::InvalidQuery)
+        })
+        .unwrap();
+        let pic = api("chat_create", json!({"cwd": h.work.to_string_lossy()}))
+            .await
+            .unwrap();
+        assert_eq!(
+            pic["model"],
+            Value::Null,
+            "an image model is never the default"
+        );
+        let cat = api("model_catalogue", json!({"harness": "claude"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            cat["defaultModel"],
+            Value::Null,
+            "and the picker is not told it is"
+        );
+        // The last effort picked for a model is kept for the chat's owner and offered back.
+        let owner = c["profileId"].as_str().unwrap().to_owned();
+        api(
+            "chat_set_model",
+            json!({"chatId": c["id"], "model": "opus", "effort": "medium"}),
+        )
+        .await
+        .unwrap();
+        api(
+            "chat_set_model",
+            json!({"chatId": c["id"], "effort": "max"}),
+        )
+        .await
+        .unwrap();
+        api(
+            "chat_set_model",
+            json!({"chatId": c["id"], "model": "haiku"}),
+        )
+        .await
+        .unwrap();
+        let cat = api(
+            "model_catalogue",
+            json!({"harness": "claude", "profileId": owner}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cat["lastEfforts"],
+            json!({"opus": "max"}),
+            "a later pick for the same model replaces it, and a model switch alone picks nothing"
+        );
+        let cat = api(
+            "model_catalogue",
+            json!({"harness": "claude", "profileId": "someone-else"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(cat["lastEfforts"], json!({}), "efforts are kept per person");
         // Other fields of the preference survive a save.
         h.db.write(|tx| {
             helm_core::prefs::set_raw(

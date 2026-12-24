@@ -59,6 +59,8 @@ pub const MAX_SCRIPTS: usize = 32;
 pub const MAX_SCRIPT: usize = 4_000;
 
 pub const MAX_ALIAS: usize = 40;
+/// The longest "best for" line a model may carry (characters): one short line in the picker.
+pub const MAX_BEST_FOR: usize = 80;
 /// The longest a model id may be, as a key of the names.
 const MAX_MODEL_ID: usize = 300;
 /// How large a chat a model still works well with, as the user states it (tokens). A save cannot
@@ -275,6 +277,10 @@ pub struct LocalSettings {
     /// training maximum and the window its server runs with, as the server last said.
     #[serde(default)]
     pub ceilings: BTreeMap<String, u64>,
+    /// The one line under each model in the picker saying what it is best for, by model id. A
+    /// model with none goes by its family's line (`names::default_best_for`), else a plain one.
+    #[serde(default)]
+    pub best_for: BTreeMap<String, String>,
     /// Names kept out of every model picker: a model's name as its server gives it, its name in
     /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
     #[serde(default)]
@@ -378,6 +384,7 @@ impl Default for LocalSettings {
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
             ceilings: BTreeMap::new(),
+            best_for: BTreeMap::new(),
             hidden: Vec::new(),
             source_models: SourceModels::default(),
             scripts: BTreeMap::new(),
@@ -609,6 +616,11 @@ fn alias_ok(a: &str) -> bool {
 /// window only delays the banner); here it is the outer bound.
 fn comfort_ok(n: u64) -> bool {
     (MIN_COMFORT..=MAX_COMFORT).contains(&n)
+}
+
+/// A "best for" line: one line of text, up to [`MAX_BEST_FOR`] characters.
+fn best_for_ok(a: &str) -> bool {
+    plain_text(a, MAX_BEST_FOR)
 }
 
 /// A largest context in its range.
@@ -954,6 +966,15 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
             .take(MAX_FIT)
             .collect();
     }
+    if let Some(map) = o.get("bestFor").and_then(Value::as_object) {
+        s.best_for = map
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str(), v.as_str()?.trim())))
+            .filter(|(k, v)| alias_key_ok(k) && best_for_ok(v))
+            .take(MAX_ALIASES)
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect();
+    }
     if let Some(map) = o.get("ceilings").and_then(Value::as_object) {
         s.ceilings = map
             .iter()
@@ -1152,6 +1173,9 @@ pub struct Changes {
     /// Model id to the largest context it can hold, in tokens: sets those and leaves the others.
     /// 0 clears one.
     pub ceilings: Option<BTreeMap<String, u64>>,
+    /// Model id to the line saying what it is best for: sets those and leaves the others. Empty
+    /// text clears one.
+    pub best_for: Option<BTreeMap<String, String>>,
     /// Replaces the whole hide list.
     pub hidden: Option<Vec<String>>,
     /// Replaces the whole set of per-source model lists. All five sources are given together; a
@@ -1461,6 +1485,31 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
         if s.comfort.len() > MAX_FIT {
             return Err(format!(
                 "At most {MAX_FIT} models can have a size they work well up to."
+            ));
+        }
+    }
+    if let Some(map) = &changes.best_for {
+        for (id, line) in map {
+            if !alias_key_ok(id) {
+                return Err("That is not a local model.".to_owned());
+            }
+            match line.trim() {
+                "" => {
+                    s.best_for.remove(id);
+                }
+                l if best_for_ok(l) => {
+                    s.best_for.insert(id.clone(), l.to_owned());
+                }
+                _ => {
+                    return Err(format!(
+                        "What a model is best for must be one line of text, up to {MAX_BEST_FOR} characters."
+                    ))
+                }
+            }
+        }
+        if s.best_for.len() > MAX_ALIASES {
+            return Err(format!(
+                "At most {MAX_ALIASES} models can have a line of your own."
             ));
         }
     }

@@ -805,6 +805,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
 
   // Settings → Runtime's stored settings.
   const chatVerbosity = new Map<string, string>();
+  // The last effort picked for each model (the host keeps it per person).
+  const lastEfforts = new Map<string, string>();
   // Settings → Image generation in the fake: the built-in model, and a program so Helm starts ComfyUI.
   const imageGen = {
     enabled: true,
@@ -813,7 +815,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     needGb: 28,
     freeAfter: true,
     defaultModel: 'ming-image',
-    models: [{ id: 'ming-image', name: 'Ming-Image', workflow: '' }] as { id: string; name: string; workflow: string; steps?: number }[],
+    models: [{ id: 'ming-image', name: 'Ming-Image', bestFor: 'Makes pictures from a description', workflow: '' }] as { id: string; name: string; bestFor: string; workflow: string; steps?: number }[],
     program: 'C:\\ComfyUI\\python_embeded\\python.exe',
     args: '-s ComfyUI\\main.py',
   };
@@ -1171,6 +1173,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       const c = find(a.chatId);
       remoteGuard(c);
       c.chat = { ...c.chat, model: (a.model as string) ?? c.chat.model, effort: (a.effort as string) ?? c.chat.effort };
+      if (typeof a.effort === 'string' && c.chat.model && !c.chat.model.startsWith('image/')) lastEfforts.set(c.chat.model, a.effort);
       emitChat(c);
       addRow(c, { role: 'context', text: `Model set to ${c.chat.model} · ${c.chat.effort}`, details: { contextKind: 'modelChange' } });
       return c.chat;
@@ -1209,9 +1212,9 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     model_catalogue: (a) => typeof a.deviceUid === 'string' ? remoteFakeCatalogue(a.deviceUid) : ({
       harness: 'claude',
       models: [
-        { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable' },
-        { id: 'claude-sonnet-5', name: 'Sonnet 5', description: 'Balanced' },
-        { id: 'claude-haiku-5', name: 'Haiku 5', description: 'Fastest' },
+        { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for hard problems and long, careful work', resolvesTo: '' },
+        { id: 'claude-sonnet-5', name: 'Sonnet 5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
+        { id: 'claude-haiku-5', name: 'Haiku 5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
       ],
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       defaultEffort: 'xhigh',
@@ -1220,7 +1223,9 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       local: localModels.catalogue.local(),
       offServers: localModels.catalogue.off(),
       // The image models a new chat can make pictures with: Helm starts ComfyUI for them on use.
-      images: [{ id: 'image/ming-image', name: 'Ming-Image', status: 'startable' }],
+      images: [{ id: 'image/ming-image', name: 'Ming-Image', status: 'startable', bestFor: 'Makes pictures from a description' }],
+      defaultModel: (runtimeSettings.model as string | null) ?? null,
+      lastEfforts: Object.fromEntries(lastEfforts),
     }),
     tool_stop: () => ({ stopped: true }),
     // Settings → Image generation: Ming-Image built in, ComfyUI started by Helm on use.
@@ -1240,6 +1245,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     runtime_settings_get: () => ({ ...runtimeSettings }),
     runtime_settings_save: (a) => {
       const { profileId: _profileId, ...patch } = a;
+      if (typeof patch.model === 'string' && patch.model.startsWith('image/')) throw { code: 'bad_args', message: 'A picture model cannot be the default for new chats: pick a text model.' };
       Object.assign(runtimeSettings, patch, 'model' in patch ? { model: patch.model ? String(patch.model) : null } : {});
       return { ...runtimeSettings };
     },

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, sourceLabel, statusLine, tokenRow, turnOptions } from './model.ts';
+import { DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, replyLength, sourceLabel, statusLine, tokenRow, turnOptions } from './model.ts';
 
 test('a found component shows its version and where it came from; a missing one shows why', () => {
   assert.deepEqual(statusLine({ path: 'C:/node/node.exe', source: 'PATH', version: 'v24.14.0', problem: null }), {
@@ -25,16 +25,24 @@ test("the model picker starts with Claude Code's default and keeps a stored mode
   const opts = modelOptions(
     [
       { id: 'default', name: 'Default' },
-      { id: 'opus', name: 'Opus', description: 'Most capable' },
+      { id: 'opus', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for hard problems and long, careful work' },
       { id: 'opus', name: 'Opus again' },
+      { id: 'haiku', name: 'Haiku 4.5', description: 'Fastest' },
     ],
     'retired-model',
   );
   assert.deepEqual(
     opts.map((o) => o.value),
-    [DEFAULT_MODEL, 'opus', 'retired-model'],
+    [DEFAULT_MODEL, 'opus', 'haiku', 'retired-model'],
   );
-  assert.equal(opts[1]?.subtitle, 'Most capable');
+  assert.equal(opts[1]?.subtitle, 'Best for hard problems and long, careful work', 'the best-for line wins over the description');
+  assert.equal(opts[2]?.subtitle, 'Fastest');
+});
+
+test('the reply length row shows a saved level, else Short', () => {
+  for (const [saved, want] of [['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['loud', 'low'], [null, 'low'], [undefined, 'low']] as const) {
+    assert.equal(replyLength(saved), want, String(saved));
+  }
 });
 
 test('the sub-agent tool-call picker lists the choices in order and keeps an unlisted stored value', () => {

@@ -627,6 +627,12 @@ fn table() -> Vec<Entry> {
             about: "Whether the composer shows the permission-mode menu (Bypass permissions, Asks permission, Accept edits, Plan mode). Off by default: chats then start in the mode set for new chats and stay there.",
         },
         Entry {
+            key: "modelEfforts",
+            kind: Kind::AnyObject,
+            default: || json!({}),
+            about: "The last effort (low, medium, high, xhigh or max) each profile picked for each model, as {profileId: {model: effort}}. Choosing a model in a chat, or making it the default, starts at its entry; the picker keeps it up to date, so change it only when the user asks. Send the whole object.",
+        },
+        Entry {
             key: "newChatPermissionMode",
             kind: Kind::Choice(&["bypassPermissions", "default", "acceptEdits"]),
             default: null,

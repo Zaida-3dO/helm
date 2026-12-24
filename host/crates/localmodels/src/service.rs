@@ -610,6 +610,10 @@ impl LocalService {
                         comfort_tokens: s.comfort.get(&id).copied(),
                         step_up: s.step_up.get(&id).cloned(),
                         ceiling_tokens: s.ceilings.get(&id).copied(),
+                        best_for: s.best_for.get(&id).cloned(),
+                        default_best_for: names::default_best_for(&model)
+                            .unwrap_or_default()
+                            .to_owned(),
                         id,
                         model,
                         server,
@@ -618,6 +622,7 @@ impl LocalService {
                 })
                 .collect(),
             alias_max: settings::MAX_ALIAS as u32,
+            best_for_max: settings::MAX_BEST_FOR as u32,
             hidden: s.hidden.clone(),
             source_models: s.source_models.clone(),
             source_max: settings::MAX_SOURCE_MODELS as u32,
@@ -1449,8 +1454,10 @@ impl LocalService {
                             .or_else(|| defaults.get(&id))
                             .cloned()
                             .unwrap_or_else(|| m.model.clone());
+                        let best_for = best_for_line(st, &id, &m.model);
                         LocalModelInfo {
                             hidden: hidden_by(st, &id, &m.model, &name, m.can_chat).is_some(),
+                            best_for,
                             id: id.clone(),
                             name,
                             model: m.model.clone(),
@@ -2722,6 +2729,17 @@ impl Drop for EndWork<'_> {
     fn drop(&mut self) {
         self.svc.end_work(std::mem::take(&mut self.report));
     }
+}
+
+/// The line under a model in the picker: the one the user wrote, else its family's, else a plain
+/// fact.
+fn best_for_line(st: &LocalSettings, id: &str, model: &str) -> String {
+    st.best_for
+        .get(id)
+        .map(String::as_str)
+        .or_else(|| names::default_best_for(model))
+        .unwrap_or(names::FALLBACK_BEST_FOR)
+        .to_owned()
 }
 
 /// Why a model is kept out of the pickers: it is on the hide list (`list`), or its server says it

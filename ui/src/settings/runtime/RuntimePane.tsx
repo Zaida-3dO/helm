@@ -12,9 +12,11 @@ import {
   DEFAULT_MODEL,
   newChatMode,
   PERMISSION_OPTIONS,
+  replyLength,
   statusLine,
   SUBAGENT_SCOPE_OPTIONS,
   turnOptions,
+  VERBOSITY_OPTIONS,
   repoSummary,
   type Found,
   type RepoRow,
@@ -302,6 +304,17 @@ export function RuntimePane() {
           description="The model, how hard it thinks and how long its replies are for a new chat, for the profile you are in. Change them for one chat from its composer."
         >
           <DefaultModelPicker ops={shell.ops} settings={s} save={saveNow} />
+        </SettingRow>
+        <SettingRow title="Reply length" description="How long a new chat's replies are: Short is the result in a sentence or two, Full is Claude Code's own length. It applies when a chat's agent next starts.">
+          <Picker
+            settings
+            label="Reply length"
+            testId="runtime-reply-length"
+            value={s ? replyLength(s.responseVerbosity) : null}
+            options={VERBOSITY_OPTIONS}
+            disabled={!s}
+            onChange={(v: string) => save({ responseVerbosity: v })}
+          />
         </SettingRow>
       </section>
     </div>

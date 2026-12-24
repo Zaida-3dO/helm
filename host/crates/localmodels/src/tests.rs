@@ -729,9 +729,9 @@ fn the_catalogue_is_asked_for_only_on_request_and_keys_stay_hidden() {
             .map(|m| m.name)
             .collect()
     };
-    assert_eq!(names(&r), ["Qwen 3 8B", "Llama 3"]);
-    assert_eq!(view.alias_max, 40);
-    assert_eq!(view.model_names[0].default_name, "Qwen 3 8B");
+    assert_eq!(names(&r), ["Qwen 3", "Llama 3"]);
+    assert_eq!((view.alias_max, view.best_for_max), (40, 80));
+    assert_eq!(view.model_names[0].default_name, "Qwen 3");
     let alias = |text: &str| Changes {
         aliases: Some([(id.clone(), text.to_owned())].into()),
         ..Default::default()
@@ -763,7 +763,59 @@ lines"
     assert_eq!(names(&r)[0], "My coder");
     let cleared = r.svc().save(&alias("")).unwrap();
     assert_eq!(cleared.model_names[0].alias, None);
-    assert_eq!(names(&r), ["Qwen 3 8B", "Llama 3"]);
+    assert_eq!(names(&r), ["Qwen 3", "Llama 3"]);
+
+    // The line under a model in the picker: the user's own, else its family's, else a plain fact.
+    let lines = |r: &Rig| -> Vec<String> {
+        r.svc()
+            .catalogue(false)
+            .into_iter()
+            .map(|m| m.best_for)
+            .collect()
+    };
+    assert_eq!(
+        lines(&r),
+        ["Best for coding and long-running tasks", "Runs on this PC"]
+    );
+    assert_eq!(
+        (
+            cleared.model_names[0].default_best_for.as_str(),
+            cleared.model_names[1].default_best_for.as_str()
+        ),
+        ("Best for coding and long-running tasks", ""),
+        "a model with no shipped line says so, for the card"
+    );
+    let best_for = |id: &str, text: &str| Changes {
+        best_for: Some([(id.to_owned(), text.to_owned())].into()),
+        ..Default::default()
+    };
+    let llama_id = cleared.model_names[1].id.clone();
+    let saved = r
+        .svc()
+        .save(&best_for(&llama_id, "  Best for chat  "))
+        .unwrap();
+    assert_eq!(
+        saved.model_names[1].best_for.as_deref(),
+        Some("Best for chat")
+    );
+    assert_eq!(
+        lines(&r),
+        ["Best for coding and long-running tasks", "Best for chat"]
+    );
+    for bad in [
+        "x".repeat(81),
+        "two
+lines"
+            .to_owned(),
+    ] {
+        assert!(r.svc().save(&best_for(&llama_id, &bad)).is_err());
+    }
+    assert!(
+        r.svc().save(&best_for("claude-opus", "No")).is_err(),
+        "only a local model gets a line"
+    );
+    r.svc().save(&best_for(&llama_id, "")).unwrap();
+    assert_eq!(lines(&r)[1], "Runs on this PC");
 
     // The key goes to Strata as a bearer token and to nobody else; no result carries it.
     r.svc().set_key("strata", &format!("  {KEY} ")).unwrap();
@@ -1957,13 +2009,13 @@ fn a_models_default_name_drops_what_does_not_tell_it_apart() {
     use crate::names::{default_alias, default_aliases};
     for (raw, want) in [
         ("qwen3.8-flash-next-iq3_s", "Qwen 3.8"),
-        ("qwen3:32b", "Qwen 3 32B"),
-        ("qwen3:8b-instruct-q4_K_M", "Qwen 3 8B"),
+        ("qwen3:32b", "Qwen 3"),
+        ("qwen3:8b-instruct-q4_K_M", "Qwen 3"),
         ("llama3.2:latest", "Llama 3.2"),
         ("hf.co/org/llama:3b", "Llama 3B"),
-        ("llama-3.1-8b-instruct-q8_0.gguf", "Llama 3.1 8B"),
+        ("llama-3.1-8b-instruct-q8_0.gguf", "Llama 3.1"),
         ("gpt-oss-20b", "Gpt 20B"),
-        ("gemma-3-27b-it-q4-k-m", "Gemma 3 27B"),
+        ("gemma-3-27b-it-q4-k-m", "Gemma 3"),
         ("mistral", "Mistral"),
         ("12345", "12345"),
         ("", ""),
@@ -1985,10 +2037,15 @@ fn a_models_default_name_drops_what_does_not_tell_it_apart() {
             "Llama 3"
         ],
     );
+    // The size comes back as the first tell-apart word when it is all that differs.
+    assert_eq!(
+        default_aliases(&["qwen3:8b", "qwen3:32b", "llama3:latest"]),
+        ["Qwen 3 8B", "Qwen 3 32B", "Llama 3"]
+    );
     // The same model on two servers cannot be told apart by its name, and does not loop.
     assert_eq!(
         default_aliases(&["qwen3:8b", "qwen3:8b"]),
-        ["Qwen 3 8B", "Qwen 3 8B"]
+        ["Qwen 3", "Qwen 3"]
     );
 }
 

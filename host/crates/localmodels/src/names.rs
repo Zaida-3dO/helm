@@ -1,6 +1,8 @@
 //! The short name a local model goes by in the picker and on a chat's chip, when the user has not
-//! given it one: the family, the version and the size, without the quantisation, "instruct" or
-//! tags ("qwen3.8-flash-next-iq3_s" reads "Qwen 3.8"). Pure, so a table test covers it.
+//! given it one: the family and the version, without the size, the quantisation, "instruct" or
+//! tags ("qwen3.8-flash-next-iq3_s" reads "Qwen 3.8"). A model with no version keeps its size
+//! ("gpt-oss-20b" reads "Gpt 20B"), and a size comes back as the first tell-apart word when two
+//! models share a family and version. Pure, so a table test covers it.
 
 /// Words that say nothing about which model it is.
 const NOISE: &[&str] = &["instruct", "chat", "latest", "gguf", "it", "text"];
@@ -107,8 +109,13 @@ fn parts(model: &str) -> Parts {
     if !family.is_empty() {
         base.push(capitalised(&family));
     }
-    base.extend(version);
-    base.extend(size);
+    // With a version the name is short ("Qwen 4"); the size only tells two apart.
+    if version.is_some() {
+        base.extend(version);
+        extras.splice(0..0, size);
+    } else {
+        base.extend(size);
+    }
     if base.is_empty() {
         // Nothing to go on: the name as the server gives it.
         return Parts {
@@ -156,3 +163,22 @@ pub fn default_aliases(models: &[&str]) -> Vec<String> {
         }
     }
 }
+
+/// What a model of a well-known family is best for, in a line: the picker's subtitle until the
+/// user writes their own. `None` for a family nothing is shipped for; the picker then shows a
+/// plain fact ("Runs on this PC") and Settings says a line is missing.
+pub fn default_best_for(model: &str) -> Option<&'static str> {
+    let family = parts(model)
+        .base
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match family.as_str() {
+        "qwen" => Some("Best for coding and long-running tasks"),
+        _ => None,
+    }
+}
+
+/// The line a local model shows when nobody wrote one and none is shipped for its family.
+pub const FALLBACK_BEST_FOR: &str = "Runs on this PC";

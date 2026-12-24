@@ -184,38 +184,54 @@ fn settings_rules() {
         (json!({"needGb": -1}), Err("0 to 48")),
         (json!({"freeAfter": "no"}), Err("true or false")),
         (
-            json!({"models": [{"id": "ming", "name": "Ming"}, {"id": "flux-2", "name": "Flux", "workflow": flow, "steps": 30}], "defaultModel": "flux-2"}),
+            json!({"models": [{"id": "ming", "name": "Ming", "bestFor": "Draws things"}, {"id": "flux-2", "name": "Flux", "bestFor": "Draws things", "workflow": flow, "steps": 30}], "defaultModel": "flux-2"}),
             ok(|s| s.default_model == "flux-2" && s.models[1].steps == Some(30)),
         ),
         (
-            json!({"models": [{"id": "Flux", "name": "F", "workflow": flow}]}),
+            json!({"models": [{"id": "Flux", "name": "F", "bestFor": "Draws things", "workflow": flow}]}),
             Err("small letters"),
         ),
         (
-            json!({"models": [{"id": "a", "name": "A", "workflow": flow}, {"id": "a", "name": "B", "workflow": flow}]}),
+            json!({"models": [{"id": "a", "name": "A", "bestFor": "Draws things", "workflow": flow}, {"id": "a", "name": "B", "bestFor": "Draws things", "workflow": flow}]}),
             Err("used twice"),
         ),
         (
-            json!({"models": [{"id": "flux", "name": "Flux", "workflow": ""}]}),
+            json!({"models": [{"id": "flux", "name": "Flux", "bestFor": "Draws things", "workflow": ""}]}),
             Err("Export (API)"),
         ),
         (
-            json!({"models": [{"id": "flux", "name": "Flux", "workflow": txt}]}),
+            json!({"models": [{"id": "flux", "name": "Flux", "bestFor": "Draws things", "workflow": txt}]}),
             Err(".json file"),
         ),
         (
-            json!({"models": [{"id": "ming", "name": "M", "workflow": flow}]}),
+            json!({"models": [{"id": "ming", "name": "M", "bestFor": "Draws things", "workflow": flow}]}),
             Err("takes no workflow file"),
         ),
         (
-            json!({"models": [{"id": "ming", "name": "M\u{202e}"}]}),
+            json!({"models": [{"id": "ming", "name": "M\u{202e}", "bestFor": "Draws things"}]}),
             Err("no hidden ones"),
         ),
         (
-            json!({"models": [{"id": "ming", "name": "M", "steps": 61}]}),
+            json!({"models": [{"id": "ming", "name": "M", "bestFor": "Draws things", "steps": 61}]}),
             Err("1 to 60"),
         ),
         (json!({"models": []}), Err("1 to 8")),
+        (
+            json!({"models": [{"id": "ming", "name": "Ming"}]}),
+            Err("bestFor is one line"),
+        ),
+        (
+            json!({"models": [{"id": "ming", "name": "Ming", "bestFor": "   "}]}),
+            Err("bestFor is one line"),
+        ),
+        (
+            json!({"models": [{"id": "ming", "name": "Ming", "bestFor": "x".repeat(81)}]}),
+            Err("bestFor is one line"),
+        ),
+        (
+            json!({"models": [{"id": "ming", "name": "Ming", "bestFor": " Paints "}]}),
+            ok(|s| s.models[0].best_for == "Paints"),
+        ),
         (json!({"defaultModel": "flux"}), Err("listed model")),
         // The program Helm may start: the llama.cpp server's rule.
         (json!({"program": ""}), ok(|s| s.program.is_empty())),
@@ -289,6 +305,20 @@ fn settings_rules() {
     };
     put_raw("{not json");
     assert_eq!(load(), Settings::default());
+    assert_eq!(
+        load().models[0].best_for,
+        settings::BUILTIN_BEST_FOR,
+        "the built-in model says what it is best for"
+    );
+    // A stored model with no line of its own still loads, with a plain one.
+    put_raw(r#"{"models": [{"id": "old", "name": "Old", "workflow": ""}]}"#);
+    assert_eq!(
+        load().models,
+        [settings::builtin_model()],
+        "a bad record is the default"
+    );
+    put_raw(&json!({"models": [{"id": "old", "name": "Old", "workflow": flow}]}).to_string());
+    assert_eq!(load().models[0].best_for, settings::FALLBACK_BEST_FOR);
     put_raw(
         r#"{"enabled": true, "baseUrl": "http://example.com:1", "needGb": 500, "defaultModel": "gone"}"#,
     );

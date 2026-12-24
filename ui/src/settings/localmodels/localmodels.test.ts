@@ -124,6 +124,13 @@ test('the pane\'s flow against the dev host: opening asks no server, only Check 
   await assert.rejects(ops.saveSettings({ stepUp: { 'local/strata/qwen3.8-coder-iq3_s': 'local/strata/qwen3.8-coder-iq3_s' } }), /itself/);
   const fitOff = await ops.saveSettings({ comfort: { 'local/strata/qwen3.8-coder-iq3_s': 0 }, stepUp: { 'local/strata/qwen3.8-coder-iq3_s': '' }, ceilings: { 'local/strata/qwen3.8-coder-iq3_s': 0 } });
   assert.deepEqual([coder(fitOff)?.comfortTokens, coder(fitOff)?.stepUp, coder(fitOff)?.ceilingTokens], [undefined, undefined, undefined]);
+  // A model's best-for line saves, shows in the picker's rows, and clears back to the shipped one.
+  const lined = await ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': '  Best for review  ' } });
+  assert.equal(coder(lined)?.bestFor, 'Best for review');
+  assert.equal((await ops.refresh()).models.find((m) => m.id === 'local/strata/qwen3.8-coder-iq3_s')?.bestFor, 'Best for review');
+  await assert.rejects(ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': 'x'.repeat(81) } }), /one line/);
+  const unlined = await ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': '' } });
+  assert.deepEqual([coder(unlined)?.bestFor, coder(unlined)?.defaultBestFor], [undefined, 'Best for coding and long-running tasks']);
   assert.equal((await ops.test('strata')).ok, true);
   assert.equal(events.every((e) => (e as { kind: string }).kind === 'local_models'), true);
 });
@@ -216,7 +223,7 @@ test('hiding and scripts: names come off and go on the list by any name the mode
   assert.deepEqual(sourceLabel('opus', claude, named.modelNames), { title: 'Opus 5.5', description: 'Claude' });
   assert.match(sourceLabel('local/gone/x', claude, named.modelNames).description, /Check servers/);
   // What a new chat's chip shows before the host picks: the first entry loaded, else the first that can run.
-  const info = (id: string, p: { loaded?: boolean; reachable?: boolean; startable?: boolean }) => ({ id, name: id, model: id, server: 'S', kind: 'strata' as const, reachable: p.reachable ?? true, startable: p.startable ?? false, hidden: false, ...(p.loaded ? { loaded: true } : {}) });
+  const info = (id: string, p: { loaded?: boolean; reachable?: boolean; startable?: boolean }) => ({ id, name: id, model: id, server: 'S', kind: 'strata' as const, reachable: p.reachable ?? true, startable: p.startable ?? false, hidden: false, bestFor: '', ...(p.loaded ? { loaded: true } : {}) });
   const local = [info('local/s/a', {}), info('local/s/b', { loaded: true }), info('local/s/down', { reachable: false }), info('local/s/later', { reachable: false, startable: true })];
   for (const [entries, want] of [
     [[e('local/s/a'), e('local/s/b', 'xhigh')], e('local/s/b', 'xhigh')],

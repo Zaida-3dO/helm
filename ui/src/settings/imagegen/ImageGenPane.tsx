@@ -42,6 +42,9 @@ export function ImageGenPane() {
   const [argsDraft, setArgsDraft] = useState<string | null>(null);
   const [addName, setAddName] = useState('');
   const [addPath, setAddPath] = useState('');
+  const [addBest, setAddBest] = useState('');
+  /** Each model's best-for line as typed, by model id; a model not here follows the host. */
+  const [bestDrafts, setBestDrafts] = useState<Record<string, string>>({});
   const [tested, setTested] = useState<ImageGenTest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -124,17 +127,26 @@ export function ImageGenPane() {
     const rest = models.filter((x) => x.id !== m.id);
     void save({ models: rest, defaultModel: s?.defaultModel === m.id ? rest[0]?.id : s?.defaultModel });
   };
+  const saveBest = (m: ImageModel) => {
+    const typed = bestDrafts[m.id]?.trim();
+    if (typed === undefined || typed === m.bestFor) return;
+    void save({ models: models.map((x) => (x.id === m.id ? { ...x, bestFor: typed } : x)) }, () =>
+      setBestDrafts((d) => Object.fromEntries(Object.entries(d).filter(([id]) => id !== m.id))),
+    );
+  };
   const addModel = () => {
     const name = addName.trim();
     const workflow = addPath.trim();
-    if (!name || !workflow) return;
+    const bestFor = addBest.trim();
+    if (!name || !workflow || !bestFor) return;
     const id = modelIdFor(
       name,
       models.map((m) => m.id),
     );
-    void save({ models: [...models, { id, name, workflow }] }, () => {
+    void save({ models: [...models, { id, name, bestFor, workflow }] }, () => {
       setAddName('');
       setAddPath('');
+      setAddBest('');
     });
   };
 
@@ -242,6 +254,18 @@ export function ImageGenPane() {
                 <input type="radio" name="imagegen-default" checked={s?.defaultModel === m.id} disabled={busy} onChange={() => void save({ defaultModel: m.id })} />
                 <span>{m.name}</span>
               </label>
+              <TextInput
+                aria-label={`What ${m.name} is best for`}
+                data-testid="imagegen-model-bestfor"
+                className="imagegen-bestfor"
+                maxLength={80}
+                placeholder="What it is best for"
+                value={bestDrafts[m.id] ?? m.bestFor}
+                disabled={busy}
+                onChange={(e) => setBestDrafts((d) => ({ ...d, [m.id]: e.target.value }))}
+                onBlur={() => saveBest(m)}
+                onKeyDown={onEnter(() => saveBest(m))}
+              />
               <span className="imagegen-model-source" title={m.workflow || undefined}>
                 {m.workflow || 'Built-in'}
                 {m.steps ? ` · ${m.steps} steps` : ''}
@@ -262,6 +286,7 @@ export function ImageGenPane() {
       >
         <div className="imagegen-field">
           <TextInput aria-label="Workflow name" data-testid="imagegen-add-name" className="imagegen-name" placeholder="Name" value={addName} onChange={(e) => setAddName(e.target.value)} />
+          <TextInput aria-label="What the workflow is best for" data-testid="imagegen-add-bestfor" className="imagegen-bestfor" maxLength={80} placeholder="What it is best for" value={addBest} onChange={(e) => setAddBest(e.target.value)} />
           <TextInput
             aria-label="Workflow file"
             data-testid="imagegen-add-path"
@@ -272,7 +297,7 @@ export function ImageGenPane() {
             onChange={(e) => setAddPath(e.target.value)}
             onKeyDown={onEnter(addModel)}
           />
-          <Button variant="secondary" data-testid="imagegen-add-button" disabled={busy || !addName.trim() || !addPath.trim()} onClick={addModel}>
+          <Button variant="secondary" data-testid="imagegen-add-button" disabled={busy || !addName.trim() || !addPath.trim() || !addBest.trim()} onClick={addModel}>
             Add
           </Button>
         </div>

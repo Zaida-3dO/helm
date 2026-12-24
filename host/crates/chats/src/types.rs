@@ -1416,8 +1416,17 @@ pub struct TranscriptPage {
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub id: String,
+    /// The model's name with its version ("Opus 5.5").
     pub name: String,
     pub description: String,
+    /// One line saying what the model is best for: the picker's subtitle. Never empty in a
+    /// catalogue the host answers with.
+    #[serde(default)]
+    pub best_for: String,
+    /// For the `default` entry: the alias Claude Code says it currently resolves to (`sonnet`),
+    /// else empty. A chat still on `default` is shown as that model.
+    #[serde(default)]
+    pub resolves_to: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1449,6 +1458,14 @@ pub struct ModelCatalogue {
     /// say why the row cannot be chosen.
     #[serde(default)]
     pub images: Vec<ImageModelInfo>,
+    /// The model new chats open on for the person asking (a Claude alias or a local model's id);
+    /// `null` is Claude Code's own default. The picker fills that row's star. Never a picture model.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// The last effort picked for each model by the person asking, by model id: switching a chat to
+    /// a model, or making it the default, starts at its entry.
+    #[serde(default)]
+    pub last_efforts: std::collections::BTreeMap<String, String>,
 }
 
 /// One image model as the picker lists it.
@@ -1460,6 +1477,9 @@ pub struct ImageModelInfo {
     /// The name Settings > Image generation gives it.
     pub name: String,
     pub status: ImageStatus,
+    /// One line saying what the model is best for, written in Settings > Image generation.
+    #[serde(default)]
+    pub best_for: String,
 }
 
 /// Whether pictures can be made right now, as one word for the picker's row.
@@ -1539,6 +1559,10 @@ pub struct LocalModelInfo {
     /// Settings, still know it.
     #[serde(default)]
     pub hidden: bool,
+    /// One line saying what the model is best for: the one the user wrote, else its family's, else
+    /// a plain fact ("Runs on this PC").
+    #[serde(default)]
+    pub best_for: String,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1963,6 +1987,11 @@ pub struct ModelCatalogueArgs {
     #[serde(default)]
     #[ts(optional)]
     pub device_uid: Option<String>,
+    /// The person (a profile id) whose default model and last efforts to report; without it, the
+    /// person acting now.
+    #[serde(default)]
+    #[ts(optional)]
+    pub profile_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

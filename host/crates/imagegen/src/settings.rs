@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! { enabled, baseUrl, outputFolder, needGb, freeAfter, defaultModel,
-//!   models: [{id, name, workflow, steps?}], program, args }
+//!   models: [{id, name, bestFor, workflow, steps?}], program, args }
 //! ```
 
 use helm_platform::private::PrivateRoots;
@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 /// The id of the built-in Ming-Image model, the only one with no workflow file.
 pub const BUILTIN_ID: &str = "ming";
 pub const BUILTIN_NAME: &str = "Ming-Image 0.2";
+pub const BUILTIN_BEST_FOR: &str = "Makes pictures from a description";
+/// What a stored model with no line of its own reads as; a save must write one.
+pub const FALLBACK_BEST_FOR: &str = "Makes pictures";
 /// Where ComfyUI listens when started with its usual arguments.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8188";
 /// A working guess at what Ming needs in graphics memory: a measurement of the model at full
@@ -25,6 +28,7 @@ pub const MAX_NEED_GB: u32 = 48;
 pub const MAX_MODELS: usize = 8;
 pub const MAX_STEPS: u32 = 60;
 const MAX_NAME: usize = 40;
+const MAX_BEST_FOR: usize = 80;
 const MAX_ID: usize = 32;
 const MAX_PATH: usize = 1_024;
 pub const MAX_ARGS: usize = 1_000;
@@ -47,6 +51,9 @@ const FIELDS: [&str; 9] = [
 pub struct Model {
     pub id: String,
     pub name: String,
+    /// One line saying what the model is best for: the picker's subtitle.
+    #[serde(default)]
+    pub best_for: String,
     /// The workflow file (a ComfyUI API export); empty for the built-in Ming graph.
     pub workflow: String,
     /// The default number of steps; absent leaves the workflow's own count.
@@ -94,6 +101,7 @@ pub fn builtin_model() -> Model {
     Model {
         id: BUILTIN_ID.to_owned(),
         name: BUILTIN_NAME.to_owned(),
+        best_for: BUILTIN_BEST_FOR.to_owned(),
         workflow: String::new(),
         steps: Some(12),
     }
@@ -211,7 +219,7 @@ pub fn lenient(v: &Value) -> Settings {
     if let Some(b) = v["freeAfter"].as_bool() {
         s.free_after = b;
     }
-    if let Ok(models) = check_models(&v["models"]) {
+    if let Ok(models) = check_models(&v["models"], false) {
         s.models = models;
     }
     if let Some(d) = v["defaultModel"].as_str() {
@@ -301,7 +309,7 @@ pub fn parse_strict(v: &Value, private: &[PathBuf]) -> Result<Settings, String> 
     };
     let models = match o.get("models") {
         None | Some(Value::Null) => d.models,
-        Some(m) => check_models(m)?,
+        Some(m) => check_models(m, true)?,
     };
     let default_model = match o.get("defaultModel") {
         None | Some(Value::Null) => models[0].id.clone(),
@@ -380,25 +388,27 @@ pub fn check_args(raw: &str) -> Result<String, String> {
     Ok(a.to_owned())
 }
 
-fn check_models(v: &Value) -> Result<Vec<Model>, String> {
+/// The model list, checked. A save (`strict`) needs every model to say what it is best for; a
+/// stored one that does not reads as a plain line, so an older record still loads.
+fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
     let list = v
         .as_array()
-        .ok_or("models is a list of {id, name, workflow, steps?}.")?;
+        .ok_or("models is a list of {id, name, bestFor, workflow, steps?}.")?;
     if list.is_empty() || list.len() > MAX_MODELS {
         return Err(format!("models lists 1 to {MAX_MODELS} image models."));
     }
     let mut out: Vec<Model> = Vec::with_capacity(list.len());
     for (i, m) in list.iter().enumerate() {
         let which = format!("Image model {}", i + 1);
-        let o = m
-            .as_object()
-            .ok_or_else(|| format!("{which} is an object: {{id, name, workflow, steps?}}."))?;
+        let o = m.as_object().ok_or_else(|| {
+            format!("{which} is an object: {{id, name, bestFor, workflow, steps?}}.")
+        })?;
         if let Some(k) = o
             .keys()
-            .find(|k| !["id", "name", "workflow", "steps"].contains(&k.as_str()))
+            .find(|k| !["id", "name", "bestFor", "workflow", "steps"].contains(&k.as_str()))
         {
             return Err(format!(
-                "{which}: {k} is not a field (id, name, workflow, steps)."
+                "{which}: {k} is not a field (id, name, bestFor, workflow, steps)."
             ));
         }
         let id = o.get("id").and_then(Value::as_str).unwrap_or("");
@@ -424,6 +434,26 @@ fn check_models(v: &Value) -> Result<Vec<Model>, String> {
         {
             return Err(format!(
                 "{which}: name is 1 to {MAX_NAME} characters with no hidden ones."
+            ));
+        }
+        let best_for = o
+            .get("bestFor")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let best_for = if best_for.is_empty() && !strict {
+            FALLBACK_BEST_FOR
+        } else {
+            best_for
+        };
+        if best_for.is_empty()
+            || best_for.chars().count() > MAX_BEST_FOR
+            || best_for
+                .chars()
+                .any(|c| c.is_control() || helm_core::hidden::is_hidden_char(c))
+        {
+            return Err(format!(
+                "{which}: bestFor is one line, 1 to {MAX_BEST_FOR} characters, saying what the model is best for."
             ));
         }
         let workflow = o
@@ -454,6 +484,7 @@ fn check_models(v: &Value) -> Result<Vec<Model>, String> {
         out.push(Model {
             id: id.to_owned(),
             name: name.to_owned(),
+            best_for: best_for.to_owned(),
             workflow: workflow.to_owned(),
             steps,
         });

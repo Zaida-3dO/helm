@@ -12,4 +12,8 @@ id: string,
 /**
  * The name Settings > Image generation gives it.
  */
-name: string, status: ImageStatus, };
+name: string, status: ImageStatus, 
+/**
+ * One line saying what the model is best for, written in Settings > Image generation.
+ */
+bestFor: string, };

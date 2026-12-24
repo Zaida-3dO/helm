@@ -101,12 +101,13 @@ export function statusLine(f: Found): { ready: boolean; text: string } {
 
 export const DEFAULT_MODEL = 'default';
 
-/** Picker options for the new-chat model: Claude Code's default first, then the catalogue. */
-export function modelOptions(models: { id: string; name: string; description?: string }[], current: string | null): { value: string; title: string; subtitle?: string }[] {
+/** Picker options for the new-chat model: Claude Code's default first, then the catalogue. A
+ *  model's own line about what it is best for is its subtitle, else its description. */
+export function modelOptions(models: { id: string; name: string; description?: string; bestFor?: string }[], current: string | null): { value: string; title: string; subtitle?: string }[] {
   const out: { value: string; title: string; subtitle?: string }[] = [{ value: DEFAULT_MODEL, title: "Claude Code's default" }];
   for (const m of models) {
     if (m.id === DEFAULT_MODEL || out.some((o) => o.value === m.id)) continue;
-    out.push({ value: m.id, title: m.name || m.id, subtitle: m.description || undefined });
+    out.push({ value: m.id, title: m.name || m.id, subtitle: m.bestFor || m.description || undefined });
   }
   // A stored model the catalogue no longer lists still shows, so the picker never lies.
   if (current && !out.some((o) => o.value === current)) out.push({ value: current, title: current });
@@ -126,6 +127,11 @@ export const VERBOSITY_OPTIONS = [
   { value: 'medium', title: 'Medium', subtitle: 'The result, then the detail that matters' },
   { value: 'high', title: 'Full', subtitle: "Claude Code's own length" },
 ];
+
+/** The reply length a new chat starts with, as the row shows it: a saved level, else Short. */
+export function replyLength(level: string | null | undefined): string {
+  return VERBOSITY_OPTIONS.some((o) => o.value === level) ? (level as string) : 'low';
+}
 
 /** Picker options for the sub-agent turn limit; a stored value that is not listed still shows. */
 export function turnOptions(current: number | null): { value: string; title: string }[] {

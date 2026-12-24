@@ -11,8 +11,8 @@ import type { ModelCatalogue } from '../api/types.ts';
 const cat: ModelCatalogue = {
   harness: 'claude',
   models: [
-    { id: 'opus', name: 'Opus 5.5 (1M)', description: 'Most capable' },
-    { id: 'haiku', name: 'Haiku 5', description: '' },
+    { id: 'opus', name: 'Opus 5.5 (1M)', description: 'Most capable', bestFor: '', resolvesTo: '' },
+    { id: 'haiku', name: 'Haiku 5', description: '', bestFor: '', resolvesTo: '' },
   ],
   efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   defaultEffort: 'xhigh',
@@ -20,6 +20,8 @@ const cat: ModelCatalogue = {
   local: [],
   offServers: [],
   images: [],
+  defaultModel: null,
+  lastEfforts: {},
 };
 
 test('the unified trigger reads "Model · Effort" with friendly effort names', () => {
@@ -62,12 +64,12 @@ test('rows: the catalogue, then the chat model as a disabled row when it is not 
 const localCat: ModelCatalogue = {
   ...cat,
   local: [
-    { id: 'local/strata/qwen-flash', name: 'Qwen Flash', model: 'qwen-flash', server: 'Strata', kind: 'strata', contextTokens: 262144, loaded: true, reachable: true, startable: false, hidden: false },
-    { id: 'local/strata/qwen-coder', name: 'Qwen Coder', model: 'qwen-coder', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: true, startable: false, hidden: false },
+    { id: 'local/strata/qwen-flash', name: 'Qwen Flash', model: 'qwen-flash', server: 'Strata', kind: 'strata', contextTokens: 262144, loaded: true, reachable: true, startable: false, hidden: false, bestFor: '' },
+    { id: 'local/strata/qwen-coder', name: 'Qwen Coder', model: 'qwen-coder', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: true, startable: false, hidden: false, bestFor: '' },
     // Down, but Helm can start this Strata: the row stays choosable.
-    { id: 'local/strata/down:14b', name: 'Qwen 14B', model: 'down:14b', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: false, startable: true, hidden: false },
-    { id: 'local/ollama/org/llama:3b', name: 'Llama 3B', model: 'org/llama:3b', server: 'Ollama', kind: 'ollama', contextTokens: 8192, reachable: true, startable: false, hidden: false },
-    { id: 'local/office/big:30b', name: 'Big 30B', model: 'big:30b', server: 'Ollama (office)', kind: 'ollama', reachable: false, startable: false, hidden: false },
+    { id: 'local/strata/down:14b', name: 'Qwen 14B', model: 'down:14b', server: 'Strata', kind: 'strata', contextTokens: 131072, reachable: false, startable: true, hidden: false, bestFor: '' },
+    { id: 'local/ollama/org/llama:3b', name: 'Llama 3B', model: 'org/llama:3b', server: 'Ollama', kind: 'ollama', contextTokens: 8192, reachable: true, startable: false, hidden: false, bestFor: '' },
+    { id: 'local/office/big:30b', name: 'Big 30B', model: 'big:30b', server: 'Ollama (office)', kind: 'ollama', reachable: false, startable: false, hidden: false, bestFor: '' },
   ],
 };
 
@@ -217,8 +219,8 @@ test('an alias rides with the default name in the picker and stands alone on the
   const aliased: ModelCatalogue = {
     ...cat,
     local: [
-      { id: 'local/strata/qwen3.8-flash-next-iq3_s', name: 'Jane', model: 'qwen3.8-flash-next-iq3_s', server: 'Strata', kind: 'strata', contextTokens: 262144, reachable: true, startable: false, hidden: false },
-      { id: 'local/strata/qwen3.8-coder-iq3_s', name: 'Qwen 3.8 Coder', model: 'qwen3.8-coder-iq3_s', server: 'Strata', kind: 'strata', reachable: true, startable: false, hidden: false },
+      { id: 'local/strata/qwen3.8-flash-next-iq3_s', name: 'Jane', model: 'qwen3.8-flash-next-iq3_s', server: 'Strata', kind: 'strata', contextTokens: 262144, reachable: true, startable: false, hidden: false, bestFor: '' },
+      { id: 'local/strata/qwen3.8-coder-iq3_s', name: 'Qwen 3.8 Coder', model: 'qwen3.8-coder-iq3_s', server: 'Strata', kind: 'strata', reachable: true, startable: false, hidden: false, bestFor: '' },
     ],
   };
   const rows = modelRows(aliased, null);
@@ -263,7 +265,7 @@ test('model display names: the settings alias first, else the name made from the
 });
 
 test('hidden models and switched-off servers: one rule for every picker', () => {
-  const row = (id: string, hidden: boolean) => ({ id: `local/ollama/${id}`, name: id, model: id, server: 'Ollama', kind: 'ollama' as const, reachable: true, startable: false, hidden });
+  const row = (id: string, hidden: boolean) => ({ id: `local/ollama/${id}`, name: id, model: id, server: 'Ollama', kind: 'ollama' as const, reachable: true, startable: false, hidden, bestFor: '' });
   const withHidden: ModelCatalogue = {
     ...cat,
     local: [row('qwen3.5:4b', false), row('nomic-embed-text', true), row('llama3.2:3b', false)],
@@ -299,10 +301,10 @@ test('pictures: image models are ordinary rows under their own heading, only for
   const withImages: ModelCatalogue = {
     ...localCat,
     images: [
-      { id: 'image/ming', name: 'Ming-Image', status: 'running' },
-      { id: 'image/sketch', name: 'Sketch', status: 'startable' },
-      { id: 'image/down', name: 'Down', status: 'stopped' },
-      { id: 'image/off', name: 'Off', status: 'off' },
+      { id: 'image/ming', name: 'Ming-Image', status: 'running', bestFor: '' },
+      { id: 'image/sketch', name: 'Sketch', status: 'startable', bestFor: '' },
+      { id: 'image/down', name: 'Down', status: 'stopped', bestFor: '' },
+      { id: 'image/off', name: 'Off', status: 'off', bestFor: '' },
     ],
   };
   assert.deepEqual([isPictureModel('image/ming'), isPictureModel('local/strata/x'), isPictureModel(null)], [true, false, false]);

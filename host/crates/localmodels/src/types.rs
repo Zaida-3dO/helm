@@ -98,6 +98,13 @@ pub struct ModelNameView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub ceiling_tokens: Option<u64>,
+    /// The line the user wrote for what this model is best for; absent means none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub best_for: Option<String>,
+    /// The line shipped for this model's family; empty when there is none. With neither this nor
+    /// `best_for`, the picker shows a plain fact and the card says a line is missing.
+    pub default_best_for: String,
     /// Kept out of every model picker. It stays listed here.
     pub hidden: bool,
     /// Why it is hidden: `list` (on the hide list) or `cannot-chat` (the server says it only
@@ -151,6 +158,8 @@ pub struct LocalModelsState {
     pub model_names: Vec<ModelNameView>,
     /// The longest a model's name may be, in characters.
     pub alias_max: u32,
+    /// The longest a model's "best for" line may be, in characters.
+    pub best_for_max: u32,
     /// Names kept out of every picker (the hide list), as saved.
     pub hidden: Vec<String>,
     /// The models each place a chat starts from opens on, by source, in order, as saved.

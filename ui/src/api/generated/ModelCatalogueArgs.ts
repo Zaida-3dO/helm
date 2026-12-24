@@ -5,4 +5,9 @@ export type ModelCatalogueArgs = { harness: Harness, refresh?: boolean,
 /**
  * Another device's id: the models that device last reported, read from this PC's copy.
  */
-deviceUid?: string, };
+deviceUid?: string, 
+/**
+ * The person (a profile id) whose default model and last efforts to report; without it, the
+ * person acting now.
+ */
+profileId?: string, };
