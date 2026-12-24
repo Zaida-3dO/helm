@@ -183,13 +183,10 @@ fn known(args: &Value, tool: &str, allowed: &[&str]) -> Result<(), ToolError> {
 fn opt_text(args: &Value, key: &str) -> Result<Option<String>, ToolError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .map(Some)
-            .ok_or_else(|| ToolError::refused(format!("{key} must be text."))),
+        Some(v) => match v.as_str() {
+            Some(s) => Ok(Some(s.trim().to_owned()).filter(|s| !s.is_empty())),
+            None => Err(ToolError::refused(format!("{key} must be text."))),
+        },
     }
 }
 
@@ -667,7 +664,6 @@ mod tests {
     use helm_core::db::{Database, MigrationRegistry};
     use helm_ipc::{RecordingSink, Services};
     use helm_relay::hub_http::{HubError, LibraryHub};
-    use rusqlite::OptionalExtension;
     use sha2::Digest;
     use std::path::Path;
     use std::sync::Mutex;
@@ -965,7 +961,7 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(back["title"], "From the phone");
-        assert_eq!(back["count"], 1);
+        assert_eq!(back["images"].as_array().unwrap().len(), 1);
         let pic = &back["images"][0];
         assert_eq!(pic["mime"], "image/png");
         assert_eq!(pic["caption"], "the shot");
@@ -978,9 +974,8 @@ mod tests {
                 tx.query_row(
                     "SELECT source_path FROM shown_images WHERE chat_id = ?1",
                     [r.chat.as_str()],
-                    |row| row.get(0),
+                    |row| row.get::<_, Option<String>>(0),
                 )
-                .optional()
             })
             .ok();
         // The row is there, and its source path is null: no file to show.

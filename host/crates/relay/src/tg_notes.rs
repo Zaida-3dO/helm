@@ -334,8 +334,8 @@ fn region_start(lines: &[String]) -> usize {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") {
             // An opening fence: the region starts after the block's closing fence.
-            for j in (i + 1)..lines.len() {
-                let c = lines[j].trim();
+            for (j, closing) in lines.iter().enumerate().skip(i + 1) {
+                let c = closing.trim();
                 if c.len() >= 3 && c.starts_with("```") && c.bytes().all(|b| b == b'`') {
                     return j + 1;
                 }
@@ -346,8 +346,8 @@ fn region_start(lines: &[String]) -> usize {
     // No fence: front matter only counts at the very top of the note.
     if let Some(first) = lines.iter().position(|l| !is_blank(l)) {
         if lines[first].trim() == "---" {
-            for j in (first + 1)..lines.len() {
-                let t = lines[j].trim();
+            for (j, closing) in lines.iter().enumerate().skip(first + 1) {
+                let t = closing.trim();
                 if t == "---" || t == "..." {
                     return j + 1;
                 }
@@ -386,8 +386,8 @@ fn headings(lines: &[String], start: usize) -> (Vec<usize>, Vec<(i32, u32)>) {
 /// A section's lines run from its heading to the next line that starts with "#".
 fn section_end(lines: &[String], from: usize) -> usize {
     let mut end = lines.len();
-    for i in (from + 1)..lines.len() {
-        if lines[i].trim_start().starts_with('#') {
+    for (i, line) in lines.iter().enumerate().skip(from + 1) {
+        if line.trim_start().starts_with('#') {
             end = i;
             break;
         }
@@ -417,8 +417,8 @@ fn latest_entry(lines: &[String], start: usize, log: &NoteLog) -> Option<(usize,
     for &h in &h_idx {
         let end = section_end(lines, h);
         let mut best: Option<(usize, Entry)> = None;
-        for i in (h + 1)..end {
-            if let Some((_, e)) = parse_line(&lines[i], &log.people) {
+        for (i, line) in lines.iter().enumerate().take(end).skip(h + 1) {
+            if let Some((_, e)) = parse_line(line, &log.people) {
                 let keep = match &best {
                     Some((_, best_e)) => best_e.date >= e.date,
                     None => false,
@@ -480,10 +480,10 @@ fn insert_after(lines: &[String], h: usize, end: usize, date: NaiveDate, log: &N
 /// numbers; the ones below shift by one.
 fn renumber(lines: &mut [String], h: usize, end: usize) {
     let mut n = 0;
-    for i in (h + 1)..end {
-        if let Some((start, stop)) = entry_prefix(&lines[i]) {
+    for line in lines.iter_mut().take(end).skip(h + 1) {
+        if let Some((start, stop)) = entry_prefix(line) {
             n += 1;
-            lines[i] = format!("{}{}.{}", &lines[i][..start], n, &lines[i][stop..]);
+            *line = format!("{}{}.{}", &line[..start], n, &line[stop..]);
         }
     }
 }
@@ -946,7 +946,7 @@ fn note_tool(ctx: &ToolCtx, a: Value) -> ToolResult {
             date,
             from,
             scores.as_deref(),
-            title.as_deref(),
+            title,
             chrono::Local::now().date_naive(),
         )?;
         if edit.already {
@@ -1056,15 +1056,17 @@ mod tests {
         Refused(&'static str),
     }
 
+    /// One row: what it checks, the edit over which note, and what it must answer.
+    type EditCase<'a> = (
+        &'a str,
+        Box<dyn Fn(&NoteLog, NaiveDate) -> Result<Edit, String>>,
+        Want,
+    );
+
     #[test]
     fn the_log_note_editor_places_entries_and_refuses_what_it_must() {
         let today = d(2026, 12, 23);
-        // (what, the edit over which note, then what it must answer)
-        let cases: Vec<(
-            &str,
-            Box<dyn Fn(&NoteLog, NaiveDate) -> Result<Edit, String>>,
-            Want,
-        )> = vec![
+        let cases: Vec<EditCase> = vec![
             (
                 "an in-order append lands at the end of its month",
                 Box::new(|log, _| {
@@ -1085,11 +1087,7 @@ mod tests {
                     append(
                         NOTE,
                         log,
-                        &ent(
-                            d(2026, 12, 05),
-                            &[("Ana", 0.5), ("Ben", 1.0)],
-                            Some("Fifth"),
-                        ),
+                        &ent(d(2026, 12, 5), &[("Ana", 0.5), ("Ben", 1.0)], Some("Fifth")),
                     )
                 }),
                 Want::Written(
@@ -1183,7 +1181,7 @@ mod tests {
                     append(
                         NOTE,
                         log,
-                        &ent(d(2026, 12, 09), &[("Ana", 0.5), ("Ben", 1.0)], Some("Mid")),
+                        &ent(d(2026, 12, 9), &[("Ana", 0.5), ("Ben", 1.0)], Some("Mid")),
                     )
                 }),
                 Want::Already,
@@ -1195,7 +1193,7 @@ mod tests {
                         NOTE,
                         log,
                         &ent(
-                            d(2026, 12, 09),
+                            d(2026, 12, 9),
                             &[("Ana", 1.0), ("Ben", 1.0)],
                             Some("Changed"),
                         ),
@@ -1261,7 +1259,7 @@ mod tests {
                         NOTE,
                         log,
                         &Correction {
-                            from: Some(d(2026, 12, 09)),
+                            from: Some(d(2026, 12, 9)),
                             title: Some("Changed".into()),
                             ..Default::default()
                         },
@@ -1280,7 +1278,7 @@ mod tests {
                         NOTE,
                         log,
                         &Correction {
-                            from: Some(d(2026, 12, 02)),
+                            from: Some(d(2026, 12, 2)),
                             title: Some("Changed".into()),
                             ..Default::default()
                         },

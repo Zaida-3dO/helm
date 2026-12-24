@@ -877,6 +877,14 @@ pub(crate) fn refresh_standing(
     };
     match tg_sent::standing_plan(&lines, message.as_ref(), now) {
         StandingStep::Nothing => Ok(()),
+        StandingStep::Pin { message_id } => {
+            on_line(line.tg_message(person, TgMessageOp::Pin { message_id }))
+                .map_err(|_| "the hub could not pin the message".to_owned())?;
+            if let Err(e) = db.write(|tx| tg_sent::standing_set_unpinned(tx, profile_id, false)) {
+                log::warn!("relay: a pinned standing message could not be noted: {e}");
+            }
+            Ok(())
+        }
         StandingStep::Post { text } => {
             post_standing(db, line, person, profile_id, &text, None, now)
         }
@@ -941,18 +949,25 @@ fn post_standing(
         silent: true,
     };
     let number = on_line(line.tg_message(person, send))?;
+    let mut unpinned = false;
     if let Some(n) = number {
         if let Err(e) = on_line(line.tg_message(person, TgMessageOp::Pin { message_id: n })) {
             log::warn!("relay: a standing message could not be pinned: {e}");
+            unpinned = true;
         }
     }
     if let Some(old) = replaces {
         // The old one may be gone already; a leftover would only be an old copy.
         let _ = on_line(line.tg_message(person, TgMessageOp::Delete { message_id: old }));
     }
-    db.write(|tx| {
+    db.write(|tx| -> rusqlite::Result<()> {
         tg_sent::standing_forget(tx, profile_id)?;
-        tg_sent::record_sent(tx, profile_id, number, SentKind::Standing, text, false, now)
+        tg_sent::record_sent(tx, profile_id, number, SentKind::Standing, text, false, now)?;
+        if unpinned {
+            // The next refresh pins it again.
+            tg_sent::standing_set_unpinned(tx, profile_id, true)?;
+        }
+        Ok(())
     })
     .map_err(|_| "the pinned message went up but could not be recorded".to_owned())
 }
@@ -2493,6 +2508,7 @@ mod tests {
             edited_at: None,
             replied_at: replied.then_some(1),
             urgent: false,
+            unpinned: false,
         };
         let on_phone = [
             OnPhone {

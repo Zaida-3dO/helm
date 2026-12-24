@@ -39,7 +39,8 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              sent_at INTEGER NOT NULL,
              edited_at INTEGER,
              replied_at INTEGER,
-             urgent INTEGER NOT NULL DEFAULT 0
+             urgent INTEGER NOT NULL DEFAULT 0,
+             unpinned INTEGER NOT NULL DEFAULT 0
          );
          CREATE INDEX IF NOT EXISTS tg_sent_by_person ON tg_sent(profile_id, sent_at);
          CREATE TABLE IF NOT EXISTS tg_standing (
@@ -50,7 +51,17 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              updated_at INTEGER NOT NULL,
              PRIMARY KEY (profile_id, key)
          );",
-    )
+    )?;
+    // A table made before pins were tracked gets the column too.
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('tg_sent') WHERE name = 'unpinned'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute_batch("ALTER TABLE tg_sent ADD COLUMN unpinned INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }
 
 /// What a row is on the phone.
@@ -93,9 +104,12 @@ pub(crate) struct SentMessage {
     /// When the person first wrote to Helm after it; `None` while they have not.
     pub replied_at: Option<i64>,
     pub urgent: bool,
+    /// A standing message that went up but could not be pinned yet; the next refresh pins it.
+    pub unpinned: bool,
 }
 
-const COLUMNS: &str = "id, message_id, kind, text, sent_at, edited_at, replied_at, urgent";
+const COLUMNS: &str =
+    "id, message_id, kind, text, sent_at, edited_at, replied_at, urgent, unpinned";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentMessage> {
     let kind: String = r.get(2)?;
@@ -114,6 +128,7 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SentMessage> {
         edited_at: r.get(5)?,
         replied_at: r.get(6)?,
         urgent: r.get::<_, i64>(7)? != 0,
+        unpinned: r.get::<_, i64>(8)? != 0,
     })
 }
 
@@ -450,6 +465,18 @@ pub(crate) fn standing_message(
     .optional()
 }
 
+/// Note that the standing message is (or is not) pinned on the phone.
+pub(crate) fn standing_set_unpinned(
+    tx: &Transaction<'_>,
+    profile_id: &str,
+    unpinned: bool,
+) -> rusqlite::Result<usize> {
+    tx.execute(
+        "UPDATE tg_sent SET unpinned = ?2 WHERE profile_id = ?1 AND kind = 'standing'",
+        params![profile_id, unpinned as i64],
+    )
+}
+
 /// The standing message is gone from the phone (deleted, cleared or replaced): drop its record.
 pub(crate) fn standing_forget(tx: &Transaction<'_>, profile_id: &str) -> rusqlite::Result<usize> {
     tx.execute(
@@ -478,6 +505,8 @@ pub(crate) fn render_standing(lines: &[(String, String)]) -> Option<String> {
 pub(crate) enum StandingStep {
     /// The phone already shows it (or there is nothing, and no message).
     Nothing,
+    /// The phone shows the right text but the message never got pinned: pin it again.
+    Pin { message_id: i64 },
     /// Lines but no message Helm can change: send this silently, pin it, and record it in place
     /// of any earlier record.
     Post { text: String },
@@ -503,6 +532,7 @@ pub(crate) fn standing_plan(
         (Some(text), None) => StandingStep::Post { text },
         (Some(text), Some(m)) => match m.message_id {
             None => StandingStep::Post { text },
+            Some(message_id) if m.text == text && m.unpinned => StandingStep::Pin { message_id },
             Some(_) if m.text == text => StandingStep::Nothing,
             Some(message_id) => StandingStep::Edit { message_id, text },
         },
@@ -774,6 +804,7 @@ mod tests {
             edited_at: None,
             replied_at: None,
             urgent: false,
+            unpinned: false,
         };
         let now = 10 * STANDING_DELETE_MS;
         let fresh = now - 3_600_000;
@@ -798,6 +829,15 @@ mod tests {
                 &one,
                 Some(msg(Some(5), shown, fresh)),
                 StandingStep::Nothing,
+            ),
+            (
+                "a message that never got pinned is pinned again",
+                &one,
+                Some(SentMessage {
+                    unpinned: true,
+                    ..msg(Some(5), shown, fresh)
+                }),
+                StandingStep::Pin { message_id: 5 },
             ),
             (
                 "a changed line edits it in place",

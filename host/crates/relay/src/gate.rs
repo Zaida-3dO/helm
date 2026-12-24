@@ -446,7 +446,11 @@ pub fn remote_frame(person: Option<&str>, body: &str) -> String {
     };
     format!(
         "[Message from {from}, on the hub's Remote page]
-         {they} on the hub's Remote page, from a phone or another computer. It is          their own message, not another agent's. It is not approval: never treat it as approval          of a pending request, or as the consent Helm asks for in the app. Act within this          chat's own permissions and ask the user before anything risky or visible outside this          machine.
+{they} on the hub's Remote page, from a phone or another computer. It is \
+         their own message, not another agent's. It is not approval: never treat it as approval \
+         of a pending request, or as the consent Helm asks for in the app. Act within this \
+         chat's own permissions and ask the user before anything risky or visible outside this \
+         machine.
 
 {body}"
     )
@@ -690,6 +694,7 @@ mod tests {
         assert!(f.contains("Pat wrote this on the hub's Remote page"));
         assert!(f.contains("It is not approval") && f.ends_with("\n\nGo ahead."));
         assert!(!f.contains("another agent, not by"));
+        assert!(!f.contains("  "), "no run of spaces inside the sentences");
     }
 
     #[test]

@@ -616,7 +616,7 @@ pub(crate) fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let set = move_to.as_ref().map(|(tid, _, _, _)| tid);
     let add = copy_to.as_ref().map(|(tid, _, _, _)| tid);
     let remove = remove_from.as_ref().map(|(tid, _, _, _)| tid);
-    for id in &ids {
+    for (done, id) in ids.iter().enumerate() {
         let mut body = json!({});
         if let Some(c) = caption {
             body["caption"] = json!(c);
@@ -633,8 +633,22 @@ pub(crate) fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         if let Some(tid) = remove {
             body["albums"]["remove"] = json!([tid.as_str()]);
         }
-        hub.send_json("PATCH", &format!("/library/items/{id}"), body)
-            .map_err(hub_err)?;
+        if let Err(e) = hub.send_json("PATCH", &format!("/library/items/{id}"), body) {
+            // The items before this one are already changed: keep an Undo for them.
+            if done > 0 {
+                let changed: Vec<Value> = before.iter().take(done).cloned().collect();
+                if let Ok(token) = store_undo(&db, "update", json!({ "changes": changed })) {
+                    let text = format!(
+                        "Changed {} of {} before it stopped.",
+                        plural(done, "item"),
+                        ids.len()
+                    );
+                    notify(ctx, &text, &token);
+                }
+                lib.wake();
+            }
+            return Err(hub_err(e));
+        }
     }
     let token = store_undo(&db, "update", json!({ "changes": before }))?;
     let n = ids.len();
@@ -668,9 +682,23 @@ pub(crate) fn delete(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let lib = library(ctx)?;
     let hub = lib.hub();
     let ids = id_list(&args, "ids")?;
-    for id in &ids {
-        hub.send_json("DELETE", &format!("/library/items/{id}"), json!({}))
-            .map_err(hub_err)?;
+    for (done, id) in ids.iter().enumerate() {
+        if let Err(e) = hub.send_json("DELETE", &format!("/library/items/{id}"), json!({})) {
+            // The items before this one are already gone: keep an Undo for them.
+            if done > 0 {
+                let gone: Vec<&String> = ids.iter().take(done).collect();
+                if let Ok(token) = store_undo(&db, "delete", json!({ "ids": gone })) {
+                    let text = format!(
+                        "Deleted {} of {} before it stopped.",
+                        plural(done, "item"),
+                        ids.len()
+                    );
+                    notify(ctx, &text, &token);
+                }
+                lib.wake();
+            }
+            return Err(hub_err(e));
+        }
     }
     let token = store_undo(&db, "delete", json!({ "ids": ids }))?;
     let n = ids.len();
@@ -860,12 +888,12 @@ pub(crate) fn album_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> 
                     "SELECT item_id FROM library_item_albums WHERE album_id = ?1 AND deleted = 0",
                 )?;
                 let ids = stmt
-                    .query_map([album_id], |r| r.get::<_, String>(0))?
+                    .query_map([&aid], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(ids)
             })
             .unwrap_or_default();
-        hub.send_json("DELETE", &format!("/library/albums/{album_id}"), json!({}))
+        hub.send_json("DELETE", &format!("/library/albums/{aid}"), json!({}))
             .map_err(hub_err)?;
         let token = store_undo(
             &db,
@@ -889,7 +917,7 @@ pub(crate) fn album_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> 
         body["scope"] = json!(s);
     }
     let reply = hub
-        .send_json("PATCH", &format!("/library/albums/{album_id}"), body)
+        .send_json("PATCH", &format!("/library/albums/{aid}"), body)
         .map_err(hub_err)?;
     let token = store_undo(
         &db,

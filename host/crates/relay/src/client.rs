@@ -3741,7 +3741,7 @@ mod tests {
     #[tokio::test]
     async fn a_wake_sent_before_the_line_waits_is_still_seen() {
         let c = client(
-            (&"", ""),
+            ("", ""),
             Arc::new(Exec::default()),
             Arc::new(Sink::default()),
         );

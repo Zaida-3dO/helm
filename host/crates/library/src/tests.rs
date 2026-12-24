@@ -30,6 +30,8 @@ struct FakeHub {
     fetches: Mutex<Vec<String>>,
     /// What `send_json` was asked, in order: method, path, body.
     calls: Mutex<Vec<(String, String, Value)>>,
+    /// A path whose `send_json` is refused, as a hub that fell away part-way would.
+    refuse: Mutex<Option<String>>,
 }
 
 impl FakeHub {
@@ -41,6 +43,7 @@ impl FakeHub {
             files: Mutex::new(std::collections::HashMap::new()),
             fetches: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            refuse: Mutex::new(None),
         })
     }
 
@@ -121,6 +124,9 @@ impl LibraryHub for FakeHub {
             .lock()
             .unwrap()
             .push((method.to_owned(), path.to_owned(), body));
+        if self.refuse.lock().unwrap().as_deref() == Some(path) {
+            return Err(HubError::Unreachable);
+        }
         Ok(json!({}))
     }
     fn upload_file(&self, _meta: &Value, _file: &Path) -> Result<Value, HubError> {
@@ -682,6 +688,58 @@ fn a_change_and_a_delete_go_out_with_notices_and_undo_restores() {
     let calls = h.hub.calls();
     assert_eq!(calls.last().unwrap().0, "POST");
     assert_eq!(calls.last().unwrap().1, "/library/items/a/restore");
+}
+
+/// A change or a delete over several items that stops part-way still leaves an Undo for the items
+/// that went, and an album deleted by name goes to the hub under its id.
+#[test]
+fn a_change_that_stops_part_way_keeps_an_undo_and_an_album_goes_by_its_id() {
+    let h = harness();
+    h.hub.push_page(json!({
+        "items": [
+            item("a", 7, "everyone", 1, "2026-12-23T10:00:00.000Z"),
+            item("b", 7, "everyone", 1, "2026-12-23T10:00:00.000Z"),
+        ],
+        "albums": [album("al1", "Trips", None, "everyone", Some(7), 1)],
+        "memberships": [member("a", "al1", 1)],
+        "seq": 1, "more": false,
+    }));
+    h.sync();
+    let ctx = h.ctx();
+
+    *h.hub.refuse.lock().unwrap() = Some("/library/items/b".to_owned());
+    let err = ops::update(&ctx, json!({"ids": ["a", "b"], "caption": "x"})).unwrap_err();
+    assert_eq!(err.code, "unavailable");
+    let notices = h.hub.events_of(&h.events, "library_notice");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(
+        notices[0].fields["text"],
+        json!("Changed 1 item of 2 before it stopped.")
+    );
+    let token = notices[0].fields["undoToken"].as_str().unwrap().to_owned();
+    ops::undo(&ctx, json!({"token": token})).unwrap();
+    let calls = h.hub.calls();
+    assert_eq!(calls.last().unwrap().1, "/library/items/a");
+    assert_eq!(calls.last().unwrap().2["caption"], json!(""));
+
+    let err = ops::delete(&ctx, json!({"ids": ["a", "b"]})).unwrap_err();
+    assert_eq!(err.code, "unavailable");
+    let notices = h.hub.events_of(&h.events, "library_notice");
+    assert_eq!(notices.len(), 2);
+    assert_eq!(
+        notices[1].fields["text"],
+        json!("Deleted 1 item of 2 before it stopped.")
+    );
+    // Nothing went when the first item is the one refused: no notice, no Undo.
+    *h.hub.refuse.lock().unwrap() = Some("/library/items/a".to_owned());
+    ops::delete(&ctx, json!({"ids": ["a", "b"]})).unwrap_err();
+    assert_eq!(h.hub.events_of(&h.events, "library_notice").len(), 2);
+
+    // An album named rather than numbered is deleted under its id.
+    ops::album_update(&ctx, json!({"albumId": "trips", "delete": true})).unwrap();
+    let calls = h.hub.calls();
+    assert_eq!(calls.last().unwrap().0, "DELETE");
+    assert_eq!(calls.last().unwrap().1, "/library/albums/al1");
 }
 
 /// Opening an item that is a program is refused: the bytes land, and the handler says no.
