@@ -1,15 +1,17 @@
-//! A chat that archives itself: held until its turn is over, and only if the step went well.
+//! A chat that archives itself: held until its turn is over, and only if the turn went well.
 //!
 //! Archiving a chat stops its turn, and a turn stopped in the middle of a step cuts off whatever
 //! else that step had running beside the archive call (a hand-off message sent in the same step,
 //! for one). So `app_set_chat_archived` on the caller's own chat applies nothing: it leaves a note
 //! ([`request`]) and the worker ends the turn once the step's other calls have returned. When the
-//! turn is over, [`on_turn_end`] reads the transcript for the other calls of the step the archive
-//! call was made in:
+//! turn is over, [`on_turn_end`] reads the transcript for every other call of the turn (the
+//! archive call's own step first, then the earlier steps since the turn's opening message):
 //!
 //! - all of them finished without an error: the chat is archived;
 //! - one failed, or had not finished when the turn ended: the chat stays open and a notice row
-//!   names the call and says why, so the chat can put it right and archive itself again.
+//!   names the call and says why, so the chat can put it right and archive itself again. A failed
+//!   call that a later call of the same tool in the turn retried with success counts as put right:
+//!   a hand-off that failed once and then went through does not keep the chat open.
 //!
 //! Archiving another chat does not come through here.
 
@@ -114,9 +116,9 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
     }
 }
 
-/// The first other call of the step `call` was made in that did not finish well, if any. A step
-/// is one assistant message, which names every call it made; when it cannot be found, any call of
-/// the turn that never came back counts.
+/// The first other call of the turn that did not finish well, if any: the step `call` was made in
+/// is read first (a step is one assistant message, which names every call it made), then every
+/// earlier call of the turn.
 fn problem(
     tx: &Connection,
     chat_id: &str,
@@ -127,7 +129,7 @@ fn problem(
         None => None,
     };
     let Some(step) = step else {
-        return unfinished_in_turn(tx, chat_id, call);
+        return problem_in_turn(tx, chat_id, call);
     };
     for (id, name) in step.iter().filter(|(id, _)| Some(id.as_str()) != call) {
         let row: Option<(String, String)> = tx
@@ -147,7 +149,7 @@ fn problem(
             what,
         }));
     }
-    Ok(None)
+    problem_in_turn(tx, chat_id, call)
 }
 
 /// The calls (id and tool name) of the assistant message that made call `call`.
@@ -180,28 +182,55 @@ fn step_of(
     Ok(None)
 }
 
-/// A call since the last message from the user that never came back (still running, or cut off
-/// when the turn ended).
-fn unfinished_in_turn(
+/// A call of the turn (since the message that opened it; a steer read mid-turn does not open one)
+/// that never came back (still running, or cut off when the turn ended) or came back with an
+/// error that no later call of the same tool in the turn put right.
+fn problem_in_turn(
     tx: &Connection,
     chat_id: &str,
     call: Option<&str>,
 ) -> rusqlite::Result<Option<Problem>> {
-    let name: Option<String> = tx
-        .query_row(
-            "SELECT tool_name FROM messages
-             WHERE chat_id = ?1 AND role = 'toolResult' AND status IN ('streaming', 'interrupted')
-               AND tool_call_id IS NOT ?2
-               AND id > (SELECT COALESCE(MAX(id), 0) FROM messages WHERE chat_id = ?1 AND role = 'user')
-             ORDER BY id LIMIT 1",
-            rusqlite::params![chat_id, call],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(name.map(|n| Problem {
-        tool: short_name(&n),
-        what: What::Unfinished,
-    }))
+    let mut st = tx.prepare(
+        "SELECT COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), status, text FROM messages
+         WHERE chat_id = ?1 AND role = 'toolResult'
+           AND id > (SELECT COALESCE(MAX(id), 0) FROM messages
+                     WHERE chat_id = ?1 AND role = 'user'
+                       AND COALESCE(json_extract(details, '$.mode'), '') <> 'steer')
+         ORDER BY id",
+    )?;
+    let rows = st
+        .query_map([chat_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (i, (id, name, status, text)) in rows.iter().enumerate() {
+        if Some(id.as_str()) == call {
+            continue;
+        }
+        let what = match status.as_str() {
+            "streaming" | "interrupted" => What::Unfinished,
+            "error" => {
+                let retried = rows[i + 1..]
+                    .iter()
+                    .any(|(_, later, status, _)| later == name && status == "complete");
+                if retried {
+                    continue;
+                }
+                What::Failed(short_error(text))
+            }
+            _ => continue,
+        };
+        return Ok(Some(Problem {
+            tool: short_name(name),
+            what,
+        }));
+    }
+    Ok(None)
 }
 
 /// A tool as the chat knows it: Claude Code's `mcp__<server>__` prefix is left off.
