@@ -329,6 +329,11 @@
   color: var(--secondary);
   white-space: nowrap;
 }
+/* The highlighted row's background is close to the tag's outline: a stronger outline keeps the pill. */
+.ui-picker-option.active .model-picker-tag {
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
 /* A model ready on the card now gets a small accent dot before its tag. */
 .model-picker-tag.ready::before {
   content: '';

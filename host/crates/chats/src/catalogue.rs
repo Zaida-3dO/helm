@@ -34,7 +34,7 @@ fn fallback_models() -> Vec<ModelInfo> {
             "Opus (1M context)",
             "Most capable, long context",
         ),
-        ("fable", "Fable", "Anthropic's Fable model"),
+        ("fable", "Fable", "For the hardest problems"),
         ("sonnet", "Sonnet", "Fast and capable"),
         (
             "sonnet[1m]",
@@ -198,10 +198,13 @@ pub fn note_versions(profile_dir: &Path, data: &Value) {
     }
 }
 
-/// The line shipped for a family: what it is best for, in a few words.
+/// The line shipped for a family: what it is best for, in a few words. They follow Claude Code's
+/// own hint for choosing (Fable for the hardest problems, Opus for complex work, Sonnet for most
+/// tasks, Haiku for quick questions), so no two say the same thing.
 fn family_best_for(family: &str) -> Option<&'static str> {
     match family {
-        "opus" => Some("Best for hard problems and long, careful work"),
+        "fable" => Some("Best for the hardest problems"),
+        "opus" => Some("Best for complex, careful work"),
         "sonnet" => Some("Best for everyday coding and writing"),
         "haiku" => Some("Best for quick, simple tasks"),
         _ => None,
@@ -519,8 +522,11 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| !m.best_for.trim().is_empty()));
         assert_eq!(
-            c.models[1].best_for,
-            "Best for hard problems and long, careful work"
+            [c.models[1].best_for.as_str(), c.models[3].best_for.as_str()],
+            [
+                "Best for complex, careful work",
+                "Best for the hardest problems"
+            ]
         );
         assert_eq!(
             c.models[2].best_for,
@@ -602,6 +608,7 @@ mod tests {
         let models = from_get_state(&json!({"models": [
             {"id": "default", "name": "Default", "description": "Use the default model (currently Sonnet 5.6)"},
             {"id": "fable", "name": "Fable", "description": "Fable 5.1 · Great for steady, careful work across long tasks and many files at once, in one go"},
+            {"id": "claude-lab", "name": "Lab", "description": "Great for steady, careful work across long tasks and many files at once, in one go"},
         ]}))
         .unwrap();
         let c = store(dir.path(), models).unwrap();
@@ -610,9 +617,11 @@ mod tests {
             c.models[0].best_for,
             "Whichever model Claude Code picks for you"
         );
-        // The CLI's description is the line for a family Helm ships none for: cut to a short line.
+        // A family's shipped line wins over the CLI's description; for a model Helm ships none
+        // for, the description is the line, cut to a short one at a word.
+        assert_eq!(c.models[1].best_for, "Best for the hardest problems");
         assert_eq!(
-            c.models[1].best_for,
+            c.models[2].best_for,
             "Great for steady, careful work across long tasks and many files at once, in one"
         );
     }

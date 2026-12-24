@@ -80,7 +80,7 @@ export function shortName(name: string): string {
 
 /**
  * The trigger's label: "Model · Effort". A local model shows its name as the user chose it (an
- * alias is kept whole) and reads the lowest stop, which turns thinking off, as "No thinking".
+ * alias is kept whole) and its stop in the same words as its row ("High thinking", "No thinking").
  */
 export function triggerLabel(modelName: string, effort: string, local = false): string {
   const { name, rest } = triggerParts(modelName, effort, local);
@@ -91,7 +91,7 @@ export function triggerLabel(modelName: string, effort: string, local = false): 
  * first. A picture chat has no effort, so its label is the image model's name alone. */
 export function triggerParts(modelName: string, effort: string, local = false, picture = false): { name: string; rest: string } {
   if (picture) return { name: modelName, rest: '' };
-  if (local) return { name: modelName, rest: effort === 'low' ? 'No thinking' : effortLabel(effort) };
+  if (local) return { name: modelName, rest: thinkingLabel(effort) };
   return { name: shortName(modelName), rest: effortLabel(effort) };
 }
 

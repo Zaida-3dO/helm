@@ -1,7 +1,7 @@
 // Settings → Local models: the model servers on this machine (Strata, Ollama, llama.cpp), their keys, and how
-// chats on local models run. Helm reaches a server only when asked: this pane shows what Helm
-// already holds when it opens, and contacts a server only for Test or "Check servers". A key is
-// write-only (set, replace, forget; it is never shown).
+// chats on local models run. This pane shows what Helm already holds when it opens, and contacts a
+// server only for Test or "Check servers" (the model picker's Local section asks too, never starting
+// a server). A key is write-only (set, replace, forget; it is never shown).
 // Server fields are drafts until Save; the settings below the list save as they change.
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -26,6 +26,7 @@ import {
   newDraft,
   parseGames,
   parseNames,
+  ceilingText,
   rangeText,
   reachText,
   sourceEdit,
@@ -279,8 +280,8 @@ export function LocalModelsPane() {
           </Button>
         </div>
         <p className="lm-help">
-          Local models run on this machine, behind a model server. Helm only talks to a server when you ask: with Check servers (here or in the model picker), with Test, and when a local chat sends a message. Opening this
-          page or the picker asks nothing. A server must be on this machine (127.0.0.1, localhost or ::1) and use plain http.
+          Local models run on this machine, behind a model server. Helm talks to a server when you press Check servers or Test, when you open the Local section of the model picker (at most every 15 seconds,
+          never starting a server), and when a local chat sends a message. Opening this page asks nothing. A server must be on this machine (127.0.0.1, localhost or ::1) and use plain http.
         </p>
         {drafts.length === 0 && s && <p className="lm-help">No servers yet. Add one below.</p>}
         {drafts.map((d) => {
@@ -472,38 +473,7 @@ export function LocalModelsPane() {
         </p>
         {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
         {(s?.modelNames ?? []).map((m) => (
-          <Fragment key={m.id}>
-            <TextRow
-              testId={`localmodels-name-${m.id}`}
-              title={m.model}
-              description={m.server}
-              placeholder={m.defaultName}
-              value={m.alias ?? ''}
-              maxLength={s?.aliasMax}
-              disabled={!s || busy}
-              onSave={(v) => void saveSettings({ aliases: { [m.id]: v } })}
-            />
-            <TextRow
-              testId={`localmodels-bestfor-${m.id}`}
-              title={`What ${m.model} is best for`}
-              description={m.bestFor || m.defaultBestFor ? `${m.server}: the line under it in the model picker.` : `${m.server}: no line yet, so the picker says "Runs on this PC". Write one.`}
-              placeholder={m.defaultBestFor || 'Runs on this PC'}
-              value={m.bestFor ?? ''}
-              maxLength={s?.bestForMax}
-              disabled={!s || busy}
-              onSave={(v) => void saveSettings({ bestFor: { [m.id]: v } })}
-            />
-            <ComfortRow
-              testId={`localmodels-ceiling-${m.id}`}
-              title={`Largest context for ${m.model}`}
-              description={`${m.server}: the most this model can hold.`}
-              placeholder="What the server says"
-              value={m.ceilingTokens}
-              range={s?.ceilingRange}
-              busy={busy || !s}
-              onSave={(n) => void saveSettings({ ceilings: { [m.id]: n } })}
-            />
-          </Fragment>
+          <ModelNameBlock key={m.id} m={m} s={s} busy={busy} save={(patch) => void saveSettings(patch)} />
         ))}
       </section>
 
@@ -921,6 +891,92 @@ function TextRow({
         }}
       />
     </SettingRow>
+  );
+}
+
+/** A text field that saves when it is left or Enter is pressed, and puts back what was saved on Escape. */
+function useDraft(value: string, onSave: (v: string) => void) {
+  const [text, setText] = useState<string | null>(null);
+  const commit = () => {
+    if (text === null) return;
+    const v = text.trim();
+    setText(null);
+    if (v !== value) onSave(v);
+  };
+  return {
+    value: text ?? value,
+    onChange: (e: { target: { value: string } }) => setText(e.target.value),
+    onBlur: commit,
+    onKeyDown: (e: { key: string }) => {
+      if (e.key === 'Enter') commit();
+      if (e.key === 'Escape') setText(null);
+    },
+  };
+}
+
+/**
+ * One model in the Model names card: headed by the name the picker shows, with the server's own
+ * id small beside it, and its three fields labelled on one line (its name, what it is best for, the
+ * largest context it can hold).
+ */
+function ModelNameBlock({ m, s, busy, save }: { m: ModelNameView; s: LocalModelsState | null; busy: boolean; save: (patch: SettingsPatch) => void }) {
+  const name = useDraft(m.alias ?? '', (v) => save({ aliases: { [m.id]: v } }));
+  const best = useDraft(m.bestFor ?? '', (v) => save({ bestFor: { [m.id]: v } }));
+  const ceiling = useDraft(m.ceilingTokens === undefined ? '' : String(m.ceilingTokens), (v) => {
+    const range = s?.ceilingRange;
+    if (!range) return;
+    if (!v) {
+      if (m.ceilingTokens !== undefined) save({ ceilings: { [m.id]: 0 } });
+      return;
+    }
+    const n = clampTo(range, v);
+    if (n !== null && n !== m.ceilingTokens) save({ ceilings: { [m.id]: n } });
+  });
+  const off = !s || busy;
+  return (
+    <div className="lm-name-block" data-testid={`localmodels-name-${m.id}`}>
+      <div className="lm-name-head">
+        <span className="lm-name-title">{m.alias || m.defaultName}</span>
+        <span className="lm-name-id" title={`${m.model} on ${m.server}`}>
+          {m.model} · {m.server}
+        </span>
+      </div>
+      <div className="lm-name-fields">
+        <label className="lm-field">
+          <span>Name</span>
+          <TextInput spellCheck={false} placeholder={m.defaultName} aria-label={`Name for ${m.model}`} data-testid={`localmodels-name-${m.id}-input`} maxLength={s?.aliasMax} disabled={off} {...name} />
+        </label>
+        <label className="lm-field" data-testid={`localmodels-bestfor-${m.id}`}>
+          <span>Best for</span>
+          <TextInput
+            spellCheck={false}
+            placeholder={m.defaultBestFor || 'Runs on this PC'}
+            aria-label={`What ${m.model} is best for`}
+            data-testid={`localmodels-bestfor-${m.id}-input`}
+            maxLength={s?.bestForMax}
+            disabled={off}
+            {...best}
+          />
+        </label>
+        <label className="lm-field" data-testid={`localmodels-ceiling-${m.id}`} title={s?.ceilingRange ? ceilingText(s.ceilingRange) : undefined}>
+          <span>Largest context</span>
+          <span className="lm-with-unit">
+            <TextInput
+              className="lm-number"
+              inputMode="numeric"
+              spellCheck={false}
+              placeholder="From the server"
+              aria-label={`Largest context for ${m.model} (tokens)`}
+              data-testid={`localmodels-ceiling-${m.id}-input`}
+              disabled={off}
+              {...ceiling}
+            />
+            <span className="lm-unit">tokens</span>
+          </span>
+        </label>
+      </div>
+      {!m.bestFor && !m.defaultBestFor && <div className="lm-name-note">No line yet: the model picker says "Runs on this PC" until you write what it is best for.</div>}
+    </div>
   );
 }
 

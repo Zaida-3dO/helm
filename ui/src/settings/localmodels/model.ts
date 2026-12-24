@@ -386,6 +386,12 @@ export function hiddenText(m: Pick<ModelNameView, 'hidden' | 'hiddenBy'>): strin
   return m.hiddenBy === 'cannot-chat' ? 'hidden: only makes embeddings (memory search still uses it)' : 'hidden: on your list';
 }
 
+/** The largest-context field's hint: its range, and that an empty field follows the server. A
+ *  "default" would read as the limit itself, and an unset ceiling has none of its own. */
+export function ceilingText(range: Range): string {
+  return `Between ${range.min.toLocaleString('en-US')} and ${range.max.toLocaleString('en-US')} tokens. Leave empty to use what the server says.`;
+}
+
 /** "Between 8,192 and 262,144 (default 65,536)". */
 export function rangeText(range: Range, unit = ''): string {
   const f = (n: number) => `${n.toLocaleString('en-US')}${unit}`;

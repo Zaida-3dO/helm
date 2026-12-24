@@ -185,6 +185,57 @@
   width: 260px;
 }
 
+/* Model names: one block per model, its three fields labelled on one line. */
+.lm-name-block {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.lm-name-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.lm-name-title {
+  font-size: calc(12 * var(--ui-unit));
+  font-weight: 590;
+}
+.lm-name-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(10.5 * var(--ui-unit));
+  color: var(--muted);
+}
+.lm-name-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) auto;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+.lm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: calc(10.5 * var(--ui-unit));
+  color: var(--secondary);
+}
+.lm-field .ui-input:not(.lm-number) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.lm-field .lm-number {
+  width: 120px;
+}
+.lm-name-note {
+  margin-top: 6px;
+  font-size: calc(10.5 * var(--ui-unit));
+  color: var(--muted);
+}
+
 .lm-llama-help {
   margin: 0;
   padding-left: 98px;

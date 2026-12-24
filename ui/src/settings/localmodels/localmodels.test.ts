@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { localModelsFakeOps } from '../../dev/fake-localmodels.ts';
 import { localModelsOps } from './api.ts';
-import { clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, previewPick, show, rangeText, reachText, sameDrafts, savePayload, sourceEdit, sourceLabel, sourceOptions, SOURCES, toDraft, withSource, type ServerView } from './model.ts';
+import { ceilingText, clampTo, draftProblem, gamesProblem, hide, hiddenText, newDraft, parseGames, parseNames, previewPick, show, rangeText, reachText, sameDrafts, savePayload, sourceEdit, sourceLabel, sourceOptions, SOURCES, toDraft, withSource, type ServerView } from './model.ts';
 
 const view = (p: Partial<ServerView> = {}): ServerView => ({ id: 's1', name: 'Strata', kind: 'strata', baseUrl: 'http://127.0.0.1:8081', enabled: true, autoStart: true, hasKey: false, ...p });
 
@@ -67,6 +67,7 @@ test('server drafts: what is refused before asking the host, what changed, and w
   const range = { min: 8192, max: 262144, default: 65536 };
   assert.deepEqual(['1', '1,000,000', '65 536', '100000.4', 'abc', ''].map((t) => clampTo(range, t)), [8192, 262144, 65536, 100000, null, null]);
   assert.equal(rangeText(range, ' tokens'), 'Between 8,192 tokens and 262,144 tokens (default 65,536 tokens)');
+  assert.equal(ceilingText({ min: 1024, max: 2_000_000, default: 0 }), 'Between 1,024 and 2,000,000 tokens. Leave empty to use what the server says.', 'no "(default 0)" that reads as the limit');
 });
 
 test('the pane\'s flow against the dev host: opening asks no server, only Check servers and Test do; keys are write-only; saves are refused with a plain message', async () => {
@@ -124,13 +125,14 @@ test('the pane\'s flow against the dev host: opening asks no server, only Check 
   await assert.rejects(ops.saveSettings({ stepUp: { 'local/strata/qwen3.8-coder-iq3_s': 'local/strata/qwen3.8-coder-iq3_s' } }), /itself/);
   const fitOff = await ops.saveSettings({ comfort: { 'local/strata/qwen3.8-coder-iq3_s': 0 }, stepUp: { 'local/strata/qwen3.8-coder-iq3_s': '' }, ceilings: { 'local/strata/qwen3.8-coder-iq3_s': 0 } });
   assert.deepEqual([coder(fitOff)?.comfortTokens, coder(fitOff)?.stepUp, coder(fitOff)?.ceilingTokens], [undefined, undefined, undefined]);
-  // A model's best-for line saves, shows in the picker's rows, and clears back to the shipped one.
+  // A model's best-for line saves, shows in the picker's rows, and clears back to the shipped one
+  // (none for a Qwen 3.8: the shipped coding line is only for Qwen 4 and newer).
   const lined = await ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': '  Best for review  ' } });
   assert.equal(coder(lined)?.bestFor, 'Best for review');
   assert.equal((await ops.refresh()).models.find((m) => m.id === 'local/strata/qwen3.8-coder-iq3_s')?.bestFor, 'Best for review');
   await assert.rejects(ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': 'x'.repeat(81) } }), /one line/);
   const unlined = await ops.saveSettings({ bestFor: { 'local/strata/qwen3.8-coder-iq3_s': '' } });
-  assert.deepEqual([coder(unlined)?.bestFor, coder(unlined)?.defaultBestFor], [undefined, 'Best for coding and long-running tasks']);
+  assert.deepEqual([coder(unlined)?.bestFor, coder(unlined)?.defaultBestFor], [undefined, '']);
   assert.equal((await ops.test('strata')).ok, true);
   assert.equal(events.every((e) => (e as { kind: string }).kind === 'local_models'), true);
 });

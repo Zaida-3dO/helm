@@ -11,6 +11,13 @@
 // the keys can stop on (Enter opens or closes it), a closed section's rows are skipped, and a
 // search shows every match whatever is folded. A row can carry something at its right (`trailing`)
 // and, for the row that wants it, a line drawn under it as part of the row (`rowExtra`).
+//
+// A popover that opens above its control is held by its bottom edge, so a list that shrinks while
+// searching stays next to the control. A folding list keeps one height while nothing is typed (the
+// height it needs with every section open, as far as the window allows), so opening or closing a
+// section moves nothing on screen: the toggled heading stays under the pointer and the rows scroll
+// inside the list. A click on a row that lands just after a toggle is ignored, since it was most
+// likely aimed at the heading.
 
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -121,9 +128,26 @@ export interface PickerPopoverProps<T extends string> {
   rowExtra?: (option: PickerOption<T>) => ReactNode;
   /** The test id each section toggle carries (with `data-group` naming the section). */
   groupTestId?: string;
-  /** The popover is placed once when it opens, and again each time this changes (a section that
-   *  opens makes it taller, which may no longer fit where it was put). */
+  /** The popover is placed once when it opens, and again each time this changes (content that
+   *  changes its size, which may no longer fit where it was put). */
   placeKey?: string;
+}
+
+/** How long after a section toggle (or the list changing height) a click on a row is ignored. */
+const SETTLE_MS = 300;
+
+/** The height a list's rows take, read from its first and last child rather than the list's own
+ *  box (which may be held taller than its rows). */
+function contentHeight(list: HTMLElement): number {
+  const first = list.firstElementChild as HTMLElement | null;
+  const last = list.lastElementChild as HTMLElement | null;
+  return first && last ? last.offsetTop + last.offsetHeight - first.offsetTop : 0;
+}
+
+/** A plain row's height in a list, for estimating the rows of a closed section. */
+function rowHeight(list: HTMLElement): number {
+  const rows = [...list.querySelectorAll<HTMLElement>('.ui-picker-option:not(.extra)')].filter((r) => !r.closest('.ui-picker-row.expanded'));
+  return rows.length ? Math.max(...rows.map((r) => r.offsetHeight)) : 44;
 }
 
 /** A place the keys can stop in the list: a section toggle, or a row. */
@@ -158,9 +182,17 @@ export function PickerPopover<T extends string>({
   placeKey,
 }: PickerPopoverProps<T>) {
   const pop = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [q, setQ] = useState('');
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  // Placed above its control, the popover is held by its bottom edge (`bottom` set, `top` not).
+  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number } | null>(null);
+  // A folding list's held height (see the file comment), and when the list last moved under the
+  // pointer.
+  const [held, setHeld] = useState<number | null>(null);
+  const settledAt = useRef(0);
+  // The heading just toggled and where it sat on screen, to keep it there.
+  const toggled = useRef<{ group: string; top: number } | null>(null);
   const matches = useMemo(() => filterOptions(options, q), [options, q]);
   const extra = extraOption?.(q, matches.length) ?? null;
   const shown = useMemo(() => (extra ? [...matches, extra] : matches), [matches, extra]);
@@ -182,16 +214,45 @@ export function PickerPopover<T extends string>({
   const activeEntry = entries[active];
   useLayer('popover', true, onClose);
   useLayer('search', true, () => setQ(''), () => q.length > 0);
+  // A folding list's height: what its rows need with every section open (a closed section's rows
+  // estimated from the rows shown), within the room the window has beside the control. Set when it
+  // opens and again when the list gains or loses rows; it only grows while the popover is open.
+  useLayoutEffect(() => {
+    const el = list.current;
+    const a = anchor.current?.getBoundingClientRect();
+    if (!openGroups || !el || !pop.current || !a) return;
+    const closed = options.filter((o) => o.group && !openGroups.has(o.group)).length;
+    const want = contentHeight(el) + closed * rowHeight(el);
+    const chrome = pop.current.offsetHeight - el.offsetHeight;
+    // The gap to the control and the window's margin, plus a pixel or two for rounding, so the
+    // popover still fits on the side it was measured for.
+    const room = Math.floor(Math.max(a.top, innerHeight - a.top - a.height)) - 4 - 8 - 2 - chrome;
+    const next = Math.max(0, Math.min(want, room));
+    setHeld((h) => {
+      if (h !== null && next <= h) return h;
+      settledAt.current = Date.now();
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.length]);
   useLayoutEffect(() => {
     const a = anchor.current?.getBoundingClientRect();
     if (a && pop.current) {
       const size = layoutSize(pop.current);
       const placed = placeBelow(a, size, { width: innerWidth, height: innerHeight }, 4);
-      if (alignEnd) placed.left = Math.max(8, a.left + a.width - size.width);
-      setPos(placed);
+      const left = alignEnd ? Math.max(8, a.left + a.width - size.width) : placed.left;
+      setPos(placed.above ? { left, bottom: innerHeight - (placed.top + size.height) } : { left, top: placed.top });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placeKey]);
+  }, [placeKey, held]);
+  // Opening or closing a section keeps its heading where it was on screen.
+  useLayoutEffect(() => {
+    const t = toggled.current;
+    const el = list.current;
+    toggled.current = null;
+    const head = t && el?.querySelector<HTMLElement>(`[data-group="${CSS.escape(t.group)}"]`);
+    if (t && el && head) el.scrollTop += head.getBoundingClientRect().top - t.top;
+  }, [openGroups]);
   // The popover is hidden until placed, and a hidden field cannot take focus: focus it once shown.
   const shownOnce = pos !== null;
   useLayoutEffect(() => {
@@ -204,14 +265,24 @@ export function PickerPopover<T extends string>({
   const pick = (o: PickerOption<T> | undefined) => {
     if (o && !o.disabled) onPick(o.value, q);
   };
+  const toggle = (group: string) => {
+    const head = list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(group)}"]`);
+    if (head) toggled.current = { group, top: head.getBoundingClientRect().top };
+    settledAt.current = Date.now();
+    onToggleGroup?.(group);
+  };
   return createPortal(
     <>
       <div className="ui-dismiss clear" onMouseDown={onClose} />
       <div
         ref={pop}
-        className={`ui-picker-pop${searchable ? ' searchable' : ''}${className ? ` ${className}` : ''}`}
+        className={`ui-picker-pop${searchable ? ' searchable' : ''}${pos?.bottom !== undefined ? ' above' : ''}${className ? ` ${className}` : ''}`}
         data-testid={testId}
-        style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? 'visible' : 'hidden' }}
+        style={{
+          left: pos?.left ?? 0,
+          ...(pos?.bottom !== undefined ? { bottom: pos.bottom } : { top: pos?.top ?? 0 }),
+          visibility: pos ? 'visible' : 'hidden',
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             e.preventDefault();
@@ -219,7 +290,7 @@ export function PickerPopover<T extends string>({
             if (next) setActiveKey(entryKey(next));
           } else if (e.key === 'Enter') {
             e.preventDefault();
-            if (activeEntry?.kind === 'group') onToggleGroup?.(activeEntry.group);
+            if (activeEntry?.kind === 'group') toggle(activeEntry.group);
             else pick(activeEntry?.o);
           }
         }}
@@ -251,7 +322,14 @@ export function PickerPopover<T extends string>({
             />
           </div>
         )}
-        <div className="ui-picker-list" role="listbox" aria-label={label} tabIndex={searchable ? -1 : 0}>
+        <div
+          ref={list}
+          className="ui-picker-list"
+          role="listbox"
+          aria-label={label}
+          tabIndex={searchable ? -1 : 0}
+          style={folding && held !== null ? { height: held } : undefined}
+        >
           {shown.length === 0 && <div className="ui-picker-empty">No matches</div>}
           {shown.map((o, i) => {
             const head = o.group && o.group !== shown[i - 1]?.group ? o.group : null;
@@ -266,7 +344,9 @@ export function PickerPopover<T extends string>({
                 data-value={o.value}
                 title={o.hint}
                 onMouseEnter={() => setActiveKey(`o:${o.value}`)}
-                onClick={() => pick(o)}
+                onClick={() => {
+                  if (Date.now() - settledAt.current >= SETTLE_MS) pick(o);
+                }}
               >
                 <div className="ui-picker-text">
                   <div className="ui-picker-title">{o.title}</div>
@@ -288,7 +368,7 @@ export function PickerPopover<T extends string>({
                       data-testid={groupTestId}
                       data-group={head}
                       onMouseEnter={() => setActiveKey(`g:${head}`)}
-                      onClick={() => onToggleGroup?.(head)}
+                      onClick={() => toggle(head)}
                     >
                       <span className={`ui-picker-group-chevron${isOpen(head) ? ' open' : ''}`} aria-hidden="true">
                         <Icon name="chevron-right" size={11} />

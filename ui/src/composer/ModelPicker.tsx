@@ -14,13 +14,15 @@
 // only for a model that takes one (not Haiku, not an image model); a local model's stops set how
 // much it thinks. Picking another model starts it at the effort last picked for it. The key list
 // sits behind "Keys" beside the esc hint. Settings → Runtime uses the same picker for the new-chat
-// default, without the image models and with "Claude Code's default" while that is still the
-// choice, so nothing else chooses model and effort.
+// default, without the image models, without stars (the ticked model is the default there) and
+// with "Claude Code's default" while that is still the choice, so nothing else chooses model and
+// effort.
 //
 // The local servers are asked what they have, and which model is loaded, when the Local section
 // opens (or the picker opens on it), at most once every 15 seconds; a list that has no Local
-// section yet is checked when the picker opens, so servers never seen can appear. The check never
-// starts a server, and a closed section asks nothing.
+// section yet is checked when the picker opens, so servers never seen can appear, but only where a
+// local server is set up and switched on. The check never starts a server, and a closed section
+// asks nothing.
 //
 // A chat can change its text model at any time, between Claude and a local server in either
 // direction: the next turn runs on the new model with the conversation carried over. A switch that
@@ -42,6 +44,7 @@ import { primeImageLabels, useModelDisplayName } from '../state/modelNames.ts';
 import { rollOverChat } from '../sidebar/actions.ts';
 import { ConfirmDialog, Tooltip, type ConfirmSpec } from '../ui/index.ts';
 import { requestPane } from '../settings/registry.ts';
+import { localModelsOps } from '../settings/localmodels/api.ts';
 import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { useBinding, useChord } from '../ui/hooks.ts';
 import { IconChevronDown, IconStar } from '../ui/icons.tsx';
@@ -153,7 +156,7 @@ export function DefaultModelPicker({
     commit: (patch) => save(patch),
     allowDefaultModel: true,
     defaultModel: settings?.model ?? DEFAULT_MODEL,
-    saveDefault: (model, effort) => save({ model, effort }).then(() => model),
+    // No stars here: the chosen model is the default for new chats, and its tick already says so.
   };
   return <ModelEffortPicker ops={ops} source={source} settingsRow />;
 }
@@ -295,10 +298,20 @@ function ModelEffortPicker({
     setOpen(false);
     if (focus) trigger.current?.focus();
   };
+  /** A list with no Local section asks on opening, so a server never seen can appear, but only
+   *  where a local server is set up and switched on: a PC with none never asks. */
+  const checkIfServers = () => {
+    if (deviceUid) return;
+    localModelsOps(shell.api)
+      .state()
+      .then((s) => s.servers.some((x) => x.enabled) && check())
+      .catch(() => undefined);
+  };
   const openPicker = () => {
     const groups = openGroupsFor(rows, model);
-    // The Local section asks the servers when it opens; a list with none yet asks on opening.
-    const asks = groups.includes('Local') || !rows.some((r) => r.group === 'Local');
+    // The Local section asks the servers when it opens (or the picker opens on it).
+    const asks = groups.includes('Local');
+    const unseen = !rows.some((r) => r.group === 'Local');
     setEffortDraft(effort);
     setOpenGroups(new Set(groups));
     setError(null);
@@ -308,8 +321,9 @@ function ModelEffortPicker({
         setCatalogue(c);
         setStarred(undefined);
         if (asks) check();
+        else if (!c.local?.length && !c.offServers?.length) checkIfServers();
       })
-      .catch(() => (asks ? check() : undefined));
+      .catch(() => (asks ? check() : unseen ? checkIfServers() : undefined));
   };
   const toggleGroup = (group: string) => {
     const opening = !openGroups.has(group);
@@ -537,8 +551,9 @@ function ModelEffortPicker({
       {open && (
         <PickerPopover
           anchor={trigger}
-          // Placed again whenever a section opens or closes, or the list or its note changes size.
-          placeKey={`${[...openGroups].join(',')}|${options.length}|${note ?? ''}`}
+          // Placed again when models come or go; a section opening or closing keeps the list's
+          // height (see Picker.tsx), so it moves nothing.
+          placeKey={`${options.length}`}
           value={model}
           options={options}
           label="Model"

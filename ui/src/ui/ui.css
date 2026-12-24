@@ -1045,6 +1045,10 @@ body:has(.shell-main > .ui-toast-slot-settings):has(> .ui-backdrop:not(.clear)) 
   transform-origin: top left;
   animation: ui-picker-open var(--motion-picker-in, 210ms) cubic-bezier(0.18, 0.85, 0.25, 1) both;
 }
+/* Opened above its control, it grows from the edge next to the control. */
+.ui-picker-pop.above {
+  transform-origin: bottom left;
+}
 :root[data-effects='quiet'] .ui-menu,
 :root[data-effects='quiet'] .ui-dialog,
 :root[data-effects='quiet'] .ui-picker-pop {

@@ -79,8 +79,8 @@ test('local models: their own group, one short status each, greyed only when the
   assert.deepEqual([isLocalModel('local/ollama/org/llama:3b'), isLocalModel('opus'), isLocalModel(null)], [true, false, false]);
   assert.deepEqual([localServerId('local/ollama/org/llama:3b'), localServerId('opus'), localServerId('local/x')], ['ollama', null, null]);
   assert.deepEqual([262144, 131072, 8192, 1_000_000, 512, undefined].map(formatContext), ['256k', '128k', '8k', '1M', '512', '']);
-  assert.equal(triggerLabel('Qwen Flash', 'xhigh', true), 'Qwen Flash · Extra high');
-  assert.equal(triggerLabel('Qwen 3.8 (fast)', 'high', true), 'Qwen 3.8 (fast) · High', 'a local alias is kept whole');
+  assert.equal(triggerLabel('Qwen Flash', 'xhigh', true), 'Qwen Flash · Extra high thinking', 'the same words as the row');
+  assert.equal(triggerLabel('Qwen 3.8 (fast)', 'high', true), 'Qwen 3.8 (fast) · High thinking', 'a local alias is kept whole');
   assert.equal(triggerLabel('Qwen Flash', 'low', true), 'Qwen Flash · No thinking');
   // The name and the effort word are separate, so a narrow toolbar can drop the effort and keep the name.
   assert.deepEqual(triggerParts('Opus 5.5 (1M)', 'xhigh'), { name: 'Opus 5.5', rest: 'Extra high' });

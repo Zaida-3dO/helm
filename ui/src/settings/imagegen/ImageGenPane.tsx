@@ -284,22 +284,27 @@ export function ImageGenPane() {
         title="Add a workflow"
         description="A ComfyUI workflow saved with Export (API). Put {{prompt}} where the prompt goes, and optionally {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} (the save node's file name)."
       >
-        <div className="imagegen-field">
-          <TextInput aria-label="Workflow name" data-testid="imagegen-add-name" className="imagegen-name" placeholder="Name" value={addName} onChange={(e) => setAddName(e.target.value)} />
-          <TextInput aria-label="What the workflow is best for" data-testid="imagegen-add-bestfor" className="imagegen-bestfor" maxLength={80} placeholder="What it is best for" value={addBest} onChange={(e) => setAddBest(e.target.value)} />
-          <TextInput
-            aria-label="Workflow file"
-            data-testid="imagegen-add-path"
-            className="imagegen-path"
-            spellCheck={false}
-            placeholder="Full path of the .json file"
-            value={addPath}
-            onChange={(e) => setAddPath(e.target.value)}
-            onKeyDown={onEnter(addModel)}
-          />
-          <Button variant="secondary" data-testid="imagegen-add-button" disabled={busy || !addName.trim() || !addPath.trim() || !addBest.trim()} onClick={addModel}>
-            Add
-          </Button>
+        {/* Three fields and a button do not fit beside the text: they take their own two lines under it. */}
+        <div className="imagegen-add-fields">
+          <div className="imagegen-field">
+            <TextInput aria-label="Workflow name" data-testid="imagegen-add-name" className="imagegen-name" placeholder="Name" value={addName} onChange={(e) => setAddName(e.target.value)} />
+            <TextInput aria-label="What the workflow is best for" data-testid="imagegen-add-bestfor" className="imagegen-bestfor" maxLength={80} placeholder="What it is best for" value={addBest} onChange={(e) => setAddBest(e.target.value)} />
+          </div>
+          <div className="imagegen-field">
+            <TextInput
+              aria-label="Workflow file"
+              data-testid="imagegen-add-path"
+              className="imagegen-path"
+              spellCheck={false}
+              placeholder="Full path of the .json file"
+              value={addPath}
+              onChange={(e) => setAddPath(e.target.value)}
+              onKeyDown={onEnter(addModel)}
+            />
+            <Button variant="secondary" data-testid="imagegen-add-button" disabled={busy || !addName.trim() || !addPath.trim() || !addBest.trim()} onClick={addModel}>
+              Add
+            </Button>
+          </div>
         </div>
       </SettingRow>
       <div className="setting-desc imagegen-note">Helm stops ComfyUI only when it started it, by the process it started, and never a ComfyUI you started yourself.</div>

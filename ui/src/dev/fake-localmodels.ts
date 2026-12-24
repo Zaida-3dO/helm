@@ -34,8 +34,13 @@ const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
   llama: { answers: false, models: [{ id: 'local/llama/example-30b-q4_k_m', model: 'example-30b-q4_k_m', name: 'Example 30B', contextTokens: 131072, loaded: false }] },
 };
 
-/** The line Helm ships for a model family (only Qwen has one); the picker says "Runs on this PC" for the rest. */
-const defaultBestFor = (model: string): string | undefined => (/^qwen/i.test(model) ? 'Best for coding and long-running tasks' : undefined);
+/** The line Helm ships for the models it was written for, as the host does: Qwen 4 and newer at 14B
+ *  or more (or no size given), and Glimmer. The picker says "Runs on this PC" for the rest. */
+const defaultBestFor = (model: string): string | undefined => {
+  const qwen = /^qwen(\d+)(?:\.\d+)?\b(?:.*?(\d+(?:\.\d+)?)b\b)?/i.exec(model);
+  if (qwen && Number(qwen[1]) >= 4 && (qwen[2] === undefined || Number(qwen[2]) >= 14)) return 'Best for coding and long-running tasks';
+  return /^glimmer/i.test(model) ? 'Best for everyday tasks' : undefined;
+};
 
 /** A llama.cpp server Helm starts itself: set to, with its program and model file named. */
 const managed = (s: { kind: string; autoStart: boolean; program?: string; modelFile?: string }) => s.kind === 'llamacpp' && s.autoStart && !!s.program && !!s.modelFile;

@@ -170,6 +170,50 @@ export function RuntimePane() {
       </section>
 
       <section className="rt-section">
+        <h3>New chats</h3>
+        <SettingRow
+          title="Model and effort"
+          description="The model and how hard it thinks for a new chat, for the profile you are in. Change them for one chat from its composer, where the star beside a model makes it this default."
+        >
+          <DefaultModelPicker ops={shell.ops} settings={s} save={saveNow} />
+        </SettingRow>
+        <SettingRow title="Reply length" description="How long a new chat's replies are: Short is the result in a sentence or two, Full is Claude Code's own length. It applies when a chat's agent next starts.">
+          <Picker
+            settings
+            label="Reply length"
+            testId="runtime-reply-length"
+            value={s ? replyLength(s.responseVerbosity) : null}
+            options={VERBOSITY_OPTIONS}
+            disabled={!s}
+            onChange={(v: string) => save({ responseVerbosity: v })}
+          />
+        </SettingRow>
+        <SettingRow
+          title="Permission mode for new chats"
+          description="The mode a new chat starts in. Bypass permissions stays available in every chat, from the composer's permission menu when it is shown."
+        >
+          <Picker
+            settings
+            label="Permission mode for new chats"
+            testId="runtime-permission"
+            value={s ? newChatMode(s) : null}
+            options={PERMISSION_OPTIONS}
+            disabled={!s}
+            onChange={(v: string) => save({ permissionMode: v })}
+          />
+        </SettingRow>
+        <SettingRow title="Fast mode for new chats" description="Quicker replies from the same model, at a higher token price. This is what new chats start with; each chat can set its own pick with the composer's lightning bolt.">
+          <Checkbox checked={s?.fastMode ?? false} disabled={!s} onChange={(on) => save({ fastMode: on })} data-testid="runtime-fast-mode" aria-label="Fast mode for new chats" />
+        </SettingRow>
+        <SettingRow
+          title="Show the permission menu in the composer"
+          description="Off by default: no chat's composer has the menu, and every chat stays in the mode set above. Turn it on to switch a chat's mode, or to use Plan mode, from its composer."
+        >
+          <Checkbox checked={showMenu} onChange={setShowMenu} data-testid="runtime-permission-menu" aria-label="Show the permission menu in the composer" />
+        </SettingRow>
+      </section>
+
+      <section className="rt-section">
         <h3>Claude Code</h3>
         <p className="rt-help">These apply when a chat's worker next starts; a chat that is working keeps what it started with.</p>
         <ClaudeTokenRow />
@@ -190,29 +234,6 @@ export function RuntimePane() {
           >
             Save
           </Button>
-        </SettingRow>
-        <SettingRow
-          title="Permission mode for new chats"
-          description="The mode a chat you start from the new-chat page begins in. Any pick keeps Bypass permissions available, so a chat can still be switched to it from the permission menu below."
-        >
-          <Picker
-            settings
-            label="Permission mode for new chats"
-            testId="runtime-permission"
-            value={s ? newChatMode(s) : null}
-            options={PERMISSION_OPTIONS}
-            disabled={!s}
-            onChange={(v: string) => save({ permissionMode: v })}
-          />
-        </SettingRow>
-        <SettingRow
-          title="Show the permission menu in the composer"
-          description="Off by default: no chat's composer has the menu, and every chat stays in the mode set above. Turn it on to switch a chat's mode, or to use Plan mode, from its composer."
-        >
-          <Checkbox checked={showMenu} onChange={setShowMenu} data-testid="runtime-permission-menu" aria-label="Show the permission menu in the composer" />
-        </SettingRow>
-        <SettingRow title="Fast mode for new chats" description="Quicker replies from the same model, at a higher token price. This is what new chats start with; each chat can set its own pick with the composer's lightning bolt.">
-          <Checkbox checked={s?.fastMode ?? false} disabled={!s} onChange={(on) => save({ fastMode: on })} data-testid="runtime-fast-mode" aria-label="Fast mode for new chats" />
         </SettingRow>
         <SettingRow
           title="Use Claude Code's worktree tools"
@@ -296,27 +317,6 @@ export function RuntimePane() {
           ))}
         </section>
       )}
-
-      <section className="rt-section">
-        <h3>New chats</h3>
-        <SettingRow
-          title="Model and effort"
-          description="The model and how hard it thinks for a new chat, for the profile you are in. Change them for one chat from its composer, where the star beside a model makes it this default."
-        >
-          <DefaultModelPicker ops={shell.ops} settings={s} save={saveNow} />
-        </SettingRow>
-        <SettingRow title="Reply length" description="How long a new chat's replies are: Short is the result in a sentence or two, Full is Claude Code's own length. It applies when a chat's agent next starts.">
-          <Picker
-            settings
-            label="Reply length"
-            testId="runtime-reply-length"
-            value={s ? replyLength(s.responseVerbosity) : null}
-            options={VERBOSITY_OPTIONS}
-            disabled={!s}
-            onChange={(v: string) => save({ responseVerbosity: v })}
-          />
-        </SettingRow>
-      </section>
     </div>
   );
 }

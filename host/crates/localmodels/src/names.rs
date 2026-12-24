@@ -49,6 +49,11 @@ fn capitalised(w: &str) -> String {
 struct Parts {
     base: String,
     extras: Vec<String>,
+    /// The family in lower case (`qwen`), the version as written (`3.8`) and the parameter count
+    /// in billions, where the name gives them.
+    family: String,
+    version: Option<String>,
+    billions: Option<f64>,
 }
 
 fn parts(model: &str) -> Parts {
@@ -105,6 +110,12 @@ fn parts(model: &str) -> Parts {
         in_quant = false;
         extras.push(capitalised(&t));
     }
+    let billions = size.as_deref().and_then(|s| {
+        let (num, unit) = s.split_at(s.len() - 1);
+        let n: f64 = num.parse().ok()?;
+        Some(if unit == "M" { n / 1000.0 } else { n })
+    });
+    let found = (family.clone(), version.clone());
     let mut base: Vec<String> = Vec::new();
     if !family.is_empty() {
         base.push(capitalised(&family));
@@ -121,11 +132,17 @@ fn parts(model: &str) -> Parts {
         return Parts {
             base: model.to_owned(),
             extras: Vec::new(),
+            family: String::new(),
+            version: None,
+            billions: None,
         };
     }
     Parts {
         base: base.join(" "),
         extras,
+        family: found.0,
+        version: found.1,
+        billions,
     }
 }
 
@@ -164,18 +181,30 @@ pub fn default_aliases(models: &[&str]) -> Vec<String> {
     }
 }
 
-/// What a model of a well-known family is best for, in a line: the picker's subtitle until the
-/// user writes their own. `None` for a family nothing is shipped for; the picker then shows a
-/// plain fact ("Runs on this PC") and Settings says a line is missing.
+/// The smallest model, in billions of parameters, the coding line is shipped for: a small model of
+/// the same family is not the one to hand a long coding task.
+const CODING_MIN_BILLIONS: f64 = 14.0;
+
+/// What a well-known model is best for, in a line: the picker's subtitle until the user writes
+/// their own. A line is shipped only for the models it was written for (Qwen 4 and newer at a
+/// size that suits long coding work, Glimmer), so several models of one family do not all repeat
+/// it. `None` otherwise; the picker then shows a plain fact ("Runs on this PC") and Settings says
+/// a line is missing.
 pub fn default_best_for(model: &str) -> Option<&'static str> {
-    let family = parts(model)
-        .base
-        .split(' ')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match family.as_str() {
-        "qwen" => Some("Best for coding and long-running tasks"),
+    let p = parts(model);
+    let major = p
+        .version
+        .as_deref()
+        .and_then(|v| v.split('.').next())
+        .and_then(|m| m.parse::<u32>().ok());
+    match p.family.as_str() {
+        "qwen"
+            if major.is_some_and(|m| m >= 4)
+                && p.billions.is_none_or(|b| b >= CODING_MIN_BILLIONS) =>
+        {
+            Some("Best for coding and long-running tasks")
+        }
+        "glimmer" => Some("Best for everyday tasks"),
         _ => None,
     }
 }

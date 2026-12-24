@@ -773,16 +773,14 @@ lines"
             .map(|m| m.best_for)
             .collect()
     };
-    assert_eq!(
-        lines(&r),
-        ["Best for coding and long-running tasks", "Runs on this PC"]
-    );
+    // Neither a small Qwen 3 nor Llama has a shipped line (see the name table test for those that do).
+    assert_eq!(lines(&r), ["Runs on this PC", "Runs on this PC"]);
     assert_eq!(
         (
             cleared.model_names[0].default_best_for.as_str(),
             cleared.model_names[1].default_best_for.as_str()
         ),
-        ("Best for coding and long-running tasks", ""),
+        ("", ""),
         "a model with no shipped line says so, for the card"
     );
     let best_for = |id: &str, text: &str| Changes {
@@ -2050,6 +2048,21 @@ fn a_models_default_name_drops_what_does_not_tell_it_apart() {
         default_aliases(&["qwen3:8b", "qwen3:8b"]),
         ["Qwen 3", "Qwen 3"]
     );
+    // A shipped "best for" line only for the models it was written for, not every model of a family.
+    let coding = Some("Best for coding and long-running tasks");
+    for (raw, want) in [
+        ("qwen4-35b-a3b-q4_k_m.gguf", coding),
+        ("qwen4.1:32b", coding),
+        ("qwen4", coding),
+        ("qwen4:4b", None),
+        ("qwen3.8-flash-next-iq3_s", None),
+        ("qwen3:32b", None),
+        ("glimmer-30b-q4_k_m", Some("Best for everyday tasks")),
+        ("llama3.2:latest", None),
+        ("", None),
+    ] {
+        assert_eq!(crate::names::default_best_for(raw), want, "{raw}");
+    }
 }
 
 /// The graphics-card hold belongs to the chat that set it: another chat cannot clear it, a restart
