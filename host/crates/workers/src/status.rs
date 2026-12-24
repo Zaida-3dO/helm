@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long asking for its version waits for an update of Claude Code to end.
+const UPDATE_WAIT: Duration = Duration::from_secs(2);
 
 /// One component's status.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -160,11 +162,18 @@ pub fn resolve_claude(
 }
 
 /// `<path> --version`, first line, at most [`VERSION_TIMEOUT`]. `None` when it did not answer.
-/// While Claude Code is being updated it waits for the update to end first.
-pub fn claude_version(path: &Path) -> Option<String> {
-    let _pass = crate::claude_gate::gate().launch(None, None)?;
-    version_within(path, VERSION_TIMEOUT)
+/// While Claude Code is being updated it waits a moment for the update to end, then gives up
+/// (`Err`): an update can take minutes, and whoever asks shows the answer on screen.
+pub fn claude_version(path: &Path) -> Result<Option<String>, Updating> {
+    let until = std::time::Instant::now() + UPDATE_WAIT;
+    let gate = crate::claude_gate::gate();
+    let _pass = gate.launch(Some(until), None).ok_or(Updating)?;
+    Ok(version_within(path, VERSION_TIMEOUT))
 }
+
+/// Claude Code is being updated, so it was not started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Updating;
 
 /// [`claude_version`] without waiting for an update, for the update itself, which checks the
 /// program before it lets anything start it.
@@ -227,11 +236,15 @@ pub fn claude(
     }
     match resolve_claude(env, &runtime.executable, home) {
         Ok((path, source)) => {
-            let version = claude_version(&path);
+            let answer = claude_version(&path);
+            let problem = match &answer {
+                Ok(Some(_)) => None,
+                Ok(None) => Some(format!("{} did not answer --version.", path.display())),
+                Err(Updating) => Some("it is being updated right now.".to_owned()),
+            };
+            let version = answer.ok().flatten();
             Found {
-                problem: version
-                    .is_none()
-                    .then(|| format!("{} did not answer --version.", path.display())),
+                problem,
                 path: Some(path.display().to_string()),
                 source: Some(source.into()),
                 version,
@@ -347,6 +360,23 @@ mod tests {
     fn a_version_answer_is_read_from_the_first_line() {
         // Node answers --version like claude does ("v24.14.0"): a stand-in executable.
         let n = crate::node::resolve_node(&NodeLookup::from_env()).unwrap();
-        assert_eq!(claude_version(&n.path), Some(n.version));
+        assert_eq!(claude_version(&n.path), Ok(Some(n.version.clone())));
+        // During an update it is not started, and the check says so instead of waiting for the end.
+        let hold = loop {
+            // Another test may be starting something at this moment.
+            match crate::claude_gate::gate().try_update() {
+                Some(h) => break h,
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        assert_eq!(claude_version(&n.path), Err(Updating));
+        let runtime = ClaudeRuntime {
+            executable: n.path.display().to_string(),
+            ..Default::default()
+        };
+        let f = claude(&EnvMap::default(), &runtime, None, None);
+        assert!(f.path.is_some() && f.version.is_none(), "{f:?}");
+        assert!(f.problem.unwrap().contains("being updated"));
+        drop(hold);
     }
 }

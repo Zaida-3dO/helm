@@ -45,6 +45,8 @@ const MODELS_WAIT: Duration = Duration::from_secs(30);
 
 /// What running Claude Code's update takes, so a test can stand in for all of it.
 pub trait Runner: Send + Sync {
+    /// Whether Helm may update by itself, without being asked.
+    fn by_itself(&self) -> bool;
     /// The program to update, or why Helm does not update this one.
     fn place(&self) -> Result<PathBuf, String>;
     /// Its version, when it answers.
@@ -313,7 +315,10 @@ impl ClaudeUpdates {
             Some(at) => now < at || now - at >= DAY_MS,
             None => true,
         };
-        let own = st.saved.enabled && day_over && now - st.last_worked >= QUIET_MS;
+        let own = self.runner.by_itself()
+            && st.saved.enabled
+            && day_over
+            && now - st.last_worked >= QUIET_MS;
         let asked = st.asked;
         drop(st);
         if count_changed {
@@ -329,8 +334,11 @@ impl ClaudeUpdates {
         let ran = self.runner.update(program);
         let after = self.runner.version(program);
         let (outcome, to, message) = match (after, ran) {
-            // Another version that answers is an update, however the command ended.
-            (Some(v), _) if before.as_ref() != Some(&v) => (Outcome::Updated, Some(v), None),
+            // Another version that answers is an update, however the command ended. Without an
+            // answer from before there is nothing to compare, so none is claimed.
+            (Some(v), _) if before.as_ref().is_some_and(|b| *b != v) => {
+                (Outcome::Updated, Some(v), None)
+            }
             (Some(v), Ok(())) => (Outcome::Current, Some(v), None),
             (Some(v), Err(why)) => (Outcome::Failed, Some(v), Some(why)),
             (None, _) => match self.runner.put_back(program, before.as_deref()) {
@@ -557,9 +565,13 @@ mod tests {
         place: Result<PathBuf, String>,
         updates: AtomicUsize,
         during: Box<dyn Fn() + Send + Sync>,
+        by_itself: bool,
     }
 
     impl Runner for Fake {
+        fn by_itself(&self) -> bool {
+            self.by_itself
+        }
         fn place(&self) -> Result<PathBuf, String> {
             self.place.clone()
         }
@@ -593,6 +605,7 @@ mod tests {
             place: Ok(PathBuf::from("claude")),
             updates: AtomicUsize::new(0),
             during: Box::new(|| ()),
+            by_itself: true,
         }
     }
 
@@ -671,6 +684,13 @@ mod tests {
         assert_eq!(st["enabled"], false);
         assert_eq!(st["checkedAt"], 2 * QUIET_MS + DAY_MS);
         assert_eq!(st["outcome"], "current", "the second run changed nothing");
+        // A Helm that may not update by itself still does when asked.
+        let mut f = fake();
+        f.by_itself = false;
+        let manual = setup(f, Box::new(|| Some(0)));
+        assert_eq!(manual.svc.look(10 * DAY_MS), None);
+        manual.svc.ask(true).unwrap();
+        assert_eq!(manual.svc.look(10 * DAY_MS), Some(Outcome::Updated));
         // Nothing runs while Helm quits, asked for or not.
         let quitting = setup(fake(), Box::new(|| None));
         quitting.svc.ask(true).unwrap();
@@ -805,6 +825,14 @@ mod tests {
             assert_eq!(s.notices().len(), notices, "{st}");
             assert!(!s.gate.updating());
         }
+        // No answer about the version before: no update is claimed.
+        let f = fake();
+        *f.version.lock().unwrap() = None;
+        let s = setup(f, Box::new(|| Some(0)));
+        s.svc.ask(true).unwrap();
+        assert_eq!(s.svc.look(7), Some(Current));
+        assert_eq!(s.svc.status()["to"], "1.1");
+        assert!(s.notices().is_empty());
         // An install Helm does not update says why, and is never touched.
         let mut f = fake();
         f.place = Err("It is somewhere else.".into());

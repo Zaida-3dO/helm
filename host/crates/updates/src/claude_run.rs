@@ -334,6 +334,12 @@ fn models_from(init: &Value) -> Option<Value> {
 }
 
 impl Runner for RealRunner {
+    /// A development build shares the machine with the Helm its developer uses, whose starts its
+    /// own lock does not hold back: it updates the real Claude Code only when asked.
+    fn by_itself(&self) -> bool {
+        !cfg!(debug_assertions)
+    }
+
     fn place(&self) -> Result<PathBuf, String> {
         let test = std::env::var("HELM_TEST_CLAUDE").ok();
         if test_claude(cfg!(debug_assertions), test.as_deref()).is_some() {
