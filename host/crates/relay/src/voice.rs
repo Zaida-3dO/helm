@@ -151,7 +151,7 @@ pub struct PolicyFile {
 
 /// The model a voice chat opens on when its saved model is blank and the user has no voice list:
 /// a quick Claude model, since a spoken answer has to come back fast.
-pub const FALLBACK_MODEL: &str = "claude-sonnet-5-5";
+pub const FALLBACK_MODEL: &str = "sonnet";
 
 fn default_model() -> String {
     String::new()

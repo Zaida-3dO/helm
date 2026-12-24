@@ -23,7 +23,7 @@ pub const MAX_AGENT_FILE: u64 = 128 * 1024;
 const MAX_AGENTS: usize = 64;
 /// The model names the CLI accepts in an agent definition. Anything else is left out, so the agent
 /// uses the chat's own model.
-const MODEL_ALIASES: [&str; 4] = ["sonnet", "opus", "haiku", "inherit"];
+const MODEL_ALIASES: [&str; 5] = ["sonnet", "opus", "haiku", "fable", "inherit"];
 
 /// The agents folder inside a layer's root.
 pub fn agents_dir(root: &Path) -> PathBuf {

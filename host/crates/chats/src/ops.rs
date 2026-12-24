@@ -704,6 +704,21 @@ pub(crate) fn chat_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     create_with_pick(ctx, a, picked)
 }
 
+/// The model as a new chat should open on it now: a Claude version that is no longer offered
+/// becomes its family's newest, and the window is told so once per version.
+fn offered_now(ctx: &OpCtx, model: String) -> String {
+    let Some(profile) = ctx.services.get::<Profile>() else {
+        return model;
+    };
+    let dir = profile.path("");
+    let now = catalogue::current_id(&dir, &model);
+    if let Some(text) = catalogue::retired_notice(&dir, &model, &now) {
+        ctx.events
+            .emit(helm_ipc::AppEvent::new("runtime_notice").with("text", text));
+    }
+    now
+}
+
 /// Make a chat with its source's pick already made (see [`pick_for`]).
 fn create_with_pick(
     ctx: &OpCtx,
@@ -764,6 +779,8 @@ fn create_with_pick(
         _ => None,
     };
     let effort = picked_effort.or(a.effort).unwrap_or(default_effort);
+    // A saved choice of a Claude version that is no longer offered opens on its family's newest.
+    let model = model.map(|m| offered_now(ctx, m));
     check_local_model(ctx, model.as_deref())?;
     check_still_installed(ctx, model.as_deref())?;
     // An automatic source that opens on a local text model needs the graphics card: a ComfyUI
@@ -1057,7 +1074,9 @@ fn model_catalogue(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             ))
         }) {
             cat.default_effort = effort;
-            cat.default_model = model.filter(|m| !m.starts_with(crate::local::PICTURE_PREFIX));
+            cat.default_model = model
+                .filter(|m| !m.starts_with(crate::local::PICTURE_PREFIX))
+                .map(|m| offered_now(ctx, m));
             cat.last_efforts = last;
         }
     }

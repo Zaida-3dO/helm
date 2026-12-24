@@ -637,6 +637,21 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(c["effort"], "low");
+        // A saved default that names a version no longer offered stays as it was saved: new chats
+        // and the picker's default use its family's newest, and the window is told once.
+        let saved = api(
+            "runtime_settings_save",
+            json!({"model": "claude-sonnet-4-5"}),
+        );
+        assert_eq!(saved.await.unwrap()["model"], "claude-sonnet-4-5");
+        for _ in 0..2 {
+            let c = api("chat_create", json!({"cwd": h.work.to_string_lossy()}));
+            assert_eq!(c.await.unwrap()["model"], "sonnet");
+            let cat = api("model_catalogue", json!({"harness": "claude"}));
+            assert_eq!(cat.await.unwrap()["defaultModel"], "sonnet");
+        }
+        let told = h.sink.kinds();
+        assert_eq!(told.iter().filter(|k| *k == "runtime_notice").count(), 1);
         // The chip's pick lives in a preference of its own; one an earlier version kept inside
         // `newChat` is ignored.
         assert_eq!(s["permissionMode"], Value::Null);

@@ -1876,7 +1876,7 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
                 let label = match (crate::local::split(m), crate::local::picture_split(m)) {
                     (Some((_, name)), _) => format!("Model changed to {name} (local)"),
                     (None, Some(id)) => crate::pictures::changed_label(rt, id),
-                    (None, None) => format!("Model changed to {m}"),
+                    (None, None) => format!("Model changed to {}", crate::catalogue::label(m)),
                 };
                 match &reason {
                     // An agent changed the model and said why: its reason rides on the notice row.

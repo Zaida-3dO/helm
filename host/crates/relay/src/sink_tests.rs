@@ -3525,7 +3525,7 @@ async fn voice_turns_enter_one_chat_with_origin_voice_its_mode_note_and_a_new_ch
     let (chat, conversation) = vchat(&p);
     let calls = e.ops.calls.lock().unwrap().clone();
     assert_eq!(calls[0].0, "chat_create");
-    assert_eq!(calls[0].1["model"], "claude-sonnet-5-5");
+    assert_eq!(calls[0].1["model"], "sonnet");
     assert_eq!(calls[0].1["effort"], "low");
     assert!(
         calls[0].1["cwd"].as_str().unwrap().ends_with("voice"),

@@ -133,9 +133,9 @@ pub fn context_reported_at(tx: &Transaction<'_>, chat_id: &str) -> Option<(u64, 
 
 /// The context window a Claude model id gets when Claude Code has not reported one for the chat
 /// ([`chat_window`]): a million tokens for current Sonnet and Opus (and the aliases and default,
-/// which name them) and for any id that asks for the longer window (`[1m]`); two hundred
-/// thousand for Haiku and for ids of generation 4 or older. These are the figures the binary
-/// itself reports for those models.
+/// which name them), for Haiku from generation 5 on, and for any id that asks for the longer window
+/// (`[1m]`); two hundred thousand for ids of generation 4 or older. These are the figures the
+/// binary itself reports for those models.
 pub fn claude_window(model_id: &str) -> u64 {
     let id = model_id.to_ascii_lowercase();
     if id.contains("[1m]") {
@@ -145,7 +145,7 @@ pub fn claude_window(model_id: &str) -> u64 {
     let generation = id
         .split(['-', '.', '_'])
         .find_map(|part| part.parse::<u32>().ok().filter(|n| *n < 100));
-    if id.contains("haiku") || generation.is_some_and(|g| g <= 4) {
+    if generation.is_some_and(|g| g <= 4) {
         200_000
     } else {
         1_000_000
@@ -240,8 +240,9 @@ mod tests {
             ("sonnet", 1_000_000),
             ("default", 1_000_000),
             ("", 1_000_000),
-            // Haiku, and the older generations.
-            ("haiku", 200_000),
+            ("haiku", 1_000_000),
+            ("claude-haiku-5-5", 1_000_000),
+            // The older generations.
             ("claude-haiku-4-5-20251001", 200_000),
             ("claude-opus-4-6", 200_000),
             ("claude-sonnet-4-5-20250929", 200_000),
@@ -271,7 +272,7 @@ mod tests {
         // (chat, model setting, window)
         let table = [
             ("a", "opus", 400_000),
-            ("a", "haiku", 200_000),
+            ("a", "haiku", 1_000_000),
             ("a", "sonnet", 1_000_000),
             ("b", "sonnet", 300_000),
             ("c", "default", 1_000_000),
