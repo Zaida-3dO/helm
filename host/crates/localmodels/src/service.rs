@@ -3132,11 +3132,15 @@ impl LocalModels for LocalService {
         srv::strata_queue(&self.http, &conn)
     }
 
+    fn unloaded(&self) -> bool {
+        self.locked() || self.hold_now().is_some()
+    }
+
     fn source_pick(&self, source: ChatSource) -> Option<(String, Option<String>)> {
         let st = self.settings();
         let seen = self.chat_models_seen(&st);
         routine::resolve(
-            self.locked(),
+            self.unloaded(),
             st.source_models.get(source),
             &st.servers,
             &seen,

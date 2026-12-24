@@ -56,8 +56,7 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // each time it is asked.
     let source_pick: Option<SourcePick> = runtime.clone().map(|rt| {
         Arc::new(move || {
-            rt.local_models()
-                .and_then(|l| l.source_pick(helm_chats::types::ChatSource::Schedules))
+            helm_chats::local::new_chat_pick(&rt, helm_chats::types::ChatSource::Schedules, None)
         }) as SourcePick
     });
     let evict_pictures: Option<EvictPictures> = runtime

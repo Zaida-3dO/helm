@@ -653,11 +653,14 @@ fn default_usable(ctx: &OpCtx, model: &str) -> bool {
 /// The model (and the effort its list entry gives, when it gives one) a new chat of `source` opens
 /// on, when the local servers are installed and the source's list picks one. Blocking: it may ask
 /// the source's servers which model they hold.
-fn source_pick(ctx: &OpCtx, source: ChatSource) -> Option<(String, Option<String>)> {
+fn source_pick(
+    ctx: &OpCtx,
+    source: ChatSource,
+    owner: Option<&str>,
+) -> Option<(String, Option<String>)> {
     ctx.services
         .get::<ChatRuntime>()
-        .and_then(|rt| rt.local_models())
-        .and_then(|l| l.source_pick(source))
+        .and_then(|rt| crate::local::new_chat_pick(&rt, source, owner))
 }
 
 /// Why `chat_create` made nothing.
@@ -694,7 +697,12 @@ fn pick_for(ctx: &OpCtx, a: &ChatCreateArgs) -> Option<(String, Option<String>)>
     if a.model.is_some() {
         return None;
     }
-    source_pick(ctx, a.source.unwrap_or_default())
+    let owner = a.profile_id.as_deref().map(str::trim);
+    source_pick(
+        ctx,
+        a.source.unwrap_or_default(),
+        owner.filter(|p| !p.is_empty()),
+    )
 }
 
 /// Make a chat, for callers inside the host that hold no lock of their own to worry about.

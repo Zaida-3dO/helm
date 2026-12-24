@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 /// The start of every local model id.
 pub const PREFIX: &str = "local/";
+/// The catalogue's row for whichever model Claude Code picks by default.
+const CLAUDE_DEFAULT: &str = "default";
 
 /// The start of every picture model id, and the `provider` a picture chat stores. A picture chat's
 /// model is an image model from the image generation settings, named `image/<modelId>`; the model
@@ -289,6 +291,11 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// Whether no local model can answer now: they are unloaded, or the graphics card is held.
+    fn unloaded(&self) -> bool {
+        self.gpu_hold().is_some()
+    }
+
     /// The graphics-card hold in force now, if one is set.
     fn gpu_hold(&self) -> Option<GpuHold> {
         None
@@ -297,8 +304,9 @@ pub trait LocalModels: Send + Sync {
     /// Blocking. The model (and the effort its list entry gives, when it gives one) a new chat of
     /// `source` opens on: the first entry already loaded on the graphics card, else the first
     /// installed or startable, else none. A Claude entry is always usable as it stands and never
-    /// counts as loaded. `None`: no list, nothing on it usable, or local models unloaded; the
-    /// caller uses its usual default. Asking never starts a server or loads a model.
+    /// counts as loaded. While local models are [`Self::unloaded`] only a Claude entry is picked.
+    /// `None`: no list, or nothing on it usable; the caller uses its usual default. Asking never
+    /// starts a server or loads a model.
     fn source_pick(&self, _source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
         None
     }
@@ -345,6 +353,36 @@ pub trait LocalModels: Send + Sync {
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
         false
     }
+}
+
+/// What a new chat of `source` that names no model opens on, when that is not the new-chat default:
+/// its source's pick. While local models are unloaded, a chat nobody sits in front of never opens
+/// on a local default either, where its first message would wait: it opens on Claude Code's own.
+/// `owner` is the profile the chat is made for (`None`: the one acting). Blocking, as
+/// [`LocalModels::source_pick`] is.
+pub fn new_chat_pick(
+    rt: &crate::ChatRuntime,
+    source: crate::types::ChatSource,
+    owner: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let local = rt.local_models()?;
+    local.source_pick(source).or_else(|| {
+        if source == crate::types::ChatSource::App || !local.unloaded() {
+            return None;
+        }
+        let default = rt.db().snapshot(|tx| {
+            use crate::runtime_settings::{new_chat_defaults, new_chat_defaults_for};
+            Ok::<_, rusqlite::Error>(match owner {
+                Some(_) => new_chat_defaults_for(tx, owner).0,
+                None => new_chat_defaults(tx).0,
+            })
+        });
+        let on_local = default
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.starts_with(PREFIX));
+        on_local.then(|| (CLAUDE_DEFAULT.to_owned(), None))
+    })
 }
 
 /// An ongoing automatic chat follows its source's list: on every new message the source's pick

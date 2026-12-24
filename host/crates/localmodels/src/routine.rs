@@ -11,8 +11,8 @@
 //! **Asking which model is loaded never loads one.** Only the servers the list names are asked,
 //! side by side with the short timeout, and only through reads that change nothing: Ollama's
 //! `/api/ps`, Strata's `/health` (never the probe that can launch Strata) and a llama.cpp server's
-//! `/health`. Nothing is asked while local models are unloaded: a chat then opens on the new-chat
-//! model, so a Claude default keeps Telegram answering during a game.
+//! `/health`. Nothing is asked while local models are unloaded or the card is held: a chat then
+//! opens on the list's first Claude model, so Telegram and schedules keep going during a game.
 
 use crate::net::{self, Conn, Http};
 use crate::servers::{self as srv, CallError};
@@ -64,7 +64,11 @@ pub(crate) fn resolve(
     read: &dyn Fn(&[&Server]) -> BTreeMap<String, Holds>,
 ) -> Option<(String, Option<String>)> {
     if locked {
-        return None;
+        // A local model could not answer now: the first Claude entry, or none.
+        return list
+            .iter()
+            .find(|e| !e.model.starts_with(helm_chats::local::PREFIX))
+            .map(|e| (e.model.clone(), e.effort.clone()));
     }
     // Each entry and the server it names, when it is a local id. A Claude entry names no server:
     // it is always usable as it stands.
@@ -399,6 +403,14 @@ mod tests {
                 with("ollama", m(&["small"])),
                 vec![],
                 None,
+            ),
+            (
+                "unloaded: the first Claude entry, wherever it stands",
+                true,
+                vec![("local/ollama/small", None), ("sonnet", Some("high"))],
+                with("ollama", m(&["small"])),
+                vec![],
+                Some(("sonnet", Some("high"))),
             ),
             ("an empty list: no pick", false, vec![], up(), vec![], None),
             (
