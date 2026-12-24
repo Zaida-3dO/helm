@@ -11,7 +11,9 @@
 //! - one failed, or had not finished when the turn ended: the chat stays open and a notice row
 //!   names the call and says why, so the chat can put it right and archive itself again. A failed
 //!   call that a later call of the same tool in the turn retried with success counts as put right:
-//!   a hand-off that failed once and then went through does not keep the chat open.
+//!   a hand-off that failed once and then went through does not keep the chat open. For Helm's own
+//!   action tools (a chat action, a message, a board item) the retry must also aim at the same
+//!   target: a message that failed to one chat is not put right by one that reached another.
 //!
 //! Archiving another chat does not come through here.
 
@@ -191,7 +193,9 @@ fn problem_in_turn(
     call: Option<&str>,
 ) -> rusqlite::Result<Option<Problem>> {
     let mut st = tx.prepare(
-        "SELECT COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), status, text FROM messages
+        "SELECT COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), status, text,
+                CASE WHEN json_valid(details) THEN json_extract(details, '$.toolArgs') END
+         FROM messages
          WHERE chat_id = ?1 AND role = 'toolResult'
            AND id > (SELECT COALESCE(MAX(id), 0) FROM messages
                      WHERE chat_id = ?1 AND role = 'user'
@@ -200,24 +204,35 @@ fn problem_in_turn(
     )?;
     let rows = st
         .query_map([chat_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
+            Ok(Row {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                status: r.get(2)?,
+                text: r.get(3)?,
+                args: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+            })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (i, (id, name, status, text)) in rows.iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
+        let Row {
+            id,
+            name,
+            status,
+            text,
+            ..
+        } = row;
         if Some(id.as_str()) == call {
             continue;
         }
         let what = match status.as_str() {
             "streaming" | "interrupted" => What::Unfinished,
             "error" => {
-                let retried = rows[i + 1..]
-                    .iter()
-                    .any(|(_, later, status, _)| later == name && status == "complete");
+                let retried = rows[i + 1..].iter().any(|later| {
+                    Some(later.id.as_str()) != call
+                        && later.name == *name
+                        && later.status == "complete"
+                        && put_right_by(row, later)
+                });
                 if retried {
                     continue;
                 }
@@ -231,6 +246,73 @@ fn problem_in_turn(
         }));
     }
     Ok(None)
+}
+
+/// One tool result of the turn, as far as the check needs it.
+struct Row {
+    id: String,
+    name: String,
+    status: String,
+    text: String,
+    /// The call's arguments as stored with the row (cut at 4096 bytes).
+    args: String,
+}
+
+/// Where a call of Helm's own action tools was aimed.
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    /// Any other tool: the name is all that is compared.
+    Any,
+    /// An action tool aimed at this chat, message recipient or board item.
+    At(String),
+    /// An action tool whose target cannot be read (cut or unparsable arguments): it matches nothing.
+    Unknown,
+}
+
+/// Whether the later successful call `later` puts right the failed call `earlier` (same tool
+/// already known): for action tools, only when both aimed at the same target.
+fn put_right_by(earlier: &Row, later: &Row) -> bool {
+    match (target(earlier), target(later)) {
+        (Target::Any, Target::Any) => true,
+        (Target::At(a), Target::At(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The target of a call, for the tools that act on something named in their arguments.
+fn target(row: &Row) -> Target {
+    let tool = short_name(&row.name);
+    let board = row.name.starts_with("mcp__") && row.name.contains("standup");
+    if !board && !["app_chat", "app_send_message", "app_mcp_call"].contains(&tool.as_str()) {
+        return Target::Any;
+    }
+    // Arguments cut at the stored limit are no longer whole JSON, and a cut that still parses
+    // would be missing fields.
+    if row.args.len() >= 4096 {
+        return Target::Unknown;
+    }
+    let Ok(args) = serde_json::from_str::<Value>(&row.args) else {
+        return Target::Unknown;
+    };
+    let text = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let item = |v: &Value| ["id", "itemId", "item_id"].iter().find_map(|k| text(v, k));
+    let key = match tool.as_str() {
+        "app_chat" => text(&args, "action")
+            .zip(text(&args, "chatId"))
+            .map(|(action, chat)| format!("{action}:{chat}")),
+        "app_send_message" => text(&args, "chatId").or_else(|| text(&args, "to")),
+        // A call through the generic MCP tool names the server and tool in its arguments, and
+        // the board item (if any) in the arguments it passes on.
+        "app_mcp_call" => text(&args, "server")
+            .zip(text(&args, "tool"))
+            .map(|(server, tool)| {
+                let inner = args.get("args").or_else(|| args.get("arguments"));
+                let item = inner.and_then(item).unwrap_or_default();
+                format!("{server}:{tool}:{item}")
+            }),
+        _ => Some(format!("{}:{}", row.name, item(&args).unwrap_or_default())),
+    };
+    key.map_or(Target::Unknown, Target::At)
 }
 
 /// A tool as the chat knows it: Claude Code's `mcp__<server>__` prefix is left off.
