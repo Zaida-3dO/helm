@@ -166,7 +166,10 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       // normal one.
       await page().waitForSelector(tid("gate-line", '[data-state="failed"]'), { timeout: 20_000 });
       await until("the released card counted in attention", () => needsYou(chat), 20_000);
-      const failed = await until("a failed record", async () => (await gateRows("failed")).find((r) => r.chatId === chat));
+      // The helper gets the shortened hold less a second; on a slow machine the hold can run out
+      // first, and the record then reads as closed before Helm answered. Either way the card went
+      // through as a normal one, so the record is looked for among all of them.
+      const failed = await until("a failed record", async () => (await gateRows("all")).find((r) => r.chatId === chat && r.verdict === "failed"));
       assert.equal(failed.verdict, "failed");
       await page().click(tid("question-button", '[data-option="Reports"]'));
       await waitText(page(), "Exported.", 30_000);
