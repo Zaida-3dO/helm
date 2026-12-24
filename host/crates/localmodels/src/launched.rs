@@ -608,7 +608,9 @@ mod tests {
         );
     }
 
-    /// The ids of the processes `parent` started, waiting until there is one.
+    /// The ids of the processes `parent` started, waiting until there is one. The console host
+    /// Windows starts beside a console program is not one of them: it ends with its program, so
+    /// a stop of it races its own exit.
     #[cfg(windows)]
     fn children_of(parent: u32) -> Vec<u32> {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -628,7 +630,14 @@ mod tests {
                 e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
                 let mut more = Process32FirstW(snap, &mut e) != 0;
                 while more {
-                    if e.th32ParentProcessID == parent {
+                    let len = e
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(e.szExeFile.len());
+                    let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+                    if e.th32ParentProcessID == parent && !name.eq_ignore_ascii_case("conhost.exe")
+                    {
                         out.push(e.th32ProcessID);
                     }
                     more = Process32NextW(snap, &mut e) != 0;
