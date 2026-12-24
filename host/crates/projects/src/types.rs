@@ -170,7 +170,7 @@ pub struct SidebarRow {
     /// Where the chat runs (`chats.project_id`, untouched by grouping).
     pub folder_project_id: String,
     pub folder_path: String,
-    /// Stored nesting depth, 0–2. The sidebar recomputes the drawn depth from the rows it holds.
+    /// Stored nesting depth, 0–4. The sidebar recomputes the drawn depth from the rows it holds.
     pub depth: u8,
     pub parent_chat_id: Option<String>,
     pub has_children: bool,

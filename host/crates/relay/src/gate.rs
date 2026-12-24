@@ -263,7 +263,8 @@ pub fn check_caller(tool: &str, caller: &str) -> Result<(), String> {
 const MAX_CALLER: usize = 64;
 
 /// What an admitted call's result may carry past this PC. The chat list names the tool a chat is
-/// running and the local model servers' load; neither leaves the PC.
+/// running, says what that call is doing, and gives the local model servers' load; none of it
+/// leaves the PC.
 pub fn for_outside(tool: &str, mut result: Value) -> Value {
     if tool == "app_list_chats" {
         if let Some(o) = result.as_object_mut() {
@@ -273,6 +274,7 @@ pub fn for_outside(tool: &str, mut result: Value) -> Value {
             for c in chats {
                 if let Some(state) = c.get_mut("state").and_then(Value::as_object_mut) {
                     state.remove("name");
+                    state.remove("summary");
                 }
             }
         }
@@ -485,7 +487,7 @@ mod tests {
     #[test]
     fn the_chat_list_leaves_without_tool_names_or_server_load() {
         let list = json!({
-            "chats": [{"chatId": "c1", "state": {"kind": "tool", "name": "mcp__x__y", "since": 5}},
+            "chats": [{"chatId": "c1", "state": {"kind": "tool", "name": "mcp__x__y", "since": 5, "summary": "X: Y"}},
                       {"chatId": "c2", "state": null}],
             "localServers": [{"serverId": "s", "working": 1, "queued": 0}],
         });

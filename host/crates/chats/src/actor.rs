@@ -1240,8 +1240,8 @@ impl Actor {
     /// A clean turn end, offered to the stop judge. True when the judge holds it: the turn's
     /// finish (the completion row, its event and the "finished" notice) waits until the judge's
     /// verdict, the next message, or the hold ending. Never offered: a stop the user or the
-    /// governor asked for, an interrupted turn, an archived or retiring chat, a quit, a chat with
-    /// messages waiting to go out, or one whose background agents still run (it is not over).
+    /// governor asked for, an interrupted turn, an archived or retiring chat, a quit, a chat being
+    /// rolled over (Helm decides what it does next), a chat with messages waiting to go out, or one whose background agents still run (it is not over).
     fn stop_hold_offer(&mut self, run: Option<String>) -> bool {
         let Some(judge) = self.sh.stop_judge.get().cloned() else {
             return false;
@@ -1253,6 +1253,7 @@ impl Actor {
             || self.retiring
             || self.finished
             || self.agents_running()
+            || crate::rollover::in_flight(&self.chat_id)
             || self
                 .sh
                 .shutting_down
@@ -2121,6 +2122,7 @@ impl Actor {
             return Some(ChatState::Tool {
                 name: rec.name.clone(),
                 since: rec.started_at,
+                summary: (!rec.summary.is_empty()).then(|| rec.summary.clone()),
             });
         }
         {

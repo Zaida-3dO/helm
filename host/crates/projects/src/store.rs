@@ -12,8 +12,11 @@ use std::collections::{HashMap, HashSet};
 pub const PAGE_ROWS: usize = 500;
 /// Most chat ids one `sidebar_rows` call may name.
 pub const MAX_ROW_IDS: usize = 200;
-/// Deepest nesting index for projects and for chats (three levels).
-pub const MAX_DEPTH: usize = 2;
+/// Deepest nesting index for projects (three levels).
+pub const MAX_PROJECT_DEPTH: usize = 2;
+/// Deepest nesting index for chats (five levels): the one limit a chat started by another chat
+/// and a chat moved by hand share.
+pub const MAX_CHAT_DEPTH: usize = helm_chats::tools::MAX_DEPTH;
 /// Name limit in bytes.
 pub const MAX_NAME_BYTES: usize = 120;
 
@@ -716,7 +719,7 @@ pub fn set_parent(tx: &Transaction<'_>, id: &str, parent: Option<&str>) -> Res<(
         ));
     }
     let depth = ancestors.len() + 1;
-    if depth + project_height(tx, id)? > MAX_DEPTH {
+    if depth + project_height(tx, id)? > MAX_PROJECT_DEPTH {
         return Err(bad("Projects nest at most three levels deep."));
     }
     tx.execute("DELETE FROM project_top_level WHERE project_id = ?1", [id])?;
@@ -1394,7 +1397,7 @@ fn finish(
 ) -> rusqlite::Result<Vec<SidebarRow>> {
     raw.into_iter()
         .map(|mut r| {
-            r.row.depth = chat_ancestors(tx, &r.row.chat_id, MAX_DEPTH)?.len() as u8;
+            r.row.depth = chat_ancestors(tx, &r.row.chat_id, MAX_CHAT_DEPTH)?.len() as u8;
             // Unread, mute and stall come from the chats crate's own record (one source of truth).
             if let Some(c) = helm_chats::archive::chat_record(tx, &r.row.chat_id, r.row.revision)? {
                 r.row.unread = c.unread.mark_token.is_some() || c.unread.completion_id.is_some();
@@ -1608,8 +1611,8 @@ pub fn organize(tx: &Transaction<'_>, a: &ChatOrganizeArgs) -> Res<Vec<String>> 
                         "A chat cannot be nested under one of its own started chats.",
                     ));
                 }
-                if ancestors.len() + 1 + chat_height(tx, id)? > MAX_DEPTH {
-                    return Err(bad("Chats nest at most three levels deep."));
+                if ancestors.len() + 1 + chat_height(tx, id)? > MAX_CHAT_DEPTH {
+                    return Err(bad("Chats nest at most five levels deep."));
                 }
                 tx.execute(
                     "UPDATE chats SET parent_chat_id = ?2 WHERE id = ?1",

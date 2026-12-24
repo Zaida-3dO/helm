@@ -1416,13 +1416,10 @@ fn reorder_stays_within_the_group_and_pin_state() {
 }
 
 #[test]
-fn chat_nesting_stops_at_depth_index_2_and_refuses_cycles() {
+fn chats_nest_five_levels_with_their_subtree_and_refuse_a_sixth_and_cycles() {
     let (_d, db) = temp_db();
-    let a = chat_in(&db, "C:/w/app", 1);
-    let b = chat_in(&db, "C:/w/app", 2);
-    let c = chat_in(&db, "C:/w/app", 3);
-    let d = chat_in(&db, "C:/w/app", 4);
-    let x = chat_in(&db, "C:/w/elsewhere", 5);
+    let [a, b, c, d, e, f, g] = [1, 2, 3, 4, 5, 6, 7].map(|at| chat_in(&db, "C:/w/app", at));
+    let x = chat_in(&db, "C:/w/elsewhere", 8);
     let nest = |child: &str, parent: Option<&str>| {
         organize(
             &db,
@@ -1435,9 +1432,25 @@ fn chat_nesting_stops_at_depth_index_2_and_refuses_cycles() {
     };
     nest(&b, Some(&a)).unwrap();
     nest(&c, Some(&b)).unwrap();
-    assert_eq!(row(&db, &c).depth, 2);
+    nest(&d, Some(&c)).unwrap();
+    nest(&e, Some(&d)).unwrap();
+    assert_eq!(
+        [&a, &b, &c, &d, &e].map(|id| row(&db, id).depth),
+        [0, 1, 2, 3, 4]
+    );
     assert!(row(&db, &a).has_children);
-    assert!(nest(&d, Some(&c)).is_err(), "depth index 3");
+    match nest(&f, Some(&e)) {
+        Err(Refusal::BadArgs(m)) => assert!(m.contains("five levels"), "{m}"),
+        r => panic!("a sixth level: {r:?}"),
+    }
+    // A chat moves with what is under it, so the whole subtree has to fit.
+    nest(&g, Some(&f)).unwrap();
+    assert!(
+        nest(&f, Some(&d)).is_err(),
+        "its child would be a sixth level"
+    );
+    nest(&f, Some(&c)).unwrap();
+    assert_eq!(row(&db, &g).depth, 4);
     assert!(nest(&a, Some(&c)).is_err(), "cycle");
     assert!(nest(&a, Some(&a)).is_err(), "self");
     assert!(nest(&x, Some(&a)).is_err(), "another group");

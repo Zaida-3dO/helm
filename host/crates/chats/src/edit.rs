@@ -198,10 +198,10 @@ fn carry_images(
     Ok(())
 }
 
-/// Give the new submission its own references to the edited message's files, folders and chats:
-/// rows copied from the ones linked to the message's submission (`entry_id` is its source key,
-/// `u:<submission id>`), linked to the new one in the same transaction. Answers the prompt
-/// section naming them, when there were any.
+/// Give the new submission its own references to the edited message's files, folders, chats and
+/// replied-to messages: rows copied from the ones linked to the message's submission (`entry_id`
+/// is its source key, `u:<submission id>`), linked to the new one in the same transaction.
+/// Answers the prompt section naming them, when there were any.
 fn carry_refs(
     tx: &Transaction<'_>,
     chat_id: &str,
@@ -213,21 +213,7 @@ fn carry_refs(
         Some(s) => s,
         None => return Ok(None),
     };
-    let old: Vec<crate::attachments::Ref> = {
-        let mut st = tx.prepare(
-            "SELECT id, kind, target, name FROM chat_attachment_refs
-             WHERE submission_id = ?1 ORDER BY created_at, rowid",
-        )?;
-        let rows = st.query_map([old_sid], |r| {
-            Ok(crate::attachments::Ref {
-                id: r.get(0)?,
-                kind: r.get(1)?,
-                target: r.get(2)?,
-                name: r.get(3)?,
-            })
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
+    let old = crate::attachments::refs_for(tx, old_sid)?;
     if old.is_empty() {
         return Ok(None);
     }
@@ -239,12 +225,7 @@ fn carry_refs(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![id, chat_id, r.kind, r.target, r.name, submission_id, now],
         )?;
-        carried.push(crate::attachments::Ref {
-            id,
-            kind: r.kind,
-            target: r.target,
-            name: r.name,
-        });
+        carried.push(crate::attachments::Ref { id, ..r });
     }
     Ok(crate::attachments::refs_section(&carried))
 }

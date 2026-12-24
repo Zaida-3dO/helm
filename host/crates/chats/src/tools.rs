@@ -28,8 +28,8 @@ pub const PER_SENDER: usize = 30;
 const MAX_TITLE_IN_HEADER: usize = 120;
 const EXCERPT_BYTES: usize = 4_000;
 const READ_BUDGET: usize = 40 * 1024;
-/// The deepest a created chat may nest: a child of a child (depth index 2).
-pub const MAX_DEPTH: usize = 2;
+/// The deepest a chat may nest: four chats above it (depth index 4, five levels).
+pub const MAX_DEPTH: usize = 4;
 
 /// How a chat is linked in replies. The renderer opens it in the app; an agent copies the `link`
 /// field of a tool result as the target of a Markdown link and never writes one by hand.
@@ -2645,7 +2645,7 @@ kind is required and says what the message is: steer (an instruction or correcti
         .guidelines(format!(
             "projectId is the board to show it on: a board's id from app_list_projects (app_project list), or the projectId in a chat's details. It defaults to this chat's own board; a folder project's id is refused. When this chat is on the default board, or the user is talking to it from Telegram or by voice, projectId is required and the refusal lists the open boards.
 It starts muted unless you pass muted false; app_chat update changes that later. Your own chat id, for the new chat to report back to, is the chatId app_this_chat returns.
-The chat runs in the board's folder, or in folder when you name another. It nests under this chat by default; parentChatId nests it elsewhere on the same board, or null for top level. Chats nest at most three deep.
+The chat runs in the board's folder, or in folder when you name another. It nests under this chat by default; parentChatId nests it elsewhere on the same board, or null for top level. Chats nest at most five levels deep; a chat started past that goes beside its parent.
 watch defaults to true: Helm declares an app_wait_for chat_idle on the new chat for you (up to a day), so you are woken when its turn ends even if it never reports, and the answer's watch field says whether that wait was declared. Pass watch false when you declare your own wait or do not need one.
 
 ## on-another-pc
@@ -4572,8 +4572,17 @@ mod tests {
         let c1 = id(create(&h, &t, &a, json!({"title": "Child"})).await);
         let c2 = id(create(&h, &t, &c1, json!({})).await);
         let c3 = id(create(&h, &t, &c2, json!({})).await);
-        let c4 = id(create(&h, &t, &a, json!({"parentChatId": c2})).await);
-        for (chat, parent) in [(&c1, &a), (&c2, &c1), (&c3, &c1), (&c4, &c1)] {
+        let c4 = id(create(&h, &t, &c3, json!({})).await);
+        let beside = id(create(&h, &t, &c4, json!({})).await);
+        let named = id(create(&h, &t, &a, json!({"parentChatId": c4})).await);
+        for (chat, parent) in [
+            (&c1, &a),
+            (&c2, &c1),
+            (&c3, &c2),
+            (&c4, &c3),
+            (&beside, &c3),
+            (&named, &c3),
+        ] {
             assert_eq!(&made(chat, "c.parent_chat_id"), parent);
         }
         // A chat belongs to its maker's profile, whichever the sidebar shows.

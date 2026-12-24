@@ -4423,6 +4423,13 @@ async fn a_silent_running_chat_shows_as_stalled_until_output() {
     w.emit(json!({"type": "tool_execution_start", "toolCallId": "tc1", "toolName": "Bash", "args": {"command": "cargo build"}, "stoppable": true}))
         .await;
     h.until("tool", |h| state(h) == "tool").await;
+    assert_eq!(
+        h.col(&format!(
+            "SELECT json_extract(state, '$.summary') FROM chat_activity WHERE chat_id = '{chat}'"
+        )),
+        ["Running a command"],
+        "the state says in plain words what the call is doing"
+    );
     tokio::time::sleep(Duration::from_millis(1150)).await;
     assert_eq!(flag(&h), ["0"], "a running tool call is not a silent");
     assert_eq!(state(&h), "tool", "and it keeps its state");
@@ -6955,6 +6962,31 @@ async fn an_edited_message_keeps_its_images() {
     assert_eq!(image_bytes(&h, &chat, &id).await.unwrap(), want);
 }
 
+/// Stage a reply in `chat` to a message another chat holds: the reference's id and its target.
+async fn reply_ref(h: &H, chat: &str) -> (String, String) {
+    let other = h.create().await;
+    let row: i64 =
+        h.db.write(|tx| {
+            tx.execute(
+                "INSERT INTO messages(chat_id, source_key, role, text, timestamp)
+                 VALUES (?1, 'a:said', 'assistant', 'Use the blue one.', 1)",
+                [&other],
+            )?;
+            Ok::<_, rusqlite::Error>(tx.last_insert_rowid())
+        })
+        .unwrap();
+    let link = crate::tools::chat_link(&other, Some(row));
+    let r = h
+        .call(
+            "attachment_ref",
+            json!({"chatId": chat, "kind": "message", "target": link}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r["kind"], "message");
+    (r["attachmentId"].as_str().unwrap().to_owned(), link)
+}
+
 /// An edited message sent again keeps its files, folders and chat references too: the agent
 /// hears about them again, and the new bubble shows the chips.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6972,11 +7004,12 @@ async fn an_edited_message_keeps_its_references_too() {
         .await
         .unwrap();
     let ref_id = r["attachmentId"].as_str().unwrap().to_owned();
+    let (reply_id, reply_link) = reply_ref(&h, &chat).await;
     let sid1 = uuid::Uuid::new_v4().to_string();
     h.call(
         "chat_send",
         json!({"chatId": chat, "submissionId": sid1, "text": "first", "action": "default",
-               "draftRevision": 0, "attachments": [ref_id]}),
+               "draftRevision": 0, "attachments": [ref_id, reply_id]}),
     )
     .await
     .unwrap();
@@ -7031,6 +7064,13 @@ async fn an_edited_message_keeps_its_references_too() {
             .contains(&format!("- file `notes.md`: {}", file.to_string_lossy())),
         "the carried reference rides the new prompt"
     );
+    assert!(
+        p2["context"]
+            .as_str()
+            .unwrap()
+            .contains("> Use the blue one."),
+        "and so does the quote of the message it replied to"
+    );
     ack(&w2, &p2).await;
     echo(&w2, &sid2).await;
     h.until("the edited row", |h| {
@@ -7041,13 +7081,14 @@ async fn an_edited_message_keeps_its_references_too() {
     .await;
     assert_eq!(
         user_refs(&h, &chat).await,
-        json!([{"kind": "file", "name": "notes.md", "target": file.to_string_lossy()}]),
-        "the new bubble shows the carried reference"
+        json!([{"kind": "file", "name": "notes.md", "target": file.to_string_lossy()},
+               {"kind": "message", "name": "Use the blue one.", "target": reply_link}]),
+        "the new bubble shows the carried references"
     );
     assert_eq!(
         h.col("SELECT count(*) FROM chat_attachment_refs WHERE submission_id IS NOT NULL"),
-        ["2"],
-        "the old message keeps its own reference and the new one has its own"
+        ["4"],
+        "the old message keeps its own references and the new one has its own"
     );
 }
 
@@ -7082,11 +7123,12 @@ async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
         .await
         .unwrap();
     let path_ref = rf["attachmentId"].as_str().unwrap().to_owned();
+    let (reply_id, reply_link) = reply_ref(&h, &chat).await;
     let sid1 = uuid::Uuid::new_v4().to_string();
     h.call(
         "chat_send",
         json!({"chatId": chat, "submissionId": sid1, "text": "first", "action": "default",
-               "draftRevision": 0, "attachments": [img.clone(), path_ref]}),
+               "draftRevision": 0, "attachments": [img.clone(), path_ref, reply_id]}),
     )
     .await
     .unwrap();
@@ -7115,7 +7157,7 @@ async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
         .unwrap();
     assert_eq!(
         (r["images"].as_i64(), r["refs"].as_i64()),
-        (Some(1), Some(1))
+        (Some(1), Some(2))
     );
     // Asking again copies the picture once more but not the file: an unstaged reference to
     // the same target already waits.
@@ -7148,9 +7190,10 @@ async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
     assert!(!copies.contains(&img));
     assert_eq!(
         list["refs"].as_array().unwrap().len(),
-        1,
-        "one unstaged reference"
+        2,
+        "one unstaged reference to each target"
     );
+    assert_eq!(list["refs"][1]["target"], reply_link);
     assert_eq!(
         list["refs"][0]["target"],
         file.to_string_lossy().to_string()
@@ -7158,10 +7201,11 @@ async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
     // The copies ride a new send: the prompt carries the picture bytes and names the file.
     let sid2 = uuid::Uuid::new_v4().to_string();
     let copy_ref = list["refs"][0]["id"].as_str().unwrap().to_owned();
+    let copy_reply = list["refs"][1]["id"].as_str().unwrap().to_owned();
     h.call(
         "chat_send",
         json!({"chatId": chat, "submissionId": sid2, "text": "again", "action": "default",
-               "draftRevision": 0, "attachments": [copies[0].clone(), copies[1].clone(), copy_ref]}),
+               "draftRevision": 0, "attachments": [copies[0].clone(), copies[1].clone(), copy_ref, copy_reply]}),
     )
     .await
     .unwrap();
@@ -7175,6 +7219,13 @@ async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
             .unwrap()
             .contains(&format!("- file `notes.md`: {}", file.to_string_lossy())),
         "the copied reference rides the prompt"
+    );
+    assert!(
+        p2["context"]
+            .as_str()
+            .unwrap()
+            .contains("> Use the blue one."),
+        "and so does the quote of the message it replied to"
     );
     ack(&w, &p2).await;
     echo(&w, &sid2).await;

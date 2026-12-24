@@ -14,7 +14,7 @@ groupProjectId: string,
  */
 folderProjectId: string, folderPath: string, 
 /**
- * Stored nesting depth, 0–2. The sidebar recomputes the drawn depth from the rows it holds.
+ * Stored nesting depth, 0–4. The sidebar recomputes the drawn depth from the rows it holds.
  */
 depth: number, parentChatId: string | null, hasChildren: boolean, 
 /**

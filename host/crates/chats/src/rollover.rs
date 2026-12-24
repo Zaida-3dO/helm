@@ -28,13 +28,22 @@
 //! has messages waiting is asked to stop at the next reasonable point and write its **own**
 //! roll-over document — a Markdown file at `<profile>/handoffs/<stack>/<child id>.md` that the
 //! child writes itself with its file tools (its task, state, branch and worktree, what it was
-//! doing, next steps). The parent waits for the children to go quiet, bounded by
+//! doing, next steps). The parent's own agent is told at the same moment, so it can answer a child
+//! that asks whether the notice is real. The parent waits for the children to go quiet, bounded by
 //! [`CASCADE_WAIT`]; then it is asked for its own hand-off, with a "Running subagents" section
 //! taught in. Whatever the children did, the HOST appends a machine-written roster after the
 //! hand-off — each cascaded child, its state at roll-over, and whether its document is really
 //! there — so the successor is told, in the successor's own first message, to start one new
 //! subagent per document. After the cap the roll over carries on regardless: a straggler that
 //! ignored the notice is named honestly in the roster, never a reason to lose the roll over.
+//!
+//! What the user writes while the hand-off is on its way is not lost: the hand-off is the reply to
+//! the request, whatever the agent answered afterwards ([`choose_handoff`]), and the later messages
+//! go to the successor with it ([`later_messages`]).
+//!
+//! Archiving the chat cancels its roll over up to the moment the successor's first message goes
+//! out: no successor is left behind, and the archived chat says why. Once that message is out the
+//! work has moved, and archiving the old chat changes nothing more.
 //!
 //! The same flow runs itself when a chat's turn ends and its context has grown past the
 //! roll-over setting ([`on_turn_end`]): the chat is idle at that moment, so every check the op
@@ -62,6 +71,9 @@ pub const CASCADE_WAIT: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_millis(250);
 /// The hand-off is cut here, on a character boundary, before it is sent on.
 const MAX_HANDOFF_BYTES: usize = 60 * 1024;
+/// One message the user sent while the hand-off was being written is cut here on its way to the
+/// successor, which can read the whole of it in the old chat.
+const MAX_LATER_BYTES: usize = 8 * 1024;
 /// A child's roll-over document counts as written when it is at least this many bytes: long
 /// enough that a stray word or an empty file does not count.
 const MIN_DOC_BYTES: u64 = 80;
@@ -91,11 +103,30 @@ fn handoff_request(dir: &Path, with_subagents: bool) -> String {
 
 /// What a working or waiting child is asked first: stop soon and write its own roll-over
 /// document where the successor will look for it.
-fn cascade_request(doc: &Path) -> String {
+fn cascade_request(parent_title: &str, doc: &Path) -> String {
     format!(
-        "Your parent chat is being rolled over into a fresh one, and the roll over cascades to you. Stop at the next reasonable point: finish what is already in flight, start no new work. Then write your own roll-over document to this exact path (make the folders if needed — your file tools can):\n{}\nCover: your task, its current state, the branch and worktree you work in, what you were doing when this arrived, and your next steps. Write the file, then answer with one short line saying you wrote it (or why you could not), and end your turn.",
+        "Your parent chat, \"{parent_title}\", is about to be rolled over into a fresh one, and the roll over cascades to you. Helm is doing this, and the parent chat knows about it. Stop at the next reasonable point: finish what is already in flight, start no new work. Then write your own roll-over document to this exact path (make the folders if needed — your file tools can):\n{}\nCover: your task, its current state, the branch and worktree you work in, what you were doing when this arrived, and your next steps. Write the file, then answer with one short line saying you wrote it (or why you could not), and end your turn.",
         plain_path(doc)
     )
+}
+
+/// What the parent's own agent is told when its children are asked to stop: it is asked for its
+/// hand-off only once they are quiet, and until then a child may well ask it whether this is real.
+fn cascade_heads_up(children: &[CascadeChild]) -> String {
+    format!(
+        "This chat is about to be rolled over into a fresh one. Helm has just told its working subagents ({}) to stop and write their own roll-over documents. That is real: say so if one of them asks. When they are quiet, or after {} minutes at most, Helm asks you here for this chat's own hand-off. Do not write it yet and start no new work: answer with one short line and end your turn.",
+        titles(children),
+        CASCADE_WAIT.as_secs() / 60
+    )
+}
+
+/// The children's titles, for a sentence.
+fn titles(children: &[CascadeChild]) -> String {
+    children
+        .iter()
+        .map(|c| c.title.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The folder one stack's hand-off documents and packets live in: `<profile>/handoffs/<stack>`.
@@ -150,14 +181,14 @@ fn cascade_targets(rt: &ChatRuntime, chat: &ChatRecord) -> Vec<CascadeChild> {
 
 /// Tell each cascaded child to stop and write its document. A child whose notice cannot be
 /// queued still lands in the roster, marked as having written nothing.
-fn send_cascades(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
+fn send_cascades(rt: &ChatRuntime, parent: &ChatRecord, children: &[CascadeChild]) {
     for c in children {
         if let Err(e) = crate::submit::host_send(
             rt,
             HostSend {
                 chat_id: &c.id,
                 submission_id: &uuid::Uuid::new_v4().to_string(),
-                text: &cascade_request(&c.doc),
+                text: &cascade_request(&parent.title, &c.doc),
                 origin: SubmissionOrigin::App,
                 page: None,
                 // An instruction into a chat that is working: a steer.
@@ -166,7 +197,8 @@ fn send_cascades(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
             },
         ) {
             log::warn!(
-                "roll over of {parent}: child {} got no cascade notice: {}",
+                "roll over of {}: child {} got no cascade notice: {}",
+                parent.id,
                 c.id,
                 e.message
             );
@@ -174,19 +206,48 @@ fn send_cascades(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
     }
 }
 
+/// Tell the parent's agent that its children are being stopped. The roll over does not depend on
+/// it, so a message that cannot be sent is only logged.
+fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
+    if let Err(e) = crate::submit::host_send(
+        rt,
+        HostSend {
+            chat_id: parent,
+            submission_id: &uuid::Uuid::new_v4().to_string(),
+            text: &cascade_heads_up(children),
+            origin: SubmissionOrigin::App,
+            page: None,
+            kind: Some(MessageKind::Update),
+            wait: None,
+        },
+    ) {
+        log::warn!(
+            "roll over of {parent}: the chat was not told its children are stopping: {}",
+            e.message
+        );
+    }
+}
+
 /// Wait for every cascaded child to go quiet, up to `cap`. The cascade notice itself keeps a
 /// child unsettled until it has answered, so "settled" here means the child stopped, wrote
 /// its document (or said why it could not) and ended its turn. Past the cap the roll over
 /// carries on whatever the children are doing: losing the roll over is worse than leaving a
-/// straggler, and the roster marks it.
-async fn wait_for_children(rt: &ChatRuntime, children: &[CascadeChild], cap: Duration) {
+/// straggler, and the roster marks it. Archiving the parent `chat` ends the wait at once.
+async fn wait_for_children(
+    rt: &ChatRuntime,
+    chat: &str,
+    children: &[CascadeChild],
+    cap: Duration,
+) -> Result<(), Halt> {
     let deadline = tokio::time::Instant::now() + cap;
     while tokio::time::Instant::now() < deadline {
+        halt_if_archived(rt, chat)?;
         if children.iter().all(|c| settled(rt, &c.id)) {
-            return;
+            return Ok(());
         }
         tokio::time::sleep(POLL).await;
     }
+    Ok(())
 }
 
 /// The roster the host appends after the parent's hand-off: what became of each cascaded
@@ -269,14 +330,96 @@ impl Drop for InFlight {
         }
     }
 }
+
+/// Whether a roll over of this chat is under way. What the chat does next is settled then, so its
+/// turn ends are not judged for work left undone.
+pub(crate) fn in_flight(chat_id: &str) -> bool {
+    IN_FLIGHT.lock().unwrap().contains(chat_id)
+}
+
+/// Why a roll over ended without handing the work on.
+#[derive(Debug, PartialEq, Eq)]
+enum Halt {
+    /// The chat was archived meanwhile. That is what the person wanted, so it is no failure.
+    Archived,
+    /// Anything else, in plain words for the person.
+    Failed(String),
+}
+
+impl From<String> for Halt {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+/// `Err` once the chat is archived (or gone).
+fn halt_if_archived(rt: &ChatRuntime, chat: &str) -> Result<(), Halt> {
+    let archived = rt
+        .db()
+        .snapshot(|tx| {
+            tx.query_row("SELECT archived FROM chats WHERE id = ?1", [chat], |r| {
+                r.get::<_, bool>(0)
+            })
+            .optional()
+        })
+        .map(|a| a.unwrap_or(true))
+        .unwrap_or(false);
+    if archived {
+        return Err(Halt::Archived);
+    }
+    Ok(())
+}
+
+/// The background flow is over, whichever way: say what has to be said and free the chat.
+fn ended(ctx: &OpCtx, rt: &ChatRuntime, chat: &str, result: Result<(), Halt>) {
+    match result {
+        Ok(()) => {}
+        Err(Halt::Archived) => {
+            log::info!("roll over of {chat}: cancelled, the chat was archived");
+            // Restored later, it may roll itself over again.
+            AUTO_DONE.lock().unwrap().remove(chat);
+            rt.add_context_row(
+                chat,
+                ContextKind::Notice,
+                "This chat was archived while it was being rolled over, so the roll over was cancelled and no new chat was started.",
+            );
+        }
+        Err(Halt::Failed(why)) => {
+            log::warn!("roll over of {chat}: {why}");
+            ctx.events.emit(
+                AppEvent::new("chat_roll_over_failed")
+                    .with("chatId", chat.to_owned())
+                    .with("message", why),
+            );
+        }
+    }
+    IN_FLIGHT.lock().unwrap().remove(chat);
+}
+
 /// The successor's model and effort a roll-over request asked for.
 type Target = (Option<String>, Option<String>);
 
-/// Roll overs the chat itself asked for with `app_roll_over`: chat id to the successor's model
-/// and effort, and the newest message the chat had when it asked (the hand-off is a reply after
-/// it). A chat that calls a tool is in mid-turn, and a roll over refuses a working chat,
-/// so the tool can only leave a note; [`on_turn_end`] runs it.
-static PENDING: LazyLock<Mutex<HashMap<String, (Target, i64)>>> =
+/// What the old chat hands on.
+struct Handoff {
+    /// The agent's hand-off, as it wrote it.
+    text: String,
+    /// When it was asked for, Unix ms: what the user wrote from here on goes with it.
+    since: i64,
+}
+
+/// A roll over the chat asked for itself, waiting for the end of the turn that asked.
+struct Asked {
+    target: Target,
+    /// The newest message the chat had when it asked: the hand-off is a reply after it.
+    mark: i64,
+    /// When it asked, Unix ms.
+    at: i64,
+}
+
+/// Roll overs the chat itself asked for with `app_roll_over`, by chat id. A chat that calls a tool
+/// is in mid-turn, and a roll over refuses a working chat, so the tool can only leave a note;
+/// [`on_turn_end`] runs it.
+static PENDING: LazyLock<Mutex<HashMap<String, Asked>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Note that this chat asked to roll itself over when its turn ends; the model and effort must
@@ -288,10 +431,14 @@ pub(crate) fn tool_request(
     effort: Option<String>,
 ) {
     let mark = last_message_id(rt, chat_id).unwrap_or(0);
-    PENDING
-        .lock()
-        .unwrap()
-        .insert(chat_id.to_owned(), ((model, effort), mark));
+    PENDING.lock().unwrap().insert(
+        chat_id.to_owned(),
+        Asked {
+            target: (model, effort),
+            mark,
+            at: helm_core::now_ms(),
+        },
+    );
 }
 
 /// The chat's turn was stopped on purpose: a roll over it asked for with `app_roll_over` is
@@ -328,7 +475,8 @@ fn escape_link_text(title: &str) -> String {
     out
 }
 
-fn cut(s: &str, max: usize) -> String {
+/// `s`, at most `max` bytes of it on a character boundary, with `note` where it was cut.
+fn cut(s: &str, max: usize, note: &str) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
@@ -336,7 +484,7 @@ fn cut(s: &str, max: usize) -> String {
     while !s.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}\n\n[hand-off cut here: it was too long]", &s[..end])
+    format!("{}\n\n[{note}]", &s[..end])
 }
 
 fn refuse(m: &str) -> ApiError {
@@ -373,16 +521,134 @@ fn settled(rt: &ChatRuntime, chat: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// The text of the newest assistant message after `after`.
-fn handoff_after(rt: &ChatRuntime, chat: &str, after: i64) -> rusqlite::Result<Option<String>> {
+/// Whether the chat has ever answered: without a reply there is nothing to hand over.
+fn has_reply(rt: &ChatRuntime, chat: &str) -> rusqlite::Result<bool> {
     rt.db().snapshot(|tx| {
         tx.query_row(
-            "SELECT text FROM messages WHERE chat_id = ?1 AND role = 'assistant' AND active = 1
-             AND id > ?2 AND trim(text) != '' ORDER BY id DESC LIMIT 1",
-            rusqlite::params![chat, after],
-            |r| r.get::<_, String>(0),
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE chat_id = ?1 AND role = 'assistant'
+             AND active = 1 AND trim(text) != '')",
+            [chat],
+            |r| r.get(0),
         )
-        .optional()
+    })
+}
+
+/// The hand-off among what the chat said after `after` ([`choose_handoff`]).
+fn handoff_after(rt: &ChatRuntime, chat: &str, after: i64) -> rusqlite::Result<Option<String>> {
+    let said = rt.db().snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT role = 'assistant', text FROM messages
+             WHERE chat_id = ?1 AND role IN ('user', 'assistant') AND active = 1 AND id > ?2
+             ORDER BY id",
+        )?;
+        let rows = st.query_map(rusqlite::params![chat, after], |r| {
+            Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+    Ok(choose_handoff(&said).map(str::to_owned))
+}
+
+/// Which reply is the hand-off, from the rows after the request (`true` for one of the agent's),
+/// oldest first. A message can reach the chat while it writes the hand-off, and the agent then
+/// answers that too, so the newest reply is not always the one. The newest reply laid out under
+/// the headings the request asks for wins; a hand-off without them is the last reply from before
+/// any other message came in, or else the first reply there is.
+fn choose_handoff(said: &[(bool, String)]) -> Option<&str> {
+    let reply = |(agent, text): &&(bool, String)| *agent && !text.trim().is_empty();
+    let laid_out = said
+        .iter()
+        .rev()
+        .filter(reply)
+        .find(|(_, text)| headings_in(text) >= 3);
+    let undisturbed = || {
+        let quiet = said.iter().take_while(|(agent, _)| *agent);
+        quiet.filter(reply).last()
+    };
+    laid_out
+        .or_else(undisturbed)
+        .or_else(|| said.iter().find(reply))
+        .map(|(_, text)| text.as_str())
+}
+
+/// How many of the hand-off's own headings start a line of `text`.
+fn headings_in(text: &str) -> usize {
+    let starts: Vec<String> = text
+        .lines()
+        .map(|l| {
+            l.trim_start_matches(|c: char| !c.is_alphabetic())
+                .to_lowercase()
+        })
+        .collect();
+    ["goal", "done", "left to do", "key files", "open problems"]
+        .iter()
+        .filter(|h| {
+            starts.iter().any(|l| {
+                l.strip_prefix(**h)
+                    .is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+            })
+        })
+        .count()
+}
+
+/// What the user sent the old chat from `since` on, for the successor: the hand-off was written
+/// before the agent had dealt with it, or without it. `None` when there was nothing. Messages from
+/// other chats, schedules and Helm itself are not the user's and stay behind.
+fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
+    let rows = rt.db().snapshot(|tx| {
+        let mut st = tx.prepare(
+            "SELECT s.text, COALESCE(m.origin, 'typed'),
+                    EXISTS(SELECT 1 FROM chat_attachments a WHERE a.submission_id = s.id)
+                    OR EXISTS(SELECT 1 FROM chat_attachment_refs r WHERE r.submission_id = s.id)
+             FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 AND s.created_at >= ?2
+               AND s.state NOT IN ('withdrawn', 'superseded', 'rejected')
+             ORDER BY s.created_at, s.rowid",
+        )?;
+        let rows = st.query_map(rusqlite::params![chat, since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    });
+    let rows = rows.unwrap_or_else(|e| {
+        log::warn!("roll over of {chat}: the user's later messages were not read: {e}");
+        Vec::new()
+    });
+    let mut out = String::new();
+    for (text, origin, attached) in rows {
+        use SubmissionOrigin as O;
+        let theirs = match O::parse(&origin) {
+            O::Typed | O::Action | O::Notification | O::Answer | O::Remote => true,
+            O::Telegram | O::Voice | O::Speaker => true,
+            O::App | O::OtherChat | O::Schedule | O::Page => false,
+        };
+        if !theirs {
+            continue;
+        }
+        out.push('\n');
+        let text = cut(
+            text.trim(),
+            MAX_LATER_BYTES,
+            "cut here: the rest is in the old chat",
+        );
+        for line in text.lines() {
+            out.push_str("\n> ");
+            out.push_str(line);
+        }
+        if attached {
+            out.push_str("\n(It came with pictures or files, which are in the old chat.)");
+        }
+    }
+    (!out.is_empty()).then(|| {
+        format!(
+            "## Sent by the user while the hand-off was being written (added by Helm)\n\
+             Oldest first. The hand-off may not cover these, and the old chat may already have \
+             answered some: read its last messages with app_read_chat, then do what is left.{out}"
+        )
     })
 }
 
@@ -453,10 +719,7 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
             "This chat is working or has messages waiting. Roll it over when it is idle.",
         ));
     }
-    if handoff_after(&rt, &chat.id, 0)
-        .map_err(crate::ops::sql)?
-        .is_none()
-    {
+    if !has_reply(&rt, &chat.id).map_err(crate::ops::sql)? {
         return Err(refuse(
             "There is nothing to hand over yet: this chat has no replies.",
         ));
@@ -483,7 +746,11 @@ fn start(
         return Err(refuse("A roll over for this chat is already running."));
     };
     let children = cascade_targets(rt, chat);
-    send_cascades(rt, &chat.id, &children);
+    if !children.is_empty() {
+        // The parent first: a child may ask it about the notice the moment it lands.
+        send_heads_up(rt, &chat.id, &children);
+        send_cascades(rt, chat, &children);
+    }
     // A chat with no working children behaves exactly as before: the ask goes out right here,
     // so `started: true` means it has been asked, and a failed send answers as an op error.
     // With children the ask waits in [`roll_forward`] until they have gone quiet.
@@ -491,6 +758,7 @@ fn start(
         let stack = chat.stack_id.clone().unwrap_or_else(|| chat.id.clone());
         let request_id = uuid::Uuid::new_v4().to_string();
         let mark = last_message_id(rt, &chat.id).map_err(crate::ops::sql)?;
+        let since = helm_core::now_ms();
         crate::submit::host_send(
             rt,
             HostSend {
@@ -503,7 +771,11 @@ fn start(
                 wait: None,
             },
         )?;
-        Some((mark, request_id))
+        Some(Request {
+            id: request_id,
+            mark,
+            since,
+        })
     } else {
         None
     };
@@ -512,35 +784,28 @@ fn start(
     let ctx = ctx.clone();
     let chat = chat.clone();
     handle.spawn(async move {
-        if let Err(why) = roll_forward(
-            &ctx,
-            &rt,
-            &chat,
-            children,
-            (model, effort),
-            CASCADE_WAIT,
-            ask,
-        )
-        .await
-        {
-            log::warn!("roll over of {}: {why}", chat.id);
-            ctx.events.emit(
-                AppEvent::new("chat_roll_over_failed")
-                    .with("chatId", chat.id.clone())
-                    .with("message", why),
-            );
-        }
-        IN_FLIGHT.lock().unwrap().remove(&chat.id);
+        let target = (model, effort);
+        let result = roll_forward(&ctx, &rt, &chat, children, target, CASCADE_WAIT, ask).await;
+        ended(&ctx, &rt, &chat.id, result);
     });
     in_flight.disarm();
     Ok(())
 }
 
+/// The hand-off request as it went out.
+struct Request {
+    /// Its submission.
+    id: String,
+    /// The newest message the chat had just before.
+    mark: i64,
+    /// When it went out, Unix ms.
+    since: i64,
+}
+
 /// The roll-over flow past the guards: wait (bounded) for the cascaded children, ask the parent
 /// for its hand-off, then carry on with the roster appended. `cap` is how long the children get
 /// to go quiet; every real roll over passes [`CASCADE_WAIT`]. `ask` is the request [`start`]
-/// already sent for a chat with no children (its mark and submission id); with children the ask
-/// goes out here, after the wait. With no children this is exactly the old flow.
+/// already sent for a chat with no children; with children the ask goes out here, after the wait.
 async fn roll_forward(
     ctx: &OpCtx,
     rt: &ChatRuntime,
@@ -548,17 +813,19 @@ async fn roll_forward(
     children: Vec<CascadeChild>,
     target: Target,
     cap: Duration,
-    ask: Option<(i64, String)>,
-) -> Result<(), String> {
+    ask: Option<Request>,
+) -> Result<(), Halt> {
     if ask.is_none() {
-        wait_for_children(rt, &children, cap).await;
+        wait_for_children(rt, &chat.id, &children, cap).await?;
     }
     let outcome = carry_past_handoff(rt, ctx, chat, &children, target, ask).await;
     // Everything past the wait happens once the children have already been told to stop and
     // write their documents: any failure there — the ask itself, the hand-off, the carry-on
     // — only says "Nothing was changed" of this chat, so it names the ones left holding.
     match outcome {
-        Err(why) if !children.is_empty() => Err(failed_after_cascade(&why, &children)),
+        Err(Halt::Failed(why)) if !children.is_empty() => {
+            Err(Halt::Failed(failed_after_cascade(&why, &children)))
+        }
         other => other,
     }
 }
@@ -572,11 +839,11 @@ async fn carry_past_handoff(
     chat: &ChatRecord,
     children: &[CascadeChild],
     target: Target,
-    ask: Option<(i64, String)>,
-) -> Result<(), String> {
+    ask: Option<Request>,
+) -> Result<(), Halt> {
     let (model, effort) = target;
-    let (mark, request_id) = match ask {
-        Some(mr) => mr,
+    let request = match ask {
+        Some(r) => r,
         None => {
             let stack = chat.stack_id.clone().unwrap_or_else(|| chat.id.clone());
             let request_id = uuid::Uuid::new_v4().to_string();
@@ -584,6 +851,7 @@ async fn carry_past_handoff(
             // child's note can reach this chat while the children settle, and its reply must
             // not be read as the hand-off.
             let mark = last_message_id(rt, &chat.id).map_err(|e| e.to_string())?;
+            let since = helm_core::now_ms();
             crate::submit::host_send(
                 rt,
                 HostSend {
@@ -596,11 +864,19 @@ async fn carry_past_handoff(
                     wait: None,
                 },
             )
-            .map_err(|e| e.message)?;
-            (mark, request_id)
+            // An archive that lands just here refuses the send: that is a cancel too.
+            .map_err(|e| match halt_if_archived(rt, &chat.id) {
+                Err(halt) => halt,
+                Ok(()) => Halt::Failed(e.message),
+            })?;
+            Request {
+                id: request_id,
+                mark,
+                since,
+            }
         }
     };
-    let handoff = wait_for_handoff(rt, chat, mark, &request_id).await?;
+    let handoff = wait_for_handoff(rt, chat, &request).await?;
     // The roster is read after the hand-off wait, not before it: a child that writes its
     // document while the parent is still answering counts as written.
     let roster = (!children.is_empty()).then(|| roster_for(rt, children));
@@ -611,11 +887,7 @@ async fn carry_past_handoff(
 /// state, but the children had already been stopped for it — the message names them.
 fn failed_after_cascade(why: &str, children: &[CascadeChild]) -> String {
     let base = why.strip_suffix(" Nothing was changed.").unwrap_or(why);
-    let names = children
-        .iter()
-        .map(|c| c.title.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let names = titles(children);
     format!(
         "{base} Nothing was changed to this chat, but its subagents were already told to stop \
          and keep what they wrote: {names}."
@@ -634,7 +906,7 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
     let Some(seam) = sh.host.get().cloned() else {
         return;
     };
-    if IN_FLIGHT.lock().unwrap().contains(chat_id) {
+    if in_flight(chat_id) {
         return;
     }
     let asked = PENDING.lock().unwrap().remove(chat_id);
@@ -669,12 +941,16 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
     if chat.archived || chat.side_source_id.is_some() {
         return;
     }
-    if let Some(((model, effort), mark)) = asked {
+    if let Some(Asked { target, mark, at }) = asked {
+        let (model, effort) = target;
         // The hand-off is the chat's own reply, written in the turn that called the tool: one
         // after the tool call, never an older reply from before it.
         let handoff = handoff_after(&rt, chat_id, mark).ok().flatten();
         match handoff {
-            Some(h) => start_with_handoff(&rt, &seam.ctx, &chat, &h, model, effort),
+            Some(text) => {
+                let handoff = Handoff { text, since: at };
+                start_with_handoff(&rt, &seam.ctx, &chat, handoff, model, effort)
+            }
             // The agent ended the turn without writing text: fall back to the normal ask.
             None => {
                 if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort) {
@@ -698,12 +974,13 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
 /// starts from the text at once. Used when the chat's own turn ended with `app_roll_over`
 /// pending and its last reply is the hand-off. The cascade still runs: the children are told
 /// to write their own documents and the roster is appended after the parent's text, because
-/// the parent wrote its hand-off before any of them existed.
+/// the parent wrote its hand-off before any of them existed. The parent's agent asked for this
+/// roll over itself, so it needs no word about it; the person gets a line on what it waits for.
 fn start_with_handoff(
     rt: &Arc<ChatRuntime>,
     ctx: &OpCtx,
     chat: &ChatRecord,
-    handoff: &str,
+    handoff: Handoff,
     model: Option<String>,
     effort: Option<String>,
 ) {
@@ -711,53 +988,80 @@ fn start_with_handoff(
         return;
     };
     let children = cascade_targets(rt, chat);
-    send_cascades(rt, &chat.id, &children);
+    if !children.is_empty() {
+        rt.add_context_row(
+            &chat.id,
+            ContextKind::Notice,
+            &format!(
+                "This chat rolls over once its working subagents have written their own roll-over documents, or after {} minutes at most: {}.",
+                CASCADE_WAIT.as_secs() / 60,
+                titles(&children)
+            ),
+        );
+        send_cascades(rt, chat, &children);
+    }
     let handle = rt.handle().clone();
     let rt = Arc::clone(rt);
     let ctx = ctx.clone();
     let chat = chat.clone();
-    let handoff = handoff.to_owned();
     handle.spawn(async move {
-        wait_for_children(&rt, &children, CASCADE_WAIT).await;
-        let roster = (!children.is_empty()).then(|| roster_for(&rt, &children));
-        if let Err(why) =
-            carry_on(&ctx, &rt, &chat, &handoff, roster.as_deref(), model, effort).await
-        {
-            log::warn!("roll over of {}: {why}", chat.id);
-            ctx.events.emit(
-                AppEvent::new("chat_roll_over_failed")
-                    .with("chatId", chat.id.clone())
-                    .with("message", why),
-            );
-        }
-        IN_FLIGHT.lock().unwrap().remove(&chat.id);
+        let result = match wait_for_children(&rt, &chat.id, &children, CASCADE_WAIT).await {
+            Ok(()) => {
+                let roster = (!children.is_empty()).then(|| roster_for(&rt, &children));
+                carry_on(&ctx, &rt, &chat, &handoff, roster.as_deref(), model, effort).await
+            }
+            halted => halted,
+        };
+        ended(&ctx, &rt, &chat.id, result);
     });
     in_flight.disarm();
 }
 
-/// Wait for the chat's reply to the hand-off request. The newest assistant reply after `mark`
-/// is the hand-off.
+/// Wait for the chat's reply to the hand-off request. The chat being archived ends the wait: its
+/// turn is stopped then, and whatever it had written so far starts nothing.
 async fn wait_for_handoff(
     rt: &ChatRuntime,
     chat: &ChatRecord,
-    mark: i64,
-    request_id: &str,
-) -> Result<String, String> {
+    request: &Request,
+) -> Result<Handoff, Halt> {
     let deadline = tokio::time::Instant::now() + HANDOFF_WAIT;
     loop {
         if tokio::time::Instant::now() >= deadline {
-            withdraw_request(rt, &chat.id, request_id);
-            return Err("The agent did not write a hand-off in time. Nothing was changed.".into());
+            withdraw_request(rt, &chat.id, &request.id);
+            return Err(Halt::Failed(
+                "The agent did not write a hand-off in time. Nothing was changed.".into(),
+            ));
         }
         tokio::time::sleep(POLL).await;
-        if !settled(rt, &chat.id) {
+        // Quiet is read before archived: an archive marks the chat first and stops its turn
+        // afterwards, so a chat that is quiet because of one always reads as archived here.
+        let quiet = settled(rt, &chat.id);
+        halt_if_archived(rt, &chat.id)?;
+        if !quiet {
             continue;
         }
-        return handoff_after(rt, &chat.id, mark)
+        // The request's own place in the chat; a child's note can stand between the mark and it.
+        let asked_at = rt
+            .db()
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT id FROM messages WHERE chat_id = ?1 AND source_key = ?2",
+                    [&chat.id, &format!("u:{}", request.id)],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()
+            })
+            .map_err(|e| e.to_string())?
+            .unwrap_or(request.mark);
+        let text = handoff_after(rt, &chat.id, asked_at)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 "The agent ended its turn without a hand-off. Nothing was changed.".to_owned()
-            });
+            })?;
+        return Ok(Handoff {
+            text,
+            since: request.since,
+        });
     }
 }
 
@@ -787,21 +1091,18 @@ fn withdraw_request(rt: &ChatRuntime, chat: &str, request_id: &str) {
 
 /// The hand-off exists: start the successor, hand it the brief, take the old chat's place and
 /// archive the old chat. `roster` is the machine-written list of the cascaded children; it rides
-/// after the byte-cut so a long hand-off can never swallow it.
+/// after the byte-cut so a long hand-off can never swallow it, and what the user wrote after the
+/// hand-off was asked for comes last.
 async fn carry_on(
     ctx: &OpCtx,
     rt: &ChatRuntime,
     chat: &ChatRecord,
-    handoff: &str,
+    handoff: &Handoff,
     roster: Option<&str>,
     model: Option<String>,
     effort: Option<String>,
-) -> Result<(), String> {
-    let body = match roster {
-        Some(r) => format!("{}\n\n{r}", cut(handoff, MAX_HANDOFF_BYTES)),
-        None => cut(handoff, MAX_HANDOFF_BYTES),
-    };
-    let message = successor_message(&chat.title, &chat.id, &body);
+) -> Result<(), Halt> {
+    halt_if_archived(rt, &chat.id)?;
     let mut create = json!({"cwd": chat.cwd, "projectId": chat.project_id});
     // The successor stays on the old chat's board while that board still takes chats; otherwise
     // the host picks its home as for any new chat.
@@ -873,6 +1174,24 @@ async fn carry_on(
     // over, and the hand-off message inside the new chat says which chat it came from.
     let successor_title = chat.title.clone();
     let _ = crate::titles::rename(rt, &new_id, &successor_title);
+    // Archived while the new chat was being made: it holds nothing yet, so it goes again.
+    if let Err(halt) = halt_if_archived(rt, &chat.id) {
+        discard(ctx, &new_id).await;
+        return Err(halt);
+    }
+    // Read last, so a message sent a moment ago is in it too.
+    let later = later_messages(rt, &chat.id, handoff.since);
+    let text = cut(
+        &handoff.text,
+        MAX_HANDOFF_BYTES,
+        "hand-off cut here: it was too long",
+    );
+    let body = [Some(text.as_str()), roster, later.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let message = successor_message(&chat.title, &chat.id, &body);
     let sent = crate::submit::chat_send(
         rt,
         ChatSendArgs {
@@ -893,18 +1212,11 @@ async fn carry_on(
     );
     if let Err(e) = sent {
         // The successor never got its brief: remove it and leave the old chat as it was.
-        // The normal archive and delete ops, so the sidebar hears about it.
-        let (ctx4, id) = (ctx.clone(), new_id.clone());
-        let _ = tokio::task::spawn_blocking(move || {
-            let args = json!({"chatId": id});
-            crate::manage::chat_archive(&ctx4, args.clone())
-                .and_then(|_| crate::manage::chat_delete(&ctx4, args))
-        })
-        .await;
-        return Err(format!(
+        discard(ctx, &new_id).await;
+        return Err(Halt::Failed(format!(
             "The new chat could not be started ({}). Nothing was changed.",
             e.message
-        ));
+        )));
     }
     // The successor stands where the old chat stood, and keeps what it was (muted or not, and
     // who made it): its place in the sidebar, and the chats started under the old one.
@@ -990,6 +1302,17 @@ async fn carry_on(
             .with("title", successor_title),
     );
     Ok(())
+}
+
+/// Remove a successor that never got its first message: the normal archive and delete ops, so the
+/// sidebar hears about it.
+async fn discard(ctx: &OpCtx, new_id: &str) {
+    let (ctx, args) = (ctx.clone(), json!({"chatId": new_id}));
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::manage::chat_archive(&ctx, args.clone())
+            .and_then(|_| crate::manage::chat_delete(&ctx, args))
+    })
+    .await;
 }
 
 /// Make `new` belong to the person `old` belongs to, and show it to the same profiles.
@@ -1509,6 +1832,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(started["started"], true);
+        // The parent's own agent hears about it at the same moment as its child, so it can say
+        // that the child's notice is real; its short answer is not taken for the hand-off.
+        let heads_up = pw.expect("prompt").await;
+        let heads_up_text = heads_up["text"].as_str().unwrap();
+        assert!(
+            heads_up_text.contains("about to be rolled over")
+                && heads_up_text.contains("Fix the parser"),
+            "{heads_up_text}"
+        );
+        ack(&pw, &heads_up).await;
+        pw.emit(json!({"type": "agent_start"})).await;
+        pw.emit(json!({"type": "message_end", "message": {"id": "pmsg_h", "role": "assistant", "content": [{"type": "text", "text": "Understood."}], "status": "complete"}}))
+            .await;
+        pw.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("the parent waits for its child", |h| {
+            h.status(&parent) == "idle"
+                && h.col("SELECT text FROM messages WHERE role = 'assistant'")
+                    .contains(&"Understood.".to_owned())
+        })
+        .await;
         // The notice reaches the working child at once, mid-turn, as a steer.
         let notice = cw.expect("prompt").await;
         assert_eq!(notice["streamingBehavior"], "steer");
@@ -1523,7 +1867,10 @@ mod tests {
         let doc = handoff_dir(&h.rt, &parent).join(format!("{child}.md"));
         let notice_text = notice["text"].as_str().unwrap().to_owned();
         assert!(
-            notice_text.contains("roll-over document") && notice_text.contains(&plain_path(&doc)),
+            notice_text.contains("roll-over document")
+                && notice_text.contains("is about to be rolled over")
+                && notice_text.contains("the parent chat knows about it")
+                && notice_text.contains(&plain_path(&doc)),
             "{notice_text}"
         );
         assert_eq!(
@@ -1573,6 +1920,8 @@ mod tests {
         let brief = first["text"].as_str().unwrap().to_owned();
         assert!(
             brief.contains("Left to do: part two.")
+                && !brief.contains("Understood.")
+                && !brief.contains("Sent by the user")
                 && brief.contains("Running subagents (written by Helm)")
                 && brief.contains("Fix the parser")
                 && brief.contains(&plain_path(&doc))
@@ -1691,6 +2040,248 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_hand_off_is_the_reply_to_the_request_and_not_a_later_answer() {
+        const FULL: &str = "## Goal\nShip it.\n\n## Done\nPart one.\n\n**Left to do:** part two.\n\n## Key files and branches\nsrc/a.rs";
+        const PLAIN: &str = "Ship it: part one is in, part two is left.";
+        // (what came after the request, `>` marking a message to the chat; which is the hand-off)
+        type Row<'a> = (&'a str, &'a [&'a str], Option<&'a str>);
+        let rows: [Row; 9] = [
+            ("the only reply", &[PLAIN], Some(PLAIN)),
+            ("a word before it", &["Writing it now.", PLAIN], Some(PLAIN)),
+            (
+                "a later answer",
+                &[FULL, "> limit?", "300,000."],
+                Some(FULL),
+            ),
+            (
+                "a later answer to one without headings",
+                &[PLAIN, "> limit?", "It is 300,000 tokens, as set."],
+                Some(PLAIN),
+            ),
+            (
+                "a message before it was written",
+                &["Writing a packet first.", "> hurry", "Yes.", FULL],
+                Some(FULL),
+            ),
+            (
+                "written again on request",
+                &["Goal: x\nDone: y\nLeft to do: z", "> add the files", FULL],
+                Some(FULL),
+            ),
+            (
+                "a message before any reply",
+                &["> hurry", PLAIN],
+                Some(PLAIN),
+            ),
+            ("an empty reply", &["  ", "> hm"], None),
+            ("nothing", &[], None),
+        ];
+        for (label, said, want) in rows {
+            let said: Vec<(bool, String)> = said
+                .iter()
+                .map(|t| (!t.starts_with('>'), (*t).to_owned()))
+                .collect();
+            assert_eq!(choose_handoff(&said), want, "{label}");
+        }
+        assert_eq!(
+            headings_in("Done, and the goal is met. Goalposts moved."),
+            1
+        );
+    }
+
+    /// The user writes while the hand-off is being written: the successor gets the hand-off, not
+    /// the answer to that message, and the message itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_during_the_hand_off_reaches_the_successor() {
+        use crate::runtime_tests::{ack, echo, harness, reply};
+        let mut h = harness();
+        let chat = h.create().await;
+        let (sid, _) = h.send(&chat, "build the thing", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        reply(&h, &w, "msg_1", "Started.").await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("idle", |h| h.status(&chat) == "idle").await;
+        h.call("chat_roll_over", json!({"chatId": chat}))
+            .await
+            .unwrap();
+        let ask = w.expect("prompt").await;
+        ack(&w, &ask).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        let says = |id: &str, text: &str| json!({"type": "message_end", "message": {"id": id, "role": "assistant", "content": [{"type": "text", "text": text}], "status": "complete"}});
+        w.emit(says(
+            "msg_2",
+            "Goal: finish it.\nDone: part one.\nLeft to do: part two.",
+        ))
+        .await;
+        h.until("the hand-off is written", |h| {
+            h.col("SELECT count(*) FROM messages WHERE text LIKE 'Goal: finish it.%'") == ["1"]
+        })
+        .await;
+        let (later, _) = h.send(&chat, "Also check\nthe phone app", "default").await;
+        let steer = w.expect("prompt").await;
+        ack(&w, &steer).await;
+        h.until("the message is taken in", |h| h.state(&later) == "accepted")
+            .await;
+        w.emit(json!({"type": "submission_delivered", "submissionId": later}))
+            .await;
+        w.emit(says("msg_3", "Noted, the phone app.")).await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        let mut sw = h.worker().await;
+        sw.ready().await;
+        let first = sw.expect("prompt").await;
+        let brief = first["text"].as_str().unwrap();
+        assert!(
+            brief.contains("Left to do: part two.")
+                && brief.contains("Sent by the user while the hand-off was being written")
+                && brief.contains("> Also check\n> the phone app")
+                && !brief.contains("Noted, the phone app."),
+            "{brief}"
+        );
+    }
+
+    /// Archiving the chat cancels its roll over at each point where nothing has moved yet, and
+    /// changes nothing once the successor has its first message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archiving_a_chat_cancels_its_roll_over_until_the_successor_has_started() {
+        use crate::runtime_tests::{ack, attach_ops_host, echo, harness, reply};
+        let mut h = harness();
+        attach_ops_host(&h);
+        let seam = h.rt.sh.host.get().unwrap();
+        let (ctx, rt) = (
+            seam.ctx.clone(),
+            seam.ctx.services.need::<ChatRuntime>().unwrap(),
+        );
+        let record = |id: &str| {
+            h.db.snapshot(|tx| crate::store::get_chat(tx, id, 0))
+                .unwrap()
+                .unwrap()
+        };
+        // While it waits for its children: a child that never settles, and a long cap.
+        let (parent, child) = (h.create().await, h.create().await);
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET parent_chat_id = ?1, status = 'running' WHERE id = ?2",
+                [&parent, &child],
+            )
+        })
+        .unwrap();
+        let rec = record(&parent);
+        let targets = cascade_targets(&h.rt, &rec);
+        assert_eq!(targets.len(), 1);
+        let flow = {
+            let (ctx, rt) = (ctx.clone(), rt.clone());
+            tokio::spawn(async move {
+                let cap = Duration::from_secs(600);
+                roll_forward(&ctx, &rt, &rec, targets, (None, None), cap, None).await
+            })
+        };
+        h.call("chat_archive", json!({"chatId": parent}))
+            .await
+            .unwrap();
+        let halted = flow.await.unwrap();
+        assert_eq!(halted, Err(Halt::Archived), "waiting for the children");
+        ended(&ctx, &rt, &parent, halted);
+        h.until("the archived chat says why", |h| {
+            h.col(&format!(
+                "SELECT count(*) FROM messages WHERE chat_id = '{parent}' AND text LIKE '%roll over was cancelled%'"
+            )) == ["1"]
+        })
+        .await;
+        assert!(
+            h.events("chat_roll_over_failed").is_empty(),
+            "an archive is no failure"
+        );
+        // While the successor is being made, and once its first message is out. The archive lands
+        // at the exact moment through a trigger on the write that moment makes.
+        for (label, trigger, cancelled) in [
+            ("archived already", "", true),
+            ("while the new chat is made", "AFTER INSERT ON chats", true),
+            (
+                "once the brief is out",
+                "AFTER INSERT ON submissions",
+                false,
+            ),
+        ] {
+            let old = h.create().await;
+            let rec = record(&old);
+            let chats = h.col("SELECT count(*) FROM chats");
+            let archive = format!("UPDATE chats SET archived = 1 WHERE id = '{old}'");
+            h.db.write(|tx| {
+                tx.execute_batch(&match trigger {
+                    "" => format!("{archive};"),
+                    on => format!("CREATE TRIGGER archive_now {on} BEGIN {archive}; END;"),
+                })
+            })
+            .unwrap();
+            let handoff = Handoff {
+                text: "Goal: carry on.".into(),
+                since: 0,
+            };
+            let done = carry_on(&ctx, &rt, &rec, &handoff, None, None, None).await;
+            h.db.write(|tx| tx.execute_batch("DROP TRIGGER IF EXISTS archive_now"))
+                .unwrap();
+            let successors = h.col(&format!(
+                "SELECT count(*) FROM chats c JOIN chat_succession s ON s.chat_id = c.id
+                 WHERE s.predecessor_id = '{old}' AND c.archived = 0"
+            ));
+            if cancelled {
+                assert_eq!(done, Err(Halt::Archived), "{label}");
+                assert_eq!(successors, ["0"], "{label}");
+                assert_eq!(h.col("SELECT count(*) FROM chats"), chats, "{label}");
+            } else {
+                assert_eq!(done, Ok(()), "{label}");
+                assert_eq!(successors, ["1"], "{label}: the successor stays");
+            }
+        }
+        // While the agent writes its hand-off: the text it had written so far starts nothing.
+        // The brief that went out above has a worker of its own, which is not this chat's.
+        let _started = h.worker().await;
+        h.db.write(|tx| tx.execute("DELETE FROM messages WHERE role = 'assistant'", []))
+            .unwrap();
+        let chat = h.create().await;
+        let (sid, _) = h.send(&chat, "build the thing", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        reply(&h, &w, "msg_1", "Started.").await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("idle", |h| h.status(&chat) == "idle").await;
+        h.call("chat_roll_over", json!({"chatId": chat}))
+            .await
+            .unwrap();
+        assert!(in_flight(&chat));
+        let ask = w.expect("prompt").await;
+        ack(&w, &ask).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        w.emit(json!({"type": "message_end", "message": {"id": "msg_2", "role": "assistant", "content": [{"type": "text", "text": "Goal: a.\nDone: b.\nLeft to do: c."}], "status": "complete"}}))
+            .await;
+        h.call("chat_archive", json!({"chatId": chat}))
+            .await
+            .unwrap();
+        h.until("the roll over is over", |_| !in_flight(&chat))
+            .await;
+        assert_eq!(
+            h.col(&format!(
+                "SELECT count(*) FROM chat_succession WHERE predecessor_id = '{chat}'"
+            )),
+            ["0"],
+            "no successor for a chat archived while it wrote"
+        );
+        assert!(h.events("chat_roll_over_failed").is_empty());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hand_off_request_taken_back_leaves_the_users_park_in_place() {
         use crate::submit::{host_send, HostSend};
@@ -1793,9 +2384,9 @@ mod tests {
             assert!(m.contains(expect) && m.ends_with("Goal: x"), "{m}");
         }
         let s = "é".repeat(10);
-        let c = cut(&s, 5);
+        let c = cut(&s, 5, "cut here");
         assert!(c.starts_with("éé") && c.contains("cut here"));
-        assert_eq!(cut("short", 100), "short");
+        assert_eq!(cut("short", 100, "cut here"), "short");
     }
 
     #[test]
@@ -1806,6 +2397,8 @@ mod tests {
                 .unwrap()
         };
         let (parent, old, new, kid, maker) = (mk(), mk(), mk(), mk(), mk());
+        // Two more levels under the child, so the tree is five deep.
+        let (grandkid, last) = (mk(), mk());
         db.write(|tx| {
             tx.execute(
                 "UPDATE chats SET parent_chat_id = ?1, position = 3, pinned = 1 WHERE id = ?2",
@@ -1815,6 +2408,12 @@ mod tests {
                 "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
                 [&old, &kid],
             )?;
+            for (up, down) in [(&kid, &grandkid), (&grandkid, &last)] {
+                tx.execute(
+                    "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
+                    [up, down],
+                )?;
+            }
             tx.execute(
                 "UPDATE chats SET profile_id = 'p-sam' WHERE id = ?1",
                 [&old],
@@ -1877,6 +2476,11 @@ mod tests {
             row(&kid).0,
             Some(new.clone()),
             "the old chat's children move under the successor"
+        );
+        assert_eq!(
+            (row(&grandkid).0, row(&last).0),
+            (Some(kid.clone()), Some(grandkid.clone())),
+            "and what is under them stays where it was"
         );
         // The composer goes with the work: the draft (under a revision newer than the old one's,
         // so the successor's composer takes it up), the staged attachments and the open cards.

@@ -92,11 +92,16 @@ pub enum ChatState {
         since: i64,
     },
     /// A tool call is running: its name and when it began, Unix ms (the oldest one when more
-    /// than one runs at once).
+    /// than one runs at once), and a few plain words on what the call is doing, read from its own
+    /// arguments ("Reading notes.md"). The words are absent when there are none, and from a
+    /// computer that runs an older version.
     Tool {
         name: String,
         #[ts(type = "number")]
         since: i64,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional)]
+        summary: Option<String>,
     },
     /// A card — approval, question or plan — waits for the person.
     WaitingUser,
@@ -1196,15 +1201,17 @@ pub struct MessageImage {
     pub height: u32,
 }
 
-/// One file, folder or chat attached to a user message by reference.
+/// One file, folder, chat or message attached to a user message by reference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRef {
-    /// `file`, `folder` or `chat`.
+    /// `file`, `folder`, `chat` or `message`.
     pub kind: String,
-    /// The file or folder name, or the chat's title when it was attached.
+    /// The file or folder name, the chat's title when it was attached, or the first words of the
+    /// message replied to.
     pub name: String,
-    /// The absolute path, or the referenced chat's id.
+    /// The absolute path, the referenced chat's id, or the message's link
+    /// (`helm://chats/<chat id>/messages/<row id>`).
     pub target: String,
 }
 
