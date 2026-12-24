@@ -187,6 +187,40 @@ fn able() -> bool {
     true
 }
 
+/// Where `model` is on a server's last-seen list. An Ollama variant (`-helm-<n>k`) counts as its
+/// base model (`variants` also finds the variant's own entry). A llama.cpp server runs one model
+/// per process: when its list holds just that one, it is the chat's model whatever name the chat
+/// knows it by.
+fn seen_model(
+    kind: LocalServerKind,
+    models: &[SeenModel],
+    model: &str,
+    variants: bool,
+) -> Option<usize> {
+    let exact = models.iter().position(|m| match kind {
+        LocalServerKind::Ollama if variants => {
+            srv::norm(&m.model) == srv::norm(srv::variant_base(model))
+        }
+        _ => m.model == model,
+    });
+    match (exact, kind) {
+        (Some(at), _) => Some(at),
+        (None, LocalServerKind::Llamacpp) if models.len() == 1 => Some(0),
+        (None, _) => None,
+    }
+}
+
+/// Whether a chat on `model` can send it pictures, from what the server's last-seen list says
+/// (see [`Service::pictures`]).
+fn picture_answer(kind: LocalServerKind, models: &[SeenModel], model: &str) -> Option<bool> {
+    let said = seen_model(kind, models, model, true).and_then(|at| models[at].vision);
+    match (said, kind) {
+        (Some(v), _) => Some(v),
+        (None, LocalServerKind::Llamacpp) => Some(false),
+        (None, _) => None,
+    }
+}
+
 /// How long the service waits for memory to come free after an unload, and how often it looks;
 /// how long a started Strata gets to answer its health check, and how often it is asked; and how
 /// long a started llama.cpp server gets to load its model and say it is ready.
@@ -634,17 +668,26 @@ impl LocalService {
     /// the server said nothing, which changes nothing.
     fn note_vision(&self, server_id: &str, model: &str, vision: Option<bool>) {
         let Some(said) = vision else { return };
+        let Some(kind) = self
+            .settings()
+            .servers
+            .iter()
+            .find(|s| s.id == server_id)
+            .map(|s| s.kind)
+        else {
+            return;
+        };
         // Load the cache first, so a turn that comes before any refresh still finds the entry.
         self.seen();
         let mut g = lock(&self.seen);
         let Some(seen) = g.as_mut() else { return };
-        let Some(m) = seen
-            .servers
-            .get_mut(server_id)
-            .and_then(|l| l.models.iter_mut().find(|m| m.model == model))
-        else {
+        let Some(list) = seen.servers.get_mut(server_id) else {
             return;
         };
+        let Some(at) = seen_model(kind, &list.models, model, false) else {
+            return;
+        };
+        let m = &mut list.models[at];
         if m.vision != Some(said) {
             m.vision = Some(said);
             self.write_cache(seen);
@@ -660,23 +703,12 @@ impl LocalService {
         let st = self.settings();
         let s = st.servers.iter().find(|s| s.id == server_id)?;
         let seen = self.seen();
-        let said = seen
+        let models = seen
             .servers
             .get(&s.id)
-            .and_then(|l| {
-                l.models.iter().find(|m| match s.kind {
-                    LocalServerKind::Ollama => {
-                        srv::norm(&m.model) == srv::norm(srv::variant_base(model))
-                    }
-                    _ => m.model == model,
-                })
-            })
-            .and_then(|m| m.vision);
-        match (said, s.kind) {
-            (Some(v), _) => Some(v),
-            (None, LocalServerKind::Llamacpp) => Some(false),
-            (None, _) => None,
-        }
+            .map(|l| l.models.as_slice())
+            .unwrap_or_default();
+        picture_answer(s.kind, models, model)
     }
 
     // ---- connections ------------------------------------------------------------------------
@@ -2941,6 +2973,104 @@ impl LocalService {
             http: Http::default(),
             gpu_lock: self.gpu_lock.clone(),
             gate: self.gate.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::{picture_answer, SeenModel};
+    use helm_chats::types::LocalServerKind;
+
+    fn seen(model: &str, vision: Option<bool>) -> SeenModel {
+        SeenModel {
+            model: model.to_owned(),
+            context_tokens: None,
+            size_bytes: None,
+            loaded: None,
+            can_chat: true,
+            vision,
+        }
+    }
+
+    /// Whether pictures go to a local model, for each kind of server, as its last-seen list says
+    /// or does not say: a llama.cpp server that has not said counts as unable, any other kind is
+    /// unknown; an Ollama variant reads its base model's answer, and a llama.cpp server's one
+    /// listed model is the chat's model under any name.
+    #[test]
+    fn pictures_follow_what_each_kind_of_server_said() {
+        use LocalServerKind::{Llamacpp, Ollama, Strata};
+        let cases: Vec<(LocalServerKind, Vec<SeenModel>, &str, Option<bool>)> = vec![
+            (
+                Ollama,
+                vec![seen("llava:7b", Some(true))],
+                "llava:7b",
+                Some(true),
+            ),
+            (
+                Ollama,
+                vec![seen("qwen3:8b", Some(false))],
+                "qwen3:8b",
+                Some(false),
+            ),
+            (Ollama, vec![seen("qwen3:8b", None)], "qwen3:8b", None),
+            (Ollama, vec![], "qwen3:8b", None),
+            (
+                Ollama,
+                vec![seen("llava:latest", Some(true))],
+                "llava-helm-64k",
+                Some(true),
+            ),
+            (
+                Ollama,
+                vec![seen("llava:7b", Some(true))],
+                "llava:7b-helm-32k",
+                Some(true),
+            ),
+            (
+                Strata,
+                vec![seen("reader", Some(true))],
+                "reader",
+                Some(true),
+            ),
+            (Strata, vec![seen("reader", None)], "reader", None),
+            (Strata, vec![seen("other", Some(true))], "reader", None),
+            (
+                Llamacpp,
+                vec![seen("vl.gguf", Some(true))],
+                "vl.gguf",
+                Some(true),
+            ),
+            (
+                Llamacpp,
+                vec![seen("vl.gguf", None)],
+                "vl.gguf",
+                Some(false),
+            ),
+            (Llamacpp, vec![], "vl.gguf", Some(false)),
+            (
+                Llamacpp,
+                vec![seen("served-id", Some(true))],
+                "my-name",
+                Some(true),
+            ),
+            (
+                Llamacpp,
+                vec![seen("a", Some(true)), seen("b", Some(true))],
+                "my-name",
+                Some(false),
+            ),
+        ];
+        for (kind, models, model, want) in cases {
+            assert_eq!(
+                picture_answer(kind, &models, model),
+                want,
+                "{kind:?} {model} over {:?}",
+                models
+                    .iter()
+                    .map(|m| (&m.model, m.vision))
+                    .collect::<Vec<_>>()
+            );
         }
     }
 }
