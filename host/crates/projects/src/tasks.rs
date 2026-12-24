@@ -311,7 +311,7 @@ mod tests {
                 json!({"action": "loop", "id": "i1", "loopId": "l1"}),
                 "/api/items/i1/loops/l1",
             ),
-            (json!({"action": "fleet"}), "/api/fleet?limit=500"),
+            (json!({"action": "fleet"}), "/api/fleet?limit=100"),
             (json!({"action": "ready"}), "/api/ready"),
             (
                 json!({"action": "search", "query": "merge queue", "limit": 10}),

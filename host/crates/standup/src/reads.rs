@@ -23,9 +23,13 @@ use serde_json::{json, Value};
 pub const COLUMNS: [&str; 4] = ["backlog", "in_progress", "waiting", "completed"];
 pub const MAX_ID_CHARS: usize = 512;
 pub const MAX_CURSOR_CHARS: usize = 4096;
-/// Pages the complete fleet read drains (500 live assignments a page), so it ends however the
-/// board answers.
-pub const MAX_FLEET_PAGES: usize = 64;
+/// Pages the complete fleet read drains (32,000 live assignments at [`FLEET_PAGE`] a page), so it
+/// ends however the board answers.
+pub const MAX_FLEET_PAGES: usize = 320;
+/// Assignments asked for in one fleet page. The board refuses (with a 422) an answer that would be
+/// too long, so a refused page is asked for again at half the size, down to [`MIN_FLEET_PAGE`].
+const FLEET_PAGE: usize = 100;
+const MIN_FLEET_PAGE: usize = 10;
 
 fn invalid(m: &str) -> StandupError {
     StandupError::Invalid(m.to_owned())
@@ -185,14 +189,24 @@ impl Client {
         ))
     }
 
-    /// The whole fleet: pages of 500 until the board has no more, a cursor repeats or
+    /// The whole fleet: page after page until the board has no more, a cursor repeats or
     /// [`MAX_FLEET_PAGES`] is reached.
     pub fn fleet(&self) -> Result<FleetSnapshot, StandupError> {
         let mut assignments = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
-        for _ in 0..MAX_FLEET_PAGES {
-            let page = self.fleet_page(500, cursor.as_deref())?;
+        let mut size = FLEET_PAGE;
+        let mut pages = 0;
+        while pages < MAX_FLEET_PAGES {
+            let page = match self.fleet_page(size, cursor.as_deref()) {
+                // Once shrunk, the page stays small for the rest of the read.
+                Err(StandupError::Status(422)) if size > MIN_FLEET_PAGE => {
+                    size = (size / 2).max(MIN_FLEET_PAGE);
+                    continue;
+                }
+                page => page?,
+            };
+            pages += 1;
             if let Some(list) = page.get("assignments").and_then(Value::as_array) {
                 assignments.extend(list.iter().cloned());
             }

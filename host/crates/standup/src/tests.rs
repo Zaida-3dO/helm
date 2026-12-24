@@ -588,4 +588,46 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
         .unwrap();
     assert!(!f.complete);
     assert_eq!(f.assignments.len(), 2);
+
+    // A page the board finds too long to send is asked for again, smaller, and the rest of the
+    // read keeps that size. A board that refuses even the smallest page is an error.
+    for (largest, ok) in [(25, true), (0, false)] {
+        let fussy = FakeServer::start(Arc::new(move |_, path, _| {
+            let size: usize = path
+                .split(['=', '&'])
+                .nth(1)
+                .and_then(|n| n.parse().ok())
+                .unwrap();
+            let next = if path.contains("cursor=") {
+                "null"
+            } else {
+                "\"p2\""
+            };
+            if size > largest {
+                (422, vec![], String::new())
+            } else {
+                let body = format!(r#"{{"assignments":[{{"id":"a"}}],"nextCursor":{next}}}"#);
+                (200, vec![], body)
+            }
+        }));
+        let read = Client::new(&fussy.base, token()).unwrap().fleet();
+        let asked: Vec<String> = fussy.requests().into_iter().map(|r| r.1).collect();
+        if ok {
+            let read = read.unwrap();
+            assert!(read.complete);
+            assert_eq!(read.assignments.len(), 2);
+            assert_eq!(
+                asked,
+                [
+                    "/api/fleet?limit=100",
+                    "/api/fleet?limit=50",
+                    "/api/fleet?limit=25",
+                    "/api/fleet?limit=25&cursor=p2",
+                ]
+            );
+        } else {
+            assert_eq!(read, Err(StandupError::Status(422)));
+            assert_eq!(asked.len(), 5, "100, 50, 25, 12, 10");
+        }
+    }
 }
