@@ -951,3 +951,69 @@
 .composer-dock .queue .pill-grip:active:not(:disabled) {
   background: color-mix(in srgb, currentColor 24%, transparent);
 }
+
+/* A picture chat: how many pictures each message makes, and what the next one starts from. */
+.composer-dock .picture-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  font-size: 11px;
+  color: var(--secondary);
+  user-select: none;
+}
+.composer-dock .picture-count-value {
+  min-width: 52px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.composer-dock .picture-count-step {
+  font-size: 14px;
+  line-height: 1;
+}
+.composer-dock .picture-reference,
+.composer-dock .composer-attachments[data-picture] {
+  align-items: center;
+}
+.composer-dock .picture-reference {
+  display: flex;
+  gap: 8px;
+  padding: 8px 10px 0;
+  font-size: 11px;
+  color: var(--secondary);
+}
+.composer-dock .picture-reference-thumb {
+  flex: none;
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-alt);
+}
+.composer-dock .picture-reference-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.composer-dock .picture-reference-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: var(--cursor-pointer);
+}
+.composer-dock .picture-reference-x:hover {
+  background: var(--hover);
+}
+.composer-dock .picture-reference-text {
+  font-size: 11px;
+  color: var(--secondary);
+}

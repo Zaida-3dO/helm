@@ -7,7 +7,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useDevices } from '../devices/hooks.ts';
 import { remoteHostOf } from '../devices/state.ts';
-import type { AccessoryContext } from '../composer/slots.ts';
+import { gatherHiddenFor, type AccessoryContext } from '../composer/slots.ts';
 import { DRAFT_PREFIX } from '../newchat/controller.ts';
 import { useShell } from '../shell/context.ts';
 import { Button } from '../ui/controls.tsx';
@@ -25,7 +25,8 @@ export function GatherSwitch({ ctx }: { ctx: AccessoryContext }) {
   useEffect(() => store.ensure(chatId), [store, chatId]);
   useSyncExternalStore(store.subscribe, () => store.version);
   const view = store.view(chatId);
-  if (ctx.remote === true || !view || chatId.startsWith(DRAFT_PREFIX) || remoteHostOf(ctx.chat, snap.list, snap.selfUid)) return null;
+  // A picture chat has no agent to collect requests for, and its messages are picture prompts.
+  if (gatherHiddenFor(ctx) || !view || chatId.startsWith(DRAFT_PREFIX) || remoteHostOf(ctx.chat, snap.list, snap.selfUid)) return null;
   const title =
     view.on && view.setBy === 'agent'
       ? `${TIP} The agent switched it on.`

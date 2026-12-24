@@ -9,6 +9,7 @@ import { liveRuns, wrapMarker } from './markup.ts';
 import { parsePermissionMenu, permissionLabel, permissionMenuVisible } from './permission.ts';
 import { SendHold, holdStep } from './hold.ts';
 import { fastModeShown, fastModeVisible } from './fastMode.ts';
+import { gatherHiddenFor, pictureControlsShown } from './slots.ts';
 
 const key = (k: string, m: Partial<KeyShape> = {}): KeyShape => ({ key: k, ctrl: false, shift: false, alt: false, meta: false, ...m });
 const asap: KeyContext = { sendShortcut: 'mod-enter', mode: 'asap', showChoices: true };
@@ -232,6 +233,21 @@ test('the permission menu is hidden unless the setting is on, and never in a pic
   // Only an explicit true turns the setting on: missing, null or a stray value leave it off.
   for (const [stored, want] of [[undefined, false], [null, false], [false, false], ['yes', false], [1, false], [true, true]] as const) assert.equal(parsePermissionMenu(stored), want, String(stored));
   for (const [shown, picture, want] of [[false, false, false], [false, true, false], [true, false, true], [true, true, false]] as const) assert.equal(permissionMenuVisible(shown, picture), want, `${shown} ${picture}`);
+});
+
+test('a picture chat hides the gather switch and shows the count only where the chat lives on this PC', () => {
+  // [picture, remote, draft] -> [gather hidden, count and starting-picture chip shown]
+  const rows: Array<[boolean, boolean, boolean, boolean, boolean]> = [
+    [true, false, false, true, true],
+    [true, false, true, true, false],
+    [true, true, false, true, false],
+    [false, false, false, false, false],
+    [false, true, false, true, false],
+  ];
+  for (const [picture, remote, draft, hidden, shown] of rows) {
+    assert.equal(gatherHiddenFor({ picture, remote }), hidden, `gather ${picture}/${remote}`);
+    assert.equal(pictureControlsShown(picture, remote, draft), shown, `count ${picture}/${remote}/${draft}`);
+  }
 });
 
 test('a Claude usage hold names the allowance and its opening time', () => {

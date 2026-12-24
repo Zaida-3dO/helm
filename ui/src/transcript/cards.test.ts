@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, sentRef } from './cards.ts';
+import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundTiles, sentRef } from './cards.ts';
+import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
 import { row } from '../dev/fixtures.ts';
@@ -143,4 +144,38 @@ test('only rows newer than the last full read act, once each, one panel and one 
   assert.deepEqual(picks([running, row({ id: 20, role: 'assistant', text: 'helm://pages/ab12' })]), [null, null]);
   assert.equal(done.has(19), false);
   assert.deepEqual(picks([{ ...running, status: 'complete' }]), [19, null]);
+});
+
+test('a picture round draws one tile per planned picture: landed, being made, or never made', () => {
+  const stored = (index: number, caption = 'a red fox') => ({ index, name: `p${index}.png`, caption, mime: 'image/png', width: 1024, height: 1024 });
+  const round = (ready: number, state: PictureRound['state']): PictureRound => ({
+    prompt: ' a red fox ',
+    count: 4,
+    size: { width: 1024, height: 1024 },
+    seeds: [11, 22, 33, 44],
+    files: Array.from({ length: ready }, (_, i) => `f${i}.png`),
+    slots: [11, 22, 33, 44].map((seed, index) => ({ index, seed, state: index < ready ? ('ready' as const) : state === 'making' ? ('waiting' as const) : ('missing' as const) })),
+    state,
+  });
+  const states = (r: PictureRound, count: number) => roundTiles(r, { images: Array.from({ length: count }, (_, i) => stored(i)), count: 4 }).map((t) => t.state);
+  // Nothing stored yet is a round making its first picture, not a lost gallery.
+  assert.deepEqual(states(round(0, 'making'), 0), ['waiting', 'waiting', 'waiting', 'waiting']);
+  assert.deepEqual(states(round(1, 'making'), 1), ['ready', 'waiting', 'waiting', 'waiting']);
+  assert.deepEqual(states(round(4, 'done'), 4), ['ready', 'ready', 'ready', 'ready']);
+  // A stopped or failed round leaves no spinner behind.
+  assert.deepEqual(states(round(2, 'stopped'), 2), ['ready', 'ready', 'missing', 'missing']);
+  // Hover text: the prompt, then the seed and size; no caption line is drawn from the stored caption.
+  const tiles = roundTiles(round(1, 'making'), { images: [stored(0)], count: 4 });
+  assert.equal(tiles[0]!.tip, 'a red fox\nSeed 11 · 1024×1024');
+  assert.equal(tiles[1]!.image, undefined);
+  // A row from before rounds were tracked has no plan: only the stored pictures, the old caption as hover text.
+  const old: PictureRound = { prompt: 'a cat', count: 0, seeds: [], files: ['a.png'], slots: [] };
+  const oldTiles = roundTiles(old, { images: [stored(0, 'seed 7 · 1024×1024')] });
+  assert.deepEqual(oldTiles.map((t) => [t.state, t.tip]), [['ready', 'a cat\nseed 7 · 1024×1024']]);
+  // The card re-reads the gallery when a picture lands or the round ends, and not otherwise.
+  assert.notEqual(roundKey(round(1, 'making')), roundKey(round(2, 'making')));
+  assert.notEqual(roundKey(round(4, 'making')), roundKey(round(4, 'done')));
+  assert.equal(roundKey(round(2, 'making')), roundKey(round(2, 'making')));
+  assert.equal(roundKey(undefined), '');
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(roundColumns), [1, 2, 3, 2, 3, 3]);
 });

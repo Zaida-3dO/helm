@@ -9,7 +9,8 @@ import { WorkflowPanel } from './WorkflowPanel.tsx';
 registerComposerAccessory({
   id: 'orchestrator-switch',
   placement: 'toolbar',
-  render: (ctx) => createElement(ModeSwitch, { ctx }),
+  // A picture chat has no agent to orchestrate.
+  render: (ctx) => (ctx.picture ? null : createElement(ModeSwitch, { ctx })),
 });
 
 registerComposerAccessory({

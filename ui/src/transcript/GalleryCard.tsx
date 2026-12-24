@@ -1,11 +1,22 @@
 // A gallery of pictures the agent showed (app_show_images): one large picture with its caption,
 // swipe (drag or touchpad), arrow keys, dots and a strip of thumbnails. A click opens the picture
 // full size. The host keeps its own copy of the bytes, so the card outlives the files it came from.
+//
+// A picture chat's round is drawn differently: a grid of tiles, one per picture the message asked
+// for. A tile shows its picture as soon as it lands, a rough live preview while it is being made
+// (when the image server sends frames) and a spinner before that, so the round fills in as it goes.
+// Each finished tile offers "Edit this" and "More like this".
 
-import { useEffect, useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
-import { cardOps, type ShownGallery } from '../api/ops.ts';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import type { PictureRound } from '../api/generated/index.ts';
+import { cardOps, pictureOps, type ShownGallery } from '../api/ops.ts';
+import { pickReference, usePictureState, words } from '../composer/pictureState.ts';
+import { composerApi } from '../composer/slots.ts';
 import { useShell } from '../shell/context.ts';
 import { IconChevronLeft, IconChevronRight } from '../ui/icons.tsx';
+import { toast } from '../ui/index.ts';
+import { WheelMark } from '../ui/status/WheelMark.tsx';
+import { roundColumns, roundKey, roundTiles, type RoundTile } from './cards.ts';
 import { useImageFileMenu, type ImageFile } from './ImageFileMenu.tsx';
 import { stepImage } from './messageImages.ts';
 import { ShownViewer } from './ShownViewer.tsx';
@@ -15,20 +26,26 @@ import './cards.css';
 
 type Fetched = { state: 'loading' } | { state: 'ready'; gallery: ShownGallery } | { state: 'failed' };
 
-function useGallery(chatId: string, galleryId: string): Fetched {
+/** The gallery the host stored. `key` changes when there is more to read (a round's picture landed): the old answer stays until the new one arrives. */
+function useGallery(chatId: string, galleryId: string, key: string): Fetched {
   const { api } = useShell();
   const [fetched, setFetched] = useState<Fetched>({ state: 'loading' });
+  const forId = useRef(`${chatId}/${galleryId}`);
   useEffect(() => {
     let live = true;
-    setFetched({ state: 'loading' });
+    const id = `${chatId}/${galleryId}`;
+    if (forId.current !== id) {
+      forId.current = id;
+      setFetched({ state: 'loading' });
+    }
     cardOps(api)
       .gallery(chatId, galleryId)
       .then((gallery) => live && setFetched({ state: 'ready', gallery }))
-      .catch(() => live && setFetched({ state: 'failed' }));
+      .catch(() => live && setFetched((was) => (was.state === 'ready' ? was : { state: 'failed' })));
     return () => {
       live = false;
     };
-  }, [api, chatId, galleryId]);
+  }, [api, chatId, galleryId, key]);
   return fetched;
 }
 
@@ -45,17 +62,170 @@ export function ShownThumb({ chatId, galleryId, index, label, className, onClick
   );
 }
 
-export function GalleryCard({ chatId, galleryId, remote = false }: { chatId: string; galleryId: string; remote?: boolean }) {
-  const fetched = useGallery(chatId, galleryId);
-  if (fetched.state === 'loading') return <div className="gallery-card gallery-card-wait" data-testid="gallery-card" data-state="loading" aria-busy="true" />;
-  if (fetched.state === 'failed' || fetched.gallery.images.length === 0) {
+export function GalleryCard({ chatId, galleryId, remote = false, round }: { chatId: string; galleryId: string; remote?: boolean; round?: PictureRound }) {
+  const fetched = useGallery(chatId, galleryId, roundKey(round));
+  const waiting = <div className="gallery-card gallery-card-wait" data-testid="gallery-card" data-state="loading" aria-busy="true" />;
+  const unavailable = (
+    <div className="gallery-card gallery-card-failed muted" data-testid="gallery-card" data-state="failed">
+      These pictures are no longer available.
+    </div>
+  );
+  if (round) {
+    if (fetched.state === 'loading') return waiting;
+    // A round still making its first picture has nothing stored yet: that is not a lost gallery.
+    if (fetched.state === 'failed' && round.state !== 'making') return unavailable;
+    const gallery: ShownGallery = fetched.state === 'ready' ? fetched.gallery : { galleryId, title: null, createdAt: 0, images: [] };
+    return <RoundGallery chatId={chatId} gallery={gallery} round={round} remote={remote} />;
+  }
+  if (fetched.state === 'loading') return waiting;
+  if (fetched.state === 'failed') return unavailable;
+  // The host knows pictures are planned but none is stored yet.
+  if (fetched.gallery.images.length === 0) return (fetched.gallery.count ?? 0) > 0 ? waiting : unavailable;
+  return <Gallery chatId={chatId} gallery={fetched.gallery} remote={remote} />;
+}
+
+/** The latest rough frame of each picture being made, by its place in the gallery. */
+function usePreviews(chatId: string, galleryId: string, on: boolean): Map<number, string> {
+  const { bus } = useShell();
+  const [frames, setFrames] = useState<Map<number, string>>(new Map());
+  useEffect(() => {
+    if (!on) return;
+    return bus.on('picturePreview', (e) => {
+      if (e.chatId !== chatId || e.galleryId !== galleryId || typeof e.index !== 'number' || typeof e.data !== 'string') return;
+      const index = e.index;
+      const url = `data:${typeof e.mime === 'string' ? e.mime : 'image/jpeg'};base64,${e.data}`;
+      setFrames((was) => new Map(was).set(index, url));
+    });
+  }, [bus, chatId, galleryId, on]);
+  return frames;
+}
+
+function RoundGallery({ chatId, gallery, round, remote }: { chatId: string; gallery: ShownGallery; round: PictureRound; remote: boolean }) {
+  const { api } = useShell();
+  const making = round.state === 'making';
+  const tiles = useMemo(() => roundTiles(round, gallery), [round, gallery]);
+  const previews = usePreviews(chatId, gallery.galleryId, making);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const fileMenu = useImageFileMenu();
+  const reference = usePictureState(chatId)?.reference;
+  // The viewer steps through the stored pictures from the first on; a gap ends it.
+  const viewable = useMemo(() => {
+    const list: ShownGallery['images'] = [];
+    for (const t of tiles) {
+      if (!t.image) break;
+      list.push(t.image);
+    }
+    return list;
+  }, [tiles]);
+  const pictures = useMemo(() => viewable.map((im, i) => ({ name: round.prompt.trim() || im.name || `Picture ${i + 1}`, width: im.width, height: im.height, hasFile: im.hasFile })), [viewable, round.prompt]);
+  const ready = tiles.filter((t) => t.state === 'ready').length;
+  if (!making && ready === 0) {
     return (
-      <div className="gallery-card gallery-card-failed muted" data-testid="gallery-card" data-state="failed">
-        These pictures are no longer available.
+      <div className="gallery-card gallery-card-failed muted" data-testid="gallery-card" data-state="empty">
+        No pictures were made.
       </div>
     );
   }
-  return <Gallery chatId={chatId} gallery={fetched.gallery} remote={remote} />;
+  const fileOf = (i: number): ImageFile | undefined => (remote ? undefined : { target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: gallery.images.find((im) => im.index === i)?.hasFile });
+  const editThis = async (index: number) => {
+    if (await pickReference(api, chatId, gallery.galleryId, index)) composerApi(chatId).focus();
+  };
+  const moreLikeThis = (index: number) => {
+    pictureOps(api)
+      .variations(chatId, gallery.galleryId, index)
+      .catch((e: unknown) => toast.show({ kind: 'error', text: words(e) }));
+  };
+  const ratio = round.size && round.size.width > 0 && round.size.height > 0 ? `${round.size.width} / ${round.size.height}` : '1 / 1';
+  return (
+    <div className="gallery-card picture-round" data-testid="gallery-card" data-state={making ? 'making' : 'ready'} data-gallery={gallery.galleryId} data-count={tiles.length} data-ready={ready}>
+      <div className="pr-grid" data-testid="picture-round" style={{ gridTemplateColumns: `repeat(${roundColumns(tiles.length)}, minmax(0, 1fr))` }}>
+        {tiles.map((t) => (
+          <RoundTileView
+            key={t.index}
+            chatId={chatId}
+            galleryId={gallery.galleryId}
+            tile={t}
+            alt={round.prompt.trim() || t.image?.name || `Picture ${t.index + 1}`}
+            ratio={ratio}
+            preview={previews.get(t.index)}
+            canOpen={t.index < viewable.length}
+            picked={reference?.galleryId === gallery.galleryId && reference.index === t.index}
+            onOpen={() => setViewing(t.index)}
+            onContextMenu={t.state === 'ready' ? fileMenu.open(fileOf(t.index)) : undefined}
+            onEdit={remote ? undefined : () => void editThis(t.index)}
+            onMore={remote ? undefined : () => moreLikeThis(t.index)}
+          />
+        ))}
+      </div>
+      {viewing !== null && viewing < viewable.length && <ShownViewer chatId={chatId} galleryId={gallery.galleryId} pictures={pictures} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} remote={remote} />}
+      {fileMenu.menu}
+    </div>
+  );
+}
+
+interface RoundTileProps {
+  chatId: string;
+  galleryId: string;
+  tile: RoundTile;
+  alt: string;
+  ratio: string;
+  preview?: string;
+  canOpen: boolean;
+  picked: boolean;
+  onOpen: () => void;
+  onContextMenu?: (e: MouseEvent) => void;
+  onEdit?: () => void;
+  onMore?: () => void;
+}
+
+function RoundTileView({ chatId, galleryId, tile, alt, ratio, preview, canOpen, picked, onOpen, onContextMenu, onEdit, onMore }: RoundTileProps) {
+  const ready = tile.state === 'ready';
+  return (
+    <div className={`pr-tile pr-${tile.state}`} style={{ aspectRatio: ratio }} data-testid="picture-tile" data-state={tile.state} data-index={tile.index} title={ready ? tile.tip : undefined}>
+      {ready && <ReadyPicture chatId={chatId} galleryId={galleryId} index={tile.index} alt={alt} canOpen={canOpen} onOpen={onOpen} onContextMenu={onContextMenu} />}
+      {tile.state === 'waiting' && (
+        <span className="pr-wait" data-testid="picture-placeholder" data-preview={preview ? 'yes' : 'no'} role="status" aria-label="Making this picture">
+          {preview && <img className="pr-image pr-preview" src={preview} alt="" draggable={false} data-testid="picture-preview" />}
+          <WheelMark size={28} state="working" simple className="pr-wheel" />
+        </span>
+      )}
+      {tile.state === 'missing' && <span className="pr-wait pr-gone" data-testid="picture-missing" aria-hidden="true" />}
+      {ready && (onEdit || onMore) && (
+        <span className="pr-actions">
+          {onEdit && (
+            <button type="button" className="pr-action" data-testid="picture-edit" aria-pressed={picked} title="Make the next picture from this one" onClick={onEdit}>
+              Edit this
+            </button>
+          )}
+          {onMore && (
+            <button type="button" className="pr-action" data-testid="picture-more" title="Make more pictures like this one" onClick={onMore}>
+              More like this
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** A finished picture: the thumbnail stands in while the full one loads. */
+function ReadyPicture({ chatId, galleryId, index, alt, canOpen, onOpen, onContextMenu }: { chatId: string; galleryId: string; index: number; alt: string; canOpen: boolean; onOpen: () => void; onContextMenu?: (e: MouseEvent) => void }) {
+  const full = useShownImage(chatId, galleryId, index, false);
+  const thumb = useShownImage(chatId, galleryId, index, true);
+  const src = full.state === 'ready' ? full.url : thumb.state === 'ready' ? thumb.url : null;
+  if (!src) {
+    const failed = full.state === 'failed' && thumb.state === 'failed';
+    return (
+      <span className="pr-wait muted" data-state={failed ? 'failed' : 'loading'}>
+        {failed ? 'This picture could not be loaded.' : 'Loading…'}
+      </span>
+    );
+  }
+  return (
+    <button type="button" className="pr-open" aria-label={`Open ${alt} full size`} data-testid="picture-tile-open" disabled={!canOpen} onClick={onOpen} onContextMenu={onContextMenu}>
+      <img className={`pr-image${full.state === 'ready' ? '' : ' pr-image-pending'}`} src={src} alt={alt} draggable={false} />
+    </button>
+  );
 }
 
 function Gallery({ chatId, gallery, remote }: { chatId: string; gallery: ShownGallery; remote: boolean }) {

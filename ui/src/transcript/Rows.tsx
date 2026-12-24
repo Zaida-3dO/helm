@@ -424,7 +424,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     if (gallery || board) {
       return (
         <div className={`row row-card${place}`} {...common}>
-          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
+          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} round={row.details?.picture} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
         </div>
       );
     }

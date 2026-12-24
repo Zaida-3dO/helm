@@ -232,6 +232,8 @@ export interface ShownGallery {
   title: string | null;
   createdAt: number;
   images: ShownImageMeta[];
+  /** The pictures a picture round planned; `images` holds the ones stored so far. Absent for a gallery an agent showed. */
+  count?: number;
 }
 
 export interface OptionBoardOption {
@@ -271,3 +273,26 @@ export function cardOps(api: Api) {
 }
 
 export type CardOps = ReturnType<typeof cardOps>;
+
+/** How many pictures a picture chat makes per message, and the picture its next round starts from, if one was picked. */
+export interface PictureState {
+  count: number;
+  min: number;
+  max: number;
+  reference?: { galleryId: string; index: number } | null;
+}
+
+/** The picture chat's own ops: the count per message, "Edit this" and "More like this". */
+export function pictureOps(api: Api) {
+  return {
+    state: (chatId: string) => api<PictureState>('picture_count_get', { chatId }),
+    setCount: (chatId: string, count: number) => api<PictureState>('picture_count_set', { chatId, count }),
+    /** "Edit this": the chat's next round starts from this picture. `index: null` clears the pick. */
+    pickReference: (chatId: string, galleryId: string, index: number | null) =>
+      api<{ chatId: string; galleryId: string | null; index: number | null }>('picture_pick_reference', { chatId, galleryId, index }),
+    /** "More like this": a new round now, from the same prompt, new seeds. */
+    variations: (chatId: string, galleryId: string, index: number) => api<{ submissionId: string }>('picture_variations', { chatId, galleryId, index }),
+  };
+}
+
+export type PictureOps = ReturnType<typeof pictureOps>;

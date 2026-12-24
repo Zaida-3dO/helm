@@ -145,6 +145,8 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
         return !!hit && m.contains(hit);
       });
       assert.ok(menuOnTop, "the file menu is the element at its own centre, above the viewer");
+      const items = await page().locator(tid("image-file-menu") + ' [role="menuitem"]').allInnerTexts();
+      assert.deepEqual(items.slice(0, 3), ["Copy image", "Show in File Explorer", "Open in Photos"], "Copy image comes first");
       await page().keyboard.press("Escape");
       await page().waitForSelector(tid("image-file-menu"), { state: "detached", timeout: 5_000 });
       assert.equal(await page().locator(tid("message-image-viewer")).count(), 1, "the viewer is still open");

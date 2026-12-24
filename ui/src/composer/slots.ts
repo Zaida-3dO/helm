@@ -21,6 +21,18 @@ export interface AccessoryContext {
   draftEmpty: boolean;
   /** True for a chat that runs on another device: the copy here answers over the wire. */
   remote?: boolean;
+  /** True for a picture chat: each message makes pictures, so what only means something to an agent stays away. */
+  picture?: boolean;
+}
+
+/** The Gather only switch means nothing in a picture chat (no agent collects requests) or for a chat that runs on another PC. */
+export function gatherHiddenFor(ctx: Pick<AccessoryContext, 'picture' | 'remote'>): boolean {
+  return ctx.picture === true || ctx.remote === true;
+}
+
+/** The count and the picked-picture chip belong to a picture chat that exists on this PC: not a draft, not another PC's chat. */
+export function pictureControlsShown(picture: boolean, remote: boolean, draft: boolean): boolean {
+  return picture && !remote && !draft;
 }
 
 export interface ComposerAccessory {

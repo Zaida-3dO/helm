@@ -22,7 +22,7 @@ interface FakeBoard {
   answer: { labels: string[]; other: string | null; answeredAt: number } | null;
 }
 
-const galleries = new Map<string, { chatId: string; title: string | null; createdAt: number; images: FakeImage[] }>();
+const galleries = new Map<string, { chatId: string; title: string | null; createdAt: number; images: FakeImage[]; planned?: number }>();
 const boards = new Map<string, FakeBoard>();
 let serial = 0;
 
@@ -39,6 +39,33 @@ export function fakeGallery(chatId: string, count = 4, title: string | null = 'B
   const images = Array.from({ length: count }, (_, i) => ({ ...svg(`Option ${i + 1}`, COLOURS[i % COLOURS.length]!, i % 2 ? 480 : 640, 420), caption: `Option ${i + 1}: ${['warm', 'cool', 'green', 'gold', 'plum', 'teal'][i % 6]} tones` }));
   galleries.set(galleryId, { chatId, title, createdAt: Date.now(), images });
   return { galleryId, count };
+}
+
+/** A picture round's gallery: `count` pictures planned, none stored yet (they land one by one with `landFakePicture`). */
+export function fakeRound(chatId: string, count: number, title: string | null): { galleryId: string; count: number } {
+  const galleryId = `fake-gallery-${++serial}`;
+  galleries.set(galleryId, { chatId, title, createdAt: Date.now(), images: [], planned: count });
+  return { galleryId, count };
+}
+
+/** The next picture of a round is stored: a block of colour with the prompt as its caption. */
+export function landFakePicture(galleryId: string, caption: string): void {
+  const g = galleries.get(galleryId);
+  if (!g) return;
+  const i = g.images.length;
+  g.images.push({ ...svg(`Picture ${i + 1}`, COLOURS[(i + 2) % COLOURS.length]!, 640, 640), caption });
+}
+
+/** A rough frame of a picture still being made: blocks that sharpen as `frame` grows. */
+export function fakePreviewFrame(index: number, frame: number): string {
+  const colour = COLOURS[(index + 2) % COLOURS.length]!;
+  const cells = Math.max(2, 2 + frame * 3);
+  const size = 640 / cells;
+  const rects = Array.from({ length: cells * cells }, (_, n) => {
+    const shade = ((n * 37 + index * 11 + frame * 7) % 5) / 10;
+    return `<rect x="${(n % cells) * size}" y="${Math.floor(n / cells) * size}" width="${size}" height="${size}" fill="${colour}" fill-opacity="${0.45 + shade}"/>`;
+  }).join('');
+  return btoa(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640">${rects}</svg>`);
 }
 
 /** An option board the scripted turn offers. */
@@ -89,6 +116,7 @@ export function cardsFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
           title: g.title,
           createdAt: g.createdAt,
           images: g.images.map((im, index) => ({ index, name: im.name, caption: im.caption, mime: 'image/svg+xml', width: im.width, height: im.height })),
+          ...(g.planned !== undefined ? { count: g.planned } : {}),
         };
       }
       case 'shown_image_get':

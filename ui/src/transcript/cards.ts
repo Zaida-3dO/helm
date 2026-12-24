@@ -13,7 +13,8 @@
 // the sender's own transcript visibly shows what was sent.
 
 import type { MessageRow } from '../api/types.ts';
-import type { OptionBoard } from '../api/ops.ts';
+import type { OptionBoard, ShownGallery } from '../api/ops.ts';
+import type { PictureRound } from '../api/generated/index.ts';
 import { helmFileHref, parseHelmLink, type LinkTarget } from '../markdown/links.ts';
 import { digest } from './agentNote.ts';
 import { toolArgs, toolIdentity } from './toolKinds.ts';
@@ -60,6 +61,50 @@ export function galleryRef(row: MessageRow): { galleryId: string; count: number 
   }
   if (!r || typeof r.galleryId !== 'string' || !r.galleryId) return null;
   return { galleryId: r.galleryId, count: typeof r.count === 'number' && r.count > 0 ? r.count : 0 };
+}
+
+/** One tile of a picture round's card: a picture that landed, one still being made, or one that never came. */
+export interface RoundTile {
+  index: number;
+  state: 'ready' | 'waiting' | 'missing';
+  /** The gallery's own entry for a ready tile. */
+  image?: ShownGallery['images'][number];
+  /** Hover text: the prompt, then the seed and size the picture was made with. */
+  tip: string;
+}
+
+/**
+ * The tiles of a picture round's card, one per planned picture. What the gallery stores decides
+ * which are ready; a slot the round has not finished is a placeholder while the round is still
+ * making, and a muted empty tile once it has ended without it. A row written before rounds were
+ * tracked has no plan: its tiles are just the pictures stored.
+ */
+export function roundTiles(round: PictureRound, gallery: Pick<ShownGallery, 'images' | 'count'>): RoundTile[] {
+  const stored = new Map(gallery.images.map((im) => [im.index, im]));
+  const planned = Math.max(round.count, round.slots.length, gallery.count ?? 0, ...gallery.images.map((im) => im.index + 1));
+  const making = round.state === 'making';
+  const tiles: RoundTile[] = [];
+  for (let index = 0; index < planned; index++) {
+    const image = stored.get(index);
+    const slot = round.slots.find((s) => s.index === index);
+    const seed = slot?.seed ?? round.seeds[index];
+    const facts = seed !== undefined ? `Seed ${seed}${round.size ? ` · ${round.size.width}×${round.size.height}` : ''}` : image?.caption?.trim() ?? '';
+    const tip = [round.prompt.trim(), facts].filter(Boolean).join('\n');
+    const state = image ? 'ready' : making && slot?.state !== 'missing' ? 'waiting' : 'missing';
+    tiles.push({ index, state, image, tip });
+  }
+  return tiles;
+}
+
+/** A round has changed what the card shows when this reads differently: a picture landed or the round ended. */
+export function roundKey(round: PictureRound | undefined): string {
+  if (!round) return '';
+  return `${round.state ?? ''}:${round.slots.filter((s) => s.state === 'ready').length}:${round.files.length}`;
+}
+
+/** The columns a round of `n` pictures is laid out in. */
+export function roundColumns(n: number): number {
+  return n <= 1 ? 1 : n === 3 || n > 4 ? 3 : 2;
 }
 
 /** The board a finished app_offer_options call made. */

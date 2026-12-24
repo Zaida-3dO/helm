@@ -22,11 +22,13 @@ import { useShell } from '../shell/context.ts';
 import { addRef, dropLandsIn, parseFileDrop, pathName, roomLeft, type AttachedRef } from './refs.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
+import { PictureCount, PictureReference } from './PictureCount.tsx';
+import { clearPictureReference } from './pictureState.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { PermissionChip } from './PermissionChip.tsx';
 import { parsePermissionMenu, permissionMenuVisible } from './permission.ts';
 import { usePref } from '../settings/appearance/usePref.ts';
-import { bytesToBase64, hasSendContent, isAnimated, refusal, unstagedOnly, type Attached } from './attachments.ts';
+import { bytesToBase64, hasSendContent, IMAGE_TYPES, isAnimated, refusal, unstagedOnly, type Attached } from './attachments.ts';
 import { deviceOps } from '../devices/api.ts';
 import { bytesFromBase64 } from '../transcript/messageImages.ts';
 import { Recall } from './recall.ts';
@@ -46,7 +48,7 @@ import { useScrollOnSend } from './scrollOnSend.ts';
 import { MicButton } from './MicButton.tsx';
 import { unconfirmedText, type RemoteComposer } from '../devices/state.ts';
 import { useHiddenSkills } from '../settings/applied.ts';
-import { accessoriesAt, accessorySide, announceSent, collectSendContributions, mountComposer, type AccessoryContext } from './slots.ts';
+import { accessoriesAt, accessorySide, announceSent, collectSendContributions, mountComposer, pictureControlsShown, type AccessoryContext } from './slots.ts';
 import './composer.css';
 // The dock items and banners above the box share the dock sheet (ChatView mounts this composer).
 import './dock.css';
@@ -162,6 +164,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const runtime = useRuntimeCheck();
   // A picture chat makes a picture from each message: no agent, so no permission mode or fast mode.
   const picture = isPictureModel(chat.model);
+  // The count and the picked picture live in the host for a chat that exists on this PC.
+  const pictureControls = pictureControlsShown(picture, !!remote, newChatDraft);
   // The mode menu is off until Settings → Runtime turns it on; it follows that setting live.
   const [showPermissionMenu] = usePref('showPermissionMenu', parsePermissionMenu);
   const modelName = useModelDisplayName(shell.api, shell.bus, chat.model, remote?.deviceUid ?? null);
@@ -313,6 +317,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     }
   };
   const [attachMenu, setAttachMenu] = useState<{ x: number; y: number } | null>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   // A very long paste is kept as a text file and attached, not poured into the draft. If the host
   // cannot keep it, the text goes into the draft after all so nothing the reader pasted is lost.
   const attachPasted = useCallback(
@@ -473,6 +478,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           attachments: [...images.map((a) => a.id), ...sentRefs.map((r) => r.id)],
         });
         if (scrollOnSendRef.current) announceSent(chat.id);
+        // A round starts from the picked picture once; the host lets the pick go with it.
+        if (picture) clearPictureReference(chat.id);
         // The host now owns these attachments (linked to the send); if the send ever comes
         // back unread, it returns them to the chat's unstaged set and `restage` picks them up.
         images.forEach((a) => URL.revokeObjectURL(a.url));
@@ -501,7 +508,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [chat.id, ops, saver, pending, remote],
+    [chat.id, ops, saver, pending, remote, picture],
   );
 
   // Archive run from here behaves as it does in the sidebar: the same undo entry and Undo toast
@@ -858,7 +865,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     [saver, chat.id, chat.model, ops, remote, gpuHold.hold],
   );
 
-  const actx: AccessoryContext = { chat, thread, busy, draftEmpty: empty };
+  const actx: AccessoryContext = { chat, thread, busy, draftEmpty: empty, picture };
   const above = accessoriesAt('above');
   const toolbar = accessoriesAt('toolbar');
   const toolbarStart = toolbar.filter((a) => accessorySide(a) === 'start');
@@ -999,8 +1006,9 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
             )}
           </div>
         )}
+        {pictureControls && attached.length === 0 && <PictureReference chatId={chat.id} />}
         {attached.length > 0 && (
-          <div className="composer-attachments" data-testid="composer-attachments">
+          <div className="composer-attachments" data-testid="composer-attachments" data-picture={picture ? 'start' : undefined}>
             {attached.map((a) => (
               <span key={a.id} className="attachment-thumb" title={a.name}>
                 <button type="button" className="attachment-thumb-open" aria-label={`Preview ${a.name}`} data-testid="attachment-thumb" onClick={() => setViewing(a.id)}>
@@ -1012,6 +1020,11 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
                 </button>
               </span>
             ))}
+            {picture && (
+              <span className="picture-reference-text" data-testid="picture-attached-note">
+                Starting from {attached.length === 1 ? 'this picture' : 'these pictures'}
+              </span>
+            )}
           </div>
         )}
         {viewingAt >= 0 && (
@@ -1083,6 +1096,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <div className="composer-bar">
           <div className="composer-selects">
             <ModelPicker chat={chat} ops={ops} loading={checking} deviceUid={remote?.deviceUid} />
+            {pictureControls && <PictureCount chatId={chat.id} />}
             {permissionMenuVisible(showPermissionMenu, picture) && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
             {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
             {toolbarStart.map((a) => (
@@ -1098,8 +1112,36 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
               </span>
             ))}
             {offBy === null && <MicButton editor={editor} onLiveText={setLiveText} />}
-            {/* A picture chat sends its words alone to the image model: nothing to attach. */}
-            {!picture && (
+            {/* A picture chat takes pictures only: one attached starts the round from it. */}
+            {picture ? (
+              <>
+                <input
+                  ref={imageInput}
+                  type="file"
+                  accept={IMAGE_TYPES.join(',')}
+                  multiple
+                  hidden
+                  tabIndex={-1}
+                  data-testid="attach-picture-input"
+                  onChange={(e) => {
+                    const files = Array.from(e.currentTarget.files ?? []);
+                    e.currentTarget.value = '';
+                    if (files.length) void addFiles(files);
+                  }}
+                />
+                <Button
+                  variant="icon"
+                  className="composer-attach"
+                  label="Attach a picture"
+                  title={full ? 'A message can carry at most 20 attachments' : 'Attach a picture to start from'}
+                  disabled={full}
+                  data-testid="attach-picture"
+                  onClick={() => imageInput.current?.click()}
+                >
+                  <IconAttach size={16} />
+                </Button>
+              </>
+            ) : (
               <Button
                 variant="icon"
                 className="composer-attach"

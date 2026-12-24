@@ -27,7 +27,8 @@ import { panelFakeOps } from './fake-panel.ts';
 import { shellFakeOps } from './fake-shell.ts';
 import { mcpFakeOps } from './fake-mcp.ts';
 import { hosttoolsFakeOps } from './fake-hosttools.ts';
-import { cardsFakeOps, fakeBoard, fakeGallery } from './fake-cards.ts';
+import { cardsFakeOps, fakeBoard, fakeGallery, fakePreviewFrame, fakeRound, landFakePicture } from './fake-cards.ts';
+import type { PictureRound, PictureSlot } from '../api/generated/index.ts';
 import { usageFakeOps } from './fake-usage.ts';
 import { updatesFakeOps } from './fake-updates.ts';
 import { itemLinksFakeOps } from './fake-itemlinks.ts';
@@ -492,6 +493,17 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     emitPending(c);
   }
 
+  /** How many pictures each message of a picture chat makes (default 4, 1 to 6), and the picture "Edit this" picked. */
+  const pictureCounts = new Map<string, number>();
+  const pictureRefs = new Map<string, { galleryId: string; index: number }>();
+  const roundPrompts = new Map<string, string>();
+  let lastPictureCount = 4;
+  const pictureCountOf = (chatId: string) => {
+    const n = pictureCounts.get(chatId) ?? lastPictureCount;
+    pictureCounts.set(chatId, n);
+    return n;
+  };
+  const pictureState = (chatId: string) => ({ count: pictureCounts.get(chatId) ?? lastPictureCount, min: 1, max: 6, reference: pictureRefs.get(chatId) ?? null });
   const isLocal = (c: FakeChat) => !!c.chat.model?.startsWith('local/');
   const isPicture = (c: FakeChat) => !!c.chat.model?.startsWith('image/');
 
@@ -502,17 +514,32 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     flags.delete(c.chat.id);
     gaveUp.delete(c.chat.id);
     c.chat = { ...c.chat, started: true };
-    // A picture chat: the words go to the image model as they are, and the reply is a picture,
-    // shown as the gallery card the host posts. No agent, no tools.
+    // A picture chat: the words go to the image model as they are, and the reply is a round of
+    // pictures, shown as the one gallery card the host posts and updates as each picture lands.
+    // No agent, no tools. A prompt with "hold" in it stops after the first picture, with the
+    // second one still sampling, until Stop is pressed.
     if (isPicture(c)) {
       setStatus(c, 'running');
       c.thread = { ...c.thread, loading: { text: 'Making a picture with Ming-Image…', startedAt: now() } };
       emitThread(c);
+      const prompt = text.trim();
+      const count = pictureCountOf(c.chat.id);
+      pictureRefs.delete(c.chat.id);
+      const title = `Ming-Image: ${prompt.slice(0, 60)}`;
+      const g = fakeRound(c.chat.id, count, title);
+      roundPrompts.set(g.galleryId, prompt);
+      const seeds = Array.from({ length: count }, (_, i) => 1_237_413_573_126_963 + i * 7919);
+      const round = (ready: number, state: PictureRound['state']): PictureRound => {
+        const slots: PictureSlot[] = seeds.map((seed, index) =>
+          index < ready ? { index, seed, state: 'ready', file: `C:/Pictures/Helm/pic-${seed}.png` } : { index, seed, state: state === 'making' ? 'waiting' : 'missing' },
+        );
+        return { prompt, count, size: { width: 1024, height: 1024 }, seeds, files: slots.flatMap((sl) => (sl.file ? [sl.file] : [])), slots, state };
+      };
+      let row: MessageRow | null = null;
+      let ready = 0;
       try {
-        await sleep(step * 8, cancelled);
-        const title = `Ming-Image: ${text.trim().slice(0, 60)}`;
-        const g = fakeGallery(c.chat.id, 1, title);
-        addRow(c, {
+        await sleep(step * 4, cancelled);
+        row = addRow(c, {
           role: 'toolResult',
           toolName: 'mcp__helm__app_show_images',
           toolCallId: `picture-${uid()}`,
@@ -520,13 +547,31 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
           details: {
             toolSource: { kind: 'host', server: 'Helm', tool: 'app_show_images' },
             toolArgs: JSON.stringify({ title }),
+            picture: round(0, 'making'),
           },
         });
+        const frame = (index: number, n: number) => emit({ kind: 'picturePreview', chatId: c.chat.id, galleryId: g.galleryId, index, mime: 'image/svg+xml', data: fakePreviewFrame(index, n) });
+        for (let i = 0; i < count; i++) {
+          for (let n = 0; n < 3; n++) {
+            frame(i, n);
+            await sleep(step * 3, cancelled);
+          }
+          landFakePicture(g.galleryId, prompt.slice(0, 80));
+          ready = i + 1;
+          row = updateRow(c, row, { details: { ...row.details, picture: round(ready, ready === count ? 'done' : 'making') } });
+          if (/hold/i.test(prompt) && i === 0) {
+            for (let n = 1; ; n++) {
+              frame(1, Math.min(n, 4));
+              await sleep(step * 4, cancelled);
+            }
+          }
+        }
         setStatus(c, 'idle');
         complete(c);
         startNext(c);
       } catch {
-        addRow(c, { role: 'assistant', text: 'Stopped before the picture was finished.' });
+        if (row) row = updateRow(c, row, { details: { ...row.details, picture: round(ready, 'stopped') } });
+        addRow(c, { role: 'assistant', text: 'Stopped before the pictures were finished.' });
         setStatus(c, 'stopped');
       } finally {
         const { loading: _gone, ...rest } = c.thread;
@@ -1231,6 +1276,33 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       lastEfforts: Object.fromEntries(lastEfforts),
     }),
     tool_stop: () => ({ stopped: true }),
+    // A picture chat: the count per message, "Edit this" and "More like this".
+    picture_count_get: (a) => pictureState(find(a.chatId).chat.id),
+    picture_count_set: (a) => {
+      const c = find(a.chatId);
+      const n = Number(a.count);
+      if (!Number.isInteger(n) || n < 1 || n > 6) throw { code: 'bad_args', message: 'A message makes 1 to 6 pictures.' };
+      pictureCounts.set(c.chat.id, n);
+      lastPictureCount = n;
+      return pictureState(c.chat.id);
+    },
+    picture_pick_reference: (a) => {
+      const c = find(a.chatId);
+      if (a.index === null || a.index === undefined) {
+        pictureRefs.delete(c.chat.id);
+        return { chatId: c.chat.id, galleryId: null, index: null };
+      }
+      pictureRefs.set(c.chat.id, { galleryId: String(a.galleryId), index: Number(a.index) });
+      return { chatId: c.chat.id, galleryId: String(a.galleryId), index: Number(a.index) };
+    },
+    picture_variations: (a) => {
+      const c = find(a.chatId);
+      const prompt = roundPrompts.get(String(a.galleryId)) ?? 'a picture';
+      const submissionId = uid();
+      addRow(c, { role: 'user', text: 'More like this', sourceKey: submissionId, details: { submissionId } });
+      if (!['starting', 'running', 'stopping'].includes(c.chat.status)) void runTurn(c, prompt);
+      return { submissionId };
+    },
     // Settings → Image generation: Ming-Image built in, ComfyUI started by Helm on use.
     image_gen_get: () => ({ settings: { ...imageGen }, defaultOutputFolder: 'C:\\Users\\me\\Pictures\\Helm' }),
     image_gen_save: (a) => {
