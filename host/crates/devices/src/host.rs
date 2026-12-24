@@ -1834,8 +1834,20 @@ impl ChatPort for HostPort {
             let mut args = args;
             match a.local_op {
                 // The resolver takes the forms a reply writes (`src/a.ts`, `~/x`); only its
-                // answer is held to the folder, below.
-                "path_resolve" => {}
+                // answer is held to the folder, below. The folders the message names are held
+                // to it first: one outside could only shadow a name the chat's own folder has
+                // (its answer is refused below) or tell a peer that a file exists out there.
+                "path_resolve" => {
+                    if let Some(hints) = args.get("hints").and_then(Value::as_array) {
+                        let kept: Vec<String> = hints
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter_map(|h| self.confine(&folder, h).ok())
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect();
+                        args["hints"] = json!(kept);
+                    }
+                }
                 "file_read" | "archive_list" => {
                     let raw = args
                         .get("path")

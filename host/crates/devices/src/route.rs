@@ -475,6 +475,29 @@ impl Mirror {
             .map_err(|e| self.failed(device, e, what))
     }
 
+    /// A read for the chat menu. A path lookup carries the folders its message names; a device on
+    /// an older Helm refuses that field as unknown, so the lookup is asked again without it there
+    /// and answers as it always did.
+    async fn ask_read(&self, device: &str, wire: &str, args: Value) -> Result<Value, ApiError> {
+        let hinted = wire == "path_resolve" && args.get("hints").is_some();
+        match self
+            .inner
+            .rpc
+            .call_as(device, wire, args.clone(), &[])
+            .await
+        {
+            Ok(answer) => Ok(answer),
+            Err(e) if hinted && e.code == code::BAD_ARGS && e.message.contains("hints") => {
+                let mut bare = args;
+                if let Some(o) = bare.as_object_mut() {
+                    o.remove("hints");
+                }
+                self.ask_as(device, wire, bare, "that read", &[]).await
+            }
+            Err(e) => Err(self.failed(device, e, "that read")),
+        }
+    }
+
     /// Answer an Allow card of a chat that runs on `device`. The device's consent store decides
     /// by compare-and-set — whoever answers first wins — and its news closes the card on every
     /// device holding the chat, this one included.
@@ -1940,7 +1963,7 @@ impl RemoteChats for Mirror {
             // Reads answer while the device's run switch is off.
             if let Some(wire) = read_op(&op) {
                 m.check_up(&device)?;
-                let answer = m.ask_as(&device, wire, args, "that read", &[]).await?;
+                let answer = m.ask_read(&device, wire, args).await?;
                 // A picture the file view left out because one frame cannot carry it: bring
                 // the whole picture across in chunks, so the viewer gets what a local read
                 // would answer.
