@@ -9,6 +9,7 @@ import { createContext, createElement, useContext, useSyncExternalStore, type Re
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import type { ChatOps } from '../api/ops.ts';
+import { panelStore } from '../panel/registry.ts';
 import type { ChatStore } from '../state/store.ts';
 import { keys } from '../ui/keys.ts';
 
@@ -116,6 +117,17 @@ export class ShellController {
     this.sel = next;
     this.changed();
     this.schedulePersist();
+  };
+
+  /**
+   * The user picked a chat by hand (a sidebar row): show it, and if the side panel fills the window
+   * bring it back beside the chat, tabs open. This runs for the chat already selected too, which
+   * `select` treats as no change. Selections the app makes itself go through `select` and leave the
+   * panel as it is.
+   */
+  chooseChat = (chatId: string): void => {
+    this.select(chatId);
+    if (panelStore.model.maximized) panelStore.update((m) => m.setMaximized(false));
   };
 
   /** Take (and clear) the scroll target for `chatId`, if one is pending. */

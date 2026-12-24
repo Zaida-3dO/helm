@@ -4,6 +4,7 @@ import { createApi } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import { chatOps } from '../api/ops.ts';
 import { ChatStore } from '../state/store.ts';
+import { panelStore } from '../panel/registry.ts';
 import { parseSelection, ShellController } from './context.ts';
 import { keys } from '../ui/keys.ts';
 import { resolveTheme, parseAppearance } from './theme.ts';
@@ -54,6 +55,19 @@ test('select notifies subscribers and carries a one-shot message focus', () => {
   assert.equal(shell.takeFocus('c3'), null, 'taken once');
   shell.select('c3');
   assert.equal(n, 1, 're-selecting the same chat with no focus is not a change');
+});
+
+test('a chat picked by hand brings back a panel that fills the window; other selections do not', () => {
+  const { shell } = harness();
+  panelStore.model.setMaximized(true);
+  shell.select('c4');
+  assert.equal(panelStore.model.maximized, true, 'a selection the app makes leaves the panel alone');
+  shell.chooseChat('c4');
+  assert.equal(panelStore.model.maximized, false, 'the chat already selected counts too');
+  panelStore.model.setMaximized(true);
+  shell.chooseChat('c5');
+  assert.equal(shell.selection.chatId, 'c5');
+  assert.equal(panelStore.model.maximized, false);
 });
 
 test('registerCommand lands in the key registry and unregisters', () => {
