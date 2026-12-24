@@ -9304,10 +9304,12 @@ struct FakeLocal {
 }
 
 /// What a fake local server says about its model's size: the window a worker is launched with
-/// (`server` and `window` both read it) and the most a chat may carry into it.
+/// (`server` and `window` both read it) and the most a chat may carry into it; and the server
+/// whose model has the graphics card for a working chat, if one does.
 struct FakeLimits {
     window: Option<u64>,
     ceiling: Option<u64>,
+    card: Option<(String, crate::local::CardBusy)>,
 }
 
 impl Default for FakeLimits {
@@ -9315,6 +9317,7 @@ impl Default for FakeLimits {
         Self {
             window: Some(65_536),
             ceiling: Some(65_536),
+            card: None,
         }
     }
 }
@@ -9341,6 +9344,11 @@ impl crate::local::LocalModels for FakeLocal {
 
     fn ceiling(&self, _server_id: &str, _model: &str) -> Option<u64> {
         self.limits.lock().unwrap().ceiling
+    }
+
+    fn card_busy(&self, chat_id: &str, server_id: &str) -> Option<crate::local::CardBusy> {
+        let card = self.limits.lock().unwrap().card.clone()?;
+        (card.0 != server_id && card.1.chat_id != chat_id).then_some(card.1)
     }
 
     fn prepare(
@@ -10958,7 +10966,9 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
 /// list, leave the chat alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
-    let h = harness();
+    let mut h = harness();
+    use crate::submit::{insert_submission, NewSubmission};
+    use crate::types::{SubmissionMode, SubmissionOrigin, SubmissionState};
     let local = Arc::new(FakeLocal {
         turns: Mutex::new(Vec::new()),
         outcome: Mutex::new(Ok("alpha-model".into())),
@@ -11048,6 +11058,160 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
     );
     assert_eq!(state(&h), ["ollama/qwen3:8b/high"]);
     assert_eq!(crate::submit::flush_held(&h.rt), 1);
+
+    // During a picture every automatic send to a local text chat waits, not only the phone's: a
+    // brand-new automatic chat's first message, another chat's message and a finished wait. None
+    // of them gets its model ready (that would load it onto the card mid-picture).
+    async fn make(h: &H, model: &str) -> String {
+        let made = h
+            .call(
+                "chat_create",
+                json!({"cwd": h.work.to_string_lossy(), "source": "telegram", "model": model}),
+            )
+            .await
+            .unwrap();
+        made["id"].as_str().unwrap().to_owned()
+    }
+    fn send(
+        h: &H,
+        chat: &str,
+        sid: &str,
+        origin: SubmissionOrigin,
+        wait: Option<(&str, &str)>,
+    ) -> crate::submit::HostSent {
+        crate::submit::host_send(
+            &h.rt,
+            crate::submit::HostSend {
+                chat_id: chat,
+                submission_id: sid,
+                text: "a message for the local model",
+                origin,
+                page: None,
+                kind: None,
+                wait,
+            },
+        )
+        .unwrap()
+    }
+    *local.picture.lock().unwrap() = true;
+    let fresh = make(&h, "local/ollama/qwen3:8b").await;
+    for (sid, origin, wait) in [
+        ("first-of-new", SubmissionOrigin::Telegram, None),
+        ("from-a-chat", SubmissionOrigin::OtherChat, None),
+        (
+            "wait-done",
+            SubmissionOrigin::App,
+            Some((chat.as_str(), "Watched chat")),
+        ),
+    ] {
+        let sent = send(&h, &fresh, sid, origin, wait);
+        assert!(!sent.delivered, "{sid}");
+        assert!(
+            sent.held_reason
+                .unwrap_or_default()
+                .contains("Waiting for a picture to finish"),
+            "{sid}"
+        );
+        assert_eq!(h.state(sid), "saved", "{sid}");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !local
+            .turns
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.chat_id == fresh),
+        "nothing got the new chat's model ready during the picture"
+    );
+    // A person's own send is not held by the picture (the composer warns them instead).
+    assert!(send(&h, &fresh, "a-typed-one", SubmissionOrigin::Typed, None).delivered);
+    *local.picture.lock().unwrap() = false;
+
+    // Another local server's model has the card while a chat works on it: an automatic send to a
+    // chat on this one is held (never refused after a short wait), saying which chat it waits for,
+    // and Send again or the idle tick keep it back. A person's saved message is not kept back.
+    let busy = make(&h, "local/strata/everyday").await;
+    let held = make(&h, "local/ollama/qwen3:8b").await;
+    let later = make(&h, "local/strata/everyday").await;
+    let typed = make(&h, "local/ollama/qwen3:8b").await;
+    h.send(&busy, "work on it", "default").await;
+    // The workers the hand-overs above started come first; they are kept, untouched.
+    let mut others = Vec::new();
+    let mut w = loop {
+        let w = h.worker().await;
+        if w.req.chat_id == busy {
+            break w;
+        }
+        others.push(w);
+    };
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    h.until("the busy chat works", |h| h.status(&busy) == "running")
+        .await;
+    local.limits.lock().unwrap().card = Some((
+        "strata".to_owned(),
+        crate::local::CardBusy {
+            chat_id: busy.clone(),
+            title: "Ana's plans".into(),
+            model: "Model A".into(),
+        },
+    ));
+    let sent = send(&h, &held, "for-the-card", SubmissionOrigin::Telegram, None);
+    assert!(!sent.delivered);
+    assert_eq!(
+        sent.held_reason.as_deref(),
+        Some("Waiting for Model A to finish answering in Ana's plans before loading qwen3:8b.")
+    );
+    assert!(crate::submit::kept_back(&h.rt, &held));
+    h.db.write(|tx| {
+        insert_submission(
+            tx,
+            &NewSubmission {
+                id: "typed-saved",
+                chat_id: &typed,
+                text: "mine",
+                mode: SubmissionMode::Prompt,
+                state: SubmissionState::Saved,
+                origin: SubmissionOrigin::Typed,
+                priority: None,
+                kind: None,
+                now: helm_core::now_ms(),
+            },
+        )
+    })
+    .unwrap();
+    assert!(
+        !crate::submit::kept_back(&h.rt, &typed),
+        "a person's saved message never waits for another chat's turn"
+    );
+    h.db.write(|tx| tx.execute("DELETE FROM submissions WHERE id = 'typed-saved'", []))
+        .unwrap();
+    // A hand-over while that chat still works leaves it waiting.
+    crate::submit::flush_held(&h.rt);
+    assert_eq!(h.state("for-the-card"), "saved");
+    // Two chats taking turns on the loaded model must not starve it: a new automatic send to a
+    // quiet chat on the busy server waits behind the older held one.
+    let behind = send(&h, &later, "behind-it", SubmissionOrigin::Schedule, None);
+    assert!(!behind.delivered);
+    let why = behind.held_reason.unwrap_or_default();
+    assert!(
+        why.contains("to have its turn on the graphics card first"),
+        "{why}"
+    );
+    // The busy chat's turn ends, here with an error: the send that waited for the card goes over,
+    // and the one behind it waits for that turn in turn (both cannot have the card at once).
+    local.limits.lock().unwrap().card = None;
+    w.emit(json!({"type": "agent_settled", "outcome": "error", "error": "API error"}))
+        .await;
+    h.until("the held send goes over at the turn's end", |h| {
+        h.state("for-the-card") != "saved"
+    })
+    .await;
+    assert_eq!(h.state("behind-it"), "saved");
+    drop(others);
 }
 
 /// A switch to a local model waits for the chat's background agents, but a message that would open
@@ -11755,6 +11919,10 @@ struct FakePictures {
     dir: std::path::PathBuf,
     prompts: Mutex<Vec<String>>,
     fail: Mutex<Option<String>>,
+    /// Holds the next picture until released (or five seconds pass).
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    /// How many times Helm's ComfyUI was asked to stop.
+    evicts: std::sync::atomic::AtomicUsize,
 }
 
 impl crate::pictures::Pictures for FakePictures {
@@ -11788,6 +11956,10 @@ impl crate::pictures::Pictures for FakePictures {
             p.push(prompt.to_owned());
             p.len()
         };
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(g) = gate {
+            let _ = g.recv_timeout(Duration::from_secs(5));
+        }
         if let Some(why) = self.fail.lock().unwrap().clone() {
             return Err(why);
         }
@@ -11806,6 +11978,10 @@ impl crate::pictures::Pictures for FakePictures {
             note: None,
         })
     }
+
+    fn evict(&self) {
+        self.evicts.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// A picture chat end to end: the picker lists the image model, a chat is made on it, each
@@ -11820,6 +11996,8 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         dir: pics.path().to_path_buf(),
         prompts: Mutex::new(Vec::new()),
         fail: Mutex::new(None),
+        gate: Mutex::new(None),
+        evicts: std::sync::atomic::AtomicUsize::new(0),
     });
     let seam = crate::pictures::PictureSeam(fake.clone());
     let mut h = harness_with_services(limits(), |s| s.insert(Arc::new(seam)));
@@ -11980,6 +12158,44 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         "no continuation prompt is drawn"
     );
     assert!(h.workers.try_recv().is_err());
+
+    // A text chat from an automatic source needs the card while this chat has two pictures to
+    // make: Helm's ComfyUI is stopped once, after the second, never between them (that would
+    // leave the second a cold start).
+    let (open, gate) = std::sync::mpsc::channel();
+    *fake.gate.lock().unwrap() = Some(gate);
+    let at = helm_core::now_ms();
+    h.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
+               ('pic-rain', ?1, 'a fox in rain', 'saved', ?2),
+               ('pic-fog', ?1, 'a fox in fog', 'saved', ?3)",
+            rusqlite::params![chat, at, at + 1],
+        )
+    })
+    .unwrap();
+    crate::pictures::dispatch(&h.rt, &chat);
+    h.until("the first picture is being made", |_| {
+        fake.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p == "a fox in rain")
+    })
+    .await;
+    crate::pictures::evict(&h.rt);
+    assert_eq!(fake.evicts.load(Ordering::SeqCst), 0, "not mid-picture");
+    open.send(()).unwrap();
+    h.until("both pictures", |h| h.state("pic-fog") == "complete")
+        .await;
+    h.until("the stop once the lane ends", |_| {
+        fake.evicts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fake.evicts.load(Ordering::SeqCst), 1, "stopped once");
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
 
     // To a text model: the earlier rounds ride the first prompt, and from then on it is an
     // ordinary chat with a worker.

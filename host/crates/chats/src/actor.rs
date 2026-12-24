@@ -5825,6 +5825,15 @@ impl Actor {
         }
         self.reopen_held_start();
         if !self.status().is_busy() {
+            // A local model's turn ended, however it ended: an automatic send to a chat on
+            // another local server waited for the card meanwhile and may go now.
+            if self.launched_local.is_some() {
+                let rt = crate::runtime::ChatRuntime {
+                    sh: self.sh.clone(),
+                };
+                let handle = rt.handle().clone();
+                handle.spawn_blocking(move || crate::submit::turn_ended_on_card(&rt));
+            }
             self.on_quiet_after(outcome == "stopped");
         }
     }

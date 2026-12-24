@@ -766,10 +766,10 @@ fn create_with_pick(
     check_local_model(ctx, model.as_deref())?;
     check_still_installed(ctx, model.as_deref())?;
     // An automatic source that opens on a local text model needs the graphics card: a ComfyUI
-    // Helm started gives it up once the picture being made is done. One the user started stays.
+    // Helm started gives it up once the pictures being made are done. One the user started stays.
     if source != ChatSource::App && model.as_deref().and_then(crate::local::split).is_some() {
         if let Some(p) = crate::pictures::seam_of(&ctx.services) {
-            p.evict();
+            crate::pictures::evict_with(&p);
         }
     }
     let clock = ctx.services.need::<Clock>()?;

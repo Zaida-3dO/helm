@@ -209,6 +209,16 @@ impl GpuHold {
     }
 }
 
+/// A chat working on a local text model right now, as [`LocalModels::card_busy`] names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardBusy {
+    pub chat_id: String,
+    /// The chat's title (its id when it has none).
+    pub title: String,
+    /// The model it is working on, as the picker names it.
+    pub model: String,
+}
+
 /// The local model servers, as the chats crate uses them. Calls marked blocking are made off the
 /// chat's task, on the blocking pool.
 pub trait LocalModels: Send + Sync {
@@ -313,12 +323,21 @@ pub trait LocalModels: Send + Sync {
         false
     }
 
-    /// Blocking. A picture chat is about to make a picture: unload the local text models loaded on
-    /// the graphics card, through the same unload path a model switch uses, and answer one plain
-    /// sentence per model for the chat ("Unloaded <model> to make room for pictures."). A model
-    /// answering another chat is left alone and named instead. Nothing loaded: no sentences.
-    fn make_room_for_pictures(&self, _chat_id: &str) -> Vec<String> {
+    /// Blocking. A picture chat is about to make a picture with `image_model` (its name as the
+    /// picker shows it): unload the local text models loaded on the graphics card, through the
+    /// same unload path a model switch uses, and answer one plain sentence per model for the chat
+    /// ("Unloaded <model> to make room for <image model>."). A model answering another chat is
+    /// left alone and named instead. Nothing loaded: no sentences.
+    fn make_room_for_pictures(&self, _chat_id: &str, _image_model: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Whether a turn of `chat_id` on `server_id` would have to wait for another chat's turn: one
+    /// local text model holds the graphics card at a time, so while a chat on a different local
+    /// server is working, a model on this one cannot load beside it. The working chat and its
+    /// model, or `None`. Quick: no server is asked.
+    fn card_busy(&self, _chat_id: &str, _server_id: &str) -> Option<CardBusy> {
+        None
     }
 
     /// Whether `model` is known to be gone from the server: its last-seen list is not empty and

@@ -552,18 +552,25 @@ enum Held {
     Card(String),
     /// A picture is being made, and this automatic send would load a local text model mid-picture.
     Picture(String),
+    /// Another local text model has the card: a chat on a different local server is working, or
+    /// an older automatic send to one waits for the card first. This send's model would have to
+    /// load beside it, which the card has no room for.
+    Busy(String),
 }
 
 impl Held {
     fn sentence(self) -> String {
         match self {
-            Held::Card(s) | Held::Picture(s) => s,
+            Held::Card(s) | Held::Picture(s) | Held::Busy(s) => s,
         }
     }
 }
 
-/// Whether a send of this origin comes from an automatic source (a phone channel, a speaker or a
-/// schedule) rather than from someone at the app.
+/// Whether a send of this origin comes from an automatic source rather than from a person: a
+/// phone channel, a speaker, a schedule, another chat, the app itself (a finished wait, the
+/// restart continuation) or a page. A person's own sends (typed here or on another of their
+/// devices, an action, a reply from a notification, an answer to a question card) are never held:
+/// the composer warns them instead.
 fn automatic(origin: SubmissionOrigin) -> bool {
     matches!(
         origin,
@@ -571,40 +578,89 @@ fn automatic(origin: SubmissionOrigin) -> bool {
             | SubmissionOrigin::Voice
             | SubmissionOrigin::Speaker
             | SubmissionOrigin::Schedule
+            | SubmissionOrigin::OtherChat
+            | SubmissionOrigin::App
+            | SubmissionOrigin::Page
     )
 }
 
-/// The reason a host send must wait: `Some` when `chat_id` runs on a local model server and either
-/// a GPU hold is on, or a picture is being made and the send comes from an automatic source (it
-/// would load a text model onto the card the picture is using). Only host sends are asked (a typed
-/// send warns the person instead, in the composer).
-fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Option<Held> {
-    hold_for(rt, chat_id, Some(origin))
+/// Whether the chat runs on a local text model (a local server, not a picture model).
+fn local_text_chat(rt: &ChatRuntime, chat_id: &str) -> bool {
+    rt.db()
+        .snapshot(|tx| {
+            tx.query_row(
+                "SELECT COALESCE(provider, '') NOT IN ('', ?2) FROM chats WHERE id = ?1",
+                params![chat_id, crate::local::PICTURE_PROVIDER],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false)
 }
 
-/// Whether a saved message of `chat_id` must stay where it is right now, whoever sent it: the
-/// chat is a picture chat (its lane owns its saved messages), or it runs on a local model server
-/// while a GPU hold is on or a picture is being made. A hand-over again (the maintenance tick, Send
-/// again) asks this, so it never loads a model a hold keeps off the card; the end of the hold or
-/// the picture hands the message over instead.
+/// The reason a host send of `origin`, made now, must wait: `Some` when `chat_id` runs on a local
+/// model server and a GPU hold is on, or the send comes from an automatic source and the card is
+/// taken (a picture is being made, or another local text model is working). Only host sends are
+/// asked (a typed send warns the person instead, in the composer).
+fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Option<Held> {
+    hold_for(rt, chat_id, Some(origin), helm_core::now_ms())
+}
+
+/// Whether a saved message of `chat_id` must stay where it is right now: the chat is a picture
+/// chat (its lane owns its saved messages), or it runs on a local model server while a GPU hold is
+/// on or a picture is being made (whoever sent it), or its oldest saved message is an automatic
+/// one waiting for another local text model to finish. A hand-over again (the maintenance tick,
+/// Send again) asks this, so it never loads a model a hold keeps off the card; the end of the
+/// hold, the picture or the other chat's turn hands the message over instead. A person's own
+/// saved message never waits for another chat's turn: that could keep it back for hours.
 pub(crate) fn kept_back(rt: &ChatRuntime, chat_id: &str) -> bool {
     let picture = rt
         .db()
         .snapshot(|t| crate::pictures::is_picture_chat(t, chat_id))
         .unwrap_or(false);
-    picture || hold_for(rt, chat_id, None).is_some()
+    if picture || hold_for(rt, chat_id, None, helm_core::now_ms()).is_some() {
+        return true;
+    }
+    let oldest: Option<(String, i64)> = rt
+        .db()
+        .snapshot(|t| {
+            t.query_row(
+                "SELECT COALESCE(m.origin, ''), s.created_at FROM submissions s
+                 LEFT JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND s.state = 'saved'
+                 ORDER BY s.created_at, s.id LIMIT 1",
+                [chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    oldest.is_some_and(|(origin, at)| {
+        let origin = SubmissionOrigin::parse(&origin);
+        automatic(origin) && hold_for(rt, chat_id, Some(origin), at).is_some()
+    })
 }
 
-/// [`hold_waiting`] for a send of `origin`, or for any saved message when `origin` is `None`.
-fn hold_for(rt: &ChatRuntime, chat_id: &str, origin: Option<SubmissionOrigin>) -> Option<Held> {
+/// [`hold_waiting`] for a send of `origin` made at `at`, or for any saved message when `origin` is
+/// `None` (a GPU hold and a picture keep back every saved message; another model's turn keeps
+/// back only an automatic one, so it is not asked then).
+fn hold_for(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    origin: Option<SubmissionOrigin>,
+    at: i64,
+) -> Option<Held> {
     let local = rt.local_models()?;
-    let (provider, model): (String, String) = rt
+    let (provider, model, status): (String, String, String) = rt
         .db()
         .snapshot(|tx| {
             tx.query_row(
-                "SELECT COALESCE(provider, ''), COALESCE(model, '') FROM chats WHERE id = ?1",
+                "SELECT COALESCE(provider, ''), COALESCE(model, ''), status FROM chats WHERE id = ?1",
                 [chat_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
         })
@@ -616,38 +672,122 @@ fn hold_for(rt: &ChatRuntime, chat_id: &str, origin: Option<SubmissionOrigin>) -
     if let Some(hold) = local.gpu_hold() {
         return Some(Held::Card(hold.held_note()));
     }
-    if provider != crate::local::PICTURE_PROVIDER
-        && origin.is_none_or(automatic)
-        && local.picture_in_progress()
-    {
+    if provider == crate::local::PICTURE_PROVIDER {
+        return None;
+    }
+    if origin.is_none_or(automatic) && local.picture_in_progress() {
         return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));
     }
-    None
+    // A chat in the middle of its own turn has its model loaded already: a send to it is read
+    // there and loads nothing.
+    let working = matches!(status.as_str(), "starting" | "running" | "stopping");
+    if !origin.is_some_and(automatic) || working {
+        return None;
+    }
+    if let Some(busy) = local.card_busy(chat_id, &provider) {
+        return Some(Held::Busy(format!(
+            "Waiting for {} to finish answering in {} before loading {model}.",
+            busy.model, busy.title
+        )));
+    }
+    // Two chats taking turns on the loaded model would keep the card for ever: a send to it waits
+    // behind an older automatic send that is waiting for the card on another server.
+    waiting_first(rt, chat_id, &provider, at).map(|title| {
+        Held::Busy(format!(
+            "Waiting for {title} to have its turn on the graphics card first, before loading {model}."
+        ))
+    })
 }
 
-/// Hand over everything a GPU hold kept from its chat: saved submissions of local-model chats,
-/// oldest first, one chat's at a time. Never runs while a hold is on — the `helm-localmodels`
-/// service calls it when one ends. Asking for a second hand-over of a message is harmless: the
-/// actor only sends a row still saved. Returns how many were handed over.
+/// How long an automatic send waiting for the card goes first: past this, a send to the busy
+/// model no longer waits behind it, so one that is stuck for another reason never holds the
+/// loaded model's chats back for good.
+const GOES_FIRST_MS: i64 = 10 * 60 * 1000;
+
+/// The title of the chat whose automatic send, saved before `at` and not yet handed over, waits
+/// for the card on a local text server other than `provider`, if one does. The chat must be quiet:
+/// a working chat's saved message is waiting for its own turn, not for the card.
+fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Option<String> {
+    let rows: Vec<(String, String, String)> = rt
+        .db()
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT c.id, c.title, COALESCE(m.origin, '') FROM submissions s
+                 JOIN chats c ON c.id = s.chat_id
+                 LEFT JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.state = 'saved' AND c.archived = 0 AND c.id <> ?1
+                   AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
+                   AND c.status NOT IN ('starting', 'running', 'stopping')
+                   AND s.created_at < ?4 AND s.created_at >= ?5
+                 ORDER BY s.created_at, s.id",
+            )?;
+            let rows = st.query_map(
+                params![
+                    chat_id,
+                    provider,
+                    crate::local::PICTURE_PROVIDER,
+                    at,
+                    at - GOES_FIRST_MS
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap_or_default();
+    rows.into_iter()
+        .find(|(_, _, origin)| automatic(SubmissionOrigin::parse(origin)))
+        .map(|(id, title, _)| if title.trim().is_empty() { id } else { title })
+}
+
+/// Hand over everything kept from its chat for the card: saved submissions of local-model chats,
+/// oldest first across every chat. Never runs while a hold is on — the `helm-localmodels` service
+/// calls it when one ends, and the last picture lane to end calls it too. An automatic send whose
+/// chat would still have to wait for another model stays saved, and so does one for a different
+/// server than an automatic send handed over just before it in the same pass (both would want the
+/// card at once). Asking for a second hand-over of a message is harmless: the actor only sends a
+/// row still saved. Returns how many were handed over.
 pub fn flush_held(rt: &ChatRuntime) -> usize {
+    flush(rt, false)
+}
+
+/// A turn of a chat on a local model ended, however it ended: hand over the automatic sends that
+/// waited for the card meanwhile (only those of quiet chats; nothing else is touched).
+pub(crate) fn turn_ended_on_card(rt: &ChatRuntime) -> usize {
+    flush(rt, true)
+}
+
+fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
     if gpu_hold_on(rt) {
         return 0;
     }
     // While a picture is being made, text chats keep waiting (the last picture lane to end calls
     // this again); a picture chat's own messages still go to its lane.
     let picture_busy = rt.local_models().is_some_and(|l| l.picture_in_progress());
-    let rows = match rt.db().write(|tx| {
+    type Row = (String, String, String, i64, String, String);
+    let rows: Vec<Row> = match rt.db().write(|tx| {
         // Exactly what the host-send and start-up gates leave behind: saved messages of chats on
         // local servers. Any other saved row of such a chat (a send cut off by a shutdown) was
         // waiting for a hand-over anyway, so it goes too.
         let mut st = tx.prepare(
-            "SELECT s.chat_id, s.id FROM submissions s
+            "SELECT s.chat_id, s.id, COALESCE(m.origin, ''), s.created_at,
+                    COALESCE(c.provider, ''), c.status
+             FROM submissions s
              JOIN chats c ON c.id = s.chat_id
+             LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
                AND COALESCE(c.provider, '') <> ''
-             ORDER BY s.chat_id, s.created_at, s.id",
+             ORDER BY s.created_at, s.id",
         )?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
     }) {
         Ok(rows) => rows,
@@ -658,17 +798,33 @@ pub fn flush_held(rt: &ChatRuntime) -> usize {
     };
     let mut chats: Vec<String> = Vec::new();
     let mut handed_over = 0;
-    for (chat, sid) in rows {
-        // A picture chat's lane takes every saved message of its chat itself.
-        let picture = rt
-            .db()
-            .snapshot(|t| crate::pictures::is_picture_chat(t, &chat))
-            .unwrap_or(false);
+    // The server the first automatic send of this pass went to: it has the card now.
+    let mut claimed: Option<String> = None;
+    for (chat, sid, origin, at, provider, status) in rows {
+        let origin = SubmissionOrigin::parse(&origin);
+        let picture = provider == crate::local::PICTURE_PROVIDER;
+        let quiet = !matches!(status.as_str(), "starting" | "running" | "stopping");
+        if card_only && (picture || !automatic(origin) || !quiet) {
+            continue;
+        }
         if picture {
+            // A picture chat's lane takes every saved message of its chat itself.
             crate::pictures::dispatch(rt, &chat);
         } else if picture_busy {
             continue;
         } else {
+            if automatic(origin) {
+                if let Some(held) = hold_for(rt, &chat, Some(origin), at) {
+                    if let Held::Busy(why) = held {
+                        crate::pictures::show_wait(rt, &chat, &why);
+                    }
+                    continue;
+                }
+                if claimed.as_ref().is_some_and(|c| *c != provider) {
+                    continue;
+                }
+                claimed = Some(provider.clone());
+            }
             crate::pictures::clear_wait(rt, &chat);
             if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
                 log::error!("chat {chat}: a message held for the card was not delivered: {e}");
@@ -1229,10 +1385,16 @@ fn host_send_inner(
             // The chat shows the message as waiting; the composer's hold line says why. A wait
             // for a picture shows on the chat's own status line, naming what it waits on.
             Some(Held::Card(_)) => emit_pending(rt, s.chat_id),
-            Some(Held::Picture(why)) => {
+            // A wait for another model's turn shows the same way, naming the chat it waits for.
+            Some(Held::Picture(why)) | Some(Held::Busy(why)) => {
                 emit_pending(rt, s.chat_id);
                 crate::pictures::show_wait(rt, s.chat_id, why);
             }
+        }
+        // An automatic message for a local text model needs the graphics card: a ComfyUI Helm
+        // started gives it up once the pictures being made are done (one the user started stays).
+        if automatic(s.origin) && local_text_chat(rt, s.chat_id) {
+            crate::pictures::evict(rt);
         }
     }
     // As before: a stored send counts as delivered unless this one is left waiting for the card.

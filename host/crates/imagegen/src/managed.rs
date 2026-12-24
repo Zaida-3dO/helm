@@ -16,7 +16,8 @@
 //! through the checked single end; then the job ends every process left in it. Nothing is ever
 //! ended by its program name, and a ComfyUI the user started themselves (no record) is never
 //! stopped. Helm stops it when a chat from an automatic source (Telegram, the speakers, voice, a
-//! schedule) needs the graphics card for a text model, after the picture being made has finished.
+//! schedule, another chat) needs the graphics card for a text model, once the picture chats have
+//! made every picture they have waiting.
 
 use crate::comfy::Comfy;
 use crate::picture::{answers, STOPPED};
@@ -210,8 +211,10 @@ impl ImageGen {
         *self.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
     }
 
-    /// Stop the ComfyUI Helm started, if it did, once the picture being made (if any) is done.
-    /// Off the calling thread. A ComfyUI the user started has no record and is never touched.
+    /// Stop the ComfyUI Helm started, if it did, once no picture chat is making pictures: a chat
+    /// with more pictures waiting keeps it until its last one is done (the picture chats call this
+    /// again when the last of them ends). Off the calling thread. A ComfyUI the user started has
+    /// no record and is never touched.
     pub fn stop_started_comfy(self: &Arc<Self>) {
         let has_record = self
             .db
@@ -222,16 +225,22 @@ impl ImageGen {
         if !has_record || self.off {
             return;
         }
-        // The tree this run started (Windows), if any: the stop ends its whole tree. With no tree
-        // (a start before this run, or another platform) the recorded process alone is ended.
-        let tree = {
-            let mut held = self.tree.lock().unwrap_or_else(|e| e.into_inner());
-            held.take()
-        };
         let me = self.clone();
         std::thread::spawn(move || {
             // After the current picture: the lock is free only between pictures.
             let _one = me.one.lock().unwrap_or_else(|p| p.into_inner());
+            // A picture chat still has pictures to make (one may have started while this waited
+            // for the lock): the stop waits for its end rather than leave it a cold start.
+            if helm_chats::pictures::stop_waits_for_lanes() {
+                return;
+            }
+            // The tree this run started (Windows), if any: the stop ends its whole tree. With no
+            // tree (a start before this run, or another platform) the recorded process alone is
+            // ended.
+            let tree = {
+                let mut held = me.tree.lock().unwrap_or_else(|e| e.into_inner());
+                held.take()
+            };
             let Some(rec) = me
                 .db
                 .snapshot(|tx| launched::get(tx, LAUNCH_KEY))

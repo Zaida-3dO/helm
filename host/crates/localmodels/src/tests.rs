@@ -1228,14 +1228,17 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         "qwen3:8b",
         Some(json!({"kind": "generating", "since": 1})),
     );
-    let said = r.svc().make_room_for_pictures("c-picture");
+    //     Each line names the image model and says plainly when nothing is needed.
+    let said = r.svc().make_room_for_pictures("c-picture", "Model P");
     assert!(
-        said.iter()
-            .any(|l| l.contains("stays loaded: it is answering in Answering chat")),
+        said.iter().any(|l| l.ends_with(
+            " is busy answering in Answering chat, so Model P may be slower or not fit beside it. Nothing to do: it carries on by itself."
+        )),
         "the answering chat is named: {said:?}"
     );
     assert!(
-        said.iter().any(|l| l.starts_with("Unloaded ")),
+        said.iter()
+            .any(|l| l.starts_with("Unloaded ") && l.ends_with(" to make room for Model P.")),
         "the model with only a queued chat is unloaded: {said:?}"
     );
     assert!(
@@ -2838,6 +2841,22 @@ fn one_local_text_model_holds_the_card_at_a_time() {
     //    same sentence as ever, and is neither started nor loaded beside it. Strata is not asked
     //    to unload.
     busy_chat(&r.db, "c-s", "Refactor parser", "strata", "qwen-flash");
+    // An automatic send to a chat on the llama.cpp server is held instead of reaching this
+    // refusal: the card names the chat it waits for. A chat on Strata itself waits for nothing.
+    let taken = r
+        .svc()
+        .card_busy("c-new", "llama")
+        .expect("the card is taken");
+    assert_eq!(
+        (taken.chat_id.as_str(), taken.title.as_str()),
+        ("c-s", "Refactor parser")
+    );
+    assert_eq!(r.svc().card_busy("c-new", "strata"), None);
+    assert_eq!(
+        r.svc().card_busy("c-s", "llama"),
+        None,
+        "never its own turn"
+    );
     let began = Instant::now();
     assert_eq!(
         r.svc()
@@ -2866,6 +2885,7 @@ fn one_local_text_model_holds_the_card_at_a_time() {
         LLAMA_MODEL
     );
     done.join().unwrap();
+    assert_eq!(r.svc().card_busy("c-new", "llama"), None, "the turn ended");
     assert_eq!(s.calls("POST", "/unload").len(), 1, "Strata's model went");
     assert_eq!(strata.lock().unwrap().loaded, None);
     assert_eq!(r.starter.calls().len(), 1);

@@ -1664,21 +1664,74 @@ impl LocalService {
     // ---- before and after a turn --------------------------------------------------------------
 
     fn busy_on(&self, server_id: &str, except_chat: &str) -> Vec<(String, String)> {
+        self.working_on(server_id, except_chat)
+            .into_iter()
+            .map(|(_, title, model)| (title, model))
+            .collect()
+    }
+
+    /// The chats other than `except_chat` working on `server_id` right now (starting, answering or
+    /// stopping, and not waiting in the queue): id, title and model.
+    fn working_on(&self, server_id: &str, except_chat: &str) -> Vec<(String, String, String)> {
         self.db
             .snapshot(|tx| {
                 let mut st = tx.prepare(
-                    "SELECT c.title, c.model FROM chats c
+                    "SELECT c.id, c.title, c.model FROM chats c
                      LEFT JOIN chat_activity a ON a.chat_id = c.id
                      WHERE c.provider = ?1 AND c.archived = 0 AND c.id <> ?2
                        AND c.status IN ('starting', 'running', 'stopping')
                        AND (a.state IS NULL OR json_extract(a.state, '$.kind') <> 'queued')",
                 )?;
                 let rows = st.query_map([server_id, except_chat], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
                 })?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .unwrap_or_default()
+    }
+
+    /// The chat that has the graphics card while a turn on `server_id` would want it: a chat other
+    /// than `chat_id` working on another enabled server. One local text model holds the card at a
+    /// time, so a model on `server_id` could only load once that turn ends (the memory check
+    /// would wait for it and then refuse). Quick: no server is asked.
+    fn card_taken(&self, chat_id: &str, server_id: &str) -> Option<helm_chats::local::CardBusy> {
+        if self.locked() {
+            return None;
+        }
+        let st = self.settings();
+        if !st.servers.iter().any(|s| s.id == server_id && s.enabled) {
+            return None;
+        }
+        let (other, (id, title, model)) = st
+            .servers
+            .iter()
+            .filter(|o| o.enabled && o.id != server_id)
+            .find_map(|o| {
+                self.working_on(&o.id, chat_id)
+                    .into_iter()
+                    .next()
+                    .map(|w| (o, w))
+            })?;
+        let full = helm_chats::local::id(&other.id, &model);
+        let name = self
+            .rows(&st, &self.seen())
+            .into_iter()
+            .find(|r| r.id == full)
+            .map(|r| r.name)
+            .unwrap_or(model);
+        Some(helm_chats::local::CardBusy {
+            title: if title.trim().is_empty() {
+                id.clone()
+            } else {
+                title
+            },
+            chat_id: id,
+            model: name,
+        })
     }
 
     /// Whether a chat other than `chat_id` is working on `model` of `server` right now (on a
@@ -3108,8 +3161,12 @@ impl LocalModels for LocalService {
         helm_chats::pictures::in_progress()
     }
 
-    fn make_room_for_pictures(&self, chat_id: &str) -> Vec<String> {
-        self.free_card_for_pictures(chat_id)
+    fn make_room_for_pictures(&self, chat_id: &str, image_model: &str) -> Vec<String> {
+        self.free_card_for_pictures(chat_id, image_model)
+    }
+
+    fn card_busy(&self, chat_id: &str, server_id: &str) -> Option<helm_chats::local::CardBusy> {
+        self.card_taken(chat_id, server_id)
     }
 
     fn missing(&self, server_id: &str, model: &str) -> bool {
@@ -3137,11 +3194,13 @@ impl LocalModels for LocalService {
 }
 
 impl LocalService {
-    /// Unload every idle local text model on the graphics card before a picture, through the same
-    /// path a model switch uses to make room, and say what happened in one sentence per model. A
-    /// model answering another chat stays and is named. Nothing is said when nothing is loaded,
-    /// and nothing is asked of a server while local models are unloaded.
-    fn free_card_for_pictures(&self, chat_id: &str) -> Vec<String> {
+    /// Unload every idle local text model on the graphics card before a picture with
+    /// `image_model`, through the same path a model switch uses to make room, and say what
+    /// happened in one sentence per model, naming the image model and saying plainly when
+    /// nothing is needed of the person. A model answering another chat stays and is named.
+    /// Nothing is said when nothing is loaded, and nothing is asked of a server while local models
+    /// are unloaded.
+    fn free_card_for_pictures(&self, chat_id: &str, image_model: &str) -> Vec<String> {
         if self.locked() {
             return Vec::new();
         }
@@ -3197,17 +3256,19 @@ impl LocalService {
             return Vec::new();
         }
         let (asked, _) = self.unload_idle(&st, None, chat_id);
+        let image = match image_model.trim() {
+            "" => "the picture",
+            n => n,
+        };
         let mut out = Vec::new();
         for (name, working) in loaded {
             match working {
                 Some(title) => out.push(format!(
-                    "{name} stays loaded: it is answering in {title}, so the picture may not fit beside it."
+                    "{name} is busy answering in {title}, so {image} may be slower or not fit beside it. Nothing to do: it carries on by itself."
                 )),
-                None if asked > 0 => {
-                    out.push(format!("Unloaded {name} to make room for pictures."))
-                }
+                None if asked > 0 => out.push(format!("Unloaded {name} to make room for {image}.")),
                 None => out.push(format!(
-                    "{name} could not be unloaded, so the picture may not fit beside it."
+                    "{name} could not be unloaded, so {image} may not fit beside it."
                 )),
             }
         }

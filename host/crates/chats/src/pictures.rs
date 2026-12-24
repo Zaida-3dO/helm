@@ -252,12 +252,45 @@ pub(crate) fn changed_label(rt: &ChatRuntime, model_id: &str) -> String {
     )
 }
 
-/// An automatic source moves a chat onto a local text model: stop the ComfyUI Helm started, once
-/// the picture being made is done, so the card is free for the text model.
+/// An automatic source needs the card for a local text model: stop the ComfyUI Helm started, so
+/// the card is free for the text model. While picture lanes work the stop waits for the last of
+/// them to end, so ComfyUI is never stopped between two pictures and then started again cold for
+/// the next one; a ComfyUI a waiting lane starts meanwhile is stopped then too.
 pub fn evict(rt: &ChatRuntime) {
     if let Some(p) = seam(rt) {
+        evict_with(&p);
+    }
+}
+
+/// [`evict`] through a given service (chat creation reaches it without a runtime).
+pub(crate) fn evict_with(p: &Arc<dyn Pictures>) {
+    STOP_DUE.store(true, Ordering::SeqCst);
+    stop_if_due(p);
+}
+
+/// A stop of Helm's ComfyUI is owed once no picture lane works.
+static STOP_DUE: AtomicBool = AtomicBool::new(false);
+
+/// Stop Helm's ComfyUI now if a stop is owed and no lane works. Whoever clears the flag stops it,
+/// so two lanes ending together stop it once.
+fn stop_if_due(p: &Arc<dyn Pictures>) {
+    if !in_progress() && STOP_DUE.swap(false, Ordering::SeqCst) {
         p.evict();
     }
+}
+
+/// For the image generation service's stop, once it holds the picture lock: a lane is working
+/// (one may have started while the stop waited for the lock), so the stop is left owed to that
+/// lane's end. `false` when no lane works and the stop should go ahead now. Whoever finds the stop
+/// owed with no lane working stops it, so it is never lost between a lane ending and this call.
+pub fn stop_waits_for_lanes() -> bool {
+    if !in_progress() {
+        return false;
+    }
+    STOP_DUE.store(true, Ordering::SeqCst);
+    // The last lane may have ended between the look above and the flag being set: then the stop
+    // is this caller's again (unless that lane's end already took it).
+    in_progress() || !STOP_DUE.swap(false, Ordering::SeqCst)
 }
 
 // ---- the lanes --------------------------------------------------------------------------------
@@ -317,15 +350,18 @@ fn next_saved(rt: &ChatRuntime, chat_id: &str) -> Option<Submission> {
         .flatten()
 }
 
-/// A picture chat's lane, counted as making pictures while it works. When it ends, the messages
-/// automatic sources kept from local text chats meanwhile go over (unless another lane still
-/// works, which does the same when it ends).
+/// A picture chat's lane, counted as making pictures while it works. When it ends, a stop of
+/// Helm's ComfyUI owed meanwhile happens, and the messages automatic sources kept from local text
+/// chats go over (unless another lane still works, which does both when it ends).
 fn run_lane(rt: &ChatRuntime, chat_id: &str) {
     {
         let making = Making::start(chat_id);
         lane_loop(rt, chat_id, &making);
     }
     if !in_progress() {
+        if let Some(p) = seam(rt) {
+            stop_if_due(&p);
+        }
         crate::submit::flush_held(rt);
     }
 }
@@ -597,7 +633,7 @@ fn run_one(
         (Some(p), Some(m)) => {
             // The graphics card: the loaded text models go first, and the chat says which.
             if let Some(local) = rt.local_models() {
-                let lines = local.make_room_for_pictures(chat_id);
+                let lines = local.make_room_for_pictures(chat_id, &name);
                 if !lines.is_empty() {
                     let rows: Vec<RowWrite> = lines.iter().map(|l| notice(l)).collect();
                     write_rows(rt, chat_id, &rows);
