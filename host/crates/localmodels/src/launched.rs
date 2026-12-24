@@ -113,9 +113,9 @@ pub fn stop_verified(rec: &Launched, wait: Duration) -> Result<Ended, String> {
 /// interpreter as a child; ending only the launcher would leave the child holding its port and
 /// the graphics card.
 ///
-/// The process is put into the job at once after it starts; a launcher takes far longer than that
-/// to start its interpreter, so the interpreter starts inside the job. The job is held until
-/// [`Tree::stop`] or the drop; closing it ends anything still in it with it.
+/// The process starts suspended, is put into the job, and only then runs, so nothing it starts can
+/// begin outside the job. The job is held until [`Tree::stop`] or the drop; closing it ends
+/// anything still in it with it.
 #[cfg(windows)]
 pub struct Tree(job::Job);
 
@@ -145,21 +145,27 @@ impl Tree {
     /// group of its own so Helm's own console signals never reach it.
     pub fn command(program: &std::path::Path) -> std::process::Command {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let mut cmd = std::process::Command::new(program);
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        cmd.creation_flags(Self::FLAGS);
         cmd
     }
 
-    /// Start `cmd`, then put the process (and so every process it starts) into a job of its own.
-    /// The child and the job are kept, so an early exit can be seen and the tree can be ended.
+    const FLAGS: u32 = 0x0800_0000 /* CREATE_NO_WINDOW */ | 0x0000_0200 /* CREATE_NEW_PROCESS_GROUP */;
+
+    /// Start `cmd` (made by [`Tree::command`]) suspended, put the process into a job of its own,
+    /// then let it run: everything it starts is in the job from its first instruction. The child
+    /// and the job are kept, so an early exit can be seen and the tree can be ended.
     pub fn start(cmd: &mut std::process::Command) -> Result<(std::process::Child, Self), String> {
         use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        cmd.creation_flags(Self::FLAGS | CREATE_SUSPENDED);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("its program could not be started: {e}"))?;
-        match job::Job::new(child.as_raw_handle(), child.id()) {
+        let held = job::Job::new(child.as_raw_handle(), child.id())
+            .and_then(|job| job::resume(child.id()).map(|()| job));
+        match held {
             Ok(job) => Ok((child, Tree(job))),
             Err(e) => {
                 // Not held, it could not be stopped whole later: end the one just started (by
@@ -270,6 +276,45 @@ mod job {
                 CloseHandle(self.handle);
             }
         }
+    }
+
+    /// Let a process that was started suspended run: resume its threads (a new process has the
+    /// one). Fails when no thread of it could be resumed.
+    pub fn resume(pid: u32) -> Result<(), String> {
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+        };
+        // SAFETY: plain Win32 calls; every handle opened here is closed here.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snap == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut resumed = 0;
+            let mut more = Thread32First(snap, &mut entry) != 0;
+            while more {
+                if entry.th32OwnerProcessID == pid {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        if ResumeThread(thread) != u32::MAX {
+                            resumed += 1;
+                        }
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+            if resumed == 0 {
+                return Err("its program could not be let run after it was held".to_owned());
+            }
+        }
+        Ok(())
     }
 }
 
