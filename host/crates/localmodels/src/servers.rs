@@ -13,9 +13,15 @@
 //!
 //! **llama.cpp** (`llama-server`): one model per process, loaded when the process starts.
 //! `/health` answers 200 once the model is ready and 503 while it is still loading; `/v1/models`
-//! lists the name it serves; `/props` gives the context window it runs with; `/slots` is read for
-//! the queue as for Strata. A Test also asks `/v1/messages/count_tokens`, to say whether the
-//! server speaks the Anthropic-style messages route a chat needs.
+//! lists the name it serves; `/props` gives the context window it runs with and whether it loaded
+//! a vision projector (`modalities.vision`); `/slots` is read for the queue as for Strata. A Test
+//! also asks `/v1/messages/count_tokens`, to say whether the server speaks the Anthropic-style
+//! messages route a chat needs.
+//!
+//! Whether a model can look at pictures is read where each server says it: Ollama's `show` lists
+//! `vision` among a model's capabilities, Strata's model list names `image` among a model's input
+//! types (and its `/health` has `images`), llama.cpp's `/props` has `modalities.vision`. A server
+//! that says nothing leaves it unknown.
 //!
 //! A model list entry that says it is not downloaded (`downloaded`, `installed`, `local` or
 //! `cached` set to false) is left out: Helm must never name, and so never start fetching, a model
@@ -195,6 +201,10 @@ pub struct Shown {
     /// embedding model lists `embedding` alone). A server that lists nothing, or a model it will
     /// not describe, counts as able: an unknown is shown, never hidden.
     pub can_chat: bool,
+    /// Whether the model can look at pictures, when the server lists what the model can do:
+    /// true when `vision` is among it, false when the list has other things and not that. A
+    /// server that lists nothing leaves it unknown.
+    pub vision: Option<bool>,
 }
 
 /// A model's own window and whether it can chat. `None` when the server would not describe it.
@@ -215,16 +225,21 @@ fn read_show(v: &Value) -> Shown {
                 .find(|(k, _)| k.ends_with(".context_length"))
                 .and_then(|(_, v)| num(v))
         });
-    let can_chat = v
+    let capabilities = v
         .get("capabilities")
         .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-        .is_none_or(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .any(|c| matches!(c, "completion" | "chat"))
-        });
-    Shown { context, can_chat }
+        .filter(|a| !a.is_empty());
+    let can_chat = capabilities.is_none_or(|a| {
+        a.iter()
+            .filter_map(Value::as_str)
+            .any(|c| matches!(c, "completion" | "chat"))
+    });
+    let vision = capabilities.map(|a| a.iter().filter_map(Value::as_str).any(|c| c == "vision"));
+    Shown {
+        context,
+        can_chat,
+        vision,
+    }
 }
 
 /// Make `variant` from `from` with a `num_ctx` window. The weights are shared, so it takes no
@@ -338,6 +353,9 @@ pub struct Listed {
     /// False when the server says the model writes no text (an image model, say): it is listed
     /// but never offered for a chat.
     pub can_chat: bool,
+    /// Whether the model can look at pictures, when the list says what it takes in (`image`
+    /// among its input types, or not); unknown otherwise.
+    pub vision: Option<bool>,
 }
 
 impl Listed {
@@ -347,20 +365,38 @@ impl Listed {
             id,
             context: None,
             can_chat: true,
+            vision: None,
         }
     }
 }
 
-/// Strata's own window from `/health`'s `max_context`, when it says one. Strata's model list
-/// often leaves the size out; the health line carries the window the whole server runs with.
-/// A figure outside the windows a model can really have (4k to 1M tokens) is not believed: the
-/// chat would size its context meter, and its compaction, by it.
-pub fn strata_context(h: &Http, c: &Conn) -> Option<u64> {
+/// What Strata's `/health` says besides what is loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrataHealth {
+    /// `max_context`: the window the whole server runs with. Strata's model list often leaves
+    /// the size out, so this is where the window comes from. A figure outside the windows a
+    /// model can really have (4k to 1M tokens) is not believed: the chat would size its context
+    /// meter, and its compaction, by it.
+    pub context: Option<u64>,
+    /// `images`: the server has a picture reader, so its model can look at pictures.
+    pub images: Option<bool>,
+}
+
+pub fn strata_health(h: &Http, c: &Conn) -> Option<StrataHealth> {
     let r = good(h.get(c, "/health", net::QUICK).ok()?).ok()?;
-    r.json()?
-        .get("max_context")
-        .and_then(num)
-        .filter(|n| STRATA_CONTEXT_RANGE.contains(n))
+    let v = r.json()?;
+    Some(StrataHealth {
+        context: v
+            .get("max_context")
+            .and_then(num)
+            .filter(|n| STRATA_CONTEXT_RANGE.contains(n)),
+        images: v.get("images").and_then(Value::as_bool),
+    })
+}
+
+/// Strata's own window from `/health`, when it says one.
+pub fn strata_context(h: &Http, c: &Conn) -> Option<u64> {
+    strata_health(h, c)?.context
 }
 
 /// The windows Helm believes a Strata server reports: 4,096 tokens up to one million.
@@ -417,10 +453,16 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
                     .and_then(|a| a.get("output_modalities"))
                     .and_then(Value::as_array)
                     .is_none_or(|m| m.iter().any(|x| x.as_str() == Some("text")));
+                let vision = o
+                    .get("architecture")
+                    .and_then(|a| a.get("input_modalities"))
+                    .and_then(Value::as_array)
+                    .map(|m| m.iter().any(|x| x.as_str() == Some("image")));
                 Some(Listed {
                     id: id.to_owned(),
                     context,
                     can_chat,
+                    vision,
                 })
             }
             _ => None,
@@ -470,12 +512,28 @@ pub fn llama_models(h: &Http, c: &Conn) -> Option<Vec<Listed>> {
     parse_model_list(&r.json()?)
 }
 
-/// The context window a llama.cpp server runs with, from `/props`
-/// (`default_generation_settings.n_ctx`, or `n_ctx` at the top). Never the model's training
-/// maximum, which can be far larger than what the server set aside.
-pub fn llama_context(h: &Http, c: &Conn) -> Option<u64> {
+/// What a llama.cpp server's `/props` says that Helm uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Props {
+    /// The context window it runs with (`default_generation_settings.n_ctx`, or `n_ctx` at the
+    /// top). Never the model's training maximum, which can be far larger than what the server
+    /// set aside.
+    pub context: Option<u64>,
+    /// `modalities.vision`: whether the server loaded a vision projector, so its model can look
+    /// at pictures. A build that does not report modalities leaves it unknown.
+    pub vision: Option<bool>,
+}
+
+pub fn llama_props(h: &Http, c: &Conn) -> Option<Props> {
     let r = good(h.get(c, "/props", net::QUICK).ok()?).ok()?;
-    read_props(&r.json()?)
+    let v = r.json()?;
+    Some(Props {
+        context: read_props(&v),
+        vision: v
+            .get("modalities")
+            .and_then(|m| m.get("vision"))
+            .and_then(Value::as_bool),
+    })
 }
 
 fn read_props(v: &Value) -> Option<u64> {
@@ -621,30 +679,53 @@ mod tests {
     #[test]
     fn show_answers_are_read_for_the_window_and_for_chat_ability() {
         use serde_json::json;
-        for (v, context, can_chat) in [
+        for (v, context, can_chat, vision) in [
             (
                 json!({"model_info": {"qwen3.context_length": 40960}, "capabilities": ["completion", "tools"]}),
                 Some(40_960),
                 true,
+                Some(false),
             ),
-            (json!({"capabilities": ["embedding"]}), None, false),
+            (
+                json!({"capabilities": ["embedding"]}),
+                None,
+                false,
+                Some(false),
+            ),
             (
                 json!({"model_info": {"bert.context_length": 2048}, "capabilities": ["embedding"]}),
                 Some(2_048),
                 false,
+                Some(false),
             ),
-            (json!({"capabilities": ["chat"]}), None, true),
+            (json!({"capabilities": ["chat"]}), None, true, Some(false)),
+            // A model that lists vision can look at pictures.
+            (
+                json!({"capabilities": ["completion", "vision", "tools"]}),
+                None,
+                true,
+                Some(true),
+            ),
             // Nothing listed, or not a list: unknown, so shown.
-            (json!({"capabilities": []}), None, true),
-            (json!({"capabilities": "embedding"}), None, true),
+            (json!({"capabilities": []}), None, true, None),
+            (json!({"capabilities": "embedding"}), None, true, None),
             (
                 json!({"model_info": {"x.context_length": 8192}}),
                 Some(8_192),
                 true,
+                None,
             ),
-            (json!({}), None, true),
+            (json!({}), None, true, None),
         ] {
-            assert_eq!(read_show(&v), Shown { context, can_chat }, "{v}");
+            assert_eq!(
+                read_show(&v),
+                Shown {
+                    context,
+                    can_chat,
+                    vision
+                },
+                "{v}"
+            );
         }
     }
 
@@ -673,6 +754,7 @@ mod tests {
                     id: "m1".into(),
                     context: Some(262_144),
                     can_chat: true,
+                    vision: None,
                 },
                 Listed::named("m2".into())
             ]
@@ -724,6 +806,18 @@ mod tests {
             [("qwen", true), ("pictures", false), ("both", true)]
         );
         assert!(lists(Some(&mixed), "qwen", None) && !lists(Some(&mixed), "pictures", None));
+        // What a model takes in: `image` among its input types means it can look at pictures;
+        // a list of input types without it means it cannot; no list says nothing.
+        let sees = parse_model_list(&json!({"data": [
+            {"id": "plain"},
+            {"id": "reader", "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "text-only", "architecture": {"input_modalities": ["text"]}}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            sees.iter().map(|m| m.vision).collect::<Vec<_>>(),
+            [None, Some(true), Some(false)]
+        );
         // `/props`: the window the server runs with, never anything out of range.
         for (v, want) in [
             (

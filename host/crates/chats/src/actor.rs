@@ -3156,16 +3156,36 @@ impl Actor {
             })
             .ok()
             .flatten();
-        // Attached images go as stream-json image blocks with the prompt.
-        let images = self
-            .sh
-            .db
-            .snapshot(|t| {
-                crate::attachments::images_for(t, &self.sh.cfg.profile_dir.join("attachments"), sid)
-            })
-            .unwrap_or_default();
-        if !images.is_empty() {
-            cmd["images"] = json!(images);
+        // Attached images go as stream-json image blocks with the prompt, unless the chat's
+        // local model cannot look at pictures: a server with no vision rejects every request
+        // that carries an image block, so the pictures are saved as files and the prompt says
+        // where they are instead.
+        let refs = crate::message_images::for_submission(&self.sh.db, sid);
+        if !refs.is_empty() {
+            if self.local_model_cannot_view_pictures() {
+                if let Some(note) = self.cannot_view_note(sid) {
+                    cmd["text"] = json!(if sub.text.trim().is_empty() {
+                        note
+                    } else {
+                        format!("{}\n\n{note}", sub.text)
+                    });
+                }
+            } else {
+                let images = self
+                    .sh
+                    .db
+                    .snapshot(|t| {
+                        crate::attachments::images_for(
+                            t,
+                            &self.sh.cfg.profile_dir.join("attachments"),
+                            sid,
+                        )
+                    })
+                    .unwrap_or_default();
+                if !images.is_empty() {
+                    cmd["images"] = json!(images);
+                }
+            }
         }
         let context = match (carry, context) {
             (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
@@ -3238,6 +3258,37 @@ impl Actor {
 
     fn is_local_chat(&self) -> bool {
         self.chat().is_some_and(|c| local_of(&c).is_some())
+    }
+
+    /// Whether this chat's local model cannot look at pictures, from what its server last said.
+    /// A Claude chat, a picture chat, or a local model nobody has said anything about counts as
+    /// able, so its pictures go as they always did.
+    fn local_model_cannot_view_pictures(&self) -> bool {
+        let Some(local) = self.sh.local.get().cloned() else {
+            return false;
+        };
+        self.chat()
+            .and_then(|c| local_of(&c))
+            .is_some_and(|(server, model)| local.sees_pictures(&server, &model) == Some(false))
+    }
+
+    /// The note for a message whose pictures the model cannot see: each saved as a readable
+    /// file, the note naming the files. `None` when the submission carried no pictures.
+    fn cannot_view_note(&self, sid: &str) -> Option<String> {
+        let refs = crate::message_images::for_submission(&self.sh.db, sid);
+        if refs.is_empty() {
+            return None;
+        }
+        let dir = self.sh.cfg.profile_dir.join("attachments");
+        let mut saved = Vec::new();
+        for r in &refs {
+            if let Ok(path) =
+                crate::message_images::view_copy(&self.sh.db, &dir, &self.chat_id, &r.id)
+            {
+                saved.push(path.to_string_lossy().into_owned());
+            }
+        }
+        Some(crate::message_images::cannot_view_note(refs.len(), &saved))
     }
 
     fn set_loading(&mut self, text: String) {

@@ -232,6 +232,16 @@ pub trait LocalModels: Send + Sync {
     /// The models on the servers as last seen. With `refresh`, asks the servers first.
     fn catalogue(&self, refresh: bool) -> Vec<LocalModelInfo>;
 
+    /// Whether `model` can look at pictures, from what its server last said (a refresh, a Test
+    /// or the check before a turn): `Some(false)` when it cannot, `Some(true)` when it can,
+    /// `None` when nobody can tell, and a picture then goes to it as it would to any model. A
+    /// model that cannot makes every request fail when a picture reaches it, so a message to one
+    /// carries its pictures as files instead (see [`crate::message_images::cannot_view_note`]).
+    /// Quick: no server is asked.
+    fn sees_pictures(&self, _server_id: &str, _model: &str) -> Option<bool> {
+        None
+    }
+
     /// The servers that are set up but switched off, for the picker's "is off" rows.
     fn off_servers(&self) -> Vec<crate::types::OffServer> {
         Vec::new()

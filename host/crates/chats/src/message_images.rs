@@ -204,6 +204,19 @@ pub fn attachment_view_file(
 ) -> Result<(std::path::PathBuf, &'static str), ApiError> {
     let db = ctx.services.need::<Database>()?;
     let profile = ctx.services.need::<Profile>()?;
+    let to = view_copy(&db, &profile.path("attachments"), chat_id, attachment_id)?;
+    checked_picture_file(ctx, &to.to_string_lossy())
+}
+
+/// [`attachment_view_file`] without the final check of the copy: the path of the readable copy,
+/// made when it is not there yet. `dir` is the folder the stored pictures are in. A message to a
+/// model that cannot view pictures names this path ([`cannot_view_note`]).
+pub fn view_copy(
+    db: &Database,
+    dir: &Path,
+    chat_id: &str,
+    attachment_id: &str,
+) -> Result<std::path::PathBuf, ApiError> {
     let (id, mime) = db
         .snapshot(|t| sent_image(t, chat_id, attachment_id))
         .map_err(sql)?
@@ -217,7 +230,7 @@ pub fn attachment_view_file(
             )
         })
         .map_err(sql)?;
-    let from = profile.path("attachments").join(&id);
+    let from = dir.join(&id);
     let root = view_copies_dir();
     let dir = root.join(&id);
     let to = dir.join(view_name(&name, &mime));
@@ -250,7 +263,29 @@ pub fn attachment_view_file(
             })
             .map_err(|_| ApiError::new("unavailable", "That picture could not be copied out."))?;
     }
-    checked_picture_file(ctx, &to.to_string_lossy())
+    Ok(to)
+}
+
+/// The line a message carries in place of its pictures when the model it goes to cannot view
+/// them: how many there were, where each was saved, and that the model cannot see them, so it
+/// can carry on in text and reach for the files if a tool of its own can read them. `saved` holds
+/// the path of every picture that could be written out, in order.
+pub fn cannot_view_note(total: usize, saved: &[String]) -> String {
+    let what = if total == 1 {
+        "A picture was".to_owned()
+    } else {
+        format!("{total} pictures were")
+    };
+    let paths = saved.join(", ");
+    if saved.is_empty() {
+        format!(
+            "{what} attached, but could not be saved as a file; this model cannot view pictures."
+        )
+    } else if saved.len() < total {
+        format!("{what} attached at {paths} (the others could not be saved as files); this model cannot view pictures.")
+    } else {
+        format!("{what} attached at {paths}; this model cannot view pictures.")
+    }
 }
 
 /// The folder in the computer's temporary files that holds the copies of sent pictures.
@@ -773,5 +808,36 @@ mod tests {
         let (again, _) = attachment_view_file(&ctx, &chat, &id).unwrap();
         assert_eq!(again, copy);
         std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn cannot_view_note_names_each_saved_file_and_says_the_model_cannot_see() {
+        for (total, saved, want) in [
+            (
+                1,
+                vec!["C:/temp/Helm-images/a/shot.png".to_string()],
+                "A picture was attached at C:/temp/Helm-images/a/shot.png; this model cannot view pictures.",
+            ),
+            (
+                2,
+                vec![
+                    "C:/temp/Helm-images/a/one.png".to_string(),
+                    "C:/temp/Helm-images/b/two.png".to_string(),
+                ],
+                "2 pictures were attached at C:/temp/Helm-images/a/one.png, C:/temp/Helm-images/b/two.png; this model cannot view pictures.",
+            ),
+            (
+                2,
+                vec!["C:/temp/Helm-images/a/one.png".to_string()],
+                "2 pictures were attached at C:/temp/Helm-images/a/one.png (the others could not be saved as files); this model cannot view pictures.",
+            ),
+            (
+                1,
+                Vec::new(),
+                "A picture was attached, but could not be saved as a file; this model cannot view pictures.",
+            ),
+        ] {
+            assert_eq!(cannot_view_note(total, &saved), want);
+        }
     }
 }
