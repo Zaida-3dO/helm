@@ -387,11 +387,13 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         if let Some(x) = p.executable {
             rt.executable = x.trim().to_owned();
         }
-        if p.permission_mode.is_some() {
-            rt.skip_permissions = true;
-        }
         if let Some(s) = p.skip_permissions {
             rt.skip_permissions = s;
+        }
+        // A permission-mode pick keeps the launch flag on, even when the same save asks to turn
+        // it off: without it, a chat could not be switched to Bypass from its menu.
+        if p.permission_mode.is_some() {
+            rt.skip_permissions = true;
         }
         if let Some(f) = p.fast_mode {
             rt.fast_mode = f;
@@ -687,44 +689,7 @@ mod tests {
             Value::Null,
             "and the picker is not told it is"
         );
-        // The last effort picked for a model is kept for the chat's owner and offered back.
-        let owner = c["profileId"].as_str().unwrap().to_owned();
-        api(
-            "chat_set_model",
-            json!({"chatId": c["id"], "model": "opus", "effort": "medium"}),
-        )
-        .await
-        .unwrap();
-        api(
-            "chat_set_model",
-            json!({"chatId": c["id"], "effort": "max"}),
-        )
-        .await
-        .unwrap();
-        api(
-            "chat_set_model",
-            json!({"chatId": c["id"], "model": "haiku"}),
-        )
-        .await
-        .unwrap();
-        let cat = api(
-            "model_catalogue",
-            json!({"harness": "claude", "profileId": owner}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            cat["lastEfforts"],
-            json!({"opus": "max"}),
-            "a later pick for the same model replaces it, and a model switch alone picks nothing"
-        );
-        let cat = api(
-            "model_catalogue",
-            json!({"harness": "claude", "profileId": "someone-else"}),
-        )
-        .await
-        .unwrap();
-        assert_eq!(cat["lastEfforts"], json!({}), "efforts are kept per person");
+        // The last effort kept per model is a runtime test: it needs the chat runtime.
         // Other fields of the preference survive a save.
         h.db.write(|tx| {
             helm_core::prefs::set_raw(
@@ -840,9 +805,13 @@ mod tests {
             api("runtime_settings_save", json!({"skipPermissions": false}))
                 .await
                 .unwrap();
-            let s = api("runtime_settings_save", json!({"permissionMode": mode}))
-                .await
-                .unwrap();
+            // Even a save that also asks for the flag off keeps it on.
+            let s = api(
+                "runtime_settings_save",
+                json!({"permissionMode": mode, "skipPermissions": false}),
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 (&s["permissionMode"], &s["skipPermissions"]),
                 (&json!(mode), &json!(true)),

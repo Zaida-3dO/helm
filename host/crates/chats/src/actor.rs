@@ -1952,6 +1952,35 @@ impl Actor {
         self.set_status(status, error);
         self.save_binding();
         self.emit_thread();
+        if !status.is_busy() {
+            self.card_freed();
+        }
+    }
+
+    /// A local chat left its working status, however its turn ended (it finished, was stopped,
+    /// or its model could not be made ready): an automatic send to a chat on another local
+    /// server waited for the graphics card meanwhile and may go now.
+    fn card_freed(&self) {
+        let local = self.launched_local.is_some() || {
+            let id = self.chat_id.clone();
+            self.sh
+                .db
+                .snapshot(|t| {
+                    t.query_row(
+                        "SELECT COALESCE(provider, '') <> '' FROM chats WHERE id = ?1",
+                        [&id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                })
+                .unwrap_or(false)
+        };
+        if local {
+            let rt = crate::runtime::ChatRuntime {
+                sh: self.sh.clone(),
+            };
+            let handle = rt.handle().clone();
+            handle.spawn_blocking(move || crate::submit::turn_ended_on_card(&rt));
+        }
     }
 
     /// Whether a local chat's running worker was launched with another window than its server's
@@ -5825,15 +5854,6 @@ impl Actor {
         }
         self.reopen_held_start();
         if !self.status().is_busy() {
-            // A local model's turn ended, however it ended: an automatic send to a chat on
-            // another local server waited for the card meanwhile and may go now.
-            if self.launched_local.is_some() {
-                let rt = crate::runtime::ChatRuntime {
-                    sh: self.sh.clone(),
-                };
-                let handle = rt.handle().clone();
-                handle.spawn_blocking(move || crate::submit::turn_ended_on_card(&rt));
-            }
             self.on_quiet_after(outcome == "stopped");
         }
     }
@@ -5910,6 +5930,8 @@ impl Actor {
             self.restart_prepare(sid, held);
         }
         if !self.status().is_busy() && self.start_wait.is_none() && self.prepare.is_none() {
+            // A "waiting for" line it showed is over: the message goes now.
+            crate::pictures::clear_wait(&rt, &self.chat_id);
             self.settle_dropped(true);
         }
         self.emit_pending();

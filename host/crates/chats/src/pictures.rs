@@ -713,8 +713,17 @@ fn run_one(
         .write(|tx| pin_count(tx, chat_id, helm_core::now_ms()))
         .unwrap_or(DEFAULT_COUNT);
     // What the round is made of: the words, or the full prompt a follow-up turns into, and the
-    // picture it starts from, if any.
-    let basis = round_basis(rt, chat_id, sub, stop, since);
+    // picture it starts from, if any. Worked out only when pictures can be made at all, so a
+    // round that cannot start neither waits on the prompt helper nor spends an "Edit this".
+    let ready = match (seam, model.as_deref()) {
+        (None, _) => Err(NOT_AVAILABLE.to_owned()),
+        (Some(_), None) => Err("This chat's picture model is not valid; pick another.".to_owned()),
+        (Some(p), Some(m)) => p.check(m),
+    };
+    let (basis, taken_pick) = match ready {
+        Ok(()) => round_basis(rt, chat_id, sub, stop, since),
+        Err(why) => (Err(why), None),
+    };
     show_line(
         rt,
         chat_id,
@@ -783,6 +792,18 @@ fn run_one(
         (Err(_), true) => PictureRoundState::Stopped,
         (Err(_), false) => PictureRoundState::Failed,
     });
+    // A round that never started its jobs did not use its "Edit this": it waits for the next
+    // message, unless the person picked another picture meanwhile.
+    let started = round.state.lock().unwrap().plan.is_some();
+    if let Some((gallery, index)) = taken_pick.filter(|_| outcome.is_err() && !started) {
+        let _ = rt.db().write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO picture_picks(chat_id, gallery_id, idx, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![chat_id, gallery, index, helm_core::now_ms()],
+            )
+        });
+    }
     match outcome {
         Ok(made) => match unshown {
             Some(why) => rows.push(row(format!("a:{}", sub.id), "assistant", why, json!({}))),
@@ -1214,28 +1235,45 @@ fn round_basis(
     sub: &Submission,
     stop: &AtomicBool,
     since: i64,
-) -> Result<Basis, String> {
-    let words = crate::titles::unframed(&sub.text);
+) -> (Result<Basis, String>, Option<(String, u32)>) {
     type Picked = Option<(PastRound, u32)>;
-    let (variation, pick, last): (Option<Picked>, Picked, Option<PastRound>) = rt
+    type Taken = Option<(String, u32)>;
+    let (variation, pick, last, taken): (Option<Picked>, Picked, Option<PastRound>, Taken) = rt
         .db()
         .write(|tx| {
             let variation = take_ref(tx, "picture_variations", "submission_id", &sub.id)?;
-            let pick = match variation {
+            let taken = match variation {
                 Some(_) => None,
                 None => take_ref(tx, "picture_picks", "chat_id", chat_id)?,
             };
-            let pick = match pick {
-                Some((g, i)) => round_of(tx, chat_id, &g)?.map(|r| (r, i)),
+            let pick = match &taken {
+                Some((g, i)) => round_of(tx, chat_id, g)?.map(|r| (r, *i)),
                 None => None,
             };
             let variation = match variation {
                 Some((g, i)) => Some(round_of(tx, chat_id, &g)?.map(|r| (r, i))),
                 None => None,
             };
-            Ok::<_, rusqlite::Error>((variation, pick, last_round(tx, chat_id)?))
+            Ok::<_, rusqlite::Error>((variation, pick, last_round(tx, chat_id)?, taken))
         })
-        .unwrap_or((None, None, None));
+        .unwrap_or((None, None, None, None));
+    let basis = basis_of(rt, chat_id, sub, stop, since, variation, pick, last);
+    (basis, taken)
+}
+
+/// [`round_basis`] once the references are taken.
+#[allow(clippy::too_many_arguments)]
+fn basis_of(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    sub: &Submission,
+    stop: &AtomicBool,
+    since: i64,
+    variation: Option<Option<(PastRound, u32)>>,
+    pick: Option<(PastRound, u32)>,
+    last: Option<PastRound>,
+) -> Result<Basis, String> {
+    let words = crate::titles::unframed(&sub.text);
     if let Some(v) = variation {
         let (past, index) = v.ok_or(
             "That picture is no longer in this chat, so there is nothing to make more of.",

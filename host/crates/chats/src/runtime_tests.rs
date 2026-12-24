@@ -4786,6 +4786,76 @@ async fn a_changed_chat_loses_its_pending_continuation() {
         .is_empty());
 }
 
+/// The last effort picked for a model is kept for the chat's owner and offered back by the
+/// picker. A chat on Claude Code's default keeps it under the model the default stands for,
+/// since that is the model the picker shows the chat as.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_effort_picked_for_a_model_is_offered_back_to_its_owner() {
+    let h = harness();
+    let made = h
+        .call("chat_create", json!({"cwd": h.work.to_string_lossy()}))
+        .await
+        .unwrap();
+    let (chat, owner) = (
+        made["id"].as_str().unwrap().to_owned(),
+        made["profileId"].as_str().unwrap().to_owned(),
+    );
+    let last = |profile: &str| {
+        let profile = profile.to_owned();
+        let h = &h;
+        async move {
+            h.call(
+                "model_catalogue",
+                json!({"harness": "claude", "profileId": profile}),
+            )
+            .await
+            .unwrap()["lastEfforts"]
+                .clone()
+        }
+    };
+    for args in [
+        json!({"chatId": chat, "model": "opus", "effort": "medium"}),
+        json!({"chatId": chat, "effort": "max"}),
+        json!({"chatId": chat, "model": "haiku"}),
+    ] {
+        h.call("chat_set_model", args).await.unwrap();
+    }
+    assert_eq!(
+        last(&owner).await,
+        json!({"opus": "max"}),
+        "a later pick for the same model replaces it, and a model switch alone picks nothing"
+    );
+    assert_eq!(
+        last("someone-else").await,
+        json!({}),
+        "efforts are kept per person"
+    );
+
+    let models = crate::catalogue::from_get_state(&json!({"models": [
+        {"id": "default", "name": "Default", "description": "Use the default model (currently Sonnet 5.5)"},
+    ]}))
+    .unwrap();
+    crate::catalogue::store(&h.rt.sh.cfg.profile_dir, models).unwrap();
+    let on_default = h
+        .call("chat_create", json!({"cwd": h.work.to_string_lossy()}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.call(
+        "chat_set_model",
+        json!({"chatId": on_default, "effort": "low"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        last(&owner).await,
+        json!({"opus": "max", "sonnet": "low"}),
+        "a chat on the default keeps its pick under the model it stands for"
+    );
+}
+
 /// The composer's fast-mode bolt: the chat holds its own pick, and `null` drops it so the chat
 /// follows the new-chat default again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -8943,7 +9013,31 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
     let hand_off = |chat: &str| json!({"chatId": chat, "message": "Ana's hand-off"});
     // (label, the earlier steps as (call id, tool, arguments, failed), the tool the archive call
     // is made with, whether the chat is archived, what the notice names when it is not)
-    let rows: Vec<(&str, Vec<(&str, &str, Value, bool)>, &str, bool, &str)> = vec![
+    // A hand-off long enough that its stored arguments are cut.
+    let long_hand_off =
+        |chat: &str| json!({"chatId": chat, "message": "Ana's hand-off. ".repeat(400)});
+    type Step<'a> = (&'a str, &'a str, Value, bool);
+    let rows: Vec<(&str, Vec<Step>, &str, bool, &str)> = vec![
+        (
+            "a long hand-off retried to the same chat",
+            vec![
+                ("tc_1", send, long_hand_off("ben"), true),
+                ("tc_2", send, long_hand_off("ben"), false),
+            ],
+            "mcp__helm__app_set_chat_archived",
+            true,
+            "",
+        ),
+        (
+            "a long hand-off retried to a different chat",
+            vec![
+                ("tc_1", send, long_hand_off("ben"), true),
+                ("tc_2", send, long_hand_off("cy"), false),
+            ],
+            "mcp__helm__app_set_chat_archived",
+            false,
+            "app_send_message failed (There is no chat with that id.",
+        ),
         (
             "a hand-off that failed and was not retried",
             vec![("tc_1", send, hand_off("ben"), true)],
@@ -11281,6 +11375,55 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
     })
     .await;
     assert_eq!(h.state("behind-it"), "saved");
+
+    // A working chat whose model could not be made ready leaves its working status with no turn
+    // to settle: what waited for its card goes then too, not only at some later turn's end.
+    h.db.write(|tx| tx.execute("DELETE FROM submissions WHERE id = 'behind-it'", []))
+        .unwrap();
+    let refused = make(&h, "local/strata/everyday").await;
+    let waits = make(&h, "local/ollama/qwen3:8b").await;
+    let (open, gate) = std::sync::mpsc::channel();
+    *local.gate.lock().unwrap() = Some(gate);
+    *local.held_outcome.lock().unwrap() = Some(Err("The model could not be loaded.".into()));
+    h.send(&refused, "work on it", "default").await;
+    h.until("the chat's model is being made ready", |h| {
+        h.status(&refused) == "starting"
+    })
+    .await;
+    local.limits.lock().unwrap().card = Some((
+        "strata".to_owned(),
+        crate::local::CardBusy {
+            chat_id: refused.clone(),
+            title: "Ben's notes".into(),
+            model: "Model A".into(),
+        },
+    ));
+    let sent = send(
+        &h,
+        &waits,
+        "for-the-refused",
+        SubmissionOrigin::Telegram,
+        None,
+    );
+    assert!(!sent.delivered);
+    local.limits.lock().unwrap().card = None;
+    open.send(()).unwrap();
+    h.until("the refused chat is idle", |h| h.status(&refused) == "idle")
+        .await;
+    // Promptly: not only once some other local turn happens to end (here, the worker left
+    // waiting above gives up after its ack time).
+    let mut went = false;
+    for _ in 0..1_000 {
+        if h.state("for-the-refused") != "saved" {
+            went = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        went,
+        "the held send goes over when the preparation is refused"
+    );
     drop(others);
 }
 
@@ -12009,7 +12152,7 @@ impl crate::pictures::Pictures for FakePictures {
             id: "image/ming".into(),
             name: "Ming-Image 0.2".into(),
             status: crate::types::ImageStatus::Running,
-            best_for: "Makes pictures".into(),
+            best_for: "Makes pictures from a description".into(),
         }]
     }
 
@@ -12126,7 +12269,8 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         .unwrap();
     assert_eq!(
         cat["images"],
-        json!([{"id": "image/ming", "name": "Ming-Image 0.2", "status": "running"}])
+        json!([{"id": "image/ming", "name": "Ming-Image 0.2", "status": "running",
+                "bestFor": "Makes pictures from a description"}])
     );
     let e = h
         .call("chat_create", json!({"cwd": cwd, "model": "image/flux"}))

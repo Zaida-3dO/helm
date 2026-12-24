@@ -798,8 +798,8 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
     };
     let mut chats: Vec<String> = Vec::new();
     let mut handed_over = 0;
-    // The server the first automatic send of this pass went to: it has the card now.
-    let mut claimed: Option<String> = None;
+    // The server the first automatic send of this pass went to, and its chat: it has the card now.
+    let mut claimed: Option<(String, String)> = None;
     for (chat, sid, origin, at, provider, status) in rows {
         let origin = SubmissionOrigin::parse(&origin);
         let picture = provider == crate::local::PICTURE_PROVIDER;
@@ -820,10 +820,26 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
                     }
                     continue;
                 }
-                if claimed.as_ref().is_some_and(|c| *c != provider) {
+                if let Some((_, first)) = claimed.as_ref().filter(|(p, _)| *p != provider) {
+                    // Its old line named a chat that has finished: say which one goes first now.
+                    let title = rt
+                        .db()
+                        .snapshot(|t| store::get_chat(t, first, 0))
+                        .ok()
+                        .flatten()
+                        .map(|c| c.title)
+                        .filter(|t| !t.trim().is_empty())
+                        .unwrap_or_else(|| "another chat".to_owned());
+                    crate::pictures::show_wait(
+                        rt,
+                        &chat,
+                        &format!(
+                            "Waiting for {title} to have its turn on the graphics card first."
+                        ),
+                    );
                     continue;
                 }
-                claimed = Some(provider.clone());
+                claimed = Some((provider.clone(), chat.clone()));
             }
             crate::pictures::clear_wait(rt, &chat);
             if let Err(e) = rt.command(&chat, Cmd::Dispatch(sid)) {
@@ -1812,6 +1828,21 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
         .map(str::trim)
         .filter(|r| !r.is_empty())
         .map(|r| r.chars().take(500).collect::<String>());
+    // The last effort is kept under the model the picker shows: a chat on Claude Code's default
+    // shows as the model the default stands for now, so it is kept under that.
+    let effort_model = match a.model.as_deref().or(before.model.as_deref()) {
+        None | Some("default") if a.effort.is_some() => {
+            let cat = crate::catalogue::load(&rt.sh.cfg.profile_dir);
+            let resolved = cat
+                .models
+                .into_iter()
+                .find(|m| m.id == "default")
+                .map(|m| m.resolves_to)
+                .filter(|r| !r.is_empty());
+            Some(resolved.unwrap_or_else(|| "default".to_owned()))
+        }
+        m => m.map(str::to_owned),
+    };
     let now = helm_core::now_ms();
     let artifacts = rt.sh.cfg.artifacts();
     rt.db()
@@ -1831,7 +1862,7 @@ pub fn chat_set_model(rt: &ChatRuntime, a: ChatSetModelArgs) -> Result<ChatRecor
             crate::runtime_settings::remember_model_effort(
                 tx,
                 &before.profile_id,
-                a.model.as_deref().or(before.model.as_deref()),
+                effort_model.as_deref(),
                 a.effort.as_deref(),
             );
             tx.execute(

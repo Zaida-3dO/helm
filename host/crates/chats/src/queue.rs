@@ -789,7 +789,7 @@ pub fn action(
             if crate::submit::kept_back(rt, chat_id) {
                 return Err(ApiError::new(
                     "refused",
-                    "That chat's messages wait on purpose (a picture is being made, the graphics card is held, or a picture chat makes them in turn); they go over by themselves when that ends.",
+                    "That chat's messages wait on purpose (a picture is being made, the graphics card is held, a picture chat makes them in turn, or a chat on another local model is answering first); they go over by themselves when that ends.",
                 ));
             }
             if rt

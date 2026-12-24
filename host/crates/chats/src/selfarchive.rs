@@ -265,17 +265,18 @@ enum Target {
     Any,
     /// An action tool aimed at this chat, message recipient or board item.
     At(String),
-    /// An action tool whose target cannot be read (cut or unparsable arguments): it matches nothing.
-    Unknown,
+    /// An action tool whose target cannot be read (unparsable arguments, or a cut that lost the
+    /// fields that name it): the tool's name is all that is compared, as for any other tool.
+    Unread,
 }
 
 /// Whether the later successful call `later` puts right the failed call `earlier` (same tool
-/// already known): for action tools, only when both aimed at the same target.
+/// already known): for action tools, only when both aimed at the same target, as far as the
+/// stored arguments still say.
 fn put_right_by(earlier: &Row, later: &Row) -> bool {
     match (target(earlier), target(later)) {
-        (Target::Any, Target::Any) => true,
         (Target::At(a), Target::At(b)) => a == b,
-        _ => false,
+        _ => true,
     }
 }
 
@@ -286,13 +287,22 @@ fn target(row: &Row) -> Target {
     if !board && !["app_chat", "app_send_message", "app_mcp_call"].contains(&tool.as_str()) {
         return Target::Any;
     }
-    // Arguments cut at the stored limit are no longer whole JSON, and a cut that still parses
-    // would be missing fields.
-    if row.args.len() >= 4096 {
-        return Target::Unknown;
-    }
-    let Ok(args) = serde_json::from_str::<Value>(&row.args) else {
-        return Target::Unknown;
+    // Arguments cut at the stored limit are no longer whole JSON. Their keys are written in
+    // sorted order, so the short fields that name a chat or an action (`action`, `chatId`, `id`)
+    // come before a long message body and are usually still whole in the part that was kept.
+    // A call through the generic MCP tool keeps its server and tool after the arguments it
+    // passes on, so a cut one cannot be read.
+    let cut = row.args.len() >= 4096;
+    let args = if cut {
+        if tool == "app_mcp_call" {
+            return Target::Unread;
+        }
+        Value::Object(whole_fields(&row.args))
+    } else {
+        match serde_json::from_str::<Value>(&row.args) {
+            Ok(args) => args,
+            Err(_) => return Target::Unread,
+        }
     };
     let text = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let item = |v: &Value| ["id", "itemId", "item_id"].iter().find_map(|k| text(v, k));
@@ -310,9 +320,56 @@ fn target(row: &Row) -> Target {
                 let item = inner.and_then(item).unwrap_or_default();
                 format!("{server}:{tool}:{item}")
             }),
+        // A cut board call names its item only if the item's field was kept.
+        _ if cut => item(&args).map(|item| format!("{}:{item}", row.name)),
         _ => Some(format!("{}:{}", row.name, item(&args).unwrap_or_default())),
     };
-    key.map_or(Target::Unknown, Target::At)
+    key.map_or(Target::Unread, Target::At)
+}
+
+/// The top-level fields of a JSON object cut short whose value is a string that was kept whole.
+/// Reading stops at the first value that is not a string or at the cut.
+fn whole_fields(cut: &str) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    let mut rest = cut.trim_start();
+    let Some(r) = rest.strip_prefix('{') else {
+        return fields;
+    };
+    rest = r;
+    loop {
+        rest = rest.trim_start().trim_start_matches(',').trim_start();
+        let Some((key, r)) = string_literal(rest) else {
+            return fields;
+        };
+        let Some(r) = r.trim_start().strip_prefix(':') else {
+            return fields;
+        };
+        let Some((value, r)) = string_literal(r.trim_start()) else {
+            return fields;
+        };
+        fields.insert(key, Value::String(value));
+        rest = r;
+    }
+}
+
+/// A whole JSON string literal at the start of `s`, decoded, and what follows it.
+fn string_literal(s: &str) -> Option<(String, &str)> {
+    if !s.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (i, c) in s.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => {
+                let text = serde_json::from_str::<String>(&s[..=i]).ok()?;
+                return Some((text, &s[i + 1..]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A tool as the chat knows it: Claude Code's `mcp__<server>__` prefix is left off.
@@ -329,5 +386,64 @@ fn short_error(text: &str) -> String {
     match line.char_indices().nth(200) {
         Some((end, _)) => format!("{}...", &line[..end]),
         None => line.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_call_is_read_as_far_as_its_whole_fields_go() {
+        let long = "x".repeat(5000);
+        let row = |name: &str, args: Value| Row {
+            id: String::new(),
+            name: name.to_owned(),
+            status: "error".to_owned(),
+            text: String::new(),
+            args: crate::session_log::cut(&args.to_string(), 4096).to_owned(),
+        };
+        let send = "mcp__helm__app_send_message";
+        let rows = [
+            (
+                "a long hand-off keeps its chat",
+                row(send, json!({"chatId": "ben", "message": long})),
+                Target::At("ben".to_owned()),
+            ),
+            (
+                "a long hand-off by name only cannot be read",
+                row(send, json!({"message": long, "to": "Ben"})),
+                Target::Unread,
+            ),
+            (
+                "a chat action keeps its action and chat",
+                row(
+                    "mcp__helm__app_chat",
+                    json!({"action": "update", "chatId": "c\"y", "note": long}),
+                ),
+                Target::At("update:c\"y".to_owned()),
+            ),
+            (
+                "a cut generic call cannot be read",
+                row(
+                    "mcp__helm__app_mcp_call",
+                    json!({"args": {"id": "a1", "note": long}, "server": "s", "tool": "t"}),
+                ),
+                Target::Unread,
+            ),
+            (
+                "a short hand-off is read whole",
+                row(send, json!({"message": "hi", "to": "Ben"})),
+                Target::At("Ben".to_owned()),
+            ),
+            (
+                "any other tool",
+                row("Bash", json!({"command": long})),
+                Target::Any,
+            ),
+        ];
+        for (label, row, want) in rows {
+            assert_eq!(target(&row), want, "{label}");
+        }
     }
 }

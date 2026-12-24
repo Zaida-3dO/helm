@@ -129,6 +129,8 @@ fn family_of(id: &str) -> Option<&'static str> {
 /// older "claude-3-5-sonnet-20241022" is sonnet 3.5. A date (eight digits) is not a version.
 fn version_from_id(id: &str) -> Option<(&'static str, String)> {
     let id = id.trim().to_ascii_lowercase();
+    // A long-context suffix is not part of the version ("claude-opus-5-5[1m]" is 5.5).
+    let id = id.strip_suffix("[1m]").unwrap_or(&id);
     let tokens: Vec<&str> = id.split('-').collect();
     let at = tokens.iter().position(|t| FAMILIES.contains(t))?;
     let family = FAMILIES.iter().find(|f| **f == tokens[at]).copied()?;
@@ -236,7 +238,10 @@ fn line_from_description(desc: &str) -> String {
 /// The name with its family's version after the first word ("Opus (1M context)" becomes "Opus 5.5
 /// (1M context)"). A name that already holds a number, or does not start with the family, stays.
 fn versioned_name(name: &str, family: &str, version: &str) -> String {
-    if name.chars().any(|c| c.is_ascii_digit()) {
+    // A name that already carries a version is kept. A part in brackets is not a version:
+    // "Opus (1M context)" still needs one.
+    let bare = name.split('(').next().unwrap_or(name);
+    if bare.chars().any(|c| c.is_ascii_digit()) {
         return name.to_owned();
     }
     match name.split_once(' ') {
@@ -552,6 +557,7 @@ mod tests {
             ("claude-sonnet-5-20260101", Some(("sonnet", "5"))),
             ("claude-3-5-sonnet-20241022", Some(("sonnet", "3.5"))),
             ("claude-fable-5-1", Some(("fable", "5.1"))),
+            ("claude-opus-5-5[1m]", Some(("opus", "5.5"))),
             ("opus", None),
             ("claude-x", None),
         ] {
