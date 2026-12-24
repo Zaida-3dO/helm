@@ -19,8 +19,8 @@ import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
 import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
-import { Button, Dialog, dropBefore, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
-import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconX } from '../ui/icons.tsx';
+import { Button, Dialog, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
+import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconToTop, IconX } from '../ui/icons.tsx';
 import './queue.css';
 
 type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop';
@@ -101,9 +101,17 @@ export function QueuePanel({
           : 'Features queued to build one after another.'
       }
     >
-      <div className="queue-tabs" data-testid="queue-tabs">
-        <button type="button" className={`queue-tab${tab === 'chats' ? ' on' : ''}`} onClick={() => setTab('chats')} data-testid="queue-tab-chats">Chats waiting</button>
-        <button type="button" className={`queue-tab${tab === 'build' ? ' on' : ''}`} onClick={() => setTab('build')} data-testid="queue-tab-build">Build queue</button>
+      <div className="queue-tabs">
+        <PillTabs<'chats' | 'build'>
+          label="Queue views"
+          value={tab}
+          onChange={setTab}
+          testId="queue-tabs"
+          tabs={[
+            { id: 'chats', label: 'Chats' },
+            { id: 'build', label: 'Build queue' },
+          ]}
+        />
       </div>
       {tab === 'chats' && (
         <>
@@ -125,7 +133,7 @@ export function QueuePanel({
               {summary.entries.length > 0 && (
                 <>
                   <div className="queue-group" data-testid="queue-group-queued">Waiting · {summary.entries.length}</div>
-                  <div className="queue-list">
+                  <div className="queue-list waiting">
                     {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)}
                   </div>
                 </>
@@ -237,7 +245,7 @@ function QueueRow({
   const live = reorder.drag?.from === index;
   return (
     <div
-      className={`queue-row chat-row${live ? ' drag-live' : ''}`}
+      className={`queue-row chat-row waiting-row${live ? ' drag-live' : ''}`}
       style={live ? { transform: `translateY(${reorder.drag!.offset}px)` } : undefined}
       {...reorder.rowProps(index, actionsFor(e).drag)}
       data-testid="queue-row"
@@ -252,11 +260,11 @@ function QueueRow({
       <span className="queue-line">{waitLine(e, ahead, e.reason === 'claude_capacity' ? claudeUntil : null, e.serverId ? serverName(e.serverId) : null)}</span>
       <span className="queue-chips">
         <ProfileChip profileId={e.profileId} profiles={profiles} />
-        <span className="queue-class" title={`This start is from ${CLASS_LABEL[e.class] ?? e.class}`}>{e.class}</span>
+        {e.class !== 'normal' && <span className="queue-class" title={`This start is from ${CLASS_LABEL[e.class] ?? e.class}`}>{e.class}</span>}
       </span>
       <div className="queue-actions">
-        <Button variant="ghost" className="queue-btn" title="Push to the front of its line" onClick={() => act(e.chatId, 'top')} data-testid="queue-top">
-          To top
+        <Button variant="ghost" className="queue-btn" title="To top: push to the front of its line" onClick={() => act(e.chatId, 'top')} data-testid="queue-top">
+          <IconToTop size={13} />
         </Button>
         <Button
           variant="ghost"
@@ -412,9 +420,11 @@ function BuildQueueTab({
       ) : entries.length === 0 ? (
         <p className="queue-empty" data-testid="build-queue-empty">No features are queued to build.</p>
       ) : (
-        entries.map((e, i) => (
-          <BuildQueueRow key={e.id} entry={e} index={i} entries={entries} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} store={store} />
-        ))
+        <div className="queue-list build">
+          {entries.map((e, i) => (
+            <BuildQueueRow key={e.id} entry={e} index={i} entries={entries} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} store={store} />
+          ))}
+        </div>
       )}
       <span className="queue-foot">The host runs one feature at a time and starts the next when a build has been quiet for a while.</span>
     </>

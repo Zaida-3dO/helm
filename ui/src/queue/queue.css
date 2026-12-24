@@ -1,20 +1,19 @@
 /* The queue panel rows: chats working, then chats waiting, and the build queue. */
 
 .queue-empty {
-  color: var(--helm-muted);
+  color: var(--muted);
   padding: 8px 2px;
 }
 
+/* A row stands in its section's columns. */
 .queue-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
-  grid-template-areas:
-    "open line class"
-    "actions actions actions";
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   gap: 2px 8px;
   align-items: center;
   padding: 6px 2px;
-  border-bottom: 1px solid var(--helm-border);
+  border-bottom: 1px solid var(--line);
 }
 
 /* Room for a title beside a waiting row's five controls. */
@@ -30,22 +29,39 @@
   column-gap: 12px;
 }
 
-/* A chat row in the chat queue: one line — title, why it waits or where it runs, its tags,
-   and the controls at the right hand. */
+/* A working chat: one line — title, where it runs, its tags, and the controls at the right hand. */
 .queue-row.chat-row {
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
   grid-template-areas: "open line chips actions";
 }
 
-.chat-row .queue-actions {
+/* A waiting chat: why it waits goes under the title, so the title keeps the width. */
+.queue-list.waiting {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.queue-row.waiting-row {
+  grid-template-areas:
+    "open chips actions"
+    "line chips actions";
+}
+
+/* A build: title, what it works on, its state and the controls. */
+.queue-list.build {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto;
+}
+
+.queue-row.build-queue-row {
+  grid-template-areas: "open line class actions";
+}
+
+.queue-actions {
   justify-content: flex-end;
 }
 
 /* The group headers: chats working, then chats waiting. */
 .queue-group {
   margin: 10px 2px 2px;
-  color: var(--helm-muted);
+  color: var(--muted);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -61,14 +77,13 @@
 
 /* A chat belonging to another profile: its name, so it is clear whose chat a row is. */
 .queue-tag {
-  color: var(--helm-muted);
+  color: var(--muted);
   font-size: 11px;
-  border: 1px solid var(--helm-border);
+  border: 1px solid var(--line);
   border-radius: 7px;
   padding: 1px 6px;
   background: var(--hover);
 }
-
 
 .queue-open {
   grid-area: open;
@@ -79,7 +94,8 @@
   min-width: 0;
   background: none;
   border: none;
-  color: var(--helm-text);
+  color: var(--text);
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
   padding: 0;
@@ -105,7 +121,7 @@
 
 .queue-line {
   grid-area: line;
-  color: var(--helm-muted);
+  color: var(--muted);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -120,9 +136,9 @@
 
 .queue-class {
   grid-area: class;
-  color: var(--helm-muted);
+  color: var(--muted);
   font-size: 11px;
-  border: 1px solid var(--helm-border);
+  border: 1px solid var(--line);
   border-radius: 7px;
   padding: 1px 6px;
 }
@@ -136,25 +152,7 @@
 
 /* The panel's two tabs: the chat queue and the build queue. */
 .queue-tabs {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 10px;
-}
-
-.queue-tab {
-  border: 1px solid var(--helm-border);
-  border-radius: 8px;
-  background: none;
-  color: var(--helm-muted);
-  font: inherit;
-  font-size: 13px;
-  padding: 4px 12px;
-  cursor: pointer;
-}
-
-.queue-tab.on {
-  color: var(--helm-text);
-  background: var(--hover);
+  margin: 8px 0 10px;
 }
 
 /* The Build queue's add form: a title and model on the first line, the brief below,
@@ -184,6 +182,7 @@
 /* A build row's title when there is no chat to open yet. */
 .queue-title-plain {
   grid-area: open;
+  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -207,7 +206,9 @@
 }
 
 .queue-foot {
-  color: var(--helm-muted);
+  display: block;
+  margin-top: 12px;
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -221,7 +222,7 @@
 
 .queue-pane p {
   margin: 0;
-  color: var(--helm-muted);
+  color: var(--muted);
 }
 
 .queue-setting {

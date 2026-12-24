@@ -16,17 +16,17 @@
 // searching stays next to the control. A folding list is only as tall as its rows, so opening or
 // closing a section changes its height: the list scrolls or the popover moves to keep the clicked
 // heading under the pointer (pickerHold.ts), and the popover goes back beside its control once the
-// pointer has left it. Where there is no room for that the heading has to move, so until the
-// pointer moves too, a click still belongs to that heading: it puts the section back as it was
-// instead of picking the row that slid under the pointer. A click on a row just after the list
-// changed height is ignored for the same reason.
+// pointer has left it. Where there is no room for that the heading has to move, so while the
+// pointer stays where the heading was, a click there still belongs to it: it puts the section back
+// as it was instead of picking the row that slid under the pointer, and that row shows nothing to
+// click. A click on a row just after the list changed height is ignored for the same reason.
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './controls.tsx';
 import { useLayer } from './hooks.ts';
-import { foldBand, holdHeading, type Band } from './pickerHold.ts';
-import { layoutSize, nextIndex, placeBelow } from './place.ts';
+import { foldBand, holdHeading, restsOn, type Band } from './pickerHold.ts';
+import { layoutSize, nextIndex, placeBelow, type Rect } from './place.ts';
 
 export interface PickerOption<T extends string> {
   value: T;
@@ -141,7 +141,7 @@ export interface PickerPopoverProps<T extends string> {
 
 /** How long after a section toggle (or the list changing height) a click on a row is ignored. */
 const SETTLE_MS = 300;
-/** How far the pointer may drift, in pixels, and still count as resting where it clicked. */
+/** How far the pointer may drift, in pixels, and still count as still. */
 const RESTING_PX = 3;
 /** How long after the pointer leaves a popover held away from its control it goes back beside it. */
 const RETURN_MS = 250;
@@ -226,8 +226,21 @@ export function PickerPopover<T extends string>({
   // The heading just toggled and where it sat on screen, to keep it there. Toggled by key there is
   // no pointer to keep it under (`at` null).
   const toggled = useRef<{ group: string; at: number | null } | null>(null);
-  // The heading last clicked and where it sat, until the pointer moves away from the spot.
-  const resting = useRef<(Point & { group: string; at: number }) | null>(null);
+  // The heading last clicked, where it sat and where it was clicked, until the pointer leaves it.
+  const resting = useRef<{ group: string; box: Rect; click: Point } | null>(null);
+  // The popover is marked while a click there belongs to the heading (the rows show no star then).
+  const rest = (on: { group: string; box: Rect; click: Point } | null) => {
+    resting.current = on;
+    pop.current?.toggleAttribute('data-held', on !== null);
+  };
+  const onHeading = (at: Point) => !!resting.current && restsOn(resting.current.box, resting.current.click, at);
+  /** The heading a click or press at this spot belongs to, when it would otherwise reach a row. */
+  const heldFor = (e: MouseEvent) => {
+    const target = e.target as Element;
+    // A heading's own control (the padlock) keeps its click.
+    if (!list.current?.contains(target) || (target.closest('.ui-picker-group-row') && !target.closest('.ui-picker-group'))) return null;
+    return onHeading(pointOf(e)) ? resting.current : null;
+  };
   // Where the pointer was last seen, and whether it is over the popover.
   const pointer = useRef<Point | null>(null);
   const inside = useRef(false);
@@ -346,7 +359,8 @@ export function PickerPopover<T extends string>({
     const head = list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(group)}"]`);
     const keep = click && head ? (at ?? head.getBoundingClientRect().top) : null;
     toggled.current = { group, at: keep };
-    resting.current = click && keep !== null ? { ...click, group, at: keep } : null;
+    const across = list.current?.getBoundingClientRect();
+    rest(click && head && across && keep !== null ? { group, click, box: { left: across.left, width: across.width, top: keep, height: head.getBoundingClientRect().height } } : null);
     if (click) pointer.current = click;
     settledAt.current = Date.now();
     setReturning(false);
@@ -356,6 +370,7 @@ export function PickerPopover<T extends string>({
   /** The pointer reached a row or a heading: highlight it, unless it was the list that moved. */
   const hover = (key: string, e: MouseEvent) => {
     pointer.current = pointOf(e);
+    if (onHeading(pointer.current)) return;
     if (still.current && near(still.current, pointer.current)) return;
     still.current = null;
     setActiveKey(key);
@@ -363,7 +378,8 @@ export function PickerPopover<T extends string>({
   const moved = (e: MouseEvent) => {
     const at = pointOf(e);
     pointer.current = at;
-    if (resting.current && !near(resting.current, at)) resting.current = null;
+    if (onHeading(at)) return;
+    if (resting.current) rest(null);
     if (still.current && !near(still.current, at)) {
       // The row that slid under the pointer is highlighted once the pointer itself moves.
       still.current = null;
@@ -391,7 +407,7 @@ export function PickerPopover<T extends string>({
         }}
         onMouseLeave={() => {
           inside.current = false;
-          resting.current = null;
+          rest(null);
           clearTimeout(leaving.current);
           if (gap === 0) return;
           leaving.current = setTimeout(() => {
@@ -401,19 +417,19 @@ export function PickerPopover<T extends string>({
         }}
         onMouseMoveCapture={moved}
         onWheelCapture={() => {
-          resting.current = null;
+          rest(null);
           still.current = null;
         }}
         onMouseDownCapture={(e) => {
           // The press of such a click (below) lands on a row, which would take the focus.
-          if (resting.current && near(resting.current, pointOf(e))) e.preventDefault();
+          if (heldFor(e)) e.preventDefault();
         }}
         onClickCapture={(e) => {
-          const r = resting.current;
           // `detail` is 0 for a click made by a key.
-          if (!r || e.detail === 0 || !near(r, pointOf(e))) return;
+          const r = e.detail === 0 ? null : heldFor(e);
+          if (!r) return;
           e.stopPropagation();
-          toggle(r.group, r, r.at);
+          toggle(r.group, pointOf(e), r.box.top);
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -449,7 +465,7 @@ export function PickerPopover<T extends string>({
               value={q}
               onChange={(e) => {
                 setQ(e.target.value);
-                resting.current = null;
+                rest(null);
                 setActiveKey(null);
               }}
             />

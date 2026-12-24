@@ -31,6 +31,16 @@ export function foldBand(anchor: Rect, full: number, viewportHeight: number, gap
   return full > room && above.hi - above.lo > room ? above : below;
 }
 
+/**
+ * Whether the pointer still rests on the heading it clicked: inside the box that heading filled, or
+ * within a few pixels of the click (which may have been on the box's edge). A hand drifts that much
+ * between two clicks, and where the heading had to move, a row now lies under it.
+ */
+export function restsOn(box: Rect, click: { x: number; y: number }, at: { x: number; y: number }, slack = 3): boolean {
+  const inBox = at.x >= box.left && at.x <= box.left + box.width && at.y >= box.top && at.y <= box.top + box.height;
+  return inBox || (Math.abs(at.x - click.x) <= slack && Math.abs(at.y - click.y) <= slack);
+}
+
 export interface Held {
   /** The space between the popover and its control, beyond the usual few pixels. */
   gap: number;

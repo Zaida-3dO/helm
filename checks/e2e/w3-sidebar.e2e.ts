@@ -139,7 +139,9 @@ describe("sidebar: Agent Standup sync, groups and nesting", { timeout: 10 * 60_0
   test("S4: Tasks reads the board in the side panel; a card opens its drawer; Ctrl+K finds the task; a new chat for it starts with its details", async () => {
     const MERGE = "5c9e2a41-0f0b-4d6e-9d1f-0a7c1e3b9a10";
     try {
-      await page().click(tid("nav-tasks"));
+      // With the board connected, Tasks sits in the More menu.
+      await page().click(tid("tile-more"));
+      await page().locator(tid("tile-more-menu")).getByText("Tasks").click();
       await page().waitForSelector(tid("tasks-view", '[data-loaded="true"]'), { timeout: 30_000 });
       const counts = () => page().$$eval(tid("tasks-column-count"), (els) => els.map((e) => e.textContent));
       assert.deepEqual(await counts(), ["30 / 32", "2 / 2", "1 / 1", "1 / 1"]);

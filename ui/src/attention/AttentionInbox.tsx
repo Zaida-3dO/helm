@@ -156,6 +156,19 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
       onSelect: () => void act(row.chatId, () => ops.snooze(row.chatId, c.until)),
     }));
 
+  const openButton = (chatId: string) => (
+    <Button
+      variant="icon"
+      label="Open this chat"
+      onClick={() => {
+        onOpen(chatId);
+        onClose();
+      }}
+    >
+      <IconExternalLink size={14} />
+    </Button>
+  );
+
   // What the first tab says it holds; a plus when the host has more than the rows it sent.
   const waiting = rows.length + remote.length;
   const needsLabel = waiting > 0 ? `Needs you (${waiting}${summary && summary.badge > inboxRows(summary).length ? '+' : ''})` : 'Needs you';
@@ -175,7 +188,16 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
           testId="attention-tabs"
           tabs={[
             { id: 'needs', label: needsLabel },
-            { id: 'decided', label: 'Decided for you' },
+            {
+              id: 'decided',
+              // A quiet count of the answers to look over; they are never part of the badge.
+              label: (
+                <>
+                  Decided for you
+                  {!!decided?.length && <span className="att-tab-count">{decided.length}</span>}
+                </>
+              ),
+            },
             { id: 'settings', label: 'Settings' },
           ]}
         />
@@ -203,33 +225,33 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
                   data-group={r.group}
                   aria-busy={busy === r.chatId ? true : undefined}
                 >
-                  <header className="att-card-head">
-                    <span className="att-card-title">{r.title || 'Untitled'}</span>
-                    <span className="att-card-kind">
-                      <IconFlag size={11} filled />
-                      {groupLabel(r.group)}
-                    </span>
-                    {r.group === 'flagged' && priorityFor(summary, r.chatId) && (
-                      <span className="att-chip" data-testid="triage-priority" data-priority={priorityFor(summary, r.chatId)}>
-                        {priorityFor(summary, r.chatId) === 'high' ? 'High priority' : 'Normal priority'}
+                  <div className="att-card-text">
+                    <header className="att-card-head">
+                      <span className="att-card-title">{r.title || 'Untitled'}</span>
+                      <span className="att-card-kind">
+                        <IconFlag size={11} filled />
+                        {groupLabel(r.group)}
                       </span>
-                    )}
-                  </header>
-                  <div className="att-card-project">{r.project}</div>
-                  <p className="att-card-reason">{r.reason}</p>
+                      {r.group === 'flagged' && priorityFor(summary, r.chatId) && (
+                        <span className="att-chip" data-testid="triage-priority" data-priority={priorityFor(summary, r.chatId)}>
+                          {priorityFor(summary, r.chatId) === 'high' ? 'High priority' : 'Normal priority'}
+                        </span>
+                      )}
+                    </header>
+                    <p className="att-card-reason" title={r.reason}>{r.reason}</p>
+                    <div className="att-card-project">{r.project}</div>
+                  </div>
                   <div className="att-card-actions">
+                    {r.group === 'stalled' && triageKindFor(summary, r.chatId) === 'stalled' && ops.resume && (
+                      <Button variant="primary" disabled={busy === r.chatId} data-testid="triage-resume" onClick={() => void act(r.chatId, () => ops.resume!(r.chatId, RESUME_TEXT))}>
+                        <IconPlay size={13} />
+                        Resume
+                      </Button>
+                    )}
+                    {openButton(r.chatId)}
                     <Button
-                      variant="secondary"
-                      onClick={() => {
-                        onOpen(r.chatId);
-                        onClose();
-                      }}
-                    >
-                      <IconExternalLink size={13} />
-                      Open
-                    </Button>
-                    <Button
-                      variant="ghost"
+                      variant="icon"
+                      label="Snooze"
                       aria-haspopup="menu"
                       disabled={busy === r.chatId}
                       onClick={(e) => {
@@ -237,19 +259,11 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
                         setMenu({ x: b.left, y: b.bottom + 4, row: r });
                       }}
                     >
-                      <IconClock size={13} />
-                      Snooze
+                      <IconClock size={14} />
                     </Button>
-                    <Button variant="ghost" disabled={busy === r.chatId} onClick={() => void act(r.chatId, () => ops.markAddressed(r.chatId))}>
-                      <IconCheck size={13} />
-                      Mark addressed
+                    <Button variant="icon" label="Mark addressed" disabled={busy === r.chatId} onClick={() => void act(r.chatId, () => ops.markAddressed(r.chatId))}>
+                      <IconCheck size={14} />
                     </Button>
-                    {r.group === 'stalled' && triageKindFor(summary, r.chatId) === 'stalled' && ops.resume && (
-                      <Button variant="primary" disabled={busy === r.chatId} data-testid="triage-resume" onClick={() => void act(r.chatId, () => ops.resume!(r.chatId, RESUME_TEXT))}>
-                        <IconPlay size={13} />
-                        Resume
-                      </Button>
-                    )}
                   </div>
                 </article>
               ))}
@@ -262,57 +276,41 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
                   data-group="triageFailed"
                   aria-busy={busy === r.chatId ? true : undefined}
                 >
-                  <header className="att-card-head">
-                    <span className="att-card-title">{r.title || 'Untitled'}</span>
-                    <span className="att-card-kind">
-                      <IconFlag size={11} />
-                      Idle check failed
-                    </span>
-                  </header>
-                  <div className="att-card-project">{r.project}</div>
-                  <p className="att-card-reason">The idle check could not finish for this chat. Retry it, or open the chat to see where it stands.</p>
+                  <div className="att-card-text">
+                    <header className="att-card-head">
+                      <span className="att-card-title">{r.title || 'Untitled'}</span>
+                      <span className="att-card-kind">
+                        <IconFlag size={11} />
+                        Idle check failed
+                      </span>
+                    </header>
+                    <p className="att-card-reason">The idle check could not finish for this chat. Retry it, or open the chat to see where it stands.</p>
+                    <div className="att-card-project">{r.project}</div>
+                  </div>
                   <div className="att-card-actions">
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        onOpen(r.chatId);
-                        onClose();
-                      }}
-                    >
-                      <IconExternalLink size={13} />
-                      Open
-                    </Button>
                     {ops.triageRetry && (
-                      <Button variant="ghost" disabled={busy === r.chatId} data-testid="triage-retry" onClick={() => void act(r.chatId, () => ops.triageRetry!(r.chatId))}>
+                      <Button variant="secondary" disabled={busy === r.chatId} data-testid="triage-retry" onClick={() => void act(r.chatId, () => ops.triageRetry!(r.chatId))}>
                         <IconClock size={13} />
                         Retry
                       </Button>
                     )}
+                    {openButton(r.chatId)}
                   </div>
                 </article>
               ))}
               {remote.map((r) => (
                 <article key={`remote:${r.chatId}`} className="att-card" data-testid="attention-card" data-chat-id={r.chatId} data-group="remote">
-                  <header className="att-card-head">
-                    <span className="att-card-title">{r.title}</span>
-                    <span className="att-card-kind">
-                      <IconFlag size={11} filled />
-                      {r.why}
-                    </span>
-                  </header>
-                  <div className="att-card-project">{remoteName ? `On ${remoteName}` : 'On another computer'}</div>
-                  <div className="att-card-actions">
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        onOpen(r.chatId);
-                        onClose();
-                      }}
-                    >
-                      <IconExternalLink size={13} />
-                      Open
-                    </Button>
+                  <div className="att-card-text">
+                    <header className="att-card-head">
+                      <span className="att-card-title">{r.title}</span>
+                      <span className="att-card-kind">
+                        <IconFlag size={11} filled />
+                        {r.why}
+                      </span>
+                    </header>
+                    <div className="att-card-project">{remoteName ? `On ${remoteName}` : 'On another computer'}</div>
                   </div>
+                  <div className="att-card-actions">{openButton(r.chatId)}</div>
                 </article>
               ))}
             </div>
@@ -358,7 +356,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
               const parts = reviewParts(r);
               const why = whyFor === r.id;
               return (
-                <div key={r.id} className="att-decided-row" data-testid="gate-decided-row" data-ask-id={r.id} aria-busy={askBusy === r.id ? true : undefined}>
+                <div key={r.id} className="att-decided-row" data-testid="gate-decided-row" data-ask-id={r.id} data-open={why ? 'true' : undefined} aria-busy={askBusy === r.id ? true : undefined}>
                   <div className="att-decided-text">
                     <span className="att-decided-title" title={parts.question}>{parts.question}</span>
                     <span className="att-decided-answer" title={parts.answer}>{parts.answer}</span>

@@ -243,7 +243,8 @@ function localRow(m: LocalModelInfo, unloaded = false): ModelRow {
     id: m.id,
     title: m.name,
     name: m.name,
-    detail: localStatus(m),
+    // Unloaded on purpose, so not the word for a fault.
+    detail: unloaded && !m.reachable ? 'unloaded' : localStatus(m),
     // An older host on another PC sends no line: say the one fact that holds for every local model.
     bestFor: m.bestFor || 'Runs on this PC',
     ready: m.reachable && m.loaded === true,

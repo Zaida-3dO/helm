@@ -555,7 +555,8 @@ export function NudgeLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }
       <div className={`nudge-line${open ? ' open' : ''}`} data-testid="note-card" data-variant="nudge-line" data-kind="app" data-count={rows.length}>
         <button type="button" className="nudge-line-head" data-testid="note-card-toggle" onClick={toggle} aria-expanded={open} title={open ? 'Hide the full message' : 'Show the full message'}>
           <Glyph name="chevron" size={11} className="nudge-line-chevron" />
-          <span className="nudge-line-text">Helm: {nudgeText(newest)}</span>
+          {/* The question it stands in for is left for the full message. */}
+          <span className="nudge-line-text">Helm: {nudgeText(newest).replace(/\s*\(You were about to ask:[\s\S]*$/, '')}</span>
           {rows.length > 1 && (
             <span className="nudge-line-count" title={`Helm sent ${rows.length} of these in a row`}>
               ×{rows.length}

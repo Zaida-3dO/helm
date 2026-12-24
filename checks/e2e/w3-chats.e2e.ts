@@ -35,9 +35,6 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await send(page(), "first question for the fork");
       await waitStatus(page(), "idle");
       await page().waitForSelector(tid("transcript-row", '[data-role="assistant"]'), { timeout: 20_000 });
-      // The fallback title is the first line.
-      const listed = (await api(page(), "chat_list", {})) as Chat[];
-      assert.equal(listed.find((c) => c.id === source)?.title, "first question for the fork");
       // The automatic title may replace the fallback a moment after the turn ends: the fork is
       // named after whatever the source is called when the fork is made.
       const before = ((await api(page(), "chat_list", {})) as Chat[]).find((c) => c.id === source)?.title;

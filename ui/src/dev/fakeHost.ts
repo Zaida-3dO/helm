@@ -142,6 +142,10 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false },
   ];
   const fakeQueueList = () => ({
+    active: [
+      { chatId: 'dev-working-chat', title: 'A working chat', serverId: 'strata', since: Date.now() - 90_000 },
+      { chatId: 'dev-working-chat-2', title: 'Another working chat with a much longer title than the first', serverId: null, since: Date.now() - 30_000 },
+    ],
     entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000 })),
     servers: [{ serverId: 'strata', working: 3, queued: fakeHolds.filter((h) => h.serverId === 'strata').length }],
     claudeQueued: fakeHolds.filter((h) => h.reason === 'claude_capacity').length,
@@ -1276,12 +1280,14 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       models: [
         // Claude Code's own default is listed as the CLI lists it; the picker shows no row for it.
         { id: 'default', name: 'Default', description: 'The model Claude Code picks by default', bestFor: 'Claude Code picks the model', resolvesTo: 'claude-sonnet-5' },
+        { id: 'claude-opus-5-6', name: 'Opus 5.6', description: 'Newest', bestFor: 'Best for complex, careful work', resolvesTo: '' },
         { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for complex, careful work', resolvesTo: '' },
         // The version before keeps a row of its own for a while after a newer one appears.
         { id: 'claude-opus-5-4', name: 'Opus 5.4', description: 'The version before', bestFor: 'The version before', resolvesTo: '' },
         { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Long-form writing', bestFor: 'Best for the hardest problems', resolvesTo: '' },
         { id: 'claude-sonnet-5', name: 'Sonnet 5.5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
-        { id: 'claude-haiku-5', name: 'Haiku 4.5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
+        { id: 'claude-haiku-5-5', name: 'Haiku 5.5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
+        { id: 'claude-haiku-4-5', name: 'Haiku 4.5', description: 'The version before', bestFor: 'The version before', resolvesTo: '' },
       ],
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
       defaultEffort: 'xhigh',

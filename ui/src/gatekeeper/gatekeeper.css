@@ -194,6 +194,17 @@
   color: var(--secondary);
 }
 
+/* "Why" opens the whole question and answer too, not only the reason. */
+.att-decided-row[data-open] .att-decided-title {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.att-decided-row[data-open] .att-decided-answer {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .att-decided-meta {
   display: flex;
   align-items: center;

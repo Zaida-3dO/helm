@@ -377,6 +377,10 @@
 .model-star.on {
   opacity: 1;
 }
+/* A row that slid under a pointer resting on a heading takes no click yet, so offers no star. */
+.ui-picker-pop[data-held] .ui-picker-option:not(.active) .model-star:not(.on) {
+  opacity: 0;
+}
 .model-star:hover:not(.on) {
   background: var(--hover);
   color: var(--text);

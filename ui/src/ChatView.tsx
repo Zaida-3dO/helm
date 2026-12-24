@@ -206,6 +206,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
       store.setKeep(chatId, 'oldest');
       store.page(page, 'replace');
+      // The jump is an effect on the target, so clear it first: the same link clicked again jumps again.
+      flushSync(() => setJumpTo(null));
       setJumpTo(rowId);
     },
     [ops, store, chatId],

@@ -224,7 +224,7 @@ export type ClaudeUpdateRowState = 'checking' | 'unavailable' | 'updating' | 'wa
 /** What the update row says as of `now`: its line, one more when something is worth knowing, and
  * the button's words. */
 export function claudeUpdateRow(s: ClaudeUpdateStatus | null, now: number): { state: ClaudeUpdateRowState; line: string; extra: string; button: string } {
-  const button = s?.doing === 'waiting' ? 'Cancel' : 'Update now';
+  const button = s?.doing === 'waiting' ? 'Cancel' : s?.doing === 'updating' ? 'Updating…' : 'Update now';
   if (!s) return { state: 'checking', line: 'Checking…', extra: '', button };
   if (s.unavailable) return { state: 'unavailable', line: s.unavailable, extra: '', button };
   const days = s.okAt === null ? 0 : Math.floor((now - s.okAt) / DAY_MS);
@@ -233,7 +233,7 @@ export function claudeUpdateRow(s: ClaudeUpdateStatus | null, now: number): { st
     : days >= UPDATE_OLD_DAYS
       ? `The last check that worked was ${days} days ago, so Claude Code may be old.`
       : '';
-  if (s.doing === 'updating') return { state: 'updating', line: 'Updating now. A chat that starts in the meantime waits for it, at most about two minutes.', extra, button };
+  if (s.doing === 'updating') return { state: 'updating', line: 'Updating now. A chat that starts in the meantime waits for it, at most a few minutes.', extra, button };
   if (s.doing === 'waiting') {
     const n = s.waitingFor;
     const line = n > 0 ? `Waits for ${n} working ${n === 1 ? 'chat' : 'chats'}, then updates.` : 'Waits for a start of Claude Code to finish, then updates.';
@@ -243,8 +243,12 @@ export function claudeUpdateRow(s: ClaudeUpdateStatus | null, now: number): { st
   switch (s.outcome) {
     case 'updated':
       return { state: 'ok', line: s.from ? `Updated from ${s.from} to ${s.to} on ${when}.` : `Updated to ${s.to} on ${when}.`, extra, button };
-    case 'current':
-      return { state: 'ok', line: `${s.to} is the newest version. Checked ${when}.`, extra, button };
+    case 'current': {
+      // Off, or long without a check that worked: what was newest then, not a claim about now.
+      const on = s.checkedAt === null ? '' : new Date(s.checkedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+      const line = !s.enabled || days >= UPDATE_OLD_DAYS ? `${s.to} was the newest version on ${on}.` : `${s.to} is the newest version. Checked ${when}.`;
+      return { state: 'ok', line, extra, button };
+    }
     case 'failed':
       return { state: 'failed', line: `The update on ${when} failed: ${(s.message ?? 'no reason given').replace(/\.$/, '')}.`, extra, button };
     default:

@@ -102,10 +102,10 @@ test('the update row says what is happening, how the last check went, and when C
     [{ doing: 'waiting', waitingFor: 1 }, 'waiting', /^Waits for 1 working chat, /, /^$/, 'Cancel'],
     [{ doing: 'waiting', waitingFor: 3 }, 'waiting', /^Waits for 3 working chats, /, /^$/, 'Cancel'],
     [{ doing: 'waiting' }, 'waiting', /^Waits for a start of Claude Code/, /^$/, 'Cancel'],
-    [{ doing: 'updating' }, 'updating', /^Updating now/, /^$/, 'Update now'],
+    [{ doing: 'updating' }, 'updating', /^Updating now/, /^$/, 'Updating…'],
     [{ okAt: now - 7 * day + 1 }, 'ok', /./, /^$/, 'Update now'],
-    [{ okAt: now - 7 * day }, 'ok', /./, /7 days ago/, 'Update now'],
-    [{ enabled: false, okAt: now - 9 * day }, 'ok', /./, /^Off: /, 'Update now'],
+    [{ okAt: now - 7 * day }, 'ok', /^2\.1\.9 was the newest version on 23 Dec\.$/, /7 days ago/, 'Update now'],
+    [{ enabled: false, okAt: now - 9 * day }, 'ok', /was the newest version on/, /^Off: /, 'Update now'],
     [{ unavailable: 'It is elsewhere.', enabled: false }, 'unavailable', /^It is elsewhere\.$/, /^$/, 'Update now'],
   ] as [Partial<ClaudeUpdateStatus>, string, RegExp, RegExp, string][]) {
     const row = claudeUpdateRow({ ...base, ...change }, now);

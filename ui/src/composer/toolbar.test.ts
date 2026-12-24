@@ -5,7 +5,7 @@ import { afterTurn, newPick, permissionTooltip, pickedMode, setPickedMode, shown
 import { sendLabel } from './keymap.ts';
 import { prettyLocalModelId, prettyModelName } from '../state/localModel.ts';
 import { ensureLabels, invalidateLocalLabels, modelDisplayName, primeLocalLabels } from '../state/modelNames.ts';
-import { foldBand, holdHeading } from '../ui/pickerHold.ts';
+import { foldBand, holdHeading, restsOn } from '../ui/pickerHold.ts';
 import type { Api } from '../api/client.ts';
 import type { ModelCatalogue } from '../api/types.ts';
 
@@ -120,7 +120,7 @@ test('local models: their own group, one short status each, greyed only when the
   );
   assert.match(open[6]!.hint ?? '', /Ollama \(office\) did not answer/);
   // While local models are unloaded the greyed row points at the padlock instead of a server fault.
-  assert.deepEqual(modelRows(localCat, 'opus', { unloaded: true }).filter((r) => r.hint).map((r) => [r.id, r.hint]), [['local/office/big:30b', UNLOADED_HINT]]);
+  assert.deepEqual(modelRows(localCat, 'opus', { unloaded: true }).filter((r) => r.hint).map((r) => [r.id, r.detail, r.hint]), [['local/office/big:30b', 'unloaded', UNLOADED_HINT]]);
   assert.equal(open[4]!.hint, undefined, 'a Strata that can be started needs no warning tooltip');
   assert.equal(modelRows(cat, 'opus').some((r) => r.group), false);
   assert.deepEqual(filterRows(open, 'strata').map((r) => r.id), ['local/strata/qwen-flash', 'local/strata/qwen-coder', 'local/strata/down:14b']);
@@ -442,6 +442,17 @@ test('the picker is as tall as its rows, and the clicked heading stays put as fa
   assert.deepEqual(foldBand({ ...button, top: 100 }, 500, 1000), { above: false, lo: 134, hi: 992 });
   assert.equal(foldBand({ ...button, top: 400 }, 800, 1000).above, false, 'fits neither side: the roomier one');
   assert.equal(foldBand({ ...button, top: 600 }, 800, 1000).above, true);
+
+  // A second click belongs to the heading anywhere on the box it filled, not only on the first spot.
+  const heading = { left: 100, top: 780, width: 360, height: 28 };
+  const click = { x: 140, y: 807 };
+  for (const [name, at, want] of [
+    ['the same spot', click, true],
+    ['drifted along the row', { x: 190, y: 795 }, true],
+    ['just past the edge it was clicked on', { x: 140, y: 810 }, true],
+    ['on the row below', { x: 140, y: 815 }, false],
+    ['off the side', { x: 80, y: 795 }, false],
+  ] as const) assert.equal(restsOn(heading, click, at), want, name);
 
   const up = { above: true, lo: 8, hi: 896 };
   const down = { above: false, lo: 134, hi: 992 };

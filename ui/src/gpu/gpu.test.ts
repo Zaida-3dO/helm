@@ -16,7 +16,7 @@ test('the padlock: when it shows, what it says and whether it can turn models ba
     ['the card is free', lock(), null],
     ['models coming back on', lock({ working: true }), null],
     ['unloaded by the user', lock({ state: 'manual', since: at(21, 4) }), { lines: off, canTurnOn: true }],
-    ['held by a game', lock({ state: 'game', game: 'game.exe', since: at(21, 4) }), { lines: ['Local models are unloaded while game.exe runs.', 'They come back 5 minutes after it closes, or turn them back on here.'], canTurnOn: true }],
+    ['held by a game', lock({ state: 'game', game: 'game.exe', since: at(21, 4) }), { lines: ['Local models are unloaded while game.exe runs.', 'They come back 5 minutes after it closes.'], canTurnOn: true }],
     ['a chat is using the card', lock({ ...hold, holdBy: 'Compare two models' }), { lines: ['Benchmark running.', 'Held by “Compare two models” until 22:15.'], canTurnOn: false }],
     ['a note the user set', lock(hold), { lines: ['Benchmark running.', 'Held until 22:15.'], canTurnOn: false }],
     ['a note that has run out', lock({ ...hold, holdUntil: now }), null],
@@ -24,7 +24,7 @@ test('the padlock: when it shows, what it says and whether it can turn models ba
   ] as const) assert.deepEqual(padlock(view, now), want, name);
   assert.equal(clockTime(new Date(2026, 0, 2, 7, 5).getTime()), '07:05');
   assert.equal(lockSentence(lock({ state: 'game' })), 'Local models are unloaded while a game runs');
-  assert.equal(comeBackSentence({ state: 'game', liftMinutes: 5 }), 'They come back 5 minutes after it closes, or turn them back on here.');
+  assert.equal(comeBackSentence({ state: 'game', liftMinutes: 5 }), 'They come back 5 minutes after it closes.');
   assert.match(comeBackSentence({ state: 'game', liftMinutes: 1 }), /1 minute after/);
   assert.match(comeBackSentence({ state: 'manual', liftMinutes: 5 }), /until you turn them back on/);
   // The confirm names the restart task only when one is set.

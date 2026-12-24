@@ -1459,9 +1459,11 @@ function ChatRow({
         <StatusGlyph kind={status} wheel={r.status === 'stopping' ? 'stopping' : undefined} />
       </span>
     );
+  // A flagged row keeps the status place when it has no status, so the flags stand in one column.
+  if (flagged && !status) rightMarks.status = <span className="sb-space" />;
   rightMarks.age = <span className="sb-age">{age(r.updatedAt, now)}</span>;
   const tOrder = titleCluster({ muted: r.muted, shared: sharedBy !== null, children: item.children, expanded: item.expanded });
-  const order = rightCluster({ chip: chip !== null, queue: queued !== null, flag: flagged, status: status !== null });
+  const order = rightCluster({ chip: chip !== null, queue: queued !== null, flag: flagged, status: status !== null || flagged });
   const wrap = useRef<HTMLDivElement>(null);
   return (
     <div
@@ -1541,7 +1543,7 @@ function ChatRow({
           {r.archived ? <IconRestore /> : <IconArchive />}
         </button>
         {flagged && <span className="sb-space" data-kind="flagged" />}
-        {status && <span className="sb-space" data-kind={status} />}
+        {(status || flagged) && <span className="sb-space" data-kind={status ?? undefined} />}
         <button
           type="button"
           className="sb-act"

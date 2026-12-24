@@ -21,7 +21,7 @@ export function lockSentence(v: LockView): string {
 export function comeBackSentence(v: Pick<LockView, 'state' | 'liftMinutes'>): string {
   if (v.state === 'game') {
     const n = v.liftMinutes;
-    return `They come back ${n} minute${n === 1 ? '' : 's'} after it closes, or turn them back on here.`;
+    return `They come back ${n} minute${n === 1 ? '' : 's'} after it closes.`;
   }
   return 'They stay off until you turn them back on.';
 }

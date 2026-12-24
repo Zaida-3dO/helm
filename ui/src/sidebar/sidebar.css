@@ -767,6 +767,13 @@
   width: 13px;
 }
 
+/* Beside a flag the status place is one width whatever it holds (the star's, the widest), so the
+   flags stand in one column down the list and the archive button does not move from row to row. */
+.sb-right .sb-mark[data-kind='flagged'] + :is(.sb-mark, .sb-space),
+.sb-row-actions .sb-space[data-kind='flagged'] + .sb-space {
+  width: 26px;
+}
+
 /* The flag's three shades: a chat waiting on an answer, the idle check's quiet hunch, and what
    rides up from the chats under a collapsed parent. */
 .sb-mark[data-kind='flagged'] {
@@ -776,6 +783,18 @@
   color: var(--att-triage, var(--sb-secondary));
 }
 .sb-mark[data-kind='flagged'][data-flag-kind='under'] {
+  color: var(--att-triage, var(--sb-secondary));
+}
+
+/* In dark themes the two tokens' brightness is the other way round: the flag that waits on you takes
+   the brighter one. On the selected row's lighter fill every flag does, to stay readable. */
+:root[data-theme='dark'] .sb-mark[data-kind='flagged'] {
+  color: var(--att-triage, var(--sb-secondary));
+}
+:root[data-theme='dark'] .sb-mark[data-kind='flagged']:is([data-flag-kind='quiet'], [data-flag-kind='under']) {
+  color: var(--warning-text, var(--sb-secondary));
+}
+:root[data-theme='dark'] .sb-chat-wrap[data-selected='true'] .sb-mark[data-kind='flagged'] {
   color: var(--att-triage, var(--sb-secondary));
 }
 
@@ -1016,7 +1035,13 @@
   color: var(--warning-text, var(--sb-secondary));
 }
 
-/* A narrow or deeply nested row keeps its title: the phrase goes first. */
+/* A narrow or deeply nested row keeps its title: the phrase takes less, then goes. */
+@container (max-width: 340px) {
+  .sb-chip {
+    max-width: clamp(44px, 20cqw, 140px);
+  }
+}
+
 @container (max-width: 270px) {
   .sb-chip {
     display: none;

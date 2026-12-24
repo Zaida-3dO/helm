@@ -21,6 +21,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpRight,
+  ArrowUpToLine,
   Bookmark,
   Check,
   ChevronDown,
@@ -127,6 +128,7 @@ export const IconCheck = kitIcon(Check, 'check');
 export const IconPlus = kitIcon(Plus, 'plus');
 export const IconChevronDown = kitIcon(ChevronDown, 'chevron-down');
 export const IconChevronUp = kitIcon(ChevronUp, 'chevron-up');
+export const IconToTop = kitIcon(ArrowUpToLine, 'arrow-up-to-line');
 export const IconChevronLeft = kitIcon(ChevronLeft, 'chevron-left');
 export const IconChevronRight = kitIcon(ChevronRight, 'chevron-right');
 /** "More" (more-horizontal): the chat menu and every row's overflow. */
