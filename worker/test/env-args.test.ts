@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { appendText, buildClaudeArgs, disallowedTools } from "../src/drivers/claude/args.ts";
 import { agentsArg, agentsMode, appendMode, cliVersion, parseCliVersion } from "../src/drivers/claude/cliversion.ts";
 import { appendFileFor } from "../src/drivers/claude/driver.ts";
-import { decideGate, decideStop, gateHook, startupWanted, stopHook } from "../src/drivers/claude/gates.ts";
+import { decideGate, decideStop, gateHook, imageReadRefusal, startupWanted, stopHook } from "../src/drivers/claude/gates.ts";
 import { cronTiming, NATIVE_SCHEDULE_TOOLS, scheduleRedirect } from "../src/drivers/claude/schedulecalls.ts";
 import { assertLoopbackHttp, buildClaudeEnv, contextRefusalNote, localExtraBody, STRIPPED_UNLESS_API_KEY_MODE, takeClaudeToken, takeLocalKey } from "../src/drivers/claude/env.ts";
 
@@ -107,6 +107,14 @@ test("a local launch: loopback http only, every model slot local, the effort as 
   assert.equal(buildClaudeEnv({}, { local, effort: "low" }).ANTHROPIC_AUTH_TOKEN, "local", "a keyless server still gets a token of its own");
   assert.throws(() => buildClaudeEnv({}, { local: { ...local, baseUrl: "http://example.com" } }));
   assert.throws(() => buildClaudeEnv({}, { local: { ...local, model: " " } }));
+  // A model that cannot view pictures has a Read of a picture file refused, naming the file; any
+  // other Read goes through.
+  for (const [file, refused] of [["C:\\work\\shot.PNG", true], ["/tmp/a.jpeg", true], ["b.webp", true], ["notes.md", false], ["png", false], ["", false]] as const) {
+    const r = imageReadRefusal({ file_path: file });
+    assert.equal(r !== null, refused, file);
+    if (r) assert.ok(r.startsWith(file) && r.includes("cannot view pictures"), r);
+  }
+  assert.equal(imageReadRefusal({}), null);
   // Without a local launch nothing of this applies.
   assert.equal("MAX_THINKING_TOKENS" in buildClaudeEnv({ HELM_LOCAL_MODEL_KEY: "k" }, {}), false);
   assert.equal("HELM_LOCAL_MODEL_KEY" in buildClaudeEnv({ HELM_LOCAL_MODEL_KEY: "k" }, { local, localKey: "k" }), false, "the hand-over name never reaches claude");

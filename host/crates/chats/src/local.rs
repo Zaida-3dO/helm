@@ -132,6 +132,10 @@ pub struct LocalServer {
     pub max_output_tokens: Option<u64>,
     /// Native Claude Code MCP servers off (lean tools, the default).
     pub lean: bool,
+    /// Whether the model can look at pictures, as [`LocalModels::sees_pictures`] answers. With
+    /// `Some(false)` the worker refuses a Read of a picture file, which would hand the model an
+    /// image it cannot take and fail every request after it.
+    pub vision: Option<bool>,
 }
 
 impl std::fmt::Debug for LocalServer {
@@ -142,6 +146,7 @@ impl std::fmt::Debug for LocalServer {
             .field("context_tokens", &self.context_tokens)
             .field("max_output_tokens", &self.max_output_tokens)
             .field("lean", &self.lean)
+            .field("vision", &self.vision)
             .finish()
     }
 }
@@ -241,6 +246,26 @@ pub trait LocalModels: Send + Sync {
     fn sees_pictures(&self, _server_id: &str, _model: &str) -> Option<bool> {
         None
     }
+
+    /// The window a worker for `model` would be launched with now, from what is already known: the
+    /// same lookup [`Self::server`] makes, without the key. A running worker launched with another
+    /// window is started again before its next turn. `None` when nobody can tell. Quick: no
+    /// server is asked and no secret is read, so the chat's own task may call it.
+    fn window(&self, _server_id: &str, _model: &str) -> Option<u64> {
+        None
+    }
+
+    /// Blocking. The largest context a chat may carry into `model`: the figure the user set for
+    /// it, else the larger of its training maximum and the window its server runs with. A server
+    /// whose last check is more than a minute old is asked again first (that server only; it is
+    /// never started for this). `None` when nothing is known, and then no size rule applies.
+    fn ceiling(&self, _server_id: &str, _model: &str) -> Option<u64> {
+        None
+    }
+
+    /// Blocking. Ask one server what it has now (its models, which is loaded, their windows) and
+    /// remember it, as a refresh of the catalogue does for every server. Never starts a server.
+    fn refresh_server(&self, _server_id: &str) {}
 
     /// The servers that are set up but switched off, for the picker's "is off" rows.
     fn off_servers(&self) -> Vec<crate::types::OffServer> {

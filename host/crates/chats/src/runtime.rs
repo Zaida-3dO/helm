@@ -366,6 +366,7 @@ pub(crate) fn apply_local_launch(
         context_tokens: server.context_tokens,
         max_output_tokens: server.max_output_tokens,
         thinking_tokens: l.thinking_tokens,
+        vision: server.vision,
     });
     env.set(helm_workers::launch::LOCAL_KEY_ENV, server.key.clone());
     Ok(())

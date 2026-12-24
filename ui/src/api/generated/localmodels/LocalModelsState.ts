@@ -62,6 +62,11 @@ scriptMax: number,
  */
 comfortRange: Range, 
 /**
+ * The range of a model's "largest context" (tokens): clearing one goes back to what its
+ * server says.
+ */
+ceilingRange: Range, 
+/**
  * The scheduled task that restarts a model server, paused while local models are unloaded.
  */
 restartTask?: string, 

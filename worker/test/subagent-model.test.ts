@@ -91,6 +91,11 @@ test("the hook rides on a local chat only", async () => {
     assert.ok(local.includes("helm-subagent-model") && local.includes("Agent|Task"), "a local chat registers it on Agent and Task");
     const claude = await run({});
     assert.ok(!claude.includes("helm-subagent-model"), "a Claude chat does not");
+    // The picture Read refusal rides only on a local model known to be unable to view pictures.
+    assert.ok(!local.includes("helm-image-read"), "not when nobody can tell");
+    const blind = await run({ local: { baseUrl: "http://127.0.0.1:9", model: "m", vision: false } });
+    assert.ok(blind.includes("helm-image-read"), "a model that cannot view pictures registers it");
+    assert.ok(!(await run({ local: { baseUrl: "http://127.0.0.1:9", model: "m", vision: true } })).includes("helm-image-read"));
     // And the reply it sends back: a local chat's Agent call asking for opus comes back denied.
     const s = startWithFixture("subagent-model", { claude: { local: { baseUrl: "http://127.0.0.1:9", model: "m" } }, launch: { hostTools: [], chatToolsDirectory: dir } });
     try {

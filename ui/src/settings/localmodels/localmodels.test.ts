@@ -114,14 +114,16 @@ test('the pane\'s flow against the dev host: opening asks no server, only Check 
   const fitted = await ops.saveSettings({
     comfort: { 'local/strata/qwen3.8-coder-iq3_s': 16000 },
     stepUp: { 'local/strata/qwen3.8-coder-iq3_s': 'local/strata/qwen3.8-flash-next-iq3_s' },
+    ceilings: { 'local/strata/qwen3.8-coder-iq3_s': 1048576 },
   });
   const coder = (st: typeof fitted) => st.modelNames.find((m) => m.id === 'local/strata/qwen3.8-coder-iq3_s');
-  assert.deepEqual([coder(fitted)?.comfortTokens, coder(fitted)?.stepUp], [16000, 'local/strata/qwen3.8-flash-next-iq3_s']);
+  assert.deepEqual([coder(fitted)?.comfortTokens, coder(fitted)?.stepUp, coder(fitted)?.ceilingTokens], [16000, 'local/strata/qwen3.8-flash-next-iq3_s', 1048576]);
   await assert.rejects(ops.saveSettings({ comfort: { 'local/strata/qwen3.8-coder-iq3_s': 99 } }), /works well up to must be between/);
+  await assert.rejects(ops.saveSettings({ ceilings: { 'local/strata/qwen3.8-coder-iq3_s': 512 } }), /largest context/);
   await assert.rejects(ops.saveSettings({ stepUp: { 'local/strata/qwen3.8-coder-iq3_s': 'gpt-4o' } }), /local model id/);
   await assert.rejects(ops.saveSettings({ stepUp: { 'local/strata/qwen3.8-coder-iq3_s': 'local/strata/qwen3.8-coder-iq3_s' } }), /itself/);
-  const fitOff = await ops.saveSettings({ comfort: { 'local/strata/qwen3.8-coder-iq3_s': 0 }, stepUp: { 'local/strata/qwen3.8-coder-iq3_s': '' } });
-  assert.deepEqual([coder(fitOff)?.comfortTokens, coder(fitOff)?.stepUp], [undefined, undefined]);
+  const fitOff = await ops.saveSettings({ comfort: { 'local/strata/qwen3.8-coder-iq3_s': 0 }, stepUp: { 'local/strata/qwen3.8-coder-iq3_s': '' }, ceilings: { 'local/strata/qwen3.8-coder-iq3_s': 0 } });
+  assert.deepEqual([coder(fitOff)?.comfortTokens, coder(fitOff)?.stepUp, coder(fitOff)?.ceilingTokens], [undefined, undefined, undefined]);
   assert.equal((await ops.test('strata')).ok, true);
   assert.equal(events.every((e) => (e as { kind: string }).kind === 'local_models'), true);
 });

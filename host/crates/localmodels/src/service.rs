@@ -165,12 +165,21 @@ struct SeenServer {
     reachable: bool,
     note: Option<String>,
     models: Vec<SeenModel>,
+    /// When the server last answered a check (a refresh, or the check before a turn), in ms since
+    /// the epoch. What it said about loaded models is only believed while this is recent; a cache
+    /// written before this was kept has none, and its loaded models count as unknown.
+    #[serde(default)]
+    checked_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct SeenModel {
     model: String,
     context_tokens: Option<u64>,
+    /// The longest context the model was trained for, when its server says (llama.cpp's
+    /// `n_ctx_train`, Ollama's own window for the model).
+    #[serde(default)]
+    train_max: Option<u64>,
     size_bytes: Option<u64>,
     loaded: Option<bool>,
     /// False when the server says the model cannot chat (it only makes embeddings). A cache
@@ -212,13 +221,45 @@ fn seen_model(
 
 /// Whether a chat on `model` can send it pictures, from what the server's last-seen list says
 /// (see [`Service::pictures`]).
-fn picture_answer(kind: LocalServerKind, models: &[SeenModel], model: &str) -> Option<bool> {
+/// A llama.cpp server that has not said counts as able only when its launch words load a vision
+/// projector (`projector`), until it says otherwise.
+fn picture_answer(
+    kind: LocalServerKind,
+    models: &[SeenModel],
+    model: &str,
+    projector: bool,
+) -> Option<bool> {
     let said = seen_model(kind, models, model, true).and_then(|at| models[at].vision);
     match (said, kind) {
         (Some(v), _) => Some(v),
-        (None, LocalServerKind::Llamacpp) => Some(false),
+        (None, LocalServerKind::Llamacpp) => Some(projector),
         (None, _) => None,
     }
+}
+
+/// How long what a server said about its loaded models is believed: the picker asks again when
+/// it is opened, and a turn's check refreshes it.
+const LOADED_FRESH_MS: i64 = 120_000;
+
+/// How old a server's last check may be before a model switch asks it again for the target's
+/// limits.
+const LIMITS_FRESH_MS: i64 = 60_000;
+
+/// The largest context a chat may carry into `model`: the user's own figure, else the larger of
+/// the training maximum and the window the server runs with, else unknown.
+fn ceiling_of(set: Option<u64>, train_max: Option<u64>, window: Option<u64>) -> Option<u64> {
+    set.or(match (train_max, window) {
+        (Some(t), Some(w)) => Some(t.max(w)),
+        (t, w) => t.or(w),
+    })
+}
+
+/// What the check before a turn learned about its model. `None` leaves a value as it was.
+#[derive(Clone, Copy, Debug, Default)]
+struct TurnSaid {
+    vision: Option<bool>,
+    window: Option<u64>,
+    train_max: Option<u64>,
 }
 
 /// How long the service waits for memory to come free after an unload, and how often it looks;
@@ -568,6 +609,7 @@ impl LocalService {
                         alias: s.aliases.get(&id).cloned(),
                         comfort_tokens: s.comfort.get(&id).copied(),
                         step_up: s.step_up.get(&id).cloned(),
+                        ceiling_tokens: s.ceilings.get(&id).copied(),
                         id,
                         model,
                         server,
@@ -585,6 +627,12 @@ impl LocalService {
             comfort_range: range(
                 settings::MIN_COMFORT as u32,
                 settings::MAX_COMFORT as u32,
+                0,
+            ),
+            // The same for a largest context: 0 marks "go by what the server says".
+            ceiling_range: range(
+                settings::MIN_CEILING as u32,
+                settings::MAX_CEILING as u32,
                 0,
             ),
             restart_task: s.restart_task.clone(),
@@ -663,11 +711,27 @@ impl LocalService {
     }
 
     /// Remember what a server just said about pictures for one of its models, for the next
-    /// message sent to it. Only a model already on the last-seen list is updated (a turn never
-    /// adds a catalogue entry), and nothing is written when the answer is not new. `None` means
-    /// the server said nothing, which changes nothing.
+    /// message sent to it. See [`Self::note_turn`].
     fn note_vision(&self, server_id: &str, model: &str, vision: Option<bool>) {
-        let Some(said) = vision else { return };
+        self.note_turn(
+            server_id,
+            model,
+            TurnSaid {
+                vision,
+                ..TurnSaid::default()
+            },
+        );
+    }
+
+    /// Remember what a server just said about one of its models (pictures, its window, its
+    /// training maximum), for the next message sent to it and the next launch of its worker.
+    /// Only a model already on the last-seen list is updated (a turn never adds a catalogue
+    /// entry), and nothing is written when nothing is new. A `None` means the server said
+    /// nothing, which changes nothing.
+    fn note_turn(&self, server_id: &str, model: &str, said: TurnSaid) {
+        if said.vision.is_none() && said.window.is_none() && said.train_max.is_none() {
+            return;
+        }
         let Some(kind) = self
             .settings()
             .servers
@@ -688,16 +752,68 @@ impl LocalService {
             return;
         };
         let m = &mut list.models[at];
-        if m.vision != Some(said) {
-            m.vision = Some(said);
+        let before = (m.vision, m.context_tokens, m.train_max);
+        m.vision = said.vision.or(m.vision);
+        m.context_tokens = said.window.or(m.context_tokens);
+        m.train_max = said.train_max.or(m.train_max);
+        if (m.vision, m.context_tokens, m.train_max) != before {
             self.write_cache(seen);
         }
     }
 
+    /// The models of `server_id` no longer loaded: all of them (`model` is `None`, the server
+    /// was stopped or emptied), or the one named (an Ollama name, its variants counted as it).
+    /// Written at once, so the picker never shows a model loaded that was just unloaded.
+    fn mark_unloaded(&self, server_id: &str, model: Option<&str>) {
+        self.seen();
+        let mut g = lock(&self.seen);
+        let Some(seen) = g.as_mut() else { return };
+        let Some(list) = seen.servers.get_mut(server_id) else {
+            return;
+        };
+        let mut changed = false;
+        for m in list.models.iter_mut().filter(|m| {
+            model.is_none_or(|n| srv::norm(srv::variant_base(n)) == srv::norm(&m.model))
+        }) {
+            if m.loaded != Some(false) {
+                m.loaded = Some(false);
+                changed = true;
+            }
+        }
+        if changed {
+            self.write_cache(seen);
+        }
+    }
+
+    /// A turn's check found the server answering and the turn's model ready (or about to load
+    /// at the first request): the server counts as checked now, the model as loaded, and on a
+    /// server that holds one model at a time every other model as not loaded.
+    fn note_ready(&self, server: &Server, model: &str) {
+        self.seen();
+        let mut g = lock(&self.seen);
+        let Some(seen) = g.as_mut() else { return };
+        let Some(list) = seen.servers.get_mut(&server.id) else {
+            return;
+        };
+        list.reachable = true;
+        list.note = None;
+        list.checked_at = Some(helm_core::now_ms());
+        let at = seen_model(server.kind, &list.models, model, true);
+        let one_at_a_time = server.kind != LocalServerKind::Ollama;
+        for (i, m) in list.models.iter_mut().enumerate() {
+            if Some(i) == at {
+                m.loaded = Some(true);
+            } else if one_at_a_time {
+                m.loaded = Some(false);
+            }
+        }
+        self.write_cache(seen);
+    }
+
     /// Whether a chat on this model can send it pictures, from what its server last said: no
-    /// server is asked. A llama.cpp server that has not said it can counts as unable: its model is
-    /// often started without a vision projector, and a picture sent to one that has none fails every
-    /// request. Another kind of server that has said nothing is unknown, and a picture goes to it
+    /// server is asked. A llama.cpp server that has not said it can counts as unable, unless its
+    /// launch words load a vision projector: its model is often started without one, and a picture
+    /// sent to one that has none fails every request. Another kind of server that has said nothing is unknown, and a picture goes to it
     /// as it always did.
     fn pictures(&self, server_id: &str, model: &str) -> Option<bool> {
         let st = self.settings();
@@ -708,7 +824,71 @@ impl LocalService {
             .get(&s.id)
             .map(|l| l.models.as_slice())
             .unwrap_or_default();
-        picture_answer(s.kind, models, model)
+        picture_answer(s.kind, models, model, llama::loads_projector(s))
+    }
+
+    /// The window a worker for `model` on `s` is launched with, from what Helm already knows (no
+    /// server is asked): Ollama's from the variant's name or the setting, another server's from
+    /// its last-seen list (one llama.cpp process serves one model, whatever name the chat knows
+    /// it by).
+    fn cached_window(&self, st: &LocalSettings, s: &Server, model: &str) -> Option<u64> {
+        match s.kind {
+            LocalServerKind::Ollama => Some(u64::from(
+                srv::variant_context(model).unwrap_or(st.ollama_context),
+            )),
+            LocalServerKind::Strata | LocalServerKind::Llamacpp => {
+                let seen = self.seen();
+                let list = seen.servers.get(&s.id)?;
+                let at = seen_model(s.kind, &list.models, model, false)?;
+                list.models[at].context_tokens
+            }
+        }
+    }
+
+    /// The largest context a chat may carry into `model` on `server_id` (see [`ceiling_of`]).
+    /// The server is asked again first when its last check is over a minute old (that server
+    /// only, never started for it); with local models unloaded, what was last seen stands.
+    pub fn ceiling(&self, server_id: &str, model: &str) -> Option<u64> {
+        let st = self.settings();
+        let s = st.servers.iter().find(|s| s.id == server_id)?;
+        let set = st
+            .ceilings
+            .get(&helm_chats::local::id(server_id, model))
+            .copied();
+        if set.is_some() {
+            return set;
+        }
+        let stale = self
+            .seen()
+            .servers
+            .get(server_id)
+            .and_then(|l| l.checked_at)
+            .is_none_or(|t| helm_core::now_ms() - t > LIMITS_FRESH_MS);
+        if stale {
+            self.refresh_one(&st, s);
+        }
+        let seen = self.seen();
+        let entry = seen
+            .servers
+            .get(server_id)
+            .and_then(|l| seen_model(s.kind, &l.models, model, true).map(|at| &l.models[at]));
+        let window = entry
+            .and_then(|m| m.context_tokens)
+            .or_else(|| self.cached_window(&st, s, model));
+        ceiling_of(None, entry.and_then(|m| m.train_max), window)
+    }
+
+    /// Ask one server what it has now and remember it, as a refresh does for every server. It
+    /// never starts the server. Nothing is asked of a server that is switched off, or while
+    /// local models are unloaded.
+    pub fn refresh_one(&self, st: &LocalSettings, s: &Server) {
+        if !s.enabled || self.locked() {
+            return;
+        }
+        let prev = self.seen().servers.get(&s.id).cloned();
+        let r = self.fetch(st, s, prev, false);
+        self.remember(vec![(s.id.clone(), r)]);
+        self.emit();
     }
 
     // ---- connections ------------------------------------------------------------------------
@@ -890,6 +1070,8 @@ impl LocalService {
             if let Err(e) = self.db.write(|tx| launched::forget(tx, &s.id)) {
                 log::warn!("could not remove the process record of {}: {e}", s.name);
             }
+            // Its process held its model: nothing of it is loaded now.
+            self.mark_unloaded(&s.id, None);
         }
         Some(out)
     }
@@ -913,7 +1095,7 @@ impl LocalService {
                 .filter(|s| s.enabled)
                 .map(|s| {
                     let prev = before.servers.get(&s.id).cloned();
-                    (s.id.clone(), sc.spawn(|| self.fetch(&st, s, prev)))
+                    (s.id.clone(), sc.spawn(|| self.fetch(&st, s, prev, true)))
                 })
                 .collect();
             handles
@@ -926,9 +1108,31 @@ impl LocalService {
         self.rows(&st, &self.seen())
     }
 
-    fn fetch(&self, st: &LocalSettings, s: &Server, prev: Option<SeenServer>) -> SeenServer {
+    /// Ask one server what it has. With `may_start`, a Strata set to start when needed is started
+    /// to answer (a full refresh); without, a server that is down is reported down.
+    fn fetch(
+        &self,
+        st: &LocalSettings,
+        s: &Server,
+        prev: Option<SeenServer>,
+        may_start: bool,
+    ) -> SeenServer {
+        SeenServer {
+            checked_at: Some(helm_core::now_ms()),
+            ..self.ask(st, s, prev, may_start)
+        }
+    }
+
+    fn ask(
+        &self,
+        st: &LocalSettings,
+        s: &Server,
+        prev: Option<SeenServer>,
+        may_start: bool,
+    ) -> SeenServer {
         let down = |why: String| SeenServer {
             reachable: false,
+            checked_at: None,
             note: Some(why),
             // The models last seen stay listed, greyed, so the picker still shows them.
             models: prev
@@ -977,6 +1181,8 @@ impl LocalService {
                             Some(n) => n.min(u64::from(st.ollama_context)),
                             None => u64::from(st.ollama_context),
                         }),
+                        // What the model itself supports, past the window Helm asks for.
+                        train_max: shown.and_then(|x| x.context),
                         can_chat: shown.is_none_or(|x| x.can_chat),
                         vision: shown
                             .and_then(|x| x.vision)
@@ -991,12 +1197,18 @@ impl LocalService {
                     .collect();
                 SeenServer {
                     reachable: true,
+                    checked_at: None,
                     note: None,
                     models,
                 }
             }
             LocalServerKind::Strata => {
-                let loaded = match self.strata_probe(s, &conn, &|_| {}) {
+                let probed = if may_start {
+                    self.strata_probe(s, &conn, &|_| {})
+                } else {
+                    srv::strata_loaded(&self.http, &conn).map_err(|e| e.say(&s.name, &s.base_url))
+                };
+                let loaded = match probed {
                     Ok(l) => l,
                     Err(e) => return down(e),
                 };
@@ -1005,6 +1217,7 @@ impl LocalService {
                 let Some(listed) = listed else {
                     return SeenServer {
                         reachable: true,
+                        checked_at: None,
                         note: Some(format!(
                             "{} did not list its models. Give it a model name in Settings > Local models.",
                             s.name
@@ -1034,6 +1247,7 @@ impl LocalService {
                     .map(|m| SeenModel {
                         loaded: Some(loaded.iter().any(|l| l == "*" || l == &m.id)),
                         context_tokens: m.context.or(window),
+                        train_max: m.train_max,
                         can_chat: m.can_chat,
                         vision: m.vision.or(images).or_else(|| said_before(&m.id)),
                         model: m.id,
@@ -1042,6 +1256,7 @@ impl LocalService {
                     .collect();
                 SeenServer {
                     reachable: true,
+                    checked_at: None,
                     note: None,
                     models,
                 }
@@ -1068,16 +1283,22 @@ impl LocalService {
                 };
                 let last = prev.and_then(|p| p.models.iter().find(|m| m.model == model));
                 let known = last.and_then(|m| m.context_tokens);
-                // What it said about pictures last time it ran still holds while it is down.
-                let vision = last.and_then(|m| m.vision);
+                // What it said about pictures and its training maximum last time it ran still
+                // holds while it is down.
+                let (vision, train_max) =
+                    (last.and_then(|m| m.vision), last.and_then(|m| m.train_max));
                 return SeenServer {
                     reachable: false,
+                    checked_at: None,
                     note: Some(format!(
                         "{} is not running. Helm starts it when a chat needs it.",
                         s.name
                     )),
                     models: vec![SeenModel {
-                        context_tokens: known.or_else(|| llama::context_from_args(s)),
+                        // The window it will start with is the one its launch words set now: the
+                        // last one seen may be from before those words changed.
+                        context_tokens: llama::context_from_args(s).or(known),
+                        train_max,
                         model,
                         size_bytes: None,
                         loaded: Some(false),
@@ -1093,6 +1314,7 @@ impl LocalService {
         let Some(listed) = listed else {
             return SeenServer {
                 reachable: true,
+                checked_at: None,
                 note: Some(format!(
                     "{} did not list its models. Give it a model name in Settings > Local models.",
                     s.name
@@ -1106,6 +1328,7 @@ impl LocalService {
             .or_else(|| llama::context_from_args(s));
         SeenServer {
             reachable: true,
+            checked_at: None,
             note: None,
             models: listed
                 .into_iter()
@@ -1113,6 +1336,7 @@ impl LocalService {
                     // One model per process: what it lists is what it holds.
                     loaded: Some(health == srv::Health::Ready),
                     context_tokens: m.context.or(window),
+                    train_max: m.train_max,
                     can_chat: m.can_chat,
                     vision: m.vision.or(props.and_then(|p| p.vision)).or_else(|| {
                         prev.and_then(|p| p.models.iter().find(|x| x.model == m.id))
@@ -1196,6 +1420,7 @@ impl LocalService {
     /// The picker's rows. While local models are unloaded every row shows as down and unloaded.
     fn rows(&self, st: &LocalSettings, seen: &Seen) -> Vec<LocalModelInfo> {
         let locked = self.locked();
+        let now = helm_core::now_ms();
         let defaults: BTreeMap<String, String> = self
             .listed(st, seen)
             .into_iter()
@@ -1207,6 +1432,13 @@ impl LocalService {
             .flat_map(|s| {
                 let last = seen.servers.get(&s.id);
                 let reachable = !locked && last.is_some_and(|l| l.reachable);
+                // "Loaded" is believed only from a recent answer of a server that answered: an
+                // old one (a cache from an earlier run, a model unloaded behind Helm's back since)
+                // counts as unknown until the server is asked again.
+                let fresh = reachable
+                    && last
+                        .and_then(|l| l.checked_at)
+                        .is_some_and(|t| now - t <= LOADED_FRESH_MS);
                 let (aliases, defaults) = (&st.aliases, &defaults);
                 last.into_iter()
                     .flat_map(move |l| l.models.iter())
@@ -1230,7 +1462,11 @@ impl LocalService {
                             comfort_tokens: st.comfort.get(&id).copied(),
                             step_up: st.step_up.get(&id).cloned(),
                             size_bytes: m.size_bytes,
-                            loaded: if locked { Some(false) } else { m.loaded },
+                            loaded: match (locked, m.loaded) {
+                                (true, _) => Some(false),
+                                (false, Some(true)) if !fresh => None,
+                                (false, l) => l,
+                            },
                             reachable,
                             // A Strata or llama.cpp server that did not answer but starts when used:
                             // the picker can offer it.
@@ -1326,17 +1562,16 @@ impl LocalService {
             Err(m) => (false, m, None),
         };
         let reachable = ok && !idle;
+        let last = self.seen().servers.get(&s.id).cloned().unwrap_or_default();
         self.remember(vec![(
             s.id.clone(),
             SeenServer {
                 reachable,
                 note: (!reachable).then(|| message.clone()),
-                models: self
-                    .seen()
-                    .servers
-                    .get(&s.id)
-                    .map(|x| x.models.clone())
-                    .unwrap_or_default(),
+                models: last.models,
+                // A Test does not ask what is loaded: what was last said about that keeps its
+                // own time.
+                checked_at: last.checked_at,
             },
         )]);
         self.emit();
@@ -1523,7 +1758,11 @@ impl LocalService {
                     }
                 };
                 match done {
-                    Ok(()) => asked += 1,
+                    Ok(()) => {
+                        asked += 1;
+                        let one = (other.kind == LocalServerKind::Ollama).then_some(name.as_str());
+                        self.mark_unloaded(&other.id, one);
+                    }
                     Err(e) => log::warn!(
                         "could not unload {name} on {}: {}",
                         other.name,
@@ -1767,14 +2006,29 @@ impl LocalService {
                 server.model.as_deref(),
             ));
         }
-        // Its answer to this turn's check is the freshest word on pictures: the list entry, or
-        // else the server's health line.
-        let vision = listed
+        // Its answer to this turn's check is the freshest word on pictures and on the window: the
+        // list entry, or else the server's health line. A chat's worker is launched with that
+        // window, so a server restarted with another since the last refresh is followed.
+        let entry = listed
             .as_deref()
-            .and_then(|l| l.iter().find(|m| m.id == turn.model))
-            .and_then(|m| m.vision)
-            .or_else(|| srv::strata_health(&self.http, conn).and_then(|h| h.images));
-        self.note_vision(&server.id, &turn.model, vision);
+            .and_then(|l| l.iter().find(|m| m.id == turn.model));
+        let health = entry
+            .is_none_or(|m| m.vision.is_none() || m.context.is_none())
+            .then(|| srv::strata_health(&self.http, conn))
+            .flatten();
+        self.note_turn(
+            &server.id,
+            &turn.model,
+            TurnSaid {
+                vision: entry
+                    .and_then(|m| m.vision)
+                    .or(health.and_then(|h| h.images)),
+                window: entry
+                    .and_then(|m| m.context)
+                    .or(health.and_then(|h| h.context)),
+                train_max: entry.and_then(|m| m.train_max),
+            },
+        );
         if !loaded.iter().any(|l| l == "*" || l == &turn.model) {
             let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             let _one_at_a_time = lock(&self.loading);
@@ -1829,10 +2083,24 @@ impl LocalService {
             ));
         }
         // It is up and serving this model: whether it loaded a vision projector decides if this
-        // turn's message may carry pictures, so ask afresh (the server may have been restarted
-        // with or without one since the last refresh).
-        let vision = srv::llama_props(&self.http, conn).and_then(|p| p.vision);
-        self.note_vision(&server.id, &turn.model, vision);
+        // turn's message may carry pictures, and the window it set aside is what the chat's
+        // worker must compact within, so ask afresh (the server may have been restarted with or
+        // without a projector, or with another window, since the last refresh).
+        let props = srv::llama_props(&self.http, conn);
+        let entry = listed
+            .as_deref()
+            .and_then(|l| l.iter().find(|m| m.id == turn.model).or(l.first()));
+        self.note_turn(
+            &server.id,
+            &turn.model,
+            TurnSaid {
+                vision: props.and_then(|p| p.vision),
+                window: entry
+                    .and_then(|m| m.context)
+                    .or(props.and_then(|p| p.context)),
+                train_max: entry.and_then(|m| m.train_max),
+            },
+        );
         self.refuse_if_locked()?;
         Ok(turn.model.clone())
     }
@@ -2239,7 +2507,10 @@ impl LocalService {
                         let mut n = 0;
                         for r in &ps {
                             match srv::ollama_unload(&self.http, &conn, &r.name) {
-                                Ok(()) => n += 1,
+                                Ok(()) => {
+                                    n += 1;
+                                    self.mark_unloaded(&s.id, Some(&r.name));
+                                }
                                 Err(e) => log::warn!(
                                     "could not unload {} on {}: {}",
                                     r.name,
@@ -2263,6 +2534,9 @@ impl LocalService {
                 LocalServerKind::Strata => {
                     let unloaded = srv::strata_unload(&self.http, &conn);
                     let stopped = self.stopper().map(|st| st.stop(s));
+                    if unloaded.is_ok() || matches!(stopped, Some(Ok(_))) {
+                        self.mark_unloaded(&s.id, None);
+                    }
                     report.push(strata_sentence(s, unloaded, stopped));
                 }
                 LocalServerKind::Llamacpp => report.push(match self.stop_recorded(s) {
@@ -2608,21 +2882,12 @@ impl LocalModels for LocalService {
                 s.name
             ));
         }
-        let context = match s.kind {
-            LocalServerKind::Ollama => Some(u64::from(
-                srv::variant_context(model).unwrap_or(st.ollama_context),
-            )),
-            LocalServerKind::Strata | LocalServerKind::Llamacpp => self
-                .seen()
-                .servers
-                .get(&s.id)
-                .and_then(|l| l.models.iter().find(|m| m.model == model))
-                .and_then(|m| m.context_tokens),
-        };
+        let context = self.cached_window(&st, s, model);
         Ok(LocalServer {
             base_url: conn.base,
             key: conn.key.unwrap_or_else(|| KEYLESS.to_owned()),
             context_tokens: context,
+            vision: self.pictures(&s.id, model),
             // Room for the answer without crowding the window out.
             max_output_tokens: context.map(|c| (c / 4).clamp(1024, 32_000)),
             lean: st.tools == ToolsSetup::Lean,
@@ -2631,6 +2896,23 @@ impl LocalModels for LocalService {
 
     fn sees_pictures(&self, server_id: &str, model: &str) -> Option<bool> {
         self.pictures(server_id, model)
+    }
+
+    fn window(&self, server_id: &str, model: &str) -> Option<u64> {
+        let st = self.settings();
+        let s = st.servers.iter().find(|s| s.id == server_id)?;
+        self.cached_window(&st, s, model)
+    }
+
+    fn ceiling(&self, server_id: &str, model: &str) -> Option<u64> {
+        LocalService::ceiling(self, server_id, model)
+    }
+
+    fn refresh_server(&self, server_id: &str) {
+        let st = self.settings();
+        if let Some(s) = st.servers.iter().find(|s| s.id == server_id) {
+            self.refresh_one(&st, s);
+        }
     }
 
     fn prepare(&self, turn: &LocalTurn, progress: &dyn Fn(&str)) -> Result<String, String> {
@@ -2653,13 +2935,10 @@ impl LocalModels for LocalService {
             LocalServerKind::Strata => self.prepare_strata(&st, server, &conn, turn, progress),
             LocalServerKind::Llamacpp => self.prepare_llamacpp(&st, server, &conn, turn, progress),
         };
-        // What the check learned about the server counts as having asked it.
+        // What the check learned about the server counts as having asked it, and the turn's
+        // model is the one loaded now (or loading at the worker's first request).
         if out.is_ok() {
-            let mut g = lock(&self.seen);
-            if let Some(l) = g.as_mut().and_then(|s| s.servers.get_mut(&server.id)) {
-                l.reachable = true;
-                l.note = None;
-            }
+            self.note_ready(server, &turn.model);
         }
         out
     }
@@ -2929,6 +3208,7 @@ impl LocalService {
             .map(|m| srv::Listed {
                 id: m.model.clone(),
                 context: m.context_tokens,
+                train_max: m.train_max,
                 can_chat: true,
                 vision: m.vision,
             })
@@ -2979,13 +3259,14 @@ impl LocalService {
 
 #[cfg(test)]
 mod picture_tests {
-    use super::{picture_answer, SeenModel};
+    use super::{ceiling_of, picture_answer, SeenModel};
     use helm_chats::types::LocalServerKind;
 
     fn seen(model: &str, vision: Option<bool>) -> SeenModel {
         SeenModel {
             model: model.to_owned(),
             context_tokens: None,
+            train_max: None,
             size_bytes: None,
             loaded: None,
             can_chat: true,
@@ -2996,7 +3277,8 @@ mod picture_tests {
     /// Whether pictures go to a local model, for each kind of server, as its last-seen list says
     /// or does not say: a llama.cpp server that has not said counts as unable, any other kind is
     /// unknown; an Ollama variant reads its base model's answer, and a llama.cpp server's one
-    /// listed model is the chat's model under any name.
+    /// listed model is the chat's model under any name. A llama.cpp server whose launch words load
+    /// a vision projector counts as able until it says otherwise.
     #[test]
     fn pictures_follow_what_each_kind_of_server_said() {
         use LocalServerKind::{Llamacpp, Ollama, Strata};
@@ -3061,15 +3343,58 @@ mod picture_tests {
                 Some(false),
             ),
         ];
-        for (kind, models, model, want) in cases {
+        // The launch words load a projector: unknown counts as able, a server's own answer wins,
+        // and another kind of server is not affected.
+        let with_projector: Vec<(LocalServerKind, Vec<SeenModel>, &str, Option<bool>)> = vec![
+            (Llamacpp, vec![seen("vl.gguf", None)], "vl.gguf", Some(true)),
+            (Llamacpp, vec![], "vl.gguf", Some(true)),
+            (
+                Llamacpp,
+                vec![seen("vl.gguf", Some(false))],
+                "vl.gguf",
+                Some(false),
+            ),
+            (Strata, vec![seen("reader", None)], "reader", None),
+        ];
+        let all = cases
+            .into_iter()
+            .map(|c| (c, false))
+            .chain(with_projector.into_iter().map(|c| (c, true)));
+        for ((kind, models, model, want), projector) in all {
             assert_eq!(
-                picture_answer(kind, &models, model),
+                picture_answer(kind, &models, model, projector),
                 want,
                 "{kind:?} {model} over {:?}",
                 models
                     .iter()
                     .map(|m| (&m.model, m.vision))
                     .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// The largest context a chat may carry into a local model: the user's figure wins; else the
+    /// larger of the training maximum and the live window (a model stretched past its native
+    /// length runs with more than it was trained for); else whichever is known; else unknown.
+    #[test]
+    fn the_ceiling_is_the_set_figure_else_the_larger_of_training_and_window() {
+        for (set, train, window, want) in [
+            (
+                Some(1_000_000),
+                Some(262_144),
+                Some(131_072),
+                Some(1_000_000),
+            ),
+            (None, Some(262_144), Some(131_072), Some(262_144)),
+            (None, Some(262_144), Some(350_208), Some(350_208)),
+            (None, Some(262_144), None, Some(262_144)),
+            (None, None, Some(131_072), Some(131_072)),
+            (None, None, None, None),
+        ] {
+            assert_eq!(
+                ceiling_of(set, train, window),
+                want,
+                "{set:?} {train:?} {window:?}"
             );
         }
     }

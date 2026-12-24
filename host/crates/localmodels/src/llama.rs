@@ -222,6 +222,19 @@ pub fn context_from_args(server: &Server) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
+/// Whether the launch options load a vision projector (`--mmproj` / `-mm`, or the matching
+/// environment word), so the model can look at pictures once it runs.
+pub fn loads_projector(server: &Server) -> bool {
+    let (env, words) = words_of(server);
+    value_of(&words, &["-mm", "--mmproj"])
+        .or_else(|| {
+            env.iter()
+                .find(|(n, _)| n == "LLAMA_ARG_MMPROJ")
+                .map(|(_, v)| v.as_str())
+        })
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
 /// Whether Helm starts this server itself when a chat needs it: it is set to, and its program
 /// and model file are named.
 pub fn managed(server: &Server) -> bool {

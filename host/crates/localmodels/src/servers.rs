@@ -350,6 +350,11 @@ fn loaded_names(v: Option<&Value>) -> Vec<String> {
 pub struct Listed {
     pub id: String,
     pub context: Option<u64>,
+    /// The longest context the model was trained for, when the list says so (llama.cpp puts it in
+    /// `meta.n_ctx_train`). Not the window the server runs with, which can be smaller (it set
+    /// less aside) or larger (the model is stretched beyond its native length): it is the
+    /// ceiling a chat moving to this model may be held to.
+    pub train_max: Option<u64>,
     /// False when the server says the model writes no text (an image model, say): it is listed
     /// but never offered for a chat.
     pub can_chat: bool,
@@ -364,6 +369,7 @@ impl Listed {
         Listed {
             id,
             context: None,
+            train_max: None,
             can_chat: true,
             vision: None,
         }
@@ -458,9 +464,15 @@ fn parse_model_list(v: &Value) -> Option<Vec<Listed>> {
                     .and_then(|a| a.get("input_modalities"))
                     .and_then(Value::as_array)
                     .map(|m| m.iter().any(|x| x.as_str() == Some("image")));
+                let train_max = o
+                    .get("meta")
+                    .and_then(|m| m.get("n_ctx_train"))
+                    .and_then(num)
+                    .filter(|n| *n > 0);
                 Some(Listed {
                     id: id.to_owned(),
                     context,
+                    train_max,
                     can_chat,
                     vision,
                 })
@@ -753,6 +765,7 @@ mod tests {
                 Listed {
                     id: "m1".into(),
                     context: Some(262_144),
+                    train_max: None,
                     can_chat: true,
                     vision: None,
                 },
@@ -769,8 +782,11 @@ mod tests {
         });
         assert_eq!(
             parse_model_list(&llama).unwrap(),
-            vec![Listed::named("example-30b".into())],
-            "the training maximum in meta is not the window"
+            vec![Listed {
+                train_max: Some(262_144),
+                ..Listed::named("example-30b".into())
+            }],
+            "the training maximum in meta is the ceiling, not the window"
         );
         assert_eq!(
             parse_model_list(&json!({"data": [{"id": "here"}, {"id": "fetch-me", "downloaded": false}, {"id": "also", "installed": true}]}))

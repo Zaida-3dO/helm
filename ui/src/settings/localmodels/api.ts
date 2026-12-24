@@ -18,6 +18,8 @@ export interface SettingsPatch {
   comfort?: Record<string, number>;
   /** Model id to another local model id suggested when a chat outgrows it; an empty string clears one. */
   stepUp?: Record<string, string>;
+  /** Model id to the largest context it can hold, in tokens; 0 clears one and goes back to what its server says. */
+  ceilings?: Record<string, number>;
   /** Replaces the hide list: names kept out of every model picker. */
   hidden?: string[];
   /** Replaces every source's model list at once: all five sources, each in order, at most

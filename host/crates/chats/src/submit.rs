@@ -1503,12 +1503,14 @@ pub fn submission_action(
 /// A chat may change its model at any time, in either direction and between servers: the next
 /// worker resumes the same session log and Claude Code binding, so the conversation — user
 /// messages, replies, tool calls and their results — carries over. What still has to be said is
-/// when the move shrinks the box: the target's window is smaller than the one the chat runs in
-/// now and the conversation does not fit it. The answer is then a roll over into a summary, not a
-/// turn that will be cut off. A move to a window of the same size or a bigger one is never
-/// refused, however full the chat is: the conversation already lives at that size, and a real
-/// overflow is for the compaction that runs during the turn. `from` is the chat's current model
-/// (one-string id, `None` for the default) and `to` the new model's.
+/// when the move shrinks the box: the most the target can hold is less than the chat runs in now
+/// and the conversation does not fit it. The answer is then a roll over into a summary, not a
+/// turn that will be cut off. A move to a box of the same size or a bigger one is never refused,
+/// however full the chat is: the conversation already lives at that size, and a real overflow is
+/// for the compaction that runs during the turn. A local model's box is the most it can hold
+/// (see [`target_window`]), not the window its server runs with now: a conversation over that
+/// window but under the most it can hold is compacted on its first turn there. `from` is the
+/// chat's current model (one-string id, `None` for the default) and `to` the new model's.
 fn check_model_capacity(
     rt: &ChatRuntime,
     chat_id: &str,
@@ -1552,21 +1554,19 @@ fn check_model_capacity(
     Err(ApiError::new(
         "too_large",
         format!(
-            "About {here} tokens are in this chat's context, more than {to} can take into its {window}-token window. Roll this chat over instead: a fresh chat on that model carries on from a hand-off summary. If a turn is running, the roll over can start once it ends."
+            "About {here} tokens are in this chat's context, and {to} can hold at most {window} tokens. Roll this chat over instead: a fresh chat on that model carries on from a hand-off summary. If a turn is running, the roll over can start once it ends."
         ),
     ))
 }
 
-/// The context window the chosen model gets. A local model's is the figure its server reports;
-/// nothing else to go by, `None` when the server does not say. A Claude model: the window Claude
-/// Code reported for it in this chat, else Helm's own working figure
-/// ([`crate::turn_usage::chat_window`]).
+/// The most context the chosen model can hold. A local model's is its ceiling
+/// ([`crate::local::LocalModels::ceiling`]): the figure the user set, else the larger of its
+/// training maximum and its server's window, asked afresh when the last answer is old; `None`
+/// when nothing is known. A Claude model: the window Claude Code reported for it in this chat,
+/// else Helm's own working figure ([`crate::turn_usage::chat_window`]).
 fn target_window(rt: &ChatRuntime, chat_id: &str, model_id: &str) -> Option<u64> {
     match crate::local::split(model_id) {
-        Some(_) => rt
-            .local_models()
-            .and_then(|l| l.catalogue(false).into_iter().find(|m| m.id == model_id))
-            .and_then(|m| m.context_tokens),
+        Some((server, model)) => rt.local_models().and_then(|l| l.ceiling(server, model)),
         None => rt
             .db()
             .snapshot::<_, rusqlite::Error>(|t| {

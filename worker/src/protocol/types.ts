@@ -15,6 +15,8 @@ export interface LocalLaunch {
   maxOutputTokens?: number;
   /** The thinking budget when the launch carries no effort; otherwise the effort sets it. */
   thinkingTokens?: number;
+  /** Whether the model can view pictures; absent when nobody can tell. `false` refuses a Read of a picture file. */
+  vision?: boolean;
 }
 
 export interface ClaudeLaunch {

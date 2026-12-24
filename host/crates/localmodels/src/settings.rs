@@ -66,8 +66,12 @@ const MAX_MODEL_ID: usize = 300;
 /// roll-over size allows.
 pub const MIN_COMFORT: u64 = 1_000;
 pub const MAX_COMFORT: u64 = 2_000_000;
-/// Models that may carry a comfort size or a suggested step-up at all: the two maps each hold at
-/// most this many keys.
+/// The largest context a model can hold, as the user states it (tokens), when its server does not
+/// say or says too little (a model stretched past its native length).
+pub const MIN_CEILING: u64 = 4_096;
+pub const MAX_CEILING: u64 = 2_000_000;
+/// Models that may carry a comfort size, a suggested step-up or a largest context at all: each
+/// of those maps holds at most this many keys.
 pub const MAX_FIT: usize = 64;
 /// The longest a restart task name and a pause file path may be.
 pub const MAX_TASK: usize = 200;
@@ -266,6 +270,11 @@ pub struct LocalSettings {
     /// keeps Roll over only.
     #[serde(default)]
     pub step_up: BTreeMap<String, String>,
+    /// The largest context each model can hold, in tokens, by model id, set by hand. A move of a
+    /// chat to the model is refused only past this. Unset means the larger of the model's
+    /// training maximum and the window its server runs with, as the server last said.
+    #[serde(default)]
+    pub ceilings: BTreeMap<String, u64>,
     /// Names kept out of every model picker: a model's name as its server gives it, its name in
     /// the app, or its full id. The models stay listed on the Local models page, marked hidden.
     #[serde(default)]
@@ -368,6 +377,7 @@ impl Default for LocalSettings {
             pause_file: None,
             comfort: BTreeMap::new(),
             step_up: BTreeMap::new(),
+            ceilings: BTreeMap::new(),
             hidden: Vec::new(),
             source_models: SourceModels::default(),
             scripts: BTreeMap::new(),
@@ -599,6 +609,11 @@ fn alias_ok(a: &str) -> bool {
 /// window only delays the banner); here it is the outer bound.
 fn comfort_ok(n: u64) -> bool {
     (MIN_COMFORT..=MAX_COMFORT).contains(&n)
+}
+
+/// A largest context in its range.
+fn ceiling_ok(n: u64) -> bool {
+    (MIN_CEILING..=MAX_CEILING).contains(&n)
 }
 
 /// A step-up target: a local model id that is not the model asking for the suggestion.
@@ -939,6 +954,16 @@ pub fn read_lenient(v: &Value) -> LocalSettings {
             .take(MAX_FIT)
             .collect();
     }
+    if let Some(map) = o.get("ceilings").and_then(Value::as_object) {
+        s.ceilings = map
+            .iter()
+            .filter_map(|(k, v)| {
+                let n = v.as_u64()?;
+                (alias_key_ok(k) && ceiling_ok(n)).then(|| (k.to_owned(), n))
+            })
+            .take(MAX_FIT)
+            .collect();
+    }
     if let Some(map) = o.get("stepUp").and_then(Value::as_object) {
         s.step_up = map
             .iter()
@@ -1124,6 +1149,9 @@ pub struct Changes {
     /// Model id to the other model suggested when a chat outgrows it: sets those and leaves the
     /// others. Empty text clears one.
     pub step_up: Option<BTreeMap<String, String>>,
+    /// Model id to the largest context it can hold, in tokens: sets those and leaves the others.
+    /// 0 clears one.
+    pub ceilings: Option<BTreeMap<String, u64>>,
     /// Replaces the whole hide list.
     pub hidden: Option<Vec<String>>,
     /// Replaces the whole set of per-source model lists. All five sources are given together; a
@@ -1436,6 +1464,28 @@ pub fn apply_changes(current: &LocalSettings, changes: &Changes) -> Result<Local
             ));
         }
     }
+    if let Some(map) = &changes.ceilings {
+        for (id, n) in map {
+            if !alias_key_ok(id) {
+                return Err("That is not a local model.".to_owned());
+            }
+            if *n == 0 {
+                s.ceilings.remove(id);
+                continue;
+            }
+            if !ceiling_ok(*n) {
+                return Err(format!(
+                    "The largest context a model can hold must be a whole number from {MIN_CEILING} to {MAX_CEILING} (0 clears it)."
+                ));
+            }
+            s.ceilings.insert(id.clone(), *n);
+        }
+        if s.ceilings.len() > MAX_FIT {
+            return Err(format!(
+                "At most {MAX_FIT} models can have a largest context set."
+            ));
+        }
+    }
     if let Some(map) = &changes.step_up {
         for (id, target) in map {
             if !alias_key_ok(id) {
@@ -1684,17 +1734,25 @@ mod tests {
         // good ones trim in.
         let fit = read_lenient(&json!({
             "comfort": {"local/ollama/qwen": 20_000, "ollama/qwen": 30_000, "local/ollama/a": 999, "local/ollama/b": 50_000},
-            "stepUp": {"local/ollama/a": " local/ollama/big ", "local/ollama/b": "local/ollama/b", "local/ollama/c": "flash-next"}
+            "stepUp": {"local/ollama/a": " local/ollama/big ", "local/ollama/b": "local/ollama/b", "local/ollama/c": "flash-next"},
+            "ceilings": {"local/ollama/qwen": 1_048_576, "ollama/qwen": 300_000, "local/ollama/a": 1_000, "local/ollama/b": 3_000_000}
         }));
         assert_eq!(
             (
                 fit.comfort.get("local/ollama/qwen").copied(),
                 fit.comfort.len(),
                 fit.step_up.get("local/ollama/a").cloned(),
-                fit.step_up.len()
+                fit.step_up.len(),
+                fit.ceilings.into_iter().collect::<Vec<_>>()
             ),
-            (Some(20_000), 2, Some("local/ollama/big".to_owned()), 1),
-            "comfort sizes read, a self-suggestion and a foreign target drop"
+            (
+                Some(20_000),
+                2,
+                Some("local/ollama/big".to_owned()),
+                1,
+                vec![("local/ollama/qwen".to_owned(), 1_048_576)]
+            ),
+            "comfort sizes and largest contexts read; out-of-range ones, a self-suggestion and a foreign target drop"
         );
 
         // Strict saves: a new server gets an id from its name, and nothing is stored on a refusal.
@@ -2017,6 +2075,10 @@ mod tests {
                     "local/strata/qwen".to_owned(),
                     "local/strata/big".to_owned(),
                 )])),
+                ceilings: Some(BTreeMap::from([(
+                    "local/strata/qwen".to_owned(),
+                    1_048_576u64,
+                )])),
                 ..Default::default()
             },
         )
@@ -2024,9 +2086,25 @@ mod tests {
         assert_eq!(
             (
                 fitted.comfort.get("local/strata/qwen").copied(),
-                fitted.step_up.get("local/strata/qwen").cloned()
+                fitted.step_up.get("local/strata/qwen").cloned(),
+                fitted.ceilings.get("local/strata/qwen").copied()
             ),
-            (Some(16_000), Some("local/strata/big".to_owned()))
+            (
+                Some(16_000),
+                Some("local/strata/big".to_owned()),
+                Some(1_048_576)
+            )
+        );
+        assert!(
+            apply_changes(
+                &fitted,
+                &Changes {
+                    ceilings: Some(BTreeMap::from([("local/strata/qwen".to_owned(), 512u64)])),
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+            "a largest context below the range is refused"
         );
         let fit_off = apply_changes(
             &fitted,
@@ -2036,12 +2114,16 @@ mod tests {
                     "local/strata/qwen".to_owned(),
                     " ".to_owned(),
                 )])),
+                ceilings: Some(BTreeMap::from([("local/strata/qwen".to_owned(), 0u64)])),
                 ..Default::default()
             },
         )
         .unwrap();
         assert!(
-            fitted.comfort.len() == 1 && fit_off.comfort.is_empty() && fit_off.step_up.is_empty(),
+            fitted.comfort.len() == 1
+                && fit_off.comfort.is_empty()
+                && fit_off.step_up.is_empty()
+                && fit_off.ceilings.is_empty(),
             "0 and empty text clear"
         );
         let mut bad = servers.clone();

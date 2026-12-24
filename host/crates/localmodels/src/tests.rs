@@ -258,6 +258,15 @@ const LLAMA_MODEL: &str = "example-30b-q4_k_m";
 /// A llama.cpp server: `/health` says 503 for its first `loading` asks, then 200; it serves one
 /// model, runs a 128k window and answers the token count of the messages route.
 fn llama_route(loading: u32) -> impl Fn(&Req) -> (u16, Value) + Send + Sync + 'static {
+    llama_route_with(loading, Arc::new(AtomicU64::new(131_072)))
+}
+
+/// The same server, running with the window `window` holds when asked (a restart with other
+/// launch words changes it).
+fn llama_route_with(
+    loading: u32,
+    window: Arc<AtomicU64>,
+) -> impl Fn(&Req) -> (u16, Value) + Send + Sync + 'static {
     let left = Mutex::new(loading);
     move |r| match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/health") => {
@@ -278,7 +287,7 @@ fn llama_route(loading: u32) -> impl Fn(&Req) -> (u16, Value) + Send + Sync + 's
         ),
         ("GET", "/props") => (
             200,
-            json!({"default_generation_settings": {"n_ctx": 131_072}}),
+            json!({"default_generation_settings": {"n_ctx": window.load(Ordering::SeqCst)}}),
         ),
         ("GET", "/slots") => (200, json!([{"id": 0, "is_processing": false}])),
         ("POST", "/v1/messages/count_tokens") => (200, json!({"input_tokens": 3})),
@@ -2530,8 +2539,14 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         llama_url.trim_start_matches("http://").to_owned(),
         llama_log.clone(),
     );
+    let window = Arc::new(AtomicU64::new(131_072));
+    let runs_with = window.clone();
     r.starter.arm_once(move || {
-        serve(TcpListener::bind(&addr).unwrap(), llama_route(2), log);
+        serve(
+            TcpListener::bind(&addr).unwrap(),
+            llama_route_with(2, runs_with),
+            log,
+        );
     });
     assert_eq!(
         r.svc()
@@ -2598,15 +2613,47 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         )
     );
     assert_eq!(r.starter.calls().len(), 1);
+    // The most a chat may carry into it is its training maximum (262,144, from its list), larger
+    // than the window it runs with.
+    assert_eq!(r.svc().ceiling("llama", LLAMA_MODEL), Some(262_144));
+
+    // 4b. Restarted with another window: each turn's check reads it, the next worker is launched
+    //     with it, and a window beyond the training maximum (a stretched model) is the ceiling.
+    for (runs, ceiling) in [(200_000, 262_144), (350_208, 350_208), (131_072, 262_144)] {
+        window.store(runs, Ordering::SeqCst);
+        r.svc()
+            .prepare(&turn("llama", LLAMA_MODEL), &progress)
+            .unwrap();
+        assert_eq!(
+            (
+                r.svc().server("llama", LLAMA_MODEL).unwrap().context_tokens,
+                r.svc().ceiling("llama", LLAMA_MODEL)
+            ),
+            (Some(runs), Some(ceiling))
+        );
+    }
+    let llama_row = || {
+        r.svc()
+            .catalogue(false)
+            .into_iter()
+            .find(|m| m.id == format!("local/llama/{LLAMA_MODEL}"))
+            .unwrap()
+    };
+    assert_eq!(
+        llama_row().loaded,
+        Some(true),
+        "the turn's check found it ready"
+    );
 
     // 5. A Strata turn that needs the card: the memory check stops the server through its record
-    //    (never by name), and the record goes.
+    //    (never by name), and the record goes. Its model no longer shows as loaded.
     r.free.store(4 * GB, Ordering::SeqCst);
     r.svc()
         .prepare(&turn("strata", "qwen-flash"), &|_| {})
         .unwrap();
     assert_eq!(r.starter.stops.lock().unwrap().as_slice(), ["llama#4242"]);
     assert_eq!(record(), None);
+    assert_eq!(llama_row().loaded, Some(false), "stopped, so not loaded");
 
     // 6. Unload: with no record, whatever answers there was not started by Helm and is left
     //    running (the fake still answers).
@@ -2625,6 +2672,51 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         "only Strata's own stop ran"
     );
     r.svc().reload();
+
+    // 6b. Down (moved to an address nothing answers at), a server Helm starts keeps the training
+    //     maximum it last reported, and its window is the one its launch words set now rather
+    //     than the last one seen: a switch to it right after an update is held to what it will
+    //     really run with.
+    let moved = |args: Option<&str>| {
+        let mut setup = servers(&s.base, &dead_url());
+        let mut down = llama_input(&dead_url(), Some("C:/llama/llama-server.exe"));
+        down.args = args.map(str::to_owned);
+        setup.servers.as_mut().unwrap().push(down);
+        setup
+    };
+    for (args, window, ceiling) in [
+        (None, Some(131_072), Some(262_144)),
+        (Some("-c 400000"), Some(400_000), Some(400_000)),
+    ] {
+        r.svc().save(&moved(args)).unwrap();
+        r.svc().catalogue(true);
+        assert_eq!(
+            (
+                llama_row().context_tokens,
+                r.svc().ceiling("llama", LLAMA_MODEL)
+            ),
+            (window, ceiling),
+            "{args:?}"
+        );
+    }
+    // A figure the user set for it wins over what the server says.
+    let id = format!("local/llama/{LLAMA_MODEL}");
+    r.svc()
+        .save(&Changes {
+            ceilings: Some(std::collections::BTreeMap::from([(id.clone(), 1_000_000)])),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(r.svc().ceiling("llama", LLAMA_MODEL), Some(1_000_000));
+    assert_eq!(
+        r.svc()
+            .view()
+            .model_names
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.ceiling_tokens),
+        Some(1_000_000)
+    );
 
     // 7. A server Helm only talks to (no program) is never started: down, its rows are the last
     //    seen ones, greyed and not startable, and a turn on it only says it did not answer.

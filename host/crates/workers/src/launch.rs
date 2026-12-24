@@ -104,6 +104,11 @@ pub struct LocalSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     pub thinking_tokens: u32,
+    /// Whether the model can look at pictures; absent when nobody can tell. With `false` the
+    /// worker refuses a Read of a picture file, which would put an image in a request the server
+    /// cannot take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
 }
 
 /// The worker's environment variable that carries a local server's key. The worker reads it once
@@ -555,12 +560,13 @@ mod tests {
             context_tokens: Some(65_536),
             max_output_tokens: None,
             thinking_tokens: 8192,
+            vision: Some(false),
         });
         let v = serde_json::to_value(&local).unwrap();
         assert_eq!(
             v["local"],
             serde_json::json!({"baseUrl": "http://127.0.0.1:9101", "model": "qwen3:8b-helm-64k",
-                               "contextTokens": 65536, "thinkingTokens": 8192})
+                               "contextTokens": 65536, "thinkingTokens": 8192, "vision": false})
         );
         assert!(!v.to_string().to_lowercase().contains("key"));
         // Plugin folders reach the CLI only when the spawner put one in (Helm's skills plugin).

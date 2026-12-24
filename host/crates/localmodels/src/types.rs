@@ -93,6 +93,11 @@ pub struct ModelNameView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub step_up: Option<String>,
+    /// The largest context the user says this model can hold, in tokens; absent means unset, and
+    /// a model switch goes by what its server says (its training maximum or its window).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub ceiling_tokens: Option<u64>,
     /// Kept out of every model picker. It stays listed here.
     pub hidden: bool,
     /// Why it is hidden: `list` (on the hide list) or `cannot-chat` (the server says it only
@@ -157,6 +162,9 @@ pub struct LocalModelsState {
     /// The range of a model's "works well up to" size (tokens): clearing one falls back to 70%
     /// of its window.
     pub comfort_range: Range,
+    /// The range of a model's "largest context" (tokens): clearing one goes back to what its
+    /// server says.
+    pub ceiling_range: Range,
     /// The scheduled task that restarts a model server, paused while local models are unloaded.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

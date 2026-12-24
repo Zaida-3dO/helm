@@ -377,6 +377,11 @@ struct Actor {
     /// "Offer in Claude chats", this no longer matches and the worker is restarted (a changed
     /// MCP server set reaches a running worker over its own live config line instead).
     launched_web_tools: Option<bool>,
+    /// The context window a local chat's running worker was launched with, as the server's
+    /// last-seen answer gave it at the start. Claude Code compacts within the window it was
+    /// started with, so a server that has since been restarted with another window gets a new
+    /// worker before the next turn opens (see `local_window_moved`).
+    launched_window: Option<u64>,
     /// That setting changed while a turn ran: relaunch at the next idle point.
     relaunch_on_idle: bool,
     /// The relaunch held for the idle point is a change of provider (Claude to a local model or
@@ -578,6 +583,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         held_for_exit: Vec::new(),
         launched_long: None,
         launched_web_tools: None,
+        launched_window: None,
         relaunch_on_idle: false,
         provider_switch_pending: false,
         evicted: Vec::new(),
@@ -1484,6 +1490,13 @@ impl Actor {
         self.launched_local = local
             .as_ref()
             .map(|l| (l.server_id.clone(), l.model.clone()));
+        // The same lookup the launch makes for its window, without the key (the launch itself
+        // reads that off this task).
+        self.launched_window = self
+            .launched_local
+            .as_ref()
+            .zip(self.sh.local.get())
+            .and_then(|((server, model), seam)| seam.window(server, model));
         self.launched_as = local_of(&chat).map(|(server, model)| crate::local::id(&server, &model));
         self.pictures_warned = false;
         // The launch lists web search on this answer, and the actor remembers it: a send that
@@ -1938,6 +1951,24 @@ impl Actor {
         self.set_status(status, error);
         self.save_binding();
         self.emit_thread();
+    }
+
+    /// Whether a local chat's running worker was launched with another window than its server's
+    /// last answer gives now. A window nobody knows now never counts, so a server that does not
+    /// say never restarts the worker on every turn; nor does a worker whose background agents are
+    /// still running (the next idle turn start looks again).
+    fn local_window_moved(&self) -> bool {
+        if self.agents_running() {
+            return false;
+        }
+        let Some((server, model)) = self.launched_local.as_ref() else {
+            return false;
+        };
+        let Some(seam) = self.sh.local.get() else {
+            return false;
+        };
+        seam.window(server, model)
+            .is_some_and(|now| Some(now) != self.launched_window)
     }
 
     /// Close the idle worker so the next send starts one with the current settings.
@@ -3027,6 +3058,17 @@ impl Actor {
                     "Background agents were stopped to switch this chat to its new model.",
                 );
             }
+            self.relaunch_worker();
+        }
+        if !busy && self.link.is_some() && !self.link_closing && self.local_window_moved() {
+            // The turn's check found the server running with another window than the worker was
+            // launched with (it was restarted with other launch words): Claude Code would compact
+            // at the old size, too late or far too early. A fresh worker resumes the same
+            // session at the new size before this message opens the turn.
+            log::info!(
+                "chat {}: the local model's window changed, starting its worker again",
+                self.chat_id
+            );
             self.relaunch_worker();
         }
         if !busy {

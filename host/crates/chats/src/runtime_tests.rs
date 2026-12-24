@@ -2512,6 +2512,7 @@ async fn a_saved_send_nothing_is_moving_goes_over_by_resend_or_by_the_tick() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -2586,6 +2587,7 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -2746,6 +2748,7 @@ async fn local_turns_wait_on_what_the_server_says_it_carries() {
         held_outcome: Mutex::new(None),
         // The server's own word: it is answering something right now and holds one more behind
         // it. Two of two, whatever Helm's local count says.
+        limits: Mutex::default(),
         queue: Mutex::new(Some(crate::local::QueueInfo {
             busy: true,
             queued: Some(1),
@@ -4584,6 +4587,7 @@ ls
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     }));
     let parent = h.create().await;
@@ -5879,6 +5883,7 @@ async fn a_configured_background_model_rides_on_the_helper_job() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -9055,6 +9060,7 @@ async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     }));
     let asked = |chat: &str| {
@@ -9293,6 +9299,24 @@ struct FakeLocal {
     picks: Mutex<Vec<SourcePick>>,
     /// What `picture_in_progress` answers.
     picture: Mutex<bool>,
+    /// The window and ceiling the server reports.
+    limits: Mutex<FakeLimits>,
+}
+
+/// What a fake local server says about its model's size: the window a worker is launched with
+/// (`server` and `window` both read it) and the most a chat may carry into it.
+struct FakeLimits {
+    window: Option<u64>,
+    ceiling: Option<u64>,
+}
+
+impl Default for FakeLimits {
+    fn default() -> Self {
+        Self {
+            window: Some(65_536),
+            ceiling: Some(65_536),
+        }
+    }
 }
 
 impl crate::local::LocalModels for FakeLocal {
@@ -9304,10 +9328,19 @@ impl crate::local::LocalModels for FakeLocal {
         Ok(crate::local::LocalServer {
             base_url: "http://127.0.0.1:9".into(),
             key: "sk-fake-local-key".into(),
-            context_tokens: Some(65_536),
+            context_tokens: self.limits.lock().unwrap().window,
             max_output_tokens: Some(16_384),
             lean: true,
+            vision: None,
         })
+    }
+
+    fn window(&self, _server_id: &str, _model: &str) -> Option<u64> {
+        self.limits.lock().unwrap().window
+    }
+
+    fn ceiling(&self, _server_id: &str, _model: &str) -> Option<u64> {
+        self.limits.lock().unwrap().ceiling
     }
 
     fn prepare(
@@ -9400,6 +9433,7 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -9680,6 +9714,47 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     .await;
     let got = h.call("chat_get", json!({"chatId": chat})).await.unwrap();
     assert_eq!(got["chat"]["started"], true, "its first turn ran");
+
+    // The worker compacts within the window it was launched with. A turn whose check finds the
+    // server on the same window, or on one nobody knows, goes to the running worker; one that
+    // finds another window (the server was restarted with other launch words) gets a fresh
+    // worker at the new size first, resuming the same session.
+    for (window, relaunch) in [(Some(65_536), false), (Some(131_072), true), (None, false)] {
+        local.limits.lock().unwrap().window = window;
+        let (sid, _) = h.send(&chat, "go on", "default").await;
+        if relaunch {
+            w.expect("shutdown").await;
+            w.exit().await;
+            w = h.worker().await;
+            let server = w
+                .req
+                .local
+                .clone()
+                .and_then(|l| l.server)
+                .expect("a local launch");
+            assert_eq!(
+                (server.context_tokens, w.req.resume_session_id.as_deref()),
+                (window, Some("native-local")),
+                "the new worker runs at the new size, on the same session"
+            );
+            w.ready().await;
+        }
+        let p = w.expect("prompt").await;
+        assert_eq!(p["submissionId"], sid.as_str(), "{window:?}");
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        w.emit(
+            json!({"type": "agent_settled", "outcome": "complete", "sessionId": "native-local"}),
+        )
+        .await;
+        h.until("chat idle", |h| h.status(&chat) == "idle").await;
+    }
+    assert!(
+        h.workers.try_recv().is_err(),
+        "one new worker, for the one change of window"
+    );
+    local.limits.lock().unwrap().window = Some(65_536);
 
     // A started chat can change its model. Another model on the same server starts a new worker;
     // a move across providers (to Claude, or to another server) has its own tests below.
@@ -10054,6 +10129,7 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10170,6 +10246,7 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10524,6 +10601,7 @@ async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10571,6 +10649,7 @@ async fn an_effort_change_on_a_local_chat_reaches_the_live_worker() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10636,6 +10715,7 @@ async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10778,6 +10858,7 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10889,6 +10970,7 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
         )]),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -10982,6 +11064,7 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -11047,6 +11130,7 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
@@ -11064,7 +11148,7 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
         "a long job",
         "m-1",
         "deep into it",
-        big,
+        big.clone(),
         "native-1",
     )
     .await;
@@ -11099,6 +11183,65 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
         "{}",
         e.message
     );
+    // A local target is held to the most it can hold (its ceiling: a figure the user set, or its
+    // training maximum when that is larger than its window), not to the window its server last
+    // ran with: the refusal names the ceiling.
+    local.limits.lock().unwrap().ceiling = Some(120_000);
+    let e = h
+        .call(
+            "chat_set_model",
+            json!({"chatId": &chat, "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        e.code == "too_large" && e.message.contains("at most 120000 tokens"),
+        "{}",
+        e.message
+    );
+    // A ceiling above the conversation lets the move through though the server's window (still
+    // 65,536) is smaller: Claude Code compacts on the first turn there. So does a target nobody
+    // can size. Each runs on a chat of its own, holding as much as this one.
+    for (n, (ceiling, why)) in [
+        (Some(200_000), "a ceiling above the conversation"),
+        (None, "nothing known about the target"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        local.limits.lock().unwrap().ceiling = ceiling;
+        let other = h.create().await;
+        h.call("chat_set_model", json!({"chatId": &other, "model": "opus"}))
+            .await
+            .unwrap();
+        let mut ow = settled_turn(
+            &mut h,
+            &other,
+            "a long job",
+            &format!("m-other-{n}"),
+            "deep into it",
+            big.clone(),
+            &format!("native-other-{n}"),
+        )
+        .await;
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE messages SET details = json_set(details, '$.usage.cacheReadTokens', 150000)
+                 WHERE chat_id = ?1 AND role = 'assistant'",
+                [&other],
+            )
+        })
+        .unwrap();
+        h.call(
+            "chat_set_model",
+            json!({"chatId": &other, "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{why}: {}", e.message));
+        ow.expect("shutdown").await;
+        ow.exit().await;
+    }
+    local.limits.lock().unwrap().ceiling = Some(65_536);
     // A move to a model the conversation still fits goes through: the guard only speaks where
     // the numbers say it must.
     h.call(
@@ -11204,6 +11347,7 @@ async fn local_chats_say_who_the_model_server_is_busy_with() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(Some(crate::local::QueueInfo {
             busy: true,
             queued: None,
@@ -11372,6 +11516,7 @@ async fn new_local_turns_wait_when_the_server_carries_its_cap() {
         picks: Mutex::new(Vec::new()),
         picture: Mutex::new(false),
         held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());

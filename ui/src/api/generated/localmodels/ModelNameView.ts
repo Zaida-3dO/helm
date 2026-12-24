@@ -35,6 +35,11 @@ comfortTokens?: number,
  */
 stepUp?: string, 
 /**
+ * The largest context the user says this model can hold, in tokens; absent means unset, and
+ * a model switch goes by what its server says (its training maximum or its window).
+ */
+ceilingTokens?: number, 
+/**
  * Kept out of every model picker. It stays listed here.
  */
 hidden: boolean, 

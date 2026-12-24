@@ -28,7 +28,7 @@ import { SHELL_CHANGES_HOOK_ID, ShellChangeCapture } from "./shellchanges.ts";
 import { StreamTranslator } from "./translate.ts";
 import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
-import { decideGate, decideStop, gateHook, gatesWanted, startupWanted, stopHook, WORKFLOW_GATE_HOOK_ID, WORKFLOW_STOP_HOOK_ID } from "./gates.ts";
+import { decideGate, decideStop, gateHook, gatesWanted, IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal, startupWanted, stopHook, WORKFLOW_GATE_HOOK_ID, WORKFLOW_STOP_HOOK_ID } from "./gates.ts";
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
@@ -413,6 +413,8 @@ export class ClaudeDriver implements Driver {
     if (this.shellChanges) preToolUse.push({ matcher: "Bash", hookCallbackIds: [SHELL_CHANGES_HOOK_ID] });
     if (this.launch.claude?.scheduleTools === true) preToolUse.push({ matcher: NATIVE_SCHEDULE_MATCHER, hookCallbackIds: [SCHEDULE_REDIRECT_HOOK_ID] });
     if (this.subagentModel) preToolUse.push({ matcher: SUBAGENT_MODEL_MATCHER, hookCallbackIds: [SUBAGENT_MODEL_HOOK_ID] });
+    // A local model that cannot view pictures: a Read of a picture file is refused before it runs.
+    if (this.launch.claude?.local?.vision === false) preToolUse.push(imageReadHook());
     const hooks: Json = {};
     if (preToolUse.length > 0) hooks.PreToolUse = preToolUse;
     // The turn-end check: a chat the workflow may act in, or one that owes its project's startup.
@@ -909,6 +911,10 @@ export class ClaudeDriver implements Driver {
     const input = obj(req.input);
     if (req.callback_id === SUBAGENT_MODEL_HOOK_ID && this.subagentModel) {
       const reason = this.subagentModel.decide(obj(input.tool_input));
+      return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
+    }
+    if (req.callback_id === IMAGE_READ_HOOK_ID) {
+      const reason = imageReadRefusal(obj(input.tool_input));
       return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
     }
     if (req.callback_id === BUDGET_HOOK_ID) {

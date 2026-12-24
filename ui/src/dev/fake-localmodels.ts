@@ -68,6 +68,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
   const aliases = new Map<string, string>();
   /** What each model works well up to (tokens), and which model to suggest when a chat outgrows it; both only as the user set them. */
   const comfort = new Map<string, number>();
+  const ceilings = new Map<string, number>();
   const stepUp = new Map<string, string>();
   /** The hide list, and each model's two scripts (none until one is set). */
   let hidden: string[] = [];
@@ -84,6 +85,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     strataNeedRange: { min: 4, max: 48, default: 12 },
     gameLiftRange: { min: 1, max: 60, default: 5 },
     comfortRange: { min: 1000, max: 2000000, default: 0 },
+    ceilingRange: { min: 4096, max: 2000000, default: 0 },
   };
   /** Which servers have been asked, and what they said; empty until a refresh or a test. */
   const asked = new Map<string, boolean>();
@@ -100,7 +102,7 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
     modelNames: allRows().map((m) => {
       const shelved = SHELF[m.id.split('/')[1]!]?.models.find((x) => x.id === m.id);
       const by = shelved ? hiddenBy(shelved, m.name) : undefined;
-      return { id: m.id, model: m.model, server: m.server, defaultName: shelved?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}), hidden: by !== undefined, ...(by ? { hiddenBy: by } : {}), beforeScript: scripts.get(m.id)?.before ?? '', afterScript: scripts.get(m.id)?.after ?? '' };
+      return { id: m.id, model: m.model, server: m.server, defaultName: shelved?.name ?? m.model, ...(aliases.has(m.id) ? { alias: aliases.get(m.id)! } : {}), ...(comfort.has(m.id) ? { comfortTokens: comfort.get(m.id)! } : {}), ...(stepUp.has(m.id) ? { stepUp: stepUp.get(m.id)! } : {}), ...(ceilings.has(m.id) ? { ceilingTokens: ceilings.get(m.id)! } : {}), hidden: by !== undefined, ...(by ? { hiddenBy: by } : {}), beforeScript: scripts.get(m.id)?.before ?? '', afterScript: scripts.get(m.id)?.after ?? '' };
     }),
     aliasMax: 40,
     hidden,
@@ -209,6 +211,16 @@ export function localModelsFakeOps(): { prefixes: string[]; handler: FakeOpHandl
             if (!Number.isInteger(n) || (n !== 0 && (n < 1000 || n > 2000000))) throw new ApiError('refused', 'The size a model works well up to must be between 1000 and 2000000 (0 clears it).');
             if (n === 0) comfort.delete(id);
             else comfort.set(id, n);
+          }
+          cached = cached.length ? rows() : cached;
+        }
+        if (a.ceilings && typeof a.ceilings === 'object') {
+          for (const [id, v] of Object.entries(a.ceilings as Record<string, unknown>)) {
+            const n = Number(v);
+            if (!id.startsWith('local/')) throw new ApiError('refused', 'That is not a local model.');
+            if (!Number.isInteger(n) || (n !== 0 && (n < 4096 || n > 2000000))) throw new ApiError('refused', 'The largest context a model can hold must be a whole number from 4096 to 2000000 (0 clears it).');
+            if (n === 0) ceilings.delete(id);
+            else ceilings.set(id, n);
           }
           cached = cached.length ? rows() : cached;
         }

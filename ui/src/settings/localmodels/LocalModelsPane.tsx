@@ -464,19 +464,33 @@ export function LocalModelsPane() {
         <p className="lm-help">
           What each model is called in the model picker and on a chat's chip. The grey text is the name Helm makes from the model's own; type a name of your own to replace it, or clear the field to go back. The list is what the servers last said: use Check servers to refresh it.
         </p>
+        <p className="lm-help">
+          The largest context a model can hold is what a chat moving to it is held to: a chat already bigger is offered a roll over instead. Until you set it, Helm takes what the server says (the model's training maximum, or the window it runs with when that is larger). Set it for a model stretched past its native length, whose server reports less than it can hold.
+        </p>
         {(s?.modelNames ?? []).length === 0 && <p className="lm-help">No models listed yet.</p>}
         {(s?.modelNames ?? []).map((m) => (
-          <TextRow
-            key={m.id}
-            testId={`localmodels-name-${m.id}`}
-            title={m.model}
-            description={m.server}
-            placeholder={m.defaultName}
-            value={m.alias ?? ''}
-            maxLength={s?.aliasMax}
-            disabled={!s || busy}
-            onSave={(v) => void saveSettings({ aliases: { [m.id]: v } })}
-          />
+          <Fragment key={m.id}>
+            <TextRow
+              testId={`localmodels-name-${m.id}`}
+              title={m.model}
+              description={m.server}
+              placeholder={m.defaultName}
+              value={m.alias ?? ''}
+              maxLength={s?.aliasMax}
+              disabled={!s || busy}
+              onSave={(v) => void saveSettings({ aliases: { [m.id]: v } })}
+            />
+            <ComfortRow
+              testId={`localmodels-ceiling-${m.id}`}
+              title={`Largest context for ${m.model}`}
+              description={`${m.server}: the most this model can hold.`}
+              placeholder="What the server says"
+              value={m.ceilingTokens}
+              range={s?.ceilingRange}
+              busy={busy || !s}
+              onSave={(n) => void saveSettings({ ceilings: { [m.id]: n } })}
+            />
+          </Fragment>
         ))}
       </section>
 
@@ -946,12 +960,14 @@ function NumberRow({
   );
 }
 
-/** A per-model comfort size: typed, kept inside its range when committed; leaving the field empty
- * clears it again, so the model falls back to 70% of its window. */
+/** A per-model size in tokens (a comfort size, a largest context): typed, kept inside its range
+ * when committed; leaving the field empty clears it again, so the model falls back to the default
+ * the placeholder names (70% of its window unless told otherwise). */
 function ComfortRow({
   testId,
   title,
   description,
+  placeholder = '70% of the window',
   value,
   range,
   busy,
@@ -960,6 +976,7 @@ function ComfortRow({
   testId: string;
   title: string;
   description: string;
+  placeholder?: string;
   value: number | undefined;
   range: Range | undefined;
   busy: boolean;
@@ -984,7 +1001,7 @@ function ComfortRow({
         className="lm-number"
         inputMode="numeric"
         spellCheck={false}
-        placeholder="70% of the window"
+        placeholder={placeholder}
         aria-label={`${title} (tokens)`}
         data-testid={`${testId}-input`}
         disabled={busy}
