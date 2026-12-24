@@ -103,9 +103,9 @@ impl ImageGen {
                 s.base_url
             ));
         }
-        // A ComfyUI Helm started earlier may still be loading (a Stop during its start wait leaves
-        // it running). Wait for that one rather than start a second, which would find its port
-        // taken, exit, and overwrite the record of the first so it could never be stopped.
+        // A ComfyUI Helm started earlier may still be loading (a start wait that ran out of time
+        // leaves it running). Wait for that one rather than start a second, which would find its
+        // port taken, exit, and overwrite the record of the first so it could never be stopped.
         let mut earlier = self
             .db
             .snapshot(|tx| launched::get(tx, LAUNCH_KEY))
@@ -176,12 +176,24 @@ impl ImageGen {
                 started =
                     Some(launch(s).map_err(|e| format!("ComfyUI could not be started: {e}."))?);
             }
-            // A stop here leaves the started ComfyUI running: it is recorded, and the next
-            // picture waits for it rather than starting another. Its tree is kept with it, so a
-            // later stop ends the whole tree.
+            // A Stop here cancels the start this picture made: the person asked for nothing to go
+            // on, and a ComfyUI loading on its own would hold the card with no picture coming.
+            // The tree it started ends with it, and its record goes. One an earlier picture
+            // started is left to finish starting; the next picture waits for it.
             if stop.load(Ordering::SeqCst) {
-                if let Some((_, _, Some(tree))) = started.take() {
-                    self.keep_tree(tree);
+                if let Some((mut child, _, tree)) = started.take() {
+                    match tree {
+                        Some(tree) => tree.terminate(),
+                        None => {
+                            let _ = child.kill();
+                        }
+                    }
+                    let _ = child.wait();
+                    if recorded {
+                        if let Err(e) = self.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
+                            log::warn!("image generation: could not remove ComfyUI's record: {e}");
+                        }
+                    }
                 }
                 return Err(STOPPED.to_owned());
             }
@@ -234,38 +246,61 @@ impl ImageGen {
             if helm_chats::pictures::stop_waits_for_lanes() {
                 return;
             }
-            // The tree this run started (Windows), if any: the stop ends its whole tree. With no
-            // tree (a start before this run, or another platform) the recorded process alone is
-            // ended.
-            let tree = {
-                let mut held = me.tree.lock().unwrap_or_else(|e| e.into_inner());
-                held.take()
-            };
-            let Some(rec) = me
+            me.end_started();
+        });
+    }
+
+    /// Whether a ComfyUI Helm started is on record (and so may be stopped).
+    pub(crate) fn started_comfy(&self) -> bool {
+        !self.off
+            && self
                 .db
                 .snapshot(|tx| launched::get(tx, LAUNCH_KEY))
                 .ok()
                 .flatten()
-            else {
-                return;
-            };
-            let outcome = match &tree {
-                Some(tree) if tree.pid() == rec.pid => tree.stop(&rec, launched::STOP_WAIT),
-                // A record of a process this run did not start: end that one alone.
-                _ => launched::stop_verified(&rec, launched::STOP_WAIT),
-            };
-            match outcome {
-                Ok(how) => {
-                    if how == Ended::Stopped {
-                        log::info!("image generation: stopped the ComfyUI Helm started");
-                    }
-                    if let Err(e) = me.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
-                        log::warn!("image generation: could not remove ComfyUI's record: {e}");
-                    }
+                .is_some()
+    }
+
+    /// End the ComfyUI Helm started, now, on the calling thread: the caller holds the picture
+    /// lock or is a picture that ComfyUI will not let go of. A ComfyUI the user started has no
+    /// record and is never touched.
+    pub(crate) fn end_started(&self) {
+        if self.off {
+            return;
+        }
+        // The tree this run started (Windows), if any: the stop ends its whole tree. With no
+        // tree (a start before this run, or another platform) the recorded process alone is
+        // ended.
+        let tree = {
+            let mut held = self.tree.lock().unwrap_or_else(|e| e.into_inner());
+            held.take()
+        };
+        let Some(rec) = self
+            .db
+            .snapshot(|tx| launched::get(tx, LAUNCH_KEY))
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let outcome = match &tree {
+            Some(tree) if tree.pid() == rec.pid => tree.stop(&rec, launched::STOP_WAIT),
+            // A record of a process this run did not start: end that one alone.
+            _ => launched::stop_verified(&rec, launched::STOP_WAIT),
+        };
+        match outcome {
+            Ok(how) => {
+                if how == Ended::Stopped {
+                    log::info!("image generation: stopped the ComfyUI Helm started");
                 }
-                Err(e) => log::warn!("image generation: could not stop ComfyUI: {e}"),
+                if let Err(e) = self.db.write(|tx| launched::forget(tx, LAUNCH_KEY)) {
+                    log::warn!("image generation: could not remove ComfyUI's record: {e}");
+                }
             }
-            // The tree drops here: closing its job ends whatever was left in it.
-        });
+            Err(e) => log::warn!("image generation: could not stop ComfyUI: {e}"),
+        }
+        // The picker's remembered look would still say it answers.
+        *self.look.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // The tree drops here: closing its job ends whatever was left in it.
     }
 }

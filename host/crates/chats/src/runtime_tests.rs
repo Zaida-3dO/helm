@@ -11913,12 +11913,16 @@ fn the_saved_claude_token_is_handed_over_only_to_claude_starts() {
     assert!(!usage.contains("CLAUDE_TOKEN") && !usage.contains("chat_token"));
 }
 
-/// The image generation service for the picture-chat test: it records each prompt, saves a real
-/// one-pixel PNG for every picture, and fails with a set sentence when told to.
+/// The image generation service for the picture-chat test: it records each prompt and count,
+/// reports the round's plan, saves a real one-pixel PNG for every picture and reports each as it
+/// lands (with a preview frame of the first), and fails with a set sentence when told to, after
+/// `part` pictures when that is set.
 struct FakePictures {
     dir: std::path::PathBuf,
     prompts: Mutex<Vec<String>>,
+    counts: Mutex<Vec<u32>>,
     fail: Mutex<Option<String>>,
+    part: Mutex<Option<usize>>,
     /// Holds the next picture until released (or five seconds pass).
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// How many times Helm's ComfyUI was asked to stop.
@@ -11945,23 +11949,25 @@ impl crate::pictures::Pictures for FakePictures {
 
     fn make(
         &self,
-        _model: &str,
-        prompt: &str,
+        ask: crate::pictures::PictureAsk<'_>,
         _stop: &AtomicBool,
-        note: &dyn Fn(&str),
+        events: &dyn crate::pictures::PictureEvents,
     ) -> Result<crate::pictures::PictureMade, String> {
-        note("Starting ComfyUI…");
+        events.note("Starting ComfyUI…");
         let n = {
             let mut p = self.prompts.lock().unwrap();
-            p.push(prompt.to_owned());
+            p.push(ask.prompt.to_owned());
             p.len()
         };
+        self.counts.lock().unwrap().push(ask.count);
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
             let _ = g.recv_timeout(Duration::from_secs(5));
         }
-        if let Some(why) = self.fail.lock().unwrap().clone() {
-            return Err(why);
+        let fail = self.fail.lock().unwrap().clone();
+        let part = *self.part.lock().unwrap();
+        if let (Some(why), None) = (&fail, part) {
+            return Err(why.clone());
         }
         const PNG: &[u8] = &[
             0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
@@ -11970,11 +11976,33 @@ impl crate::pictures::Pictures for FakePictures {
             0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
             0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
         ];
-        let path = self.dir.join(format!("picture-{n}.png"));
-        std::fs::write(&path, PNG).map_err(|e| e.to_string())?;
+        let title = format!("Ming-Image 0.2: {}", ask.prompt.trim());
+        events.planned(&crate::pictures::PicturePlan {
+            title: title.clone(),
+            prompt: ask.prompt.trim().to_owned(),
+            seeds: (1..=u64::from(ask.count)).collect(),
+            width: 1024,
+            height: 1024,
+        });
+        let mut pictures = Vec::new();
+        for i in 0..ask.count as usize {
+            if part == Some(i) {
+                return Err(fail.unwrap_or_default());
+            }
+            let path = self.dir.join(match i {
+                0 => format!("picture-{n}.png"),
+                _ => format!("picture-{n}-{i}.png"),
+            });
+            std::fs::write(&path, PNG).map_err(|e| e.to_string())?;
+            if i == 0 {
+                events.preview(0, "image/png", PNG);
+            }
+            events.landed(i, &path);
+            pictures.push(path);
+        }
         Ok(crate::pictures::PictureMade {
-            title: format!("Ming-Image 0.2: {}", prompt.trim()),
-            pictures: vec![(path, "seed 1".into())],
+            title,
+            pictures,
             note: None,
         })
     }
@@ -11995,7 +12023,9 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     let fake = Arc::new(FakePictures {
         dir: pics.path().to_path_buf(),
         prompts: Mutex::new(Vec::new()),
+        counts: Mutex::new(Vec::new()),
         fail: Mutex::new(None),
+        part: Mutex::new(None),
         gate: Mutex::new(None),
         evicts: std::sync::atomic::AtomicUsize::new(0),
     });
@@ -12034,9 +12064,42 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     let chat = made["id"].as_str().unwrap().to_owned();
     assert_eq!(made["model"], "image/ming");
 
+    // How many pictures a message makes: 4 to begin with, 1 to 6, kept per chat.
+    async fn count(h: &H, chat: &str) -> Value {
+        h.call("picture_count_get", json!({"chatId": chat}))
+            .await
+            .unwrap()
+    }
+    assert_eq!(
+        count(&h, &chat).await,
+        json!({"count": 4, "min": 1, "max": 6})
+    );
+    for bad in [json!(0), json!(7), json!("2")] {
+        let e = h
+            .call("picture_count_set", json!({"chatId": chat, "count": bad}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "bad_args", "{bad}");
+    }
+    let e = h
+        .call(
+            "picture_count_set",
+            json!({"chatId": "no-such-chat", "count": 2}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "not_found");
+    assert_eq!(
+        h.call("picture_count_set", json!({"chatId": chat, "count": 2}))
+            .await
+            .unwrap()["count"],
+        2
+    );
+
     // Typing in a picture chat starts no worker (checked below, once the turn has ended).
     h.rt.prewarm(&chat);
-    // A message becomes a picture: the words as sent, a gallery row, the turn finished.
+    // A message becomes a round of pictures: the words as sent, one gallery row that fills
+    // picture by picture, the turn finished.
     let words = "  A red fox, in snow!  ";
     let (sid, _) = h.send(&chat, words, "default").await;
     let gallery_rows = |h: &H| {
@@ -12049,9 +12112,110 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     h.until("the turn ends", |h| h.status(&chat) == "idle")
         .await;
     assert_eq!(*fake.prompts.lock().unwrap(), [words]);
+    assert_eq!(*fake.counts.lock().unwrap(), [2]);
     assert_eq!(h.state(&sid), "complete");
     let g: Value = serde_json::from_str(&gallery_rows(&h)[0]).unwrap();
-    assert_eq!(g["count"], 1);
+    assert_eq!(g["count"], 2);
+    let picture_of = |h: &H| -> Vec<Value> {
+        h.col(&format!(
+            "SELECT json_extract(details, '$.picture') FROM messages
+             WHERE chat_id = '{chat}' AND role = 'toolResult' ORDER BY id"
+        ))
+        .iter()
+        .map(|p| serde_json::from_str(p).unwrap())
+        .collect()
+    };
+    let p = picture_of(&h).remove(0);
+    let first = pics
+        .path()
+        .join("picture-1.png")
+        .to_string_lossy()
+        .into_owned();
+    let second = pics
+        .path()
+        .join("picture-1-1.png")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        p,
+        json!({
+            "prompt": "A red fox, in snow!", "count": 2, "size": {"width": 1024, "height": 1024},
+            "seeds": [1, 2], "files": [first, second], "state": "done",
+            "slots": [
+                {"index": 0, "seed": 1, "state": "ready", "file": first},
+                {"index": 1, "seed": 2, "state": "ready", "file": second},
+            ],
+        })
+    );
+    // The row was sent to the window as it filled: no picture yet, one, both, then done.
+    let sent: Vec<(usize, String)> = h
+        .events("message")
+        .iter()
+        .flat_map(|e| e["rows"].as_array().cloned().unwrap_or_default())
+        .filter(|r| r["role"] == "toolResult")
+        .map(|r| {
+            let d = &r["details"];
+            (
+                d["picture"]["files"].as_array().map_or(0, Vec::len),
+                d["picture"]["state"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (0, "making".to_owned()),
+            (1, "making".to_owned()),
+            (2, "making".to_owned()),
+            (2, "done".to_owned())
+        ]
+    );
+    // The first picture's preview frame went out as a passing event, never a row.
+    let previews = h.events("picturePreview");
+    assert_eq!(previews.len(), 1);
+    assert_eq!(
+        (
+            previews[0]["galleryId"].clone(),
+            previews[0]["index"].clone(),
+            previews[0]["mime"].clone()
+        ),
+        (g["galleryId"].clone(), json!(0), json!("image/png"))
+    );
+    // Each picture's caption is the prompt; seed and size stay in the row's details.
+    assert_eq!(
+        h.col(&format!(
+            "SELECT caption FROM shown_images WHERE chat_id = '{chat}' ORDER BY idx"
+        )),
+        ["A red fox, in snow!", "A red fox, in snow!"]
+    );
+    let shown = h
+        .call(
+            "shown_gallery_get",
+            json!({"chatId": chat, "galleryId": g["galleryId"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            shown["count"].clone(),
+            shown["images"].as_array().unwrap().len()
+        ),
+        (json!(2), 2)
+    );
+    // The chat keeps its count, and a new picture chat starts with the last count used.
+    assert_eq!(count(&h, &chat).await["count"], 2);
+    let other = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/ming"}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(count(&h, &other).await["count"], 2);
+    h.call("picture_count_set", json!({"chatId": other, "count": 3}))
+        .await
+        .unwrap();
+    assert_eq!(count(&h, &chat).await["count"], 2, "its own count stays");
     assert_eq!(
         h.col(&format!(
             "SELECT tool_name || '|' || title FROM messages m JOIN shown_galleries s
@@ -12093,6 +12257,32 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         .await;
     assert!(h.workers.try_recv().is_err());
 
+    // A round that fails part-way keeps the pictures it made: the row ends failed with the rest
+    // missing, and the reason is the reply.
+    *fake.fail.lock().unwrap() = Some("ComfyUI stopped answering while making the picture.".into());
+    *fake.part.lock().unwrap() = Some(1);
+    let (part_sid, _) = h.send(&chat, "a fox at noon", "default").await;
+    h.until("the part round ends", |h| h.state(&part_sid) == "complete")
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    let p = picture_of(&h).pop().unwrap();
+    assert_eq!(
+        (
+            p["state"].clone(),
+            p["slots"][0]["state"].clone(),
+            p["slots"][1]["state"].clone()
+        ),
+        (json!("failed"), json!("ready"), json!("missing"))
+    );
+    assert!(h
+        .col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'assistant'"
+        ))
+        .contains(&"ComfyUI stopped answering while making the picture.".to_owned()));
+    *fake.part.lock().unwrap() = None;
+    *fake.fail.lock().unwrap() = None;
+
     // A picture chat's message cannot be edited and sent again: the answer says what to do.
     let fox_row = h
         .col(&format!(
@@ -12121,7 +12311,26 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
                ('pic-cut', ?1, 'a fox at night', 'delivered', ?2),
                ('pic-left', ?1, 'a fox at dawn', 'saved', ?3)",
             rusqlite::params![chat, at, at + 1],
-        )
+        )?;
+        // Its round had one picture of two when Helm closed.
+        let open = crate::session_log::RowWrite {
+            source_key: "p:pic-cut".into(),
+            role: "toolResult",
+            text: "{\"galleryId\":\"g-cut\",\"count\":2}".into(),
+            thinking: String::new(),
+            tool_name: None,
+            tool_call_id: None,
+            status: "complete",
+            timestamp: at,
+            details: json!({"picture": {"prompt": "a fox at night", "count": 2, "seeds": [5, 6],
+                "files": ["C:/pics/night.png"], "state": "making", "slots": [
+                    {"index": 0, "seed": 5, "state": "ready", "file": "C:/pics/night.png"},
+                    {"index": 1, "seed": 6, "state": "waiting"}]}}),
+            entry_id: None,
+            parent_id: None,
+        };
+        crate::session_log::upsert_row(tx, &h.work, &chat, &open, 1)?;
+        Ok::<_, rusqlite::Error>(())
     })
     .unwrap();
     h.rt.start_continuations();
@@ -12142,6 +12351,15 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         .contains(&crate::pictures::CLOSED_LINE.to_owned()));
     assert_eq!(h.state("pic-cut"), "complete");
     assert_eq!(h.state("pic-left"), "complete");
+    assert_eq!(
+        h.col(&format!(
+            "SELECT json_extract(details, '$.picture.state') || '|' ||
+                    json_extract(details, '$.picture.slots[1].state')
+             FROM messages WHERE chat_id = '{chat}' AND source_key = 'p:pic-cut'"
+        )),
+        ["stopped|missing"],
+        "the round Helm closed in stops waiting"
+    );
     assert_eq!(
         h.col(&format!(
             "SELECT count(*) FROM restart_continuations WHERE chat_id = '{chat}'"

@@ -6,6 +6,7 @@
 //! | [`workflow`] | the built-in Ming-Image graph, workflow files and filling their placeholders |
 //! | [`comfy`] | the requests to ComfyUI |
 //! | [`picture`] | one picture-chat message turned into pictures |
+//! | `preview` | ComfyUI's live preview frames, read from its websocket while the pictures are made |
 //! | [`managed`] | starting ComfyUI when its program is set, and stopping only the one Helm started |
 //! | `ext` | the `imageGeneration` key of `app_get_settings` / `app_update_settings` |
 //! | `ops` | the ops behind Settings > Image generation |
@@ -41,6 +42,7 @@ mod ext;
 pub mod managed;
 mod ops;
 pub mod picture;
+mod preview;
 pub mod settings;
 #[cfg(test)]
 mod tests;
@@ -68,8 +70,12 @@ pub(crate) struct Limits {
     pub reach: Duration,
     /// The wait between two looks at a job's progress.
     pub poll: Duration,
-    /// The whole picture, from posting the job to the saved file.
+    /// One picture, from the job before it finishing (or the posting, for the first) to the
+    /// saved file.
     pub deadline: Duration,
+    /// After a Stop, how long ComfyUI has to drop the jobs before the ComfyUI Helm started is
+    /// closed.
+    pub stop_grace: Duration,
 }
 
 impl Limits {
@@ -77,6 +83,7 @@ impl Limits {
         reach: Duration::from_secs(3),
         poll: Duration::from_millis(750),
         deadline: Duration::from_secs(270),
+        stop_grace: Duration::from_secs(10),
     };
 }
 
@@ -223,13 +230,12 @@ impl helm_chats::pictures::Pictures for ChatPictures {
 
     fn make(
         &self,
-        model: &str,
-        prompt: &str,
+        ask: helm_chats::pictures::PictureAsk<'_>,
         stop: &AtomicBool,
-        note: &dyn Fn(&str),
+        events: &dyn helm_chats::pictures::PictureEvents,
     ) -> Result<helm_chats::pictures::PictureMade, String> {
         self.0
-            .make_picture(model, prompt, stop, note)
+            .make_picture(ask, stop, events)
             .map(|m| helm_chats::pictures::PictureMade {
                 title: m.title,
                 pictures: m.pictures,

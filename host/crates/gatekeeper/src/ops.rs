@@ -198,7 +198,10 @@ fn set_gather(ctx: &OpCtx, a: &GatherSetArgs) -> Result<(), ApiError> {
                     if a.on { "on" } else { "off" }
                 ),
             );
-            if a.on && rt.busy_chats().iter().any(|c| c == &a.chat_id) {
+            if a.on
+                && rt.busy_chats().iter().any(|c| c == &a.chat_id)
+                && gather_note_reaches(&db, &a.chat_id)
+            {
                 let _ = helm_chats::submit::host_send(
                     &rt,
                     helm_chats::submit::HostSend {
@@ -217,6 +220,13 @@ fn set_gather(ctx: &OpCtx, a: &GatherSetArgs) -> Result<(), ApiError> {
     ctx.events
         .emit(helm_ipc::AppEvent::new("gather_mode").with("chatId", a.chat_id.clone()));
     Ok(())
+}
+
+/// Whether the gather note can reach the chat's agent. A picture chat has none: every message it
+/// gets is drawn as a picture, so the note would become a picture of its own words.
+fn gather_note_reaches(db: &helm_core::db::Database, chat_id: &str) -> bool {
+    !db.snapshot(|tx| helm_chats::pictures::is_picture_chat(tx, chat_id))
+        .unwrap_or(false)
 }
 
 #[derive(Deserialize)]
@@ -337,4 +347,31 @@ fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ApiError> {
 
 fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ApiError> {
     serde_json::to_value(v).map_err(|e| ApiError::internal(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helm_core::db::{Database, MigrationRegistry};
+
+    /// Turning gather only on in a busy chat tells its agent, except in a picture chat, where the
+    /// note would be drawn as a picture.
+    #[test]
+    fn the_gather_note_skips_picture_chats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        let db = Database::open(&dir.path().join("t.db"), &reg).unwrap();
+        for (model, reaches) in [
+            (None, true),
+            (Some("opus"), true),
+            (Some("image/ming"), false),
+        ] {
+            let chat = db
+                .write(|tx| helm_chats::store::create_chat(tx, "C:/w", model, None, 1))
+                .unwrap();
+            assert_eq!(gather_note_reaches(&db, &chat), reaches, "{model:?}");
+        }
+        assert!(gather_note_reaches(&db, "no-such-chat"));
+    }
 }

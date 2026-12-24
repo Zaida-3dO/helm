@@ -20,6 +20,8 @@ log.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 ureq = { version = "3", default-features = false }
+# ComfyUI's live preview frames come over its websocket, read on a plain thread beside the jobs.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 tempfile.workspace = true

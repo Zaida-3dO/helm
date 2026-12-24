@@ -1087,6 +1087,81 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub subagent: Option<Box<Subagent>>,
+    /// For a picture chat's gallery row: the round that made it, written when its jobs start and
+    /// again as each picture lands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub picture: Option<Box<PictureRound>>,
+}
+
+/// One message's round of pictures in a picture chat. Rows written before rounds had several
+/// pictures hold only `prompt` and `files`; every other field reads as empty for them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureRound {
+    /// The words the pictures were made of.
+    #[serde(default)]
+    pub prompt: String,
+    /// How many pictures the round planned.
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub size: Option<PictureSize>,
+    /// One seed per planned picture, in order.
+    #[serde(default)]
+    #[ts(type = "number[]")]
+    pub seeds: Vec<u64>,
+    /// The saved files of the pictures that are ready, in order.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// One per planned picture, by index: the gallery holds a ready one at the same index.
+    #[serde(default)]
+    pub slots: Vec<PictureSlot>,
+    /// Absent on rows written before rounds were tracked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state: Option<PictureRoundState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct PictureSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// One planned picture of a round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureSlot {
+    pub index: u32,
+    #[ts(type = "number")]
+    pub seed: u64,
+    pub state: PictureSlotState,
+    /// The saved file, once ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub file: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureSlotState {
+    /// Still to come while the round works.
+    Waiting,
+    /// In the gallery.
+    Ready,
+    /// The round ended without it (stopped, failed, or nothing saved).
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum PictureRoundState {
+    Making,
+    Done,
+    Stopped,
+    Failed,
 }
 
 /// One image sent with a user message: what the bubble needs to ask for it and lay it out.
@@ -2234,6 +2309,16 @@ pub enum ChatEvent {
     /// first send). Drop everything held for it, including its sidebar row.
     #[serde(rename = "chat_removed")]
     ChatRemoved { chat_id: String },
+    /// A rough frame of a picture a picture chat is still making: picture `index` of the gallery
+    /// `gallery_id`, as `mime` bytes in base64. Never stored and carries no revision: the newest
+    /// frame stands in for that picture until it is ready.
+    PicturePreview {
+        chat_id: String,
+        gallery_id: String,
+        index: u32,
+        mime: String,
+        data: String,
+    },
 }
 
 impl ChatEvent {

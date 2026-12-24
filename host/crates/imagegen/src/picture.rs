@@ -11,29 +11,37 @@
 //! 4. ComfyUI does not answer at its address: start it when a program is set
 //!    ([`crate::managed`]), else say how to start it;
 //! 5. not enough graphics memory free to ComfyUI: say so with the figures, posting nothing;
-//! 6. post the job; a graph ComfyUI refuses comes back with its node errors;
-//! 7. wait for it, within a deadline, stopping it if the deadline passes or the person presses
-//!    Stop;
-//! 8. fetch each picture (PNG, JPEG or WebP only) and
-//! 9. save it in the output folder without overwriting anything;
-//! 10. ask ComfyUI to unload its models, when the setting says so, whether the job worked or not.
+//! 6. tell the chat the round's plan (its seeds, so the gallery can show a place for each), then
+//!    post one job per picture, each with its own seed; a graph ComfyUI refuses comes back with its
+//!    node errors;
+//! 7. wait for each job in turn, within a deadline per picture, stopping the rest if one fails,
+//!    the deadline passes or the person presses Stop; after a Stop, a job ComfyUI still runs 10 s
+//!    later (it ignores an interrupt while it loads a model) is ended by closing the ComfyUI Helm
+//!    started, if it did;
+//! 8. fetch each finished picture (PNG, JPEG or WebP only; the first a job saves),
+//! 9. save it in the output folder without overwriting anything, and hand it to the chat at once;
+//! 10. ask ComfyUI to unload its models, when the setting says so, whether the jobs worked or not.
 //!
-//! The chat then shows the saved pictures as a gallery card; that part lives with the chats.
+//! While the jobs run, ComfyUI's live preview frames (when its preview method is on) are read from
+//! its websocket and passed to the chat ([`crate::preview`]). The chat shows the pictures as a
+//! gallery card that fills as they land; that part lives with the chats.
 
 use crate::comfy::{self, Comfy, NetError, Reply};
 use crate::settings::{self, Settings};
 use crate::workflow::{self, Fill};
 use crate::{ImageGen, Limits};
+use helm_chats::pictures::{PictureAsk, PictureEvents, PicturePlan, MAX_COUNT, MIN_COUNT};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The longest prompt a workflow is given.
 pub const MAX_PROMPT: usize = 2_000;
 const MAX_TITLE: usize = 120;
-/// Every message makes one picture of this size; a later version may let the chat choose.
+/// Every picture is this size; a later version may let the chat choose.
 pub const SIDE: u32 = 1_024;
 /// Seeds stay within what a JavaScript number holds exactly, so they read back unchanged.
 const MAX_SEED: u64 = (1 << 53) - 1;
@@ -41,7 +49,6 @@ const MAX_SEED: u64 = (1 << 53) - 1;
 const DEFAULT_STEPS: u32 = 20;
 /// Every how many empty looks at a job's history Helm checks it is still queued.
 const QUEUE_CHECK_EVERY: u32 = 5;
-const MAX_SHOWN: usize = 20;
 /// How often a wait (for the picture lock, a loading model or a starting ComfyUI) looks again.
 const WAIT_STEP: Duration = Duration::from_millis(250);
 /// How long a picture waits for a local model that is being made ready for a turn.
@@ -65,8 +72,8 @@ pub struct CardState {
 pub struct Made {
     /// The gallery's heading: the model and the start of the prompt.
     pub title: String,
-    /// Each saved file with its caption.
-    pub pictures: Vec<(PathBuf, String)>,
+    /// Each saved file, in order.
+    pub pictures: Vec<PathBuf>,
     /// A sentence worth adding below the pictures, if any.
     pub note: Option<String>,
 }
@@ -131,10 +138,12 @@ pub(crate) fn prompt_words(text: &str) -> &str {
 
 /// Everything the blocking part needs for one call.
 struct Job<'a> {
+    owner: &'a ImageGen,
     comfy: Comfy,
     base_url: String,
     graph: Value,
     model_name: String,
+    title: String,
     prompt: String,
     negative: String,
     width: u32,
@@ -147,14 +156,15 @@ struct Job<'a> {
     free_after: bool,
     any_local: bool,
     limits: Limits,
-    deadline: Instant,
+    /// The id ComfyUI's websocket knows this round by, so its preview frames reach only it.
+    client_id: String,
     stop: &'a AtomicBool,
+    events: &'a dyn PictureEvents,
 }
 
 /// One saved picture.
 struct Saved {
     path: PathBuf,
-    seed: u64,
 }
 
 /// Why a call failed, and whether a file was saved before it did.
@@ -186,9 +196,29 @@ impl Job<'_> {
         };
         self.check_memory(&stats)?;
         self.ready_folder()?;
-        let mut posted = Vec::new();
-        let out = self.post_and_collect(&mut posted);
-        if self.free_after && !posted.is_empty() {
+        self.events.planned(&PicturePlan {
+            title: self.title.clone(),
+            prompt: self.prompt.clone(),
+            seeds: self.seeds.clone(),
+            width: self.width,
+            height: self.height,
+        });
+        let posted = Mutex::new(Vec::new());
+        let done = AtomicBool::new(false);
+        // The websocket opens before the first job goes in, so no frame of it is missed.
+        let watch = crate::preview::connect(&self.base_url, &self.client_id, self.limits.reach);
+        let events = self.events;
+        let out = std::thread::scope(|scope| {
+            if let Some(socket) = watch {
+                let (posted, done) = (&posted, &done);
+                scope.spawn(move || crate::preview::read(socket, posted, done, events));
+            }
+            let out = self.post_and_collect(&posted);
+            done.store(true, Ordering::SeqCst);
+            out
+        });
+        let any_posted = !posted.lock().unwrap_or_else(|p| p.into_inner()).is_empty();
+        if self.free_after && any_posted {
             self.comfy.free();
         }
         out
@@ -229,28 +259,66 @@ impl Job<'_> {
             .map_err(|why| fail(format!("{} {why}", self.out_dir.display())))
     }
 
-    fn post_and_collect(&self, posted: &mut Vec<String>) -> Result<Vec<Saved>, Failure> {
+    /// Post a job per seed, then take each in turn: wait, fetch, save and hand it to the chat. A
+    /// failure stops the jobs not yet done.
+    fn post_and_collect(&self, posted: &Mutex<Vec<String>>) -> Result<Vec<Saved>, Failure> {
+        let list = || posted.lock().unwrap_or_else(|p| p.into_inner());
         for seed in &self.seeds {
             match self.post_one(*seed) {
-                Ok(id) => posted.push(id),
+                Ok(id) => list().push(id),
                 Err(f) => {
-                    self.comfy.cancel(posted);
+                    let ids = list().clone();
+                    self.comfy.cancel(&ids);
                     return Err(f);
                 }
             }
         }
+        let ids = list().clone();
         let mut saved = Vec::new();
-        for (i, id) in posted.iter().enumerate() {
+        for (i, id) in ids.iter().enumerate() {
             let result = self
                 .wait(id)
-                .and_then(|entry| self.fetch_and_save(&entry, self.seeds[i], &mut saved));
-            if let Err(mut f) = result {
-                self.comfy.cancel(&posted[i..]);
-                f.saved = !saved.is_empty();
-                return Err(f);
+                .and_then(|entry| self.fetch_and_save(&entry, self.seeds[i]));
+            match result {
+                Ok(s) => {
+                    self.events.landed(i, &s.path);
+                    saved.push(s);
+                }
+                Err(mut f) => {
+                    let rest = &ids[i..];
+                    self.comfy.cancel(rest);
+                    if self.stop.load(Ordering::SeqCst) {
+                        self.see_it_stop(rest);
+                    }
+                    f.saved = !saved.is_empty();
+                    return Err(f);
+                }
             }
         }
         Ok(saved)
+    }
+
+    /// After a Stop: ComfyUI was told to drop the jobs. One it still runs or holds after the
+    /// grace time (an interrupt is ignored while it loads a model) is ended by closing the ComfyUI
+    /// Helm started; one the user started is left as it is.
+    fn see_it_stop(&self, ids: &[String]) {
+        let until = Instant::now() + self.limits.stop_grace;
+        loop {
+            // A ComfyUI that no longer answers holds nothing.
+            let held = ids.iter().any(|id| self.queued(id).unwrap_or(false));
+            if !held {
+                return;
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(self.limits.poll);
+        }
+        if self.owner.started_comfy() {
+            self.events
+                .note("ComfyUI did not let go of the picture, so Helm is closing it…");
+            self.owner.end_started();
+        }
     }
 
     fn post_one(&self, seed: u64) -> Result<String, Failure> {
@@ -268,7 +336,7 @@ impl Job<'_> {
             },
         );
         let id = uuid::Uuid::new_v4().to_string();
-        let body = json!({"prompt": graph, "prompt_id": id, "client_id": "helm"});
+        let body = json!({"prompt": graph, "prompt_id": id, "client_id": self.client_id});
         let reply: Reply =
             self.comfy
                 .post("/prompt", &body, comfy::MANAGE)
@@ -294,15 +362,17 @@ impl Job<'_> {
             .unwrap_or(id))
     }
 
-    /// Wait for one job's history entry. On a failure the caller stops this job and the ones
-    /// after it.
+    /// Wait for one job's history entry, within the deadline for one picture (counted from when
+    /// the job before it finished, since ComfyUI runs them one after another). On a failure the
+    /// caller stops this job and the ones after it.
     fn wait(&self, id: &str) -> Result<Value, Failure> {
+        let deadline = Instant::now() + self.limits.deadline;
         let mut empty = 0u32;
         loop {
             if self.stop.load(Ordering::SeqCst) {
                 return Err(fail(STOPPED));
             }
-            if Instant::now() >= self.deadline {
+            if Instant::now() >= deadline {
                 return Err(fail(format!(
                     "The picture was not ready within {} s, so Helm stopped the job. A first picture loads the model from disk and can take a while: send the message again.",
                     self.limits.deadline.as_secs()
@@ -332,7 +402,7 @@ impl Job<'_> {
                     return Err(fail("ComfyUI dropped the job before it finished."));
                 }
             }
-            let left = self.deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             std::thread::sleep(self.limits.poll.min(left));
         }
     }
@@ -363,46 +433,39 @@ impl Job<'_> {
         Ok(has("queue_running") || has("queue_pending"))
     }
 
-    fn fetch_and_save(
-        &self,
-        entry: &Value,
-        seed: u64,
-        saved: &mut Vec<Saved>,
-    ) -> Result<(), Failure> {
-        let mut found = 0;
+    /// The job's picture: the first one it saved (a job is one picture of the round; a workflow
+    /// that saves more per job shows the first), fetched and saved in the output folder.
+    fn fetch_and_save(&self, entry: &Value, seed: u64) -> Result<Saved, Failure> {
         let outputs = entry["outputs"].as_object().cloned().unwrap_or_default();
-        for out in outputs.values() {
-            for img in out["images"].as_array().into_iter().flatten() {
-                if img["type"].as_str() != Some("output") || saved.len() >= MAX_SHOWN {
-                    continue;
-                }
-                let name = img["filename"].as_str().unwrap_or("");
-                let sub = img["subfolder"].as_str().unwrap_or("");
-                let bytes = self.comfy.view(name, sub, "output").map_err(|e| {
-                    fail(format!("The finished picture could not be fetched: {e}."))
-                })?;
-                let ext = picture_kind(&bytes).ok_or_else(|| {
-                    fail(format!(
-                        "ComfyUI's file {name} is not a PNG, JPEG or WebP picture."
-                    ))
-                })?;
-                let path = save_new(&self.out_dir, &format!("{}-{seed}", self.slug), ext, &bytes)
-                    .map_err(|e| {
-                    fail(format!(
-                        "The picture could not be saved in {}: {e}.",
-                        self.out_dir.display()
-                    ))
-                })?;
-                saved.push(Saved { path, seed });
-                found += 1;
-            }
-        }
-        if found == 0 {
+        let first = outputs
+            .values()
+            .flat_map(|out| out["images"].as_array().cloned().unwrap_or_default())
+            .find(|img| img["type"].as_str() == Some("output"));
+        let Some(img) = first else {
             return Err(fail(
                 "ComfyUI finished the job but saved no picture: the workflow needs a Save Image node.",
             ));
-        }
-        Ok(())
+        };
+        let name = img["filename"].as_str().unwrap_or("");
+        let sub = img["subfolder"].as_str().unwrap_or("");
+        let bytes = self
+            .comfy
+            .view(name, sub, "output")
+            .map_err(|e| fail(format!("The finished picture could not be fetched: {e}.")))?;
+        let ext = picture_kind(&bytes).ok_or_else(|| {
+            fail(format!(
+                "ComfyUI's file {name} is not a PNG, JPEG or WebP picture."
+            ))
+        })?;
+        let path = save_new(&self.out_dir, &format!("{}-{seed}", self.slug), ext, &bytes).map_err(
+            |e| {
+                fail(format!(
+                    "The picture could not be saved in {}: {e}.",
+                    self.out_dir.display()
+                ))
+            },
+        )?;
+        Ok(Saved { path })
     }
 }
 
@@ -457,24 +520,26 @@ fn save_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<
 // ---- one message ------------------------------------------------------------------------------
 
 impl ImageGen {
-    /// Blocking. Make the pictures for one message of a picture chat: `model` is the image model's
-    /// id in the settings, `prompt` the person's words as they wrote them. `note` gets a short line
-    /// when something slow starts (waiting for another picture, starting ComfyUI); `stop` set by
-    /// the chat's Stop ends the wait or the job. An `Err` is the sentence the chat shows.
+    /// Blocking. Make the pictures for one message of a picture chat: `ask.model` is the image
+    /// model's id in the settings, `ask.prompt` the person's words as they wrote them, `ask.count`
+    /// how many pictures (each from its own seed). `events` hears a short line when something slow
+    /// starts (waiting for another picture, starting ComfyUI), the round's plan just before its
+    /// jobs go in, and each picture as it is saved; `stop` set by the chat's Stop ends the wait or
+    /// the jobs. An `Err` is the sentence the chat shows.
     pub fn make_picture(
         &self,
-        model: &str,
-        prompt: &str,
+        ask: PictureAsk<'_>,
         stop: &AtomicBool,
-        note: &dyn Fn(&str),
+        events: &dyn PictureEvents,
     ) -> Result<Made, String> {
+        let note = |line: &str| events.note(line);
         let s: Settings = self.settings();
         if !s.enabled {
             return Err("Image generation is switched off in Settings > Image generation, so no picture was made.".to_owned());
         }
-        let model = s.model(Some(model))?.clone();
+        let model = s.model(Some(ask.model))?.clone();
         // Front matter a message carries is not part of the picture: it is left out of the prompt.
-        let prompt = prompt_words(prompt).trim();
+        let prompt = prompt_words(ask.prompt).trim();
         if prompt.is_empty() {
             return Err(
                 "There is nothing to make a picture of: write what the picture should show."
@@ -495,34 +560,52 @@ impl ImageGen {
             workflow::read_file(&model.workflow)?
         };
         let seeded = workflow::mentions(&graph, "seed");
-        // One picture at a time, across every picture chat.
-        let _one = self.wait_for_turn(stop, note)?;
-        let card = self.wait_for_card(stop, note)?;
+        // A workflow that takes no seed makes the same picture every time: one is enough.
+        let count = if seeded {
+            ask.count.clamp(MIN_COUNT, MAX_COUNT)
+        } else {
+            1
+        };
+        let mut seeds: Vec<u64> = Vec::with_capacity(count as usize);
+        while seeds.len() < count as usize {
+            let seed = random_seed();
+            if !seeds.contains(&seed) {
+                seeds.push(seed);
+            }
+        }
+        // One round at a time, across every picture chat.
+        let _one = self.wait_for_turn(stop, &note)?;
+        let card = self.wait_for_card(stop, &note)?;
         let comfy = self.comfy(&s.base_url);
         if !answers(&comfy, self.limits.reach) {
-            self.start_comfy(&s, &comfy, stop, note)?;
+            self.start_comfy(&s, &comfy, stop, &note)?;
         }
-        let deadline = Instant::now() + self.limits.deadline;
-        let seed = random_seed();
+        let title = comfy::cut(
+            &format!("{}: {}", model.name, comfy::cut(prompt, 80)),
+            MAX_TITLE,
+        );
         let job = Job {
+            owner: self,
             comfy,
             base_url: s.base_url.clone(),
             graph,
             model_name: model.name.clone(),
+            title: title.clone(),
             prompt: prompt.to_owned(),
             negative: String::new(),
             width: SIDE,
             height: SIDE,
             steps: model.steps.unwrap_or(DEFAULT_STEPS),
-            seeds: vec![seed],
+            seeds,
             slug: slug(prompt),
             out_dir: s.output_dir(),
             need_gb: s.need_gb,
             free_after: s.free_after,
             any_local: card.any_local,
             limits: self.limits,
-            deadline,
+            client_id: format!("helm-{}", uuid::Uuid::new_v4().simple()),
             stop,
+            events,
         };
         let saved = job.run().map_err(|f| {
             if f.saved {
@@ -536,21 +619,10 @@ impl ImageGen {
             }
         })?;
         Ok(Made {
-            title: comfy::cut(
-                &format!("{}: {}", model.name, comfy::cut(prompt, 80)),
-                MAX_TITLE,
-            ),
-            pictures: saved
-                .iter()
-                .map(|p| {
-                    (
-                        p.path.clone(),
-                        format!("seed {} \u{b7} {SIDE}\u{d7}{SIDE}", p.seed),
-                    )
-                })
-                .collect(),
+            title,
+            pictures: saved.into_iter().map(|p| p.path).collect(),
             note: (!seeded).then(|| {
-                "This workflow has no {{seed}} placeholder, so every picture from it looks the same."
+                "This workflow has no {{seed}} placeholder, so it makes one picture per message: more would all look the same."
                     .to_owned()
             }),
         })

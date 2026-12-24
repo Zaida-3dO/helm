@@ -6,14 +6,22 @@
 //! There is no system prompt, no rules, memories, skills or tools, and no effort: no worker and no
 //! Claude Code process ever starts for a picture chat. The turn runs here, on the host:
 //!
+//! - **A round per message.** Each message makes the chat's count of pictures (1 to 6, 4 unless
+//!   changed: `picture_count_get` / `picture_count_set`; a new chat starts with the last count
+//!   used), each from its own seed. The gallery row is written when the jobs start, with a waiting
+//!   place for each picture, and written again as each one lands, so the card fills picture by
+//!   picture; rough frames of a picture being made go to the window as `picturePreview` events
+//!   when the workflow sends them. Seed and size live in the row's `details.picture`, not in the
+//!   captions.
 //! - **One lane per chat.** A message is saved like any other, then handed to the chat's lane
 //!   instead of its actor. The lane takes the chat's saved messages one by one, oldest first, so a
-//!   second message waits for the first picture. Across chats, the image generation service makes
-//!   one picture at a time, so a picture chat may also wait for another chat's picture.
+//!   second message waits for the first round. Across chats, the image generation service makes
+//!   one round at a time, so a picture chat may also wait for another chat's pictures.
 //! - **Status.** The chat shows as running while its lane works, with a line saying what it is
-//!   doing ("Making a picture with …", "Starting ComfyUI…"), and finishes like any turn: idle, with
-//!   the unread mark. Stop ends the picture being made (ComfyUI is told to drop the job), and the
-//!   chat shows as stopped.
+//!   doing ("Making 4 pictures with …", "Starting ComfyUI…"), and finishes like any turn: idle,
+//!   with the unread mark. Stop ends the pictures being made (ComfyUI is told to drop the jobs, and
+//!   a ComfyUI Helm started that does not let go is closed), and the chat shows as stopped; the
+//!   pictures already made stay.
 //! - **The graphics card.** Before each picture the loaded local text models are unloaded through
 //!   the local model servers' own unload path, and the chat says so in a line. A model answering
 //!   another chat is left alone and named instead.
@@ -36,7 +44,7 @@ use crate::types::*;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -47,13 +55,54 @@ pub const NOT_AVAILABLE: &str = "Image generation is not available in this build
 /// The refusal for a text chat that has started and is asked to move to an image model.
 pub const TEXT_CHAT_REFUSAL: &str = "This chat already has a conversation, so it cannot become a picture chat. Start a new chat and pick the picture model there.";
 
+/// The fewest, most and default pictures one message makes.
+pub const MIN_COUNT: u32 = 1;
+pub const MAX_COUNT: u32 = 6;
+pub const DEFAULT_COUNT: u32 = 4;
+
+/// What one message asks the image model for.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureAsk<'a> {
+    /// The settings' own id of the image model, without the `image/` prefix.
+    pub model: &'a str,
+    /// The message's words as sent.
+    pub prompt: &'a str,
+    /// How many pictures, each from its own seed ([`MIN_COUNT`] to [`MAX_COUNT`]).
+    pub count: u32,
+}
+
+/// A round's plan, known once its jobs are about to go to the image model.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicturePlan {
+    /// The gallery's heading.
+    pub title: String,
+    /// The words the pictures are made of (the message without Helm's front matter).
+    pub prompt: String,
+    /// One seed per picture, in order.
+    pub seeds: Vec<u64>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a round tells its chat while it runs. Called from the round's own threads.
+pub trait PictureEvents: Sync {
+    /// A short line for the chat's status when something slow starts.
+    fn note(&self, line: &str);
+    /// The jobs are about to go to the image model: the gallery can show a place for each.
+    fn planned(&self, plan: &PicturePlan);
+    /// Picture `index` of the plan is saved at `path`.
+    fn landed(&self, index: usize, path: &Path);
+    /// A rough frame of picture `index` while it is being made (`mime` bytes).
+    fn preview(&self, _index: usize, _mime: &str, _bytes: &[u8]) {}
+}
+
 /// The pictures one message made.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PictureMade {
     /// The gallery's heading.
     pub title: String,
-    /// Each saved file with its caption.
-    pub pictures: Vec<(PathBuf, String)>,
+    /// Each saved file, in order (each was also reported through [`PictureEvents::landed`]).
+    pub pictures: Vec<PathBuf>,
     /// A sentence for the chat below the pictures, if any.
     pub note: Option<String>,
 }
@@ -68,14 +117,14 @@ pub trait Pictures: Send + Sync {
     /// chat: image generation is switched on and the model is listed. An `Err` is a sentence.
     fn check(&self, model: &str) -> Result<(), String>;
 
-    /// Blocking. Make the pictures for one message. `note` gets a short line when something slow
-    /// starts; `stop` is set when the person presses Stop. An `Err` is the sentence the chat shows.
+    /// Blocking. Make the pictures for one message, reporting each one through `events` as it is
+    /// saved; `stop` is set when the person presses Stop. An `Err` is the sentence the chat shows
+    /// (pictures already reported stay shown).
     fn make(
         &self,
-        model: &str,
-        prompt: &str,
+        ask: PictureAsk<'_>,
         stop: &AtomicBool,
-        note: &dyn Fn(&str),
+        events: &dyn PictureEvents,
     ) -> Result<PictureMade, String>;
 
     /// An automatic source needs the graphics card for a text model: stop the ComfyUI Helm
@@ -203,7 +252,7 @@ pub(crate) fn clear_wait(rt: &ChatRuntime, chat_id: &str) {
 }
 
 /// Whether the chat is a picture chat now (the `provider` column holds the picture provider).
-pub(crate) fn is_picture_chat(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+pub fn is_picture_chat(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
     Ok(tx
         .query_row(
             "SELECT COALESCE(provider, '') = ?2 FROM chats WHERE id = ?1",
@@ -621,12 +670,27 @@ fn run_one(
         .as_deref()
         .map(|m| model_name(seam, m))
         .unwrap_or_default();
+    let count = rt
+        .db()
+        .write(|tx| pin_count(tx, chat_id, helm_core::now_ms()))
+        .unwrap_or(DEFAULT_COUNT);
     show_line(
         rt,
         chat_id,
-        Some(&format!("Making a picture with {name}…")),
+        Some(&if count == 1 {
+            format!("Making a picture with {name}…")
+        } else {
+            format!("Making {count} pictures with {name}…")
+        }),
         since,
     );
+    let round = Round {
+        rt,
+        chat_id,
+        sub_id: &sub.id,
+        since,
+        state: Mutex::new(RoundState::default()),
+    };
     let outcome: Result<PictureMade, String> = match (seam, model.as_deref()) {
         (None, _) => Err(NOT_AVAILABLE.to_owned()),
         (Some(_), None) => Err("This chat's picture model is not valid; pick another.".to_owned()),
@@ -640,49 +704,40 @@ fn run_one(
                 }
             }
             making.named(&name);
-            let note = |line: &str| show_line(rt, chat_id, Some(line), since);
             // A message another chat or Helm sent carries its header in front; the picture is made
             // of the words after it, not of the header.
-            p.make(m, crate::titles::unframed(&sub.text), stop, &note)
+            let ask = PictureAsk {
+                model: m,
+                prompt: crate::titles::unframed(&sub.text),
+                count,
+            };
+            p.make(ask, stop, &round)
         }
     };
     show_line(rt, chat_id, None, since);
     let stopped = stop.load(Ordering::SeqCst);
     let mut rows = Vec::new();
+    let (shown, unshown) = round.finish(match (&outcome, stopped) {
+        (Ok(_), _) => PictureRoundState::Done,
+        (Err(_), true) => PictureRoundState::Stopped,
+        (Err(_), false) => PictureRoundState::Failed,
+    });
     match outcome {
-        Ok(made) => match show_gallery(rt, chat_id, &made) {
-            Ok(gallery) => {
-                let files: Vec<String> = made
-                    .pictures
-                    .iter()
-                    .map(|(p, _)| p.to_string_lossy().into_owned())
-                    .collect();
-                let mut r = row(
-                    format!("p:{}", sub.id),
-                    "toolResult",
-                    gallery.to_string(),
-                    json!({
-                        "toolSource": {"kind": "host", "server": "Helm", "tool": GALLERY_TOOL},
-                        "toolArgs": json!({"title": made.title}).to_string(),
-                        "picture": {"prompt": sub.text, "files": files},
-                    }),
-                );
-                r.tool_name = Some(format!("mcp__helm__{GALLERY_TOOL}"));
-                r.tool_call_id = Some(format!("picture-{}", sub.id));
-                rows.push(r);
+        Ok(made) => match unshown {
+            Some(why) => rows.push(row(format!("a:{}", sub.id), "assistant", why, json!({}))),
+            None => {
                 if let Some(n) = &made.note {
                     rows.push(notice(n));
                 }
             }
-            Err(why) => rows.push(row(format!("a:{}", sub.id), "assistant", why, json!({}))),
         },
         Err(why) => rows.push(row(
             format!("a:{}", sub.id),
             "assistant",
-            if stopped {
-                crate::pictures::STOPPED_LINE.to_owned()
-            } else {
-                why
+            match (stopped, shown) {
+                (true, 0) => STOPPED_LINE.to_owned(),
+                (true, _) => STOPPED_SOME_LINE.to_owned(),
+                (false, _) => why,
             },
             json!({}),
         )),
@@ -697,8 +752,346 @@ fn run_one(
     stopped
 }
 
+/// A round's gallery as it fills: the plan, the gallery once started, and each picture's file.
+#[derive(Default)]
+struct RoundState {
+    plan: Option<PicturePlan>,
+    gallery: Option<String>,
+    files: Vec<Option<String>>,
+    /// Why the first picture that was saved could not be shown, if one could not.
+    unshown: Option<String>,
+    /// When each picture's last preview frame went to the window.
+    previews: HashMap<usize, std::time::Instant>,
+}
+
+/// One message's pictures, reported by the image generation service as they come: the gallery row
+/// is written when the jobs start, with a waiting place for each picture, and written again as
+/// each one lands, so the card fills picture by picture.
+struct Round<'a> {
+    rt: &'a ChatRuntime,
+    chat_id: &'a str,
+    sub_id: &'a str,
+    since: i64,
+    state: Mutex<RoundState>,
+}
+
+/// Preview frames of one picture go to the window at most this often.
+const PREVIEW_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// A picture's caption: the start of the prompt (seed and size stay in the row's details).
+const CAPTION_BYTES: usize = 80;
+
+fn caption(prompt: &str) -> String {
+    let start = session_log::cut(prompt, CAPTION_BYTES);
+    if start.len() < prompt.len() {
+        format!("{}\u{2026}", start.trim_end())
+    } else {
+        start.to_owned()
+    }
+}
+
+impl Round<'_> {
+    /// The gallery row as it stands: `{galleryId, count}` as its text, and the round in
+    /// `details.picture` (see [`picture_details`]).
+    fn write(&self, st: &RoundState, state: PictureRoundState) {
+        let (Some(plan), Some(gallery)) = (&st.plan, &st.gallery) else {
+            return;
+        };
+        let text = json!({"galleryId": gallery, "count": plan.seeds.len()}).to_string();
+        let mut r = row(
+            format!("p:{}", self.sub_id),
+            "toolResult",
+            text,
+            json!({
+                "toolSource": {"kind": "host", "server": "Helm", "tool": GALLERY_TOOL},
+                "toolArgs": json!({"title": plan.title}).to_string(),
+                "picture": picture_details(plan, &st.files, state),
+            }),
+        );
+        r.tool_name = Some(format!("mcp__helm__{GALLERY_TOOL}"));
+        r.tool_call_id = Some(format!("picture-{}", self.sub_id));
+        write_rows(self.rt, self.chat_id, &[r]);
+    }
+
+    /// The round is over: the row's last write, with its outcome (`done`, `stopped` or `failed`;
+    /// a picture that never came reads as missing). Answers how many pictures are shown, and a
+    /// sentence for the chat when pictures were saved but none could be shown.
+    fn finish(&self, state: PictureRoundState) -> (usize, Option<String>) {
+        let st = self.state.lock().unwrap();
+        self.write(&st, state);
+        let shown = st.files.iter().filter(|f| f.is_some()).count();
+        (shown, st.unshown.clone().filter(|_| shown == 0))
+    }
+}
+
+impl PictureEvents for Round<'_> {
+    fn note(&self, line: &str) {
+        show_line(self.rt, self.chat_id, Some(line), self.since);
+    }
+
+    fn planned(&self, plan: &PicturePlan) {
+        let mut st = self.state.lock().unwrap();
+        match crate::shown_images::start_gallery(
+            self.rt.db(),
+            self.chat_id,
+            &plan.title,
+            plan.seeds.len(),
+        ) {
+            Ok(id) => st.gallery = Some(id),
+            Err(e) => {
+                log::warn!(
+                    "chat {}: the picture gallery could not be started: {}",
+                    self.chat_id,
+                    e.message
+                );
+                st.unshown = Some(format!(
+                    "The pictures could not be shown in the chat: {}",
+                    e.message
+                ));
+            }
+        }
+        st.plan = Some(plan.clone());
+        st.files = vec![None; plan.seeds.len()];
+        self.write(&st, PictureRoundState::Making);
+    }
+
+    fn landed(&self, index: usize, path: &Path) {
+        let mut st = self.state.lock().unwrap();
+        let file = path.to_string_lossy().into_owned();
+        let stored = match (&st.plan, &st.gallery, self.rt.sh.host.get()) {
+            _ if index >= st.files.len() => return,
+            (Some(plan), Some(gallery), Some(host)) => crate::shown_images::add_to_gallery(
+                &host.ctx,
+                self.chat_id,
+                gallery,
+                index,
+                &file,
+                &caption(&plan.prompt),
+            )
+            .map_err(|e| e.message),
+            (_, None, _) => return,
+            _ => Err("the chat view is not ready".to_owned()),
+        };
+        match stored {
+            Ok(()) => {
+                st.files[index] = Some(file);
+                self.write(&st, PictureRoundState::Making);
+            }
+            Err(why) => {
+                log::warn!("chat {}: a picture could not be shown: {why}", self.chat_id);
+                if st.unshown.is_none() {
+                    st.unshown = Some(format!(
+                        "The pictures were saved ({file}) but could not be shown in the chat: {why}"
+                    ));
+                }
+            }
+        }
+    }
+
+    fn preview(&self, index: usize, mime: &str, bytes: &[u8]) {
+        let gallery = {
+            let mut st = self.state.lock().unwrap();
+            let Some(gallery) = st.gallery.clone() else {
+                return;
+            };
+            // Only for a picture still to come.
+            if st.files.get(index).is_none_or(Option::is_some) {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if st
+                .previews
+                .get(&index)
+                .is_some_and(|at| now.duration_since(*at) < PREVIEW_EVERY)
+            {
+                return;
+            }
+            st.previews.insert(index, now);
+            gallery
+        };
+        use base64::Engine as _;
+        self.rt.sh.events.emit(
+            ChatEvent::PicturePreview {
+                chat_id: self.chat_id.to_owned(),
+                gallery_id: gallery,
+                index: index as u32,
+                mime: mime.to_owned(),
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            }
+            .to_app_event(),
+        );
+    }
+}
+
+/// A round as its gallery row's `details.picture` holds it ([`PictureRound`]). A slot is ready
+/// (its picture is in the gallery at the same index), waiting while the round makes pictures, and
+/// missing once the round ended without it. `files` lists the ready pictures in order, for the
+/// hand-over to a text model.
+fn picture_details(
+    plan: &PicturePlan,
+    files: &[Option<String>],
+    state: PictureRoundState,
+) -> Value {
+    let slots = plan
+        .seeds
+        .iter()
+        .enumerate()
+        .map(|(i, seed)| {
+            let file = files.get(i).cloned().flatten();
+            PictureSlot {
+                index: i as u32,
+                seed: *seed,
+                state: match (&file, state) {
+                    (Some(_), _) => PictureSlotState::Ready,
+                    (None, PictureRoundState::Making) => PictureSlotState::Waiting,
+                    (None, _) => PictureSlotState::Missing,
+                },
+                file,
+            }
+        })
+        .collect();
+    let round = PictureRound {
+        prompt: plan.prompt.clone(),
+        count: plan.seeds.len() as u32,
+        size: Some(PictureSize {
+            width: plan.width,
+            height: plan.height,
+        }),
+        seeds: plan.seeds.clone(),
+        files: files.iter().flatten().cloned().collect(),
+        slots,
+        state: Some(state),
+    };
+    serde_json::to_value(round).unwrap_or(Value::Null)
+}
+
+// ---- how many pictures a message makes ----------------------------------------------------------
+
+pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS picture_counts (
+             chat_id     TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             count       INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );",
+    )
+}
+
+pub(crate) fn register(reg: &mut helm_ipc::OpRegistry) {
+    use helm_ipc::OpClass;
+    reg.blocking("picture_count_get", OpClass::Blocking, picture_count_get)
+        .blocking("picture_count_set", OpClass::Maintenance, picture_count_set);
+}
+
+/// The chat's count, else the last count used in any chat, else [`DEFAULT_COUNT`].
+fn count_of(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<u32> {
+    let own: Option<i64> = tx
+        .query_row(
+            "SELECT count FROM picture_counts WHERE chat_id = ?1",
+            [chat_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let n = match own {
+        Some(n) => Some(n),
+        None => tx
+            .query_row(
+                "SELECT count FROM picture_counts ORDER BY updated_at DESC, chat_id LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?,
+    };
+    Ok(n.map_or(DEFAULT_COUNT, |n| {
+        n.clamp(MIN_COUNT.into(), MAX_COUNT.into()) as u32
+    }))
+}
+
+/// A round is starting: the chat keeps the count it uses from now on (one it inherited becomes
+/// its own), and it is the last count used. Answers the count.
+fn pin_count(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<u32> {
+    let n = count_of(tx, chat_id)?;
+    tx.execute(
+        "INSERT INTO picture_counts(chat_id, count, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(chat_id) DO UPDATE SET updated_at = excluded.updated_at",
+        params![chat_id, n, now],
+    )?;
+    Ok(n)
+}
+
+fn count_view(n: u32) -> Value {
+    json!({"count": n, "min": MIN_COUNT, "max": MAX_COUNT})
+}
+
+fn chat_arg(args: &Value) -> Result<String, helm_ipc::ApiError> {
+    args.get("chatId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| helm_ipc::ApiError::bad_args("chatId is required."))
+}
+
+fn chat_known(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
+        [chat_id],
+        |r| r.get(0),
+    )
+}
+
+/// `picture_count_get {chatId}` -> `{count, min, max}`.
+fn picture_count_get(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
+    let chat_id = chat_arg(&args)?;
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let n = db
+        .snapshot(|tx| {
+            if !chat_known(tx, &chat_id)? {
+                return Ok(None);
+            }
+            count_of(tx, &chat_id).map(Some)
+        })
+        .map_err(crate::ops::sql)?
+        .ok_or_else(crate::ops::not_found)?;
+    Ok(count_view(n))
+}
+
+/// `picture_count_set {chatId, count}` -> `{count, min, max}`: how many pictures each of the
+/// chat's messages makes from now on, and the count a new picture chat starts with.
+fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
+    let chat_id = chat_arg(&args)?;
+    let n = args
+        .get("count")
+        .and_then(Value::as_u64)
+        .filter(|n| (u64::from(MIN_COUNT)..=u64::from(MAX_COUNT)).contains(n))
+        .ok_or_else(|| {
+            helm_ipc::ApiError::bad_args(format!(
+                "count must be a whole number from {MIN_COUNT} to {MAX_COUNT}."
+            ))
+        })? as u32;
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let known = db
+        .write(|tx| {
+            if !chat_known(tx, &chat_id)? {
+                return Ok(false);
+            }
+            tx.execute(
+                "INSERT INTO picture_counts(chat_id, count, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET count = excluded.count,
+                     updated_at = excluded.updated_at",
+                params![chat_id, n, helm_core::now_ms()],
+            )?;
+            Ok::<_, rusqlite::Error>(true)
+        })
+        .map_err(crate::ops::sql)?;
+    if !known {
+        return Err(crate::ops::not_found());
+    }
+    Ok(count_view(n))
+}
+
 /// What the chat says when the person stopped its picture.
 pub const STOPPED_LINE: &str = "Stopped before the picture was finished.";
+/// What the chat says when the person stopped a round after some of its pictures were made.
+pub const STOPPED_SOME_LINE: &str = "Stopped before the rest of the pictures were finished.";
 /// What a picture chat says when Helm closed while it worked.
 pub const CLOSED_LINE: &str = "Helm closed before the picture was finished.";
 
@@ -734,6 +1127,7 @@ pub(crate) fn settle_after_restart(rt: &ChatRuntime) {
             &[row(key, "assistant", CLOSED_LINE.to_owned(), json!({}))],
         );
         let _ = rt.db().write(|tx| {
+            close_open_rounds(tx, &chat_id)?;
             tx.execute(
                 "UPDATE submissions SET state = 'complete' WHERE chat_id = ?1 AND state = 'delivered'",
                 [&chat_id],
@@ -743,35 +1137,35 @@ pub(crate) fn settle_after_restart(rt: &ChatRuntime) {
     }
 }
 
-/// Store the saved pictures as the chat's gallery, through the same op an agent's gallery uses.
-fn show_gallery(rt: &ChatRuntime, chat_id: &str, made: &PictureMade) -> Result<Value, String> {
-    let paths: Vec<String> = made
-        .pictures
-        .iter()
-        .map(|(p, _)| p.display().to_string())
-        .collect();
-    let Some(host) = rt.sh.host.get() else {
-        return Err(format!(
-            "The pictures were saved ({}) but could not be shown in the chat.",
-            paths.join(", ")
-        ));
+/// A round Helm closed in the middle of reads as stopped, its pictures still to come as missing,
+/// so the card stops waiting for them.
+fn close_open_rounds(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
+    let open: Vec<(i64, String)> = {
+        let mut st = tx.prepare(
+            "SELECT id, json_extract(details, '$.picture') FROM messages
+             WHERE chat_id = ?1 AND role = 'toolResult'
+               AND json_extract(details, '$.picture.state') = 'making'",
+        )?;
+        let rows = st.query_map([chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
-    let images: Vec<Value> = made
-        .pictures
-        .iter()
-        .map(|(p, caption)| json!({"path": p.to_string_lossy(), "caption": caption}))
-        .collect();
-    crate::shown_images::shown_images_add(
-        &host.ctx,
-        json!({"chatId": chat_id, "title": made.title, "images": images}),
-    )
-    .map_err(|e| {
-        format!(
-            "The pictures were saved ({}) but could not be shown in the chat: {}",
-            paths.join(", "),
-            e.message
-        )
-    })
+    for (id, picture) in open {
+        let Ok(mut round) = serde_json::from_str::<PictureRound>(&picture) else {
+            continue;
+        };
+        round.state = Some(PictureRoundState::Stopped);
+        for slot in &mut round.slots {
+            if slot.state == PictureSlotState::Waiting {
+                slot.state = PictureSlotState::Missing;
+            }
+        }
+        let value = serde_json::to_string(&round).unwrap_or_default();
+        tx.execute(
+            "UPDATE messages SET details = json_set(details, '$.picture', json(?2)) WHERE id = ?1",
+            params![id, value],
+        )?;
+    }
+    Ok(())
 }
 
 /// The lane is done: the chat is idle with its unread mark, or stopped.
@@ -955,7 +1349,17 @@ mod tests {
                     "p:1",
                     "toolResult",
                     "{\"galleryId\":\"g\",\"count\":1}",
-                    json!({"picture": {"prompt": "a red fox in snow", "files": ["C:/pics/fox.png"]}}),
+                    json!({"picture": picture_details(
+                        &PicturePlan {
+                            title: "Ming-Image 0.2: a red fox in snow".into(),
+                            prompt: "a red fox in snow".into(),
+                            seeds: vec![7, 8],
+                            width: 1024,
+                            height: 1024,
+                        },
+                        &[Some("C:/pics/fox.png".into()), None],
+                        PictureRoundState::Stopped,
+                    )}),
                 ),
                 ("u:2", "user", "now a blue one", json!({})),
                 ("a:2", "assistant", "ComfyUI does not answer.", json!({})),
@@ -990,5 +1394,36 @@ mod tests {
         assert!(local.contains("from the prompt \"a red fox in snow\""));
         assert!(!local.contains("C:/pics"), "{local}");
         assert_eq!(db.snapshot(|t| carry_text(t, "none", true)).unwrap(), None);
+        // The round reads back whole through the row type the window gets, the picture that never
+        // came marked missing; a row from before rounds had several pictures reads too.
+        let round: MessageDetails = serde_json::from_str(
+            &db.snapshot(|t| {
+                t.query_row(
+                    "SELECT details FROM messages WHERE chat_id = ?1 AND source_key = 'p:1'",
+                    [&chat],
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let round = round.picture.unwrap();
+        assert_eq!(
+            (round.seeds, round.files, round.state),
+            (
+                vec![7, 8],
+                vec!["C:/pics/fox.png".to_owned()],
+                Some(PictureRoundState::Stopped)
+            )
+        );
+        assert_eq!(
+            round.slots.iter().map(|s| s.state).collect::<Vec<_>>(),
+            [PictureSlotState::Ready, PictureSlotState::Missing]
+        );
+        let old: MessageDetails = serde_json::from_value(
+            json!({"picture": {"prompt": "a fox", "files": ["C:/pics/a.png"]}}),
+        )
+        .unwrap();
+        assert_eq!(old.picture.unwrap().files, ["C:/pics/a.png"]);
     }
 }

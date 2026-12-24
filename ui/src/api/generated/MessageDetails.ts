@@ -3,6 +3,7 @@ import type { ContextKind } from "./ContextKind";
 import type { MessageImage } from "./MessageImage";
 import type { MessageKind } from "./MessageKind";
 import type { MessageRef } from "./MessageRef";
+import type { PictureRound } from "./PictureRound";
 import type { RetryInfo } from "./RetryInfo";
 import type { Subagent } from "./Subagent";
 import type { SubmissionMode } from "./SubmissionMode";
@@ -63,4 +64,9 @@ refs?: Array<MessageRef>,
 /**
  * For an Agent tool row: the subagent's final state and report, written when it ends.
  */
-subagent?: Subagent, };
+subagent?: Subagent, 
+/**
+ * For a picture chat's gallery row: the round that made it, written when its jobs start and
+ * again as each picture lands.
+ */
+picture?: PictureRound, };

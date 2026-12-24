@@ -54,6 +54,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("shown_galleries", Data),
     ("shown_images", Data),
     ("option_boards", Data),
+    // How many pictures a picture chat makes per message (the composer's count).
+    ("picture_counts", Data),
     ("chat_attachment_refs", Data), // file, folder and chat references
     ("chat_attention", Data),
     ("chat_triage", Data),

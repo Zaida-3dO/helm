@@ -1,18 +1,132 @@
-//! Three broad tests: the workflow fill, the settings rules, and a picture chat's whole picture
-//! (and the picker's status) against an in-process stand-in for ComfyUI on an ephemeral loopback
-//! port (nothing else is contacted, no process is started, and no graphics card is used).
+//! Four broad tests: the workflow fill, the settings rules, reading ComfyUI's websocket messages,
+//! and a picture chat's whole round (and the picker's status) against an in-process stand-in for
+//! ComfyUI on an ephemeral loopback port. Nothing else is contacted and no graphics card is used;
+//! the only processes started are a harmless system program standing in for a ComfyUI Helm
+//! started, so Stop can be seen to end it.
 
 use super::*;
 use crate::picture::{CardState, SIDE};
 use crate::settings::{apply_patch, check_folder, parse_strict, Settings};
 use crate::workflow::{fill, Fill};
+use helm_chats::pictures::{PictureAsk, PictureEvents, PicturePlan};
 use helm_core::db::MigrationRegistry;
 use helm_ipc::{OpCtx, RecordingSink};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// What a round told its chat, in order.
+#[derive(Default)]
+struct Heard {
+    notes: Mutex<Vec<String>>,
+    plans: Mutex<Vec<PicturePlan>>,
+    landed: Mutex<Vec<(usize, PathBuf)>>,
+    previews: Mutex<Vec<(usize, String, usize)>>,
+}
+
+impl PictureEvents for Heard {
+    fn note(&self, line: &str) {
+        self.notes.lock().unwrap().push(line.to_owned());
+    }
+    fn planned(&self, plan: &PicturePlan) {
+        self.plans.lock().unwrap().push(plan.clone());
+    }
+    fn landed(&self, index: usize, path: &Path) {
+        self.landed
+            .lock()
+            .unwrap()
+            .push((index, path.to_path_buf()));
+    }
+    fn preview(&self, index: usize, mime: &str, bytes: &[u8]) {
+        self.previews
+            .lock()
+            .unwrap()
+            .push((index, mime.to_owned(), bytes.len()));
+    }
+}
+
+/// A harmless program that runs for a while, standing in for a ComfyUI Helm started.
+fn sleeper() -> (PathBuf, &'static str) {
+    if cfg!(windows) {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        (
+            Path::new(&root).join("System32").join("PING.EXE"),
+            "-n 60 127.0.0.1",
+        )
+    } else {
+        (PathBuf::from("/bin/sleep"), "60")
+    }
+}
+
+/// Whether the process `rec` names is still the one recorded.
+fn alive(rec: &helm_localmodels::launched::Launched) -> bool {
+    helm_localmodels::launched::identify(rec.pid).is_some_and(|now| now.created == rec.created)
+}
+
+/// ComfyUI's websocket messages: which job runs, and the frames of both kinds, read by their
+/// first bytes; anything else is not a frame.
+#[test]
+fn preview_messages() {
+    use crate::preview::{frame, mime_of, running_job};
+    for (text, want) in [
+        (
+            r#"{"type":"execution_start","data":{"prompt_id":"a"}}"#,
+            Some(Some("a")),
+        ),
+        (
+            r#"{"type":"executing","data":{"node":"3","prompt_id":"a"}}"#,
+            Some(Some("a")),
+        ),
+        (
+            r#"{"type":"progress","data":{"value":2,"max":9,"prompt_id":"b"}}"#,
+            Some(Some("b")),
+        ),
+        (
+            r#"{"type":"executing","data":{"node":null,"prompt_id":"a"}}"#,
+            Some(None),
+        ),
+        (r#"{"type":"status","data":{"status":{}}}"#, None),
+        ("not json", None),
+    ] {
+        assert_eq!(
+            running_job(text),
+            want.map(|w| w.map(str::to_owned)),
+            "{text}"
+        );
+    }
+    let word = |n: u32| n.to_be_bytes().to_vec();
+    let meta = br#"{"prompt_id":"m","image_type":"image/png"}"#;
+    let kind4 = [
+        word(4),
+        word(meta.len() as u32),
+        meta.to_vec(),
+        PNG.to_vec(),
+    ]
+    .concat();
+    let short4 = [word(4), word(500), meta.to_vec()].concat();
+    let kind1 = [word(1), word(2), PNG.to_vec()].concat();
+    let rows: [(&[u8], Option<&str>, Option<&str>); 6] = [
+        (&kind1, Some("r"), Some("r")),
+        (&kind1, None, None),
+        (&kind4, Some("r"), Some("m")),
+        (&short4, Some("r"), None),
+        (&[word(3), word(2), PNG.to_vec()].concat(), Some("r"), None),
+        (&[word(1), word(2)].concat(), Some("r"), None),
+    ];
+    for (i, (bytes, running, want)) in rows.into_iter().enumerate() {
+        let got = frame(bytes, running);
+        assert_eq!(got.as_ref().map(|(j, _)| j.as_str()), want, "row {i}");
+        if let Some((_, b)) = got {
+            assert_eq!(b, PNG, "row {i}");
+        }
+    }
+    assert_eq!(mime_of(PNG), Some("image/png"));
+    assert_eq!(mime_of(&[0xFF, 0xD8, 0xFF, 0]), Some("image/jpeg"));
+    assert_eq!(mime_of(b"GIF89a"), None);
+}
 
 fn fill_for<'a>(prompt: &'a str, negative: &'a str) -> Fill<'a> {
     Fill {
@@ -421,6 +535,8 @@ enum Mode {
     Works,
     RefusesGraph,
     FailsToRun,
+    /// Never finishes, ignores an interrupt and keeps the job running (a model still loading).
+    Stuck,
 }
 
 /// What the stand-in answers with, and what it saw.
@@ -431,6 +547,11 @@ struct StubState {
     frees: usize,
     requests: usize,
     polls: HashMap<String, u32>,
+    /// How many looks at a job's history answer "not yet" before it is done.
+    empty_polls: u32,
+    interrupts: usize,
+    /// The client ids websockets were opened for.
+    sockets: Vec<String>,
 }
 
 fn respond(s: &mut std::net::TcpStream, status: u16, kind: &str, body: &[u8]) {
@@ -452,6 +573,9 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
         frees: 0,
         requests: 0,
         polls: HashMap::new(),
+        empty_polls: 2,
+        interrupts: 0,
+        sockets: Vec::new(),
     }));
     let st = state.clone();
     std::thread::spawn(move || {
@@ -478,9 +602,66 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
             let mut body = vec![0u8; len];
             let _ = s.read_exact(&mut body);
             let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let path = target.split('?').next().unwrap_or("").to_owned();
+            if path == "/ws" {
+                // The websocket: once the round's first job is in, say it runs and send one frame
+                // of it, then hold the line until the client closes it.
+                let key = head
+                    .lines()
+                    .find_map(|l| {
+                        let (n, v) = l.split_once(':')?;
+                        n.eq_ignore_ascii_case("sec-websocket-key")
+                            .then(|| v.trim().to_owned())
+                    })
+                    .unwrap_or_default();
+                let client = target.split("clientId=").nth(1).unwrap_or("").to_owned();
+                st.lock().unwrap().sockets.push(client.clone());
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+                    tungstenite::handshake::derive_accept_key(key.as_bytes())
+                );
+                let st = st.clone();
+                std::thread::spawn(move || {
+                    let mut ws = tungstenite::WebSocket::from_raw_socket(
+                        s,
+                        tungstenite::protocol::Role::Server,
+                        None,
+                    );
+                    // The round's first job (a round that posts none gets no frame).
+                    let until = std::time::Instant::now() + Duration::from_secs(5);
+                    let first = loop {
+                        let found = st
+                            .lock()
+                            .unwrap()
+                            .posts
+                            .iter()
+                            .find(|p| p["client_id"].as_str() == Some(client.as_str()))
+                            .map(|p| p["prompt_id"].as_str().unwrap_or("").to_owned());
+                        if let Some(id) = found {
+                            break id;
+                        }
+                        if std::time::Instant::now() >= until {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    };
+                    let running =
+                        json!({"type": "executing", "data": {"node": "9", "prompt_id": first}});
+                    let _ = ws.send(tungstenite::Message::text(running.to_string()));
+                    let frame = [
+                        1u32.to_be_bytes().to_vec(),
+                        2u32.to_be_bytes().to_vec(),
+                        PNG.to_vec(),
+                    ]
+                    .concat();
+                    let _ = ws.send(tungstenite::Message::binary(frame));
+                    while ws.read().is_ok() {}
+                });
+                continue;
+            }
             let mut g = st.lock().unwrap();
             g.requests += 1;
-            let path = target.split('?').next().unwrap_or("").to_owned();
             let json = |s: &mut std::net::TcpStream, status: u16, v: Value| {
                 respond(s, status, "application/json", v.to_string().as_bytes())
             };
@@ -516,7 +697,7 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                     let id = p["/history/".len()..].to_owned();
                     let n = g.polls.entry(id.clone()).or_insert(0);
                     *n += 1;
-                    let answer = if *n <= 2 {
+                    let answer = if *n <= g.empty_polls || g.mode == Mode::Stuck {
                         json!({})
                     } else if g.mode == Mode::FailsToRun {
                         json!({id: {"outputs": {}, "status": {"status_str": "error", "completed": false,
@@ -531,11 +712,22 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                     json(&mut s, 200, answer)
                 }
                 ("GET", "/view") => respond(&mut s, 200, "image/png", PNG),
-                ("GET", "/queue") => json(
-                    &mut s,
-                    200,
-                    json!({"queue_running": [], "queue_pending": []}),
-                ),
+                ("GET", "/queue") => {
+                    let running: Vec<Value> = if g.mode == Mode::Stuck {
+                        g.posts.iter().map(|p| json!([1, p["prompt_id"]])).collect()
+                    } else {
+                        Vec::new()
+                    };
+                    json(
+                        &mut s,
+                        200,
+                        json!({"queue_running": running, "queue_pending": []}),
+                    )
+                }
+                ("POST", "/interrupt") => {
+                    g.interrupts += 1;
+                    json(&mut s, 200, json!({}))
+                }
                 ("POST", "/free") => {
                     g.frees += 1;
                     json(&mut s, 200, json!({}))
@@ -563,6 +755,7 @@ fn a_picture_against_a_stub_comfyui() {
         reach: Duration::from_secs(2),
         poll: Duration::from_millis(5),
         deadline: Duration::from_secs(20),
+        stop_grace: Duration::from_millis(100),
     };
     let card = Arc::new(Mutex::new(CardState {
         any_local: true,
@@ -585,12 +778,19 @@ fn a_picture_against_a_stub_comfyui() {
         (g.requests, g.posts.len(), g.frees)
     };
     let stop = AtomicBool::new(false);
-    let notes = Mutex::new(Vec::<String>::new());
-    let make = |model: &str, prompt: &str| {
-        svc.make_picture(model, prompt, &stop, &|n: &str| {
-            notes.lock().unwrap().push(n.to_owned())
-        })
+    let heard = Heard::default();
+    let make_n = |model: &str, prompt: &str, count: u32| {
+        svc.make_picture(
+            PictureAsk {
+                model,
+                prompt,
+                count,
+            },
+            &stop,
+            &heard,
+        )
     };
+    let make = |model: &str, prompt: &str| make_n(model, prompt, 1);
     let status = || svc.catalogue().iter().map(|m| m.status).collect::<Vec<_>>();
 
     // Off: the picker lists the model as off, a chat cannot pick it, and a message says so
@@ -665,13 +865,53 @@ fn a_picture_against_a_stub_comfyui() {
     // ComfyUI answers: the picker says running.
     assert_eq!(status(), vec![helm_chats::types::ImageStatus::Running]);
 
-    // The happy path: the words go to the workflow as they are, one picture is saved, and the
+    // The happy path: a round of three. The words go to the workflow as they are, the chat hears
+    // the plan (three different seeds) before the jobs go in, each picture is saved and handed
+    // over in order as it lands, a preview frame of the first comes over the websocket, and the
     // card is freed once.
     let before = seen();
-    let made = make("ming", "A red fox, in snow!").unwrap();
+    heard.plans.lock().unwrap().clear();
+    heard.landed.lock().unwrap().clear();
+    stub.lock().unwrap().empty_polls = 40;
+    let made = make_n("ming", "A red fox, in snow!", 3).unwrap();
+    stub.lock().unwrap().empty_polls = 2;
     {
         let g = stub.lock().unwrap();
-        assert_eq!(g.posts.len(), before.1 + 1);
+        assert_eq!(g.posts.len(), before.1 + 3);
+        let seeds: Vec<Value> = g.posts[before.1..]
+            .iter()
+            .map(|p| p["prompt"]["10"]["inputs"]["noise_seed"].clone())
+            .collect();
+        let plans = heard.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(
+            seeds,
+            plans[0].seeds.iter().map(|s| json!(s)).collect::<Vec<_>>(),
+            "each job has its own seed, as planned"
+        );
+        assert!(plans[0].seeds[0] != plans[0].seeds[1] && plans[0].seeds[1] != plans[0].seeds[2]);
+        assert_eq!(
+            (
+                plans[0].prompt.as_str(),
+                plans[0].title.as_str(),
+                plans[0].width
+            ),
+            (
+                "A red fox, in snow!",
+                "Ming-Image 0.2: A red fox, in snow!",
+                SIDE
+            )
+        );
+        let client = g.posts.last().unwrap()["client_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(client.starts_with("helm-"));
+        assert_eq!(
+            g.sockets.last(),
+            Some(&client),
+            "the socket listens for this round"
+        );
         let p = &g.posts.last().unwrap()["prompt"];
         for node in ["5", "11"] {
             assert_eq!(
@@ -691,17 +931,95 @@ fn a_picture_against_a_stub_comfyui() {
         assert_eq!(g.frees, before.2 + 1);
     }
     assert_eq!(made.title, "Ming-Image 0.2: A red fox, in snow!");
-    assert_eq!(made.pictures.len(), 1, "the temporary preview is not saved");
-    let (path, caption) = &made.pictures[0];
-    assert_eq!(path.parent().unwrap(), out.as_path());
-    assert!(path
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .starts_with("a-red-fox-in-snow-"));
-    assert_eq!(std::fs::read(path).unwrap(), PNG);
-    assert!(caption.ends_with("1024\u{d7}1024"), "{caption}");
+    assert_eq!(
+        made.pictures.len(),
+        3,
+        "one per job; the temporary preview is not saved"
+    );
+    assert_eq!(
+        *heard.landed.lock().unwrap(),
+        made.pictures
+            .iter()
+            .cloned()
+            .enumerate()
+            .collect::<Vec<_>>()
+    );
+    for path in &made.pictures {
+        assert_eq!(path.parent().unwrap(), out.as_path());
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("a-red-fox-in-snow-"));
+        assert_eq!(std::fs::read(path).unwrap(), PNG);
+    }
+    assert_eq!(
+        *heard.previews.lock().unwrap(),
+        [(0, "image/png".to_owned(), PNG.len())]
+    );
     assert_eq!(made.note, None);
+    // The count stays within 1 to 6.
+    let before = seen();
+    make_n("ming", "a fox", 40).unwrap();
+    assert_eq!(seen().1, before.1 + 6);
+
+    // Stop while ComfyUI keeps a job it was told to drop (still loading a model): it is told to
+    // interrupt and drop the jobs, and when it still holds one after the grace time the ComfyUI
+    // Helm started is closed. One Helm did not start is left running.
+    stub.lock().unwrap().mode = Mode::Stuck;
+    let stop_after_post = |posts: usize| {
+        let stub = stub.clone();
+        let stop = &stop;
+        move || {
+            while stub.lock().unwrap().posts.len() < posts {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            stop.store(true, Ordering::SeqCst);
+        }
+    };
+    let posts = seen().1;
+    let m = std::thread::scope(|sc| {
+        sc.spawn(stop_after_post(posts + 2));
+        make_n("ming", "a fox", 2).unwrap_err()
+    });
+    assert_eq!(m, picture::STOPPED);
+    assert!(stub.lock().unwrap().interrupts >= 2);
+    assert!(!heard
+        .notes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n.contains("closing it")));
+    stop.store(false, Ordering::SeqCst);
+    let (program, words) = sleeper();
+    let mut child = std::process::Command::new(&program)
+        .args(words.split(' '))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let rec = helm_localmodels::launched::identify(child.id()).unwrap();
+    db.write(|tx| helm_localmodels::launched::record(tx, managed::LAUNCH_KEY, &rec))
+        .unwrap();
+    let posts = seen().1;
+    let m = std::thread::scope(|sc| {
+        sc.spawn(stop_after_post(posts + 1));
+        make("ming", "a fox").unwrap_err()
+    });
+    assert_eq!(m, picture::STOPPED);
+    assert!(heard
+        .notes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n.contains("closing it")));
+    assert!(!alive(&rec), "the ComfyUI Helm started was closed");
+    let _ = child.wait();
+    assert!(db
+        .snapshot(|tx| helm_localmodels::launched::get(tx, managed::LAUNCH_KEY))
+        .unwrap()
+        .is_none());
+    stop.store(false, Ordering::SeqCst);
+    stub.lock().unwrap().mode = Mode::Works;
 
     // A game holds the card: said before ComfyUI is contacted.
     card.lock().unwrap().game = true;
@@ -819,11 +1137,41 @@ fn a_picture_against_a_stub_comfyui() {
         m.contains("ComfyUI could not be started") && m.contains("is not there"),
         "{m}"
     );
-    assert!(notes
+    assert!(heard
+        .notes
         .lock()
         .unwrap()
         .iter()
         .any(|n| n == "Starting ComfyUI…"));
     let t = ops::test(&opctx, json!({})).unwrap();
     assert_eq!(t["ok"], false);
+
+    // A Stop while the ComfyUI it started is still starting cancels the start: the process ends
+    // and its record goes.
+    let (program, words) = sleeper();
+    set(json!({"program": program.to_string_lossy(), "args": words}));
+    let started = std::thread::scope(|sc| {
+        let watcher = sc.spawn(|| {
+            let rec = loop {
+                let got = db
+                    .snapshot(|tx| helm_localmodels::launched::get(tx, managed::LAUNCH_KEY))
+                    .unwrap();
+                if let Some(rec) = got {
+                    break rec;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            stop.store(true, Ordering::SeqCst);
+            rec
+        });
+        let m = make("ming", "a fox").unwrap_err();
+        assert_eq!(m, picture::STOPPED);
+        watcher.join().unwrap()
+    });
+    stop.store(false, Ordering::SeqCst);
+    assert!(!alive(&started), "the start was cancelled");
+    assert!(db
+        .snapshot(|tx| helm_localmodels::launched::get(tx, managed::LAUNCH_KEY))
+        .unwrap()
+        .is_none());
 }

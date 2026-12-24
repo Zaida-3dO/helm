@@ -25,7 +25,7 @@
 //! |---|---|---|
 //! | `shown_images_add` | `{chatId, title?, images: [{path, caption?}]}` | `{galleryId, count}` |
 //! | `option_board_create` | `{chatId, question, options: [{label, detail?, image?}], multiSelect?, allowOther?}` | `{boardId}` |
-//! | `shown_gallery_get` | `{chatId, galleryId}` | `{galleryId, title, createdAt, images: [{index, name, caption, mime, width, height, hasFile}]}` |
+//! | `shown_gallery_get` | `{chatId, galleryId}` | `{galleryId, title, createdAt, count, images: [{index, name, caption, mime, width, height, hasFile}]}` (`count`: the pictures planned; a gallery that fills as they are made holds fewer until the last lands) |
 //! | `shown_image_get` | `{chatId, galleryId, index}` | `{mime, bytes}` (base64, the stored picture); `galleryId` may also be a board id |
 //! | `shown_image_thumb` | same | `{mime, bytes}` (a small copy, or the picture itself when already small) |
 //! | `option_board_state` | `{chatId, boardId}` | the board: see [`board_json`] |
@@ -395,6 +395,87 @@ fn store_gallery(
     Ok(json!({"galleryId": id, "count": count}))
 }
 
+/// A gallery that fills as its pictures are made: the row names how many are planned and holds
+/// none yet; [`add_to_gallery`] stores each one at its place as it lands. A picture chat's round
+/// starts one, so the card can show a waiting tile for every picture still to come. Answers the
+/// gallery id.
+pub(crate) fn start_gallery(
+    db: &Database,
+    chat_id: &str,
+    title: &str,
+    count: usize,
+) -> Result<String, ApiError> {
+    chat_exists(db, chat_id)?;
+    if !(1..=MAX_IMAGES).contains(&count) {
+        return Err(ApiError::bad_args("Show 1 to 20 pictures per call."));
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let title = clean(title, MAX_TITLE);
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO shown_galleries(chat_id, id, title, count, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![chat_id, id, title, count as i64, helm_core::now_ms()],
+        )
+    })
+    .map_err(sql)?;
+    Ok(id)
+}
+
+/// Store one picture of a gallery [`start_gallery`] made, at place `index`, read from disk under
+/// the same rules as [`shown_images_add`]: the chat's stored total stays under [`CHAT_CAP`] and
+/// the gallery's under the 60 MB a single call may show.
+pub(crate) fn add_to_gallery(
+    ctx: &OpCtx,
+    chat_id: &str,
+    gallery_id: &str,
+    index: usize,
+    path: &str,
+    caption: &str,
+) -> Result<(), ApiError> {
+    let db = ctx.services.need::<Database>()?;
+    let pic = load(
+        ctx,
+        path,
+        clean(caption, MAX_CAPTION),
+        &format!("Picture {}", index + 1),
+    )?;
+    let size = pic.data.len() as i64;
+    db.write(|tx| {
+        let planned: Option<i64> = tx
+            .query_row(
+                "SELECT count FROM shown_galleries WHERE chat_id = ?1 AND id = ?2",
+                params![chat_id, gallery_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(planned) = planned else {
+            return Ok::<_, rusqlite::Error>(Err(not_found()));
+        };
+        if index as i64 >= planned {
+            return Ok(Err(ApiError::bad_args(
+                "That gallery has no place for another picture.",
+            )));
+        }
+        if stored_bytes(tx, chat_id)? + size > CHAT_CAP {
+            return Ok(Err(chat_full()));
+        }
+        let in_gallery: i64 = tx.query_row(
+            "SELECT COALESCE(SUM(length(data)), 0) FROM shown_images WHERE chat_id = ?1 AND set_id = ?2",
+            params![chat_id, gallery_id],
+            |r| r.get(0),
+        )?;
+        if in_gallery + size > MAX_CALL_BYTES as i64 {
+            return Ok(Err(ApiError::new(
+                "too_large",
+                "One gallery can show at most 60 MB of pictures.",
+            )));
+        }
+        insert_pictures(tx, chat_id, gallery_id, &[(index, pic)])?;
+        Ok(Ok(()))
+    })
+    .map_err(sql)?
+}
+
 fn option_board_create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let chat_id = field(&args, "chatId")?;
     let question = opt_text(&args, "question", MAX_QUESTION);
@@ -491,11 +572,17 @@ fn shown_gallery_get(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 }
 
 fn gallery_json(t: &Connection, chat_id: &str, id: &str) -> rusqlite::Result<Option<Value>> {
-    let Some((title, created_at)) = t
+    let Some((title, created_at, count)) = t
         .query_row(
-            "SELECT title, created_at FROM shown_galleries WHERE chat_id = ?1 AND id = ?2",
+            "SELECT title, created_at, count FROM shown_galleries WHERE chat_id = ?1 AND id = ?2",
             params![chat_id, id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()?
     else {
@@ -522,6 +609,7 @@ fn gallery_json(t: &Connection, chat_id: &str, id: &str) -> rusqlite::Result<Opt
         "galleryId": id,
         "title": title,
         "createdAt": created_at,
+        "count": count,
         "images": images,
     })))
 }

@@ -116,6 +116,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
     crate::manage::register(reg);
     crate::message_images::register(reg);
     crate::shown_images::register(reg); // shown_image_*, option_board_*
+    crate::pictures::register(reg); // picture_count_get, picture_count_set
     crate::output_save::register(reg); // message_output_save
     crate::rollover::register(reg); // chat_roll_over
     crate::attachments::register(reg); // attachment_ref
@@ -1186,6 +1187,9 @@ pub(crate) mod tests {
             ("shown_image_thumb", OpClass::Blocking),
             ("option_board_state", OpClass::Blocking),
             ("option_board_answer", OpClass::Blocking),
+            // A picture chat's count of pictures per message.
+            ("picture_count_get", OpClass::Blocking),
+            ("picture_count_set", OpClass::Maintenance),
             // Going back to before a message.
             ("checkpoint_info", OpClass::Blocking),
             // The capacity queue: who waits, and moving one start.
