@@ -579,6 +579,24 @@ fn automatic(origin: SubmissionOrigin) -> bool {
 /// would load a text model onto the card the picture is using). Only host sends are asked (a typed
 /// send warns the person instead, in the composer).
 fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Option<Held> {
+    hold_for(rt, chat_id, Some(origin))
+}
+
+/// Whether a saved message of `chat_id` must stay where it is right now, whoever sent it: the
+/// chat is a picture chat (its lane owns its saved messages), or it runs on a local model server
+/// while a GPU hold is on or a picture is being made. A hand-over again (the maintenance tick, Send
+/// again) asks this, so it never loads a model a hold keeps off the card; the end of the hold or
+/// the picture hands the message over instead.
+pub(crate) fn kept_back(rt: &ChatRuntime, chat_id: &str) -> bool {
+    let picture = rt
+        .db()
+        .snapshot(|t| crate::pictures::is_picture_chat(t, chat_id))
+        .unwrap_or(false);
+    picture || hold_for(rt, chat_id, None).is_some()
+}
+
+/// [`hold_waiting`] for a send of `origin`, or for any saved message when `origin` is `None`.
+fn hold_for(rt: &ChatRuntime, chat_id: &str, origin: Option<SubmissionOrigin>) -> Option<Held> {
     let local = rt.local_models()?;
     let (provider, model): (String, String) = rt
         .db()
@@ -599,7 +617,7 @@ fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Op
         return Some(Held::Card(hold.held_note()));
     }
     if provider != crate::local::PICTURE_PROVIDER
-        && automatic(origin)
+        && origin.is_none_or(automatic)
         && local.picture_in_progress()
     {
         return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));

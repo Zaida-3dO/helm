@@ -20,9 +20,9 @@ export interface GpuHoldGate {
   notice: ReactNode;
 }
 
-/** `applies` is true for a chat that runs on a local model on this PC, or is a picture chat there;
- * `target` names what its send would put on the card. */
-export function useGpuHold(applies: boolean, target: HoldTarget = {}): GpuHoldGate {
+/** The graphics-card hold in force, kept current; null when `applies` is false (a chat the hold
+ * does not concern) or no hold is on. */
+export function useActiveHold(applies: boolean): GpuHold | null {
   const shell = useShell();
   const [view, setView] = useState<LockView | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -57,6 +57,13 @@ export function useGpuHold(applies: boolean, target: HoldTarget = {}): GpuHoldGa
     const t = setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()) + 50);
     return () => clearTimeout(t);
   }, [until]);
+  return hold;
+}
+
+/** `applies` is true for a chat that runs on a local model on this PC, or is a picture chat there;
+ * `target` names what its send would put on the card. */
+export function useGpuHold(applies: boolean, target: HoldTarget = {}): GpuHoldGate {
+  const hold = useActiveHold(applies);
 
   // The send callback is built once per chat, so it reads the hold through refs.
   const holdRef = useRef<GpuHold | null>(null);

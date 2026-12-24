@@ -37,6 +37,8 @@ export interface QueueListProps {
   rows?: readonly MessageRow[];
   /** The chat's model, so the waiting sentence names it instead of Claude on a local chat. */
   reader?: Reader;
+  /** Its saved messages wait on purpose (a card hold or a picture): no Send again. */
+  held?: boolean;
 }
 
 const DEFAULT_CAPS = { withdraw: false, deliverNow: false, stopTool: false, compact: false };
@@ -118,14 +120,14 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
 
 /** The in-flight messages of a chat, ready to show; empty when none is. `now` is the clock the
  * list is read against: with it, a saved message on a chat that is doing nothing offers Send again. */
-export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number, reader?: Reader): InFlightView[] {
+export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number, reader?: Reader, held?: boolean): InFlightView[] {
   const quiet = thread && now != null && !['starting', 'running', 'stopping'].includes(thread.status) ? { now } : undefined;
-  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows, reader });
+  return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows, reader, held });
 }
 
-export function QueueList({ pending, thread, ops, chatId, readOnly = false, devOps, reason, claudeHold, rows, reader }: QueueListProps) {
+export function QueueList({ pending, thread, ops, chatId, readOnly = false, devOps, reason, claudeHold, rows, reader, held }: QueueListProps) {
   const now = useNowTick(pending.length > 0);
-  const items = inFlightItems(pending, thread, reason, rows, claudeHold, now, reader);
+  const items = inFlightItems(pending, thread, reason, rows, claudeHold, now, reader, held);
   if (!items.length) return null;
   return (
     <div className="queue" data-testid="queue">

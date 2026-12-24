@@ -16,6 +16,7 @@ import { autoOpenPicks, type ForwardRef } from './transcript/cards.ts';
 import type { SendShortcut } from './composer/keymap.ts';
 import { claudeHold, holdLine, waitReason } from './composer/inFlight.ts';
 import { QueueList } from './composer/QueueList.tsx';
+import { useActiveHold } from './composer/GpuHold.tsx';
 import { LOCAL_WORKING_LABEL, isLocalModelId, isPictureModelId, localWaitLabel } from './state/localModel.ts';
 import { useModelDisplayName } from './state/modelNames.ts';
 import type { Flushers } from './shell/quit.ts';
@@ -331,14 +332,20 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   // reads a waiting message: a local chat never says Claude.
   const local = isLocalModelId(chat?.model);
   const reader = useMemo(() => ({ local, name: modelName }), [local, modelName]);
+  // A saved message waits on purpose while the graphics card is held, while it waits for a
+  // picture (the loading line says so), and always on a picture chat (its messages go in turn):
+  // Send again would only fight the wait.
+  const picture = isPictureModelId(chat?.model);
+  const cardHold = useActiveHold((local || picture) && !remote);
+  const held = picture || cardHold !== null || thread?.loading != null;
   const queue = useMemo(
     () =>
       view.hasNewer
         ? undefined
         : remote
-          ? { pending: view.pending, thread, ops, devOps, readOnly: !remote.state.live, chatState: chat?.state ?? null, reader }
-          : { pending: view.pending, thread, ops, readOnly: false, chatState: chat?.state ?? null, reader },
-    [view.hasNewer, view.pending, thread, ops, devOps, remote, chat, reader],
+          ? { pending: view.pending, thread, ops, devOps, readOnly: !remote.state.live, chatState: chat?.state ?? null, reader, held }
+          : { pending: view.pending, thread, ops, readOnly: false, chatState: chat?.state ?? null, reader, held },
+    [view.hasNewer, view.pending, thread, ops, devOps, remote, chat, reader, held],
   );
   const ctx: RowContext = useMemo(
     () => ({
@@ -639,7 +646,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       ))}
       {!chat.sideSourceId && <FlagNote chatId={chatId} ops={ops} devOps={remote ? devOps : undefined} />}
       {/* A transcript that is not at its newest page cannot end with them, so they stack here. */}
-      {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows, reader)} claudeHold={claudeHold(chat?.state)} rows={view.rows} reader={reader} />}
+      {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows, reader)} claudeHold={claudeHold(chat?.state)} rows={view.rows} reader={reader} held={held} />}
       </div>
       {/* The activity line sits directly on the box, below the in-flight messages. */}
       {thread && <ActivityDock chat={chat} thread={thread} turnStartedAt={turnStartedAt} onStopTool={stopTool} rows={view.hasNewer ? undefined : view.rows} runEndedAt={view.lastRunEndedAt} />}

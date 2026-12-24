@@ -31,7 +31,7 @@ export interface TranscriptProps {
    * Messages in flight, shown as the last items of the flow (their keys start `q:`). Leave out for
    * a transcript that is not at its newest page: they could not sit at the end of it.
    */
-  queue?: { pending: Submission[]; thread: ThreadState | null; ops: ChatOps; readOnly: boolean; devOps?: RemoteChatOps; chatState?: ChatState | null; reader?: Reader };
+  queue?: { pending: Submission[]; thread: ThreadState | null; ops: ChatOps; readOnly: boolean; devOps?: RemoteChatOps; chatState?: ChatState | null; reader?: Reader; held?: boolean };
 }
 
 /** A queued message's height before it is measured: a pill and a short bubble. */
@@ -77,7 +77,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
   // Send again without another event.
   const now = useNowTick((queue?.pending.length ?? 0) > 0);
   const queued = useMemo(
-    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows, queue.reader), rows, claudeHold(queue.chatState), now, queue.reader) : []),
+    () => (queue ? inFlightItems(queue.pending, queue.thread, holdLine(queue.chatState, Date.now()) ?? waitReason(rows, queue.reader), rows, claudeHold(queue.chatState), now, queue.reader, queue.held) : []),
     [queue, rows, now],
   );
   const keys = useMemo(() => [...items.map(itemKey), ...queued.map((q) => `q:${q.submission.id}`)], [items, queued]);

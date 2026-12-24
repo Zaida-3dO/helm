@@ -5716,6 +5716,14 @@ impl Actor {
         if self.archived || self.link_closing || self.prepare.is_some() {
             return;
         }
+        // A picture chat's lane owns its saved messages, and a GPU hold or a picture in progress
+        // keeps a local chat's messages back on purpose: their end hands them over.
+        let rt = crate::runtime::ChatRuntime {
+            sh: self.sh.clone(),
+        };
+        if crate::submit::kept_back(&rt, &self.chat_id) {
+            return;
+        }
         let before = self.saved_sends();
         if before == 0 && self.start_wait.is_none() {
             return;

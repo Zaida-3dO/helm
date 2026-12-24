@@ -786,6 +786,12 @@ pub fn action(
             // The way out for a send that sits Pending with no turn opening and no place in the
             // queue: whatever the chat holds that nothing is moving goes through the gate again
             // and what was saved goes to Claude, so it either starts or shows its real wait.
+            if crate::submit::kept_back(rt, chat_id) {
+                return Err(ApiError::new(
+                    "refused",
+                    "That chat's messages wait on purpose (a picture is being made, the graphics card is held, or a picture chat makes them in turn); they go over by themselves when that ends.",
+                ));
+            }
             if rt
                 .command(chat_id, crate::actor::Cmd::Unstick { auto: false })
                 .is_err()

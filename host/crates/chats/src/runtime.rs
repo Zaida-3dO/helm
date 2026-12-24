@@ -1018,8 +1018,11 @@ impl ChatRuntime {
                 }
                 // A chat that is doing nothing has no business holding a saved send: one that
                 // has sat there for two ticks was never handed over, so it is handed over now.
+                // Never while a GPU hold is on or a picture is being made: those keep messages
+                // back on purpose, and their end hands them over.
                 let rt = ChatRuntime { sh: sh.clone() };
-                if !crate::submit::gpu_hold_on(&rt) {
+                let picture = rt.local_models().is_some_and(|l| l.picture_in_progress());
+                if !crate::submit::gpu_hold_on(&rt) && !picture {
                     let old = helm_core::now_ms()
                         - i64::try_from(every.as_millis() * 2).unwrap_or(i64::MAX / 2);
                     let idle: Vec<(String, ActorHandle)> = sh

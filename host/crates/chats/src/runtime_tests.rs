@@ -2495,6 +2495,76 @@ async fn a_saved_send_nothing_is_moving_goes_over_by_resend_or_by_the_tick() {
         let p = w.expect_within("prompt", Duration::from_secs(10)).await;
         assert_eq!(p["submissionId"], lost, "the lost send is handed over");
     }
+
+    // A local chat's saved send while a picture is being made is kept back on purpose: neither
+    // the tick nor Send again hands it over (that would load the text model mid-picture). Once
+    // the picture is done, the tick hands it over.
+    let mut h = harness_with(Limits {
+        tick: Duration::from_millis(50),
+        ..limits()
+    });
+    let local = Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("m-one".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        queue: Mutex::new(None),
+    });
+    h.rt.set_local_models(local.clone());
+    let cwd = h.work.to_string_lossy().into_owned();
+    let made = h
+        .call(
+            "chat_create",
+            json!({"cwd": &cwd, "model": "local/strata/x"}),
+        )
+        .await
+        .unwrap();
+    let chat = made["id"].as_str().unwrap().to_owned();
+    h.send(&chat, "first", "default").await;
+    let mut w = h.worker().await;
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    h.until("idle", |h| h.status(&chat) == "idle").await;
+    *local.picture.lock().unwrap() = true;
+    let kept = "kept-send";
+    h.db.write(|tx| {
+        insert_submission(
+            tx,
+            &NewSubmission {
+                id: kept,
+                chat_id: &chat,
+                text: "from the phone",
+                mode: SubmissionMode::Prompt,
+                state: SubmissionState::Saved,
+                origin: SubmissionOrigin::Telegram,
+                priority: None,
+                kind: None,
+                now: helm_core::now_ms() - 60_000,
+            },
+        )
+    })
+    .unwrap();
+    let e = h
+        .call("queue_action", json!({"chatId": chat, "action": "resend"}))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("picture"), "{}", e.message);
+    assert!(
+        w.no_command_for(Duration::from_millis(500)).await.is_none(),
+        "neither Send again nor the tick hands it over mid-picture"
+    );
+    assert_eq!(h.state(kept), "saved");
+    *local.picture.lock().unwrap() = false;
+    let p = w.expect_within("prompt", Duration::from_secs(10)).await;
+    assert_eq!(p["submissionId"], kept, "the picture is done: it goes over");
 }
 
 /// The queue line, moved by hand: to the front, parked until released, and sent back. Against a

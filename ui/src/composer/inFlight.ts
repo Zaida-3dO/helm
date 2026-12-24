@@ -41,6 +41,9 @@ export interface InFlightContext {
   rows?: readonly MessageRow[];
   /** The model that will read the message; names it in the plain sentence. Left out means Claude. */
   reader?: Reader;
+  /** Its saved messages wait on purpose (a graphics-card hold, a picture being made, or a picture
+   * chat's own turn order): they go over when that ends, so Send again is not offered. */
+  held?: boolean;
 }
 
 /** Whose model reads a waiting message: a local chat's own model, named where its name is known. */
@@ -158,7 +161,7 @@ export function inFlightView(pending: Submission[], ctx: InFlightContext): InFli
     if (state === 'pending' && ctx.claudeHold) actions.push('startAnyway');
     // A message that was saved but never handed over, on a chat with no turn coming and no wait
     // in the queue: the way out is to hand it over again.
-    if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold) actions.push('resend');
+    if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold && !ctx.held) actions.push('resend');
     return { submission: s, state, label: LABELS[state], reason: state === 'pending' ? (ctx.reason ?? nextStepLine(ctx.reader)) : null, tone: toneOf(state), actions };
   });
 }
