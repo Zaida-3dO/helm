@@ -129,10 +129,11 @@ export function ImageGenPane() {
   };
   const saveBest = (m: ImageModel) => {
     const typed = bestDrafts[m.id]?.trim();
-    if (typed === undefined || typed === m.bestFor) return;
-    void save({ models: models.map((x) => (x.id === m.id ? { ...x, bestFor: typed } : x)) }, () =>
-      setBestDrafts((d) => Object.fromEntries(Object.entries(d).filter(([id]) => id !== m.id))),
-    );
+    if (typed === undefined) return;
+    const dropDraft = () => setBestDrafts((d) => Object.fromEntries(Object.entries(d).filter(([id]) => id !== m.id)));
+    // The line is required: an emptied field goes back to the saved line instead of being saved.
+    if (typed === m.bestFor || typed === '') return dropDraft();
+    void save({ models: models.map((x) => (x.id === m.id ? { ...x, bestFor: typed } : x)) }, dropDraft);
   };
   const addModel = () => {
     const name = addName.trim();

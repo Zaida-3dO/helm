@@ -13,12 +13,17 @@ import { useShell } from '../shell/context.ts';
 import { ContextMenu, toast, type MenuItem } from '../ui/index.ts';
 import { bytesFromBase64 } from './messageImages.ts';
 
-/** A picture and whether its file can be found; `hasFile: false` greys the entries out. */
-export type ImageFile = { target: ImageFileTarget; hasFile?: boolean };
+/**
+ * A picture and whether its file can be found; `hasFile: false` greys the entries out. A picture
+ * of another PC's chat has no file on this PC: `copyOnly` offers just "Copy image", which needs
+ * only the stored bytes.
+ */
+export type ImageFile = { target: ImageFileTarget; hasFile?: boolean; copyOnly?: boolean };
 
 /** The menu entries for one picture, `run` being what each does with the host. */
 export function imageFileItems(file: ImageFile, run: (what: 'copy' | 'reveal' | 'open') => void): MenuItem[] {
   const disabled = file.hasFile === false;
+  if (file.copyOnly) return [{ id: 'copy', label: 'Copy image', onSelect: () => run('copy') }];
   const items: MenuItem[] = [
     { id: 'copy', label: 'Copy image', onSelect: () => run('copy') },
     { id: 'reveal', label: 'Show in File Explorer', disabled, onSelect: () => run('reveal') },

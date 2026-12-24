@@ -193,6 +193,22 @@ export function PickerPopover<T extends string>({
   const settledAt = useRef(0);
   // The heading just toggled and where it sat on screen, to keep it there.
   const toggled = useRef<{ group: string; top: number } | null>(null);
+  // The first section heading in view and where it sat on screen at the last render or scroll, so
+  // rows arriving or leaving (a check changing the Local rows) do not move it.
+  const anchored = useRef<{ group: string; top: number } | null>(null);
+  const noteAnchor = () => {
+    const el = list.current;
+    if (!el) return;
+    const edge = el.getBoundingClientRect().top;
+    for (const head of el.querySelectorAll<HTMLElement>('[data-group]')) {
+      const top = head.getBoundingClientRect().top;
+      if (top >= edge - 1) {
+        anchored.current = { group: head.dataset.group!, top };
+        return;
+      }
+    }
+    anchored.current = null;
+  };
   const matches = useMemo(() => filterOptions(options, q), [options, q]);
   const extra = extraOption?.(q, matches.length) ?? null;
   const shown = useMemo(() => (extra ? [...matches, extra] : matches), [matches, extra]);
@@ -245,6 +261,16 @@ export function PickerPopover<T extends string>({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [placeKey, held]);
+  // The rows changing (or the held height growing to take them) keeps the heading in view where
+  // it was, the way opening or closing a section does.
+  useLayoutEffect(() => {
+    const was = anchored.current;
+    const el = list.current;
+    if (toggled.current || !was || !el) return;
+    const head = el.querySelector<HTMLElement>(`[data-group="${CSS.escape(was.group)}"]`);
+    if (head) el.scrollTop += head.getBoundingClientRect().top - was.top;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [options.length, held]);
   // Opening or closing a section keeps its heading where it was on screen.
   useLayoutEffect(() => {
     const t = toggled.current;
@@ -253,6 +279,7 @@ export function PickerPopover<T extends string>({
     const head = t && el?.querySelector<HTMLElement>(`[data-group="${CSS.escape(t.group)}"]`);
     if (t && el && head) el.scrollTop += head.getBoundingClientRect().top - t.top;
   }, [openGroups]);
+  useLayoutEffect(noteAnchor);
   // The popover is hidden until placed, and a hidden field cannot take focus: focus it once shown.
   const shownOnce = pos !== null;
   useLayoutEffect(() => {
@@ -328,6 +355,7 @@ export function PickerPopover<T extends string>({
           role="listbox"
           aria-label={label}
           tabIndex={searchable ? -1 : 0}
+          onScroll={noteAnchor}
           style={folding && held !== null ? { height: held } : undefined}
         >
           {shown.length === 0 && <div className="ui-picker-empty">No matches</div>}

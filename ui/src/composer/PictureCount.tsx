@@ -27,7 +27,12 @@ export function PictureCount({ chatId }: { chatId: string | null }) {
       .setCount(chatId, count)
       .then((s) => putPictureState(key, { ...state, ...s }))
       .catch((e: unknown) => {
-        putPictureState(key, state);
+        // Read what the host holds rather than putting back the state this click started from,
+        // which would undo a later click that went through.
+        ops
+          .state(chatId)
+          .then((s) => putPictureState(key, s))
+          .catch(() => putPictureState(key, state));
         toast.show({ kind: 'error', text: words(e) });
       });
   };

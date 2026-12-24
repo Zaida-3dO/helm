@@ -90,7 +90,11 @@ function usePreviews(chatId: string, galleryId: string, on: boolean): Map<number
   const { bus } = useShell();
   const [frames, setFrames] = useState<Map<number, string>>(new Map());
   useEffect(() => {
-    if (!on) return;
+    if (!on) {
+      // The round is over: the pictures themselves replace the rough frames.
+      setFrames((was) => (was.size ? new Map() : was));
+      return;
+    }
     return bus.on('picturePreview', (e) => {
       if (e.chatId !== chatId || e.galleryId !== galleryId || typeof e.index !== 'number' || typeof e.data !== 'string') return;
       const index = e.index;
@@ -108,7 +112,8 @@ function RoundGallery({ chatId, gallery, round, remote }: { chatId: string; gall
   const previews = usePreviews(chatId, gallery.galleryId, making);
   const [viewing, setViewing] = useState<number | null>(null);
   const fileMenu = useImageFileMenu();
-  const reference = usePictureState(chatId)?.reference;
+  // Another PC's chat is not held by this PC's host: there is no pick to ask it about.
+  const reference = usePictureState(chatId, !remote)?.reference;
   // The viewer steps through the stored pictures from the first on; a gap ends it.
   const viewable = useMemo(() => {
     const byIndex = new Map(gallery.images.map((im) => [im.index, im]));
@@ -125,7 +130,7 @@ function RoundGallery({ chatId, gallery, round, remote }: { chatId: string; gall
       </div>
     );
   }
-  const fileOf = (i: number): ImageFile | undefined => (remote ? undefined : { target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: gallery.images.find((im) => im.index === i)?.hasFile });
+  const fileOf = (i: number): ImageFile => ({ target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: gallery.images.find((im) => im.index === i)?.hasFile, copyOnly: remote });
   // Pressing the picture that is already picked lets it go.
   const editThis = async (index: number, picked: boolean) => {
     if (picked) await pickReference(api, chatId, gallery.galleryId, null);
@@ -288,7 +293,7 @@ function Gallery({ chatId, gallery, remote }: { chatId: string; gallery: ShownGa
   const src = full.state === 'ready' ? full.url : thumb.state === 'ready' ? thumb.url : null;
   const pictures = useMemo(() => images.map((im, i) => ({ name: im.caption || im.name || `Picture ${i + 1}`, width: im.width, height: im.height, hasFile: im.hasFile })), [images]);
   const fileMenu = useImageFileMenu();
-  const fileOf = (i: number): ImageFile | undefined => (remote ? undefined : { target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: images[i]?.hasFile });
+  const fileOf = (i: number): ImageFile => ({ target: { chatId, galleryId: gallery.galleryId, index: i }, hasFile: images[i]?.hasFile, copyOnly: remote });
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (count < 2 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'ArrowLeft') step(-1);
