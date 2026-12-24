@@ -142,6 +142,10 @@ pub const RESEND_AFTER: Duration = Duration::from_secs(45);
 /// a connection that is idle much longer, and then the poll hangs until the request timeout, so a
 /// message sent meanwhile waits for the next poll.
 pub const POLL_SECONDS: u64 = 25;
+/// How long to wait before the rest of a long message is sent again after a piece failed.
+pub const SEND_RETRY_AFTER: Duration = Duration::from_secs(2);
+/// The longest wait for a rate-limited piece: a longer one is given up on.
+const SEND_RETRY_MAX: Duration = Duration::from_secs(30);
 /// How many recent `update_id`s are remembered, so an update is handled once.
 pub const SEEN_UPDATES: usize = 256;
 /// The largest file the Bot API lets a bot download, so the largest file passed on.
@@ -909,6 +913,9 @@ pub struct Bridge {
     stt_health: Option<Arc<SttHealth>>,
     /// A failing transcription is tried once more after this (normally [`STT_RETRY_AFTER`]).
     stt_retry_after: Duration,
+    /// A piece of a long message that failed is tried again after this (normally
+    /// [`SEND_RETRY_AFTER`]).
+    send_retry_after: Duration,
     /// `None`: files are fetched through `voice` alone, and with neither they are off.
     files: Option<Arc<dyn Files>>,
     state: Mutex<State>,
@@ -1364,6 +1371,7 @@ impl Bridge {
             voice: None,
             stt_health: None,
             stt_retry_after: STT_RETRY_AFTER,
+            send_retry_after: SEND_RETRY_AFTER,
             files: None,
             state: Mutex::new(State::default()),
             ops: tokio::sync::Mutex::new(()),
@@ -1497,6 +1505,13 @@ impl Bridge {
         self
     }
 
+    /// Wait `wait` before a piece of a long message that failed is tried again (instead of
+    /// [`SEND_RETRY_AFTER`]).
+    pub fn with_send_retry(mut self, wait: Duration) -> Self {
+        self.send_retry_after = wait;
+        self
+    }
+
     /// Turn pictures on, fetched with `files`.
     pub fn with_files(mut self, files: Arc<dyn Files>) -> Self {
         self.files = Some(files);
@@ -1524,6 +1539,23 @@ impl Bridge {
         self.st().queue.len()
     }
 
+    /// How long to wait before a piece that failed is tried again: the wait a rate-limit
+    /// answer names ("retry after 3", at most [`SEND_RETRY_MAX`]), else the usual pause.
+    fn send_retry_pause(&self, e: &ApiError) -> Duration {
+        let named = e
+            .description
+            .split_once("retry after ")
+            .filter(|_| e.code == Some(429))
+            .and_then(|(_, tail)| {
+                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse::<u64>().ok()
+            });
+        match named {
+            Some(secs) => Duration::from_secs(secs).min(SEND_RETRY_MAX),
+            None => self.send_retry_after,
+        }
+    }
+
     async fn send(&self, chat: i64, text: &str, silent: bool) -> Result<Value, ApiError> {
         self.send_text(chat, text, json!({ "disable_notification": silent }))
             .await
@@ -1534,14 +1566,38 @@ impl Bridge {
     /// there and reopened at the next, so a `<b>…</b>` pair is never cut in half.
     /// Each piece is rendered for this bridge's format. The other Bot API fields
     /// (`disable_notification`, `reply_markup`, …) go in `extra`. Returns the last
-    /// answer; an empty text sends nothing and says so. Sending stops at the first piece
-    /// that fails: when nothing had gone yet that is the failure, and when earlier pieces
-    /// had, they are already there, so the call counts as sent (and the rest is logged),
-    /// because a caller that tried the whole text again would send those pieces twice.
+    /// answer; an empty text sends nothing and says so. A `reply_markup` in `extra` goes
+    /// under the last piece only. When the first piece fails that is the failure. When a
+    /// later piece fails, the earlier ones are already there, so the piece is tried once more
+    /// after a short pause (the wait the Bot API names when it asks for one) and the rest
+    /// follows it; a piece that went is never sent again. A second failure stops the send and
+    /// the call counts as sent (the rest is logged), because a caller that tried the whole
+    /// text again would send those pieces twice.
     async fn send_text(&self, chat: i64, text: &str, extra: Value) -> Result<Value, ApiError> {
+        let pieces = render_pieces(text, MAX_TEXT);
+        let mut without_markup = extra.clone();
+        if let Some(fields) = without_markup.as_object_mut() {
+            fields.remove("reply_markup");
+        }
         let mut last = None;
-        for piece in render_pieces(text, MAX_TEXT) {
-            match send_piece(&*self.api, self.format, chat, &piece, &extra).await {
+        let mut retried = false;
+        for (i, piece) in pieces.iter().enumerate() {
+            let fields = if i + 1 == pieces.len() {
+                &extra
+            } else {
+                &without_markup
+            };
+            let mut sent = send_piece(&*self.api, self.format, chat, piece, fields).await;
+            if let (Err(e), Some(_), false) = (&sent, &last, retried) {
+                retried = true;
+                eprintln!(
+                    "telegram: a long message stopped part-way, trying the rest again: {}",
+                    e.description
+                );
+                tokio::time::sleep(self.send_retry_pause(e)).await;
+                sent = send_piece(&*self.api, self.format, chat, piece, fields).await;
+            }
+            match sent {
                 Ok(v) => last = Some(v),
                 Err(e) => match last {
                     Some(_) => {
@@ -4274,25 +4330,38 @@ fn upload_multipart(
 pub struct HttpApi {
     base: String,
     token: String,
+    /// Every call but the long poll: a pooled agent, so sends reuse their connection.
     agent: ureq::Agent,
+    /// The long poll's own agent, which never keeps a connection idle between polls: a
+    /// connection that sat quiet can be dropped by a router or the host without either end
+    /// being told, and the next poll then waits on it until the request limit. Behind a lock
+    /// so a poll that stalled can swap in a fresh agent.
+    poll_agent: Mutex<ureq::Agent>,
+}
+
+/// An HTTP agent for the Bot API. A long poll plus headroom bounds a call; any other call
+/// answers well inside it. With `pooled` off the agent keeps no idle connection.
+fn bot_agent(pooled: bool) -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(POLL_SECONDS + 15)))
+        // A name that does not resolve or a host that does not answer a connection is given up
+        // on well before the long poll's limit, and the error then says which step stalled.
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .http_status_as_error(false);
+    if !pooled {
+        builder = builder.max_idle_connections(0);
+    }
+    builder.build().into()
 }
 
 impl HttpApi {
     pub fn new(base: &str, token: &str) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            // A long poll plus headroom; any other call answers well inside it.
-            .timeout_global(Some(Duration::from_secs(POLL_SECONDS + 15)))
-            // A name that does not resolve or a host that does not answer a connection is given up
-            // on well before the long poll's limit, and the error then says which step stalled.
-            .timeout_resolve(Some(Duration::from_secs(10)))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .http_status_as_error(false)
-            .build()
-            .into();
         HttpApi {
             base: base.trim_end_matches('/').to_owned(),
             token: token.to_owned(),
-            agent,
+            agent: bot_agent(true),
+            poll_agent: Mutex::new(bot_agent(false)),
         }
     }
 
@@ -4363,17 +4432,33 @@ impl HttpApi {
 impl TelegramApi for HttpApi {
     fn call<'a>(&'a self, method: &'a str, body: Value) -> ApiFuture<'a> {
         let url = format!("{}/bot{}/{}", self.base, self.token, method);
-        let agent = self.agent.clone();
+        let polling = method == "getUpdates";
+        let agent = if polling {
+            self.poll_agent
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        } else {
+            self.agent.clone()
+        };
         let token = self.token.clone();
         Box::pin(async move {
-            tokio::task::spawn_blocking(move || Self::call_blocking(&agent, &url, &token, &body))
-                .await
-                .unwrap_or_else(|e| {
-                    Err(ApiError {
-                        code: None,
-                        description: format!("the call did not finish: {e}"),
-                    })
+            let answer = tokio::task::spawn_blocking(move || {
+                Self::call_blocking(&agent, &url, &token, &body)
+            })
+            .await
+            .unwrap_or_else(|e| {
+                Err(ApiError {
+                    code: None,
+                    description: format!("the call did not finish: {e}"),
                 })
+            });
+            // A poll that failed without an answer from the Bot API (a stall, a reset) leaves
+            // its agent behind and the next poll starts on a new one.
+            if polling && matches!(&answer, Err(e) if e.code.is_none()) {
+                *self.poll_agent.lock().unwrap_or_else(|p| p.into_inner()) = bot_agent(false);
+            }
+            answer
         })
     }
 
@@ -4711,6 +4796,49 @@ mod tests {
             .expect("the long caption went as a part")
             .1;
         assert_eq!(caption.chars().count(), MAX_CAPTION);
+    }
+
+    #[tokio::test]
+    async fn buttons_sit_under_the_last_piece_of_a_long_message_only() {
+        let (api, b) = bridge(None);
+        let extra = json!({ "disable_notification": false,
+                            "reply_markup": { "inline_keyboard": [[{ "text": "Ok" }]] } });
+        b.send_text(42, &"a".repeat(2 * MAX_TEXT + 10), extra)
+            .await
+            .unwrap();
+        let sent = api.bodies.lock().unwrap().clone();
+        let has_buttons: Vec<bool> = sent
+            .iter()
+            .map(|(_, body)| body.get("reply_markup").is_some())
+            .collect();
+        assert_eq!(has_buttons, [false, false, true]);
+        // The quiet flag is not a button: every piece keeps it.
+        assert!(sent
+            .iter()
+            .all(|(_, body)| body["disable_notification"] == json!(false)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_piece_waits_the_rate_limit_it_was_told() {
+        let (_, b) = bridge(None);
+        let b = Arc::try_unwrap(b)
+            .ok()
+            .unwrap()
+            .with_send_retry(Duration::from_secs(7));
+        let refused = |code: i64, text: &str| ApiError {
+            code: Some(code),
+            description: text.into(),
+        };
+        for (e, want) in [
+            (refused(429, "Too Many Requests: retry after 3"), 3),
+            // A longer wait than the cap is cut to the cap.
+            (refused(429, "Too Many Requests: retry after 600"), 30),
+            // No number, or not a rate limit: the usual pause.
+            (refused(429, "Too Many Requests"), 7),
+            (refused(500, "Internal Server Error: retry after 3"), 7),
+        ] {
+            assert_eq!(b.send_retry_pause(&e), Duration::from_secs(want), "{e:?}");
+        }
     }
 
     #[tokio::test]

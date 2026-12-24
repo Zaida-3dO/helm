@@ -53,8 +53,9 @@ struct FakeApi {
     /// When set, a `sendMessage` that carries `parse_mode` is refused as unparseable, the way
     /// the Bot API refuses bad markup; the plain resend (no parse mode) still goes through.
     fail_parses: Mutex<bool>,
-    /// When set, every `sendMessage` after this many have gone is refused with a server error.
-    fail_sends_after: Mutex<Option<usize>>,
+    /// When set, the `sendMessage` calls after the first `.0` are refused with a server error,
+    /// `.1` of them in a row; the ones after that go through again.
+    fail_sends_after: Mutex<Option<(usize, usize)>>,
 }
 
 impl FakeApi {
@@ -97,15 +98,20 @@ impl TelegramApi for FakeApi {
                 })
             }
             "sendMessage"
-                if self.fail_sends_after.lock().unwrap().is_some_and(|n| {
-                    self.calls
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .filter(|(m, _)| m == "sendMessage")
-                        .count()
-                        > n
-                }) =>
+                if self
+                    .fail_sends_after
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|(n, fails)| {
+                        let sends = self
+                            .calls
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|(m, _)| m == "sendMessage")
+                            .count();
+                        sends > n && sends - n <= fails
+                    }) =>
             {
                 Err(ApiError {
                     code: Some(500),
@@ -882,13 +888,33 @@ async fn a_long_answer_is_split_on_character_boundaries() {
 }
 
 #[tokio::test]
-async fn a_long_send_that_fails_part_way_stops_and_counts_as_sent() {
-    let e = env();
-    *e.api.fail_sends_after.lock().unwrap() = Some(1);
+async fn a_long_send_that_fails_part_way_tries_the_rest_once_more() {
+    // Three pieces of 4000, 4000 and 500 characters.
     let long = "é".repeat(8500);
-    e.bridge.on_final(&long).await;
-    // The first piece went, the second was refused, and the third was never tried.
-    assert_eq!(e.api.sent_texts().len(), 2);
+    // After how many sends the refusals start, how many in a row, and the length of each piece
+    // as it was attempted.
+    for (after, fails, attempts) in [
+        // The second piece is refused once: it is tried again, then the third follows it.
+        (1, 1, vec![4000, 4000, 4000, 500]),
+        // Refused twice: the send stops there and the third piece is never tried.
+        (1, 2, vec![4000, 4000, 4000]),
+        // The first piece is refused: the failure goes back to the caller to try the whole
+        // text again, with no retry in here.
+        (0, 1, vec![4000]),
+    ] {
+        let api = Arc::new(FakeApi::default());
+        let (line, _up) = Line::new();
+        // A pause short enough for a test.
+        let bridge = Arc::new(
+            Bridge::new(api.clone(), Arc::new(line), &cfg())
+                .with_send_retry(Duration::from_millis(1)),
+        );
+        bridge.register_self();
+        *api.fail_sends_after.lock().unwrap() = Some((after, fails));
+        bridge.on_final(&long).await;
+        let lens: Vec<usize> = api.sent_texts().iter().map(|t| t.chars().count()).collect();
+        assert_eq!(lens, attempts, "refused after {after}, {fails} in a row");
+    }
 }
 
 #[tokio::test]
