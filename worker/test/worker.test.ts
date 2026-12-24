@@ -640,6 +640,27 @@ describe("stop, crash and bad records", () => {
     }
   });
 
+  test("a model picked while a stop settles and refused with the next message is reported with its error", async () => {
+    const s = startWithFixture("abort");
+    try {
+      await s.host.ready();
+      await prompt(s.host, "work");
+      await s.host.waitForType("message_update", 5000, 0);
+      const stop = s.host.request({ type: "abort" });
+      const pick = await s.host.request({ type: "set_model", model: "claude-opus-5-5" });
+      assert.equal(pick.success, true, "taken: it is sent with the next message");
+      await stop;
+      await s.host.waitForType("agent_settled", 5000, 0);
+      assert.equal(s.received().some(ctl("set_model")), false);
+      void prompt(s.host, "next").catch(() => {});
+      const notice = await s.host.waitForType("notice", 5000, 0);
+      assert.equal(notice.modelError, "Model 'claude-opus-5-5' not found");
+      assert.match(String(notice.text), /^Could not switch to model claude-opus-5-5: /);
+    } finally {
+      await s.done();
+    }
+  });
+
   test("abort when idle answers without touching Claude", async () => {
     const s = startWithFixture("streaming");
     try {

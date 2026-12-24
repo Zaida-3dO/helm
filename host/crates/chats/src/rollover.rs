@@ -183,6 +183,10 @@ fn cascade_targets(rt: &ChatRuntime, chat: &ChatRecord) -> Vec<CascadeChild> {
 /// queued still lands in the roster, marked as having written nothing.
 fn send_cascades(rt: &ChatRuntime, parent: &ChatRecord, children: &[CascadeChild]) {
     for c in children {
+        CASCADED
+            .lock()
+            .unwrap()
+            .insert(c.id.clone(), parent.id.clone());
         if let Err(e) = crate::submit::host_send(
             rt,
             HostSend {
@@ -293,6 +297,16 @@ pub const DEFAULT_ROLLOVER_TOKENS: i64 = 300_000;
 static AUTO_DONE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 /// Chats with a roll over running, whichever way it started.
 static IN_FLIGHT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Children a running roll over has told to stop, each with the chat being rolled over. They are
+/// let go with that chat's IN_FLIGHT slot ([`release`]).
+static CASCADED: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The roll over of `chat` is over, whichever way: free it and the children it had told to stop.
+fn release(chat: &str) {
+    IN_FLIGHT.lock().unwrap().remove(chat);
+    CASCADED.lock().unwrap().retain(|_, parent| parent != chat);
+}
 
 /// The IN_FLIGHT slot a roll over holds through the synchronous part of [`start`]. Dropping
 /// the guard releases the chat again — an error on the way to the background flow (a failed
@@ -326,14 +340,19 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         if !self.handed_off {
-            IN_FLIGHT.lock().unwrap().remove(&self.chat_id);
+            release(&self.chat_id);
         }
     }
 }
 
-/// Whether a roll over of this chat is under way. What the chat does next is settled then, so its
-/// turn ends are not judged for work left undone.
-pub(crate) fn in_flight(chat_id: &str) -> bool {
+/// Whether a roll over decides what this chat does next: its own, or its parent's, which has told
+/// it to stop. Its turn ends are not judged for work left undone then.
+pub(crate) fn settles_next(chat_id: &str) -> bool {
+    in_flight(chat_id) || CASCADED.lock().unwrap().contains_key(chat_id)
+}
+
+/// Whether a roll over of this chat is under way.
+fn in_flight(chat_id: &str) -> bool {
     IN_FLIGHT.lock().unwrap().contains(chat_id)
 }
 
@@ -393,7 +412,7 @@ fn ended(ctx: &OpCtx, rt: &ChatRuntime, chat: &str, result: Result<(), Halt>) {
             );
         }
     }
-    IN_FLIGHT.lock().unwrap().remove(chat);
+    release(chat);
 }
 
 /// The successor's model and effort a roll-over request asked for.
@@ -1797,7 +1816,22 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_roll_over_cascades_to_a_working_child_and_hands_both_over() {
         use crate::runtime_tests::{ack, echo, harness, reply};
+        use crate::seams::{StopJudge, StopOffer, TurnEnd};
+        /// Notes the chats whose turn ends it is offered.
+        #[derive(Default)]
+        struct Offers(Mutex<Vec<String>>);
+        impl StopJudge for Offers {
+            fn offer(&self, chat: &str, _: &TurnEnd) -> StopOffer {
+                self.0.lock().unwrap().push(chat.to_owned());
+                StopOffer::Pass
+            }
+            fn turn_line(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
         let mut h = harness();
+        let offers = Arc::new(Offers::default());
+        h.rt.set_stop_judge(offers.clone());
         let (parent, child) = (h.create().await, h.create().await);
         h.db.write(|tx| {
             tx.execute(
@@ -1913,6 +1947,10 @@ mod tests {
             .await;
         pw.emit(json!({"type": "agent_settled", "outcome": "complete"}))
             .await;
+        // What a chat does after its parent told it to stop is settled: no judge sends it on.
+        let offered = offers.0.lock().unwrap().join(" ");
+        assert_eq!(offered, parent, "only the parent's first turn");
+        assert!(settles_next(&child));
         // The successor's first message: hand-off plus the machine-written roster.
         let mut sw = h.worker().await;
         sw.ready().await;
@@ -1944,6 +1982,10 @@ mod tests {
             ["1"],
             "the child answers to the successor now"
         );
+        h.until("the child is let go with the roll over", |_| {
+            !settles_next(&child)
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2321,6 +2363,9 @@ mod tests {
         let id = "in-flight-guard-test";
         IN_FLIGHT.lock().unwrap().remove(id);
         let guard = InFlight::take(id).expect("the slot is free");
+        let child = "in-flight-guard-test-child";
+        CASCADED.lock().unwrap().insert(child.into(), id.into());
+        assert!(settles_next(id) && settles_next(child));
         assert!(
             InFlight::take(id).is_none(),
             "a second roll over is refused while the first holds the slot"
@@ -2330,6 +2375,7 @@ mod tests {
             !IN_FLIGHT.lock().unwrap().contains(id),
             "dropping the guard releases the chat again"
         );
+        assert!(!settles_next(child), "and the child it had told to stop");
         // Once the background flow has taken over, the flow clears the slot — not the guard.
         let mut guard = InFlight::take(id).expect("free once more");
         guard.disarm();

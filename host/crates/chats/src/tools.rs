@@ -2151,6 +2151,15 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
         }
     };
     let mut made = meta(&ctx, &id)?;
+    // A Claude version that is no longer offered opens on its family's newest: name both.
+    if let (Some(asked), Some(on)) = (str_arg(&a, "model"), made["model"].as_str()) {
+        if crate::catalogue::family_row(asked).as_deref() == Some(on) {
+            made["modelNote"] = json!(format!(
+                "{} is no longer offered, so this chat runs on {on}, the newest of its family.",
+                crate::catalogue::label(asked)
+            ));
+        }
+    }
     // A chat on a local model whose first message waits for the card: say so in the answer.
     if let Some(why) = &sent.held_reason {
         made["held"] = json!(why);
@@ -4361,6 +4370,17 @@ mod tests {
         let r_claude = call(&h, &t, &maker, "app_send_message", send(&claude)).await;
         assert_eq!(r_claude["result"]["delivered"], true, "{r_claude}");
         assert!(r_claude["result"].get("held").is_none(), "{r_claude}");
+        // A version that is no longer offered: the answer names the model the chat really runs on.
+        for (asked, on) in [("claude-opus-4-5", Some("opus")), ("opus", None)] {
+            let r = create(&h, &t, &maker, json!({"model": asked})).await;
+            let note = r["result"]["modelNote"].as_str();
+            assert_eq!(r["result"]["model"], "opus", "{r}");
+            assert_eq!(note.is_some(), on.is_some(), "{r}");
+            assert!(
+                note.is_none_or(|n| n.starts_with("Opus 4.5 is no longer offered")),
+                "{r}"
+            );
+        }
         // A new chat on a local model is made anyway: its first message waits for the card.
         let r_make = create(&h, &t, &maker, json!({"model": "local/ollama/qwen3:8b"})).await;
         assert_eq!(r_make["ok"], true, "{r_make}");

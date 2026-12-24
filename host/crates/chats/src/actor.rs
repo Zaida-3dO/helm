@@ -1253,7 +1253,8 @@ impl Actor {
     /// finish (the completion row, its event and the "finished" notice) waits until the judge's
     /// verdict, the next message, or the hold ending. Never offered: a stop the user or the
     /// governor asked for, an interrupted turn, an archived or retiring chat, a quit, a chat being
-    /// rolled over (Helm decides what it does next), a chat with messages waiting to go out, or one whose background agents still run (it is not over).
+    /// rolled over or stopped by its parent's roll over (Helm decides what it does next), a chat
+    /// with messages waiting to go out, or one whose background agents still run (it is not over).
     fn stop_hold_offer(&mut self, run: Option<String>) -> bool {
         let Some(judge) = self.sh.stop_judge.get().cloned() else {
             return false;
@@ -1265,7 +1266,7 @@ impl Actor {
             || self.retiring
             || self.finished
             || self.agents_running()
-            || crate::rollover::in_flight(&self.chat_id)
+            || crate::rollover::settles_next(&self.chat_id)
             || self
                 .sh
                 .shutting_down
@@ -1695,6 +1696,25 @@ impl Actor {
         });
     }
 
+    /// Forget what was asked of a worker that will not answer any more, telling whoever waits
+    /// `why`. The messages it never acknowledged are the caller's to settle.
+    fn drop_requests(&mut self, why: &str) -> Vec<String> {
+        let mut unsent = Vec::new();
+        for (_, p) in self.pending.drain() {
+            match p {
+                Pending::Withdraw { reply, .. } | Pending::ToolStop { reply } => {
+                    let _ = reply.send(Err(why.into()));
+                }
+                Pending::Compact { reply } => {
+                    let _ = reply.send(Err(why.into()));
+                }
+                Pending::Prompt { submission_id } => unsent.push(submission_id),
+                _ => {}
+            }
+        }
+        unsent
+    }
+
     fn on_exit(&mut self, reason: String) {
         self.stop_ended = false;
         // A launch record must not outlive its worker: the next send would diff against a dead
@@ -1722,24 +1742,9 @@ impl Actor {
             // running to the waits and the finished-chat sweep.
             live.thread.background_tasks.clear();
         }
-        let pending: Vec<Pending> = self.pending.drain().map(|(_, p)| p).collect();
-        for p in pending {
-            match p {
-                Pending::Withdraw { reply, .. } => {
-                    let _ = reply.send(Err("the worker stopped".into()));
-                }
-                Pending::ToolStop { reply } => {
-                    let _ = reply.send(Err("the worker stopped".into()));
-                }
-                Pending::Compact { reply } => {
-                    let _ = reply.send(Err("the worker stopped".into()));
-                }
-                Pending::Prompt { submission_id } => {
-                    self.finish_carry(&submission_id, false);
-                    self.set_submission(&submission_id, SubmissionState::Uncertain);
-                }
-                _ => {}
-            }
+        for submission_id in self.drop_requests("the worker stopped") {
+            self.finish_carry(&submission_id, false);
+            self.set_submission(&submission_id, SubmissionState::Uncertain);
         }
         self.timers.clear();
         // A switch waiting on this turn's stop is over: the outage watch carries a crashed
@@ -4911,7 +4916,10 @@ impl Actor {
                 self.context_row(ContextKind::Compaction, "Context compacted");
             }
             "notice" => {
-                if let Some(text) = str_of(&v, "text") {
+                // A model picked while a Stop settled is changed to only now, long after the pick was
+                // answered: when Claude Code refuses it, the chat moves on as for any other pick.
+                let moved = str_of(&v, "modelError").is_some_and(|e| self.model_change_refused(&e));
+                if let Some(text) = str_of(&v, "text").filter(|_| !moved) {
                     self.context_row(ContextKind::Notice, &text);
                 }
             }
@@ -5766,6 +5774,7 @@ impl Actor {
         self.clear_timer(|t| matches!(t, Timer::StopDeadline | Timer::WaitLimit(_)));
         let stopping = self.stopping.take();
         let chat = self.chat_id.clone();
+        let unanswered = self.taken_this_run(outcome);
         // Delivered and turn-opening submissions of this turn are complete.
         self.write(|t| {
             t.execute(
@@ -5868,7 +5877,7 @@ impl Actor {
                     self.flush();
                     return;
                 }
-                if self.resend_on_family_model(outcome, error.as_deref()) {
+                if self.resend_on_family_model(outcome, error.as_deref(), &unanswered) {
                     return; // the same turn, opened again
                 }
                 let (status, err) = match outcome {
@@ -5913,11 +5922,39 @@ impl Actor {
         }
     }
 
+    /// The messages this run gave Claude that no turn has answered, oldest first, each with
+    /// whether Claude has read it. Only a turn that failed asks; empty otherwise.
+    fn taken_this_run(&self, outcome: &str) -> Vec<(String, bool)> {
+        let Some(run) = self.run_id.as_ref().filter(|_| outcome == "error") else {
+            return Vec::new();
+        };
+        self.sh
+            .db
+            .snapshot(|t| {
+                let mut st = t.prepare(
+                    "SELECT s.id, s.state = 'delivered' FROM submissions s
+                     JOIN submission_meta m ON m.submission_id = s.id
+                     WHERE s.chat_id = ?1 AND m.run_id = ?2
+                       AND s.state IN ('dispatching', 'accepted', 'delivered')
+                     ORDER BY s.created_at, s.rowid",
+                )?;
+                let rows = st.query_map([&self.chat_id, run], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()
+            })
+            .unwrap_or_default()
+    }
+
     /// A turn Claude refused because its model has gone, before anything was answered or done: move
     /// the chat to the family's newest model, say so in one line, and send the turn's message
-    /// again. The chat stays busy throughout, so nothing that waits for the turn to end sees an
-    /// end. `false` leaves the failed turn to end as any other.
-    fn resend_on_family_model(&mut self, outcome: &str, error: Option<&str>) -> bool {
+    /// again, followed by what else this run had given Claude (`unanswered`). The chat stays busy
+    /// throughout, so nothing that waits for the turn to end sees an end. `false` leaves the failed
+    /// turn to end as any other.
+    fn resend_on_family_model(
+        &mut self,
+        outcome: &str,
+        error: Option<&str>,
+        unanswered: &[(String, bool)],
+    ) -> bool {
         let refused = error
             .filter(|_| outcome == "error")
             .and_then(crate::model_refusal::refused_by_turn);
@@ -5953,28 +5990,57 @@ impl Actor {
         if refusal_row {
             self.mark_retry(RetryState::Retried, 1);
         }
+        let others = || unanswered.iter().filter(|(id, _)| *id != sid);
+        // A message Claude has not read opens its next turn by itself, on the model that has gone,
+        // before the change can reach it. So that worker is closed, and everything goes to a new
+        // one in its order. Not while something the chat started still runs in the old worker:
+        // that would end with it.
+        let jobs = !self.live.lock().unwrap().thread.background_tasks.is_empty();
+        let restart = others().any(|(_, read)| !read) && !jobs && !self.agents_running();
+        let again: Vec<String> = std::iter::once(sid.clone())
+            .chain(
+                others()
+                    .filter(|(_, read)| *read || restart)
+                    .map(|(id, _)| id.clone()),
+            )
+            .collect();
         self.end_run(ChatStatus::Starting, None, outcome);
+        if restart {
+            for unsent in self.drop_requests("the worker is starting again") {
+                self.finish_carry(&unsent, false);
+            }
+            self.clear_timer(|t| matches!(t, Timer::Ack(_) | Timer::ModelAck(_)));
+            self.relaunch_worker();
+        }
         self.move_to_model(&from, &to, true);
         self.write(|t| {
-            t.execute(
-                "UPDATE submissions SET state = 'saved', mode = 'prompt' WHERE id = ?1",
-                [&sid],
-            )
+            for (i, id) in again.iter().enumerate() {
+                let mode = if i == 0 { "prompt" } else { "steer" };
+                t.execute(
+                    "UPDATE submissions SET state = 'saved', mode = ?1 WHERE id = ?2",
+                    [mode, id],
+                )?;
+            }
+            Ok(())
         });
-        self.read_before.insert(sid.clone());
-        self.opening = Some(sid.clone());
-        self.dispatch(&sid);
+        self.read_before.extend(again.iter().cloned());
+        self.opening = Some(sid);
+        for id in &again {
+            self.dispatch(id);
+        }
         true
     }
 
     /// Claude Code would not change to the model the chat was just set to, and still runs the one
     /// before: the chat moves to the family's newest instead of naming a model it is not on. Any
-    /// other failure to change stays as it was.
-    fn model_change_refused(&mut self, error: &str) {
+    /// other failure to change stays as it was. Whether the chat moved.
+    fn model_change_refused(&mut self, error: &str) -> bool {
         let refused = crate::model_refusal::refused_by_change(error);
-        if let Some((from, to)) = refused.and_then(|m| self.model_after_refusal(m)) {
-            self.move_to_model(&from, &to, false);
-        }
+        let Some((from, to)) = refused.and_then(|m| self.model_after_refusal(m)) else {
+            return false;
+        };
+        self.move_to_model(&from, &to, false);
+        true
     }
 
     /// The chat's model and the one it moves to, when `refused` is the chat's own.
@@ -5998,7 +6064,10 @@ impl Actor {
             ContextKind::ModelChange,
             &crate::model_refusal::moved_line(from, to, resent),
         );
-        self.apply_model(Some(to.to_owned()), None);
+        // A worker that is closing is not told: the one after it starts on the new model.
+        if !self.link_closing {
+            self.apply_model(Some(to.to_owned()), None);
+        }
         self.emit_chat();
     }
 

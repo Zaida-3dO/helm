@@ -1351,7 +1351,10 @@ export class ClaudeDriver implements Driver {
       try {
         await this.sendModel(model);
       } catch (e) {
-        this.ch.emit({ type: "notice", text: `Could not switch to model ${model}: ${(e as Error).message}` });
+        // The pick was answered as taken when the Stop was settling, so the failure goes with this
+        // line: the host moves the chat on when the model is one Claude Code no longer has.
+        const modelError = (e as Error).message;
+        this.ch.emit({ type: "notice", text: `Could not switch to model ${model}: ${modelError}`, modelError });
       }
     }
     if (this.pendingPermission) await this.applyPermissionMode();

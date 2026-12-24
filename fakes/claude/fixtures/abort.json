@@ -1,5 +1,6 @@
 {
   "description": "A streaming turn interrupted by the worker; the CLI settles with an error-labelled result.",
+  "refusedModels": ["claude-opus-5-5"],
   "steps": [
     {
       "await": {

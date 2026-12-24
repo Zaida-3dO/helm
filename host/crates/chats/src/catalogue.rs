@@ -269,6 +269,7 @@ pub fn retired_notice(profile_dir: &Path, id: &str, now_id: &str) -> Option<Stri
         return None;
     }
     let (family, version) = full_id_version(id)?;
+    let _writing = changing_versions();
     let mut l = learned(profile_dir);
     if l.told.iter().any(|t| t == id) {
         return None;
@@ -353,6 +354,12 @@ fn version_from_description(desc: &str) -> Option<(&'static str, String)> {
     is_version(version).then(|| (family, version.to_owned()))
 }
 
+/// Held from reading `versions.json` to writing it back, so two changes at once both stay.
+fn changing_versions() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Remember the versions a `get_state` answer lists, so a model Claude Code moves to a newer
 /// version is named for it from the next picker open. Only a family's own row counts, and only a
 /// version newer than every known one: a chat still running an older model, or a worker started
@@ -362,6 +369,7 @@ pub fn note_versions(profile_dir: &Path, data: &Value) {
 }
 
 fn note_versions_at(profile_dir: &Path, data: &Value, now: i64) {
+    let _writing = changing_versions();
     let mut l = learned(profile_dir);
     let mut changed = false;
     for m in data

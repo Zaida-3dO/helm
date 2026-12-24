@@ -57,7 +57,7 @@ suppressed in `HostChannel` and logged to stderr.
 | `permission_mode` | `mode` (from the CLI's init/status records) |
 | `native_session` | `sessionId`, emitted whenever the CLI's session id is first seen or changes (the host needs it to resume) |
 | `compaction_end` | `trigger`; after a `compact` command it also carries `ok` (`false` when the turn ended without a compaction boundary) |
-| `notice` | `text` |
+| `notice` | `text`; `modelError` when it says that a model picked while a Stop settled was refused |
 | `worker_error` | `error` |
 
 Content blocks: `{type:"text",text}`, `{type:"thinking",thinking}`,

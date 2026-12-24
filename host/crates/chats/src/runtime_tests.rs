@@ -105,6 +105,12 @@ impl FakeWorker {
         self.out.send(WorkerOutput::Record(m)).await.unwrap();
     }
 
+    /// Like [`FakeWorker::emit`], for a worker the host may have let go of already.
+    pub async fn try_emit(&self, v: Value) {
+        let Value::Object(m) = v else { panic!() };
+        let _ = self.out.send(WorkerOutput::Record(m)).await;
+    }
+
     pub async fn respond(&self, cmd: &Value, data: Value) {
         self.emit(json!({"type": "response", "id": cmd["id"], "command": cmd["type"], "success": true, "data": data}))
             .await;
@@ -902,7 +908,8 @@ async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once
                 h.status(&chat) == "interrupted"
             })
             .await;
-            assert!(error_of(&h)[0].contains("claude-opus-5-6"), "{case}");
+            let error = error_of(&h);
+            assert!(error[0].contains("claude-opus-5-6"), "{case}: {error:?}");
             let more = w.no_command_for(Duration::from_millis(150)).await;
             assert!(more.is_none(), "{case}: one more try only, got {more:?}");
         } else {
@@ -926,6 +933,122 @@ async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once
             "{case}: the message keeps its place: {texts:?}"
         );
     }
+
+    // A second message sent before the refusal goes again too, after the first. One Claude has read
+    // goes to the same worker. One it has not (acknowledged or not) would open its next turn on
+    // the old model, so both go to a new worker, unless a background job would end with the old.
+    for (read, acked, job) in [
+        (true, true, false),
+        (false, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let case = format!("read {read}, acked {acked}, job {job}");
+        let mut h = harness();
+        let chat = h.create().await;
+        h.call("chat_set_model", json!({"chatId": chat, "model": OLD}))
+            .await
+            .unwrap();
+        let (first, _) = h.send(&chat, "start", "default").await;
+        let mut old = h.worker().await;
+        old.ready().await;
+        let p = old.expect("prompt").await;
+        ack(&old, &p).await;
+        old.emit(json!({"type": "agent_start"})).await;
+        old.emit(json!({"type": "submission_delivered", "submissionId": first}))
+            .await;
+        h.until("running", |h| h.status(&chat) == "running").await;
+        if job {
+            old.emit(json!({"type": "background_tasks", "tasks": [{"id": "b1", "title": "npm run dev", "command": "npm run dev", "kind": "shell", "startedAt": 1}]}))
+                .await;
+        }
+        let (second, _) = h.send(&chat, "and this", "default").await;
+        let p = old.expect("prompt").await;
+        assert_eq!(p["streamingBehavior"], "steer", "{case}");
+        if acked {
+            ack(&old, &p).await;
+        }
+        if read {
+            old.emit(json!({"type": "submission_delivered", "submissionId": second}))
+                .await;
+        }
+        refuse(&old, "e1", OLD).await;
+        let mut fresh = None;
+        if !read && !job {
+            assert_eq!(old.next().await["type"], "shutdown", "{case}");
+            // The old worker's next turn, refused as well, no longer counts.
+            old.try_emit(json!({"type": "agent_settled", "outcome": "error", "error": "late"}))
+                .await;
+            let mut w = h.worker().await;
+            assert_eq!(w.req.model.as_deref(), Some("opus"), "{case}");
+            w.ready().await;
+            fresh = Some(w);
+        } else {
+            let to = old.next().await;
+            assert_eq!(to["model"], "opus", "{case}");
+            old.respond(&to, json!({"model": "opus", "applies": "next_step"}))
+                .await;
+        }
+        let w = fresh.as_mut().unwrap_or(&mut old);
+        let sent: &[&String] = if job { &[&first] } else { &[&first, &second] };
+        for (i, sid) in sent.iter().enumerate() {
+            let p = w.expect("prompt").await;
+            assert_eq!(p["submissionId"], sid.as_str(), "{case}: in order");
+            assert_eq!(p["again"], true, "{case}");
+            assert_eq!(p.get("streamingBehavior").is_some(), i > 0, "{case}");
+            ack(w, &p).await;
+        }
+        let more = w.no_command_for(Duration::from_millis(150)).await;
+        assert!(more.is_none(), "{case}: each once, got {more:?}");
+        if job {
+            continue;
+        }
+        w.emit(json!({"type": "agent_start"})).await;
+        for sid in [&first, &second] {
+            w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
+                .await;
+        }
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        h.until("idle", |h| h.status(&chat) == "idle").await;
+        assert_eq!(
+            (h.state(&first), h.state(&second)),
+            ("complete".into(), "complete".into()),
+            "{case}"
+        );
+        assert_eq!(
+            h.col(&format!("SELECT error FROM chats WHERE id = '{chat}'")),
+            ["NULL"],
+            "{case}"
+        );
+    }
+
+    // Picked while a Stop settled: the worker finds out only with the next message.
+    let mut h = harness();
+    let (chat, _, mut w) = running_turn(&mut h).await;
+    h.call("chat_set_model", json!({"chatId": chat, "model": OLD}))
+        .await
+        .unwrap();
+    let c = w.expect("set_model").await;
+    w.respond(&c, json!({"model": OLD, "applies": "next_step"}))
+        .await;
+    for (error, moved) in [
+        ("Request timed out".to_owned(), false),
+        (format!("Model '{OLD}' not found"), true),
+    ] {
+        let text = format!("Could not switch to model {OLD}: {error}");
+        w.emit(json!({"type": "notice", "text": text, "modelError": error}))
+            .await;
+        let line = if moved {
+            LINE.to_owned()
+        } else {
+            format!("context:{text}")
+        };
+        h.until("the chat says so", |h| texts(h, &chat).contains(&line))
+            .await;
+        assert!(!texts(&h, &chat).iter().any(|t| t.contains("not found")));
+    }
+    assert_eq!(w.expect("set_model").await["model"], "opus");
 
     // Picked in a running chat: the worker's Claude Code says no and stays on the model before.
     let mut h = harness();
@@ -2596,9 +2719,9 @@ async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit(
         )) == ["1"]
     })
     .await;
-    // The run is written first and the chat settles right after it: give that a moment.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(held(&h), "the held send still waits, shown as waiting");
+    // The run is written first and the chat settles right after it.
+    h.until("the held send still waits, shown as waiting", held)
+        .await;
     // The allowance comes back and the same send goes through (the next tick reopens it).
     seed_window(&h, 10.0, 3_600_000);
     let p = w.expect_within("prompt", Duration::from_secs(15)).await;
@@ -9688,6 +9811,8 @@ struct FakeLimits {
     window: Option<u64>,
     ceiling: Option<u64>,
     card: Option<(String, crate::local::CardBusy)>,
+    /// What `unloaded` answers.
+    unloaded: bool,
 }
 
 impl Default for FakeLimits {
@@ -9696,6 +9821,7 @@ impl Default for FakeLimits {
             window: Some(65_536),
             ceiling: Some(65_536),
             card: None,
+            unloaded: false,
         }
     }
 }
@@ -9764,6 +9890,10 @@ impl crate::local::LocalModels for FakeLocal {
             .iter()
             .find(|(s, _)| *s == source)
             .map(|(_, pick)| pick.clone())
+    }
+
+    fn unloaded(&self) -> bool {
+        self.limits.lock().unwrap().unloaded
     }
 
     fn picture_in_progress(&self) -> bool {
@@ -9930,6 +10060,21 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         .await
         .unwrap();
     assert_eq!(plain["model"], "local/ollama/qwen3:8b");
+    // While the graphics card is held a chat nobody sits in front of opens on Claude instead of a
+    // local default whose first message would wait; one started in the app keeps the default.
+    local.limits.lock().unwrap().unloaded = true;
+    for (source, on) in [
+        ("telegram", "default"),
+        ("schedules", "default"),
+        ("app", "local/ollama/qwen3:8b"),
+    ] {
+        let made = h
+            .call("chat_create", json!({"cwd": cwd, "source": source}))
+            .await
+            .unwrap();
+        assert_eq!(made["model"], on, "{source}");
+    }
+    local.limits.lock().unwrap().unloaded = false;
     // A model its server no longer lists: refused when named, and a default that names one falls
     // back to Claude's own default.
     let e = h
