@@ -1,6 +1,6 @@
 // The sidebar end to end in the real debug app: one read-only sync from fakes/board, board groups
 // in the board's order, a three-level local tree, a local rename that survives a second sync, a
-// chat nested by drag, geometry, the read-only Tasks tab (columns, a card, its drawer, Ctrl+K and a
+// chat nested by drag, chats nested five levels, geometry, the read-only Tasks tab (columns, a card, its drawer, Ctrl+K and a
 // new chat for a task), and no write ever sent to the board.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
@@ -116,6 +116,23 @@ describe("sidebar: Agent Standup sync, groups and nesting", { timeout: 10 * 60_0
       assert.deepEqual(await app!.cspViolations(), []);
     } finally {
       await shot(page(), OUT, "S3");
+    }
+  });
+
+  test("S3b: chats nest five levels and no deeper", async () => {
+    try {
+      const folder = scratchDir("helm-e2e-deep-");
+      const chain: string[] = [];
+      for (let i = 0; i < 6; i++) chain.push(await newChat(page(), folder));
+      for (let i = 1; i < 5; i++) await api(page(), "chat_organize", { chatId: chain[i], parentChatId: chain[i - 1] });
+      for (let i = 0; i < 4; i++) {
+        const toggle = page().locator(`.sb-chat-wrap[data-chat-id="${chain[i]}"] .sb-children`);
+        if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+      }
+      await page().waitForSelector(tid("chat-item", `[data-chat-id="${chain[4]}"][data-depth="4"]`), { timeout: 15_000 });
+      await assert.rejects(api(page(), "chat_organize", { chatId: chain[5], parentChatId: chain[4] }));
+    } finally {
+      await shot(page(), OUT, "S3b");
     }
   });
 

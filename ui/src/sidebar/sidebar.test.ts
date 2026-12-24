@@ -7,7 +7,7 @@ import { SidebarData } from './data.ts';
 import { toast } from '../ui/toasts.ts';
 import { SidebarActions, type ActionDeps } from './actions.ts';
 import { UndoStack } from './undo.ts';
-import { buildList, chatAncestors, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, remoteInboxRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
+import { buildList, chatAncestors, chatIndent, flaggedTile, groupStatus, headerSubtitle, HEIGHTS, nestRows, remoteInboxCount, remoteInboxRows, rightCluster, stepChat, titleCluster, visibleChatOrder, type ListItem } from './model.ts';
 import { loadMore, readBudget, type PageResult } from './paging.ts';
 import { age, foldStatus, needsYouLabel, rowStateLabel, rowStatusLabel, type FoldSignals } from './status.ts';
 import { layout, visibleRange } from './virtual.ts';
@@ -84,12 +84,11 @@ function boardProject(id: string, completed: boolean, over: Partial<ProjectNode>
   return project(id, { kind: 'board', path: null, ...over, board: { ...board, ...over.board } });
 }
 
-test('one status per row: priority running > flagged > draft > done > lingering > interrupted > pinned > unread', () => {
-  const none: FoldSignals = { running: false, flagged: false, draft: false, done: false, lingering: false, interrupted: false, pinned: false, unread: false };
+test('one status per row: priority running > draft > done > lingering > interrupted > pinned > unread', () => {
+  const none: FoldSignals = { running: false, draft: false, done: false, lingering: false, interrupted: false, pinned: false, unread: false };
   assert.equal(foldStatus({ ...none }), null, 'a plain row shows no status at all');
   // Each state is the answer when nothing outranks it, and every earlier one outranks it.
-  assert.equal(foldStatus({ ...none, running: true, flagged: true, draft: true, done: true, lingering: true, interrupted: true, pinned: true, unread: true }), 'running');
-  assert.equal(foldStatus({ ...none, flagged: true, draft: true, done: true, lingering: true, interrupted: true, pinned: true, unread: true }), 'flagged');
+  assert.equal(foldStatus({ ...none, running: true, draft: true, done: true, lingering: true, interrupted: true, pinned: true, unread: true }), 'running');
   assert.equal(foldStatus({ ...none, draft: true, done: true, lingering: true, interrupted: true, pinned: true, unread: true }), 'draft');
   assert.equal(foldStatus({ ...none, done: true, lingering: true, interrupted: true, pinned: true, unread: true }), 'done');
   assert.equal(foldStatus({ ...none, lingering: true, interrupted: true, pinned: true, unread: true }), 'lingering');
@@ -114,7 +113,8 @@ test('one status per row: priority running > flagged > draft > done > lingering 
   // quiet; generating and a card waiting on the person get no chip (the wheel and the flag say it).
   assert.equal(rowStateLabel({ kind: 'queued', ahead: 2 }), 'Queued 2');
   assert.equal(rowStateLabel({ kind: 'queued' }), 'Queued');
-  assert.equal(rowStateLabel({ kind: 'tool', name: 'Bash', since: 1 }), 'Bash');
+  assert.equal(rowStateLabel({ kind: 'tool', name: 'Bash', since: 1 }), 'Bash', 'no phrase: the tool name');
+  assert.equal(rowStateLabel({ kind: 'tool', name: 'Bash', since: 1, summary: 'Running the tests' }), 'Running the tests');
   assert.equal(rowStateLabel({ kind: 'silent', since: 1 }), 'Quiet');
   assert.equal(rowStateLabel({ kind: 'generating', since: 1 }), null);
   assert.equal(rowStateLabel({ kind: 'waitingUser' }), null);
@@ -129,13 +129,12 @@ test('chat row clusters: title marks right after the title, and the far-right cl
   assert.deepEqual(titleCluster({ muted: true, shared: true, children: 3, expanded: false }), ['mute', 'children', 'shared']);
   assert.deepEqual(titleCluster({ muted: false, shared: false, children: 0, expanded: false }), [], 'a plain row carries nothing after its title');
   assert.deepEqual(titleCluster({ muted: false, shared: false, children: 3, expanded: true }), [], 'expanded: no count');
-  // The far-right cluster, left to right: state word, queue, the one status icon, age hard right.
-  assert.deepEqual(rightCluster({ chip: true, queue: true, status: true }), ['chip', 'queue', 'status', 'age']);
-  assert.deepEqual(rightCluster({ chip: false, queue: false, status: false }), ['age'], 'age sits hard right; no icon pushes it in');
-  // No status icon: the queue takes the status slot, right beside the age.
-  assert.deepEqual(rightCluster({ chip: false, queue: true, status: false }), ['queue', 'age']);
-  // A tool name or "Quiet" stays a word; a queue wait is no longer a text tag.
-  assert.deepEqual(rightCluster({ chip: true, queue: false, status: true }), ['chip', 'status', 'age']);
+  // The far-right cluster, left to right: activity phrase, queue, the archive button's slot, the
+  // flag, the one status icon, age hard right. The slot is there on every row.
+  assert.deepEqual(rightCluster({ chip: true, queue: true, flag: true, status: true }), ['chip', 'queue', 'archive', 'flag', 'status', 'age']);
+  assert.deepEqual(rightCluster({ chip: false, queue: false, flag: false, status: false }), ['archive', 'age'], 'age sits hard right; no icon pushes it in');
+  assert.deepEqual(rightCluster({ chip: false, queue: true, flag: false, status: false }), ['queue', 'archive', 'age']);
+  assert.deepEqual(rightCluster({ chip: false, queue: false, flag: true, status: false }), ['archive', 'flag', 'age'], 'the flag shows with or without a status');
 });
 
 test('age is relative: now, minutes, hours, days', () => {
@@ -182,6 +181,11 @@ test('a collapsed group totals the running and unread chats inside it and its ne
   for (const [what, extra, want] of cases) assert.equal(groupStatus(held(extra)!), want, what);
   assert.equal(held([])?.lingering, 1);
   assert.equal(header(buildList([project('bg', { collapsed: true, chatCount: 1 })], [row('q1', 'bg')], opts), 'bg').marks, null, 'nothing going on: no mark');
+
+  // The needs-you flag is not folded into the status: a header carries both.
+  const both = header(buildList([project('p', { collapsed: true, chatCount: 1 })], [row('r', 'p', { status: 'running' })], { ...opts, flagged: new Set(['r']) }), 'p').marks!;
+  assert.deepEqual([groupStatus(both), both.flagged], ['running', 1]);
+  assert.equal(groupStatus({ running: 0, unread: 0, flagged: 1, draft: 0, done: 0, lingering: 0 }), null, 'only a flag: no status beside it');
 
   // Drafts and unread completions ride up too, and fold at the same priority as a chat row.
   const foldHead = (over: Partial<ProjectNode> = {}, rs: SidebarRow[] = [row('f', 'p', { hasDraft: true }), row('d', 'p')]) =>
@@ -342,24 +346,28 @@ test('a pin break separates pinned and unpinned top-level groups', () => {
   assert.equal(items[1]!.height, HEIGHTS.normal.pinBreak);
 });
 
-test('chats nest under held parents in the same group, capped at depth 2, collapsed by default', () => {
+test('chats nest under held parents in the same group, five levels at most, collapsed by default', () => {
   const rows = [
     row('a', 'g'),
     row('b', 'g', { parentChatId: 'a', status: 'running', attention: 'running' }),
     row('c', 'g', { parentChatId: 'b', hasDraft: true }),
-    row('d', 'g', { parentChatId: 'c' }), // a deeper record renders at depth 2
+    row('d', 'g', { parentChatId: 'c' }),
     row('e', 'g', { parentChatId: 'nope' }), // parent not held: top level
     row('f', 'other', { parentChatId: 'a' }), // parent in another group: top level there
   ];
   const all = new Set(['a', 'b', 'c']);
   const items = buildList([project('g'), project('other')], rows, { ...opts, expandedChats: all, flagged: new Set(['c']), finished: new Set(['c']) });
-  assert.deepEqual(shape(items), ['H0:g', 'C0:a', 'C1:b', 'C2:c', 'C2:d', 'C0:e', 'H0:other', 'C0:f']);
+  assert.deepEqual(shape(items), ['H0:g', 'C0:a', 'C1:b', 'C2:c', 'C3:d', 'C0:e', 'H0:other', 'C0:f']);
+  const long = ['1', '2', '3', '4', '5', '6'].map((id, i) => row(id, 'g', i ? { parentChatId: String(i) } : {}));
+  assert.deepEqual(nestRows(long).order.map((o) => o.depth), [0, 1, 2, 3, 4, 4], 'a record past the fifth level renders at the fifth');
+  assert.deepEqual([0, 1, 2, 3, 4].map(chatIndent), [0, 16, 32, 42, 52], 'the step shrinks past the third level');
   // Collapsing the parent hides every descendant.
   const collapsed = buildList([project('g')], rows.slice(0, 3), { ...opts, flagged: new Set(['c']), finished: new Set(['c']) });
   assert.deepEqual(shape(collapsed), ['H0:g', 'C0:a']);
   const a = collapsed[1] as Extract<ListItem, { kind: 'chat' }>;
   assert.equal(a.children, 1);
   assert.equal(a.expanded, false);
+  assert.deepEqual(a.under, ['b', 'c'], 'a collapsed parent knows who is underneath');
   // Running, may-need-you, a held draft and an unread completion ride up from any depth to the
   // collapsed parent's marks; idle ones do not.
   assert.deepEqual([a.childRunning, a.childFlagged, a.childDraft, a.childDone], [1, 1, 1, 1]);
@@ -726,28 +734,35 @@ test('the collapse chevron sits in its own gutter left of the title, in every st
   assert.deepEqual(indents.map((r) => r.selector), ['.sb-root .sb-chat', ".sb-root[data-view='activity'] .sb-chat"]);
 });
 
-test('hover actions join the row line instead of covering it: age and status give way, the queue stays', () => {
+test('hover actions sit inside the full-width highlight, in places the cluster keeps free: only the age gives way', () => {
   const css = readFileSync(new URL('./sidebar.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = css.split('}').map((chunk) => {
     const [selector = '', body = ''] = chunk.split('{');
     return { selector: selector.trim().replace(/\s+/g, ' '), body };
   });
-  // The action buttons are in-flow members of the row: nothing floats, so nothing can overlap.
-  const actions = rules.find((r) => r.selector === '.sb-row-actions');
-  assert.ok(actions, 'the row has an actions group');
-  assert.ok(!/position:\s*absolute/.test(actions.body), 'the buttons do not float over the row');
-  assert.ok(!/(^|[;\s])right:/.test(actions.body) && !/(^|[;\s])padding-right:\s*\d/.test(rules.find((r) => r.selector === '.sb-root .sb-chat')?.body ?? ''), 'no reserved padding stands in for them either');
-  // What hover hides: the time and status make room; the queue holds its place.
+  const body = (selector: string): string => rules.find((r) => r.selector === selector)?.body ?? '';
+  const px = (selector: string, prop: string): number => Number(new RegExp(`(?:^|[;\\s])${prop}:\\s*([\\d.]+)px`).exec(body(selector))?.[1]);
+  // Laid over the row, so the row button, which carries the highlight, keeps the whole width.
+  assert.match(body('.sb-row-actions'), /position:\s*absolute/);
+  // Each button falls on its place: the same gap and right edge as the cluster, and the archive
+  // button, its slot, the menu button and the age's place all one width.
+  assert.equal(px('.sb-row-actions', 'gap'), px('.sb-right', 'gap'));
+  assert.equal(px('.sb-row-actions', 'right'), Number(/padding:\s*0 ([\d.]+)px/.exec(body('.sb-root .sb-chat'))?.[1]));
+  const width = px('.sb-root .sb-row-actions .sb-act', 'width');
+  assert.deepEqual([px('.sb-archive-slot', 'width'), px('.sb-age', 'min-width')], [width, width]);
+  // What hover hides: the age alone, and by visibility so nothing shifts.
   const hidden = new Set<string>();
   for (const rule of rules) {
-    if (!/display:\s*none/.test(rule.body)) continue;
+    if (!/display:\s*none|visibility:\s*hidden/.test(rule.body)) continue;
     for (const sel of rule.selector.split(',')) {
       if (!/\.sb-chat-wrap:(hover|focus-within)/.test(sel)) continue;
-      for (const m of sel.matchAll(/\.(sb-[a-z-]+)(?![\w-])/g)) { const cls = m[1]; if (cls && cls !== 'sb-chat-wrap') hidden.add(cls); }
+      for (const m of sel.matchAll(/\.(sb-[a-z-]+)(?![\w-])/g)) {
+        const cls = m[1];
+        if (cls && cls !== 'sb-chat-wrap') hidden.add(cls);
+      }
     }
   }
-  assert.deepEqual([...hidden].sort(), ['sb-age', 'sb-chip', 'sb-mark']);
-  assert.ok(!hidden.has('sb-queue'), 'the queue stays through hover');
+  assert.deepEqual([...hidden], ['sb-age']);
 });
 
 test('marks hug the title right after it, and the wheel/star slots keep the gap to the date', () => {

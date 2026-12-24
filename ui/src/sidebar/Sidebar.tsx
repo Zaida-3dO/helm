@@ -32,7 +32,7 @@ import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOver
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
 import { chatMenuItems, projectMenuItems } from './menus.ts';
-import { buildList, chatAncestors, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxRows, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
+import { buildList, chatAncestors, chatIndent, effectiveExpanded, groupStatus, projectsHolding, pruneToggled, remoteInboxRows, rightCluster, titleCluster, visibleChatOrder, type GroupMarks, type ListView, type ListItem } from './model.ts';
 import { patchExpanded } from './state.ts';
 import { setVisibleOrder } from './rowOrder.ts';
 import { SidebarTop } from './SidebarTop.tsx';
@@ -67,7 +67,7 @@ import { age, foldStatus, isBusy, needsYouLabel, rowStateLabel, rowStatusLabel, 
 import { freshAnswer, freshSummary, SUMMARY_DELAY_MS, SUMMARY_POLLS, SUMMARY_POLL_MS, type SummaryAnswer } from './summary.ts';
 import { isPictureModelId, localWaitLabel, pictureWorkingLabel } from '../state/localModel.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
-import { useSubagentsRunning } from '../transcript/subagents/counts.ts';
+import { countsFor, useSubagentsRunning } from '../transcript/subagents/counts.ts';
 import { startSyncTriggers, syncOnOpen, type SyncHost } from './sync.ts';
 import { sidebarUndo } from './undo.ts';
 import { CostDialog, type CostTarget } from '../usage/CostDialog.tsx';
@@ -92,6 +92,8 @@ export interface SidebarProps {
   ops: ChatOps;
   selected: string | null;
   onSelect: (chatId: string) => void;
+  /** The person picked a chat in the list, the open one included. */
+  onChoose: (chatId: string) => void;
   openSettings?: () => void;
   openSearch?: () => void;
 }
@@ -111,6 +113,10 @@ export function Sidebar() {
         schedulesView.close(); // opening a chat, even the one already selected, leaves the schedules view
         shell.select(id);
       }}
+      onChoose={(id) => {
+        schedulesView.close();
+        shell.chooseChat(id);
+      }}
       openSettings={() => shell.openDialog(SETTINGS_DIALOG)}
       openSearch={() => shell.openDialog(SEARCH_DIALOG)}
     />
@@ -127,7 +133,7 @@ type Menu = { x: number; y: number; items: MenuItem[]; label: string };
 type Preview = { row: SidebarRow; top: number; left: number };
 type Drag = { src: DragSource; x0: number; y0: number; active: boolean; title: string; target: DropTarget | null; x: number; y: number };
 
-export function SidebarView({ api, bus, store, ops, selected, onSelect, openSettings, openSearch }: SidebarProps) {
+export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose, openSettings, openSearch }: SidebarProps) {
   const pops = useMemo(() => projectOps(api), [api]);
   const data = useMemo(() => new SidebarData(pops), [pops]);
   const snap = useSyncExternalStore(data.subscribe, data.getSnapshot);
@@ -975,7 +981,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
           onLeave={leaveRow}
           onOpen={() => {
             setPreview(null);
-            onSelect(preview.row.chatId);
+            onChoose(preview.row.chatId);
           }}
         />
       )}
@@ -1004,7 +1010,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
           title={it.title}
           members={it.members}
           collapsed={it.collapsed}
-          indent={(groupDepth.get(it.groupId) ?? 0) * 16 + it.depth * 16 + (it.block ? 4 : 0)}
+          indent={(groupDepth.get(it.groupId) ?? 0) * 16 + chatIndent(it.depth) + (it.block ? 4 : 0)}
           onToggle={() =>
             setCollapsedItems((s) => {
               const n = new Set(s);
@@ -1068,7 +1074,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, openSett
           if (suppressClick.current) return;
           clearTimeout(previewTimer.current);
           setPreview(null);
-          onSelect(row.chatId);
+          onChoose(row.chatId);
         }}
         onToggle={() => toggleChat(row.chatId)}
         onRename={() => promptRename(row)}
@@ -1104,7 +1110,6 @@ function StatusGlyph({ kind, wheel }: { kind: RowStatus; wheel?: 'working' | 'st
     <>
       {kind === 'running' && <WheelMark simple size={20} state={wheel ?? 'working'} className="sb-ind-wheel" />}
       {kind === 'lingering' && <WheelMark simple size={20} state="calm" className="sb-ind-wheel" />}
-      {kind === 'flagged' && <IconFlag size={12} filled />}
       {kind === 'draft' && <IconEdit size={11} />}
       {(kind === 'done' || kind === 'unread') && <StarMark size={26} className="sb-ind-star ui-star-shimmer" />}
       {kind === 'pinned' && <IconPin size={11} />}
@@ -1113,9 +1118,8 @@ function StatusGlyph({ kind, wheel }: { kind: RowStatus; wheel?: 'working' | 'st
 }
 
 /** What a collapsed project header says its single folded status means, with the counts inside. */
-const GROUP_MARK_LABEL: Record<'running' | 'flagged' | 'draft' | 'done' | 'lingering' | 'unread', (m: GroupMarks) => string> = {
+const GROUP_MARK_LABEL: Record<'running' | 'draft' | 'done' | 'lingering' | 'unread', (m: GroupMarks) => string> = {
   running: (m) => `${m.running} running`,
-  flagged: (m) => `${m.flagged} may need you`,
   draft: (m) => `${m.draft} chats hold an unsent draft`,
   done: (m) => `${m.done} finished, unread`,
   lingering: () => 'Background work running',
@@ -1158,6 +1162,7 @@ function GroupHeader({
   const colour = colourCss(p.colour);
   const gs = item.marks ? groupStatus(item.marks) : null;
   const gsLabel = item.marks && gs ? GROUP_MARK_LABEL[gs](item.marks) : '';
+  const flagLabel = item.marks && item.marks.flagged > 0 ? `${item.marks.flagged} may need you` : null;
   return (
     <div
       className="sb-header"
@@ -1218,11 +1223,16 @@ function GroupHeader({
           <span className="sb-agg sb-count" title={`${p.chatCount} non-archived chats`}>
             {p.chatCount}
           </span>
+          {flagLabel && (
+            <span className="sb-mark" data-kind="flagged" data-testid="group-flag" role="img" aria-label={flagLabel} title={flagLabel}>
+              <IconFlag size={12} filled />
+            </span>
+          )}
           {gs && (
             <span
               className="sb-mark"
               data-kind={gs}
-              data-testid={gs === 'flagged' ? 'group-flag' : 'group-marks'}
+              data-testid="group-marks"
               role="img"
               aria-label={gsLabel}
               title={gsLabel}
@@ -1355,9 +1365,13 @@ function ChatRow({
   // The row's one status icon: its own signals, folded with what rides up from the chats under a
   // collapsed parent. An expanded parent's children read as their own rows instead.
   const folded = !item.expanded && item.children > 0;
+  const counts = countsFor(useShell().bus);
+  const subagentsUnder = useSyncExternalStore(counts.subscribe, () => folded && (item.under?.some((id) => counts.running(id) > 0) ?? false));
+  const ownRunning = isBusy(r.status) || subagents > 0;
+  const flagged = needsYou || flagReason !== undefined || (folded && (item.childFlagged ?? 0) > 0);
+  const flagLabel = needsYou ? needsLabel : flagReason !== undefined ? `May still need you: ${flagReason}` : `${item.childFlagged ?? 0} underneath may need you`;
   const status = foldStatus({
-    running: isBusy(r.status) || subagents > 0,
-    flagged: needsYou || flagReason !== undefined || (folded && (item.childFlagged ?? 0) > 0),
+    running: ownRunning || (folded && ((item.childRunning ?? 0) > 0 || subagentsUnder)),
     draft: r.hasDraft || (folded && (item.childDraft ?? 0) > 0),
     done: item.finished === true || (folded && (item.childDone ?? 0) > 0),
     lingering: r.attention === 'lingering',
@@ -1367,21 +1381,18 @@ function ChatRow({
   });
   const statusLabel =
     status === 'running'
-      ? rowStatusLabel(r, modelName)
-      : status === 'flagged'
-        ? needsYou
-          ? needsLabel
-          : flagReason !== undefined
-            ? `May still need you: ${flagReason}`
-            : `${item.childFlagged ?? 0} underneath may need you`
-        : status === 'done' && item.finished !== true
-          ? `${item.childDone ?? 0} finished, unread underneath`
-          : status
-            ? STATUS_LABEL[status]
-            : '';
-  // Marks right after the title — they stay put on hover — and the far-right cluster: state word,
-  // queue, the one status icon, and the age hard right. On hover the age and status give way to
-  // the row's action buttons, which sit where they were, and the queue moves left with them.
+      ? ownRunning
+        ? rowStatusLabel(r, modelName)
+        : 'Running underneath'
+      : status === 'done' && item.finished !== true
+        ? `${item.childDone ?? 0} finished, unread underneath`
+        : status
+          ? STATUS_LABEL[status]
+          : '';
+  // Marks right after the title — they stay put on hover — and the far-right cluster: activity
+  // phrase, queue, needs-you flag, the one status icon, and the age hard right. On hover the flag
+  // and status stay where they are, the menu button takes the age's place and the archive button
+  // shows left of them.
   const titleMarks: Record<string, ReactNode> = {};
   if (r.muted)
     titleMarks.mute = (
@@ -1417,16 +1428,30 @@ function ChatRow({
       </span>
     );
   }
+  rightMarks.archive = <span className="sb-archive-slot" aria-hidden="true" />;
+  if (flagged)
+    rightMarks.flag = (
+      <span
+        className="sb-mark"
+        data-kind="flagged"
+        data-testid="chat-flag"
+        data-flag-kind={needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under'}
+        role="img"
+        aria-label={flagLabel}
+        title={flagLabel}
+      >
+        <IconFlag size={12} filled />
+      </span>
+    );
   if (status)
     rightMarks.status = (
       <span
         className="sb-mark"
         data-kind={status}
-        data-testid={status === 'flagged' ? 'chat-flag' : 'row-status'}
-        data-flag-kind={status === 'flagged' ? (needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under') : undefined}
-        data-stalled={status === 'running' && r.stalled ? 'true' : undefined}
-        data-local={status === 'running' && r.local ? 'true' : undefined}
-        data-ahead={status === 'running' && r.local && r.localAhead !== null ? String(r.localAhead) : undefined}
+        data-testid="row-status"
+        data-stalled={status === 'running' && ownRunning && r.stalled ? 'true' : undefined}
+        data-local={status === 'running' && ownRunning && r.local ? 'true' : undefined}
+        data-ahead={status === 'running' && ownRunning && r.local && r.localAhead !== null ? String(r.localAhead) : undefined}
         role="img"
         aria-label={statusLabel}
         title={statusLabel}
@@ -1436,7 +1461,7 @@ function ChatRow({
     );
   rightMarks.age = <span className="sb-age">{age(r.updatedAt, now)}</span>;
   const tOrder = titleCluster({ muted: r.muted, shared: sharedBy !== null, children: item.children, expanded: item.expanded });
-  const order = rightCluster({ chip: chip !== null, queue: queued !== null, status: status !== null });
+  const order = rightCluster({ chip: chip !== null, queue: queued !== null, flag: flagged, status: status !== null });
   const wrap = useRef<HTMLDivElement>(null);
   return (
     <div
@@ -1450,7 +1475,7 @@ function ChatRow({
       data-offline={remote && !remote.online ? 'true' : undefined}
       data-chat-id={r.chatId}
       style={{
-        marginLeft: indent + item.depth * 16,
+        marginLeft: indent + chatIndent(item.depth),
         ...(colour ? { ['--group-colour' as string]: colour } : {}),
       }}
       onPointerEnter={() => onHover(wrap.current)}
@@ -1503,7 +1528,20 @@ function ChatRow({
           ))}
         </span>
       </button>
+      {/* Over the row, not beside it, so the highlight keeps its width. The spaces leave the flag
+          and status icon showing between the two buttons. */}
       <span className="sb-row-actions">
+        <button
+          type="button"
+          className="sb-act"
+          aria-label={r.archived ? `Restore ${r.title}` : `Archive ${r.title}`}
+          title={r.archived ? 'Restore chat' : 'Archive chat'}
+          onClick={onArchive}
+        >
+          {r.archived ? <IconRestore /> : <IconArchive />}
+        </button>
+        {flagged && <span className="sb-space" data-kind="flagged" />}
+        {status && <span className="sb-space" data-kind={status} />}
         <button
           type="button"
           className="sb-act"
@@ -1515,15 +1553,6 @@ function ChatRow({
           }}
         >
           <IconMore />
-        </button>
-        <button
-          type="button"
-          className="sb-act"
-          aria-label={r.archived ? `Restore ${r.title}` : `Archive ${r.title}`}
-          title={r.archived ? 'Restore chat' : 'Archive chat'}
-          onClick={onArchive}
-        >
-          {r.archived ? <IconRestore /> : <IconArchive />}
         </button>
       </span>
     </div>

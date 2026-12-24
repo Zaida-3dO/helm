@@ -2,9 +2,10 @@
 //
 // Projects view: one grouped tree. Top-level projects in host order (pinned first), a pin break
 // between pinned and unpinned top-level groups, and under each expanded group first its child
-// projects (one level deeper each, at most depth index 2), then its chats. Chats nest under chats
-// only when the parent is held, in the same group and the same archived state; anything else is
-// drawn at the top level, cycles are cut, and deeper records render at depth index 2.
+// projects (one level deeper each, three levels at most), then its chats. Chats nest under chats
+// (five levels at most) only when the parent is held, in the same group and the same archived
+// state; anything else is drawn at the top level, cycles are cut, and deeper records render at the
+// deepest level.
 // Activity view: every held chat, newest activity first, as two-line rows; no headers or nesting.
 // The archived list offers the same Projects / Activity pair: archivedProjects groups only archived
 // chats under the projects that hold one (or are themselves archived), archivedActivity lists them
@@ -22,7 +23,15 @@ import { countText, inboxCount, inboxRows } from '../attention/model.ts';
 import { arrange, type ItemRef } from '../itemlinks/folders.ts';
 import { isBusy } from './status.ts';
 
-export const MAX_DEPTH = 2;
+/** The deepest level (counted from 0) a chat and a project may sit at. */
+export const CHAT_MAX_DEPTH = 4;
+export const PROJECT_MAX_DEPTH = 2;
+
+/** How far a chat row at `depth` steps in from its project's top level, in px: 16 a level for the
+ *  first three, then 10, so the deepest rows keep room for their title. */
+export function chatIndent(depth: number): number {
+  return Math.min(depth, 2) * 16 + Math.max(0, depth - 2) * 10;
+}
 
 /** Virtual heights including the 2 px gap. */
 export const HEIGHTS = {
@@ -71,10 +80,10 @@ export interface GroupMarks {
   lingering: number;
 }
 
-/** The one status a collapsed header shows, in the same priority order as a row. */
-export function groupStatus(m: GroupMarks): 'running' | 'flagged' | 'draft' | 'done' | 'lingering' | 'unread' | null {
+/** The one status a collapsed header shows, in the same priority order as a row. The needs-you
+ *  flag is not one of them: it has a mark of its own beside the status. */
+export function groupStatus(m: GroupMarks): 'running' | 'draft' | 'done' | 'lingering' | 'unread' | null {
   if (m.running > 0) return 'running';
-  if (m.flagged > 0) return 'flagged';
   if (m.draft > 0) return 'draft';
   if (m.done > 0) return 'done';
   if (m.lingering > 0) return 'lingering';
@@ -118,6 +127,9 @@ export type ListItem = (
       childFlagged?: number;
       childDraft?: number;
       childDone?: number;
+      /** A collapsed parent's descendants: one still busy with subagents after its own turn
+       *  ended is running too, and only the row can ask that. */
+      under?: string[];
     }
   | { kind: 'itemFolder'; key: string; groupId: string; itemId: string; title: string; members: number; depth: number; height: number; collapsed: boolean }
   | { kind: 'pinBreak'; key: string; height: number }
@@ -167,6 +179,7 @@ export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, fini
   order: { row: SidebarRow; depth: number }[];
   childCount: Map<string, number>;
   childMarks: Map<string, { running: number; flagged: number; draft: number; done: number }>;
+  under: Map<string, string[]>;
 } {
   const byId = new Map(rows.map((r) => [r.chatId, r]));
   const parentOf = (r: SidebarRow): string | null => {
@@ -203,7 +216,7 @@ export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, fini
   }
   const order: { row: SidebarRow; depth: number }[] = [];
   const walk = (r: SidebarRow, depth: number) => {
-    order.push({ row: r, depth: Math.min(depth, MAX_DEPTH) });
+    order.push({ row: r, depth: Math.min(depth, CHAT_MAX_DEPTH) });
     for (const c of children.get(r.chatId) ?? []) walk(c, depth + 1);
   };
   for (const r of roots) walk(r, 0);
@@ -231,7 +244,14 @@ export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, fini
     return m;
   };
   for (const r of rows) marksUnder(r.chatId);
-  return { order, childCount, childMarks };
+  const under = new Map<string, string[]>();
+  const idsUnder = (id: string): string[] => {
+    let ids = under.get(id);
+    if (!ids) under.set(id, (ids = (children.get(id) ?? []).flatMap((c) => [c.chatId, ...idsUnder(c.chatId)])));
+    return ids;
+  };
+  for (const id of children.keys()) idsUnder(id);
+  return { order, childCount, childMarks, under };
 }
 
 /** The marks that ride the title line, in draw order: the muted bell right after the title, the
@@ -245,13 +265,18 @@ export function titleCluster(b: { muted: boolean; shared: boolean; children: num
   return out;
 }
 
-/** The far-right cluster, left to right: state text, queue, the one status icon, age last.
- *  The age sits hard right and no icon ever pushes it in; on hover the age and status hide and
- *  the row's action buttons take their place, while the queue stays. */
-export function rightCluster(b: { chip: boolean; queue: boolean; status: boolean }): ('chip' | 'queue' | 'status' | 'age')[] {
-  const out: ('chip' | 'queue' | 'status' | 'age')[] = [];
+export type RightMark = 'chip' | 'queue' | 'archive' | 'flag' | 'status' | 'age';
+
+/** The far-right cluster, left to right, as it reads on hover: activity phrase, queue, the archive
+ *  button's slot, the needs-you flag, the one status icon, and the age hard right (the menu button
+ *  takes its place on hover). The slot is always held: at rest it sits at the cluster's left end,
+ *  so the title is as wide at rest as on hover. */
+export function rightCluster(b: { chip: boolean; queue: boolean; flag: boolean; status: boolean }): RightMark[] {
+  const out: RightMark[] = [];
   if (b.chip) out.push('chip');
   if (b.queue) out.push('queue');
+  out.push('archive');
+  if (b.flag) out.push('flag');
   if (b.status) out.push('status');
   out.push('age');
   return out;
@@ -372,7 +397,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
       kind: 'header',
       key: `h:${p.id}`,
       project: p,
-      depth: Math.min(depth, MAX_DEPTH),
+      depth: Math.min(depth, PROJECT_MAX_DEPTH),
       height: subtitle ? h.headerSubtitle : h.header,
       collapsed,
       subtitle,
@@ -382,9 +407,9 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
     if (collapsed) return;
     const next = new Set(path).add(p.id);
     for (const k of kids.get(p.id) ?? []) emitGroup(k, depth + 1, next);
-    const { order, childCount, childMarks } = nestRows(byGroup.get(p.id) ?? [], o.flagged, o.finished);
+    const { order, childCount, childMarks, under } = nestRows(byGroup.get(p.id) ?? [], o.flagged, o.finished);
     const hidden = new Set<string>();
-    for (const e of arrange(order, o.itemLinks?.refs, o.itemLinks?.collapsed, MAX_DEPTH, o.selectedChatId)) {
+    for (const e of arrange(order, o.itemLinks?.refs, o.itemLinks?.collapsed, CHAT_MAX_DEPTH, o.selectedChatId)) {
       if (e.type === 'folder') {
         out.push({ kind: 'itemFolder', key: `i:${p.id}:${e.itemId}`, groupId: p.id, itemId: e.itemId, title: e.title, members: e.members, depth: e.depth, height: h.chat, collapsed: e.collapsed });
         continue;
@@ -410,6 +435,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
         ...(e.chip ? { itemChip: e.chip } : {}),
         ...(o.finished?.has(row.chatId) ? { finished: true } : {}),
         ...(marks ? { childRunning: marks.running, childFlagged: marks.flagged, childDraft: marks.draft, childDone: marks.done } : {}),
+        ...(n > 0 && !expanded ? { under: under.get(row.chatId) } : {}),
       });
     }
   };

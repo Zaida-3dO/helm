@@ -1,6 +1,7 @@
 // The one status icon a row shows. Every row carries at most one, resolved from
 // the row's own signals plus, for a collapsed parent, what rides up from its sub-chats.
-// Priority: running, flagged, draft, done, then the quieter states, with unread last.
+// Priority: running, draft, done, then the quieter states, with unread last. The needs-you
+// flag is not a status: it has its own mark, so it shows beside any of them.
 // A "done" row finished a reply the person has not opened yet (the attention summary);
 // plain unread is a manual mark — the two get different icons, and done animates.
 
@@ -39,13 +40,12 @@ export const ATTENTION_LABEL: Record<RowAttention, string> = {
   pinned: 'Pinned',
 };
 
-export type RowStatus = 'running' | 'flagged' | 'draft' | 'done' | 'lingering' | 'interrupted' | 'pinned' | 'unread';
+export type RowStatus = 'running' | 'draft' | 'done' | 'lingering' | 'interrupted' | 'pinned' | 'unread';
 
 /** The signals one row folds into its status: the row's own, with counts already
  *  OR-ed in from its sub-chats when the parent is collapsed. */
 export interface FoldSignals {
   running: boolean;
-  flagged: boolean;
   draft: boolean;
   done: boolean;
   lingering: boolean;
@@ -57,7 +57,6 @@ export interface FoldSignals {
 /** The single status a row shows, or null when it is plain. */
 export function foldStatus(s: FoldSignals): RowStatus | null {
   if (s.running) return 'running';
-  if (s.flagged) return 'flagged';
   if (s.draft) return 'draft';
   if (s.done) return 'done';
   if (s.lingering) return 'lingering';
@@ -80,7 +79,6 @@ export function age(updatedAt: number, now: number): string {
 
 export const STATUS_LABEL: Record<RowStatus, string> = {
   running: 'Task running',
-  flagged: 'May need you',
   draft: 'Unsent draft',
   done: 'Finished, unread',
   lingering: 'Background work running',
@@ -101,14 +99,15 @@ export function rowStatusLabel(row: { stalled: boolean; local: boolean; localAhe
 }
 
 /** The running mark's state chip: short words for what the live state says, or null when the
- * wheel alone already says it (generating, or a card that raises its own flag). */
+ * wheel alone already says it (generating, or a card that raises its own flag). A tool says what
+ * it is doing, and its bare name only when there is no such phrase. */
 export function rowStateLabel(state: ChatState | null | undefined): string | null {
   if (!state) return null;
   switch (state.kind) {
     case 'queued':
       return state.ahead == null ? 'Queued' : `Queued ${state.ahead}`;
     case 'tool':
-      return state.name;
+      return state.summary || state.name;
     case 'silent':
       return 'Quiet';
     default:

@@ -4,7 +4,7 @@
 
 import type { MenuItem } from '../ui/index.ts';
 import type { ProjectNode, SidebarRow } from '../api/projects.ts';
-import { MAX_DEPTH } from './model.ts';
+import { CHAT_MAX_DEPTH, PROJECT_MAX_DEPTH } from './model.ts';
 import { primaryFolderMenuItem } from '../newchat/menu.ts';
 import { pickerProjects } from '../newchat/places.ts';
 
@@ -57,7 +57,7 @@ export interface ChatMenuInput {
 }
 
 /** Valid "Nest under…" targets: same group and archived state, not itself or its descendants, and
- *  the moved subtree must stay within depth index 2. */
+ *  the moved subtree must stay within five levels. */
 export function nestTargets(i: ChatMenuInput): SidebarRow[] {
   const descendants = new Set<string>();
   const kids = new Map<string, string[]>();
@@ -82,7 +82,7 @@ export function nestTargets(i: ChatMenuInput): SidebarRow[] {
       !descendants.has(r.chatId) &&
       r.archived === i.row.archived &&
       r.groupProjectId === i.row.groupProjectId &&
-      i.depthOf(r.chatId) + 1 + height <= MAX_DEPTH,
+      i.depthOf(r.chatId) + 1 + height <= CHAT_MAX_DEPTH,
   );
 }
 
@@ -186,8 +186,8 @@ export interface ProjectMenuActions {
   customColour(): void;
 }
 
-/** Valid "Nest under…" targets for a project: not itself or its subtree, depth index ≤ 2 with its
- *  own subtree counted. */
+/** Valid "Nest under…" targets for a project: not itself or its subtree, three levels at most with
+ *  its own subtree counted. */
 export function projectNestTargets(p: ProjectNode, all: ProjectNode[]): ProjectNode[] {
   const byId = new Map(all.map((x) => [x.id, x]));
   const depth = (x: ProjectNode): number => {
@@ -212,7 +212,7 @@ export function projectNestTargets(p: ProjectNode, all: ProjectNode[]): ProjectN
     return kids.length === 0 ? 0 : 1 + Math.max(...kids.map((k) => height(k.id)));
   };
   const h = height(p.id);
-  return all.filter((x) => !sub.has(x.id) && !x.archived && x.id !== p.parentId && depth(x) + 1 + h <= MAX_DEPTH);
+  return all.filter((x) => !sub.has(x.id) && !x.archived && x.id !== p.parentId && depth(x) + 1 + h <= PROJECT_MAX_DEPTH);
 }
 
 export function projectMenuItems(p: ProjectNode, all: ProjectNode[], a: ProjectMenuActions): MenuItem[] {

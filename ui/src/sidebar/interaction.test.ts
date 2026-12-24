@@ -46,17 +46,21 @@ test('drop decisions: onto a group, before a chat at its level, under a chat; le
   assert.equal(dropAction(p, { kind: 'chat', chatId: 'c', groupId: 'g', pinned: false, lowerHalf: false }), null);
 });
 
-test('a chat may sit under a parent unless that is itself, its own started chat, or past three levels', () => {
-  const rows = [row('a'), row('b', { parentChatId: 'a' }), row('c', { parentChatId: 'b' }), row('d'), row('e', { parentChatId: 'd' })];
+test('a chat may sit under a parent unless that is itself, its own started chat, or past five levels', () => {
+  // a > b > c > f > g is five levels; d > e is two.
+  const rows = [row('a'), row('b', { parentChatId: 'a' }), row('c', { parentChatId: 'b' }), row('d'), row('e', { parentChatId: 'd' }), row('f', { parentChatId: 'c' }), row('g', { parentChatId: 'f' })];
   const table: [string, string | null, boolean][] = [
     ['d', null, true],
     ['c', null, true],
     ['d', 'a', true],
-    ['d', 'b', false], // d carries e: three levels
-    ['d', 'c', false], // c is already two levels down
+    ['d', 'b', true], // d carries e: levels three and four
+    ['d', 'c', true], // levels four and five
+    ['d', 'f', false], // e would be a sixth
+    ['e', 'f', true], // alone, e is the fifth
+    ['e', 'g', false], // g is already the fifth
     ['a', 'c', false], // under its own started chat
     ['a', 'a', false],
-    ['a', 'd', false], // a carries two levels: it can only stay at the top
+    ['a', 'd', false], // a carries four levels: it can only stay at the top
     ['e', 'b', true],
     ['c', 'a', true],
   ];
@@ -87,6 +91,8 @@ test('nest targets exclude itself, its descendants, its parent, other groups and
     row('b', { parentChatId: 'a' }),
     row('c', { parentChatId: 'b' }),
     row('d'),
+    row('g', { parentChatId: 'c' }),
+    row('h', { parentChatId: 'g' }),
     row('e', { groupProjectId: 'other' }),
     row('f', { archived: true }),
   ];
@@ -105,8 +111,8 @@ test('nest targets exclude itself, its descendants, its parent, other groups and
     return kids.length ? 1 + Math.max(...kids.map((k) => heightOf(k.chatId))) : 0;
   };
   const input = (r: SidebarRow) => ({ row: r, projects: [project('g')], siblings: rows, heightOf, depthOf, expanded: false, view: 'projects' as const });
-  assert.deepEqual(nestTargets(input(byId.get('d')!)).map((r) => r.chatId), ['a', 'b'], 'c is at depth 2: nothing may go under it');
-  assert.deepEqual(nestTargets(input(byId.get('a')!)).map((r) => r.chatId), [], 'a has two levels below it: it can only stay top level');
+  assert.deepEqual(nestTargets(input(byId.get('d')!)).map((r) => r.chatId), ['a', 'b', 'c', 'g'], 'h is at the fifth level: nothing may go under it');
+  assert.deepEqual(nestTargets(input(byId.get('a')!)).map((r) => r.chatId), [], 'a has four levels below it: it can only stay top level');
   assert.deepEqual(nestTargets(input(byId.get('c')!)).map((r) => r.chatId), ['a', 'd'], 'not its own parent b');
 });
 

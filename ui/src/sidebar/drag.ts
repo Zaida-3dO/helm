@@ -10,13 +10,13 @@
 // - a chat onto the lower half of another chat: nest it under that chat;
 // - a chat dropped beside or under a chat in another group moves to that group, so only when that
 //   group is a board;
-// - a level the chat may not take (under itself or its own started chats, or deeper than three
+// - a level the chat may not take (under itself or its own started chats, or deeper than five
 //   levels) is not offered;
 // - a project header onto the upper half of another header: reorder before it (same parent and
 //   pin group), onto the lower half: nest under it.
 
 import type { SidebarRow } from '../api/projects.ts';
-import { MAX_DEPTH } from './model.ts';
+import { CHAT_MAX_DEPTH } from './model.ts';
 
 export const DRAG_THRESHOLD_PX = 4;
 
@@ -38,7 +38,7 @@ export function passedThreshold(dx: number, dy: number): boolean {
 }
 
 /** Whether `chatId` (with the chats started from it) may sit directly under `parentId` (`null` =
- *  top level): not under itself or one of its own started chats, and within three levels. */
+ *  top level): not under itself or one of its own started chats, and within five levels. */
 export function canSitUnder(rows: readonly SidebarRow[], chatId: string, parentId: string | null): boolean {
   if (parentId === null) return true;
   if (parentId === chatId) return false;
@@ -52,11 +52,11 @@ export function canSitUnder(rows: readonly SidebarRow[], chatId: string, parentI
     depth++;
   }
   const height = (id: string, guard = 0): number => {
-    if (guard > MAX_DEPTH + 2) return 0;
+    if (guard > CHAT_MAX_DEPTH + 2) return 0;
     const kids = rows.filter((r) => r.parentChatId === id);
     return kids.length === 0 ? 0 : 1 + Math.max(...kids.map((k) => height(k.chatId, guard + 1)));
   };
-  return depth + 1 + height(chatId) <= MAX_DEPTH;
+  return depth + 1 + height(chatId) <= CHAT_MAX_DEPTH;
 }
 
 /** What a drop would do, or null when it would change nothing or is not allowed. */
