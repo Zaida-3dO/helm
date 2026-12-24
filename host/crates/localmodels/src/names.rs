@@ -187,7 +187,7 @@ const CODING_MIN_BILLIONS: f64 = 14.0;
 
 /// What a well-known model is best for, in a line: the picker's subtitle until the user writes
 /// their own. A line is shipped only for the models it was written for (Qwen 4 and newer at a
-/// size that suits long coding work, Glimmer), so several models of one family do not all repeat
+/// size that suits long coding work), so several models of one family do not all repeat
 /// it. `None` otherwise; the picker then shows a plain fact ("Runs on this PC") and Settings says
 /// a line is missing.
 pub fn default_best_for(model: &str) -> Option<&'static str> {
@@ -204,7 +204,6 @@ pub fn default_best_for(model: &str) -> Option<&'static str> {
         {
             Some("Best for coding and long-running tasks")
         }
-        "glimmer" => Some("Best for everyday tasks"),
         _ => None,
     }
 }

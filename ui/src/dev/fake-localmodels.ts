@@ -35,11 +35,10 @@ const SHELF: Record<string, { answers: boolean; models: Shelved[] }> = {
 };
 
 /** The line Helm ships for the models it was written for, as the host does: Qwen 4 and newer at 14B
- *  or more (or no size given), and Glimmer. The picker says "Runs on this PC" for the rest. */
+ *  or more (or no size given). The picker says "Runs on this PC" for the rest. */
 const defaultBestFor = (model: string): string | undefined => {
   const qwen = /^qwen(\d+)(?:\.\d+)?\b(?:.*?(\d+(?:\.\d+)?)b\b)?/i.exec(model);
-  if (qwen && Number(qwen[1]) >= 4 && (qwen[2] === undefined || Number(qwen[2]) >= 14)) return 'Best for coding and long-running tasks';
-  return /^glimmer/i.test(model) ? 'Best for everyday tasks' : undefined;
+  return qwen && Number(qwen[1]) >= 4 && (qwen[2] === undefined || Number(qwen[2]) >= 14) ? 'Best for coding and long-running tasks' : undefined;
 };
 
 /** A llama.cpp server Helm starts itself: set to, with its program and model file named. */

@@ -796,10 +796,7 @@ lines"
         saved.model_names[1].best_for.as_deref(),
         Some("Best for chat")
     );
-    assert_eq!(
-        lines(&r),
-        ["Best for coding and long-running tasks", "Best for chat"]
-    );
+    assert_eq!(lines(&r), ["Runs on this PC", "Best for chat"]);
     for bad in [
         "x".repeat(81),
         "two
@@ -2057,7 +2054,7 @@ fn a_models_default_name_drops_what_does_not_tell_it_apart() {
         ("qwen4:4b", None),
         ("qwen3.8-flash-next-iq3_s", None),
         ("qwen3:32b", None),
-        ("glimmer-30b-q4_k_m", Some("Best for everyday tasks")),
+        ("example-30b-q4_k_m", None),
         ("llama3.2:latest", None),
         ("", None),
     ] {

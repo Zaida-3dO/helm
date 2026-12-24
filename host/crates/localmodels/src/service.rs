@@ -3268,7 +3268,7 @@ impl LocalService {
                 )),
                 None if asked > 0 => out.push(format!("Unloaded {name} to make room for {image}.")),
                 None => out.push(format!(
-                    "{name} is still loaded, so {image} may take longer. Nothing to do; if it fails, Helm will say so."
+                    "{name} is still loaded, so {image} may not fit beside it. Nothing to do now: Helm says so if it fails."
                 )),
             }
         }
