@@ -144,8 +144,9 @@ pub const RESEND_AFTER: Duration = Duration::from_secs(45);
 pub const POLL_SECONDS: u64 = 25;
 /// How long to wait before the rest of a long message is sent again after a piece failed.
 pub const SEND_RETRY_AFTER: Duration = Duration::from_secs(2);
-/// The longest wait for a rate-limited piece: a longer one is given up on.
-const SEND_RETRY_MAX: Duration = Duration::from_secs(30);
+/// The longest wait for a rate-limited piece: a longer one is given up on. Kept short because
+/// the wait happens while the bridge's other sends are held back.
+const SEND_RETRY_MAX: Duration = Duration::from_secs(8);
 /// How many recent `update_id`s are remembered, so an update is handled once.
 pub const SEEN_UPDATES: usize = 256;
 /// The largest file the Bot API lets a bot download, so the largest file passed on.
@@ -1539,9 +1540,13 @@ impl Bridge {
         self.st().queue.len()
     }
 
-    /// How long to wait before a piece that failed is tried again: the wait a rate-limit
-    /// answer names ("retry after 3", at most [`SEND_RETRY_MAX`]), else the usual pause.
-    fn send_retry_pause(&self, e: &ApiError) -> Duration {
+    /// How long to wait before a piece that failed is tried again, or `None` when it should
+    /// not be tried again: the Bot API did not answer (the piece may have gone and only the
+    /// answer been lost, so sending it again could show it twice), or it asked for a wait
+    /// longer than [`SEND_RETRY_MAX`]. A rate-limit answer names its wait ("retry after 3");
+    /// any other answer gets the usual pause.
+    fn send_retry_pause(&self, e: &ApiError) -> Option<Duration> {
+        e.code?;
         let named = e
             .description
             .split_once("retry after ")
@@ -1551,8 +1556,8 @@ impl Bridge {
                 digits.parse::<u64>().ok()
             });
         match named {
-            Some(secs) => Duration::from_secs(secs).min(SEND_RETRY_MAX),
-            None => self.send_retry_after,
+            Some(secs) => Some(Duration::from_secs(secs)).filter(|wait| *wait <= SEND_RETRY_MAX),
+            None => Some(self.send_retry_after),
         }
     }
 
@@ -1570,9 +1575,11 @@ impl Bridge {
     /// under the last piece only. When the first piece fails that is the failure. When a
     /// later piece fails, the earlier ones are already there, so the piece is tried once more
     /// after a short pause (the wait the Bot API names when it asks for one) and the rest
-    /// follows it; a piece that went is never sent again. A second failure stops the send and
+    /// follows it; a piece that went is never sent again, so a failure with no answer from the
+    /// Bot API (the piece may have gone) is not tried again. A second failure stops the send and
     /// the call counts as sent (the rest is logged), because a caller that tried the whole
-    /// text again would send those pieces twice.
+    /// text again would send those pieces twice. When the buttons were meant for a last piece
+    /// that never went, they are put under the last piece that did.
     async fn send_text(&self, chat: i64, text: &str, extra: Value) -> Result<Value, ApiError> {
         let pieces = render_pieces(text, MAX_TEXT);
         let mut without_markup = extra.clone();
@@ -1590,21 +1597,35 @@ impl Bridge {
             let mut sent = send_piece(&*self.api, self.format, chat, piece, fields).await;
             if let (Err(e), Some(_), false) = (&sent, &last, retried) {
                 retried = true;
-                eprintln!(
-                    "telegram: a long message stopped part-way, trying the rest again: {}",
-                    e.description
-                );
-                tokio::time::sleep(self.send_retry_pause(e)).await;
-                sent = send_piece(&*self.api, self.format, chat, piece, fields).await;
+                if let Some(pause) = self.send_retry_pause(e) {
+                    eprintln!(
+                        "telegram: a long message stopped part-way, trying the rest again: {}",
+                        e.description
+                    );
+                    tokio::time::sleep(pause).await;
+                    sent = send_piece(&*self.api, self.format, chat, piece, fields).await;
+                }
             }
             match sent {
                 Ok(v) => last = Some(v),
                 Err(e) => match last {
-                    Some(_) => {
+                    Some(ref went) => {
                         eprintln!(
                             "telegram: a long message stopped part-way: {}",
                             e.description
                         );
+                        if let (Some(markup), Some(id)) =
+                            (extra.get("reply_markup"), went["message_id"].as_i64())
+                        {
+                            let body = json!({ "chat_id": chat, "message_id": id,
+                                               "reply_markup": markup });
+                            if let Err(e) = self.api.call("editMessageReplyMarkup", body).await {
+                                eprintln!(
+                                    "telegram: the buttons could not be moved: {}",
+                                    e.description
+                                );
+                            }
+                        }
                         break;
                     }
                     None => return Err(e),
@@ -4818,6 +4839,69 @@ mod tests {
             .all(|(_, body)| body["disable_notification"] == json!(false)));
     }
 
+    /// A send of three pieces whose last piece never goes (or whose answer is lost): the
+    /// buttons end up under the last piece that did go, and only a Bot API answer is retried.
+    #[tokio::test]
+    async fn buttons_follow_a_last_piece_that_never_went() {
+        /// Answers the first two sends and refuses the rest with `code`.
+        struct Flaky {
+            code: Option<i64>,
+            sends: Mutex<usize>,
+            bodies: Mutex<Vec<(String, Value)>>,
+        }
+        impl TelegramApi for Flaky {
+            fn call<'a>(&'a self, method: &'a str, body: Value) -> ApiFuture<'a> {
+                self.bodies.lock().unwrap().push((method.to_owned(), body));
+                let result = if method == "sendMessage" {
+                    let mut sends = self.sends.lock().unwrap();
+                    *sends += 1;
+                    if *sends <= 2 {
+                        Ok(json!({ "message_id": *sends }))
+                    } else {
+                        Err(ApiError {
+                            code: self.code,
+                            description: "refused".into(),
+                        })
+                    }
+                } else {
+                    Ok(json!(true))
+                };
+                Box::pin(async move { result })
+            }
+        }
+        // Refused by the Bot API: tried once more, then stopped. No answer: not tried again.
+        for (code, sends) in [(Some(500), 4), (None, 3)] {
+            let api = Arc::new(Flaky {
+                code,
+                sends: Mutex::new(0),
+                bodies: Mutex::new(Vec::new()),
+            });
+            let (line, _rx) = Line::new();
+            let b = Bridge::new(api.clone(), Arc::new(line), &cfg())
+                .with_send_retry(Duration::from_millis(1));
+            let buttons = json!({ "inline_keyboard": [[{ "text": "Ok" }]] });
+            let sent = b
+                .send_text(
+                    42,
+                    &"a".repeat(2 * MAX_TEXT + 10),
+                    json!({ "reply_markup": buttons }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(sent["message_id"], json!(2), "{code:?}");
+            let bodies = api.bodies.lock().unwrap().clone();
+            let count = |m: &str| bodies.iter().filter(|(name, _)| name == m).count();
+            assert_eq!(count("sendMessage"), sends, "{code:?}");
+            let moved: Vec<_> = bodies
+                .iter()
+                .filter(|(m, _)| m == "editMessageReplyMarkup")
+                .collect();
+            assert_eq!(moved.len(), 1, "{code:?}");
+            assert_eq!(moved[0].1["message_id"], json!(2));
+            assert_eq!(moved[0].1["reply_markup"], buttons);
+        }
+    }
+
     #[tokio::test]
     async fn a_failed_piece_waits_the_rate_limit_it_was_told() {
         let (_, b) = bridge(None);
@@ -4830,15 +4914,25 @@ mod tests {
             description: text.into(),
         };
         for (e, want) in [
-            (refused(429, "Too Many Requests: retry after 3"), 3),
-            // A longer wait than the cap is cut to the cap.
-            (refused(429, "Too Many Requests: retry after 600"), 30),
+            (refused(429, "Too Many Requests: retry after 3"), Some(3)),
+            // A longer wait than the cap is not waited for: the send stops.
+            (refused(429, "Too Many Requests: retry after 600"), None),
             // No number, or not a rate limit: the usual pause.
-            (refused(429, "Too Many Requests"), 7),
-            (refused(500, "Internal Server Error: retry after 3"), 7),
+            (refused(429, "Too Many Requests"), Some(7)),
+            (
+                refused(500, "Internal Server Error: retry after 3"),
+                Some(7),
+            ),
         ] {
-            assert_eq!(b.send_retry_pause(&e), Duration::from_secs(want), "{e:?}");
+            let want = want.map(Duration::from_secs);
+            assert_eq!(b.send_retry_pause(&e), want, "{e:?}");
         }
+        // No answer from the Bot API: the piece may have gone, so it is not sent again.
+        let lost = ApiError {
+            code: None,
+            description: "timed out".into(),
+        };
+        assert_eq!(b.send_retry_pause(&lost), None);
     }
 
     #[tokio::test]

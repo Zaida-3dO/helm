@@ -38,6 +38,10 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       // The fallback title is the first line.
       const listed = (await api(page(), "chat_list", {})) as Chat[];
       assert.equal(listed.find((c) => c.id === source)?.title, "first question for the fork");
+      // The automatic title may replace the fallback a moment after the turn ends: the fork is
+      // named after whatever the source is called when the fork is made.
+      const before = ((await api(page(), "chat_list", {})) as Chat[]).find((c) => c.id === source)?.title;
+      assert.ok(before, "the source has a title");
       await page().locator(tid("transcript-row", '[data-role="assistant"]')).last().locator('[data-action="fork-from-here"]').click();
       await page().waitForFunction(
         (src) => {
@@ -50,7 +54,7 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await waitRowText(page(), "first question for the fork");
       await waitRowText(page(), "Forked from");
       const forks = (await api(page(), "chat_list", {})) as Chat[];
-      assert.ok(forks.some((c) => c.title === "Fork · first question for the fork"), "titled Fork · <source>");
+      assert.ok(forks.some((c) => c.title === `Fork · ${before}`), `titled Fork · ${before}`);
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");
