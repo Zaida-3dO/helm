@@ -17,7 +17,7 @@
 //! | [`scripts`] | the scripts a model may have, run before Helm's memory check and when a turn ends |
 //! | `routine` | the per-source model lists, and the model a chat opening from each place picks |
 //! | [`task`] | ending and starting the user's restart task around an unload |
-//! | `ops` | the `local_*` ops for Settings > Local models and the top bar's unload control |
+//! | `ops` | the `local_*` ops for Settings > Local models and the model picker |
 //! | [`ext`] | the settings chats may change through `app_update_settings` |
 //! | [`types`], [`bindings`] | the shapes the UI sees |
 //!

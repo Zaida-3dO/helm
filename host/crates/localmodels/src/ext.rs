@@ -15,10 +15,11 @@
 //! | `localPauseFile` | the file Helm writes while local models are unloaded |
 //! | `localHiddenModels` | names kept out of every model picker (a list: a model's name, its name in the app, or its id) |
 //! | `localSourceModels` | the models each place a chat starts from (app, Telegram, speakers, voice, schedules) opens on, in order: the first one loaded, else the first installed (up to 4 `{model, effort?}` entries per source) |
+//! | `localModelDetails` | what each model is called and how it is offered, by model id: `{name?, bestFor?, comfort?, stepUp?, ceiling?}`; only the fields sent change |
 //! | `localModelScripts` | **needs approval:** a script per model, run before Helm's memory check and when a turn ends (`{modelId: {before, after}}`) |
 //! | `localServers` | **needs approval:** the servers themselves: name, address, folder, preset, a llama.cpp server's program, model files and launch options (a list of records) |
 //!
-//! The first twelve are changed by a chat itself: each is bounded and shows in "Changed by chats"
+//! The first thirteen are changed by a chat itself: each is bounded and shows in "Changed by chats"
 //! with Undo. `localServers` and `localModelScripts` are the two a chat stages
 //! (`app_stage_settings`) for the user to approve: a server's start folder and preset (or a
 //! llama.cpp server's program and launch options), and a model's script, make Helm start a
@@ -30,7 +31,8 @@ use crate::settings::{self, Changes, CompareModel, LocalSettings, ToolsSetup};
 use helm_hosttools::{SettingsExtension, StagedPart};
 use helm_ipc::AppEvent;
 use rusqlite::Transaction;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub const CONTEXT: &str = "localOllamaContext";
@@ -47,6 +49,7 @@ pub const SERVERS: &str = "localServers";
 pub const HIDDEN: &str = "localHiddenModels";
 pub const SOURCE_MODELS: &str = "localSourceModels";
 pub const SCRIPTS: &str = "localModelScripts";
+pub const DETAILS: &str = "localModelDetails";
 
 const PAGE: &str = "Settings > Local models";
 
@@ -70,11 +73,139 @@ fn value_of(s: &LocalSettings, key: &str) -> Value {
         HIDDEN => json!(s.hidden),
         SOURCE_MODELS => json!(s.source_models),
         SCRIPTS => json!(s.scripts),
+        DETAILS => details(s),
         // Empty text is "none".
         RESTART_TASK => json!(s.restart_task.clone().unwrap_or_default()),
         PAUSE_FILE => json!(s.pause_file.clone().unwrap_or_default()),
         _ => serde_json::to_value(s.compare_with).unwrap_or(Value::Null),
     }
+}
+
+/// What is set for each model, by model id: only the fields that hold something.
+fn details(s: &LocalSettings) -> Value {
+    let mut out: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let mut set = |id: &String, field: &str, v: Value| {
+        out.entry(id.clone())
+            .or_default()
+            .insert(field.to_owned(), v);
+    };
+    for (id, v) in &s.aliases {
+        set(id, "name", json!(v));
+    }
+    for (id, v) in &s.best_for {
+        set(id, "bestFor", json!(v));
+    }
+    for (id, v) in &s.comfort {
+        set(id, "comfort", json!(v));
+    }
+    for (id, v) in &s.step_up {
+        set(id, "stepUp", json!(v));
+    }
+    for (id, v) in &s.ceilings {
+        set(id, "ceiling", json!(v));
+    }
+    json!(out)
+}
+
+/// The change that clears every field of every model.
+fn details_cleared(s: &LocalSettings) -> Changes {
+    let text = |m: &BTreeMap<String, String>| {
+        Some(m.keys().map(|id| (id.clone(), String::new())).collect())
+    };
+    let size = |m: &BTreeMap<String, u64>| Some(m.keys().map(|id| (id.clone(), 0)).collect());
+    Changes {
+        aliases: text(&s.aliases),
+        best_for: text(&s.best_for),
+        step_up: text(&s.step_up),
+        comfort: size(&s.comfort),
+        ceilings: size(&s.ceilings),
+        ..Changes::default()
+    }
+}
+
+/// Lay `{modelId: {field: value}}` over `c`. The values themselves are checked when the change is
+/// applied, by the rules the Settings page saves with.
+fn put_details(c: &mut Changes, value: &Value) -> Result<(), String> {
+    const FIELDS: [&str; 5] = ["name", "bestFor", "comfort", "stepUp", "ceiling"];
+    let shape = || {
+        format!("{DETAILS} is an object of {{modelId: {{name?, bestFor?, comfort?, stepUp?, ceiling?}}}}, each model id as local/<server>/<model>.")
+    };
+    for (id, fields) in value.as_object().ok_or_else(shape)? {
+        // A model set to null has every field cleared.
+        let fields: Vec<(&str, &Value)> = match fields {
+            Value::Null => FIELDS.iter().map(|f| (*f, &Value::Null)).collect(),
+            other => other
+                .as_object()
+                .ok_or_else(shape)?
+                .iter()
+                .map(|(f, v)| (f.as_str(), v))
+                .collect(),
+        };
+        for (field, v) in fields {
+            let text = || match v {
+                Value::Null => Ok(String::new()),
+                Value::String(t) => Ok(t.clone()),
+                _ => Err(format!("{DETAILS}: {field} is text, or empty to clear it.")),
+            };
+            let size = || match v {
+                Value::Null => Ok(0),
+                _ => v.as_u64().ok_or_else(|| {
+                    format!("{DETAILS}: {field} is a whole number of tokens, or 0 to clear it.")
+                }),
+            };
+            let texts = match field {
+                "name" => &mut c.aliases,
+                "bestFor" => &mut c.best_for,
+                "stepUp" => &mut c.step_up,
+                "comfort" | "ceiling" => {
+                    let sizes = if field == "comfort" {
+                        &mut c.comfort
+                    } else {
+                        &mut c.ceilings
+                    };
+                    sizes
+                        .get_or_insert_with(BTreeMap::new)
+                        .insert(id.clone(), size()?);
+                    continue;
+                }
+                _ => {
+                    return Err(format!(
+                        "{DETAILS} has no field called {:?}: the fields are {}.",
+                        field.chars().take(40).collect::<String>(),
+                        FIELDS.join(", ")
+                    ))
+                }
+            };
+            texts
+                .get_or_insert_with(BTreeMap::new)
+                .insert(id.clone(), text()?);
+        }
+    }
+    Ok(())
+}
+
+/// A chat's change to [`DETAILS`]: `null` clears everything, and a model must be on a server that
+/// is set up (a misspelt one would store a line nothing ever shows) unless it is listed already.
+fn details_change(cur: &LocalSettings, value: &Value) -> Result<Changes, String> {
+    if value.is_null() {
+        return Ok(details_cleared(cur));
+    }
+    let mut c = Changes::default();
+    put_details(&mut c, value)?;
+    let listed = details(cur);
+    for id in value.as_object().into_iter().flat_map(Map::keys) {
+        let known = helm_chats::local::split(id)
+            .is_some_and(|(server, _)| cur.servers.iter().any(|s| s.id == server));
+        if !known && listed.get(id).is_none() {
+            let ids: Vec<&str> = cur.servers.iter().map(|s| s.id.as_str()).collect();
+            return Err(format!(
+                "{DETAILS}: {:?} is not a model on a server Helm knows. A model id is local/<server>/<model>, and the servers are {}.",
+                id.chars().take(80).collect::<String>(),
+                ids.join(", ")
+            ));
+        }
+    }
+    Ok(c)
 }
 
 fn default_of(key: &str) -> Value {
@@ -92,6 +223,9 @@ fn sql(e: rusqlite::Error) -> String {
 
 /// The change a value for `key` stands for, checked against the current settings.
 fn change(key: &str, cur: &LocalSettings, value: &Value) -> Result<Changes, String> {
+    if key == DETAILS {
+        return details_change(cur, value);
+    }
     let v = if value.is_null() {
         if key == SCRIPTS {
             // Back to the default, which is no script at all: every script cleared.
@@ -320,6 +454,7 @@ impl SettingsExtension for LocalKeys {
             HIDDEN,
             SOURCE_MODELS,
             SCRIPTS,
+            DETAILS,
             SERVERS,
         ]
     }
@@ -400,6 +535,13 @@ impl SettingsExtension for LocalKeys {
                 "default": d.scripts,
                 "about": format!("{PAGE}, Scripts: per model id (local/<server>/<model>), {{before, after}} text for PowerShell: `before` runs ahead of Helm's own memory check when a turn needs the model loaded (not when it already is), `after` when the last chat working on the model finishes a turn; both get the chat's id in HELM_LOCAL_CHAT. A script that fails or runs out of time (90 seconds) only shows a notice; the chat carries on and Helm checks memory itself. Because a script runs a program, a change is staged with app_stage_settings for the user to approve. Send only the models to change; two empty scripts clear a model's. No model has a script until one is set."),
             })),
+            DETAILS => Some(json!({
+                "type": "object",
+                "merge": true,
+                "valueType": "object",
+                "default": {},
+                "about": format!("{PAGE}, Model names and sizes: per model id (local/<server>/<model>), {{name, bestFor, comfort, stepUp, ceiling}}, each left out unless set. `name` is what the model is called everywhere in the app (up to {} characters). `bestFor` is the line under it in the model picker (up to {} characters). `comfort` is the chat size, in tokens, it works well up to ({} to {}): past it the chat offers a move or a roll over. `stepUp` is the local model id to suggest then. `ceiling` is the largest context it can hold, in tokens ({} to {}): a longer chat is refused a move to it. Send only the models and fields to change; empty text or 0 clears one, and null for a model clears all of its fields.", settings::MAX_ALIAS, settings::MAX_BEST_FOR, settings::MIN_COMFORT, settings::MAX_COMFORT, settings::MIN_CEILING, settings::MAX_CEILING),
+            })),
             GAMES => Some(json!({
                 "type": "array",
                 "valueType": "string",
@@ -438,6 +580,15 @@ impl SettingsExtension for LocalKeys {
     }
 
     fn restore(&self, tx: &Transaction<'_>, key: &str, value: &Value) -> Result<(), String> {
+        if key == DETAILS {
+            // A change is laid over what is there; Undo puts the whole record back, so a field
+            // the change added goes again.
+            let cur = settings::load(tx).map_err(sql)?;
+            let mut c = details_cleared(&cur);
+            put_details(&mut c, value)?;
+            let after = settings::apply_changes(&cur, &c)?;
+            return settings::store(tx, &after).map_err(sql);
+        }
         put(tx, key, value).map(|_| ())
     }
 
@@ -467,7 +618,7 @@ mod tests {
                 .unwrap()
         };
         // The keys, their descriptions and their defaults.
-        assert_eq!(ext.keys().len(), 14);
+        assert_eq!(ext.keys().len(), 15);
         for k in ext.keys() {
             assert!(ext.describe(k).is_some(), "{k}");
         }
@@ -669,6 +820,65 @@ mod tests {
         );
         assert_eq!(apply(SOURCE_MODELS, Value::Null).unwrap().1, empty);
         assert!(helm_hosttools::settings_allow::reason(SOURCE_MODELS).is_none());
+        // What a model is called and how it is offered: only the fields sent change.
+        let (a, b) = ("local/ollama/alpha:7b", "local/strata/beta");
+        assert_eq!(read(DETAILS), json!({}));
+        let first = json!({
+            a: {"name": "Alpha", "bestFor": "Best for quick drafts", "comfort": 20_000},
+            b: {"stepUp": a, "ceiling": 65_536},
+        });
+        assert_eq!(
+            apply(DETAILS, first.clone()).unwrap(),
+            (json!({}), first.clone())
+        );
+        let (before, after) = apply(
+            DETAILS,
+            json!({a: {"bestFor": " Best for long chats ", "comfort": 0}, b: {"name": "Beta"}}),
+        )
+        .unwrap();
+        assert_eq!(before, first);
+        assert_eq!(
+            after,
+            json!({
+                a: {"name": "Alpha", "bestFor": "Best for long chats"},
+                b: {"name": "Beta", "stepUp": a, "ceiling": 65_536},
+            })
+        );
+        // Undo puts the whole record back: what the change added goes, what it cleared returns.
+        db.write(|tx| Ok::<_, rusqlite::Error>(ext.restore(tx, DETAILS, &before)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(read(DETAILS), first);
+        // Each refusal names what is wrong, and nothing of a refused change is kept.
+        for (bad, says) in [
+            (json!({a: {"nmae": "Alpha"}}), "the fields are name"),
+            (json!({a: {"comfort": "big"}}), "whole number"),
+            (json!({a: {"comfort": 5}}), "works well up to"),
+            (json!({a: {"name": 7}}), "is text"),
+            (json!({a: {"bestFor": "x".repeat(81)}}), "best for"),
+            (json!({a: {"stepUp": a}}), "in place of itself"),
+            (json!({a: {"ceiling": 9}}), "largest context"),
+            (json!({a: "Alpha"}), "is an object of"),
+            (json!(["Alpha"]), "is an object of"),
+            (json!({"local/gone/x": {"name": "Gone"}}), "the servers are"),
+            (json!({"opus": {"name": "Opus"}}), "the servers are"),
+            (
+                json!({b: {"name": "Kept"}, a: {"name": "x".repeat(41)}}),
+                "name must be",
+            ),
+        ] {
+            let why = apply(DETAILS, bad.clone()).unwrap_err();
+            assert!(why.contains(says), "{bad}: {why}");
+        }
+        assert_eq!(read(DETAILS), first);
+        // Empty text clears a field, null a model, and null for the whole key every model.
+        let after = apply(DETAILS, json!({a: {"name": ""}, b: null})).unwrap().1;
+        assert_eq!(
+            after,
+            json!({a: {"bestFor": "Best for quick drafts", "comfort": 20_000}})
+        );
+        assert_eq!(apply(DETAILS, Value::Null).unwrap().1, json!({}));
+        assert!(helm_hosttools::settings_allow::reason(DETAILS).is_none());
         assert_eq!(ext.changed_event(CONTEXT).kind, "local_models");
     }
 }

@@ -49,7 +49,7 @@ impl LockState {
             Self::On => None,
             Self::Manual { .. } => Some(MANUAL_TEXT.to_owned()),
             Self::Game { game, .. } => Some(format!(
-                "GPU reserved while {game} is running: local models are unloaded. They come back {lift_minutes} minute{} after it closes, or turn them back on from the top bar.",
+                "GPU reserved while {game} is running: local models are unloaded. They come back {lift_minutes} minute{} after it closes, or turn them back on in Settings > Local models > Graphics card.",
                 if lift_minutes == 1 { "" } else { "s" }
             )),
         }
@@ -58,7 +58,7 @@ impl LockState {
 
 /// What a load gets while the user has unloaded local models by hand.
 pub const MANUAL_TEXT: &str =
-    "GPU reserved: local models are unloaded. Turn them back on from the top bar to use this model.";
+    "GPU reserved: local models are unloaded. Turn them back on in Settings > Local models > Graphics card to use this model.";
 
 /// The line a chat gets in its transcript when Unload stopped it.
 pub const STOPPED_TEXT: &str = "Stopped: local models were unloaded to free the graphics card.";

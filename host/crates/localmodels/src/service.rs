@@ -1501,16 +1501,25 @@ impl LocalService {
     /// say (for example they did not list their models). While local models are unloaded, the
     /// lock's sentence comes first.
     pub fn notes(&self) -> Vec<String> {
-        let st = self.settings();
-        let seen = self.seen();
         self.refusal()
             .into_iter()
-            .chain(st.servers.iter().filter(|s| s.enabled).filter_map(|s| {
+            .chain(self.server_notes())
+            .collect()
+    }
+
+    /// The same without the lock's sentence, for the model picker, which marks the lock itself.
+    pub fn server_notes(&self) -> Vec<String> {
+        let st = self.settings();
+        let seen = self.seen();
+        st.servers
+            .iter()
+            .filter(|s| s.enabled)
+            .filter_map(|s| {
                 seen.servers
                     .get(&s.id)
                     .filter(|l| l.reachable)
                     .and_then(|l| l.note.clone())
-            }))
+            })
             .collect()
     }
 
@@ -2289,7 +2298,7 @@ impl LocalService {
             .unwrap_or(false)
     }
 
-    /// The lock as the top bar and Settings show it.
+    /// The lock as Settings and the model picker show it.
     pub fn lock_view(&self) -> LockView {
         let st = self.settings();
         let state = self.lock_state();
@@ -2322,8 +2331,22 @@ impl LocalService {
             lift_minutes: st.game_lift_minutes,
             restart_task: st.restart_task.clone(),
             hold_reason: hold.as_ref().map(|h| h.reason.clone()),
-            hold_until: hold.map(|h| h.until),
+            hold_until: hold.as_ref().map(|h| h.until),
+            hold_by: hold.and_then(|h| self.chat_title(&h.owner?)),
         }
+    }
+
+    /// A chat's title, when it has one.
+    fn chat_title(&self, id: &str) -> Option<String> {
+        self.db
+            .snapshot(|tx| {
+                tx.query_row("SELECT title FROM chats WHERE id = ?1", [id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+            })
+            .ok()
+            .flatten()
+            .filter(|t| !t.trim().is_empty())
     }
 
     pub(crate) fn emit_lock(&self) {

@@ -2,7 +2,7 @@
 import type { LockKind } from "./LockKind";
 
 /**
- * The graphics-card lock as the top bar and Settings show it (`local_lock_state`).
+ * The graphics-card lock as Settings and the model picker show it (`local_lock_state`).
  */
 export type LockView = { state: LockKind, 
 /**
@@ -46,4 +46,8 @@ holdReason?: string,
 /**
  * When that note ends by itself, in ms since the epoch.
  */
-holdUntil?: number, };
+holdUntil?: number, 
+/**
+ * The title of the chat that set the note; none when the user set it from the app.
+ */
+holdBy?: string, };

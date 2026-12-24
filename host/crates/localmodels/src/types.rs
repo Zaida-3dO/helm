@@ -193,7 +193,7 @@ pub enum LockKind {
     Game,
 }
 
-/// The graphics-card lock as the top bar and Settings show it (`local_lock_state`).
+/// The graphics-card lock as Settings and the model picker show it (`local_lock_state`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LockView {
@@ -230,6 +230,10 @@ pub struct LockView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub hold_until: Option<i64>,
+    /// The title of the chat that set the note; none when the user set it from the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hold_by: Option<String>,
 }
 
 /// What `local_server_test` found.

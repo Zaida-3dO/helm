@@ -59,6 +59,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("localPauseFile", Access::Direct),
     ("localHiddenModels", Access::Direct),
     ("localSourceModels", Access::Direct),
+    ("localModelDetails", Access::Direct),
     // The Claude Code runtime switches (Settings > Runtime), kept in a file Helm's workers read.
     ("shellChanges", Access::Direct),
     ("lowPriority", Access::Direct),

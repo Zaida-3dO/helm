@@ -1571,6 +1571,10 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
             assert!(rows
                 .iter()
                 .all(|m| !m.reachable && !m.startable && m.loaded == Some(false)));
+            assert!(
+                !r.svc().server_notes().iter().any(|n| n == MANUAL_TEXT),
+                "the picker marks the lock itself"
+            );
             Err(r.svc().notes()[0].clone())
         }),
     ];
@@ -1745,7 +1749,7 @@ fn unload_frees_the_card_and_turning_back_on_undoes_it() {
     );
     assert_eq!(
         r.svc().prepare(&turn("ollama", "qwen3:8b"), &|_| {}).unwrap_err(),
-        "GPU reserved while somegame.exe is running: local models are unloaded. They come back 2 minutes after it closes, or turn them back on from the top bar."
+        "GPU reserved while somegame.exe is running: local models are unloaded. They come back 2 minutes after it closes, or turn them back on in Settings > Local models > Graphics card."
     );
     procs.0.lock().unwrap().clear();
     r.svc().game_tick(&procs, t0 + 60_000);
@@ -2095,6 +2099,7 @@ fn a_gpu_hold_has_an_owner_survives_a_restart_and_lifts_on_its_own() {
         .set_hold("Benchmark running", Some(2.0), Some("owner-1".into()))
         .unwrap();
     assert_eq!(view.hold_reason.as_deref(), Some("Benchmark running"));
+    assert_eq!(view.hold_by.as_deref(), Some("owner-1"), "the chat's title");
     assert_eq!(
         r.svc().gpu_hold().unwrap().owner.as_deref(),
         Some("owner-1")

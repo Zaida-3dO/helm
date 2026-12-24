@@ -100,7 +100,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         });
         to_value(&RefreshResult {
             models: LocalModels::catalogue(&*s, false),
-            notes: s.notes(),
+            notes: s.server_notes(),
         })
     })
     .blocking("local_lock_state", OpClass::Blocking, |ctx, _| {
