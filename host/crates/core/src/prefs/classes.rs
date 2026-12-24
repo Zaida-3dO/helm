@@ -153,6 +153,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("backgroundModel", DIRECT),
     ("titlesLocalViaClaude", DIRECT),
     ("ideContext", DIRECT),
+    // Whether the composer shows the permission-mode menu (off by default).
+    ("showPermissionMenu", DIRECT),
     // "Use my Claude Code MCP servers", default on.
     ("nativeMcp", DIRECT),
     // The MCP master switch, default on. Off: no chat loads any MCP server.

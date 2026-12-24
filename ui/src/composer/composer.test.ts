@@ -6,7 +6,7 @@ import { claudeHold, holdLine, inFlightView, RESEND_AFTER_MS, waitReason } from 
 import { row, submission } from '../dev/fixtures.ts';
 import type { MessageRow } from '../api/types.ts';
 import { liveRuns, wrapMarker } from './markup.ts';
-import { permissionLabel } from './permission.ts';
+import { parsePermissionMenu, permissionLabel, permissionMenuVisible } from './permission.ts';
 import { SendHold, holdStep } from './hold.ts';
 import { fastModeShown, fastModeVisible } from './fastMode.ts';
 
@@ -226,6 +226,12 @@ test('the fast-mode bolt: Claude chats only, own pick over default, no guessing'
   assert.equal(fastModeShown(null, false), false);
   assert.equal(fastModeShown(null, null), null);
   assert.equal(fastModeShown(true, null), true, 'an own pick needs no default');
+});
+
+test('the permission menu is hidden unless the setting is on, and never in a picture chat', () => {
+  // Only an explicit true turns the setting on: missing, null or a stray value leave it off.
+  for (const [stored, want] of [[undefined, false], [null, false], [false, false], ['yes', false], [1, false], [true, true]] as const) assert.equal(parsePermissionMenu(stored), want, String(stored));
+  for (const [shown, picture, want] of [[false, false, false], [false, true, false], [true, false, true], [true, true, false]] as const) assert.equal(permissionMenuVisible(shown, picture), want, `${shown} ${picture}`);
 });
 
 test('a Claude usage hold names the allowance and its opening time', () => {

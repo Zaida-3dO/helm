@@ -22,6 +22,17 @@ export const PICKABLE_MODES: { value: string; title: string; detail: string }[] 
   { value: 'plan', title: 'Plan mode', detail: 'Reads and plans; changes nothing' },
 ];
 
+/** The stored `showPermissionMenu` as the setting: off unless it is explicitly `true`. */
+export function parsePermissionMenu(v: unknown): boolean {
+  return v === true;
+}
+
+/** Whether the composer shows the permission-mode chip: the setting is on, and the chat is not a
+ *  picture chat (its words go to the image model alone). */
+export function permissionMenuVisible(shown: boolean, picture: boolean): boolean {
+  return shown && !picture;
+}
+
 /** A pick waiting for the CLI to report it, and how many turn ends it may wait through. */
 export interface Pick {
   mode: string;

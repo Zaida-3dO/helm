@@ -4,10 +4,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { DefaultModelPicker } from '../../composer/ModelPicker.tsx';
+import { parsePermissionMenu } from '../../composer/permission.ts';
+import { usePref } from '../appearance/usePref.ts';
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, SettingRow, TextInput, toast } from '../../ui/index.ts';
 import {
   DEFAULT_MODEL,
+  newChatMode,
   PERMISSION_OPTIONS,
   statusLine,
   SUBAGENT_SCOPE_OPTIONS,
@@ -52,6 +55,7 @@ export function RuntimePane() {
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
   const [exe, setExe] = useState('');
   const [repos, setRepos] = useState<RepoRow[] | null>(null);
+  const [showMenu, setShowMenu] = usePref('showPermissionMenu', parsePermissionMenu);
 
   const check = useCallback(() => {
     setChecking(true);
@@ -185,16 +189,25 @@ export function RuntimePane() {
             Save
           </Button>
         </SettingRow>
-        <SettingRow title="Permission mode" description="How a chat's worker starts. Each chat can still switch mode from the composer.">
+        <SettingRow
+          title="Permission mode for new chats"
+          description="The mode a chat you start from the new-chat page begins in. Any pick keeps Bypass permissions available, so a chat can still be switched to it from the permission menu below."
+        >
           <Picker
             settings
-            label="Permission mode"
+            label="Permission mode for new chats"
             testId="runtime-permission"
-            value={s ? (s.skipPermissions ? 'bypass' : 'ask') : null}
+            value={s ? newChatMode(s) : null}
             options={PERMISSION_OPTIONS}
             disabled={!s}
-            onChange={(v: string) => save({ skipPermissions: v === 'bypass' })}
+            onChange={(v: string) => save({ permissionMode: v })}
           />
+        </SettingRow>
+        <SettingRow
+          title="Show the permission menu in the composer"
+          description="Off by default: no chat's composer has the menu, and every chat stays in the mode set above. Turn it on to switch a chat's mode, or to use Plan mode, from its composer."
+        >
+          <Checkbox checked={showMenu} onChange={setShowMenu} data-testid="runtime-permission-menu" aria-label="Show the permission menu in the composer" />
         </SettingRow>
         <SettingRow title="Fast mode for new chats" description="Quicker replies from the same model, at a higher token price. This is what new chats start with; each chat can set its own pick with the composer's lightning bolt.">
           <Checkbox checked={s?.fastMode ?? false} disabled={!s} onChange={(on) => save({ fastMode: on })} data-testid="runtime-fast-mode" aria-label="Fast mode for new chats" />

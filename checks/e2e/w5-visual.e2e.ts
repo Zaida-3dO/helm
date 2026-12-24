@@ -566,6 +566,10 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
     await page().waitForSelector('[role="menu"]', { timeout: 5_000 });
     await audit("chat-menu", { textOnly: true });
     await page().keyboard.press("Escape");
+    // The permission menu is off by default: the composer has none until the setting turns it on.
+    assert.equal(await page().locator(tid("permission-chip")).count(), 0, "no permission menu by default");
+    await api(page(), "preference", { key: "showPermissionMenu", value: true });
+    await page().waitForSelector(tid("permission-chip"), { timeout: 5_000 });
     for (const picker of ["model-picker", "permission-picker"]) {
       await page().click(tid(picker));
       await page().waitForTimeout(300);

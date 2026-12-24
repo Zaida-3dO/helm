@@ -22,11 +22,13 @@
 //!   (`{model, effort}`) and `responseVerbosity`, which are also what is saved where no profile
 //!   exists yet. `chat_create` reads them through [`new_chat_defaults`]; an unset effort is the
 //!   catalogue's default and an unset reply length is low.
-//! - `permissionMode`: the mode the user last picked with the composer's chip in any chat
-//!   ([`default_permission_mode`]), kept in the preference `newChatPermissionMode`, which a chat can
-//!   only stage for the user to approve. A chat the user starts from the new-chat page starts in it, and it
-//!   survives a restart. Unset, a chat starts in the launch mode (`skipPermissions`). A
-//!   `permissionMode` left inside `newChat` by an earlier version is ignored.
+//! - `permissionMode`: the mode new chats start in ([`default_permission_mode`]), kept in the
+//!   preference `newChatPermissionMode`, which a chat can only stage for the user to approve. Settings
+//!   saves it (which also turns `skipPermissions` on, so a chat that starts asking can still be
+//!   switched to Bypass), and so does a pick with the composer's chip in any chat. A chat the user
+//!   starts from the new-chat page starts in it, and it survives a restart. Unset, a chat starts in
+//!   the launch mode (`skipPermissions`). A `permissionMode` left inside `newChat` by an earlier
+//!   version is ignored. Whether the chip is shown at all is the preference `showPermissionMenu`.
 //!
 //! `fastMode` and `permissionMode` are install-wide, not per profile.
 
@@ -59,6 +61,8 @@ const PERMISSION_MODE: &str = "newChatPermissionMode";
 const VERBOSITY: &str = "responseVerbosity";
 const VERBOSITIES: [&str; 3] = ["low", "medium", "high"];
 const MAX_MODEL_BYTES: usize = 200;
+/// The modes Settings may set for new chats. Plan mode is for planning in one chat, so it is not one.
+const NEW_CHAT_MODES: [&str; 3] = ["bypassPermissions", "default", "acceptEdits"];
 
 /// A stored model name that can be used: trimmed, not empty and not too long.
 fn usable_model(m: &str) -> Option<String> {
@@ -210,6 +214,10 @@ pub struct RuntimeSettingsPatch {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub response_verbosity: Option<String>,
+    /// The mode new chats start in: `bypassPermissions`, `default` (asks) or `acceptEdits`. Saving
+    /// it also turns `skipPermissions` on, so a chat that starts asking can still be switched to
+    /// Bypass from its menu (Claude Code allows that only when it was launched with the flag).
+    pub permission_mode: Option<String>,
     /// The profile the model, effort and reply length are saved for (the chat's owner). Without
     /// it they are saved for the profile acting now.
     pub profile_id: Option<String>,
@@ -310,6 +318,13 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             )));
         }
     }
+    if let Some(m) = p.permission_mode.as_deref() {
+        if !NEW_CHAT_MODES.contains(&m) {
+            return Err(ApiError::bad_args(
+                "New chats start in bypassPermissions, default or acceptEdits.",
+            ));
+        }
+    }
     if let Some(m) = p.model.as_deref() {
         if m.len() > MAX_MODEL_BYTES || m.chars().any(char::is_control) {
             return Err(ApiError::bad_args("That model name is not valid."));
@@ -331,6 +346,7 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let profile = ctx.services.need::<Profile>()?;
     let db = ctx.services.need::<Database>()?;
     if p.executable.is_some()
+        || p.permission_mode.is_some()
         || p.skip_permissions.is_some()
         || p.fast_mode.is_some()
         || p.worktree_tools.is_some()
@@ -345,6 +361,9 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         let (mut rt, _) = ClaudeRuntime::load(&profile.dir);
         if let Some(x) = p.executable {
             rt.executable = x.trim().to_owned();
+        }
+        if p.permission_mode.is_some() {
+            rt.skip_permissions = true;
         }
         if let Some(s) = p.skip_permissions {
             rt.skip_permissions = s;
@@ -427,6 +446,10 @@ fn runtime_settings_save(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             Ok::<_, rusqlite::Error>(())
         })
         .map_err(sql)?;
+    }
+    if let Some(mode) = p.permission_mode.as_deref() {
+        db.write(|tx| save_default_permission_mode(tx, mode))
+            .map_err(sql)?;
     }
     let s = read_settings(ctx, named.as_deref())?;
     ctx.events.emit(
@@ -704,6 +727,38 @@ mod tests {
         assert_eq!(bad.code, "bad_args");
         // The permission-mode default stays install-wide.
         assert_eq!(s["permissionMode"], Value::Null);
+
+        // Settings picks the mode new chats start in. Plan is refused. Any pick turns the launch
+        // flag on, so a chat that starts asking can still be switched to Bypass from its menu, and
+        // a chat started from the new-chat page starts in the pick.
+        let bad = api("runtime_settings_save", json!({"permissionMode": "plan"}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, "bad_args");
+        for mode in ["default", "acceptEdits", "bypassPermissions"] {
+            api("runtime_settings_save", json!({"skipPermissions": false}))
+                .await
+                .unwrap();
+            let s = api("runtime_settings_save", json!({"permissionMode": mode}))
+                .await
+                .unwrap();
+            assert_eq!(
+                (&s["permissionMode"], &s["skipPermissions"]),
+                (&json!(mode), &json!(true)),
+                "{mode}"
+            );
+            let c = api(
+                "chat_create",
+                json!({"cwd": h.work.to_string_lossy(), "startInLastMode": true}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                crate::submit::picked_mode(c["id"].as_str().unwrap()).as_deref(),
+                Some(mode),
+                "a new chat starts in {mode}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

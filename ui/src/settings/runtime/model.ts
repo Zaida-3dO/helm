@@ -52,6 +52,8 @@ export interface RuntimeSettings {
   model: string | null;
   effort: string;
   responseVerbosity: string;
+  /** The mode new chats start in (bypassPermissions, default or acceptEdits); null: the launch mode. */
+  permissionMode?: string | null;
   /** claude-runtime.json could not be read. */
   problem: string | null;
 }
@@ -133,9 +135,17 @@ export function turnOptions(current: number | null): { value: string; title: str
 }
 
 export const PERMISSION_OPTIONS = [
-  { value: 'bypass', title: 'Bypass permissions', subtitle: 'Runs every tool without asking' },
-  { value: 'ask', title: 'Asks permission', subtitle: 'Asks before it edits or runs anything' },
+  { value: 'bypassPermissions', title: 'Bypass permissions', subtitle: 'Runs every tool without asking' },
+  { value: 'default', title: 'Asks permission', subtitle: 'Asks before it edits or runs anything' },
+  { value: 'acceptEdits', title: 'Accept edits', subtitle: 'Edits files freely; asks before commands' },
 ];
+
+/** The mode a new chat starts in, as the picker shows it: a stored pick of Asks or Accept edits,
+ *  else Bypass while Claude Code launches with permissions skipped and Asks when it does not. */
+export function newChatMode(s: Pick<RuntimeSettings, 'skipPermissions' | 'permissionMode'>): string {
+  if (s.permissionMode === 'default' || s.permissionMode === 'acceptEdits') return s.permissionMode;
+  return s.skipPermissions ? 'bypassPermissions' : 'default';
+}
 
 /** What `claude_token_status` answers: whether chats have a saved Claude token and when it was
  * saved (Unix ms). The token itself never reaches the window. */

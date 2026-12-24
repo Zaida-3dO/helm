@@ -24,6 +24,8 @@ import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { PermissionChip } from './PermissionChip.tsx';
+import { parsePermissionMenu, permissionMenuVisible } from './permission.ts';
+import { usePref } from '../settings/appearance/usePref.ts';
 import { bytesToBase64, hasSendContent, isAnimated, refusal, unstagedOnly, type Attached } from './attachments.ts';
 import { deviceOps } from '../devices/api.ts';
 import { bytesFromBase64 } from '../transcript/messageImages.ts';
@@ -160,6 +162,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const runtime = useRuntimeCheck();
   // A picture chat makes a picture from each message: no agent, so no permission mode or fast mode.
   const picture = isPictureModel(chat.model);
+  // The mode menu is off until Settings → Runtime turns it on; it follows that setting live.
+  const [showPermissionMenu] = usePref('showPermissionMenu', parsePermissionMenu);
   const modelName = useModelDisplayName(shell.api, shell.bus, chat.model, remote?.deviceUid ?? null);
   // A note from a chat that the card is in use: a send to a local model would reload it (and one to
   // a picture chat would put ComfyUI on the card), so it is asked once.
@@ -1079,7 +1083,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <div className="composer-bar">
           <div className="composer-selects">
             <ModelPicker chat={chat} ops={ops} loading={checking} deviceUid={remote?.deviceUid} />
-            {!picture && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
+            {permissionMenuVisible(showPermissionMenu, picture) && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
             {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
             {toolbarStart.map((a) => (
               <span key={a.id} className="composer-accessory" data-accessory={a.id}>

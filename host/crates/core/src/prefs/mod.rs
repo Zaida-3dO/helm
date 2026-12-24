@@ -54,6 +54,8 @@ pub const DEVICE_RUN_FROM_OTHERS: PrefKey = PrefKey::classified("deviceRunFromOt
 pub const SELECTED_DEVICE: PrefKey = PrefKey::classified("selectedDevice");
 /// Settings > Chat: whether agents may read the code editor's open file and selection.
 pub const IDE_CONTEXT: PrefKey = PrefKey::classified("ideContext");
+/// Settings > Runtime: whether the composer shows the permission-mode menu (off when missing).
+pub const SHOW_PERMISSION_MENU: PrefKey = PrefKey::classified("showPermissionMenu");
 /// Settings > Chat: whether sending a message scrolls the chat to the newest message (on when missing).
 pub const SCROLL_ON_SEND: PrefKey = PrefKey::classified("scrollOnSend");
 /// Settings > Chat: whether tapping Shift twice opens Go to file (on when missing).
@@ -142,6 +144,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     DEVICE_RUN_FROM_OTHERS,
     SELECTED_DEVICE,
     IDE_CONTEXT,
+    SHOW_PERMISSION_MENU,
     TITLES_LOCAL_VIA_CLAUDE,
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
@@ -322,7 +325,8 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         }
         "nativeMcp" | "mcpEnabled" | "ideContext" | "titlesLocalViaClaude" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
-        | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch" => {
+        | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
+        | "showPermissionMenu" => {
             if value.is_boolean() {
                 Ok(())
             } else {
@@ -930,6 +934,7 @@ mod tests {
             ("selectedDevice", json!("dev-7"), json!(42)),
             ("selectedDevice", Value::Null, json!("")),
             ("ideContext", json!(true), json!(1)),
+            ("showPermissionMenu", json!(true), json!("yes")),
             ("titlesLocalViaClaude", json!(false), json!("no")),
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),

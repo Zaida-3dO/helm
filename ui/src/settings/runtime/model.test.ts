@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DEFAULT_MODEL, looksLikeToken, modelOptions, repoSummary, sourceLabel, statusLine, tokenRow, turnOptions } from './model.ts';
+import { DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, sourceLabel, statusLine, tokenRow, turnOptions } from './model.ts';
 
 test('a found component shows its version and where it came from; a missing one shows why', () => {
   assert.deepEqual(statusLine({ path: 'C:/node/node.exe', source: 'PATH', version: 'v24.14.0', problem: null }), {
@@ -40,6 +40,19 @@ test("the model picker starts with Claude Code's default and keeps a stored mode
 test('the sub-agent tool-call picker lists the choices in order and keeps an unlisted stored value', () => {
   assert.deepEqual(turnOptions(null).map((o) => o.value), ['40', '60', '100', '150', '250', '500']);
   assert.deepEqual(turnOptions(120).map((o) => o.value), ['40', '60', '100', '120', '150', '250', '500']);
+});
+
+test('the new-chat permission mode shows the stored pick, else the launch mode', () => {
+  for (const [skipPermissions, permissionMode, want] of [
+    [true, undefined, 'bypassPermissions'],
+    [true, null, 'bypassPermissions'],
+    [false, null, 'default'],
+    [true, 'default', 'default'],
+    [true, 'acceptEdits', 'acceptEdits'],
+    [true, 'bypassPermissions', 'bypassPermissions'],
+    [false, 'bypassPermissions', 'default'],
+    [true, 'plan', 'bypassPermissions'],
+  ] as const) assert.equal(newChatMode({ skipPermissions, permissionMode }), want, `${skipPermissions} ${permissionMode}`);
 });
 
 test('the sign-in row shows no token, a saved token, one near its year, and one past it; pasted text is checked', () => {

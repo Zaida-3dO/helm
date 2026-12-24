@@ -621,6 +621,12 @@ fn table() -> Vec<Entry> {
             about: "Whether agents may read the code editor's open file and selection.",
         },
         Entry {
+            key: "showPermissionMenu",
+            kind: Kind::Bool,
+            default: || json!(false),
+            about: "Whether the composer shows the permission-mode menu (Bypass permissions, Asks permission, Accept edits, Plan mode). Off by default: chats then start in the mode set for new chats and stay there.",
+        },
+        Entry {
             key: "newChatPermissionMode",
             kind: Kind::Choice(&["bypassPermissions", "default", "acceptEdits"]),
             default: null,
