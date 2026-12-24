@@ -8,7 +8,7 @@
 
 import { ApiError } from '../api/client.ts';
 import type { FeedbackEntryRow, FeedbackItemRow, FeedbackStatus, FeedbackThread } from '../api/feedback.ts';
-import type { CostReport, CostTotals, RequestModes, UsageSnapshot } from '../api/usage.ts';
+import type { CostReport, CostTotals, UsageSnapshot } from '../api/usage.ts';
 import type { FakeOpHandler } from './fakeHost.ts';
 
 type Mode = 'live' | 'stale' | 'none' | 'unsupported' | 'chat' | 'nofigures';
@@ -55,7 +55,6 @@ export function usageFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
       refreshing: false,
     };
   };
-  const modes: RequestModes = { fast: 12, standard: 340, unknown: 3, files: 4, malformed: 0, oversized: 0 };
   // Feedback items: a few threads in memory, so the tab can be tried in a browser.
   const threads: FeedbackThread[] = [
     {
@@ -158,10 +157,6 @@ export function usageFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         return { ...snapshot(), refreshing: true };
       case 'usage_cost':
         return costReport(a, t0);
-      case 'request_modes': {
-        if (typeof a.since !== 'number' || typeof a.until !== 'number' || a.until <= a.since) throw new ApiError('bad_args', 'The range must end after it starts.');
-        return a.since === 0 ? { ...modes, fast: 40, standard: 2_100 } : modes;
-      }
       case 'feedback_report':
         return {
           features: [
@@ -175,7 +170,7 @@ export function usageFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         throw new ApiError('refused', 'This operation is not available here.');
     }
   };
-  return { prefixes: ['usage_', 'request_modes', 'feedback_'], handler };
+  return { prefixes: ['usage_', 'feedback_'], handler };
 }
 
 // `usage_cost`: sample numbers, the same for any chat; a project lists four chats, one archived,

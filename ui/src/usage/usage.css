@@ -94,21 +94,6 @@
   gap: 12px;
 }
 
-.usage-custom-range {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.usage-custom-range label {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .usage-notice {
   margin: 0;
   padding: 10px 12px;
@@ -161,37 +146,10 @@
   color: var(--muted);
 }
 
-.usage-modes-bars,
 .fb-hist {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.usage-mode-row {
-  display: grid;
-  grid-template-columns: 90px 1fr 54px;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.usage-mode-track {
-  height: 8px;
-  border-radius: 4px;
-  background: var(--line);
-  overflow: hidden;
-}
-
-.usage-mode-fill {
-  display: block;
-  height: 100%;
-  background: var(--accent-fill);
-}
-
-.usage-mode-count {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 .usage-fine {

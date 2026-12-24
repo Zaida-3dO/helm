@@ -8,7 +8,6 @@ export type { LocalTrack } from './LocalTrack.ts';
 export type { ModelUsage } from './ModelUsage.ts';
 export type { PlanUsageReading } from './PlanUsageReading.ts';
 export type { ReadinessState } from './ReadinessState.ts';
-export type { RequestModes } from './RequestModes.ts';
 export type { UsageReadiness } from './UsageReadiness.ts';
 export type { UsageSnapshot } from './UsageSnapshot.ts';
 export type { UsageSource } from './UsageSource.ts';

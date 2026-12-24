@@ -1,6 +1,6 @@
 // The usage meter end to end in the real debug app with the fake claude (fixtures/w4-usage.json):
 // the top-bar meter shows the numbers the binary's usage answer scripted; Settings → Usage shows
-// the cards, Request modes counted from scratch transcripts of a chat Helm started, and the Agent
+// the cards and the Agent
 // feedback tab (note text is plain text); chats link themselves to an item, so the sidebar shows an
 // item chip, then an item sub-folder, and "open item" offers a picker with the main chat first;
 // and a relaunch against a binary that refuses the usage request shows the stale reading with the
@@ -127,34 +127,12 @@ describe("the plan-usage meter, Settings → Usage and item links", { timeout: 1
     }
   });
 
-  test("U3: Settings → Usage: plan cards, Request modes from Helm's own transcripts, Agent feedback as plain text", async () => {
+  test("U3: Settings → Usage: plan cards, and Agent feedback as plain text", async () => {
     try {
-      // A chat Helm started, with a native transcript: fast, priority (fast), standard, no mode,
-      // and one request whose message arrives twice (counted once).
-      const sid = "11111111-2222-3333-4444-555555555555";
-      fs.mkdirSync(path.join(profile, "sessions"), { recursive: true });
-      fs.writeFileSync(path.join(profile, "sessions", "e2e-modes.claude.json"), JSON.stringify({ nativeSessionId: sid, cwd: work, updatedAt: 1 }));
-      const dir = path.join(claudeDir, "projects", work.replace(/[^a-zA-Z0-9]/g, "-"));
-      fs.mkdirSync(dir, { recursive: true });
-      const at = new Date().toISOString();
-      const rec = (id: string, usage: Json | null) => JSON.stringify({ type: "assistant", timestamp: at, requestId: `req_${id}`, uuid: `u_${id}`, message: { id: `msg_${id}`, ...(usage ? { usage } : {}) } });
-      fs.writeFileSync(
-        path.join(dir, `${sid}.jsonl`),
-        [rec("1", { speed: "fast" }), rec("1", { speed: "fast" }), rec("2", { service_tier: "priority" }), rec("3", { speed: "standard" }), rec("4", { input_tokens: 1 })].join("\n") + "\n",
-      );
-      const modes = (await api(page(), "request_modes", { since: 0, until: Date.now() + 5_000 })) as { fast: number; standard: number; unknown: number; files: number };
-      assert.deepEqual([modes.fast, modes.standard, modes.unknown, modes.files], [2, 1, 1, 1]);
-      await assert.rejects(api(page(), "request_modes", { since: 10, until: 5 }));
-
       await openUsagePane();
       assert.equal((await page().textContent(tid("usage-card-five_hour-pct")))?.trim(), "5%");
       assert.equal((await page().textContent(tid("usage-card-weekly-pct")))?.trim(), "56%");
       assert.equal(await page().locator(tid("usage-card-model-Fable")).count(), 1);
-      await page().waitForSelector(tid("request-mode-fast-count"), { timeout: 30_000 });
-      assert.equal((await page().textContent(tid("request-mode-fast-count")))?.trim(), "2");
-      assert.equal((await page().textContent(tid("request-mode-standard-count")))?.trim(), "1");
-      assert.equal((await page().textContent(tid("request-mode-unknown-count")))?.trim(), "1");
-
       await page().getByRole("tab", { name: "Agent feedback", exact: true }).click();
       await page().waitForSelector(tid("feedback-item"), { timeout: 15_000 });
       const note = await page().textContent(tid("feedback-note"));

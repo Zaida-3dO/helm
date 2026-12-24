@@ -1,6 +1,6 @@
 [package]
 name = "helm-usage"
-description = "The read-only plan-usage meter. Readings come from the claude binary only (the get_usage control request and rate_limit_event); Request modes come from native transcripts."
+description = "The read-only plan-usage meter. Readings come from the claude binary only (the get_usage control request and rate_limit_event)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

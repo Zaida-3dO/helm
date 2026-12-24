@@ -3,12 +3,10 @@
 //! | op | class | args to result |
 //! |---|---|---|
 //! | `usage_get` | blocking | `{}` to [`UsageSnapshot`](crate::types::UsageSnapshot) |
-//! | `request_modes` | heavy | `{since, until}` (epoch ms) to [`RequestModes`](crate::modes::RequestModes) |
 //! | `usage_refresh` | blocking | `{}` to the snapshot at once; a read starts when the 60 s floor allows, and its result arrives as the `plan_usage` event (the snapshot's fields) |
 //! | `usage_cost` | blocking | `{chatId}` or `{projectId}` to [`CostReport`](crate::types::CostReport): tokens, the reported cost and the estimated weekly share ([`crate::summary::cost_report`]) |
 //! | `chat_context` | blocking | `{chatId}` to the chat's context reading ([`crate::summary::chat_context`]): the last measured call's context tokens over the model's real window — the chat line's source |
 
-use crate::modes::{ModesArgs, ModesService};
 use crate::service::UsageService;
 use crate::summary::cost_report;
 use crate::types::CostScope;
@@ -26,7 +24,6 @@ pub fn register_ops(reg: &mut OpRegistry) {
         )
     })
     .blocking("usage_refresh", OpClass::Blocking, refresh)
-    .blocking("request_modes", OpClass::Heavy, request_modes)
     .blocking("usage_cost", OpClass::Blocking, usage_cost)
     .blocking("chat_context", OpClass::Blocking, chat_context_op);
 }
@@ -98,13 +95,6 @@ fn refresh(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     no_args(&args, "usage_refresh")?;
     let svc = ctx.services.need::<UsageService>()?;
     to_value(&svc.refresh(helm_core::now_ms()))
-}
-
-fn request_modes(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
-    let a: ModesArgs =
-        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
-    let svc = ctx.services.need::<ModesService>()?;
-    to_value(&svc.request_modes(&a, helm_core::now_ms())?)
 }
 
 pub(crate) fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ApiError> {
