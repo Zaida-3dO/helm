@@ -173,6 +173,9 @@ pub struct FakeSpawner {
     /// way the real spawner does.
     pub contributors: Mutex<helm_workers::contrib::LaunchContributors>,
     pub restricted: RestrictedChats,
+    /// The picture prompt helper's answer, and the jobs it was given.
+    pub picture_prompt: Mutex<Result<Value, String>>,
+    pub picture_prompt_jobs: Mutex<Vec<Value>>,
 }
 
 impl Spawner for FakeSpawner {
@@ -227,6 +230,11 @@ impl Spawner for FakeSpawner {
     fn run_triage(&self, job: &Value) -> Result<(bool, String), String> {
         self.triage_jobs.lock().unwrap().push(job.clone());
         self.triage.lock().unwrap().clone()
+    }
+
+    fn run_picture_prompt(&self, job: &Value, _cancel: &AtomicBool) -> Result<Value, String> {
+        self.picture_prompt_jobs.lock().unwrap().push(job.clone());
+        self.picture_prompt.lock().unwrap().clone()
     }
 
     fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
@@ -318,6 +326,8 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
         survive_terminate: AtomicBool::new(false),
         contributors: Mutex::new(helm_workers::contrib::LaunchContributors::new()),
         restricted: RestrictedChats::default(),
+        picture_prompt: Mutex::new(Err("no picture prompt helper in this test".into())),
+        picture_prompt_jobs: Mutex::new(Vec::new()),
     });
     let rt = ChatRuntime::new(
         db.clone(),
@@ -11927,7 +11937,11 @@ struct FakePictures {
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// How many times Helm's ComfyUI was asked to stop.
     evicts: std::sync::atomic::AtomicUsize,
+    /// Each round's starting picture: its file, kept seed, denoise and whether it was attached.
+    starts: Mutex<Vec<Option<PictureStartSeen>>>,
 }
+
+type PictureStartSeen = (std::path::PathBuf, Option<u64>, f64, bool);
 
 impl crate::pictures::Pictures for FakePictures {
     fn catalogue(&self) -> Vec<crate::types::ImageModelInfo> {
@@ -11960,6 +11974,10 @@ impl crate::pictures::Pictures for FakePictures {
             p.len()
         };
         self.counts.lock().unwrap().push(ask.count);
+        self.starts.lock().unwrap().push(
+            ask.start
+                .map(|s| (s.file.to_path_buf(), s.seed, s.denoise, s.attached)),
+        );
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
             let _ = g.recv_timeout(Duration::from_secs(5));
@@ -11983,6 +12001,7 @@ impl crate::pictures::Pictures for FakePictures {
             seeds: (1..=u64::from(ask.count)).collect(),
             width: 1024,
             height: 1024,
+            started: ask.start.is_some(),
         });
         let mut pictures = Vec::new();
         for i in 0..ask.count as usize {
@@ -12028,6 +12047,7 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         part: Mutex::new(None),
         gate: Mutex::new(None),
         evicts: std::sync::atomic::AtomicUsize::new(0),
+        starts: Mutex::new(Vec::new()),
     });
     let seam = crate::pictures::PictureSeam(fake.clone());
     let mut h = harness_with_services(limits(), |s| s.insert(Arc::new(seam)));
@@ -12244,6 +12264,209 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         ["A red fox, in snow!|"]
     );
 
+    // A follow-up builds on the last round. The prompt helper reads the last prompt and the new
+    // words: "edit" makes the full new prompt and starts from the last round's first picture
+    // (its seed kept for a model that cannot start from one), recorded in the row's details.
+    let gallery = g["galleryId"].as_str().unwrap().to_owned();
+    let start_of = |n: usize| fake.starts.lock().unwrap()[n].clone();
+    let last_prompt = || fake.prompts.lock().unwrap().last().cloned().unwrap();
+    async fn round(h: &H, chat: &str, text: &str) {
+        let (sid, _) = h.send(chat, text, "default").await;
+        h.until("the round", |h| h.state(&sid) == "complete").await;
+        h.until("the turn ends", |h| h.status(chat) == "idle").await;
+    }
+    *h.spawner.picture_prompt.lock().unwrap() =
+        Ok(json!({"prompt": "A red fox in snow, at night", "mode": "edit"}));
+    round(&h, &chat, "now at night").await;
+    assert_eq!(last_prompt(), "A red fox in snow, at night");
+    let edit = crate::pictures::EDIT_DENOISE;
+    assert_eq!(
+        start_of(1),
+        Some((first.clone().into(), Some(1), edit, false))
+    );
+    assert_eq!(
+        h.spawner
+            .picture_prompt_jobs
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()["picture"],
+        json!({"previous": "A red fox, in snow!", "message": "now at night", "picked": false})
+    );
+    assert_eq!(
+        picture_of(&h).last().unwrap()["start"],
+        json!({"file": first, "galleryId": gallery, "index": 0})
+    );
+    // "new": a different picture, from the words alone.
+    *h.spawner.picture_prompt.lock().unwrap() =
+        Ok(json!({"prompt": "a cat on the moon", "mode": "new"}));
+    round(&h, &chat, "a cat on the moon instead").await;
+    assert_eq!(
+        (last_prompt(), start_of(2)),
+        ("a cat on the moon".to_owned(), None)
+    );
+    assert_eq!(picture_of(&h).last().unwrap().get("start"), None);
+    // No helper (or one too slow): the last prompt and the new words joined, building on the last
+    // picture.
+    *h.spawner.picture_prompt.lock().unwrap() = Err("timed out".into());
+    round(&h, &chat, "with a hat").await;
+    assert_eq!(last_prompt(), "a cat on the moon, with a hat");
+    let cat = pics.path().join("picture-3.png");
+    assert_eq!(start_of(3), Some((cat, Some(1), edit, false)));
+
+    // "Edit this": the next round starts from the picked picture and builds on its round's prompt;
+    // the composer can read the pick, and one round uses it up.
+    let pick = h
+        .call(
+            "picture_pick_reference",
+            json!({"chatId": chat, "galleryId": gallery, "index": 1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        pick,
+        json!({"chatId": chat, "galleryId": gallery, "index": 1})
+    );
+    assert_eq!(
+        count(&h, &chat).await["reference"],
+        json!({"galleryId": gallery, "index": 1})
+    );
+    for (args, code) in [
+        (
+            json!({"chatId": chat, "galleryId": gallery, "index": 5}),
+            "not_found",
+        ),
+        (
+            json!({"chatId": chat, "galleryId": "nope", "index": 0}),
+            "not_found",
+        ),
+        (json!({"chatId": chat, "index": 0}), "bad_args"),
+        (
+            json!({"chatId": "no-such-chat", "galleryId": gallery, "index": 0}),
+            "not_found",
+        ),
+    ] {
+        let e = h
+            .call("picture_pick_reference", args.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, code, "{args}");
+    }
+    round(&h, &chat, "make it smaller").await;
+    assert_eq!(last_prompt(), "A red fox, in snow! make it smaller");
+    assert_eq!(
+        start_of(4),
+        Some((second.clone().into(), Some(2), edit, false))
+    );
+    assert_eq!(
+        h.spawner
+            .picture_prompt_jobs
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()["picture"]["picked"],
+        true
+    );
+    assert_eq!(count(&h, &chat).await["reference"], Value::Null);
+    // A pick can be cleared.
+    h.call(
+        "picture_pick_reference",
+        json!({"chatId": chat, "galleryId": gallery, "index": 0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        h.call(
+            "picture_pick_reference",
+            json!({"chatId": chat, "galleryId": gallery, "index": null}),
+        )
+        .await
+        .unwrap(),
+        json!({"chatId": chat, "galleryId": null, "index": null})
+    );
+    assert_eq!(count(&h, &chat).await["reference"], Value::Null);
+
+    // "More like this": a round starts at once, shown as the person's "More like this", with that
+    // picture's prompt, new seeds and a light start from the picture; no helper is asked.
+    let jobs = h.spawner.picture_prompt_jobs.lock().unwrap().len();
+    let v = h
+        .call(
+            "picture_variations",
+            json!({"chatId": chat, "galleryId": gallery, "index": 0}),
+        )
+        .await
+        .unwrap();
+    let vsid = v["submissionId"].as_str().unwrap().to_owned();
+    h.until("the variation round", |h| h.state(&vsid) == "complete")
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert_eq!(last_prompt(), "A red fox, in snow!");
+    assert_eq!(
+        start_of(5),
+        Some((
+            first.clone().into(),
+            None,
+            crate::pictures::VARIATION_DENOISE,
+            false
+        ))
+    );
+    assert_eq!(h.spawner.picture_prompt_jobs.lock().unwrap().len(), jobs);
+    assert_eq!(
+        h.col(&format!(
+            "SELECT text FROM messages WHERE chat_id = '{chat}' AND source_key = 'u:{vsid}'"
+        )),
+        [crate::pictures::VARIATION_TEXT]
+    );
+
+    // A picture sent with the message is the round's starting picture, the words its prompt, and
+    // it shows in the person's bubble.
+    let png = {
+        use base64::Engine as _;
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        b.extend(10u32.to_be_bytes());
+        b.extend(10u32.to_be_bytes());
+        b.extend([8, 6, 0, 0, 0]);
+        base64::engine::general_purpose::STANDARD.encode(&b)
+    };
+    let img = h
+        .call(
+            "attachment_put",
+            json!({"chatId": chat, "name": "mine.png", "mime": "image/png", "bytes": png}),
+        )
+        .await
+        .unwrap()["attachmentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asid = uuid::Uuid::new_v4().to_string();
+    h.call(
+        "chat_send",
+        json!({"chatId": chat, "submissionId": asid, "text": "as a watercolour", "action": "default",
+               "draftRevision": 0, "attachments": [img]}),
+    )
+    .await
+    .unwrap();
+    h.until("the attached round", |h| h.state(&asid) == "complete")
+        .await;
+    h.until("the turn ends", |h| h.status(&chat) == "idle")
+        .await;
+    assert_eq!(last_prompt(), "as a watercolour");
+    let (file, seed, denoise, attached) = start_of(6).unwrap();
+    assert!(file.ends_with(&img) && file.is_file(), "{}", file.display());
+    assert_eq!((seed, denoise, attached), (None, edit, true));
+    assert_eq!(
+        picture_of(&h).last().unwrap()["start"],
+        json!({"file": file.to_string_lossy()})
+    );
+    assert_eq!(
+        h.col(&format!(
+            "SELECT json_array_length(details, '$.images') FROM messages
+             WHERE chat_id = '{chat}' AND source_key = 'u:{asid}'"
+        )),
+        ["1"]
+    );
+
     // A picture that fails ends as a plain reply, never a failed turn.
     *fake.fail.lock().unwrap() = Some("ComfyUI does not answer at http://127.0.0.1:8188.".into());
     h.send(&chat, "now a blue one", "default").await;
@@ -12334,12 +12557,14 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     })
     .unwrap();
     h.rt.start_continuations();
+    // (It follows the last round, so with no prompt helper it is that round's prompt and the
+    // new words joined.)
     h.until("the waiting message is drawn", |_| {
         fake.prompts
             .lock()
             .unwrap()
             .iter()
-            .any(|p| p == "a fox at dawn")
+            .any(|p| p.ends_with("a fox at dawn"))
     })
     .await;
     h.until("the turn ends", |h| h.status(&chat) == "idle")
@@ -12398,7 +12623,7 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
             .lock()
             .unwrap()
             .iter()
-            .any(|p| p == "a fox in rain")
+            .any(|p| p.ends_with("a fox in rain"))
     })
     .await;
     crate::pictures::evict(&h.rt);

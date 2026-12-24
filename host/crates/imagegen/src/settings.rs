@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! { enabled, baseUrl, outputFolder, needGb, freeAfter, defaultModel,
-//!   models: [{id, name, bestFor, workflow, steps?}], program, args }
+//!   models: [{id, name, bestFor, workflow, editWorkflow?, steps?}], program, args }
 //! ```
 
 use helm_platform::private::PrivateRoots;
@@ -56,6 +56,12 @@ pub struct Model {
     pub best_for: String,
     /// The workflow file (a ComfyUI API export); empty for the built-in Ming graph.
     pub workflow: String,
+    /// The workflow that starts from a picture (with an `{{image}}` placeholder), used when a
+    /// round builds on an earlier picture or one the person attached. Empty: the built-in Ming
+    /// model uses its own; any other model has none, and a round that builds on a picture reuses
+    /// its words and seed instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub edit_workflow: String,
     /// The default number of steps; absent leaves the workflow's own count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
@@ -103,6 +109,7 @@ pub fn builtin_model() -> Model {
         name: BUILTIN_NAME.to_owned(),
         best_for: BUILTIN_BEST_FOR.to_owned(),
         workflow: String::new(),
+        edit_workflow: String::new(),
         steps: Some(12),
     }
 }
@@ -393,7 +400,7 @@ pub fn check_args(raw: &str) -> Result<String, String> {
 fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
     let list = v
         .as_array()
-        .ok_or("models is a list of {id, name, bestFor, workflow, steps?}.")?;
+        .ok_or("models is a list of {id, name, bestFor, workflow, editWorkflow?, steps?}.")?;
     if list.is_empty() || list.len() > MAX_MODELS {
         return Err(format!("models lists 1 to {MAX_MODELS} image models."));
     }
@@ -401,14 +408,13 @@ fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
     for (i, m) in list.iter().enumerate() {
         let which = format!("Image model {}", i + 1);
         let o = m.as_object().ok_or_else(|| {
-            format!("{which} is an object: {{id, name, bestFor, workflow, steps?}}.")
+            format!("{which} is an object: {{id, name, bestFor, workflow, editWorkflow?, steps?}}.")
         })?;
-        if let Some(k) = o
-            .keys()
-            .find(|k| !["id", "name", "bestFor", "workflow", "steps"].contains(&k.as_str()))
-        {
+        if let Some(k) = o.keys().find(|k| {
+            !["id", "name", "bestFor", "workflow", "editWorkflow", "steps"].contains(&k.as_str())
+        }) {
             return Err(format!(
-                "{which}: {k} is not a field (id, name, bestFor, workflow, steps)."
+                "{which}: {k} is not a field (id, name, bestFor, workflow, editWorkflow, steps)."
             ));
         }
         let id = o.get("id").and_then(Value::as_str).unwrap_or("");
@@ -470,6 +476,20 @@ fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
         } else {
             check_workflow_path(workflow).map_err(|e| format!("{which}: {e}"))?;
         }
+        let edit_workflow = o
+            .get("editWorkflow")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if !edit_workflow.is_empty() {
+            if id == BUILTIN_ID {
+                return Err(format!(
+                    "{which}: {BUILTIN_ID} is the built-in Ming-Image graph and has its own edit workflow; give your own workflow another id."
+                ));
+            }
+            check_workflow_path(edit_workflow)
+                .map_err(|e| format!("{which}: editWorkflow: {e}"))?;
+        }
         let steps = match o.get("steps") {
             None | Some(Value::Null) => None,
             Some(s) => Some(
@@ -486,6 +506,7 @@ fn check_models(v: &Value, strict: bool) -> Result<Vec<Model>, String> {
             name: name.to_owned(),
             best_for: best_for.to_owned(),
             workflow: workflow.to_owned(),
+            edit_workflow: edit_workflow.to_owned(),
             steps,
         });
     }

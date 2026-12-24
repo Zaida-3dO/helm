@@ -26,7 +26,9 @@
 //!
 //! **One picture model, many workflows.** An image model is a ComfyUI API workflow with a name.
 //! Ming-Image 0.2 is built in; any other workflow file can be added beside it, with placeholders
-//! for the prompt, size, seed and steps ([`workflow`]).
+//! for the prompt, size, seed and steps ([`workflow`]). A model may also have an edit workflow,
+//! which starts from a picture (Ming-Image has one built in): a picture chat uses it when a round
+//! builds on an earlier picture or one the person attached.
 //!
 //! **The test switch.** In debug builds, when `HELM_TEST_LOCAL_SERVERS` is `off` (the same switch
 //! that keeps local model servers out of a test run), nothing is contacted or started and ComfyUI

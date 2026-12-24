@@ -1122,6 +1122,26 @@ pub struct PictureRound {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state: Option<PictureRoundState>,
+    /// The picture the round's pictures were made from, when they were (one the person attached,
+    /// or one of an earlier round); absent for a round made from words alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start: Option<PictureRoundStart>,
+}
+
+/// The picture a round started from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PictureRoundStart {
+    /// Its file on this PC.
+    pub file: String,
+    /// The earlier round's gallery and the picture's place in it; absent for an attached picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub gallery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub index: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

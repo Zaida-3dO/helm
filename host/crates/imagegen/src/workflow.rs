@@ -9,9 +9,13 @@
 //! | `{{prompt}}`, `{{negative}}` | the text (also inside a longer string) |
 //! | `{{width}}`, `{{height}}`, `{{seed}}`, `{{steps}}` | a number |
 //! | `{{prefix}}` | the file name prefix for ComfyUI's save node |
+//! | `{{image}}` | the picture a round starts from, as ComfyUI's input folder names it (a Load Image node's `image`) |
+//! | `{{denoise}}` | how far the pictures move away from that picture, from 0 to 1 (a number) |
 //!
-//! A number placeholder is replaced only when it is the whole string, since ComfyUI wants a
-//! number there. Any other `{{name}}` is left as it is. The fill works on parsed JSON, never on
+//! An edit workflow is one that starts from a picture: it has an `{{image}}` placeholder, usually
+//! feeding a Load Image node whose picture is encoded into the starting latent, and a `{{denoise}}`
+//! on its scheduler or sampler. A number or picture placeholder is replaced only when it is the
+//! whole string, since ComfyUI wants a number (or a file name) there. Any other `{{name}}` is left as it is. The fill works on parsed JSON, never on
 //! raw text, so quotes and new lines in a prompt cannot change the graph's shape.
 
 use serde_json::{Map, Value};
@@ -21,6 +25,10 @@ use std::path::Path;
 /// The built-in Ming-Image 0.2 graph. Model files are named as ComfyUI's own model folders hold
 /// them; ComfyUI finds them itself, so no path on this PC is written here.
 const MING: &str = include_str!("ming.json");
+/// The same graph starting from a picture: the picture is loaded, scaled to the picture size and
+/// encoded with Ming's own VAE into the starting latent, and the scheduler's denoise says how
+/// much of it is redrawn.
+const MING_EDIT: &str = include_str!("ming_edit.json");
 
 /// The largest workflow file Helm reads.
 pub const MAX_WORKFLOW_BYTES: u64 = 512 * 1024;
@@ -35,10 +43,30 @@ pub struct Fill<'a> {
     pub seed: u64,
     pub steps: u32,
     pub prefix: &'a str,
+    /// The uploaded picture an edit workflow starts from; empty for a plain one.
+    pub image: &'a str,
+    pub denoise: f64,
 }
 
 pub fn builtin() -> Value {
     serde_json::from_str(MING).expect("the built-in workflow is valid JSON")
+}
+
+/// The built-in Ming-Image graph that starts from a picture.
+pub fn builtin_edit() -> Value {
+    serde_json::from_str(MING_EDIT).expect("the built-in edit workflow is valid JSON")
+}
+
+/// Read and check an edit workflow file: a workflow with an `{{image}}` placeholder too, so the
+/// picture has somewhere to go.
+pub fn read_edit_file(path: &str) -> Result<Value, String> {
+    let v = read_file(path)?;
+    if !mentions(&v, "image") {
+        return Err(format!(
+            "The edit workflow {path} cannot be used: it has no {{{{image}}}} placeholder, so the picture it starts from would go nowhere."
+        ));
+    }
+    Ok(v)
 }
 
 /// Check a workflow's shape: an object of nodes that each name a `class_type`, with a
@@ -130,6 +158,8 @@ fn fill_str(s: &str, f: &Fill) -> Value {
         "{{seed}}" => return Value::from(f.seed),
         "{{steps}}" => return Value::from(f.steps),
         "{{prefix}}" => return Value::from(f.prefix),
+        "{{image}}" => return Value::from(f.image),
+        "{{denoise}}" => return Value::from(f.denoise),
         _ => {}
     }
     if !s.contains("{{") {

@@ -79,6 +79,7 @@ export type { MutedKind } from './MutedKind.ts';
 export type { MutedRow } from './MutedRow.ts';
 export type { OffServer } from './OffServer.ts';
 export type { PictureRound } from './PictureRound.ts';
+export type { PictureRoundStart } from './PictureRoundStart.ts';
 export type { PictureRoundState } from './PictureRoundState.ts';
 export type { PictureSize } from './PictureSize.ts';
 export type { PictureSlot } from './PictureSlot.ts';

@@ -550,7 +550,7 @@ mod tests {
             ("claude-x", None),
         ] {
             assert_eq!(
-                version_from_id(id).map(|(f, v)| (f, v)),
+                version_from_id(id),
                 want.map(|(f, v)| (f, v.to_owned())),
                 "{id}"
             );

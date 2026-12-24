@@ -137,6 +137,8 @@ fn fill_for<'a>(prompt: &'a str, negative: &'a str) -> Fill<'a> {
         seed: 7,
         steps: 9,
         prefix: "helm/fox",
+        image: "helm/start.png",
+        denoise: 0.6,
     }
 }
 
@@ -148,6 +150,7 @@ fn workflow_fill() {
         "1": {"class_type": "A", "inputs": {
             "w": "{{width}}", "h": "{{height}}", "seed": "{{seed}}", "steps": "{{steps}}",
             "prefix": "{{prefix}}", "text": "{{prompt}}", "neg": "{{negative}}",
+            "img": "{{image}}", "den": "{{denoise}}", "img_in": "x {{image}}",
             "mixed": "style: {{prompt}}, not {{negative}}", "wide": "w={{width}}",
             "other": "{{lora}}", "num": 3, "link": ["2", 0]}}
     });
@@ -159,6 +162,9 @@ fn workflow_fill() {
         ("seed", json!(7)),
         ("steps", json!(9)),
         ("prefix", json!("helm/fox")),
+        ("img", json!("helm/start.png")),
+        ("den", json!(0.6)),
+        ("img_in", json!("x {{image}}")),
         ("text", json!("a \"red\"\nfox {{negative}}")),
         ("neg", json!("blur")),
         (
@@ -231,6 +237,63 @@ fn workflow_fill() {
     }
     assert_eq!(filled, expect, "nothing else changed");
     assert!(!filled.to_string().contains("{{"), "no placeholder is left");
+
+    // The built-in edit graph: the same graph, but the latent is the loaded picture, scaled to
+    // the picture size and encoded with Ming's VAE, and the scheduler redraws only part of it.
+    let edit = workflow::builtin_edit();
+    for name in ["prompt", "seed", "image", "denoise"] {
+        assert!(workflow::mentions(&edit, name), "{name}");
+    }
+    let filled = fill(&edit, &fill_for("a fox", ""));
+    assert_eq!(filled["15"]["class_type"], "LoadImage");
+    assert_eq!(filled["15"]["inputs"]["image"], "helm/start.png");
+    assert_eq!(
+        (
+            filled["16"]["inputs"]["image"].clone(),
+            filled["16"]["inputs"]["width"].clone(),
+            filled["16"]["inputs"]["height"].clone()
+        ),
+        (json!(["15", 0]), json!(768), json!(1344))
+    );
+    assert_eq!(
+        (
+            filled["11"]["class_type"].clone(),
+            filled["11"]["inputs"].clone()
+        ),
+        (
+            json!("VAEEncode"),
+            json!({"pixels": ["16", 0], "vae": ["3", 0]})
+        )
+    );
+    assert_eq!(filled["9"]["inputs"]["denoise"], 0.6);
+    assert_eq!(filled["12"]["inputs"]["latent_image"], json!(["11", 0]));
+    for node in ["1", "2", "3", "4", "6", "7", "8", "10", "13", "14"] {
+        assert_eq!(
+            filled[node],
+            fill(&ming, &fill_for("a fox", ""))[node],
+            "node {node}"
+        );
+    }
+    assert!(!filled.to_string().contains("{{"), "no placeholder is left");
+    // An edit workflow file needs somewhere for the picture to go.
+    let plain = dir.path().join("plain.json");
+    std::fs::write(
+        &plain,
+        r#"{"1":{"class_type":"A","inputs":{"t":"{{prompt}}"}}}"#,
+    )
+    .unwrap();
+    let e = workflow::read_edit_file(&plain.to_string_lossy()).unwrap_err();
+    assert!(
+        e.contains("no {{image}} placeholder") && e.contains("plain.json"),
+        "{e}"
+    );
+    let with_image = dir.path().join("edit.json");
+    std::fs::write(
+        &with_image,
+        r#"{"1":{"class_type":"A","inputs":{"t":"{{prompt}}","i":"{{image}}"}}}"#,
+    )
+    .unwrap();
+    assert!(workflow::read_edit_file(&with_image.to_string_lossy()).is_ok());
 }
 
 #[test]
@@ -324,6 +387,21 @@ fn settings_rules() {
         (
             json!({"models": [{"id": "ming", "name": "M\u{202e}", "bestFor": "Draws things"}]}),
             Err("no hidden ones"),
+        ),
+        (
+            json!({"models": [{"id": "ming", "name": "M", "bestFor": "Draws things"}, {"id": "flux", "name": "Flux", "bestFor": "Draws things", "workflow": flow, "editWorkflow": flow}]}),
+            ok(|s| {
+                s.models[1].edit_workflow.ends_with("flow.json")
+                    && s.models[0].edit_workflow.is_empty()
+            }),
+        ),
+        (
+            json!({"models": [{"id": "ming", "name": "M", "bestFor": "Draws things", "editWorkflow": flow}]}),
+            Err("has its own edit workflow"),
+        ),
+        (
+            json!({"models": [{"id": "flux", "name": "Flux", "bestFor": "Draws things", "workflow": flow, "editWorkflow": txt}]}),
+            Err("editWorkflow: workflow must be a .json file"),
         ),
         (
             json!({"models": [{"id": "ming", "name": "M", "bestFor": "Draws things", "steps": 61}]}),
@@ -552,6 +630,9 @@ struct StubState {
     interrupts: usize,
     /// The client ids websockets were opened for.
     sockets: Vec<String>,
+    /// Pictures put in the input folder: the file name, and whether the body held the picture
+    /// and the input folder's fields.
+    uploads: Vec<(String, bool)>,
 }
 
 fn respond(s: &mut std::net::TcpStream, status: u16, kind: &str, body: &[u8]) {
@@ -576,6 +657,7 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
         empty_polls: 2,
         interrupts: 0,
         sockets: Vec::new(),
+        uploads: Vec::new(),
     }));
     let st = state.clone();
     std::thread::spawn(move || {
@@ -599,9 +681,9 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                         .then(|| v.trim().parse().ok())?
                 })
                 .unwrap_or(0);
-            let mut body = vec![0u8; len];
-            let _ = s.read_exact(&mut body);
-            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let mut raw = vec![0u8; len];
+            let _ = s.read_exact(&mut raw);
+            let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
             let path = target.split('?').next().unwrap_or("").to_owned();
             if path == "/ws" {
                 // The websocket: once the round's first job is in, say it runs and send one frame
@@ -712,6 +794,24 @@ fn stub() -> (String, Arc<Mutex<StubState>>) {
                     json(&mut s, 200, answer)
                 }
                 ("GET", "/view") => respond(&mut s, 200, "image/png", PNG),
+                ("POST", "/upload/image") => {
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let name = text
+                        .split("filename=\"")
+                        .nth(1)
+                        .and_then(|r| r.split('"').next())
+                        .unwrap_or("")
+                        .to_owned();
+                    let whole = raw.windows(PNG.len()).any(|w| w == PNG)
+                        && text.contains("name=\"type\"\r\n\r\ninput\r\n")
+                        && text.contains("name=\"subfolder\"\r\n\r\nhelm\r\n");
+                    g.uploads.push((name.clone(), whole));
+                    json(
+                        &mut s,
+                        200,
+                        json!({"name": name, "subfolder": "helm", "type": "input"}),
+                    )
+                }
                 ("GET", "/queue") => {
                     let running: Vec<Value> = if g.mode == Mode::Stuck {
                         g.posts.iter().map(|p| json!([1, p["prompt_id"]])).collect()
@@ -785,6 +885,7 @@ fn a_picture_against_a_stub_comfyui() {
                 model,
                 prompt,
                 count,
+                start: None,
             },
             &stop,
             &heard,
@@ -962,6 +1063,117 @@ fn a_picture_against_a_stub_comfyui() {
     let before = seen();
     make_n("ming", "a fox", 40).unwrap();
     assert_eq!(seen().1, before.1 + 6);
+
+    // A round that starts from a picture: Ming's own edit workflow. The picture goes to
+    // ComfyUI's input folder first, and every job loads it and redraws part of it, each with its
+    // own new seed (a kept seed is only for a model that cannot start from a picture).
+    let start_file = dir.path().join("start.png");
+    std::fs::write(&start_file, PNG).unwrap();
+    let start = |seed: Option<u64>, attached: bool| helm_chats::pictures::PictureStart {
+        file: &start_file,
+        denoise: 0.6,
+        seed,
+        attached,
+    };
+    let make_from = |model: &str, s: helm_chats::pictures::PictureStart<'_>| {
+        svc.make_picture(
+            PictureAsk {
+                model,
+                prompt: "a fox at night",
+                count: 2,
+                start: Some(s),
+            },
+            &stop,
+            &heard,
+        )
+    };
+    heard.plans.lock().unwrap().clear();
+    let before = seen();
+    let made = make_from("ming", start(Some(77), true)).unwrap();
+    {
+        let g = stub.lock().unwrap();
+        assert_eq!(g.uploads.last(), Some(&("start.png".to_owned(), true)));
+        assert_eq!(g.posts.len(), before.1 + 2);
+        for p in &g.posts[before.1..] {
+            let p = &p["prompt"];
+            assert_eq!(p["15"]["inputs"]["image"], "helm/start.png");
+            assert_eq!(p["9"]["inputs"]["denoise"], 0.6);
+            assert_eq!(p["11"]["class_type"], "VAEEncode");
+            assert_ne!(p["10"]["inputs"]["noise_seed"], 77);
+        }
+        assert!(heard.plans.lock().unwrap()[0].started);
+    }
+    assert_eq!((made.pictures.len(), made.note), (2, None));
+    // A picture that is not one cannot be started from, and nothing is contacted.
+    let not_png = dir.path().join("start.txt");
+    std::fs::write(&not_png, "hello").unwrap();
+    let before = seen();
+    let m = svc
+        .make_picture(
+            PictureAsk {
+                model: "ming",
+                prompt: "a fox",
+                count: 1,
+                start: Some(helm_chats::pictures::PictureStart {
+                    file: &not_png,
+                    denoise: 0.6,
+                    seed: None,
+                    attached: true,
+                }),
+            },
+            &stop,
+            &heard,
+        )
+        .unwrap_err();
+    assert!(m.contains("not a PNG, JPEG or WebP"), "{m}");
+    assert_eq!(seen(), before);
+    // A model with no edit workflow: the words alone, the picture's seed for the first picture,
+    // and a line when the person had attached the picture. Nothing is uploaded.
+    let flow = dir.path().join("flow.json");
+    std::fs::write(&flow, workflow::builtin().to_string()).unwrap();
+    set(json!({"models": [
+        {"id": "ming", "name": "Ming-Image 0.2", "bestFor": "Makes pictures"},
+        {"id": "flux", "name": "Flux", "bestFor": "Makes pictures", "workflow": flow.to_string_lossy()},
+    ]}));
+    heard.plans.lock().unwrap().clear();
+    let (before, uploads) = (seen(), stub.lock().unwrap().uploads.len());
+    let made = make_from("flux", start(Some(77), true)).unwrap();
+    {
+        let g = stub.lock().unwrap();
+        assert_eq!(g.uploads.len(), uploads, "nothing uploaded");
+        let seeds: Vec<Value> = g.posts[before.1..]
+            .iter()
+            .map(|p| p["prompt"]["10"]["inputs"]["noise_seed"].clone())
+            .collect();
+        assert_eq!(seeds[0], 77);
+        assert_ne!(seeds[1], 77);
+        assert!(g.posts[before.1]["prompt"].get("15").is_none());
+        assert!(!heard.plans.lock().unwrap()[0].started);
+    }
+    assert!(
+        made.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Flux cannot start from a picture")),
+        "{:?}",
+        made.note
+    );
+    // A picture of an earlier round (not attached): no line, and with an edit workflow of its own
+    // the model starts from it like Ming does.
+    assert_eq!(
+        make_from("flux", start(Some(77), false)).unwrap().note,
+        None
+    );
+    let flow_edit = dir.path().join("flow-edit.json");
+    std::fs::write(&flow_edit, workflow::builtin_edit().to_string()).unwrap();
+    set(json!({"models": [
+        {"id": "ming", "name": "Ming-Image 0.2", "bestFor": "Makes pictures"},
+        {"id": "flux", "name": "Flux", "bestFor": "Makes pictures", "workflow": flow.to_string_lossy(),
+         "editWorkflow": flow_edit.to_string_lossy()},
+    ]}));
+    let uploads = stub.lock().unwrap().uploads.len();
+    make_from("flux", start(None, false)).unwrap();
+    assert_eq!(stub.lock().unwrap().uploads.len(), uploads + 1);
+    set(json!({"models": [{"id": "ming", "name": "Ming-Image 0.2", "bestFor": "Makes pictures"}]}));
 
     // Stop while ComfyUI keeps a job it was told to drop (still loading a model): it is told to
     // interrupt and drop the jobs, and when it still holds one after the grace time the ComfyUI

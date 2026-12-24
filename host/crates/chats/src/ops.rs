@@ -358,7 +358,7 @@ pub fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ApiError> {
     serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))
 }
 
-fn runtime(ctx: &OpCtx) -> Result<ChatRuntime, ApiError> {
+pub(crate) fn runtime(ctx: &OpCtx) -> Result<ChatRuntime, ApiError> {
     Ok((*ctx.services.need::<ChatRuntime>()?).clone())
 }
 

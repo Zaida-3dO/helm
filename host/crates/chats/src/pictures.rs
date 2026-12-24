@@ -1,8 +1,9 @@
 //! Picture chats, from the chats crate's side.
 //!
 //! A chat whose model is an image model (`image/<modelId>`, see [`crate::local::is_picture_model`])
-//! is a picture chat: each message the person sends goes to the image model's ComfyUI workflow,
-//! word for word, as the prompt, and the reply is the pictures it made, shown as a gallery card.
+//! is a picture chat: each message the person sends becomes the prompt of the image model's
+//! ComfyUI workflow (the first one word for word, a follow-up worked into the last prompt), and
+//! the reply is the pictures it made, shown as a gallery card.
 //! There is no system prompt, no rules, memories, skills or tools, and no effort: no worker and no
 //! Claude Code process ever starts for a picture chat. The turn runs here, on the host:
 //!
@@ -13,6 +14,15 @@
 //!   picture; rough frames of a picture being made go to the window as `picturePreview` events
 //!   when the workflow sends them. Seed and size live in the row's `details.picture`, not in the
 //!   captions.
+//! - **Building on earlier pictures.** A message that follows a round is read with that round's
+//!   prompt: a small Claude helper (the titles helper's picture job, never a local model, since
+//!   the graphics card is the pictures') writes the full new prompt and says whether the message
+//!   changes the last picture or asks for a new one; a change starts from the last round's first
+//!   picture. Without the helper within a few seconds, the two are joined and the round builds on
+//!   the last picture. A picture sent with the message is the starting picture; "Edit this"
+//!   (`picture_pick_reference`) picks one for the next round, and "More like this"
+//!   (`picture_variations`) starts a round of that picture's prompt with new seeds at once. How a
+//!   round starts from a picture is the image model's business ([`PictureStart`]).
 //! - **One lane per chat.** A message is saved like any other, then handed to the chat's lane
 //!   instead of its actor. The lane takes the chat's saved messages one by one, oldest first, so a
 //!   second message waits for the first round. Across chats, the image generation service makes
@@ -60,15 +70,36 @@ pub const MIN_COUNT: u32 = 1;
 pub const MAX_COUNT: u32 = 6;
 pub const DEFAULT_COUNT: u32 = 4;
 
+/// The longest prompt a workflow is given, in characters.
+pub const MAX_PROMPT: usize = 2_000;
+
 /// What one message asks the image model for.
 #[derive(Clone, Copy, Debug)]
 pub struct PictureAsk<'a> {
     /// The settings' own id of the image model, without the `image/` prefix.
     pub model: &'a str,
-    /// The message's words as sent.
+    /// The words the pictures are made of: the message's own, or the full prompt a follow-up
+    /// was turned into.
     pub prompt: &'a str,
     /// How many pictures, each from its own seed ([`MIN_COUNT`] to [`MAX_COUNT`]).
     pub count: u32,
+    /// A picture the round starts from, if any.
+    pub start: Option<PictureStart<'a>>,
+}
+
+/// A picture a round starts from: one the person attached, one they picked with "Edit this" or
+/// "More like this", or the last round's first picture for a follow-up that changes it.
+#[derive(Clone, Copy, Debug)]
+pub struct PictureStart<'a> {
+    /// The picture's file on this PC.
+    pub file: &'a Path,
+    /// How far the new pictures may move away from it, from 0 (keep it) to 1 (ignore it).
+    pub denoise: f64,
+    /// For an image model that cannot start from a picture: the seed to make the first picture
+    /// with instead, so the same words come out close to it. `None` leaves every seed new.
+    pub seed: Option<u64>,
+    /// The person attached it: a model that cannot start from a picture says so.
+    pub attached: bool,
 }
 
 /// A round's plan, known once its jobs are about to go to the image model.
@@ -82,6 +113,8 @@ pub struct PicturePlan {
     pub seeds: Vec<u64>,
     pub width: u32,
     pub height: u32,
+    /// The jobs start from the ask's picture (the model can start from one).
+    pub started: bool,
 }
 
 /// What a round tells its chat while it runs. Called from the round's own threads.
@@ -643,6 +676,11 @@ fn run_one(
     if let Some(k) = sub.kind {
         details["kind"] = json!(k);
     }
+    // A picture sent with the message shows in its bubble, as in any chat.
+    let images = crate::message_images::for_submission(rt.db(), &sub.id);
+    if !images.is_empty() {
+        details["images"] = json!(images);
+    }
     let taken = rt.db().write(|tx| {
         tx.execute(
             "UPDATE submissions SET state = 'delivered' WHERE id = ?1 AND state = 'saved'",
@@ -674,6 +712,9 @@ fn run_one(
         .db()
         .write(|tx| pin_count(tx, chat_id, helm_core::now_ms()))
         .unwrap_or(DEFAULT_COUNT);
+    // What the round is made of: the words, or the full prompt a follow-up turns into, and the
+    // picture it starts from, if any.
+    let basis = round_basis(rt, chat_id, sub, stop, since);
     show_line(
         rt,
         chat_id,
@@ -690,11 +731,25 @@ fn run_one(
         sub_id: &sub.id,
         since,
         state: Mutex::new(RoundState::default()),
+        start: basis
+            .as_ref()
+            .ok()
+            .and_then(|b| b.start.as_ref())
+            .map(|s| PictureRoundStart {
+                file: s.file.to_string_lossy().into_owned(),
+                gallery_id: s.gallery_id.clone(),
+                index: s.index,
+            }),
     };
-    let outcome: Result<PictureMade, String> = match (seam, model.as_deref()) {
-        (None, _) => Err(NOT_AVAILABLE.to_owned()),
-        (Some(_), None) => Err("This chat's picture model is not valid; pick another.".to_owned()),
-        (Some(p), Some(m)) => {
+    let outcome: Result<PictureMade, String> = match (seam, model.as_deref(), &basis) {
+        (_, _, Err(why)) => Err(why.clone()),
+        // Stopped while the follow-up was being read: nothing goes to the image model.
+        _ if stop.load(Ordering::SeqCst) => Err(STOPPED_LINE.to_owned()),
+        (None, _, _) => Err(NOT_AVAILABLE.to_owned()),
+        (Some(_), None, _) => {
+            Err("This chat's picture model is not valid; pick another.".to_owned())
+        }
+        (Some(p), Some(m), Ok(basis)) => {
             // The graphics card: the loaded text models go first, and the chat says which.
             if let Some(local) = rt.local_models() {
                 let lines = local.make_room_for_pictures(chat_id, &name);
@@ -708,8 +763,14 @@ fn run_one(
             // of the words after it, not of the header.
             let ask = PictureAsk {
                 model: m,
-                prompt: crate::titles::unframed(&sub.text),
+                prompt: &basis.prompt,
                 count,
+                start: basis.start.as_ref().map(|s| PictureStart {
+                    file: &s.file,
+                    denoise: s.denoise,
+                    seed: s.seed,
+                    attached: s.attached,
+                }),
             };
             p.make(ask, stop, &round)
         }
@@ -773,6 +834,9 @@ struct Round<'a> {
     sub_id: &'a str,
     since: i64,
     state: Mutex<RoundState>,
+    /// The picture the round was asked to start from, for its details once the image model says
+    /// it did.
+    start: Option<PictureRoundStart>,
 }
 
 /// Preview frames of one picture go to the window at most this often.
@@ -804,7 +868,12 @@ impl Round<'_> {
             json!({
                 "toolSource": {"kind": "host", "server": "Helm", "tool": GALLERY_TOOL},
                 "toolArgs": json!({"title": plan.title}).to_string(),
-                "picture": picture_details(plan, &st.files, state),
+                "picture": picture_details(
+                    plan,
+                    &st.files,
+                    state,
+                    self.start.clone().filter(|_| plan.started),
+                ),
             }),
         );
         r.tool_name = Some(format!("mcp__helm__{GALLERY_TOOL}"));
@@ -930,6 +999,7 @@ fn picture_details(
     plan: &PicturePlan,
     files: &[Option<String>],
     state: PictureRoundState,
+    start: Option<PictureRoundStart>,
 ) -> Value {
     let slots = plan
         .seeds
@@ -960,8 +1030,326 @@ fn picture_details(
         files: files.iter().flatten().cloned().collect(),
         slots,
         state: Some(state),
+        start,
     };
     serde_json::to_value(round).unwrap_or(Value::Null)
+}
+
+// ---- building on earlier pictures ---------------------------------------------------------------
+
+/// How far an edit moves away from the picture it starts from (0 keeps it, 1 ignores it).
+pub const EDIT_DENOISE: f64 = 0.6;
+/// "More like this": a lighter touch than an edit, so the new pictures stay close to the one
+/// picked.
+pub const VARIATION_DENOISE: f64 = 0.45;
+/// How long a follow-up's full prompt may take to work out before the plain join is used.
+pub const MERGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// The helper's own limit for its one attempt, inside [`MERGE_TIMEOUT`].
+const MERGE_HELPER_MS: u64 = 13_000;
+/// The words a "More like this" round shows as the person's message.
+pub const VARIATION_TEXT: &str = "More like this";
+
+/// What a round is made of: the prompt, and the picture it starts from, if any.
+#[derive(Debug, PartialEq)]
+struct Basis {
+    prompt: String,
+    start: Option<StartFrom>,
+}
+
+/// The picture a round starts from, and where it came from.
+#[derive(Debug, PartialEq)]
+struct StartFrom {
+    file: PathBuf,
+    denoise: f64,
+    /// The seed it was made with: reused when the model cannot start from a picture.
+    seed: Option<u64>,
+    attached: bool,
+    gallery_id: Option<String>,
+    index: Option<u32>,
+}
+
+/// An earlier round of the chat: its gallery and what its row holds.
+struct PastRound {
+    gallery_id: String,
+    round: PictureRound,
+}
+
+impl PastRound {
+    /// Picture `index` of the round, if it was made and its file is still there: the file and
+    /// its seed (none on a row from before seeds were kept).
+    fn picture(&self, index: u32) -> Option<(PathBuf, Option<u64>)> {
+        let (file, seed) = if self.round.slots.is_empty() {
+            (self.round.files.get(index as usize).cloned()?, None)
+        } else {
+            let s = self
+                .round
+                .slots
+                .iter()
+                .find(|s| s.index == index && s.state == PictureSlotState::Ready)?;
+            (s.file.clone()?, Some(s.seed))
+        };
+        let file = PathBuf::from(file);
+        file.is_file().then_some((file, seed))
+    }
+
+    /// The round's first picture that is still there.
+    fn first_picture(&self) -> Option<u32> {
+        let n = self.round.slots.len().max(self.round.files.len()) as u32;
+        (0..n).find(|i| self.picture(*i).is_some())
+    }
+
+    fn start(&self, index: u32, denoise: f64, keep_seed: bool) -> Option<StartFrom> {
+        let (file, seed) = self.picture(index)?;
+        Some(StartFrom {
+            file,
+            denoise,
+            seed: seed.filter(|_| keep_seed),
+            attached: false,
+            gallery_id: Some(self.gallery_id.clone()),
+            index: Some(index),
+        })
+    }
+}
+
+fn past_round(text: &str, picture: &str) -> Option<PastRound> {
+    let gallery_id = serde_json::from_str::<Value>(text).ok()?["galleryId"]
+        .as_str()?
+        .to_owned();
+    let round = serde_json::from_str::<PictureRound>(picture).ok()?;
+    Some(PastRound { gallery_id, round })
+}
+
+/// The chat's last round that went to the image model.
+fn last_round(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option<PastRound>> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT text, json_extract(details, '$.picture') FROM messages
+             WHERE chat_id = ?1 AND active = 1 AND role = 'toolResult'
+               AND json_extract(details, '$.picture') IS NOT NULL
+             ORDER BY timestamp DESC, id DESC LIMIT 1",
+            [chat_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(t, p)| past_round(&t, &p)))
+}
+
+/// The chat's round shown as gallery `gallery_id`.
+fn round_of(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    gallery_id: &str,
+) -> rusqlite::Result<Option<PastRound>> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT text, json_extract(details, '$.picture') FROM messages
+             WHERE chat_id = ?1 AND role = 'toolResult' AND json_valid(text)
+               AND json_extract(text, '$.galleryId') = ?2
+               AND json_extract(details, '$.picture') IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            params![chat_id, gallery_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(t, p)| past_round(&t, &p)))
+}
+
+/// The first picture sent with the message that an image model can read (PNG, JPEG or WebP).
+fn attached_picture(rt: &ChatRuntime, sub_id: &str) -> Option<PathBuf> {
+    let id: Option<String> = rt
+        .db()
+        .snapshot(|t| {
+            t.query_row(
+                "SELECT id FROM chat_attachments WHERE submission_id = ?1
+                   AND mime IN ('image/png', 'image/jpeg', 'image/webp')
+                 ORDER BY created_at, id LIMIT 1",
+                [sub_id],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let file = rt.sh.cfg.profile_dir.join("attachments").join(id?);
+    file.is_file().then_some(file)
+}
+
+/// Take the gallery and picture a row of `table` names under `key`, deleting the row.
+fn take_ref(
+    tx: &Transaction<'_>,
+    table: &str,
+    column: &str,
+    key: &str,
+) -> rusqlite::Result<Option<(String, u32)>> {
+    let found: Option<(String, u32)> = tx
+        .query_row(
+            &format!("SELECT gallery_id, idx FROM {table} WHERE {column} = ?1"),
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    tx.execute(&format!("DELETE FROM {table} WHERE {column} = ?1"), [key])?;
+    Ok(found)
+}
+
+/// What a round is made of. In order:
+///
+/// - **"More like this"** (a variation): the picked picture's prompt, new seeds, and the picture
+///   as a light starting point when the model can start from one.
+/// - **An attached picture**: the round starts from it, with the message's words as the prompt.
+/// - **"Edit this"** (a pick): the round starts from the picked picture, and the prompt is that
+///   round's prompt with the message's change worked in.
+/// - **A follow-up** after an earlier round: the prompt helper turns the last prompt and the new
+///   words into the full new prompt and says whether it changes the last picture ("edit", which
+///   starts from its first picture) or asks for a new one. Without the helper, or when it takes
+///   longer than [`MERGE_TIMEOUT`], the last prompt and the new words are joined and the round
+///   builds on the last picture.
+/// - **The first round**: the words alone.
+///
+/// A pick is used by one round: the next typed round takes it, even when an attached picture
+/// wins over it. An `Err` is the sentence the chat shows.
+fn round_basis(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    sub: &Submission,
+    stop: &AtomicBool,
+    since: i64,
+) -> Result<Basis, String> {
+    let words = crate::titles::unframed(&sub.text);
+    type Picked = Option<(PastRound, u32)>;
+    let (variation, pick, last): (Option<Picked>, Picked, Option<PastRound>) = rt
+        .db()
+        .write(|tx| {
+            let variation = take_ref(tx, "picture_variations", "submission_id", &sub.id)?;
+            let pick = match variation {
+                Some(_) => None,
+                None => take_ref(tx, "picture_picks", "chat_id", chat_id)?,
+            };
+            let pick = match pick {
+                Some((g, i)) => round_of(tx, chat_id, &g)?.map(|r| (r, i)),
+                None => None,
+            };
+            let variation = match variation {
+                Some((g, i)) => Some(round_of(tx, chat_id, &g)?.map(|r| (r, i))),
+                None => None,
+            };
+            Ok::<_, rusqlite::Error>((variation, pick, last_round(tx, chat_id)?))
+        })
+        .unwrap_or((None, None, None));
+    if let Some(v) = variation {
+        let (past, index) = v.ok_or(
+            "That picture is no longer in this chat, so there is nothing to make more of.",
+        )?;
+        return Ok(Basis {
+            prompt: past.round.prompt.clone(),
+            start: past.start(index, VARIATION_DENOISE, false),
+        });
+    }
+    if let Some(file) = attached_picture(rt, &sub.id) {
+        // A picture sent with no words builds on the last prompt, if there is one.
+        let prompt = match (words.trim().is_empty(), &last) {
+            (true, Some(past)) => past.round.prompt.clone(),
+            _ => words.to_owned(),
+        };
+        return Ok(Basis {
+            prompt,
+            start: Some(StartFrom {
+                file,
+                denoise: EDIT_DENOISE,
+                seed: None,
+                attached: true,
+                gallery_id: None,
+                index: None,
+            }),
+        });
+    }
+    let (base, picked) = match (pick, last) {
+        (Some((past, index)), _) => (past, Some(index)),
+        (None, Some(past)) => (past, None),
+        (None, None) => {
+            return Ok(Basis {
+                prompt: words.to_owned(),
+                start: None,
+            })
+        }
+    };
+    let basis = |prompt: String, edit: bool| Basis {
+        start: match (picked, edit) {
+            (Some(i), _) => base.start(i, EDIT_DENOISE, true),
+            (None, true) => base
+                .first_picture()
+                .and_then(|i| base.start(i, EDIT_DENOISE, true)),
+            (None, false) => None,
+        },
+        prompt,
+    };
+    let previous = base.round.prompt.trim();
+    // The same words again (a message sent again after a failure) are a new round of them.
+    if previous.is_empty() || previous.eq_ignore_ascii_case(words.trim()) {
+        return Ok(basis(words.to_owned(), picked.is_some()));
+    }
+    show_line(rt, chat_id, Some("Reading what to change…"), since);
+    let (prompt, edit) = merged_prompt(rt, chat_id, previous, words.trim(), picked.is_some(), stop);
+    Ok(basis(prompt, edit || picked.is_some()))
+}
+
+/// The full prompt for a follow-up and whether it changes the last picture, from the prompt
+/// helper; the plain join (an edit) when the helper is not there, fails, is too slow or answers
+/// something unusable.
+fn merged_prompt(
+    rt: &ChatRuntime,
+    chat_id: &str,
+    previous: &str,
+    words: &str,
+    picked: bool,
+    stop: &AtomicBool,
+) -> (String, bool) {
+    let job = json!({
+        "firstRequest": "",
+        "picture": {"previous": previous, "message": words, "picked": picked},
+        "timeoutMs": MERGE_HELPER_MS,
+    });
+    match rt.spawner().run_picture_prompt(&job, stop) {
+        Ok(v) => helper_answer(&v).unwrap_or_else(|| {
+            log::info!("chat {chat_id}: the picture prompt helper's answer was not usable");
+            (joined(previous, words), true)
+        }),
+        Err(e) => {
+            log::info!("chat {chat_id}: the picture prompt helper gave no prompt: {e}");
+            (joined(previous, words), true)
+        }
+    }
+}
+
+/// The helper's `{prompt, mode}`, when it is usable as a picture prompt.
+fn helper_answer(v: &Value) -> Option<(String, bool)> {
+    let prompt = v["prompt"].as_str()?.trim();
+    let edit = match v["mode"].as_str()? {
+        "edit" => true,
+        "new" => false,
+        _ => return None,
+    };
+    let fits = !prompt.is_empty()
+        && prompt.chars().count() <= MAX_PROMPT
+        && !prompt.chars().any(helm_core::hidden::is_hidden_char);
+    fits.then(|| (prompt.to_owned(), edit))
+}
+
+/// The last prompt and the new words as one prompt, the start of the last prompt cut so the
+/// whole fits [`MAX_PROMPT`].
+fn joined(previous: &str, words: &str) -> String {
+    let sep = if previous.ends_with(['.', '!', '?', ',', ';']) {
+        " "
+    } else {
+        ", "
+    };
+    let room = MAX_PROMPT.saturating_sub(words.chars().count() + sep.len());
+    let skip = previous.chars().count().saturating_sub(room);
+    let previous: String = previous.chars().skip(skip).collect();
+    if previous.trim().is_empty() {
+        return words.chars().take(MAX_PROMPT).collect();
+    }
+    format!("{}{sep}{words}", previous.trim_start())
 }
 
 // ---- how many pictures a message makes ----------------------------------------------------------
@@ -972,6 +1360,18 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              chat_id     TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
              count       INTEGER NOT NULL,
              updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS picture_picks (
+             chat_id     TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             gallery_id  TEXT NOT NULL,
+             idx         INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS picture_variations (
+             submission_id  TEXT PRIMARY KEY,
+             chat_id        TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+             gallery_id     TEXT NOT NULL,
+             idx            INTEGER NOT NULL
          );",
     )
 }
@@ -979,7 +1379,17 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 pub(crate) fn register(reg: &mut helm_ipc::OpRegistry) {
     use helm_ipc::OpClass;
     reg.blocking("picture_count_get", OpClass::Blocking, picture_count_get)
-        .blocking("picture_count_set", OpClass::Maintenance, picture_count_set);
+        .blocking("picture_count_set", OpClass::Maintenance, picture_count_set)
+        .blocking(
+            "picture_pick_reference",
+            OpClass::Maintenance,
+            picture_pick_reference,
+        )
+        .blocking(
+            "picture_variations",
+            OpClass::Maintenance,
+            picture_variations,
+        );
 }
 
 /// The chat's count, else the last count used in any chat, else [`DEFAULT_COUNT`].
@@ -1018,8 +1428,24 @@ fn pin_count(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<
     Ok(n)
 }
 
-fn count_view(n: u32) -> Value {
-    json!({"count": n, "min": MIN_COUNT, "max": MAX_COUNT})
+/// The count's answer, with the picture the chat's next round starts from (or null).
+fn count_view(n: u32, pick: Option<(String, u32)>) -> Value {
+    json!({
+        "count": n,
+        "min": MIN_COUNT,
+        "max": MAX_COUNT,
+        "reference": pick.map(|(g, i)| json!({"galleryId": g, "index": i})),
+    })
+}
+
+/// The picture picked for the chat's next round, if any.
+fn pick_of(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option<(String, u32)>> {
+    tx.query_row(
+        "SELECT gallery_id, idx FROM picture_picks WHERE chat_id = ?1",
+        [chat_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 fn chat_arg(args: &Value) -> Result<String, helm_ipc::ApiError> {
@@ -1042,16 +1468,16 @@ fn chat_known(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
 fn picture_count_get(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
     let chat_id = chat_arg(&args)?;
     let db = ctx.services.need::<helm_core::db::Database>()?;
-    let n = db
+    let (n, pick) = db
         .snapshot(|tx| {
             if !chat_known(tx, &chat_id)? {
                 return Ok(None);
             }
-            count_of(tx, &chat_id).map(Some)
+            Ok(Some((count_of(tx, &chat_id)?, pick_of(tx, &chat_id)?)))
         })
         .map_err(crate::ops::sql)?
         .ok_or_else(crate::ops::not_found)?;
-    Ok(count_view(n))
+    Ok(count_view(n, pick))
 }
 
 /// `picture_count_set {chatId, count}` -> `{count, min, max}`: how many pictures each of the
@@ -1068,10 +1494,10 @@ fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_i
             ))
         })? as u32;
     let db = ctx.services.need::<helm_core::db::Database>()?;
-    let known = db
+    let pick = db
         .write(|tx| {
             if !chat_known(tx, &chat_id)? {
-                return Ok(false);
+                return Ok(None);
             }
             tx.execute(
                 "INSERT INTO picture_counts(chat_id, count, updated_at) VALUES (?1, ?2, ?3)
@@ -1079,13 +1505,142 @@ fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_i
                      updated_at = excluded.updated_at",
                 params![chat_id, n, helm_core::now_ms()],
             )?;
-            Ok::<_, rusqlite::Error>(true)
+            Ok::<_, rusqlite::Error>(Some(pick_of(tx, &chat_id)?))
         })
-        .map_err(crate::ops::sql)?;
-    if !known {
-        return Err(crate::ops::not_found());
+        .map_err(crate::ops::sql)?
+        .ok_or_else(crate::ops::not_found)?;
+    Ok(count_view(n, pick))
+}
+
+/// The `galleryId` and `index` of a picture op: the round must be one of the chat's, and the
+/// picture made and still on disk. The inner `Err` is the op's refusal.
+fn picture_arg(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    args: &Value,
+) -> rusqlite::Result<Result<(String, u32), helm_ipc::ApiError>> {
+    let Some(gallery) = args
+        .get("galleryId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Err(helm_ipc::ApiError::bad_args("galleryId is required.")));
+    };
+    let Some(index) = args
+        .get("index")
+        .and_then(Value::as_u64)
+        .and_then(|i| u32::try_from(i).ok())
+    else {
+        return Ok(Err(helm_ipc::ApiError::bad_args(
+            "index is a picture's place in its round, from 0.",
+        )));
+    };
+    let Some(round) = round_of(tx, chat_id, gallery)? else {
+        return Ok(Err(helm_ipc::ApiError::new(
+            "not_found",
+            "That round of pictures is not in this chat.",
+        )));
+    };
+    if round.picture(index).is_none() {
+        return Ok(Err(helm_ipc::ApiError::new(
+            "not_found",
+            "That picture is not in this round, or its file is gone.",
+        )));
     }
-    Ok(count_view(n))
+    Ok(Ok((gallery.to_owned(), index)))
+}
+
+/// `picture_pick_reference {chatId, galleryId, index}` -> `{chatId, galleryId, index}`: "Edit
+/// this". The chat's next round starts from that picture and works the message's change into its
+/// prompt; one round uses the pick, and picking again replaces it. `index` null clears it (the
+/// answer's fields are then null).
+fn picture_pick_reference(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
+    let chat_id = chat_arg(&args)?;
+    let clear = args.get("index").is_none_or(Value::is_null);
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let picked = db
+        .write(|tx| {
+            if !chat_known(tx, &chat_id)? {
+                return Ok(Err(crate::ops::not_found()));
+            }
+            if clear {
+                tx.execute("DELETE FROM picture_picks WHERE chat_id = ?1", [&chat_id])?;
+                return Ok(Ok(None));
+            }
+            let (gallery, index) = match picture_arg(tx, &chat_id, &args)? {
+                Ok(p) => p,
+                Err(e) => return Ok(Err(e)),
+            };
+            tx.execute(
+                "INSERT INTO picture_picks(chat_id, gallery_id, idx, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(chat_id) DO UPDATE SET gallery_id = excluded.gallery_id,
+                     idx = excluded.idx, updated_at = excluded.updated_at",
+                params![chat_id, gallery, index, helm_core::now_ms()],
+            )?;
+            Ok::<_, rusqlite::Error>(Ok(Some((gallery, index))))
+        })
+        .map_err(crate::ops::sql)??;
+    let (gallery, index) = picked.unzip();
+    Ok(json!({"chatId": chat_id, "galleryId": gallery, "index": index}))
+}
+
+/// `picture_variations {chatId, galleryId, index}` -> `{submissionId}`: "More like this". A new
+/// round starts now, shown as the person's message "More like this": that picture's prompt with
+/// new seeds, starting lightly from the picture when the image model can start from one. It is
+/// sent like any message of the chat, so it waits behind a round still being made.
+fn picture_variations(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
+    let chat_id = chat_arg(&args)?;
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let sid = uuid::Uuid::new_v4().to_string();
+    db.write(|tx| {
+        if !chat_known(tx, &chat_id)? {
+            return Ok(Err(crate::ops::not_found()));
+        }
+        if !is_picture_chat(tx, &chat_id)? {
+            return Ok(Err(helm_ipc::ApiError::bad_args(
+                "This chat does not make pictures, so it cannot make more like one.",
+            )));
+        }
+        let (gallery, index) = match picture_arg(tx, &chat_id, &args)? {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        tx.execute(
+            "INSERT INTO picture_variations(submission_id, chat_id, gallery_id, idx)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![sid, chat_id, gallery, index],
+        )?;
+        Ok::<_, rusqlite::Error>(Ok(()))
+    })
+    .map_err(crate::ops::sql)??;
+    let send = ChatSendArgs {
+        chat_id: chat_id.clone(),
+        submission_id: sid.clone(),
+        text: VARIATION_TEXT.to_owned(),
+        action: SendAction::Default,
+        draft_revision: 0,
+        origin: Some(SendOrigin::Action),
+        attachments: None,
+        context: None,
+        page_title: None,
+        page_overview: None,
+        kind: None,
+    };
+    let sent = crate::ops::runtime(ctx).and_then(|rt| {
+        let builder = ctx.services.get::<crate::seams::SendContext>();
+        crate::submit::chat_send(&rt, send, builder.as_deref())
+    });
+    if let Err(e) = sent {
+        let _ = db.write(|tx| {
+            tx.execute(
+                "DELETE FROM picture_variations WHERE submission_id = ?1",
+                [&sid],
+            )
+        });
+        return Err(e);
+    }
+    Ok(json!({"submissionId": sid}))
 }
 
 /// What the chat says when the person stopped its picture.
@@ -1356,9 +1911,11 @@ mod tests {
                             seeds: vec![7, 8],
                             width: 1024,
                             height: 1024,
+                            started: false,
                         },
                         &[Some("C:/pics/fox.png".into()), None],
                         PictureRoundState::Stopped,
+                        None,
                     )}),
                 ),
                 ("u:2", "user", "now a blue one", json!({})),

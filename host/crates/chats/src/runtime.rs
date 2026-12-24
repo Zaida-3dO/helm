@@ -277,6 +277,13 @@ pub trait Spawner: Send + Sync {
         Err("the translate helper is not available".into())
     }
 
+    /// Run the titles helper's picture job: turn a picture chat's follow-up and the last round's
+    /// prompt into the full new prompt, and say whether it changes that picture
+    /// ([`crate::pictures`]). Answers the helper's JSON line; ended early once `cancel` is set.
+    fn run_picture_prompt(&self, _job: &Value, _cancel: &AtomicBool) -> Result<Value, String> {
+        Err("the picture prompt helper is not available".into())
+    }
+
     /// The app is quitting: end any gatekeeper helper still running, so none outlives it.
     fn close_helpers(&self) {}
 
@@ -689,6 +696,18 @@ impl Spawner for ProcessSpawner {
             return Err("Helm is quitting".into());
         }
         self.run_helper_job("translate", job, TRANSLATE_TIMEOUT, Some(&self.closing))
+    }
+
+    fn run_picture_prompt(&self, job: &Value, cancel: &AtomicBool) -> Result<Value, String> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("Helm is quitting".into());
+        }
+        let out =
+            self.run_helper_job("titles", job, crate::pictures::MERGE_TIMEOUT, Some(cancel))?;
+        match out.get("error").and_then(Value::as_str) {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(out),
+        }
     }
 
     fn run_summarize(&self, job: &Value) -> Result<String, String> {

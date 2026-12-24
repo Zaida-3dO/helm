@@ -11,9 +11,10 @@
 //! 4. ComfyUI does not answer at its address: start it when a program is set
 //!    ([`crate::managed`]), else say how to start it;
 //! 5. not enough graphics memory free to ComfyUI: say so with the figures, posting nothing;
-//! 6. tell the chat the round's plan (its seeds, so the gallery can show a place for each), then
-//!    post one job per picture, each with its own seed; a graph ComfyUI refuses comes back with its
-//!    node errors;
+//! 6. a round that starts from a picture, with a model that has an edit workflow, puts that
+//!    picture in ComfyUI's input folder; tell the chat the round's plan (its seeds, so the gallery
+//!    can show a place for each), then post one job per picture, each with its own seed; a graph
+//!    ComfyUI refuses comes back with its node errors;
 //! 7. wait for each job in turn, within a deadline per picture, stopping the rest if one fails,
 //!    the deadline passes or the person presses Stop; after a Stop, a job ComfyUI still runs 10 s
 //!    later (it ignores an interrupt while it loads a model) is ended by closing the ComfyUI Helm
@@ -21,6 +22,14 @@
 //! 8. fetch each finished picture (PNG, JPEG or WebP only; the first a job saves),
 //! 9. save it in the output folder without overwriting anything, and hand it to the chat at once;
 //! 10. ask ComfyUI to unload its models, when the setting says so, whether the jobs worked or not.
+//!
+//! **Starting from a picture.** A round may start from a picture (one the person attached, one
+//! they picked, or the last round's for a follow-up that changes it). The built-in Ming-Image
+//! model has an edit workflow of its own, and any other model may name one: the picture is encoded
+//! into the starting latent and the denoise says how much of it is redrawn. A model with no edit
+//! workflow makes the round from the words alone, reusing the picture's seed for the first picture
+//! when there is one (so the same words come out close to it), and says so when the person had
+//! attached the picture.
 //!
 //! While the jobs run, ComfyUI's live preview frames (when its preview method is on) are read from
 //! its websocket and passed to the chat ([`crate::preview`]). The chat shows the pictures as a
@@ -30,6 +39,7 @@ use crate::comfy::{self, Comfy, NetError, Reply};
 use crate::settings::{self, Settings};
 use crate::workflow::{self, Fill};
 use crate::{ImageGen, Limits};
+pub use helm_chats::pictures::MAX_PROMPT;
 use helm_chats::pictures::{PictureAsk, PictureEvents, PicturePlan, MAX_COUNT, MIN_COUNT};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -38,8 +48,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// The longest prompt a workflow is given.
-pub const MAX_PROMPT: usize = 2_000;
 const MAX_TITLE: usize = 120;
 /// Every picture is this size; a later version may let the chat choose.
 pub const SIDE: u32 = 1_024;
@@ -158,8 +166,28 @@ struct Job<'a> {
     limits: Limits,
     /// The id ComfyUI's websocket knows this round by, so its preview frames reach only it.
     client_id: String,
+    /// The picture the jobs start from, for an edit workflow: put in ComfyUI's input folder
+    /// before the first job.
+    start: Option<StartPicture>,
     stop: &'a AtomicBool,
     events: &'a dyn PictureEvents,
+}
+
+/// A picture a round starts from, read and checked before anything is contacted.
+struct StartPicture {
+    bytes: Vec<u8>,
+    ext: &'static str,
+    denoise: f64,
+}
+
+impl StartPicture {
+    fn mime(&self) -> &'static str {
+        match self.ext {
+            "jpg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => "image/png",
+        }
+    }
 }
 
 /// One saved picture.
@@ -196,12 +224,27 @@ impl Job<'_> {
         };
         self.check_memory(&stats)?;
         self.ready_folder()?;
+        // One round at a time holds the picture lock, so one name for the starting picture is
+        // enough; ComfyUI reads a replaced file afresh (its Load Image node hashes the file).
+        let image = match &self.start {
+            Some(p) => self
+                .comfy
+                .upload_image(&format!("start.{}", p.ext), p.mime(), &p.bytes)
+                .map_err(|e| match e {
+                    NetError::Unreachable(_) => fail(unreachable_msg(&self.base_url)),
+                    NetError::Other(m) => fail(format!(
+                        "ComfyUI could not take the picture to start from: {m}."
+                    )),
+                })?,
+            None => String::new(),
+        };
         self.events.planned(&PicturePlan {
             title: self.title.clone(),
             prompt: self.prompt.clone(),
             seeds: self.seeds.clone(),
             width: self.width,
             height: self.height,
+            started: self.start.is_some(),
         });
         let posted = Mutex::new(Vec::new());
         let done = AtomicBool::new(false);
@@ -213,7 +256,7 @@ impl Job<'_> {
                 let (posted, done) = (&posted, &done);
                 scope.spawn(move || crate::preview::read(socket, posted, done, events));
             }
-            let out = self.post_and_collect(&posted);
+            let out = self.post_and_collect(&posted, &image);
             done.store(true, Ordering::SeqCst);
             out
         });
@@ -261,10 +304,14 @@ impl Job<'_> {
 
     /// Post a job per seed, then take each in turn: wait, fetch, save and hand it to the chat. A
     /// failure stops the jobs not yet done.
-    fn post_and_collect(&self, posted: &Mutex<Vec<String>>) -> Result<Vec<Saved>, Failure> {
+    fn post_and_collect(
+        &self,
+        posted: &Mutex<Vec<String>>,
+        image: &str,
+    ) -> Result<Vec<Saved>, Failure> {
         let list = || posted.lock().unwrap_or_else(|p| p.into_inner());
         for seed in &self.seeds {
-            match self.post_one(*seed) {
+            match self.post_one(*seed, image) {
                 Ok(id) => list().push(id),
                 Err(f) => {
                     let ids = list().clone();
@@ -321,7 +368,7 @@ impl Job<'_> {
         }
     }
 
-    fn post_one(&self, seed: u64) -> Result<String, Failure> {
+    fn post_one(&self, seed: u64, image: &str) -> Result<String, Failure> {
         let prefix = format!("helm/{}", self.slug);
         let graph = workflow::fill(
             &self.graph,
@@ -333,6 +380,8 @@ impl Job<'_> {
                 seed,
                 steps: self.steps,
                 prefix: &prefix,
+                image,
+                denoise: self.start.as_ref().map_or(1.0, |p| p.denoise),
             },
         );
         let id = uuid::Uuid::new_v4().to_string();
@@ -554,10 +603,23 @@ impl ImageGen {
         if prompt.chars().any(helm_core::hidden::is_hidden_char) {
             return Err("That message holds invisible or direction-changing characters, which a picture prompt may not. Send it again without them.".to_owned());
         }
-        let graph = if model.workflow.is_empty() {
-            workflow::builtin()
-        } else {
-            workflow::read_file(&model.workflow)?
+        // A round that starts from a picture uses the model's edit workflow when it has one.
+        let edit_graph = match ask.start {
+            None => None,
+            Some(_) if model.workflow.is_empty() => Some(workflow::builtin_edit()),
+            Some(_) if !model.edit_workflow.is_empty() => {
+                Some(workflow::read_edit_file(&model.edit_workflow)?)
+            }
+            Some(_) => None,
+        };
+        let start = match (ask.start, &edit_graph) {
+            (Some(p), Some(_)) => Some(read_start(p.file, p.denoise)?),
+            _ => None,
+        };
+        let graph = match edit_graph {
+            Some(g) => g,
+            None if model.workflow.is_empty() => workflow::builtin(),
+            None => workflow::read_file(&model.workflow)?,
         };
         let seeded = workflow::mentions(&graph, "seed");
         // A workflow that takes no seed makes the same picture every time: one is enough.
@@ -567,6 +629,13 @@ impl ImageGen {
             1
         };
         let mut seeds: Vec<u64> = Vec::with_capacity(count as usize);
+        // No edit workflow: the picture's own seed makes the first picture, so the same words
+        // come out close to it.
+        if start.is_none() {
+            if let Some(seed) = ask.start.and_then(|p| p.seed) {
+                seeds.push(seed & MAX_SEED);
+            }
+        }
         while seeds.len() < count as usize {
             let seed = random_seed();
             if !seeds.contains(&seed) {
@@ -604,6 +673,7 @@ impl ImageGen {
             any_local: card.any_local,
             limits: self.limits,
             client_id: format!("helm-{}", uuid::Uuid::new_v4().simple()),
+            start,
             stop,
             events,
         };
@@ -618,13 +688,20 @@ impl ImageGen {
                 f.msg
             }
         })?;
+        let mut notes = Vec::new();
+        if !seeded {
+            notes.push("This workflow has no {{seed}} placeholder, so it makes one picture per message: more would all look the same.".to_owned());
+        }
+        if job.start.is_none() && ask.start.is_some_and(|p| p.attached) {
+            notes.push(format!(
+                "{} cannot start from a picture (it has no edit workflow), so these were made from the words alone.",
+                model.name
+            ));
+        }
         Ok(Made {
             title,
             pictures: saved.into_iter().map(|p| p.path).collect(),
-            note: (!seeded).then(|| {
-                "This workflow has no {{seed}} placeholder, so it makes one picture per message: more would all look the same."
-                    .to_owned()
-            }),
+            note: (!notes.is_empty()).then(|| notes.join(" ")),
         })
     }
 
@@ -679,6 +756,32 @@ impl ImageGen {
             std::thread::sleep(WAIT_STEP);
         }
     }
+}
+
+/// The picture a round starts from, read and checked: a PNG, JPEG or WebP of at most
+/// [`comfy::MAX_PICTURE`], with the denoise kept within 0 to 1.
+fn read_start(file: &Path, denoise: f64) -> Result<StartPicture, String> {
+    let fail = |why: String| format!("The picture to start from cannot be used: {why}");
+    let meta = std::fs::metadata(file).map_err(|e| fail(format!("{e}.")))?;
+    if !meta.is_file() || meta.len() > comfy::MAX_PICTURE {
+        return Err(fail(format!(
+            "it is not a picture file of at most {} MB.",
+            comfy::MAX_PICTURE / 1_048_576
+        )));
+    }
+    let bytes = std::fs::read(file).map_err(|e| fail(format!("{e}.")))?;
+    let ext = picture_kind(&bytes)
+        .ok_or_else(|| fail("it is not a PNG, JPEG or WebP picture.".to_owned()))?;
+    let denoise = if denoise.is_finite() {
+        denoise.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Ok(StartPicture {
+        bytes,
+        ext,
+        denoise,
+    })
 }
 
 /// Whether ComfyUI answers at its address within `reach`.

@@ -22,6 +22,7 @@
 //! | `chat_attachments` | images attached to a chat, then to the submission that sent them ([`crate::attachments`]) |
 //! | `shown_galleries`, `shown_images`, `option_boards` | pictures an agent showed in the chat and the option boards it offered, with the user's answers ([`crate::shown_images`]) |
 //! | `picture_counts` | per picture chat: how many pictures each message makes ([`crate::pictures`]) |
+//! | `picture_picks`, `picture_variations` | the picture a picture chat's next round starts from, and "More like this" rounds not yet started ([`crate::pictures`]) |
 //! | `fork_carry` | a message fork's carried history, sent once with its first prompt ([`crate::fork`]) |
 //! | `chat_file_cleanup` | files a hard delete left behind, removed after commit and retried at startup ([`crate::delete`]) |
 //! | `submission_context` | the panel-context block a composer send carried |

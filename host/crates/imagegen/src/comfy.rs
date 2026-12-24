@@ -154,6 +154,66 @@ impl Comfy {
             .map_err(|e| NetError::Other(format!("the picture {filename} could not be read: {e}")))
     }
 
+    /// Put a picture in ComfyUI's input folder (`/upload/image`, in its `helm` subfolder, as
+    /// `name`, replacing one of that name) for a workflow's Load Image node. Answers the name the
+    /// node takes: the subfolder and file name ComfyUI stored it under.
+    pub fn upload_image(&self, name: &str, mime: &str, bytes: &[u8]) -> Result<String, NetError> {
+        self.check_on()?;
+        let boundary = format!("helm-{}", uuid::Uuid::new_v4().simple());
+        let mut body = Vec::with_capacity(bytes.len() + 512);
+        for (field, value) in [
+            ("type", "input"),
+            ("subfolder", "helm"),
+            ("overwrite", "true"),
+        ] {
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+                )
+                .as_bytes(),
+            );
+        }
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let res = self
+            .agent
+            .post(format!("{}/upload/image", self.base))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .config()
+            .timeout_global(Some(FETCH))
+            .build()
+            .send(&body[..])
+            .map_err(map_err)?;
+        let reply = Self::json_reply(res)?;
+        if !reply.ok() {
+            return Err(NetError::Other(format!(
+                "ComfyUI answered {} when given the picture",
+                reply.status
+            )));
+        }
+        let stored = reply.body["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| {
+                NetError::Other("ComfyUI did not say where it put the picture".into())
+            })?;
+        Ok(
+            match reply.body["subfolder"].as_str().filter(|s| !s.is_empty()) {
+                Some(sub) => format!("{sub}/{stored}"),
+                None => stored.to_owned(),
+            },
+        )
+    }
+
     /// Stop a job that is running and drop the ones still waiting. Best effort.
     pub fn cancel(&self, ids: &[String]) {
         if ids.is_empty() {
