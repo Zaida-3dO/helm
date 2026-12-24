@@ -245,6 +245,10 @@ struct StopState {
     /// The turn never began, so the worker is closed rather than asked to abort: a worker that
     /// never got going cannot be trusted to say it has stopped.
     close_worker: bool,
+    /// A model or effort switch made this stop to carry the turn on at its step, and nothing else
+    /// asked for it since. A Stop, an archive or a quit joining it turns this off: the turn then
+    /// ends there, and the switch waits for the next send.
+    switch: bool,
 }
 
 /// A change a running turn takes at its next step by being stopped there and carried on, because
@@ -3404,8 +3408,7 @@ impl Actor {
                     );
                     self.switch_restart = self.turn_opened_by.clone();
                     self.provider_switch_pending = true;
-                    let (tx, _rx) = oneshot::channel();
-                    self.stop(tx, true);
+                    self.stop_for_switch();
                 }
             } else {
                 self.relaunch_worker();
@@ -3491,8 +3494,20 @@ impl Actor {
             }
         };
         self.context_row(ContextKind::Notice, &text);
+        self.stop_for_switch();
+    }
+
+    /// The stop a switch makes to carry the turn on. It is marked as the switch's own only when it
+    /// starts a stop: one joining a stop already under way belongs to whoever asked first.
+    fn stop_for_switch(&mut self) {
+        let joins = self.stopping.is_some();
         let (tx, _rx) = oneshot::channel();
         self.stop(tx, true);
+        if !joins {
+            if let Some(s) = self.stopping.as_mut() {
+                s.switch = true;
+            }
+        }
     }
 
     /// Open the turn that continues one a switch stopped at its step: one note from Helm, asking
@@ -4047,6 +4062,8 @@ impl Actor {
         if let Some(s) = self.stopping.as_mut() {
             s.replies.push(reply);
             s.resend &= resend;
+            // Someone else wants the turn to end too: it is no longer only the switch's stop.
+            s.switch = false;
             return;
         }
         // The opening message went to the worker and nothing shows Claude Code read it: the
@@ -4058,6 +4075,7 @@ impl Actor {
             replies: vec![reply],
             resend,
             close_worker: never_began,
+            switch: false,
         });
         self.stop_close_sent = false;
         self.set_status(ChatStatus::Stopping, None);
@@ -5583,12 +5601,21 @@ impl Actor {
                 // The stop's answer is how the turn ended; what Claude had not read is sent
                 // again right after, which may open the next turn at once.
                 let final_status = self.status();
+                // The turn moves to the new model only when the switch alone stopped it: an
+                // archive, a quit or a Stop that joined its stop ends the turn here, and the
+                // switch takes effect at the next send (`provider_switch_pending` stays).
+                let quitting = self
+                    .sh
+                    .shutting_down
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                let carries = stop.switch && !self.archived && !self.retiring && !quitting;
+                let cut = outcome == "stopped" || outcome == "interrupted";
                 // A provider switch stopped a quiet turn to restart it: its opening message
                 // goes out first, on the new worker the dispatch below starts. If the turn
                 // actually finished before the stop landed, its answer stands and nothing is
                 // sent again — the worker relaunches at this quiet point instead.
-                if let Some(sid) = self.switch_restart.take() {
-                    if outcome == "stopped" || outcome == "interrupted" {
+                if let Some(sid) = self.switch_restart.take().filter(|_| carries) {
+                    if cut {
                         self.write(|t| {
                             t.execute(
                                 "UPDATE submissions SET state = 'saved', mode = 'prompt' WHERE id = ?1",
@@ -5605,8 +5632,8 @@ impl Actor {
                 // stands, and a new provider's worker starts at this quiet point instead. A
                 // stop of the user's own while a switch waited ends the wait the same way.
                 self.switch_at_step = None;
-                if let Some(kind) = self.switch_continue.take() {
-                    if outcome == "stopped" || outcome == "interrupted" {
+                if let Some(kind) = self.switch_continue.take().filter(|_| carries) {
+                    if cut {
                         self.carry_on(kind);
                     } else if kind == StepSwitch::Provider {
                         self.relaunch_on_idle = true;

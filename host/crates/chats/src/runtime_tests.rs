@@ -10222,6 +10222,61 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
         "the note is Helm's, not the user's"
     );
 
+    // The same switch, but the chat is archived (or stopped) after the switch's abort went out
+    // and before the turn settled: the turn ends there. No note carries it on, no model is made
+    // ready and no worker starts for it.
+    for action in ["chat_archive", "chat_stop"] {
+        let xc = h.create().await;
+        h.send(&xc, "build it", "default").await;
+        let mut xw = h.worker().await;
+        xw.ready().await;
+        let p = xw.expect("prompt").await;
+        ack(&xw, &p).await;
+        xw.emit(json!({"type": "agent_start"})).await;
+        xw.emit(tool_start("tx1")).await;
+        h.until("the actor has the tool in hand", |h| {
+            tool_held(h, &xc, "tx1")
+        })
+        .await;
+        h.call(
+            "chat_set_model",
+            json!({"chatId": &xc, "model": "local/ollama/qwen3:8b"}),
+        )
+        .await
+        .unwrap();
+        xw.emit(tool_end("tx1")).await;
+        let abort = xw.expect("abort").await;
+        let api = h.api.clone();
+        let c2 = xc.clone();
+        let joined =
+            tokio::spawn(async move { api.call(&main(), action, json!({"chatId": c2})).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        xw.respond(
+            &abort,
+            json!({"state": "stopping", "cancelledSubmissionIds": []}),
+        )
+        .await;
+        xw.emit(json!({"type": "agent_settled", "outcome": "stopped"}))
+            .await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), joined).await;
+        loop {
+            match xw.no_command_for(Duration::from_millis(500)).await {
+                Some(c) => assert_ne!(c["type"], "prompt", "{action}: nothing carries the turn on"),
+                None => break,
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), h.workers.recv())
+                .await
+                .is_err(),
+            "{action}: no worker starts for the carry-on"
+        );
+        assert!(
+            !local.turns.lock().unwrap().iter().any(|t| t.chat_id == xc),
+            "{action}: the local model is not made ready for it"
+        );
+    }
+
     // A turn that has replied and run a tool, nothing in flight now: carried on at once.
     let bc = h.create().await;
     let (opener, _) = h.send(&bc, "ship it", "default").await;
