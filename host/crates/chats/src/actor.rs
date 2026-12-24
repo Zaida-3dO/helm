@@ -412,6 +412,12 @@ struct Actor {
     prepared: Option<String>,
     /// The server and model name the running worker was launched for; `None` for a Claude chat.
     launched_local: Option<(String, String)>,
+    /// The chat's own model id (`local/<server>/<model>`) the running worker was launched for,
+    /// before preparation renamed it; `None` for a Claude chat.
+    launched_as: Option<String>,
+    /// This worker's chat was told that pictures earlier in its conversation may make its model
+    /// fail (see [`Self::warn_pictures_in_history`]); once per launch is enough.
+    pictures_warned: bool,
     /// The prompt carrying a message fork's saved history, until the worker answers it.
     carry_in_flight: Option<String>,
     /// The live state the maintenance tick last published (the `chat_activity.state` mirror);
@@ -587,6 +593,8 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         opening: None,
         prepared: None,
         launched_local: None,
+        launched_as: None,
+        pictures_warned: false,
         carry_in_flight: None,
         state: None,
         warmed: false,
@@ -1476,6 +1484,8 @@ impl Actor {
         self.launched_local = local
             .as_ref()
             .map(|l| (l.server_id.clone(), l.model.clone()));
+        self.launched_as = local_of(&chat).map(|(server, model)| crate::local::id(&server, &model));
+        self.pictures_warned = false;
         // The launch lists web search on this answer, and the actor remembers it: a send that
         // finds the setting has since changed restarts the worker (above) so the tool list
         // follows the user's settings without making them wait for the next chat.
@@ -1538,6 +1548,7 @@ impl Actor {
         self.ready = false;
         self.deferred.clear();
         self.launched_local = None;
+        self.launched_as = None;
         {
             let mut live = self.live.lock().unwrap();
             live.has_worker = false;
@@ -1675,6 +1686,7 @@ impl Actor {
         self.ready = false;
         self.deferred.clear();
         self.launched_local = None;
+        self.launched_as = None;
         {
             let mut live = self.live.lock().unwrap();
             live.has_worker = false;
@@ -3160,6 +3172,7 @@ impl Actor {
             })
             .ok()
             .flatten();
+        self.warn_pictures_in_history(sid);
         // Attached images go as stream-json image blocks with the prompt, unless the chat's
         // local model cannot look at pictures: a server with no vision rejects every request
         // that carries an image block, so the pictures are saved as files and the prompt says
@@ -3276,6 +3289,48 @@ impl Actor {
             .is_some_and(|(server, model)| local.sees_pictures(&server, &model) == Some(false))
     }
 
+    /// A resumed conversation sends its whole history with every request, pictures included, and
+    /// only a new message's pictures are turned into files for a model that cannot see. So a chat
+    /// whose earlier messages carried pictures, now on such a model, may be refused on every
+    /// request: it is told so once per launch, with the ways out.
+    fn warn_pictures_in_history(&mut self, sid: &str) {
+        if self.pictures_warned
+            || self.native_session.is_none()
+            || !self.local_model_cannot_view_pictures()
+        {
+            return;
+        }
+        let chat = self.chat_id.clone();
+        let earlier: bool = self
+            .sh
+            .db
+            .snapshot(|t| {
+                t.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_attachments a
+                     JOIN submissions s ON s.id = a.submission_id
+                     WHERE a.chat_id = ?1 AND a.submission_id <> ?2
+                       AND s.state IN ('delivered', 'complete'))",
+                    rusqlite::params![chat, sid],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap_or(false);
+        if !earlier {
+            return;
+        }
+        self.pictures_warned = true;
+        let model = self
+            .chat()
+            .and_then(|c| local_of(&c))
+            .map_or_else(|| "This model".to_owned(), |(_, m)| m);
+        self.context_row(
+            ContextKind::Notice,
+            &format!(
+                "Earlier messages in this chat hold pictures, and {model} cannot look at pictures, so its server may refuse every request while they are in the conversation. If it does, roll this chat over (the new chat carries a summary, not the pictures) or switch back to a model that can see."
+            ),
+        );
+    }
+
     /// The note for a message whose pictures the model cannot see: each saved as a readable
     /// file, the note naming the files. `None` when the submission carried no pictures.
     fn cannot_view_note(&self, sid: &str) -> Option<String> {
@@ -3359,13 +3414,30 @@ impl Actor {
         });
     }
 
-    fn apply_model(&mut self, model: Option<String>, effort: Option<String>) {
+    fn apply_model(&mut self, mut model: Option<String>, effort: Option<String>) {
         if model.is_some() {
             // The model changed: anything made ready for the old one does not carry over.
             self.prepared = None;
         }
         if self.link.is_none() {
             return; // the next launch carries it
+        }
+        if model.is_some()
+            && model == self.launched_as
+            && (self.switch_at_step == Some(StepSwitch::Provider) || self.provider_switch_pending)
+            && self.switch_continue.is_none()
+            && self.switch_restart.is_none()
+        {
+            // Back to the local model the worker runs, before a switch away from it took effect:
+            // no switch is needed any more, and what it held goes to the running turn. Only a new
+            // effort, if one came with it, is left to tell the worker.
+            if self.switch_at_step == Some(StepSwitch::Provider) {
+                self.switch_at_step = None;
+            }
+            self.provider_switch_pending = false;
+            self.relaunch_on_idle = false;
+            self.release_held_for_switch();
+            model = None;
         }
         if model.is_some()
             && (self.launched_local.is_some()
@@ -3444,8 +3516,22 @@ impl Actor {
                 && self.switch_continue.is_none()
                 && self.switch_restart.is_none()
             {
-                self.switch_at_step = Some(StepSwitch::Effort);
-                self.switch_if_safe();
+                if self.turn_quiet()
+                    && !self.turn_acted
+                    && self.turn_opened_by.is_some()
+                    && !self.agents_running()
+                {
+                    // Nothing has happened in the turn yet: it waits in the model server's queue
+                    // with its request already sent. Stopping it would only send it to the back
+                    // of that queue, so the new effort lands at the next turn instead.
+                    self.context_row(
+                        ContextKind::Notice,
+                        "The effort was changed: it applies from the next turn, since this one is already waiting at the model server.",
+                    );
+                } else {
+                    self.switch_at_step = Some(StepSwitch::Effort);
+                    self.switch_if_safe();
+                }
             }
         }
     }

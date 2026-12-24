@@ -10329,11 +10329,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
         xw.emit(json!({"type": "agent_settled", "outcome": "stopped"}))
             .await;
         let _ = tokio::time::timeout(Duration::from_secs(5), joined).await;
-        loop {
-            match xw.no_command_for(Duration::from_millis(500)).await {
-                Some(c) => assert_ne!(c["type"], "prompt", "{action}: nothing carries the turn on"),
-                None => break,
-            }
+        while let Some(c) = xw.no_command_for(Duration::from_millis(500)).await {
+            assert_ne!(c["type"], "prompt", "{action}: nothing carries the turn on");
         }
         assert!(
             tokio::time::timeout(Duration::from_millis(500), h.workers.recv())
@@ -10435,6 +10432,80 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
             .as_str()
             .is_some_and(|t| t.starts_with("[Effort changed]")),
         "the same worker carries the turn on: {note}"
+    );
+
+    // A local chat's new effort while the turn has done nothing yet (it waits at its server):
+    // the turn is not stopped and sent to the back of the queue; the effort lands next turn.
+    let qc = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": &qc, "model": "local/ollama/qwen3:8b"}),
+    )
+    .await
+    .unwrap();
+    h.send(&qc, "wait your turn", "default").await;
+    let mut qw = h.worker().await;
+    qw.ready().await;
+    let p = qw.expect("prompt").await;
+    ack(&qw, &p).await;
+    qw.emit(json!({"type": "agent_start"})).await;
+    h.until("running", |h| h.status(&qc) == "running").await;
+    h.call("chat_set_model", json!({"chatId": &qc, "effort": "max"}))
+        .await
+        .unwrap();
+    let st = qw.expect("set_thinking_level").await;
+    qw.respond(&st, json!({"effort": "max", "applies": "next_turn"}))
+        .await;
+    assert!(
+        qw.no_command_for(Duration::from_millis(300))
+            .await
+            .is_none(),
+        "a turn waiting at its server is not stopped for an effort change"
+    );
+    assert!(
+        texts(&h, &qc)
+            .iter()
+            .any(|t| t.contains("it applies from the next turn")),
+        "the transcript says when it lands"
+    );
+
+    // Local model A, a call running, switched to Claude and back to A before the call ends:
+    // nothing is left to switch, so the turn is not stopped and no new worker starts.
+    let ac = h.create().await;
+    h.call(
+        "chat_set_model",
+        json!({"chatId": &ac, "model": "local/ollama/qwen3:8b"}),
+    )
+    .await
+    .unwrap();
+    h.send(&ac, "build it", "default").await;
+    let mut aw = h.worker().await;
+    aw.ready().await;
+    let p = aw.expect("prompt").await;
+    ack(&aw, &p).await;
+    aw.emit(json!({"type": "agent_start"})).await;
+    aw.emit(tool_start("ta1")).await;
+    h.until("the actor has the tool in hand", |h| {
+        tool_held(h, &ac, "ta1")
+    })
+    .await;
+    for model in ["opus", "local/ollama/qwen3:8b"] {
+        h.call("chat_set_model", json!({"chatId": &ac, "model": model}))
+            .await
+            .unwrap();
+    }
+    aw.emit(tool_end("ta1")).await;
+    while let Some(c) = aw.no_command_for(Duration::from_millis(500)).await {
+        assert!(
+            !matches!(c["type"].as_str(), Some("abort" | "shutdown")),
+            "back on the worker's own model: the turn goes on ({c})"
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), h.workers.recv())
+            .await
+            .is_err(),
+        "no worker starts for the same model"
     );
 }
 
