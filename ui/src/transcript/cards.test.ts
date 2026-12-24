@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundTiles, sentRef } from './cards.ts';
+import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
@@ -162,8 +162,14 @@ test('a picture round draws one tile per planned picture: landed, being made, or
   assert.deepEqual(states(round(0, 'making'), 0), ['waiting', 'waiting', 'waiting', 'waiting']);
   assert.deepEqual(states(round(1, 'making'), 1), ['ready', 'waiting', 'waiting', 'waiting']);
   assert.deepEqual(states(round(4, 'done'), 4), ['ready', 'ready', 'ready', 'ready']);
-  // A stopped or failed round leaves no spinner behind.
-  assert.deepEqual(states(round(2, 'stopped'), 2), ['ready', 'ready', 'missing', 'missing']);
+  // A stopped or failed round leaves no spinner behind, and no empty boxes: only the pictures made are drawn.
+  assert.deepEqual(states(round(2, 'stopped'), 2), ['ready', 'ready']);
+  assert.deepEqual(states(round(0, 'failed'), 0), []);
+  // What a screen reader hears while it is made, and the note under a round that ended short.
+  const said = (r: PictureRound, n: number) => roundProgress(r, roundTiles(r, { images: Array.from({ length: n }, (_, i) => stored(i)), count: 4 }));
+  assert.equal(said(round(2, 'making'), 2).live, '2 of 4 pictures ready');
+  assert.deepEqual([said(round(2, 'making'), 2).short, said(round(4, 'done'), 4).short, said(round(1, 'stopped'), 1).short], [null, null, '1 of 4 pictures made']);
+  assert.equal(said(round(1, 'stopped'), 1).live, '1 picture ready');
   // Hover text: the prompt, then the seed and size; no caption line is drawn from the stored caption.
   const tiles = roundTiles(round(1, 'making'), { images: [stored(0)], count: 4 });
   assert.equal(tiles[0]!.tip, 'a red fox\nSeed 11 · 1024×1024');

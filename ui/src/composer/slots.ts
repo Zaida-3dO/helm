@@ -30,9 +30,9 @@ export function gatherHiddenFor(ctx: Pick<AccessoryContext, 'picture' | 'remote'
   return ctx.picture === true || ctx.remote === true;
 }
 
-/** The count and the picked-picture chip belong to a picture chat that exists on this PC: not a draft, not another PC's chat. */
-export function pictureControlsShown(picture: boolean, remote: boolean, draft: boolean): boolean {
-  return picture && !remote && !draft;
+/** The count belongs to a picture chat on this PC, a new chat that has not started included (its first message uses it); another PC's chat has its own. */
+export function pictureControlsShown(picture: boolean, remote: boolean): boolean {
+  return picture && !remote;
 }
 
 export interface ComposerAccessory {

@@ -10,20 +10,24 @@ import { IconX } from '../ui/icons.tsx';
 import { toast } from '../ui/index.ts';
 import { pickReference, putPictureState, usePictureState, words } from './pictureState.ts';
 
-/** How many pictures each message makes: a number with a step each way. */
-export function PictureCount({ chatId }: { chatId: string }) {
+/**
+ * How many pictures each message makes: one pill with a step each way. A new chat that has not
+ * started passes `chatId` null and sets the count its first message will use.
+ */
+export function PictureCount({ chatId }: { chatId: string | null }) {
   const { api } = useShell();
   const ops = useMemo(() => pictureOps(api), [api]);
   const state = usePictureState(chatId);
   if (!state) return null;
+  const key = chatId ?? '';
   const set = (count: number) => {
     if (count === state.count) return;
-    putPictureState(chatId, { ...state, count });
+    putPictureState(key, { ...state, count });
     ops
       .setCount(chatId, count)
-      .then((s) => putPictureState(chatId, { ...state, ...s }))
+      .then((s) => putPictureState(key, { ...state, ...s }))
       .catch((e: unknown) => {
-        putPictureState(chatId, state);
+        putPictureState(key, state);
         toast.show({ kind: 'error', text: words(e) });
       });
   };

@@ -1361,6 +1361,11 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              count       INTEGER NOT NULL,
              updated_at  INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS picture_last_count (
+             slot        INTEGER PRIMARY KEY CHECK (slot = 1),
+             count       INTEGER NOT NULL,
+             updated_at  INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS picture_picks (
              chat_id     TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
              gallery_id  TEXT NOT NULL,
@@ -1392,7 +1397,8 @@ pub(crate) fn register(reg: &mut helm_ipc::OpRegistry) {
         );
 }
 
-/// The chat's count, else the last count used in any chat, else [`DEFAULT_COUNT`].
+/// The chat's count, else the last count used (in any chat, or set before a chat existed), else
+/// [`DEFAULT_COUNT`].
 fn count_of(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<u32> {
     let own: Option<i64> = tx
         .query_row(
@@ -1405,7 +1411,11 @@ fn count_of(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<u32> {
         Some(n) => Some(n),
         None => tx
             .query_row(
-                "SELECT count FROM picture_counts ORDER BY updated_at DESC, chat_id LIMIT 1",
+                "SELECT count FROM (
+                     SELECT count, updated_at, chat_id FROM picture_counts
+                     UNION ALL
+                     SELECT count, updated_at, '' FROM picture_last_count
+                 ) ORDER BY updated_at DESC, chat_id LIMIT 1",
                 [],
                 |r| r.get(0),
             )
@@ -1464,26 +1474,40 @@ fn chat_known(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// `picture_count_get {chatId}` -> `{count, min, max}`.
+/// The chat named in `chatId`, or `None` when the call names none: the count of a picture chat that
+/// is not started yet is the last count used.
+fn opt_chat_arg(args: &Value) -> Result<Option<String>, helm_ipc::ApiError> {
+    match args.get("chatId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => chat_arg(args).map(Some),
+    }
+}
+
+/// `picture_count_get {chatId?}` -> `{count, min, max, reference}`. Without a chatId: the last
+/// count used, for a picture chat that has not made its first round.
 fn picture_count_get(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
-    let chat_id = chat_arg(&args)?;
+    let chat_id = opt_chat_arg(&args)?;
     let db = ctx.services.need::<helm_core::db::Database>()?;
     let (n, pick) = db
         .snapshot(|tx| {
-            if !chat_known(tx, &chat_id)? {
+            let Some(chat_id) = chat_id.as_deref() else {
+                return Ok(Some((count_of(tx, "")?, None)));
+            };
+            if !chat_known(tx, chat_id)? {
                 return Ok(None);
             }
-            Ok(Some((count_of(tx, &chat_id)?, pick_of(tx, &chat_id)?)))
+            Ok(Some((count_of(tx, chat_id)?, pick_of(tx, chat_id)?)))
         })
         .map_err(crate::ops::sql)?
         .ok_or_else(crate::ops::not_found)?;
     Ok(count_view(n, pick))
 }
 
-/// `picture_count_set {chatId, count}` -> `{count, min, max}`: how many pictures each of the
-/// chat's messages makes from now on, and the count a new picture chat starts with.
+/// `picture_count_set {chatId?, count}` -> `{count, min, max, reference}`: how many pictures each of
+/// the chat's messages makes from now on, and the count a new picture chat starts with. Without a
+/// chatId it sets only the last count used, which the next new picture chat starts with.
 fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_ipc::ApiError> {
-    let chat_id = chat_arg(&args)?;
+    let chat_id = opt_chat_arg(&args)?;
     let n = args
         .get("count")
         .and_then(Value::as_u64)
@@ -1496,7 +1520,16 @@ fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_i
     let db = ctx.services.need::<helm_core::db::Database>()?;
     let pick = db
         .write(|tx| {
-            if !chat_known(tx, &chat_id)? {
+            let Some(chat_id) = chat_id.as_deref() else {
+                tx.execute(
+                    "INSERT INTO picture_last_count(slot, count, updated_at) VALUES (1, ?1, ?2)
+                     ON CONFLICT(slot) DO UPDATE SET count = excluded.count,
+                         updated_at = excluded.updated_at",
+                    params![n, helm_core::now_ms()],
+                )?;
+                return Ok::<_, rusqlite::Error>(Some(None));
+            };
+            if !chat_known(tx, chat_id)? {
                 return Ok(None);
             }
             tx.execute(
@@ -1505,7 +1538,7 @@ fn picture_count_set(ctx: &helm_ipc::OpCtx, args: Value) -> Result<Value, helm_i
                      updated_at = excluded.updated_at",
                 params![chat_id, n, helm_core::now_ms()],
             )?;
-            Ok::<_, rusqlite::Error>(Some(pick_of(tx, &chat_id)?))
+            Ok(Some(pick_of(tx, chat_id)?))
         })
         .map_err(crate::ops::sql)?
         .ok_or_else(crate::ops::not_found)?;

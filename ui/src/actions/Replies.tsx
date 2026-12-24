@@ -3,6 +3,7 @@
 import { useState, useSyncExternalStore } from 'react';
 import { useShell } from '../shell/context.ts';
 import { Button } from '../ui/index.ts';
+import { isPictureModelId } from '../state/localModel.ts';
 import type { ChatStore } from '../state/store.ts';
 import { quickReplies, type QuickReplyContext } from './quickReplies.ts';
 import { sendActionText } from './send.ts';
@@ -11,7 +12,7 @@ import './actions.css';
 function useReplyContext(store: ChatStore, chatId: string): QuickReplyContext | null {
   const view = useSyncExternalStore(store.subscribe, () => store.view(chatId));
   if (!view.chat) return null;
-  return { status: view.chat.status, rows: view.rows, interactionOpen: (view.thread?.interactions.length ?? 0) > 0 };
+  return { status: view.chat.status, rows: view.rows, interactionOpen: (view.thread?.interactions.length ?? 0) > 0, picture: isPictureModelId(view.chat.model) };
 }
 
 interface Props {

@@ -49,6 +49,8 @@ export interface RowContext {
   /** The chat runs on a local model now: its text before tool calls folds with the work (see
    * `layout`). Missing means a Claude chat. */
   localModel?: boolean;
+  /** A picture chat: its empty page asks what to make, not what to build. */
+  picture?: boolean;
   /** Transcript element toggles; a missing key is shown. */
   elements?: { tokens?: 'shown' | 'hidden'; turnTime?: 'shown' | 'hidden'; fileChanges?: 'shown' | 'hidden'; timeline?: 'shown' | 'hidden' };
   /** The chat runs on another device (its name): Allow requests wait there, not here. */

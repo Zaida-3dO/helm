@@ -12152,7 +12152,7 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     }
     assert_eq!(
         count(&h, &chat).await,
-        json!({"count": 4, "min": 1, "max": 6})
+        json!({"count": 4, "min": 1, "max": 6, "reference": null})
     );
     for bad in [json!(0), json!(7), json!("2")] {
         let e = h
@@ -12296,6 +12296,36 @@ async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
         .await
         .unwrap();
     assert_eq!(count(&h, &chat).await["count"], 2, "its own count stays");
+    // Before a chat exists the count is the last one used, read and set without a chat.
+    async fn last(h: &H) -> Value {
+        h.call("picture_count_get", json!({})).await.unwrap()
+    }
+    assert_eq!(last(&h).await["count"], 3);
+    assert_eq!(
+        h.call("picture_count_set", json!({"count": 5}))
+            .await
+            .unwrap(),
+        json!({"count": 5, "min": 1, "max": 6, "reference": null})
+    );
+    assert_eq!(last(&h).await["count"], 5);
+    assert_eq!(count(&h, &other).await["count"], 3, "a chat keeps its own");
+    let fresh = h
+        .call("chat_create", json!({"cwd": cwd, "model": "image/ming"}))
+        .await
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        count(&h, &fresh).await["count"],
+        5,
+        "a new chat starts with it"
+    );
+    let e = h
+        .call("picture_count_set", json!({"count": 9}))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "bad_args");
     assert_eq!(
         h.col(&format!(
             "SELECT tool_name || '|' || title FROM messages m JOIN shown_galleries s

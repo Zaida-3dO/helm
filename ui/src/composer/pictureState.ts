@@ -8,6 +8,9 @@ import { pictureOps, type PictureState } from '../api/ops.ts';
 import { useShell } from '../shell/context.ts';
 import { toast } from '../ui/index.ts';
 
+/** The key of the count of a new chat that has not started: the host answers the last count used. */
+const DRAFT = '';
+
 const states = new Map<string, PictureState>();
 const listeners = new Set<() => void>();
 const asked = new Set<string>();
@@ -26,19 +29,25 @@ export function words(e: unknown): string {
   return e instanceof Error ? e.message : typeof e === 'object' && e && 'message' in e ? String((e as { message: unknown }).message) : String(e);
 }
 
-/** The chat's picture state: the count and the picked picture. Null until the host has answered. */
-export function usePictureState(chatId: string): PictureState | null {
+/**
+ * The chat's picture state: the count and the picked picture. Null until the host has answered.
+ * A new chat that has not started (`chatId` null) has only the last count used, asked again each
+ * time the composer opens since another chat may have changed it.
+ */
+export function usePictureState(chatId: string | null, enabled = true): PictureState | null {
   const { api } = useShell();
-  const state = useSyncExternalStore(subscribe, () => states.get(chatId) ?? null);
+  const key = chatId ?? DRAFT;
+  const state = useSyncExternalStore(subscribe, () => states.get(key) ?? null);
   useEffect(() => {
-    if (states.has(chatId) || asked.has(chatId)) return;
-    asked.add(chatId);
+    if (!enabled) return;
+    if (chatId !== null && (states.has(key) || asked.has(key))) return;
+    asked.add(key);
     pictureOps(api)
       .state(chatId)
-      .then((s) => putPictureState(chatId, s))
-      .catch(() => asked.delete(chatId));
-  }, [api, chatId]);
-  return state;
+      .then((s) => putPictureState(key, s))
+      .catch(() => asked.delete(key));
+  }, [api, chatId, key, enabled]);
+  return enabled ? state : null;
 }
 
 /** Make this picture the start of the chat's next round ("Edit this"), or clear the pick with `index: null`. */

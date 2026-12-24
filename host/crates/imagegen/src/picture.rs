@@ -690,7 +690,10 @@ impl ImageGen {
         })?;
         let mut notes = Vec::new();
         if !seeded {
-            notes.push("This workflow has no {{seed}} placeholder, so it makes one picture per message: more would all look the same.".to_owned());
+            notes.push(format!(
+                "{} makes one picture per message. Its workflow has no random seed to vary, so more would all look the same (see Settings, Image generation).",
+                model.name
+            ));
         }
         if job.start.is_none() && ask.start.is_some_and(|p| p.attached) {
             notes.push(format!(

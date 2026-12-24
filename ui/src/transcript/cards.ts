@@ -76,7 +76,8 @@ export interface RoundTile {
 /**
  * The tiles of a picture round's card, one per planned picture. What the gallery stores decides
  * which are ready; a slot the round has not finished is a placeholder while the round is still
- * making, and a muted empty tile once it has ended without it. A row written before rounds were
+ * making. Once the round has ended, only the pictures made are drawn: a stopped round with one
+ * picture of four is one picture, not one and three empty boxes. A row written before rounds were
  * tracked has no plan: its tiles are just the pictures stored.
  */
 export function roundTiles(round: PictureRound, gallery: Pick<ShownGallery, 'images' | 'count'>): RoundTile[] {
@@ -91,9 +92,20 @@ export function roundTiles(round: PictureRound, gallery: Pick<ShownGallery, 'ima
     const facts = seed !== undefined ? `Seed ${seed}${round.size ? ` · ${round.size.width}×${round.size.height}` : ''}` : image?.caption?.trim() ?? '';
     const tip = [round.prompt.trim(), facts].filter(Boolean).join('\n');
     const state = image ? 'ready' : making && slot?.state !== 'missing' ? 'waiting' : 'missing';
+    if (state === 'missing' && !making) continue;
     tiles.push({ index, state, image, tip });
   }
   return tiles;
+}
+
+/** What the card says about how a round went, as the words for a screen reader and the note under a round that ended short. */
+export function roundProgress(round: PictureRound, tiles: readonly RoundTile[]): { planned: number; ready: number; live: string; short: string | null } {
+  const ready = tiles.filter((t) => t.state === 'ready').length;
+  const planned = Math.max(round.count, round.slots.length, tiles.length);
+  const noun = (n: number) => (n === 1 ? 'picture' : 'pictures');
+  const live = round.state === 'making' ? `${ready} of ${planned} ${noun(planned)} ready` : `${ready} ${noun(ready)} ready`;
+  const short = round.state !== 'making' && ready > 0 && ready < planned ? `${ready} of ${planned} ${noun(planned)} made` : null;
+  return { planned, ready, live, short };
 }
 
 /** A round has changed what the card shows when this reads differently: a picture landed or the round ended. */

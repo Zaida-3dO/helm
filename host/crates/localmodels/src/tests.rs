@@ -1230,7 +1230,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     let said = r.svc().make_room_for_pictures("c-picture", "Model P");
     assert!(
         said.iter().any(|l| l.ends_with(
-            " is busy answering in Answering chat, so Model P may be slower or not fit beside it. Nothing to do: it carries on by itself."
+            " is answering in Answering chat, so Model P may take longer. Nothing to do."
         )),
         "the answering chat is named: {said:?}"
     );

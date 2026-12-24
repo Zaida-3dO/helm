@@ -17,6 +17,7 @@ import { composerFor, remoteChatState, type RemoteChatState } from '../devices/s
 import { isFinished } from '../sidebar/model.ts';
 import { syncOnOpen } from '../sidebar/sync.ts';
 import { pickFolder } from './api.ts';
+import { isPictureModelId } from '../state/localModel.ts';
 import { getDefaultBoard } from './boards.ts';
 import { draftOps, newChat } from './controller.ts';
 import { folderMenu, folderName, pickerProjects, samePath } from './places.ts';
@@ -238,7 +239,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
       <div className="nc-center">
         <div className="nc-column">
           <div className="nc-perch" aria-hidden="true" />
-          <h1 className="nc-title">What are we building?</h1>
+          <h1 className="nc-title">{isPictureModelId(chat.model) ? 'What shall we make?' : 'What are we building?'}</h1>
           {device && hostState ? (
             <div className="nc-card" data-testid="newchat-card">
               <div className="nc-device" data-testid="newchat-device" data-tone={hostState.tone}>

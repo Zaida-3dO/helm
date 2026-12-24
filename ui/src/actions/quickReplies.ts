@@ -31,6 +31,8 @@ export interface QuickReplyContext {
   rows: Pick<MessageRow, 'role' | 'status' | 'text'>[];
   /** A CLI question, approval or plan card is waiting on the user. */
   interactionOpen: boolean;
+  /** A picture chat: every message makes pictures, so "continue", "yes" and "no" would be drawn, not answered. */
+  picture?: boolean;
 }
 
 const RUNNING: ReadonlySet<ChatStatus> = new Set(['starting', 'running', 'stopping']);
@@ -66,7 +68,7 @@ export function stoppedEarly(ctx: Pick<QuickReplyContext, 'status' | 'rows'>): b
 
 /** The chips to show now, in order; empty hides the strip. */
 export function quickReplies(ctx: QuickReplyContext): QuickReply[] {
-  if (ctx.interactionOpen || RUNNING.has(ctx.status)) return [];
+  if (ctx.picture || ctx.interactionOpen || RUNNING.has(ctx.status)) return [];
   const chips: QuickReply[] = [];
   if (stoppedEarly(ctx)) chips.push(CONTINUE);
   const last = answerableReply(ctx);

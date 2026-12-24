@@ -23,7 +23,7 @@ import { addRef, dropLandsIn, parseFileDrop, pathName, roomLeft, type AttachedRe
 import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { PictureCount, PictureReference } from './PictureCount.tsx';
-import { clearPictureReference } from './pictureState.ts';
+import { clearPictureReference, usePictureState } from './pictureState.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { PermissionChip } from './PermissionChip.tsx';
 import { parsePermissionMenu, permissionMenuVisible } from './permission.ts';
@@ -165,7 +165,9 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // A picture chat makes a picture from each message: no agent, so no permission mode or fast mode.
   const picture = isPictureModel(chat.model);
   // The count and the picked picture live in the host for a chat that exists on this PC.
-  const pictureControls = pictureControlsShown(picture, !!remote, newChatDraft);
+  const pictureControls = pictureControlsShown(picture, !!remote);
+  // The picked picture exists only in a chat that has been started: a new chat has no rounds to pick from.
+  const pictureState = usePictureState(chat.id, pictureControls && !newChatDraft);
   // The mode menu is off until Settings → Runtime turns it on; it follows that setting live.
   const [showPermissionMenu] = usePref('showPermissionMenu', parsePermissionMenu);
   const modelName = useModelDisplayName(shell.api, shell.bus, chat.model, remote?.deviceUid ?? null);
@@ -1006,9 +1008,26 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
             )}
           </div>
         )}
-        {pictureControls && attached.length === 0 && <PictureReference chatId={chat.id} />}
-        {attached.length > 0 && (
-          <div className="composer-attachments" data-testid="composer-attachments" data-picture={picture ? 'start' : undefined}>
+        {pictureControls && !newChatDraft && attached.length === 0 && <PictureReference chatId={chat.id} />}
+        {attached.length > 0 && picture && (
+          <div data-testid="composer-attachments" data-picture="start">
+            {attached.map((a, i) => (
+              <div key={a.id} className="picture-reference" title={a.name} data-testid="picture-attached">
+                <button type="button" className="picture-reference-thumb" aria-label={`Preview ${a.name}`} data-testid="attachment-thumb" onClick={() => setViewing(a.id)}>
+                  <img src={a.url} alt="" draggable={false} />
+                </button>
+                <span className="picture-reference-text" data-testid="picture-attached-note">
+                  {i === 0 ? 'Starting from this picture' : 'Not used: a message starts from one picture'}
+                </span>
+                <button type="button" className="picture-reference-x" aria-label={`Remove ${a.name}`} title={`Remove ${a.name}`} onClick={() => removeAttached(a.id)}>
+                  <IconX size={11} strokeWidth={2.4} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {attached.length > 0 && !picture && (
+          <div className="composer-attachments" data-testid="composer-attachments">
             {attached.map((a) => (
               <span key={a.id} className="attachment-thumb" title={a.name}>
                 <button type="button" className="attachment-thumb-open" aria-label={`Preview ${a.name}`} data-testid="attachment-thumb" onClick={() => setViewing(a.id)}>
@@ -1020,11 +1039,6 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
                 </button>
               </span>
             ))}
-            {picture && (
-              <span className="picture-reference-text" data-testid="picture-attached-note">
-                Starting from {attached.length === 1 ? 'this picture' : 'these pictures'}
-              </span>
-            )}
           </div>
         )}
         {viewingAt >= 0 && (
@@ -1071,7 +1085,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={chat.id}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (busy ? 'Steer the running task…' : picture ? 'Describe the picture…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
           editable={!chat.archived}
           onChange={onChange}
           onKey={onKey}
@@ -1096,7 +1110,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <div className="composer-bar">
           <div className="composer-selects">
             <ModelPicker chat={chat} ops={ops} loading={checking} deviceUid={remote?.deviceUid} />
-            {pictureControls && <PictureCount chatId={chat.id} />}
+            {pictureControls && <PictureCount chatId={newChatDraft ? null : chat.id} />}
             {permissionMenuVisible(showPermissionMenu, picture) && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
             {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
             {toolbarStart.map((a) => (

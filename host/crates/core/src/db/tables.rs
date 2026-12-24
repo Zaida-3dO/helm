@@ -56,6 +56,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("option_boards", Data),
     // How many pictures a picture chat makes per message (the composer's count).
     ("picture_counts", Data),
+    // The count last chosen before any picture chat existed to hold it.
+    ("picture_last_count", Data),
     // The picture a picture chat's next round starts from ("Edit this"), and the rounds asked
     // for with "More like this" until they start.
     ("picture_picks", Data),

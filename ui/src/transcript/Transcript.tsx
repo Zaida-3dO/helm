@@ -134,7 +134,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
     return (
       <div className="transcript-empty" data-testid="transcript">
         {/* An empty chat: the same heading as the new-chat page, vertically centred. */}
-        <h1 className="transcript-empty-title">What are we building?</h1>
+        <h1 className="transcript-empty-title">{ctx.picture ? 'What shall we make?' : 'What are we building?'}</h1>
       </div>
     );
   }

@@ -11,6 +11,12 @@ const ctx = (over: Partial<QuickReplyContext> = {}): QuickReplyContext => ({
 });
 const ids = (c: QuickReplyContext) => quickReplies(c).map((q) => q.id);
 
+test('a picture chat shows no chip, stopped or asking a question: the words would be drawn as a picture', () => {
+  assert.deepEqual(ids(ctx({ status: 'stopped', picture: true })), []);
+  assert.deepEqual(ids(ctx({ rows: [row('assistant', 'Shall I?')], picture: true })), []);
+  assert.deepEqual(ids(ctx({ status: 'stopped', picture: false })), ['continue']);
+});
+
 test('a normal finished reply shows no chip: there is nothing to continue', () => {
   assert.deepEqual(ids(ctx()), []);
   assert.deepEqual(ids(ctx({ rows: [] })), [], 'no rows');

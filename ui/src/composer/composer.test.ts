@@ -236,17 +236,16 @@ test('the permission menu is hidden unless the setting is on, and never in a pic
 });
 
 test('a picture chat hides the gather switch and shows the count only where the chat lives on this PC', () => {
-  // [picture, remote, draft] -> [gather hidden, count and starting-picture chip shown]
-  const rows: Array<[boolean, boolean, boolean, boolean, boolean]> = [
-    [true, false, false, true, true],
-    [true, false, true, true, false],
-    [true, true, false, true, false],
-    [false, false, false, false, false],
-    [false, true, false, true, false],
+  // [picture, remote] -> [gather hidden, count shown]: a new chat has no flag of its own, it shows the count like any chat on this PC
+  const rows: Array<[boolean, boolean, boolean, boolean]> = [
+    [true, false, true, true],
+    [true, true, true, false],
+    [false, false, false, false],
+    [false, true, true, false],
   ];
-  for (const [picture, remote, draft, hidden, shown] of rows) {
+  for (const [picture, remote, hidden, shown] of rows) {
     assert.equal(gatherHiddenFor({ picture, remote }), hidden, `gather ${picture}/${remote}`);
-    assert.equal(pictureControlsShown(picture, remote, draft), shown, `count ${picture}/${remote}/${draft}`);
+    assert.equal(pictureControlsShown(picture, remote), shown, `count ${picture}/${remote}`);
   }
 });
 

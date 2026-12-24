@@ -552,6 +552,62 @@ button.gc-thumb:hover {
   background: var(--surface-alt);
 }
 
+/* A tile still being made: an outline, so it stands off the card in dark as well as light. */
+.pr-waiting {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* The picture the next message starts from: a ring and a tag that stay while the pointer is elsewhere. */
+.pr-tile[data-picked='yes'] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.pr-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent-fill);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.pr-note {
+  padding: 6px 2px 0;
+  font-size: 11px;
+}
+
+/* Which picture a round was made from. */
+.pr-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 8px;
+  color: var(--secondary);
+  font-size: 11px;
+}
+
+.pr-start-thumb {
+  display: inline-flex;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-alt);
+}
+
+.pr-start-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .pr-open {
   position: absolute;
   inset: 0;
@@ -561,6 +617,12 @@ button.gc-thumb:hover {
   border: 0;
   background: none;
   cursor: var(--cursor-pointer);
+}
+
+/* The tile hides anything outside its edge, so the keyboard ring is drawn inside it. */
+.pr-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
 }
 
 .pr-open:disabled {

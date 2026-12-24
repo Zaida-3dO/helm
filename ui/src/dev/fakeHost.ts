@@ -497,6 +497,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
   const pictureCounts = new Map<string, number>();
   const pictureRefs = new Map<string, { galleryId: string; index: number }>();
   const roundPrompts = new Map<string, string>();
+  /** The picture a "More like this" round is made from, until the round starts. */
+  const variationOf = new Map<string, { galleryId: string; index: number }>();
   let lastPictureCount = 4;
   const pictureCountOf = (chatId: string) => {
     const n = pictureCounts.get(chatId) ?? lastPictureCount;
@@ -524,6 +526,9 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       emitThread(c);
       const prompt = text.trim();
       const count = pictureCountOf(c.chat.id);
+      // The picture the round starts from: a pick made with "Edit this", or the one "More like this" is made from.
+      const picked = pictureRefs.get(c.chat.id) ?? variationOf.get(c.chat.id);
+      variationOf.delete(c.chat.id);
       pictureRefs.delete(c.chat.id);
       const title = `Ming-Image: ${prompt.slice(0, 60)}`;
       const g = fakeRound(c.chat.id, count, title);
@@ -533,7 +538,16 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
         const slots: PictureSlot[] = seeds.map((seed, index) =>
           index < ready ? { index, seed, state: 'ready', file: `C:/Pictures/Helm/pic-${seed}.png` } : { index, seed, state: state === 'making' ? 'waiting' : 'missing' },
         );
-        return { prompt, count, size: { width: 1024, height: 1024 }, seeds, files: slots.flatMap((sl) => (sl.file ? [sl.file] : [])), slots, state };
+        return {
+          prompt,
+          count,
+          size: { width: 1024, height: 1024 },
+          seeds,
+          files: slots.flatMap((sl) => (sl.file ? [sl.file] : [])),
+          slots,
+          state,
+          ...(picked ? { start: { file: 'C:/Pictures/Helm/pic-start.png', galleryId: picked.galleryId, index: picked.index } } : {}),
+        };
       };
       let row: MessageRow | null = null;
       let ready = 0;
@@ -1259,8 +1273,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       models: [
         // Claude Code's own default is listed as the CLI lists it; the picker shows no row for it.
         { id: 'default', name: 'Default', description: 'The model Claude Code picks by default', bestFor: 'Claude Code picks the model', resolvesTo: 'claude-sonnet-5' },
-        { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for hard problems and long, careful work', resolvesTo: '' },
-        { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Long-form writing', bestFor: 'Best for writing and long-form thinking', resolvesTo: '' },
+        { id: 'claude-opus-5-5', name: 'Opus 5.5', description: 'Most capable', bestFor: 'Best for complex, careful work', resolvesTo: '' },
+        { id: 'claude-fable-5-1', name: 'Fable 5.1', description: 'Long-form writing', bestFor: 'Best for the hardest problems', resolvesTo: '' },
         { id: 'claude-sonnet-5', name: 'Sonnet 5.5', description: 'Balanced', bestFor: 'Best for everyday coding and writing', resolvesTo: '' },
         { id: 'claude-haiku-5', name: 'Haiku 4.5', description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
       ],
@@ -1277,13 +1291,15 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     }),
     tool_stop: () => ({ stopped: true }),
     // A picture chat: the count per message, "Edit this" and "More like this".
-    picture_count_get: (a) => pictureState(find(a.chatId).chat.id),
+    // Without a chatId (a new chat that has not started) the count is the last one used.
+    picture_count_get: (a) => pictureState(a.chatId === undefined ? '' : find(a.chatId).chat.id),
     picture_count_set: (a) => {
-      const c = find(a.chatId);
       const n = Number(a.count);
       if (!Number.isInteger(n) || n < 1 || n > 6) throw { code: 'bad_args', message: 'A message makes 1 to 6 pictures.' };
-      pictureCounts.set(c.chat.id, n);
       lastPictureCount = n;
+      if (a.chatId === undefined) return pictureState('');
+      const c = find(a.chatId);
+      pictureCounts.set(c.chat.id, n);
       return pictureState(c.chat.id);
     },
     picture_pick_reference: (a) => {
@@ -1300,6 +1316,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       const prompt = roundPrompts.get(String(a.galleryId)) ?? 'a picture';
       const submissionId = uid();
       addRow(c, { role: 'user', text: 'More like this', sourceKey: submissionId, details: { submissionId } });
+      variationOf.set(c.chat.id, { galleryId: String(a.galleryId), index: Number(a.index) });
       if (!['starting', 'running', 'stopping'].includes(c.chat.status)) void runTurn(c, prompt);
       return { submissionId };
     },

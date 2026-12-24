@@ -285,8 +285,9 @@ export interface PictureState {
 /** The picture chat's own ops: the count per message, "Edit this" and "More like this". */
 export function pictureOps(api: Api) {
   return {
-    state: (chatId: string) => api<PictureState>('picture_count_get', { chatId }),
-    setCount: (chatId: string, count: number) => api<PictureState>('picture_count_set', { chatId, count }),
+    /** The count and the picked picture; with no chat (a new chat not started yet), the last count used. */
+    state: (chatId: string | null) => api<PictureState>('picture_count_get', chatId === null ? {} : { chatId }),
+    setCount: (chatId: string | null, count: number) => api<PictureState>('picture_count_set', chatId === null ? { count } : { chatId, count }),
     /** "Edit this": the chat's next round starts from this picture. `index: null` clears the pick. */
     pickReference: (chatId: string, galleryId: string, index: number | null) =>
       api<{ chatId: string; galleryId: string | null; index: number | null }>('picture_pick_reference', { chatId, galleryId, index }),

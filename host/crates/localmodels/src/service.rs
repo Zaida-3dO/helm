@@ -3264,11 +3264,11 @@ impl LocalService {
         for (name, working) in loaded {
             match working {
                 Some(title) => out.push(format!(
-                    "{name} is busy answering in {title}, so {image} may be slower or not fit beside it. Nothing to do: it carries on by itself."
+                    "{name} is answering in {title}, so {image} may take longer. Nothing to do."
                 )),
                 None if asked > 0 => out.push(format!("Unloaded {name} to make room for {image}.")),
                 None => out.push(format!(
-                    "{name} could not be unloaded, so {image} may not fit beside it."
+                    "{name} is still loaded, so {image} may take longer. Nothing to do; if it fails, Helm will say so."
                 )),
             }
         }

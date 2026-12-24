@@ -116,7 +116,7 @@ export function remoteFakeCatalogue(deviceUid: string): ModelCatalogue {
   return {
     harness: 'claude',
     models: [
-      { id: 'claude-opus-5-5', name: `Opus 5.5 (${name})`, description: 'Most capable', bestFor: 'Best for hard problems and long, careful work', resolvesTo: '' },
+      { id: 'claude-opus-5-5', name: `Opus 5.5 (${name})`, description: 'Most capable', bestFor: 'Best for complex, careful work', resolvesTo: '' },
       { id: 'claude-haiku-5', name: `Haiku 5 (${name})`, description: 'Fastest', bestFor: 'Best for quick, simple tasks', resolvesTo: '' },
     ],
     efforts: ['low', 'medium', 'high'],
