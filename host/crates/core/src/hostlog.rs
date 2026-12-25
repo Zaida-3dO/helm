@@ -50,21 +50,22 @@ impl RollingFile {
         self.path.with_extension(format!("{n}.log"))
     }
 
-    /// Move the current file and the older ones up a number; the oldest is dropped.
-    fn roll(&self) -> io::Result<()> {
+    /// Move the current file and the older ones up a number; the oldest is dropped. One that
+    /// another program holds open stays where it is, and the rest move as far as they can.
+    fn roll(&self) {
         let _ = std::fs::remove_file(self.old_file(self.old_files));
         for n in (1..self.old_files).rev() {
             let from = self.old_file(n);
             if from.exists() {
-                std::fs::rename(from, self.old_file(n + 1))?;
+                let _ = std::fs::rename(from, self.old_file(n + 1));
             }
         }
         // The one older file earlier versions kept joins the numbered ones.
         let earlier = self.path.with_extension("old.log");
         if self.old_files > 1 && earlier.exists() {
-            std::fs::rename(earlier, self.old_file(2))?;
+            let _ = std::fs::rename(earlier, self.old_file(2));
         }
-        std::fs::rename(&self.path, self.old_file(1))
+        let _ = std::fs::rename(&self.path, self.old_file(1));
     }
 
     /// Open the file for appending, rolling the old one away first when it has passed the cap.
@@ -74,7 +75,8 @@ impl RollingFile {
         }
         let len = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
         let written = if len > self.cap {
-            self.roll()?;
+            // Where the current file could not move, it grows by another cap before the next try.
+            self.roll();
             0
         } else {
             len
@@ -157,5 +159,21 @@ mod tests {
             files,
             ["host.1.log", "host.2.log", "host.3.log", "host.log"]
         );
+        // A program that holds any of them open never stops the log.
+        #[cfg(windows)]
+        for (i, held) in ["host.3.log", "host.2.log", "host.1.log", "host.log"]
+            .into_iter()
+            .enumerate()
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _open = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3) // others may read and write it, not move it
+                .open(path.with_file_name(held))
+                .unwrap();
+            line(10 + i);
+            let last = format!("line {} padded to size\n", 10 + i);
+            assert!(text("host.log").ends_with(&last), "{held}");
+        }
     }
 }
