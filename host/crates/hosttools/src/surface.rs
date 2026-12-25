@@ -72,6 +72,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_attention",
             "app_flag_attention",
             "app_list_attention",
+            "app_list_failures",
             "app_update_attention",
         ],
     ),
@@ -244,12 +245,13 @@ pub const FACADES: &[FacadeSpec] = &[
     FacadeSpec {
         name: "app_attention",
         group: "attention",
-        description: "The user's inbox of chats needing attention: flag this chat with one question you cannot go on without (flag), list the chats that need attention (list), or mark one addressed (address) or snooze it (snooze).",
-        guidelines: "flag: question and reason (why it blocks you), optional priority. One flag per chat; filing again replaces it. It clears when the user writes in the chat. At most 6 an hour. Use it only when you cannot go on without the user, never for progress; then end your turn.\nlist: no arguments.\naddress: chatId; marks the chat's attention addressed. snooze: chatId and minutes (1-10080). Only when the user asked.",
+        description: "The user's inbox of chats needing attention: flag this chat with one question you cannot go on without (flag), list the chats that need attention (list), or mark one addressed (address), snooze it (snooze), or list recent failures (failures).",
+        guidelines: "flag: question and reason (why it blocks you), optional priority. One flag per chat; filing again replaces it. It clears when the user writes in the chat. At most 6 an hour. Use it only when you cannot go on without the user, never for progress; then end your turn.\nlist: no arguments.\nfailures: no arguments; the latest turns and starts that failed in any chat, why, how often each was tried again and on which models, and how it ended (retrying, recovered, left to the user, known). Read it when a chat or a job stopped, or to find a fault that keeps coming back.\naddress: chatId; marks the chat's attention addressed. snooze: chatId and minutes (1-10080). Only when the user asked.",
         core: false,
         actions: &[
             ("flag", "app_flag_attention"),
             ("list", "app_list_attention"),
+            ("failures", "app_list_failures"),
             ("address", "app_update_attention"),
             ("snooze", "app_update_attention"),
         ],

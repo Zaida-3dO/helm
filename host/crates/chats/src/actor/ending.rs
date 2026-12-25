@@ -61,6 +61,10 @@ impl Actor {
             None,
         );
         self.flush_rows(true);
+        // A worker that went away in the middle of a retry never says how it ended.
+        if let Some(attempt) = self.retrying {
+            self.end_retry(RetryState::Cancelled, attempt);
+        }
         let keys: Vec<String> = self.stream.keys().cloned().collect();
         for key in &keys {
             let id = self.chat_id.clone();
@@ -89,6 +93,9 @@ impl Actor {
                     [&id, &k],
                 )
             });
+        }
+        if let Some(tool) = self.newest_tool() {
+            self.tool_cut = Some((Instant::now(), tool));
         }
         self.tools.clear();
         let mut all = keys;
@@ -134,7 +141,12 @@ impl Actor {
             live.thread.loading = None;
         }
         // Held cards went with them: no hold timer may fire for a card that no longer exists.
-        self.clear_timer(|t| matches!(t, Timer::GateDeadline(_) | Timer::StartReady));
+        self.clear_timer(|t| {
+            matches!(
+                t,
+                Timer::GateDeadline(_) | Timer::StartReady | Timer::ServerDown
+            )
+        });
         self.set_status(status, error.as_deref());
         self.save_binding();
         self.emit_thread();
@@ -233,7 +245,7 @@ impl Actor {
         }
     }
 
-    /// The turn has settled or the last background agent ended: a relaunch held for this point
+    /// The turn has settled, or the last background agent or command ended: a relaunch held for this point
     /// runs once nothing is left running, and the idle-worker cap is applied.
     pub(super) fn on_quiet(&mut self) {
         self.on_quiet_after(false);
@@ -271,7 +283,7 @@ impl Actor {
             }
             return;
         }
-        if self.relaunch_on_idle && !self.agents_running() {
+        if self.relaunch_on_idle && !self.holds_work() {
             self.relaunch_worker();
         }
         // A chat that has grown past the roll-over setting is asked for a hand-off right here,

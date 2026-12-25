@@ -112,12 +112,26 @@ fn cascade_request(parent_title: &str, doc: &Path) -> String {
 
 /// What the parent's own agent is told when its children are asked to stop: it is asked for its
 /// hand-off only once they are quiet, and until then a child may well ask it whether this is real.
-fn cascade_heads_up(children: &[CascadeChild]) -> String {
-    format!(
+fn cascade_heads_up(children: &[CascadeChild], helpers: &[String]) -> String {
+    if children.is_empty() {
+        return format!(
+            "This chat is about to be rolled over into a fresh one. {}",
+            crate::windup::request(
+                helpers,
+                &format!("When they have, or after {} minutes at most, Helm asks you here for this chat's hand-off: do not write it yet.", CASCADE_WAIT.as_secs() / 60),
+            )
+        );
+    }
+    let mut s = format!(
         "This chat is about to be rolled over into a fresh one. Helm has just told its working subagents ({}) to stop and write their own roll-over documents. That is real: say so if one of them asks. When they are quiet, or after {} minutes at most, Helm asks you here for this chat's own hand-off. Do not write it yet and start no new work: answer with one short line and end your turn.",
         titles(children),
         CASCADE_WAIT.as_secs() / 60
-    )
+    );
+    if !helpers.is_empty() {
+        s.push(' ');
+        s.push_str(&crate::windup::request(helpers, "Do this first."));
+    }
+    s
 }
 
 /// The children's titles, for a sentence.
@@ -212,13 +226,13 @@ fn send_cascades(rt: &ChatRuntime, parent: &ChatRecord, children: &[CascadeChild
 
 /// Tell the parent's agent that its children are being stopped. The roll over does not depend on
 /// it, so a message that cannot be sent is only logged.
-fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
+fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild], helpers: &[String]) {
     if let Err(e) = crate::submit::host_send(
         rt,
         HostSend {
             chat_id: parent,
             submission_id: &uuid::Uuid::new_v4().to_string(),
-            text: &cascade_heads_up(children),
+            text: &cascade_heads_up(children, helpers),
             origin: SubmissionOrigin::App,
             page: None,
             kind: Some(MessageKind::Update),
@@ -226,13 +240,13 @@ fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild]) {
         },
     ) {
         log::warn!(
-            "roll over of {parent}: the chat was not told its children are stopping: {}",
+            "roll over of {parent}: the chat was not told what is stopping: {}",
             e.message
         );
     }
 }
 
-/// Wait for every cascaded child to go quiet, up to `cap`. The cascade notice itself keeps a
+/// Wait for every cascaded child to go quiet and the chat's own helpers to end, up to `cap`. The cascade notice itself keeps a
 /// child unsettled until it has answered, so "settled" here means the child stopped, wrote
 /// its document (or said why it could not) and ended its turn. Past the cap the roll over
 /// carries on whatever the children are doing: losing the roll over is worse than leaving a
@@ -246,7 +260,9 @@ async fn wait_for_children(
     let deadline = tokio::time::Instant::now() + cap;
     while tokio::time::Instant::now() < deadline {
         halt_if_archived(rt, chat)?;
-        if children.iter().all(|c| settled(rt, &c.id)) {
+        if children.iter().all(|c| settled(rt, &c.id))
+            && crate::windup::helpers(rt, chat).is_empty()
+        {
             return Ok(());
         }
         tokio::time::sleep(POLL).await;
@@ -522,7 +538,7 @@ fn last_message_id(rt: &ChatRuntime, chat: &str) -> rusqlite::Result<i64> {
 }
 
 /// No turn in flight: a settled status and no submission on its way.
-fn settled(rt: &ChatRuntime, chat: &str) -> bool {
+pub(crate) fn settled(rt: &ChatRuntime, chat: &str) -> bool {
     rt.db()
         .snapshot(|tx| {
             tx.query_row(
@@ -610,9 +626,18 @@ fn headings_in(text: &str) -> usize {
         .count()
 }
 
+fn from_the_user(origin: &str) -> bool {
+    use SubmissionOrigin as O;
+    match O::parse(origin) {
+        O::Typed | O::Action | O::Notification | O::Answer | O::Remote => true,
+        O::Telegram | O::Voice | O::Speaker => true,
+        O::App | O::OtherChat | O::Schedule | O::Page => false,
+    }
+}
+
 /// What the user sent the old chat from `since` on, for the successor: the hand-off was written
-/// before the agent had dealt with it, or without it. `None` when there was nothing. Messages from
-/// other chats, schedules and Helm itself are not the user's and stay behind.
+/// before the agent had dealt with it, or without it. `None` when there was nothing. What other
+/// chats, schedules and pages sent and nobody read moves over as it is ([`carry_unread`]).
 fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
     let rows = rt.db().snapshot(|tx| {
         let mut st = tx.prepare(
@@ -639,13 +664,7 @@ fn later_messages(rt: &ChatRuntime, chat: &str, since: i64) -> Option<String> {
     });
     let mut out = String::new();
     for (text, origin, attached) in rows {
-        use SubmissionOrigin as O;
-        let theirs = match O::parse(&origin) {
-            O::Typed | O::Action | O::Notification | O::Answer | O::Remote => true,
-            O::Telegram | O::Voice | O::Speaker => true,
-            O::App | O::OtherChat | O::Schedule | O::Page => false,
-        };
-        if !theirs {
+        if !from_the_user(&origin) {
             continue;
         }
         out.push('\n');
@@ -751,8 +770,8 @@ async fn chat_roll_over(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 /// then finish in the background. Shared by the op, the automatic trigger and the agent tool.
 /// A chat with a roll over already running is refused; `model` and `effort` must already be
 /// validated. What the old chat or its children are told happens here, before the background
-/// part starts, so `started: true` means the notices are in. With no working children that
-/// includes the hand-off ask itself; with children it waits on them, and a failed ask travels
+/// part starts, so `started: true` means the notices are in. With no working children or helpers
+/// that includes the hand-off ask itself; with them it waits, and a failed ask travels
 /// as a `chat_roll_over_failed` event.
 fn start(
     rt: &Arc<ChatRuntime>,
@@ -765,15 +784,17 @@ fn start(
         return Err(refuse("A roll over for this chat is already running."));
     };
     let children = cascade_targets(rt, chat);
-    if !children.is_empty() {
+    let helpers = crate::windup::helpers(rt, &chat.id);
+    let nothing_runs = children.is_empty() && helpers.is_empty();
+    if !nothing_runs {
         // The parent first: a child may ask it about the notice the moment it lands.
-        send_heads_up(rt, &chat.id, &children);
+        send_heads_up(rt, &chat.id, &children, &helpers);
         send_cascades(rt, chat, &children);
     }
-    // A chat with no working children behaves exactly as before: the ask goes out right here,
-    // so `started: true` means it has been asked, and a failed send answers as an op error.
-    // With children the ask waits in [`roll_forward`] until they have gone quiet.
-    let ask = if children.is_empty() {
+    // With nothing to wait for the ask goes out right here, so `started: true` means the chat
+    // has been asked, and a failed send answers as an op error. With children or helpers the ask
+    // waits in [`roll_forward`] until they have gone quiet.
+    let ask = if nothing_runs {
         let stack = chat.stack_id.clone().unwrap_or_else(|| chat.id.clone());
         let request_id = uuid::Uuid::new_v4().to_string();
         let mark = last_message_id(rt, &chat.id).map_err(crate::ops::sql)?;
@@ -824,7 +845,7 @@ struct Request {
 /// The roll-over flow past the guards: wait (bounded) for the cascaded children, ask the parent
 /// for its hand-off, then carry on with the roster appended. `cap` is how long the children get
 /// to go quiet; every real roll over passes [`CASCADE_WAIT`]. `ask` is the request [`start`]
-/// already sent for a chat with no children; with children the ask goes out here, after the wait.
+/// already sent for a chat with nothing running; otherwise the ask goes out here, after the wait.
 async fn roll_forward(
     ctx: &OpCtx,
     rt: &ChatRuntime,
@@ -902,6 +923,40 @@ async fn carry_past_handoff(
     carry_on(ctx, rt, chat, &handoff, roster.as_deref(), model, effort).await
 }
 
+/// What ends with the old chat's worker, for the successor to start again if it needs it.
+fn ended_with(rt: &ChatRuntime, chat: &str) -> Option<String> {
+    let live = rt.live_thread(chat)?;
+    let mut out = String::new();
+    for t in &live.background_tasks {
+        let what = t.command.as_deref().unwrap_or(&t.title);
+        out.push_str(&format!("\n- command: {}", cut(what, 300, "cut here")));
+    }
+    for name in crate::windup::helpers(rt, chat) {
+        out.push_str(&format!(
+            "\n- helper {name}: it did not stop in time, so check what it left half done"
+        ));
+    }
+    (!out.is_empty()).then(|| {
+        format!("## Ended with the old chat (added by Helm)\nThese were still running. Start again what is still needed.{out}")
+    })
+}
+
+/// Whether the user has written to the chat since `since`.
+pub(crate) fn user_wrote_since(rt: &ChatRuntime, chat: &str, since: i64) -> bool {
+    rt.db()
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT COALESCE(m.origin, 'typed') FROM submissions s
+                 LEFT JOIN submission_meta m ON m.submission_id = s.id
+                 WHERE s.chat_id = ?1 AND s.created_at >= ?2",
+            )?;
+            let origins =
+                st.query_map(rusqlite::params![chat, since], |r| r.get::<_, String>(0))?;
+            origins.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .is_ok_and(|origins| origins.iter().any(|o| from_the_user(o)))
+}
+
 /// The failure of a cascading roll over whose hand-off never arrived: this chat kept its
 /// state, but the children had already been stopped for it — the message names them.
 fn failed_after_cascade(why: &str, children: &[CascadeChild]) -> String {
@@ -966,12 +1021,14 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
         // after the tool call, never an older reply from before it.
         let handoff = handoff_after(&rt, chat_id, mark).ok().flatten();
         match handoff {
-            Some(text) => {
+            // Written while its helpers still work, a hand-off cannot say how they ended: the
+            // chat is asked for one when they have.
+            Some(text) if crate::windup::helpers(&rt, chat_id).is_empty() => {
                 let handoff = Handoff { text, since: at };
                 start_with_handoff(&rt, &seam.ctx, &chat, handoff, model, effort)
             }
-            // The agent ended the turn without writing text: fall back to the normal ask.
-            None => {
+            // Nor is there one when the agent ended the turn without writing text.
+            _ => {
                 if let Err(e) = start(&rt, &seam.ctx, &chat, model, effort) {
                     log::warn!("roll over of {chat_id}: {}", e.message);
                 }
@@ -1205,11 +1262,17 @@ async fn carry_on(
         MAX_HANDOFF_BYTES,
         "hand-off cut here: it was too long",
     );
-    let body = [Some(text.as_str()), roster, later.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let ended = ended_with(rt, &chat.id);
+    let body = [
+        Some(text.as_str()),
+        roster,
+        ended.as_deref(),
+        later.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n\n");
     let message = successor_message(&chat.title, &chat.id, &body);
     let sent = crate::submit::chat_send(
         rt,
@@ -1265,7 +1328,7 @@ async fn carry_on(
     // written here too so this transaction stands on its own.
     let now = helm_core::now_ms();
     let stack = chat.stack_id.clone().unwrap_or_else(|| chat.id.clone());
-    let archived = rt
+    let (archived, unread) = rt
         .db()
         .write(|tx| end_roll_over(tx, &chat.id, &new_id, &stack, now))
         .map_err(|e| e.to_string())?
@@ -1275,6 +1338,15 @@ async fn carry_on(
                 r.message
             )
         })?;
+    for sid in unread {
+        if let Err(e) = rt.command(&new_id, Cmd::Dispatch(sid)) {
+            log::warn!(
+                "roll over of {}: a message waits for its next start: {}",
+                chat.id,
+                e.message
+            );
+        }
+    }
     // The successor's record changed under any window already holding it (the archive write moved
     // the unsent draft and the open-item state to it): say so before the window moves over.
     if let Ok(clock) = ctx.services.need::<Clock>() {
@@ -1425,22 +1497,71 @@ fn carry_composer(
     Ok(())
 }
 
-/// The last write of a roll over: the old chat is archived and linked to its successor, and only
-/// then does its composer (draft, staged pictures and references, open cards) move over. They are
-/// one transaction, so the composer never ends up in the successor while the user is still in an
-/// old chat that was not archived: both happen or neither does. A refused archive moves nothing.
+/// Move the messages Claude never read, from other chats, schedules, pages and Helm's own notices,
+/// to the successor, and return them oldest first for it to be handed. The user's own are quoted
+/// in the brief ([`later_messages`]), and Helm's messages without a kind were about the old
+/// session (its hand-off request, a continuation), so neither moves.
+fn carry_unread(
+    tx: &rusqlite::Transaction<'_>,
+    old: &str,
+    new: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut st = tx.prepare(
+        "SELECT s.id, COALESCE(m.origin, 'typed'), m.kind IS NOT NULL
+         FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
+         WHERE s.chat_id = ?1 AND s.state IN ('saved', 'queued') AND m.run_id IS NULL
+         ORDER BY s.created_at, s.rowid",
+    )?;
+    let rows = st
+        .query_map([old], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut moved = Vec::new();
+    for (id, origin, kind) in rows {
+        let own = SubmissionOrigin::parse(&origin) == SubmissionOrigin::App && !kind;
+        if from_the_user(&origin) || own {
+            continue;
+        }
+        tx.execute(
+            "UPDATE submissions SET chat_id = ?1 WHERE id = ?2",
+            [new, &id],
+        )?;
+        for table in ["chat_attachments", "chat_attachment_refs"] {
+            tx.execute(
+                &format!("UPDATE {table} SET chat_id = ?1 WHERE submission_id = ?2"),
+                [new, &id],
+            )?;
+        }
+        moved.push(id);
+    }
+    Ok(moved)
+}
+
+/// The last write of a roll over: the old chat is archived and linked to its successor, and its
+/// unread messages ([`carry_unread`]) and composer (draft, staged pictures and references, open
+/// cards) move over. They are one transaction, so the composer never ends up in the successor
+/// while the user is still in an old chat that was not archived: both happen or neither does. A
+/// refused archive moves nothing.
 fn end_roll_over(
     tx: &rusqlite::Transaction<'_>,
     old: &str,
     new: &str,
     stack: &str,
     now: i64,
-) -> rusqlite::Result<Result<bool, crate::archive::Refusal>> {
+) -> rusqlite::Result<Result<(bool, Vec<String>), crate::archive::Refusal>> {
+    // Before the archive, which marks what is still unsent as not sent. The only refusal is a chat
+    // that no longer exists, which has no messages either.
+    let unread = carry_unread(tx, old, new)?;
     let archived = link_and_archive(tx, old, new, stack, now)?;
     if archived.is_ok() {
         carry_composer(tx, old, new, now)?;
     }
-    Ok(archived)
+    Ok(archived.map(|archived| (archived, unread)))
 }
 
 /// The end of a roll over in one transaction: the stack links on both rows (the old session
@@ -2132,8 +2253,9 @@ mod tests {
         );
     }
 
+    /// A chat with a helper still working is asked for its hand-off once that one has wound up.
     /// The user writes while the hand-off is being written: the successor gets the hand-off, not
-    /// the answer to that message, and the message itself.
+    /// the answer to that message, and the message itself. It is told what ended with the old chat.
     #[tokio::test(start_paused = true)]
     async fn a_message_sent_during_the_hand_off_reaches_the_successor() {
         use crate::runtime_tests::{ack, echo, harness, reply};
@@ -2147,12 +2269,33 @@ mod tests {
         w.emit(json!({"type": "agent_start"})).await;
         echo(&w, &sid).await;
         reply(&h, &w, "msg_1", "Started.").await;
+        w.emit(json!({"type": "subagent_start", "toolCallId": "sa_1", "agentType": "coder", "name": "The parser", "description": "The parser", "assignment": "Write it.", "startedAt": 1}))
+            .await;
+        w.emit(json!({"type": "background_tasks", "tasks": [{"id": "b1", "title": "Dev server", "command": "npm run dev", "kind": "shell", "startedAt": 1}]}))
+            .await;
         w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
             .await;
         h.until("idle", |h| h.status(&chat) == "idle").await;
         h.call("chat_roll_over", json!({"chatId": chat}))
             .await
             .unwrap();
+        let heads_up = w.expect("prompt").await;
+        let text = heads_up["text"].as_str().unwrap();
+        assert!(
+            text.contains("1 helper is still working for you: \"The parser\""),
+            "{text}"
+        );
+        ack(&w, &heads_up).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, heads_up["submissionId"].as_str().unwrap()).await;
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        assert!(
+            w.no_command_for(Duration::from_secs(60)).await.is_none(),
+            "not asked while the helper works"
+        );
+        w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "saved"}))
+            .await;
         let ask = w.expect("prompt").await;
         ack(&w, &ask).await;
         w.emit(json!({"type": "agent_start"})).await;
@@ -2184,6 +2327,8 @@ mod tests {
             brief.contains("Left to do: part two.")
                 && brief.contains("Sent by the user while the hand-off was being written")
                 && brief.contains("> Also check\n> the phone app")
+                && brief.contains("- command: npm run dev")
+                && !brief.contains("The parser")
                 && !brief.contains("Noted, the phone app."),
             "{brief}"
         );
@@ -2596,9 +2741,51 @@ mod tests {
                 .unwrap()
         };
         let (old, new) = (mk(), mk());
-        db.write(|tx| link_and_archive(tx, &old, &new, &old, 9))
+        // What nobody read goes along, oldest first, except the user's own words (quoted in the
+        // brief) and what Helm said about the old session.
+        db.write(|tx| {
+            for (at, (id, state, origin, kind)) in [
+                ("read", "accepted", "other_chat", None),
+                ("report", "saved", "other_chat", Some("completed")),
+                ("typed", "saved", "typed", None),
+                ("note", "saved", "app", None),
+                ("wait", "saved", "app", Some("wait-finished")),
+                ("due", "saved", "schedule", None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                tx.execute(
+                    "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES (?1, ?2, 't', ?3, ?4)",
+                    rusqlite::params![id, old, state, at as i64],
+                )?;
+                tx.execute(
+                    "INSERT INTO submission_meta(submission_id, origin, kind) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![id, origin, kind],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        let (archived, unread) = db
+            .write(|tx| end_roll_over(tx, &old, &new, &old, 9))
             .unwrap()
             .unwrap();
+        assert!(archived);
+        assert_eq!(unread, ["report", "wait", "due"]);
+        let of = |id: &str| -> Vec<String> {
+            db.snapshot(|tx| {
+                tx.prepare("SELECT id || ' ' || state FROM submissions WHERE chat_id = ?1 ORDER BY created_at")?
+                    .query_map([id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .unwrap()
+        };
+        assert_eq!(of(&new), ["report saved", "wait saved", "due saved"]);
+        assert_eq!(
+            of(&old),
+            ["read accepted", "typed uncertain", "note uncertain"]
+        );
         let row = |id: &str| -> (Option<String>, Option<String>, Option<String>, i64) {
             db.snapshot(|tx| {
                 tx.query_row(

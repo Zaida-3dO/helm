@@ -39,12 +39,12 @@ impl Actor {
             // provider cannot simply be retold to use the other: start a new worker,
             // which resumes the same session binding so the conversation carries
             // over — now when nothing runs, otherwise at the running turn's next step
-            // (or, with only background agents left, the next idle point). An
+            // (or, with only background work left, the next idle point). An
             // effort-only change is not a provider change: it falls through to the
             // live retelling below, where the worker turns the new effort into the
             // local model's thinking budget without a respawn.
-            if self.status().is_busy() || self.agents_running() {
-                if self.agents_running()
+            if self.status().is_busy() || self.holds_work() {
+                if self.holds_work()
                     || !self.turn_quiet()
                     || self.turn_opened_by.is_none()
                     || self.turn_acted
@@ -139,6 +139,8 @@ impl Actor {
             || self.stopping.is_some()
             || !self.tools.is_empty()
             || self.agents_running()
+            // A new provider needs a new worker, which would kill a command still running.
+            || (matches!(kind, StepSwitch::Provider) && self.holds_work())
         {
             return;
         }
@@ -278,8 +280,7 @@ impl Actor {
         // before the change can reach it. So that worker is closed, and everything goes to a new
         // one in its order. Not while something the chat started still runs in the old worker:
         // that would end with it.
-        let jobs = !self.live.lock().unwrap().thread.background_tasks.is_empty();
-        let restart = others().any(|(_, read)| !read) && !jobs && !self.agents_running();
+        let restart = others().any(|(_, read)| !read) && !self.holds_work();
         let again: Vec<String> = std::iter::once(sid.clone())
             .chain(
                 others()

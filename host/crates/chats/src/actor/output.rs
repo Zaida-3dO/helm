@@ -203,6 +203,16 @@ impl Actor {
                     RetryState::Retrying
                 };
                 self.mark_retry(state, attempt);
+                self.retrying = Some(attempt);
+                if self.launched_local.is_some() {
+                    // A busy server is worth any wait: the chat keeps its place there.
+                    let status = v.get("errorStatus").and_then(Value::as_u64);
+                    if matches!(status, Some(429 | 503 | 529)) {
+                        self.clear_timer(|t| *t == Timer::ServerDown);
+                    } else if !self.timers.iter().any(|(_, t)| *t == Timer::ServerDown) {
+                        self.add_timer(SERVER_DOWN, Timer::ServerDown);
+                    }
+                }
                 let id = self.chat_id.clone();
                 self.write(|t| {
                     t.execute(
@@ -220,11 +230,10 @@ impl Actor {
                     Some("cancelled") => RetryState::Cancelled,
                     _ => RetryState::Failed,
                 };
-                self.mark_retry(state, attempt);
-                let id = self.chat_id.clone();
-                self.write(|t| {
-                    t.execute("DELETE FROM chat_retry_markers WHERE chat_id = ?1", [&id])
-                });
+                self.end_retry(state, attempt);
+                if state != RetryState::Retried {
+                    self.clear_timer(|t| *t == Timer::ServerDown);
+                }
             }
             "agent_settled" => {
                 let outcome = match str_of(&v, "outcome") {
@@ -320,8 +329,15 @@ impl Actor {
                     .get("tasks")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
+                let ended = tasks.is_empty() && {
+                    let live = self.live.lock().unwrap();
+                    !live.thread.background_tasks.is_empty()
+                };
                 self.live.lock().unwrap().thread.background_tasks = tasks;
                 self.emit_thread();
+                if ended && self.relaunch_on_idle && !self.agents_running() {
+                    self.on_quiet();
+                }
             }
             "subagent_start" | "subagent_step" | "subagent_end" => {
                 self.on_subagent(kind, &v);

@@ -80,10 +80,10 @@ async fn a_turn_streams_and_settles() {
     assert_eq!(statuses.last().unwrap(), "idle");
 }
 
-/// No answer in time makes the submission uncertain, and it is never written again; a repeat
-/// of the same submission id sends nothing.
+/// A prompt that gets no answer in time ends the turn that never began. The message is kept and
+/// goes again once its wait is over; a repeat of the same submission id sends nothing.
 #[tokio::test(start_paused = true)]
-async fn an_unanswered_prompt_becomes_uncertain_and_is_not_resent() {
+async fn an_unanswered_prompt_is_kept_and_goes_again_once() {
     let mut h = harness_with(Limits {
         ack: ACK_TIMEOUT_TEST,
         ..limits()
@@ -94,7 +94,6 @@ async fn an_unanswered_prompt_becomes_uncertain_and_is_not_resent() {
     w.ready().await;
     let p = w.expect("prompt").await;
     assert_eq!(p["submissionId"], sid.as_str());
-    h.until("uncertain", |h| h.state(&sid) == "uncertain").await;
     h.until("the turn that never began is ended", |h| {
         h.status(&chat) == "interrupted"
     })
@@ -106,11 +105,24 @@ async fn an_unanswered_prompt_becomes_uncertain_and_is_not_resent() {
         )
         .await
         .unwrap();
-    assert_eq!(again["submission"]["state"], "uncertain");
+    assert_eq!(again["submission"]["state"], "saved");
     assert!(
         w.no_command_for(Duration::from_millis(300)).await.is_none(),
-        "never resent"
+        "the same send twice is one message"
     );
+    let due: i64 = h.col("SELECT next_at FROM chat_failures WHERE state = 'retrying'")[0]
+        .parse()
+        .unwrap();
+    let watch =
+        crate::outage::OutageWatch::with_probe(h.rt.clone(), Arc::new(super::restarts::Reached));
+    watch.look_at(due - 1).await;
+    assert_eq!(h.state(&sid), "saved", "not before its wait is over");
+    watch.look_at(due).await;
+    let mut next = h.worker().await;
+    next.ready().await;
+    let p = next.expect("prompt").await;
+    assert_eq!(p["text"], "hi");
+    assert_eq!(h.col("SELECT text FROM submissions"), ["hi"]);
 }
 
 /// A message sent while Claude works goes straight to it, whichever way it is sent, and is read
@@ -150,7 +162,7 @@ async fn a_busy_send_goes_to_claude_at_once() {
         .await;
     h.until("delivered", |h| h.state(&second) == "delivered")
         .await;
-    // A steer Claude drops on its own is not coming: it reads "not sent", not "accepted".
+    // A steer Claude drops unread waits in Helm again, and opens the next turn.
     let (dropped, _) = h.send(&chat, "and that", "steer").await;
     let p3 = w.expect("prompt").await;
     ack(&w, &p3).await;
@@ -158,7 +170,7 @@ async fn a_busy_send_goes_to_claude_at_once() {
         .await;
     w.emit(json!({"type": "submission_cancelled", "submissionId": dropped}))
         .await;
-    h.until("uncertain", |h| h.state(&dropped) == "uncertain")
+    h.until("waiting again", |h| h.state(&dropped) == "saved")
         .await;
     // A steer left "accepted" by an earlier run must not keep the chat running after this one.
     h.db.write(|tx| {
@@ -174,8 +186,17 @@ async fn a_busy_send_goes_to_claude_at_once() {
     .unwrap();
     w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
         .await;
+    let p4 = w.expect("prompt").await;
+    assert_eq!(p4["text"], "and that");
+    assert!(p4.get("streamingBehavior").is_none(), "it opens a turn");
+    ack(&w, &p4).await;
+    w.emit(json!({"type": "agent_start"})).await;
+    echo(&w, p4["submissionId"].as_str().unwrap()).await;
+    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
     h.until("idle", |h| h.status(&chat) == "idle").await;
     assert_eq!(h.state(&steer), "complete");
+    assert_eq!(h.state(&dropped), "complete");
     assert!(w.no_command_for(Duration::from_millis(100)).await.is_none());
 }
 
@@ -334,7 +355,7 @@ async fn a_line_from_another_crate_becomes_a_context_row() {
 #[tokio::test(start_paused = true)]
 async fn retry_states_land_on_the_failed_message() {
     let mut h = harness();
-    let (_chat, _, w) = running_turn(&mut h).await;
+    let (chat, _, w) = running_turn(&mut h).await;
     w.emit(json!({"type": "message_end", "message": {"id": "err1", "role": "assistant", "content": [], "status": "error", "errorMessage": "overloaded"}}))
         .await;
     w.emit(json!({"type": "auto_retry_start", "attempt": 1, "waiting": false}))
@@ -359,6 +380,21 @@ async fn retry_states_land_on_the_failed_message() {
         h.col("SELECT chat_id FROM chat_retry_markers").is_empty()
     })
     .await;
+    // A worker that dies in the middle of a retry never says how it ended.
+    w.emit(json!({"type": "auto_retry_start", "attempt": 2, "waiting": false}))
+        .await;
+    h.until("retrying again", |h| {
+        h.col("SELECT chat_id FROM chat_retry_markers").len() == 1
+    })
+    .await;
+    w.killed().await;
+    h.until("interrupted", |h| h.status(&chat) == "interrupted")
+        .await;
+    assert_eq!(
+        h.col("SELECT json_extract(details, '$.retry.state') FROM messages WHERE status = 'error'"),
+        ["cancelled"]
+    );
+    assert!(h.col("SELECT chat_id FROM chat_retry_markers").is_empty());
 }
 
 /// The wait limit arms only for the user's accepted steer, sends deliver_now with
@@ -584,9 +620,36 @@ async fn a_withdrawn_steer_returns_as_a_newer_draft() {
         img.as_str(),
         "withdrawn: the image returns with the draft"
     );
+
+    // Claude reads the message while it is being taken back: it is not put in the draft as well.
+    let (read, _) = h.send(&chat, "too late", "steer").await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    h.until("accepted", |h| h.state(&read) == "accepted").await;
+    let api = h.api.clone();
+    let s3 = read.clone();
+    let action = tokio::spawn(async move {
+        api.call(
+            &main(),
+            "submission_action",
+            json!({"submissionId": s3, "action": "withdraw"}),
+        )
+        .await
+    });
+    let wd = w.expect("withdraw").await;
+    w.emit(json!({"type": "submission_delivered", "submissionId": read}))
+        .await;
+    w.respond(&wd, json!({"withdrawn": true})).await;
+    let e = action.await.unwrap().unwrap_err();
+    assert_eq!(e.message, "Claude has already read that message.");
+    assert_eq!(h.state(&read), "delivered");
+    assert_eq!(
+        h.col(&format!("SELECT draft FROM chats WHERE id = '{chat}'")),
+        ["take me back"]
+    );
 }
 
-/// A send whose worker cannot start is `rejected` and stays in `pending` so the user can recover it.
+/// A send whose worker cannot start waits in `pending`, where the user can take it back.
 #[tokio::test(start_paused = true)]
 async fn a_send_that_could_not_start_stays_recoverable() {
     use base64::Engine as _;
@@ -625,20 +688,21 @@ async fn a_send_that_could_not_start_stays_recoverable() {
     )
     .await
     .unwrap();
-    h.until("rejected", |h| h.state(&sid) == "rejected").await;
+    h.until("the start failed", |h| h.status(&chat) == "interrupted")
+        .await;
     let page = h
         .call("transcript_page", json!({"chatId": chat}))
         .await
         .unwrap();
     assert_eq!(page["pending"][0]["id"], sid.as_str());
-    assert_eq!(page["pending"][0]["state"], "rejected");
-    // The refused send's bubble still shows its picture and its file.
+    assert_eq!(page["pending"][0]["state"], "saved");
+    // The waiting message's bubble still shows its picture and its file.
     assert_eq!(page["pending"][0]["images"][0]["id"], img.as_str());
     assert_eq!(page["pending"][0]["refs"][0]["name"], "lost-note.md");
     let r = h
         .call(
             "submission_action",
-            json!({"submissionId": sid, "action": "recover"}),
+            json!({"submissionId": sid, "action": "withdraw"}),
         )
         .await
         .unwrap();
@@ -657,8 +721,8 @@ async fn a_send_that_could_not_start_stays_recoverable() {
         list["refs"][0]["target"],
         note.to_string_lossy().to_string().as_str()
     );
-    // A send with the same ids is accepted again (the spawner still fails, so it is rejected
-    // the same way, but the ids are not refused as already sent).
+    // A send with the same ids is accepted again (the spawner still fails, so it waits the same
+    // way, but the ids are not refused as already sent).
     let sid2 = uuid::Uuid::new_v4().to_string();
     h.call(
         "chat_send",
@@ -667,8 +731,11 @@ async fn a_send_that_could_not_start_stays_recoverable() {
     )
     .await
     .unwrap();
-    h.until("rejected again", |h| h.state(&sid2) == "rejected")
-        .await;
+    h.until("the second start failed", |h| {
+        h.col("SELECT status FROM runs").len() == 2 && h.status(&chat) == "interrupted"
+    })
+    .await;
+    assert_eq!(h.state(&sid2), "saved");
     assert!(
         h.call("attachment_list", json!({"chatId": chat}))
             .await

@@ -117,12 +117,19 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, ApiError> {
 pub(crate) fn chat_archive(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatIdArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
+    let rt = ctx.services.get::<ChatRuntime>();
+    if let Some(rt) = &rt {
+        if crate::windup::archive_after(ctx, rt, &a.chat_id) {
+            // Not archived yet: the record says so.
+            return to_value(&changed(ctx, &a.chat_id)?);
+        }
+    }
     let now = helm_core::now_ms();
     let r = db
         .write(|tx| archive::archive_in_tx(tx, &a.chat_id, now))
         .map_err(sql)?;
     r.map_err(ApiError::from)?;
-    if let Some(rt) = ctx.services.get::<ChatRuntime>() {
+    if let Some(rt) = rt {
         rt.archived(&a.chat_id);
     }
     to_value(&changed(ctx, &a.chat_id)?)

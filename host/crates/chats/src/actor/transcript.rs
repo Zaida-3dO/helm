@@ -162,6 +162,14 @@ impl Actor {
         self.emit_rows(&[key]);
     }
 
+    /// Claude Code's own retry of a request is over, or its turn is.
+    pub(super) fn end_retry(&mut self, state: RetryState, attempt: u32) {
+        self.retrying = None;
+        self.mark_retry(state, attempt);
+        let id = self.chat_id.clone();
+        self.write(|t| t.execute("DELETE FROM chat_retry_markers WHERE chat_id = ?1", [&id]));
+    }
+
     /// The turn's result: record what it used as a `usage` entry (see [`crate::turn_usage`]).
     pub(super) fn on_turn_usage(&mut self, v: &Value) {
         let main = crate::turn_usage::parse(v).unwrap_or_default();

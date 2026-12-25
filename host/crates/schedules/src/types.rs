@@ -166,13 +166,17 @@ pub struct Reopened {
 pub enum RunStatus {
     /// Claimed; the send is being made.
     Dispatching,
-    /// Handed to the chat.
+    /// Handed to the chat, which has not finished with it.
     Started,
-    /// The send was refused or could not be made. Never retried.
+    /// The chat's turn failed, and Helm is trying it again.
+    Retrying,
+    /// The chat finished it.
+    Done,
+    /// It was not sent, or the chat did not finish it: the error says why.
     Failed,
     /// The chat was gone or archived; the schedule paused itself.
     Blocked,
-    /// Helm closed during the send and cannot tell whether it landed. Never replayed.
+    /// Nobody can tell: Helm closed during the send (never replayed), or the chat was deleted.
     Uncertain,
 }
 
@@ -181,6 +185,8 @@ impl RunStatus {
         match self {
             Self::Dispatching => "dispatching",
             Self::Started => "started",
+            Self::Retrying => "retrying",
+            Self::Done => "done",
             Self::Failed => "failed",
             Self::Blocked => "blocked",
             Self::Uncertain => "uncertain",
@@ -189,6 +195,8 @@ impl RunStatus {
     pub fn parse(s: &str) -> Self {
         match s {
             "started" => Self::Started,
+            "retrying" => Self::Retrying,
+            "done" => Self::Done,
             "failed" => Self::Failed,
             "blocked" => Self::Blocked,
             "uncertain" => Self::Uncertain,

@@ -362,12 +362,19 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
             log::warn!("schedules: calendar refresh failed: {e:?}");
             0
         });
+    let followed = svc
+        .db
+        .write(crate::follow::runs)
+        .unwrap_or_else(|e| {
+            log::warn!("schedules: open runs could not be followed: {e:?}");
+            0
+        });
     let mut after_runs = Vec::new();
     let (claims, mut claimed) = match svc.db.write(|tx| store::claim_due(tx, zone, now)) {
         Ok(c) => c,
         Err(e) => {
             log::warn!("schedules: claim failed: {e:?}");
-            if ended > 0 {
+            if ended + followed > 0 {
                 svc.changed();
             }
             return 0;
@@ -463,7 +470,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
     }
     ended += settle_checks(svc, sender, after_runs, now).0;
     claimed += moved + ended;
-    if claimed > 0 {
+    if claimed + followed > 0 {
         svc.changed();
     }
     claimed

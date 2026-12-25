@@ -124,26 +124,16 @@ pub struct Snap {
 /// How a chat's turn stopped, when it stopped on an error.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stop {
-    /// Helm carries the turn on by itself: the connection or the service failed. `headline` is
-    /// the error's first line.
+    /// Helm is about to try the turn again by itself. `headline` is the error's first line.
     Retrying { headline: String },
     /// Any other error, by its first line.
     Error(String),
 }
 
 impl Stop {
-    /// Read from the chat's row: its status and error, whether it runs on a local model, whether
-    /// the user is writing in it, and whether Helm stopped retrying it (on the connection
-    /// or the service) since it was last carried on. `None` unless it stopped on an
-    /// error.
-    pub fn of(
-        status: &str,
-        error: Option<&str>,
-        local: bool,
-        typing: bool,
-        gave_up: bool,
-    ) -> Option<Stop> {
-        use helm_chats::outage::classify;
+    /// Read from the chat's row: its status and error, and whether Helm will try again by itself
+    /// ([`helm_chats::recovery::RETRY_PENDING_SQL`]). `None` unless it stopped on an error.
+    pub fn of(status: &str, error: Option<&str>, retrying: bool) -> Option<Stop> {
         if status != "interrupted" {
             return None;
         }
@@ -154,20 +144,17 @@ impl Stop {
             .unwrap_or(error)
             .trim()
             .to_owned();
-        let cause = if local { None } else { classify(error) };
-        Some(match cause {
-            // Helm stopped retrying: the error is the exchange's last word.
-            Some(_) if gave_up => Stop::Error(headline),
-            // A chat the user is writing in is theirs to carry on: Helm does not.
-            Some(_) if !typing => Stop::Retrying { headline },
-            _ => Stop::Error(headline),
+        Some(if retrying {
+            Stop::Retrying { headline }
+        } else {
+            Stop::Error(headline)
         })
     }
 
     /// The working line while Helm retries, if it does.
     pub fn status(&self) -> Option<&'static str> {
         match self {
-            Stop::Retrying { .. } => Some(telegram::OUTAGE_RETRYING),
+            Stop::Retrying { .. } => Some(telegram::RETRYING),
             _ => None,
         }
     }
@@ -1912,34 +1899,21 @@ pub fn snapshot(
 ) -> Snap {
     let row = db
         .snapshot(|tx| {
-            // The chat's status, and what the mirror needs to word a stop: its error, whether it
-            // runs on a local model, whether the user is writing in it, and whether Helm stopped
-            // retrying it since it was last carried on (a give-up line, after the last continuation,
-            // in this exchange).
-            type ChatRow = (String, Option<String>, Option<String>, Option<String>, bool);
-            let chat_row: Option<ChatRow> = tx
+            // The chat's status, and what the mirror needs to word a stop: its error and whether
+            // Helm will try again by itself.
+            let chat_row: Option<(String, Option<String>, bool)> = tx
                 .query_row(
-                    "SELECT c.status, c.error, c.provider, c.draft,
-                            EXISTS(SELECT 1 FROM messages g
-                                   WHERE g.chat_id = c.id AND g.id > ?2 AND g.role = 'context'
-                                     AND g.text = ?3
-                                     AND g.id > COALESCE((SELECT MAX(o.id) FROM messages o
-                                                          WHERE o.chat_id = c.id
-                                                            AND o.source_key LIKE 'c:outage:%'), 0))
-                     FROM chats c WHERE c.id = ?1",
-                    rusqlite::params![chat, baseline, helm_chats::outage::GAVE_UP_TEXT],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    &format!(
+                        "SELECT c.status, c.error, {} FROM chats c WHERE c.id = ?1",
+                        helm_chats::recovery::RETRY_PENDING_SQL
+                    ),
+                    [chat],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let stopped = chat_row.as_ref().and_then(|(status, error, provider, draft, gave_up)| {
-                Stop::of(
-                    status,
-                    error.as_deref(),
-                    provider.as_deref().is_some_and(|p| !p.is_empty()),
-                    draft.as_deref().is_some_and(|d| !d.trim().is_empty()),
-                    *gave_up,
-                )
-            });
+            let stopped = chat_row
+                .as_ref()
+                .and_then(|(status, error, retrying)| Stop::of(status, error.as_deref(), *retrying));
             let status = chat_row.map(|r| r.0);
             // The few words stored with the call when it has them, otherwise the bare name.
             let mut st = tx.prepare(

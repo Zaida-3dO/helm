@@ -197,6 +197,10 @@ pub(crate) fn start_timeout_error(limit: std::time::Duration) -> String {
     )
 }
 
+/// How long a turn keeps asking a local model server that is gone or broken, before the turn is
+/// ended and the chat goes on as after any other failure. Claude Code itself would ask for hours.
+const SERVER_DOWN: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
 enum Pending {
     Ready,
     Prompt {
@@ -229,6 +233,8 @@ enum Timer {
     /// A turn's opening message went to the worker, and nothing yet shows Claude Code read it.
     StartReady,
     StopDeadline,
+    /// Claude Code keeps asking a local model server that answers with nothing but errors.
+    ServerDown,
     WaitLimit(String),
     /// A held question-card's hold ends: the card becomes a normal card. One per held card.
     GateDeadline(String),
@@ -377,9 +383,13 @@ struct Actor {
     /// Streaming rows whose database copy is behind what the UI was sent.
     db_behind: BTreeSet<String>,
     tools: HashMap<String, LiveToolRec>,
+    /// The newest call the last turn's end cut off, and when.
+    tool_cut: Option<(Instant, (String, String))>,
     log: Option<SessionLog>,
     worker_error: Option<String>,
     last_error_row: Option<String>,
+    /// Claude Code is trying a request again by itself: which attempt.
+    retrying: Option<u32>,
     native_session: Option<String>,
     /// Claude Code's running usage totals after the last turn this worker reported (at launch:
     /// what the resumed session last reached), which the next turn's share is measured from.
@@ -396,6 +406,8 @@ struct Actor {
     finished: bool,
     /// The last worker output (or turn start).
     last_output: Instant,
+    /// The number of running agents last written beside the chat (`chat_activity.helpers`).
+    helpers_noted: std::sync::atomic::AtomicU32,
     /// When `chat_activity.last_activity_at` was last written (writes are at most every 15 s).
     activity_written: Option<Instant>,
     /// An edit waits for the worker to close.
@@ -604,9 +616,11 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         dirty: BTreeSet::new(),
         db_behind: BTreeSet::new(),
         tools: HashMap::new(),
+        tool_cut: None,
         log: None,
         worker_error: None,
         last_error_row: None,
+        retrying: None,
         native_session: None,
         cost_base: Usage::default(),
         shutdown_replies: Vec::new(),
@@ -616,6 +630,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         stop_hold: None,
         finished: false,
         last_output: Instant::now(),
+        helpers_noted: std::sync::atomic::AtomicU32::new(0),
         activity_written: None,
         edit_waiting: false,
         held_for_exit: Vec::new(),
@@ -818,6 +833,7 @@ impl Actor {
             chat_id: self.chat_id.clone(),
             thread,
         });
+        self.note_helpers();
         // Interactions feed the waiting tracker.
         if publish {
             crate::attention::publish(&self.sh);
@@ -891,7 +907,7 @@ impl Actor {
                 None
             } else {
                 live.turn_opened_ms = None;
-                live.server_id = None;
+                // `server_id` stays: a helper left running still works on that server.
                 live.held_at_start = None;
                 live.hold_class = None;
                 // The waiting flag belongs to the turn; it is gone with it.
@@ -1109,7 +1125,7 @@ impl Actor {
             match &c {
                 // Nothing starts or sends for an archived chat.
                 Cmd::Dispatch(sid) => {
-                    self.set_submission(sid, SubmissionState::Uncertain);
+                    self.set_submission(sid, SubmissionState::Rejected);
                     self.emit_pending();
                     return;
                 }
@@ -1292,8 +1308,8 @@ impl Actor {
                 }
                 if self.link.is_some() && self.launched_long.is_some_and(|l| l != sb.long_commands)
                 {
-                    // Running background agents live in the worker too: wait for them.
-                    if self.status().is_busy() || self.agents_running() {
+                    // Background agents and commands live in the worker too: wait for them.
+                    if self.status().is_busy() || self.holds_work() {
                         self.relaunch_on_idle = true;
                     } else {
                         self.relaunch_worker();
@@ -1557,6 +1573,20 @@ impl Actor {
                     // the ones queued behind it. A stop under way has its own deadline.
                     if self.status() == ChatStatus::Starting && self.stopping.is_none() {
                         let error = start_timeout_error(self.sh.cfg.limits.start_ready);
+                        log::error!("chat {}: {error}", self.chat_id);
+                        self.worker_error = Some(error.clone());
+                        self.keep_all_unread();
+                        self.end_run(Ended::failed(error));
+                        self.emit_pending();
+                        self.close_worker_now();
+                    }
+                }
+                Timer::ServerDown => {
+                    if self.status() == ChatStatus::Running && self.stopping.is_none() {
+                        let error = format!(
+                            "The local model server did not answer for {} minutes.",
+                            SERVER_DOWN.as_secs() / 60
+                        );
                         log::error!("chat {}: {error}", self.chat_id);
                         self.worker_error = Some(error.clone());
                         self.keep_all_unread();

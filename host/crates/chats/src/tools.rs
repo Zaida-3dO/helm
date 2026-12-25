@@ -2409,10 +2409,16 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         m["note"] = json!(SELF_ARCHIVE_NOTE);
         return Ok(m);
     }
-    // A working chat is archived at once; the host stops it in the background.
+    // A working chat is archived at once, and the host stops it in the background. One with
+    // helpers running is given time to bring them to a safe point first.
     meta(&ctx, &id)?;
-    ctx.op("chat_archive", json!({"chatId": id})).await?;
-    meta(&ctx, &id)
+    let chat = ctx.op("chat_archive", json!({"chatId": id})).await?;
+    let mut m = meta(&ctx, &id)?;
+    if chat["archived"] == json!(false) {
+        m["archivePending"] = json!(true);
+        m["note"] = json!(crate::windup::PENDING);
+    }
+    Ok(m)
 }
 
 /// What `app_roll_over` tells the agent to end its turn with.
@@ -4409,14 +4415,17 @@ mod tests {
             crate::submit::flush_held(&h.rt) >= 2,
             "both waiting messages move"
         );
-        for _ in 0..50 {
-            if saved(&local) == "0" && saved(&fresh) == "0" {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        assert_eq!(saved(&local), "0", "the parked message reached its chat");
-        assert_eq!(saved(&fresh), "0", "and so did the new chat's");
+        // This server cannot load a model: that each chat has failed on it says each was tried.
+        h.until("both chats were tried", |h| {
+            [&local, &fresh].iter().all(|c| {
+                h.col(&format!(
+                    "SELECT kind FROM chat_failures WHERE chat_id = '{c}'"
+                ))
+                .len()
+                    == 1
+            })
+        })
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

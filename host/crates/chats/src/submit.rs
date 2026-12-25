@@ -16,8 +16,8 @@ use serde_json::json;
 
 /// The fixed restart-continuation prompt, in Helm's own words.
 pub const CONTINUATION_TEXT: &str = "Helm was restarted while you were working on this task, so \
-your last turn was cut short. Before you carry on, check the current state (files, branches, \
-running processes and any command you had started) and do not repeat an action that may already \
+your last turn was cut short, and any helper you had running has ended. Before you carry on, check \
+the current state (files, branches, running processes and any command you had started) and do not repeat an action that may already \
 have completed. Then continue the task.";
 
 /// The continuation for a chat that was working when Helm updated itself: the generic guidance,
@@ -25,8 +25,8 @@ have completed. Then continue the task.";
 pub fn update_continuation_text(from: &str, now: &str) -> String {
     format!(
         "Helm was updated from {from} to {now} and restarted while you were working, so your last \
-         turn was cut short. Before you carry on, check the current state (files, branches, \
-         running processes and any command you had started) and do not repeat an action that may \
+         turn was cut short, and any helper you had running has ended. Before you carry on, check \
+         the current state (files, branches, running processes and any command you had started) and do not repeat an action that may \
          already have completed. Then continue the task."
     )
 }
@@ -796,7 +796,9 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
     let rows: Vec<Row> = match rt.db().write(|tx| {
         // Exactly what the host-send and start-up gates leave behind: saved messages of chats on
         // local servers. Any other saved row of such a chat (a send cut off by a shutdown) was
-        // waiting for a hand-over anyway, so it goes too.
+        // waiting for a hand-over anyway, so it goes too. Not what a chat that just failed has
+        // tried already: that keeps to its own waits, or two chats failing on one server would
+        // start each other again without end.
         let mut st = tx.prepare(
             "SELECT s.chat_id, s.id, COALESCE(m.origin, ''), s.created_at,
                     COALESCE(c.provider, ''), c.status
@@ -805,6 +807,10 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
              LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
                AND COALESCE(c.provider, '') <> ''
+               AND NOT (c.status = 'interrupted' AND EXISTS(
+                   SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id
+                   AND (f.state = 'retrying'
+                        OR (f.state IN ('left', 'known') AND f.last_at >= s.created_at))))
              ORDER BY s.created_at, s.id",
         )?;
         let rows = st.query_map([], |r| {
@@ -1535,6 +1541,21 @@ fn rules_row(
     Ok(())
 }
 
+/// The time to save a continuation under so that it goes ahead of what still waits in the chat:
+/// that was sent into the turn it carries on.
+pub(crate) fn ahead_of_waiting(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COALESCE(min(created_at) - 1, ?2) FROM submissions
+         WHERE chat_id = ?1 AND state = 'saved'",
+        params![chat_id, now],
+        |r| r.get(0),
+    )
+}
+
 /// Send the restart continuation (origin `harness`, a plain prompt: it never interrupts and never
 /// follows the user's send mode) and drop the row, so it is sent once.
 pub fn continuation(rt: &ChatRuntime, chat_id: &str) -> Result<(), ApiError> {
@@ -1596,7 +1617,7 @@ pub fn continuation_with(
                     state,
                     origin: SubmissionOrigin::App,
                     priority: None,
-                    now,
+                    now: ahead_of_waiting(tx, chat_id, now)?,
                     kind: None,
                 },
             )?;
@@ -1647,17 +1668,30 @@ pub fn submission_action(
         .map(|t| t.capabilities)
         .unwrap_or_default();
     let take_to_draft = |rt: &ChatRuntime| -> Result<(), ApiError> {
-        rt.db()
+        let taken = rt
+            .db()
             .write(|tx| {
-                tx.execute(
-                    "UPDATE submissions SET state = 'withdrawn' WHERE id = ?1",
-                    [&sub.id],
+                // Claude may have read it, or it may have been handed over, since it was looked up.
+                let n = tx.execute(
+                    "UPDATE submissions SET state = 'withdrawn'
+                     WHERE id = ?1 AND state NOT IN ('delivered', 'complete', 'withdrawn')
+                       AND (state <> 'dispatching' OR ?2 <> 'saved')",
+                    params![&sub.id, store::state_str(sub.state)],
                 )?;
-                // Its images and files wait in the composer again with the text.
-                crate::attachments::unlink(tx, &sub.id)?;
-                text_to_draft(tx, &chat, &sub.text).map(|_| ())
+                if n > 0 {
+                    // Its images and files wait in the composer again with the text.
+                    crate::attachments::unlink(tx, &sub.id)?;
+                    text_to_draft(tx, &chat, &sub.text)?;
+                }
+                Ok(n > 0)
             })
             .map_err(sql)?;
+        if !taken {
+            return Err(ApiError::new(
+                "conflict",
+                "Claude has already read that message.",
+            ));
+        }
         emit_chat(rt, &chat);
         Ok(())
     };
@@ -1688,6 +1722,8 @@ pub fn submission_action(
                 Err(e) => return Err(ApiError::new("refused", e)),
             }
         }
+        // Still waiting in Helm: nobody has it yet.
+        (SubmissionActionKind::Withdraw, SubmissionState::Saved) => take_to_draft(rt)?,
         (SubmissionActionKind::Recover, SubmissionState::Uncertain | SubmissionState::Rejected) => {
             take_to_draft(rt)?
         }

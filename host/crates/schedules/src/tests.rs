@@ -324,13 +324,49 @@ fn undelivered_submissions_also_make_the_chat_busy() {
         "INSERT INTO submissions(id, chat_id, text, mode, state, created_at) VALUES ('u1', ?1, 'x', 'prompt', 'saved', 1)",
         &[&c],
     );
-    assert!(claim(&db, T0 + 10 * MIN).0.is_empty());
-    sql(
-        &db,
-        "UPDATE submissions SET state = 'delivered' WHERE id = 'u1'",
-        &[],
-    );
-    assert_eq!(claim(&db, T0 + 10 * MIN).0.len(), 1);
+    // A failed chat that Helm is about to try again is busy too; one left to the person is not,
+    // and neither is one with a message nobody will send.
+    let fail = |state: &str| {
+        sql(&db, "DELETE FROM chat_failures", &[]);
+        sql(
+            &db,
+            "INSERT INTO chat_failures(chat_id, kind, error, began_at, last_at, next_at, state)
+             VALUES (?1, 'service', 'x', 1, 1, 2, ?2)",
+            &[&c, &state],
+        );
+    };
+    for (i, (status, message, failure, claimed)) in [
+        ("idle", "saved", None, 0),
+        ("interrupted", "saved", Some("retrying"), 0),
+        ("interrupted", "delivered", Some("retrying"), 0),
+        ("interrupted", "saved", Some("left"), 1),
+        ("idle", "uncertain", None, 1),
+        ("idle", "delivered", None, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sql(&db, "DELETE FROM chat_failures", &[]);
+        if let Some(state) = failure {
+            fail(state);
+        }
+        sql(
+            &db,
+            "UPDATE chats SET status = ?2 WHERE id = ?1",
+            &[&c, &status],
+        );
+        sql(
+            &db,
+            "UPDATE submissions SET state = ?1 WHERE id = 'u1'",
+            &[&message],
+        );
+        let at = T0 + (10 + i as i64 * 10) * MIN;
+        assert_eq!(
+            claim(&db, at).0.len(),
+            claimed,
+            "{status} {message} {failure:?}"
+        );
+    }
 }
 
 #[test]

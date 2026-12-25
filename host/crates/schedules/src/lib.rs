@@ -18,6 +18,7 @@
 //! | [`timing`] | once / every N seconds / weekly next-run maths over an injectable timezone |
 //! | [`store`] | the tables, create / update / cancel, the claim, recovery |
 //! | [`scheduler`] | the 5 s tick, the prompt framing and the send |
+//! | `follow` | what became of a run after it was sent |
 //! | [`check`] | running a schedule's check program: split, vetted, timed, judged by its exit code |
 //! | [`settings_key`] | the check programs as a setting a chat may remove but only stages to set |
 //! | [`templates`] | the 30-minute check-in and the noon digest, off until enabled |
@@ -26,6 +27,7 @@
 
 pub mod bindings;
 pub mod check;
+mod follow;
 mod ops;
 pub mod scheduler;
 pub mod settings_key;

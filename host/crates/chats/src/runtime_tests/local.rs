@@ -270,8 +270,11 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         (Some(second.as_str()), Some("steer"))
     );
     ack(&w, &p).await;
+    ack(&w, &steer).await;
     w.emit(json!({"type": "agent_start"})).await;
     echo(&w, &sid).await;
+    w.emit(json!({"type": "submission_delivered", "submissionId": second}))
+        .await;
     assert!(
         loading_text(&h).is_some(),
         "the line stays up until the model's first words"
@@ -399,8 +402,8 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         .iter()
         .any(|t| t == "context:llama3:8b can't load while Strata is answering in Notes."));
 
-    // A message the app itself sent (a wait firing, a schedule) is refused the same way but is
-    // not the user's text: it reads "not delivered" and the draft is left alone.
+    // A message the app itself sent (a wait firing, a schedule) has nobody to send it again: it
+    // waits, the chat is tried again later, and the draft is left alone.
     let app_sid = uuid::Uuid::new_v4().to_string();
     crate::submit::host_send(
         &h.rt,
@@ -415,10 +418,13 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
         },
     )
     .unwrap();
-    h.until("the app message is refused", |h| {
-        h.state(&app_sid) == "rejected"
-    })
-    .await;
+    h.until("the start failed", |h| h.status(&chat) == "interrupted")
+        .await;
+    assert_eq!(h.state(&app_sid), "saved");
+    assert_eq!(
+        h.col("SELECT kind || ' ' || state FROM chat_failures"),
+        ["local-server retrying"]
+    );
     assert_eq!(
         h.col(&format!("SELECT draft FROM chats WHERE id = '{chat}'")),
         ["try again please"]
@@ -721,11 +727,10 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     assert!(wl.req.local.is_some(), "launched against the local server");
 }
 
-/// A worker that exits while the chat's model is still being made ready ends the run
-/// interrupted and gives the typed text back: the preparation's later answer must not open a
-/// turn on the run that has already ended.
+/// A worker that exits while the chat's model is still being made ready had not been given the
+/// message: it waits on with its picture, and goes to a worker of its own once the model is ready.
 #[tokio::test(start_paused = true)]
-async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
+async fn a_worker_exit_during_preparation_leaves_the_message_waiting() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
         turns: Mutex::new(Vec::new()),
@@ -763,7 +768,7 @@ async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
     // The next send is making its model ready when the worker exits behind it.
     let (open, gate) = std::sync::mpsc::channel();
     *local.gate.lock().unwrap() = Some(gate);
-    // The second send carries a picture: it must come back to the composer with the text.
+    // The second send carries a picture, which stays with it.
     use base64::Engine as _;
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     png.extend(10u32.to_be_bytes());
@@ -789,31 +794,86 @@ async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
     h.until("the preparation", |h| h.status(&chat) == "starting")
         .await;
     w.exit().await;
-    h.until("interrupted", |h| h.status(&chat) == "interrupted")
-        .await;
-    assert_eq!(h.state(&sid), "rejected", "nothing reached the model");
+    h.until("the exit is seen", |h| {
+        std::fs::read_to_string(h.profile.path("diagnostics/worker-exits.log"))
+            .is_ok_and(|l| l.contains(&chat))
+    })
+    .await;
     assert_eq!(
-        h.col(&format!("SELECT draft FROM chats WHERE id = '{chat}'")),
-        ["second"],
-        "the unsent text goes back to the draft"
+        (h.status(&chat).as_str(), h.state(&sid).as_str()),
+        ("starting", "saved")
     );
-    let list = h
-        .call("attachment_list", json!({"chatId": chat}))
-        .await
-        .unwrap();
-    assert_eq!(
-        list["images"][0]["id"],
-        img.as_str(),
-        "the picture waits in the unstaged set with the draft"
-    );
-    // The preparation now answers: no turn reopens on the ended run, and no worker starts.
+    assert!(h.workers.try_recv().is_err(), "no worker before the model");
     open.send(()).unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(h.status(&chat), "interrupted", "the ended run stays ended");
-    assert!(
-        h.workers.try_recv().is_err(),
-        "no worker is started for the send that ended"
-    );
+    let mut w = h.worker().await;
+    assert_eq!(w.req.resume_session_id.as_deref(), Some("native-lm"));
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    assert_eq!(p["submissionId"], sid.as_str());
+    assert_eq!(p["images"].as_array().map(Vec::len), Some(1), "{p}");
+}
+
+/// A turn waits as long as it takes for a busy local model server. One that is gone or broken ends
+/// the turn after a few minutes, and the chat is tried again as after any other failure.
+#[tokio::test(start_paused = true)]
+async fn a_turn_waits_out_a_busy_server_but_not_a_broken_one() {
+    let mut h = harness();
+    h.rt.set_local_models(Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
+        queue: Mutex::new(None),
+    }));
+    let cwd = h.work.to_string_lossy().into_owned();
+    // (what each try, a minute apart, is answered with; the chat's status after them)
+    for (tries, want) in [
+        (vec![json!(503); 30], "running"),
+        // Busy again before the time is up: the server is there after all.
+        (
+            vec![json!(null), json!(500), json!(529), json!(500), json!(503)],
+            "running",
+        ),
+        (
+            vec![json!(null), json!(500), json!(401), json!(500)],
+            "interrupted",
+        ),
+    ] {
+        let made = json!({"cwd": cwd, "model": "local/ollama/qwen3:8b"});
+        let made = h.call("chat_create", made).await.unwrap();
+        let chat = made["id"].as_str().unwrap().to_owned();
+        let (sid, _) = h.send(&chat, "start", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        h.until("running", |h| h.status(&chat) == "running").await;
+        for (i, status) in tries.iter().enumerate() {
+            if i > 0 {
+                w.try_emit(json!({"type": "auto_retry_end", "state": "retried", "attempt": i}))
+                    .await;
+            }
+            w.try_emit(json!({"type": "auto_retry_start", "attempt": i + 1, "errorStatus": status, "waiting": false}))
+                .await;
+            tokio::time::sleep(Duration::from_secs(61)).await;
+        }
+        assert_eq!(h.status(&chat), want, "{tries:?}");
+        let failure = h.col(&format!(
+            "SELECT kind || ' ' || state FROM chat_failures WHERE chat_id = '{chat}'"
+        ));
+        if want == "running" {
+            assert!(failure.is_empty(), "{tries:?}");
+        } else {
+            assert_eq!(failure, ["local-server retrying"]);
+        }
+    }
 }
 
 /// The model server answers one request at a time. Two of Helm's chats open turns on it in turn:

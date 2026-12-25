@@ -207,7 +207,11 @@ mod tests {
                 (outcome, status, shown),
                 "{outcome:?} {error:?} stopping {stopping} archived {archived}"
             );
-            assert_eq!(e.failed, status == S::Interrupted && !stopping, "{outcome:?} {error:?}");
+            assert_eq!(
+                e.failed,
+                status == S::Interrupted && !stopping,
+                "{outcome:?} {error:?}"
+            );
         }
         for o in [
             O::Complete,

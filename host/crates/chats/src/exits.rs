@@ -10,13 +10,11 @@
 //! - **Incidents.** Exits within [`INCIDENT_GAP_MS`] of each other belong to one incident, so a
 //!   wave of workers ended together reads as one event ("One of 7 chats that stopped at 06:38:42")
 //!   rather than seven unrelated failures. A second exit in an incident writes an `incident` line.
-//! - **Crashes.** An exit Helm did not ask for, while a turn was open, is a crash: the outage
-//!   watch asks such a chat to carry on (see [`crate::outage`]). What is known about crashes is
-//!   kept in memory only; after a restart of the app, its own restart continuation covers them.
+//! - **Crashes.** An exit Helm did not ask for, while a turn was open, is marked as a crash. What
+//!   happens to such a chat is [`crate::recovery`]'s.
 
 use chrono::TimeZone;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -30,11 +28,8 @@ const COMMAND_KEEP: usize = 300;
 /// Bytes of stderr kept (the end of it) for an exit Helm asked for. A crash, or an exit with no
 /// known cause, keeps all of it, so ordinary ends never roll a crash's evidence out of the log.
 const ASKED_STDERR_KEEP: usize = 2 * 1024;
-/// Crashes older than this are forgotten (the outage watch no longer carries such a turn on).
-const CRASH_KEEP_MS: i64 = 6 * 60 * 60 * 1000;
-/// At most this many crashes are remembered at once; the oldest go first.
-const MAX_CRASHES: usize = 500;
-
+/// The exit code Git Bash gives a Windows program it ends: 128 + the signal number of TERM.
+const GIT_BASH_KILL: i32 = 143;
 /// Lines in a worker's stderr that never explain an exit: Node's warning about a module type it
 /// had to guess (with its follow-up advice), experimental-feature notices, and the worker's own
 /// closing line.
@@ -132,6 +127,9 @@ pub struct ExitFacts {
     pub stderr: String,
     /// The tool call in flight: its name and command (or arguments).
     pub last_tool: Option<(String, String)>,
+    /// For an exit Helm did not ask for: the tool calls every other chat had in flight. A worker
+    /// can be ended by a command that belongs to another chat.
+    pub elsewhere: Vec<Value>,
     pub uptime_ms: Option<i64>,
     pub model: Option<String>,
     /// The local model server, for a chat on one.
@@ -167,7 +165,9 @@ pub fn exit_reason(f: &ExitFacts) -> String {
     if let Some(line) = meaningful_line(&f.stderr) {
         return format!("The worker stopped ({code}): {line}");
     }
-    if said_goodbye(&f.stderr) {
+    if f.code == Some(GIT_BASH_KILL) && !said_goodbye(&f.stderr) {
+        format!("The worker process was ended by a kill or timeout command in a Git Bash shell ({code}). It may have been another chat's command.")
+    } else if said_goodbye(&f.stderr) {
         // It ended itself; what is left of its tree may still be closing.
         format!("The worker process ended without saying why ({code}).")
     } else if f.job_active.is_some_and(|n| n > 0) {
@@ -190,16 +190,6 @@ pub fn said_goodbye(stderr: &str) -> bool {
 
 const GOODBYE: &str = "[helm-worker] exiting with code";
 
-/// A crash the outage watch may carry on from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Crash {
-    pub run_id: String,
-    pub at_ms: i64,
-    /// Its place among the crashes of its incident (0 for the first), so continuations to the
-    /// chats of one incident are spread out rather than sent all at once.
-    pub order: u32,
-}
-
 /// What recording an exit found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recorded {
@@ -220,16 +210,10 @@ struct Incident {
     crashes: u32,
 }
 
-#[derive(Default)]
-struct State {
-    incident: Option<Incident>,
-    crashes: HashMap<String, Crash>,
-}
-
-/// The exit log and what is remembered about recent crashes. One per runtime.
+/// The exit log and the incident the latest exits belong to. One per runtime.
 pub struct ExitLog {
     dir: PathBuf,
-    state: Mutex<State>,
+    incident: Mutex<Option<Incident>>,
 }
 
 impl ExitLog {
@@ -237,33 +221,29 @@ impl ExitLog {
     pub fn new(profile: &Path) -> Self {
         Self {
             dir: profile.join("diagnostics"),
-            state: Mutex::new(State::default()),
+            incident: Mutex::new(None),
         }
     }
 
-    /// Record one exit: group it into its incident, remember it if it was a crash, and append
-    /// its line (and an `incident` line from the second exit of an incident on).
+    /// Record one exit: group it into its incident and append its line (and an `incident` line
+    /// from the second exit of an incident on).
     pub fn record(&self, f: &ExitFacts, shown: &str) -> Recorded {
         let crash = f.is_crash();
         let (rec, incident_line) = {
-            let mut st = self.state.lock().unwrap();
-            let joins = st
-                .incident
+            let mut incident = self.incident.lock().unwrap();
+            let joins = incident
                 .as_ref()
                 .is_some_and(|i| f.at_ms - i.last_ms <= INCIDENT_GAP_MS);
             if !joins {
-                st.incident = Some(Incident {
+                *incident = Some(Incident {
                     first_ms: f.at_ms,
                     ..Default::default()
                 });
             }
-            let inc = st.incident.as_mut().expect("set above");
+            let inc = incident.as_mut().expect("set above");
             inc.last_ms = f.at_ms.max(inc.last_ms);
             inc.exits += 1;
-            let order = inc.crashes;
-            if crash {
-                inc.crashes += 1;
-            }
+            inc.crashes += u32::from(crash);
             let rec = Recorded {
                 incident_size: inc.exits,
                 incident_crashes: inc.crashes,
@@ -280,23 +260,6 @@ impl ExitLog {
                     "spanMs": inc.last_ms - inc.first_ms,
                 })
             });
-            match (crash, f.run_id.as_ref()) {
-                (true, Some(run)) => {
-                    st.crashes.insert(
-                        f.chat_id.clone(),
-                        Crash {
-                            run_id: run.clone(),
-                            at_ms: f.at_ms,
-                            order,
-                        },
-                    );
-                    prune(&mut st.crashes, f.at_ms);
-                }
-                // A later end the chat chose (or an idle one) supersedes an earlier crash.
-                _ => {
-                    st.crashes.remove(&f.chat_id);
-                }
-            }
             (rec, incident_line)
         };
         let mut line = exit_line(f, shown, &rec);
@@ -314,33 +277,6 @@ impl ExitLog {
             f.code.map_or("no code".to_owned(), |c| c.to_string())
         );
         rec
-    }
-
-    /// The crashes remembered now, by chat.
-    pub fn recent_crashes(&self, now_ms: i64) -> HashMap<String, Crash> {
-        let mut st = self.state.lock().unwrap();
-        prune(&mut st.crashes, now_ms);
-        st.crashes.clone()
-    }
-
-    /// The chat has been dealt with (carried on, given up on, or the user took over): its crash
-    /// is no longer remembered.
-    pub fn forget(&self, chat_id: &str) {
-        self.state.lock().unwrap().crashes.remove(chat_id);
-    }
-}
-
-fn prune(crashes: &mut HashMap<String, Crash>, now_ms: i64) {
-    crashes.retain(|_, c| now_ms - c.at_ms <= CRASH_KEEP_MS);
-    while crashes.len() > MAX_CRASHES {
-        let oldest = crashes
-            .iter()
-            .min_by_key(|(_, c)| c.at_ms)
-            .map(|(k, _)| k.clone());
-        match oldest {
-            Some(k) => crashes.remove(&k),
-            None => break,
-        };
     }
 }
 
@@ -389,6 +325,7 @@ fn exit_line(f: &ExitFacts, shown: &str, rec: &Recorded) -> String {
         "saidGoodbye": said_goodbye(&f.stderr),
         "shown": shown,
         "lastTool": tool,
+        "elsewhere": f.elsewhere,
         "uptimeMs": f.uptime_ms,
         "model": f.model,
         "provider": f.provider,
@@ -522,12 +459,16 @@ To eliminate this warning, add \"type\": \"module\" to C:\\Users\\x\\package.jso
         );
         f.stderr = format!("{noise}boom\n");
         assert_eq!(exit_reason(&f), "The worker stopped (signal 9): boom");
+        f.code = Some(143);
+        f.stderr = noise.into();
+        assert!(exit_reason(&f)
+            .contains("a kill or timeout command in a Git Bash shell (exit code 143)"));
         // What the worker said itself comes first.
         f.worker_error = Some("claude exited unexpectedly (code 3)".into());
         assert_eq!(exit_reason(&f), "claude exited unexpectedly (code 3)");
     }
 
-    /// Which exits are crashes the watch may carry on from, and how exits group into incidents.
+    /// Which exits are crashes, and how exits group into incidents.
     #[test]
     fn crashes_and_incidents() {
         let dir = tempfile::tempdir().unwrap();
@@ -585,31 +526,6 @@ To eliminate this warning, add \"type\": \"module\" to C:\\Users\\x\\package.jso
             let rec = log.record(&f, "x");
             assert_eq!((rec.crash, rec.incident_size), (*crash, *size), "{chat}");
         }
-        let crashes = log.recent_crashes(t0 + 30_000);
-        let mut got: Vec<_> = crashes
-            .iter()
-            .map(|(k, c)| (k.as_str(), c.order, c.run_id.as_str()))
-            .collect();
-        got.sort();
-        // The second crash of an incident is second in line; a new incident starts over.
-        assert_eq!(
-            got,
-            [
-                ("alone", 0, "run-alone"),
-                ("crashed", 0, "run-crashed"),
-                ("second", 1, "run-second")
-            ]
-        );
-        // A later end the chat chose replaces its crash; forgetting and age clear the rest.
-        let mut f = facts("crashed", t0 + 40_000);
-        f.host_reason = Some(HostReason::Stop);
-        log.record(&f, "x");
-        log.forget("second");
-        assert_eq!(
-            log.recent_crashes(t0 + 40_000).keys().collect::<Vec<_>>(),
-            ["alone"]
-        );
-        assert!(log.recent_crashes(t0 + CRASH_KEEP_MS + 40_000).is_empty());
         // One line per exit, and an incident line from each incident's second exit on.
         let text =
             std::fs::read_to_string(dir.path().join("diagnostics/worker-exits.log")).unwrap();
@@ -618,7 +534,7 @@ To eliminate this warning, add \"type\": \"module\" to C:\\Users\\x\\package.jso
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
         let count = |k: &str| lines.iter().filter(|l| l["kind"] == k).count();
-        assert_eq!((count("exit"), count("incident")), (11, 8));
+        assert_eq!((count("exit"), count("incident")), (10, 8));
         let first = &lines[0];
         assert_eq!(first["chatId"], "crashed");
         assert_eq!(first["crash"], true);

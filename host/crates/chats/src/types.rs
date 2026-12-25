@@ -879,6 +879,20 @@ pub struct ThreadState {
     pub revision: i64,
 }
 
+impl ThreadState {
+    /// The chat is working: a turn is open, or a helper it started is still running. This is the
+    /// one answer for everything that counts work (the queue, a server's load, keep-awake).
+    pub fn working(&self) -> bool {
+        self.status.is_busy() || self.subagents_running > 0
+    }
+
+    /// The worker holds something that closing it would kill: a helper or a background command.
+    /// A command alone is not work of the chat's (a dev server runs for days).
+    pub fn holds_work(&self) -> bool {
+        self.subagents_running > 0 || !self.background_tasks.is_empty()
+    }
+}
+
 /// A turn end being checked, with when the check began.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

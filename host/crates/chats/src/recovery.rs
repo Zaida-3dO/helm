@@ -198,7 +198,17 @@ fn note(
         Some((id, ..)) => tx.execute(
             "UPDATE chat_failures SET kind = ?2, error = ?3, run_id = ?4, last_at = ?5, tries = ?6,
                  total = ?7, models = ?8, next_at = ?9, asked = 0 WHERE id = ?1",
-            params![id, fault.as_str(), error, run, now, tries, total, models, next_at],
+            params![
+                id,
+                fault.as_str(),
+                error,
+                run,
+                now,
+                tries,
+                total,
+                models,
+                next_at
+            ],
         )?,
         None => tx.execute(
             "INSERT INTO chat_failures(chat_id, kind, error, run_id, began_at, last_at, models,
@@ -245,6 +255,22 @@ pub(crate) fn owns(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool
     .map(|o| o.unwrap_or(false))
 }
 
+/// Whether a quiet chat is about to work without anyone doing anything: a message is on its way to
+/// it, or it failed and is tried again shortly. Not a chat that is left to the person, whose
+/// waiting messages go with whatever is sent next.
+pub fn about_to_work(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+    let (sent, retrying): (bool, bool) = tx.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = c.id
+                           AND state IN ('saved', 'queued', 'dispatching', 'accepted')),
+                    {RETRY_PENDING_SQL} FROM chats c WHERE c.id = ?1"
+        ),
+        [chat_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(retrying || (sent && !owns(tx, chat_id)?))
+}
+
 /// Whether the turn `run` got far enough that it has to be carried on in words. Not when Claude
 /// never read the message that opened it: sending that message again is all there is to do.
 pub(crate) fn was_under_way(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<bool> {
@@ -257,6 +283,23 @@ pub(crate) fn was_under_way(tx: &Transaction<'_>, run: &str) -> rusqlite::Result
         [run],
         |r| r.get(0),
     )
+}
+
+/// Whether a restart cut the chat's last turn short after Claude had begun on it.
+pub(crate) fn last_turn_was_cut(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+    let last: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, status FROM runs WHERE chat_id = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [chat_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match last {
+        Some((run, status)) if status == TurnOutcome::Interrupted.as_str() => {
+            was_under_way(tx, &run)
+        }
+        _ => Ok(false),
+    }
 }
 
 // ------------------------------------------------------------------ the next step
@@ -408,9 +451,13 @@ fn end(tx: &Transaction<'_>, id: i64, state: &str, how: &str, now: i64) -> rusql
 /// Hand the chat over again: the note that carries a cut turn on, if there was one, then every
 /// message still waiting, in order. Nothing is sent if the chat has moved on since it was read.
 fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
-    // The graphics card is held for something else: the end of that hands messages over, and a
-    // try spent now would only join them.
-    if crate::submit::kept_back(rt, &f.chat_id) || crate::submit::card_taken(rt, &f.chat_id) {
+    // The graphics card is held for something else, or the person has unloaded local models: a try
+    // spent now would only fail or join what waits already.
+    let unloaded = f.fault == Fault::LocalServer && rt.local_models().is_some_and(|l| l.unloaded());
+    if unloaded
+        || crate::submit::kept_back(rt, &f.chat_id)
+        || crate::submit::card_taken(rt, &f.chat_id)
+    {
         return Ok(());
     }
     let sent = rt.db().write(|tx| {
@@ -421,11 +468,11 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
                 && s.status == ChatStatus::Interrupted
                 && !s.archived
         }) {
-            return Ok(false);
+            return Ok::<_, rusqlite::Error>(false);
         }
         let text = continuation_text(f.fault);
-        let (oldest, noted): (Option<i64>, bool) = tx.query_row(
-            "SELECT min(created_at), COALESCE(max(text = ?2), 0) FROM submissions
+        let (waiting, noted): (bool, bool) = tx.query_row(
+            "SELECT count(*) > 0, COALESCE(max(text = ?2), 0) FROM submissions
              WHERE chat_id = ?1 AND state = 'saved'",
             params![f.chat_id, text],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -435,7 +482,7 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
                 Some(run) => was_under_way(tx, run)?,
                 None => false,
             };
-        if !carry && oldest.is_none() {
+        if !carry && !waiting {
             end(tx, f.id, "closed", "nothing was left to send", now)?;
             return Ok(false);
         }
@@ -450,8 +497,7 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
                     state: SubmissionState::Saved,
                     origin: SubmissionOrigin::App,
                     priority: None,
-                    // Ahead of what still waits: that was sent into the turn this carries on.
-                    now: oldest.map_or(now, |o| o - 1),
+                    now: crate::submit::ahead_of_waiting(tx, &f.chat_id, now)?,
                     kind: None,
                 },
             )?;
@@ -556,8 +602,19 @@ fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         if taken {
             return Ok(false);
         }
-        let reason: String = f.error.lines().next().unwrap_or("").chars().take(240).collect();
-        let priority = if plan.weight == Weight::High { "high" } else { "normal" };
+        let reason: String = f
+            .error
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(240)
+            .collect();
+        let priority = if plan.weight == Weight::High {
+            "high"
+        } else {
+            "normal"
+        };
         crate::flags::file(tx, &f.chat_id, &line, &reason, priority, now).map(|_| true)
     })?;
     crate::submit::emit_chat(rt, &f.chat_id);
@@ -590,6 +647,34 @@ fn context_row(
     };
     session_log::upsert_row(tx, &rt.sh.cfg.artifacts(), chat_id, &row, rt.clock().next())?;
     Ok(())
+}
+
+/// `failures_list {}`: the latest failures of any chat, newest first, for an agent looking for a
+/// cause that keeps coming back.
+pub(crate) fn list(tx: &Transaction<'_>) -> rusqlite::Result<serde_json::Value> {
+    let mut st = tx.prepare(
+        "SELECT f.chat_id, c.title, f.kind, substr(f.error, 1, 300), f.state, f.how, f.total,
+                f.models, f.began_at, f.last_at, f.next_at
+         FROM chat_failures f JOIN chats c ON c.id = f.chat_id
+         ORDER BY f.last_at DESC, f.id DESC LIMIT 30",
+    )?;
+    let rows = st.query_map([], |r| {
+        let models: String = r.get(7)?;
+        Ok(json!({
+            "chatId": r.get::<_, String>(0)?,
+            "title": r.get::<_, String>(1)?,
+            "kind": r.get::<_, String>(2)?,
+            "error": r.get::<_, String>(3)?,
+            "state": r.get::<_, String>(4)?,
+            "how": r.get::<_, Option<String>>(5)?,
+            "tries": r.get::<_, i64>(6)?,
+            "modelsTried": serde_json::from_str::<Vec<String>>(&models).unwrap_or_default(),
+            "firstAt": r.get::<_, i64>(8)?,
+            "lastAt": r.get::<_, i64>(9)?,
+            "nextTryAt": r.get::<_, Option<i64>>(10)?,
+        }))
+    })?;
+    Ok(json!({"failures": rows.collect::<rusqlite::Result<Vec<_>>>()?}))
 }
 
 /// `chat_retry_now`: the person asks for a stopped chat's next try now, also one Helm had left.
@@ -638,4 +723,52 @@ pub fn retry_now(rt: &ChatRuntime, chat_id: &str) -> Result<bool, ApiError> {
     rt.publish_attention();
     rt.sh.outage_poke.notify_one();
     Ok(asked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[rustfmt::skip]
+    fn every_failed_chat_has_one_next_step() {
+        use ChatStatus::{Idle, Interrupted, Running};
+        const NOW: i64 = 100 * 60 * 60 * 1000;
+        const MIN: i64 = 60_000;
+        let f = |fault: Fault, next_in: Option<i64>| Open {
+            id: 1, chat_id: "a".into(), fault, error: "x".into(), run: None, last_at: NOW - MIN,
+            tries: 0, next_at: next_in.map(|n| NOW + n), asked: false, models: vec![],
+            status: Interrupted, archived: false, writing: false,
+        };
+        let off = |change: fn(&mut Open)| { let mut o = f(Fault::Service, Some(0)); change(&mut o); o };
+        // (the failure, is the connection up, when the plan opens) -> the step
+        let rows = [
+            (f(Fault::Service, Some(0)), true, None, Step::TryAgain),
+            (f(Fault::Service, Some(1)), true, None, Step::Wait),
+            // Only a lost connection waits for the connection.
+            (f(Fault::Connection, Some(0)), false, None, Step::Wait),
+            (f(Fault::Connection, Some(0)), true, None, Step::TryAgain),
+            (f(Fault::LocalServer, Some(0)), false, None, Step::TryAgain),
+            // No try left: another model where that may help, else the person.
+            (f(Fault::Service, None), true, None, Step::NextModel),
+            (f(Fault::ModelGone, None), true, None, Step::NextModel),
+            (f(Fault::WorkerExit, None), true, None, Step::Leave),
+            (f(Fault::SignIn, None), true, None, Step::Leave),
+            // The plan's allowance: only its own clock says when.
+            (f(Fault::Limit, Some(0)), true, None, Step::Leave),
+            (f(Fault::Limit, Some(0)), true, Some(NOW + 1), Step::Wait),
+            (f(Fault::Limit, Some(0)), true, Some(NOW), Step::TryAgain),
+            (f(Fault::Limit, Some(1)), true, Some(NOW), Step::Wait),
+            // The person has the last word, and a chat that moved on is let go.
+            (off(|o| o.writing = true), true, None, Step::Close),
+            (off(|o| o.archived = true), true, None, Step::Close),
+            (off(|o| o.status = Idle), true, None, Step::Close),
+            (off(|o| o.status = Running), true, None, Step::Wait),
+            (off(|o| o.last_at = NOW - RECENT_MS - 1), true, None, Step::Leave),
+            (off(|o| { o.last_at = 0; o.next_at = None; o.asked = true }), false, None, Step::TryAgain),
+        ];
+        for (i, (f, online, opens_at, want)) in rows.into_iter().enumerate() {
+            assert_eq!(decide(&f, NOW, online, opens_at), want, "row {i}: {f:?}");
+        }
+    }
 }

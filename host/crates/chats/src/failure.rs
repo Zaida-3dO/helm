@@ -179,6 +179,29 @@ pub fn read(error: &str, local: bool) -> Fault {
     ]) {
         return Fault::TooLong;
     }
+    // What Helm says when it could not make a local model ready: a server or model that is not
+    // there any more needs another pick; anything else may be over in a while.
+    if local {
+        if any(&[
+            "is not set up any more",
+            "is switched off in settings",
+            "is serving (it serves",
+            "'s list (it serves",
+            "did not list its models",
+        ]) {
+            return Fault::ModelGone;
+        }
+        if any(&[
+            "did not answer",
+            "could not be started",
+            "was not ready within",
+            "can't load",
+            "answered with an error",
+            "local models are unloaded",
+        ]) {
+            return Fault::LocalServer;
+        }
+    }
     // A refresh that lost a race with another program is a moment's trouble; any other sign-in
     // failure is a real sign-out.
     if e.contains("failed to refresh oauth token") {
@@ -324,6 +347,9 @@ mod tests {
             ("spawn ENAMETOOLONG", F::Start, F::Start),
             (crate::actor::ACK_TIMEOUT_ERROR, F::Start, F::Start),
             (crate::actor::MODEL_ACK_ERROR, F::Start, F::Start),
+            ("Desk server did not answer at http://127.0.0.1:8080. Is it running?", F::Unknown, F::LocalServer),
+            ("Nova can't load while Orion is answering in Notes. Send again when it finishes.", F::Unknown, F::LocalServer),
+            ("Desk server is switched off in Settings > Local models.", F::Unknown, F::ModelGone),
             // A bare number is a status code only when the text says it came from the API.
             ("it took 500 steps", F::Unknown, F::Unknown),
             ("API Error: 15003 tokens", F::Unknown, F::Unknown),

@@ -20,7 +20,7 @@ impl Actor {
                     self.launched_local.is_some(),
                 ))
         {
-            if self.status().is_busy() || self.agents_running() {
+            if self.status().is_busy() || self.holds_work() {
                 self.relaunch_on_idle = true;
             } else if let Some(l) = &self.link {
                 self.link_closing = true;
@@ -365,7 +365,8 @@ impl Actor {
         let waits = self.run_id.is_none()
             && self.stopping.is_none()
             && !quitting
-            && (self.start_wait.is_some() || self.prepare.as_ref().is_some_and(|p| p.sid.is_some()));
+            && (self.start_wait.is_some()
+                || self.prepare.as_ref().is_some_and(|p| p.sid.is_some()));
         if self.status().is_busy() && !waits {
             let error = if quitting {
                 helm_core::recovery::INTERRUPTED_ERROR.to_owned()
@@ -448,10 +449,10 @@ impl Actor {
 
     /// Whether a local chat's running worker was launched with another window than its server's
     /// last answer gives now. A window nobody knows now never counts, so a server that does not
-    /// say never restarts the worker on every turn; nor does a worker whose background agents are
-    /// still running (the next idle turn start looks again).
+    /// say never restarts the worker on every turn; nor does a worker whose background agents or
+    /// commands are still running (the next idle turn start looks again).
     pub(super) fn local_window_moved(&self) -> bool {
-        if self.agents_running() {
+        if self.holds_work() {
             return false;
         }
         let Some((server, model)) = self.launched_local.as_ref() else {
@@ -472,6 +473,33 @@ impl Actor {
             self.link_closing = true;
             l.send(&json!({"type": "shutdown"}));
         }
+    }
+
+    /// The call that started last, with its command: the one most likely to say what ended the
+    /// worker (a command of the agent's own, say).
+    pub(super) fn newest_tool(&self) -> Option<(String, String)> {
+        let t = self.tools.values().max_by_key(|t| t.started_at)?;
+        let command = serde_json::from_str::<Value>(&t.args)
+            .ok()
+            .and_then(|a| a.get("command").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| t.args.clone());
+        Some((t.name.clone(), command))
+    }
+
+    /// What the other chats were running, newest first.
+    fn tools_elsewhere(&self) -> Vec<Value> {
+        let mut found: Vec<(i64, Value)> = Vec::new();
+        for (id, h) in self.sh.actors.lock().unwrap().iter() {
+            if *id == self.chat_id {
+                continue;
+            }
+            for t in &h.live.lock().unwrap().thread.live_tools {
+                let call = json!({"chatId": id, "tool": t.name, "what": t.summary, "startedAt": t.started_at});
+                found.push((t.started_at, call));
+            }
+        }
+        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        found.into_iter().take(20).map(|(_, v)| v).collect()
     }
 
     /// What is known about the worker that just exited, read before [`Self::on_exit`] clears it.
@@ -505,15 +533,16 @@ impl Actor {
         } else {
             None
         };
-        // The call that started last is the one most likely to say what ended the worker (a
-        // command of the agent's own, say).
-        let last_tool = self.tools.values().max_by_key(|t| t.started_at).map(|t| {
-            let command = serde_json::from_str::<Value>(&t.args)
-                .ok()
-                .and_then(|a| a.get("command").and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| t.args.clone());
-            (t.name.clone(), command)
+        // A worker whose Claude Code died first reports the turn's end before its own, which clears
+        // the calls: what that end cut off still says what was running.
+        let last_tool = self.newest_tool().or_else(|| {
+            let (at, tool) = self.tool_cut.clone()?;
+            (at.elapsed() < std::time::Duration::from_secs(10)).then_some(tool)
         });
+        let elsewhere = match host_reason {
+            None => self.tools_elsewhere(),
+            Some(_) => Vec::new(),
+        };
         // Claude had read the prompt that opened the turn (a turn it opened by itself has none).
         let prompt_read = self.turn_opener.as_deref().is_none_or(|sid| {
             self.submission(sid).is_some_and(|s| {
@@ -534,6 +563,7 @@ impl Actor {
             job_active,
             stderr,
             last_tool,
+            elsewhere,
             uptime_ms: self.worker_started.map(|t| t.elapsed().as_millis() as i64),
             model: self
                 .launched_local

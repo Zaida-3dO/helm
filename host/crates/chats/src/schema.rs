@@ -71,7 +71,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
-        .recovery_step("chats-retry-leftovers", cancel_retry_leftovers)
+        .recovery_capture("chats-retry-leftovers", cancel_retry_leftovers)
         .recovery_step("chats-stall-reset", reset_stalls)
         .recovery_step("chats-stop-holds-clear", clear_stop_holds)
         .recovery_step("chats-auto-holds-clear", clear_auto_holds)
@@ -275,11 +275,14 @@ pub fn record_continuation(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rus
     Ok(())
 }
 
-/// The chats a restart owes a continuation: those busy when Helm closed. A picture chat is left
+/// The chats a restart owes a continuation: those busy when Helm closed, and idle ones whose
+/// helpers were still working (they ended with it, so nothing would wake the chat). A picture chat is left
 /// out: no worker runs it, so a continuation prompt would be drawn as a picture (or refused); at
 /// start it is settled instead, with a plain line ([`crate::pictures::settle_after_restart`]).
 pub(crate) const OWED_CONTINUATIONS: &str = "SELECT id FROM chats
-     WHERE status IN ('starting', 'running') AND archived = 0 AND COALESCE(provider, '') <> 'image'";
+     WHERE (status IN ('starting', 'running')
+            OR (status = 'idle' AND id IN (SELECT chat_id FROM chat_activity WHERE helpers > 0)))
+       AND archived = 0 AND COALESCE(provider, '') <> 'image'";
 
 fn capture_continuations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let now = helm_core::now_ms();
@@ -299,8 +302,8 @@ fn capture_continuations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// be cleared.
 fn reset_stalls(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE chat_activity SET stalled = 0, local_ahead = NULL, queue_reason = NULL, state = NULL
-         WHERE stalled <> 0 OR local_ahead IS NOT NULL OR queue_reason IS NOT NULL OR state IS NOT NULL",
+        "UPDATE chat_activity SET stalled = 0, local_ahead = NULL, queue_reason = NULL, state = NULL, helpers = 0
+         WHERE stalled <> 0 OR helpers <> 0 OR local_ahead IS NOT NULL OR queue_reason IS NOT NULL OR state IS NOT NULL",
         [],
     )?;
     Ok(())
@@ -588,6 +591,8 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // Why this chat's turn start waits, while it does (a queue reason code; see
         // [`crate::queue`]). `chat_activity.local_ahead` already says how many stand ahead.
         ("chat_activity", "queue_reason", "TEXT"),
+        // How many helpers (agents inside its worker) the chat has running.
+        ("chat_activity", "helpers", "INTEGER NOT NULL DEFAULT 0"),
         // A message written by a page (origin `page`) carries the page's name and its short
         // summary beside its origin, so the transcript's card can name the page again after a
         // reload. Both stay null for every other send.
@@ -684,10 +689,12 @@ fn triage_tries(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// A retry that was going on when Helm closed is over. Runs while its marker still names the chat.
 fn cancel_retry_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
-         WHERE details IS NOT NULL AND json_valid(details)
+         WHERE chat_id IN (SELECT chat_id FROM chat_retry_markers)
+           AND details IS NOT NULL AND json_valid(details)
            AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
         [],
     )?;
@@ -773,6 +780,7 @@ pub(crate) mod tests {
                    VALUES ('pic', 'p', 'running', 'image', 'ming', 0, 0);
                  INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
                    ('q-run', 'run', 't', 'queued', 0), ('q-stop', 'stop', 't', 'queued', 0);
+                 INSERT INTO chat_retry_markers(chat_id, attempt) VALUES ('run', 1);
                  INSERT INTO messages(chat_id, source_key, role, status, timestamp, details) VALUES
                    ('run', 'm1', 'assistant', 'error', 0, '{\"retry\":{\"state\":\"retrying\",\"attempt\":1}}'),
                    ('run', 'm2', 'assistant', 'error', 0, '{\"retry\":{\"state\":\"failed\",\"attempt\":2}}');",

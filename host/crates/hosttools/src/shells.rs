@@ -181,6 +181,10 @@ async fn update_saved(ctx: ToolCtx, a: Value) -> ToolResult {
     ctx.op("saved_update", args).await
 }
 
+async fn list_failures(ctx: ToolCtx, _a: Value) -> ToolResult {
+    ctx.op("failures_list", json!({})).await
+}
+
 pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.async_tool(
         ToolSpec::read(
@@ -190,6 +194,15 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         )
         .self_locking(),
         list_attention,
+    )
+    .async_tool(
+        ToolSpec::read(
+            "app_list_failures",
+            "List the latest turns and starts that failed in any chat, newest first: why, how often each was tried again and on which models, and how it ended.",
+            open(json!({})),
+        )
+        .self_locking(),
+        list_failures,
     )
     .async_tool(
         ToolSpec::write(

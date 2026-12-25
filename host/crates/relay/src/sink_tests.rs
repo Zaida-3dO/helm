@@ -215,78 +215,28 @@ fn a_stopped_turn_says_so_in_words_and_waits_for_helms_own_retry() {
     let retrying = Stop::Retrying {
         headline: raw.into(),
     };
-    // (status, error, local, typing, gave up) -> the stop.
-    type Row<'a> = (&'a str, Option<&'a str>, bool, bool, bool, Option<Stop>);
-    let rows: Vec<Row> = vec![
+    // (status, error, will Helm try again) -> the stop.
+    let rows = [
+        ("interrupted", Some(raw), true, Some(retrying.clone())),
         (
             "interrupted",
             Some(raw),
             false,
-            false,
-            false,
-            Some(retrying.clone()),
-        ),
-        (
-            "interrupted",
-            Some(raw),
-            false,
-            false,
-            true,
             Some(Stop::Error(raw.into())),
-        ),
-        // Helm stopped retrying a connection or service failure: the error is the last word.
-        (
-            "interrupted",
-            Some("fetch failed"),
-            false,
-            false,
-            true,
-            Some(Stop::Error("fetch failed".into())),
-        ),
-        (
-            "interrupted",
-            Some("fetch failed"),
-            false,
-            false,
-            false,
-            Some(Stop::Retrying {
-                headline: "fetch failed".into(),
-            }),
-        ),
-        // Helm does not carry on a chat the user is writing in, or a local model's outage.
-        (
-            "interrupted",
-            Some("fetch failed"),
-            false,
-            true,
-            false,
-            Some(Stop::Error("fetch failed".into())),
-        ),
-        (
-            "interrupted",
-            Some("fetch failed"),
-            true,
-            false,
-            false,
-            Some(Stop::Error("fetch failed".into())),
         ),
         (
             "interrupted",
             Some("Plan limit reached, resets at 01:13\n\nFailed to refresh OAuth token"),
             false,
-            false,
-            false,
             Some(Stop::Error("Plan limit reached, resets at 01:13".into())),
         ),
-        ("idle", Some(raw), false, false, false, None),
-        ("interrupted", None, false, false, false, None),
+        // The next try is under way.
+        ("running", Some(raw), true, None),
+        ("idle", Some(raw), false, None),
+        ("interrupted", None, false, None),
     ];
-    for (status, error, local, typing, gave_up, want) in rows {
-        assert_eq!(
-            Stop::of(status, error, local, typing, gave_up),
-            want,
-            "{error:?}"
-        );
+    for (status, error, again, want) in rows {
+        assert_eq!(Stop::of(status, error, again), want, "{error:?}");
     }
     let snap = |stop: Stop, id: i64| Snap {
         stopped: Some(stop),
@@ -298,7 +248,7 @@ fn a_stopped_turn_says_so_in_words_and_waits_for_helms_own_retry() {
     step_ok(&mut m, &busy(&[], &[]), T0);
     assert_eq!(
         step_ok(&mut m, &snap(retrying.clone(), 9), T0 + 3_000),
-        [Up::Status(telegram::OUTAGE_RETRYING.into())]
+        [Up::Status(telegram::RETRYING.into())]
     );
     for i in 1..6 {
         assert!(step_ok(&mut m, &snap(retrying.clone(), 9), T0 + 3_000 + i * 500).is_empty());
@@ -725,12 +675,67 @@ async fn settle() {
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 }
 
+/// A start that fails keeps its message for Helm's next try. No worker ever comes in these tests,
+/// so once the chat has stopped on that failure the message is given up, as if withdrawn by hand.
+fn give_up(db: &Database, chat: &str) {
+    const STOPPED: &str =
+        "EXISTS(SELECT 1 FROM chats c WHERE c.id = ?1 AND c.status = 'interrupted')
+         AND EXISTS(SELECT 1 FROM chat_failures f WHERE f.chat_id = ?1)";
+    db.write(|tx| {
+        let given = tx.execute(
+            &format!("UPDATE submissions SET state = 'rejected' WHERE chat_id = ?1 AND state = 'saved' AND {STOPPED}"),
+            [chat],
+        )?;
+        if given > 0 {
+            tx.execute(
+                "UPDATE chat_failures SET state = 'closed', ended_at = 1 WHERE chat_id = ?1 AND state = 'retrying'",
+                [chat],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+}
+
+/// Wait until nothing is on its way in `chat` any more, however long the machine takes.
+async fn nothing_waits(db: &Database, chat: &str) {
+    let in_flight = || {
+        db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1
+                 AND state IN ('saved', 'dispatching', 'accepted', 'delivered'))",
+                [chat],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap()
+    };
+    for _ in 0..300 {
+        give_up(db, chat);
+        if !in_flight() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("a message still waits in {chat}");
+}
+
 /// Wait until the chat's actor is done with `sid`: its submission has reached an end state, so
 /// the actor's own status changes are behind us and the status we set afterwards is the last
 /// word. The real sink runs one delivery at a time under its serial lock; a test that calls
 /// `place` directly must not let a resend race the actor still reacting to the first send.
 async fn wait_quiet(db: &Database, sid: &str) {
     for _ in 0..100 {
+        let chat = db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT chat_id FROM submissions WHERE id = ?1",
+                [sid],
+                |r| r.get::<_, String>(0),
+            )
+        });
+        if let Ok(chat) = chat {
+            give_up(db, &chat);
+        }
         let ended = db
             .snapshot(|tx| {
                 Ok::<_, rusqlite::Error>(
@@ -834,6 +839,11 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
         tx.execute(
             "UPDATE chats SET status = 'interrupted', error = ?2 WHERE id = ?1",
             rusqlite::params![&chat, refresh],
+        )?;
+        tx.execute(
+            "INSERT INTO chat_failures(chat_id, kind, error, began_at, last_at, next_at, state)
+             VALUES (?1, 'service', ?2, 1, 1, 2, 'retrying')",
+            rusqlite::params![&chat, refresh],
         )
         .map(|_| ())
     })
@@ -845,24 +855,23 @@ async fn a_snapshot_lists_the_last_three_calls_in_their_own_words() {
         Some("Here is the plan.")
     );
     assert!(matches!(snap.stopped, Some(Stop::Retrying { .. })));
-    // Helm's give-up line makes it a plain error; a continuation sent after it (the person asked
-    // for another try) makes it a retry again.
-    let text = helm_chats::outage::GAVE_UP_TEXT;
-    e.db.write(|tx| row(tx, "c:gave-up", "context", text, "complete"))
-        .unwrap();
-    let stopped = |e: &Env| snapshot(&e.ctx.rt, &e.db, &chat, 0, false).stopped;
-    assert!(matches!(stopped(&e), Some(Stop::Error(_))));
-    e.db.write(|tx| {
-        row(
-            tx,
-            "c:outage:again",
-            "context",
-            "Helm asked Claude to carry on",
-            "complete",
-        )
-    })
-    .unwrap();
-    assert!(matches!(stopped(&e), Some(Stop::Retrying { .. })));
+    // Once Helm has stopped trying, or waits for the plan's allowance (which can take hours), it is
+    // a plain error.
+    for (set, again) in [
+        ("state = 'left'", false),
+        ("state = 'retrying', kind = 'limit'", false),
+        ("kind = 'connection'", true),
+        ("next_at = NULL", false),
+    ] {
+        e.db.write(|tx| tx.execute(&format!("UPDATE chat_failures SET {set}"), []))
+            .unwrap();
+        let stopped = snapshot(&e.ctx.rt, &e.db, &chat, 0, false).stopped;
+        assert_eq!(
+            matches!(stopped, Some(Stop::Retrying { .. })),
+            again,
+            "{set}"
+        );
+    }
 }
 
 /// A hub outage report chains its fresh chat onto the untouched repair chat for the service —
@@ -981,6 +990,7 @@ async fn a_hub_outage_chains_the_untouched_repair_chat_and_never_one_the_person_
         ($id:expr) => {{
             let mut settled = false;
             for _ in 0..600 {
+                give_up(&e.db, $id);
                 let st: String = e
                     .db
                     .snapshot(|tx| {
@@ -3449,6 +3459,7 @@ fn vchat(p: &vs::Placed) -> (String, String) {
 async fn until_turned_down(e: &Env, chat: &str, submission: &str) {
     use rusqlite::OptionalExtension as _;
     for _ in 0..600 {
+        give_up(&e.db, chat);
         let (state, status): (Option<String>, Option<String>) =
             e.db.snapshot(|tx| {
                 Ok::<_, rusqlite::Error>((
@@ -3489,6 +3500,7 @@ fn set_idle(e: &Env, chat: &str) {
 /// next cannot be overwritten under load by the delivery finishing late.
 async fn until_deliveries_settled(e: &Env, chat: &str) {
     for _ in 0..600 {
+        give_up(&e.db, chat);
         let pending =
             e.db.snapshot(|tx| {
                 tx.query_row(
@@ -4684,6 +4696,7 @@ async fn one_talk_one_speaker_chat_whose_answer_goes_up_once_and_the_hub_s_word_
 
     // The answer goes up once the transcript has an end-of-turn row: one `voice_final` for the
     // turn, its words, in the mode that is spoken.
+    wait_quiet(&e.db, &crate::speaker::submission_id("t1")).await;
     wire.up.store(true, AtomicOrdering::SeqCst);
     sql(
         &e.db,
@@ -4751,6 +4764,7 @@ async fn one_talk_one_speaker_chat_whose_answer_goes_up_once_and_the_hub_s_word_
     assert_eq!(subs(&e.db, &chat).len(), 2, "the resend stored nothing new");
     assert_eq!(subs(&e.db, &other).len(), 1);
 
+    nothing_waits(&e.db, &chat).await;
     // The hub says the talk is over: the chat is put away, and what was last said there may be
     // named to the next talk on that speaker.
     s.talk_closed(None, "s-1".to_owned()).await;
@@ -4849,6 +4863,7 @@ async fn a_chat_left_interrupted_speaks_the_new_turn_answer_not_the_old_stop() {
     s.deliver(sturn("t9", "what time is it now", "s-1"))
         .await
         .unwrap();
+    wait_quiet(&e.db, &crate::speaker::submission_id("t9")).await;
     sql(
         &e.db,
         "UPDATE chats SET status = 'idle', error = NULL WHERE id = ?1",
@@ -5036,26 +5051,8 @@ async fn a_recorded_exchange_is_written_without_a_model_and_open_talks_are_kept(
         said[2].4
     );
 
-    // Let the handed-over turn settle first: the close waits only a few seconds for a message
-    // still on its way, and a slow machine can take longer to deliver it than that.
-    let in_flight = || {
-        e.db.snapshot(|tx| {
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1
-                 AND state IN ('saved', 'dispatching', 'accepted', 'delivered'))",
-                [&chat],
-                |r| r.get::<_, bool>(0),
-            )
-        })
-        .unwrap()
-    };
-    for _ in 0..300 {
-        if !in_flight() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    assert!(!in_flight(), "the handed-over turn settles");
+    // Let the handed-over turn settle first: a message still on its way keeps the chat open.
+    nothing_waits(&e.db, &chat).await;
 
     // The talk ends with nothing open: its chat is put away.
     s.talk_closed(None, "s-1".to_owned()).await;

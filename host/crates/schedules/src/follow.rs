@@ -1,0 +1,151 @@
+//! A run after it was sent: whether the chat finished it, is being tried again, or failed.
+//!
+//! Handing a message to a chat is not the end of a run. Each tick, [`runs`] looks up what became
+//! of every recent run that is still open: its message, the turn that read it, and what Helm did
+//! about it if that turn failed ([`helm_chats::recovery`]).
+
+use crate::store::SErr;
+use crate::types::RunStatus;
+use helm_chats::outcome::TurnOutcome;
+use rusqlite::{params, Transaction};
+
+/// What is known about a run's message and its turn.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The message's state; `None` when it is gone with its chat.
+    message: Option<String>,
+    /// How the turn that read it ended; `None` while there is none, or it goes on.
+    turn: Option<TurnOutcome>,
+    /// The newest failure of the chat since the run began: its state and error.
+    failure: Option<(String, String)>,
+}
+
+/// Where a run stands, and why it failed.
+fn judge(seen: &Seen) -> (RunStatus, Option<String>) {
+    let failed = |why: &str| (RunStatus::Failed, Some(why.to_owned()));
+    let failure = seen.failure.as_ref().map(|(s, e)| (s.as_str(), e.as_str()));
+    let first_line = |e: &str| {
+        e.lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(240)
+            .collect::<String>()
+    };
+    match (seen.message.as_deref(), seen.turn, failure) {
+        (None, _, _) => (
+            RunStatus::Uncertain,
+            Some("Its chat was deleted.".to_owned()),
+        ),
+        (_, Some(TurnOutcome::Complete), _) => (RunStatus::Done, None),
+        (_, _, Some(("retrying", why))) => (RunStatus::Retrying, Some(first_line(why))),
+        (_, Some(_), Some(("recovered", _))) => (RunStatus::Done, None),
+        (Some("uncertain" | "rejected" | "withdrawn"), ..) => failed("The message was not sent."),
+        (_, _, Some(("left" | "known", why))) => failed(&first_line(why)),
+        (_, Some(_), _) => failed("It was stopped before it finished."),
+        (_, None, _) => (RunStatus::Started, None),
+    }
+}
+
+/// Bring every open run up to date. Returns how many changed.
+pub fn runs(tx: &Transaction<'_>) -> Result<usize, SErr> {
+    type Row = (String, i64, String, Option<String>, Seen);
+    let open: Vec<Row> = {
+        let mut st = tx.prepare(
+            "SELECT r.schedule_id, r.scheduled_at, r.status, r.error, s.state, u.status, f.state, f.error
+             FROM schedule_runs r
+             LEFT JOIN submissions s ON s.id = r.submission_id
+             LEFT JOIN submission_meta m ON m.submission_id = r.submission_id
+             LEFT JOIN runs u ON u.id = m.run_id AND u.ended_at IS NOT NULL
+             LEFT JOIN chat_failures f ON f.id =
+                 (SELECT max(id) FROM chat_failures WHERE chat_id = r.chat_id AND last_at >= r.started_at)
+             WHERE r.status IN ('started', 'retrying')
+               AND (s.id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM chats c WHERE c.id = r.chat_id))",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                Seen {
+                    message: r.get(4)?,
+                    turn: r
+                        .get::<_, Option<String>>(5)?
+                        .and_then(|w| TurnOutcome::parse(&w)),
+                    failure: r.get::<_, Option<String>>(6)?.zip(r.get(7)?),
+                },
+            ))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut changed = 0;
+    for (schedule, slot, was, why_was, seen) in open {
+        let (status, why) = judge(&seen);
+        if (status.as_str(), &why) == (was.as_str(), &why_was) {
+            continue;
+        }
+        changed += tx.execute(
+            "UPDATE schedule_runs SET status = ?3, error = ?4
+             WHERE schedule_id = ?1 AND scheduled_at = ?2",
+            params![schedule, slot, status.as_str(), why],
+        )?;
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use RunStatus as S;
+    use TurnOutcome as O;
+
+    #[test]
+    fn a_run_is_followed_to_its_end() {
+        // (its message, its turn, the chat's failure) -> the run
+        let rows = [
+            (Some("saved"), None, None, S::Started),
+            (Some("delivered"), None, None, S::Started),
+            (Some("complete"), Some(O::Complete), None, S::Done),
+            (
+                Some("saved"),
+                Some(O::Failed),
+                Some("retrying"),
+                S::Retrying,
+            ),
+            (
+                Some("delivered"),
+                Some(O::Error),
+                Some("retrying"),
+                S::Retrying,
+            ),
+            // Carried on in a later turn, and that one finished.
+            (
+                Some("delivered"),
+                Some(O::Error),
+                Some("recovered"),
+                S::Done,
+            ),
+            (Some("delivered"), Some(O::Error), Some("left"), S::Failed),
+            (Some("saved"), None, Some("known"), S::Failed),
+            (Some("complete"), Some(O::Stopped), None, S::Failed),
+            (Some("rejected"), None, None, S::Failed),
+            (None, None, None, S::Uncertain),
+        ];
+        for (message, turn, failure, want) in rows {
+            let seen = Seen {
+                message: message.map(str::to_owned),
+                turn,
+                failure: failure.map(|s| (s.to_owned(), "boom\ndetail".to_owned())),
+            };
+            let (status, why) = judge(&seen);
+            assert_eq!(status, want, "{seen:?}");
+            assert_eq!(
+                why.is_none(),
+                matches!(want, S::Started | S::Done),
+                "{seen:?}"
+            );
+            assert!(why.is_none_or(|w| !w.contains("detail")));
+        }
+    }
+}

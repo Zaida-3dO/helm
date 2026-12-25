@@ -66,6 +66,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_attention", Data),
     ("chat_triage", Data),
     ("chat_flags", Data),
+    // What went wrong in a chat, how it was tried again and how that ended.
+    ("chat_failures", Data),
     // A turn end the stop judge is holding while it decides (cleared on every exit and at start-up).
     ("chat_stop_holds", Data),
     ("chat_turn_usage", Data),

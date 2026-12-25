@@ -170,15 +170,18 @@ async fn a_start_that_never_gets_going_is_ended_and_its_worker_closed() {
             error[0].starts_with("Claude Code did not start within"),
             "{error:?}"
         );
-        // The worker was closed (its exit marked the unanswered message), the run is closed as
-        // failed, and the chat's next message starts a worker of its own.
-        h.until("the message is unknown", |h| h.state(&sid) == "uncertain")
-            .await;
+        // The worker was closed, the run is closed as failed, and the message Claude never read
+        // waits: the chat's next one starts a worker of its own and follows it.
+        assert_eq!(h.state(&sid), "saved");
         assert_eq!(h.col("SELECT status FROM runs"), ["failed"]);
-        h.send(&chat, "again", "default").await;
+        let (next, _) = h.send(&chat, "again", "default").await;
         let mut again = h.worker().await;
         again.ready().await;
-        again.expect("prompt").await;
+        for (id, mode) in [(&sid, Value::Null), (&next, json!("steer"))] {
+            let p = again.expect("prompt").await;
+            assert_eq!(p["submissionId"], id.as_str());
+            assert_eq!(p["streamingBehavior"], mode);
+        }
     }
 }
 

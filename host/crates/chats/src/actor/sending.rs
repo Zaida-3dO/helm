@@ -165,15 +165,15 @@ impl Actor {
             return;
         }
         if !busy && self.provider_switch_pending && self.link.is_some() && !self.link_closing {
-            // The model changed provider while background agents kept the old worker alive. This
+            // The model changed provider while background work kept the old worker alive. This
             // message opens a turn, and the old worker would answer it on the wrong provider (for
-            // a switch to a local model, under the user's own sign-in): so the agents are stopped
+            // a switch to a local model, under the user's own sign-in): so that work is stopped
             // now, with a notice, and the message goes to a fresh worker. A switch made while the
-            // message only waited on its model's preparation stopped no agents, so says nothing.
-            if self.agents_running() {
+            // message only waited on its model's preparation stopped nothing, so says nothing.
+            if self.holds_work() {
                 self.context_row(
                     ContextKind::Notice,
-                    "Background agents were stopped to switch this chat to its new model.",
+                    "Helpers and commands running in the background were stopped to switch this chat to its new model.",
                 );
             }
             self.relaunch_worker();

@@ -119,6 +119,7 @@ mod toolsummary_tests;
 pub mod triage;
 pub mod turn_usage;
 pub mod types;
+mod windup;
 
 pub use hostcalls::HostSeam;
 pub use ops::register_ops;
