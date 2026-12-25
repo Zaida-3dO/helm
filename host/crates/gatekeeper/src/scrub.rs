@@ -158,28 +158,35 @@ pub fn question_of(i: &Interaction) -> String {
 /// How sure the judge has to be before its pick replaces the one the agent marked.
 const SURE: f64 = 0.9;
 
-/// Whether an option carries the mark an agent puts on the one it would take.
-fn marked(option: &str) -> bool {
+/// An option's label, lower-cased and without the mark an agent puts on the one it would take,
+/// and whether it had that mark.
+fn unmarked(option: &str) -> (String, bool) {
     let o = option.trim().to_ascii_lowercase();
-    ["recommended", "default"].iter().any(|w| {
-        o.ends_with(&format!("({w})"))
-            || o.ends_with(&format!("[{w}]"))
-            || o.ends_with(&format!("- {w}"))
-            || o.ends_with(&format!("\u{2013} {w}"))
-            || o.ends_with(&format!("\u{2014} {w}"))
-    })
+    for w in ["recommended", "default"] {
+        for tag in [
+            format!("({w})"),
+            format!("[{w}]"),
+            format!("- {w}"),
+            format!("\u{2013} {w}"),
+            format!("\u{2014} {w}"),
+        ] {
+            if let Some(label) = o.strip_suffix(&tag) {
+                return (label.trim_end().to_owned(), true);
+            }
+        }
+    }
+    (o, false)
 }
 
 /// The agent's own mark stands: a card carries one recommendation, and the judge's replaces
 /// the agent's only when it is very sure of a different one. Otherwise the judge's pick and
 /// its reason are left off.
 pub fn defer_to_agent(brief: &mut GateBrief, options: &[String], confidence: f64) {
-    let Some(theirs) = options.iter().find(|o| marked(o)) else {
+    let Some((theirs, _)) = options.iter().map(|o| unmarked(o)).find(|(_, m)| *m) else {
         return;
     };
-    let agrees = theirs
-        .to_ascii_lowercase()
-        .starts_with(&brief.recommendation.to_ascii_lowercase());
+    // Whole labels: a shorter option that merely starts the marked one is a different choice.
+    let agrees = unmarked(&brief.recommendation).0 == theirs;
     if !agrees && confidence < SURE {
         brief.recommendation.clear();
         brief.why.clear();
@@ -332,6 +339,18 @@ mod tests {
             (["Red (Recommended)", "Blue"], "Red", 0.2, "Red"),
             (["Red - default", "Blue"], "Blue", 0.5, ""),
             (["Red", "Blue"], "Blue", 0.2, "Blue"),
+            (
+                ["Merge and release (Recommended)", "Merge"],
+                "Merge",
+                0.2,
+                "",
+            ),
+            (
+                ["Red [recommended]", "Blue"],
+                "Red (Recommended)",
+                0.2,
+                "Red (Recommended)",
+            ),
         ] {
             let mut b = clean_brief(&json!({"problem": "p", "options": [{"label": "Red"}],
                 "recommendation": pick, "why": "w"}))
