@@ -1,8 +1,9 @@
 //! What Helm keeps about pages: the pinned list and each page's saved state.
 //!
 //! - `pinned_pages`: one row per (profile, page). A page is pinned by the user or by an agent; the
-//!   row remembers the chat that pinned it, which is where the page's messages go. Deleting that
-//!   chat leaves the pin and clears the link. A hand-reordered list is kept in `position` (0..n
+//!   row remembers the chat that pinned it, which is where the page's messages go; after a roll
+//!   over a read answers with the chat that took over. Deleting the chat leaves the pin and clears
+//!   the link. A hand-reordered list is kept in `position` (0..n
 //!   within one profile's list, the pins that profile sees); pins without one keep the plain
 //!   newest-first order and sort after the placed ones.
 //! - `page_state`: the JSON a page saves with `helm.setState`, filed under the page's key (its
@@ -116,43 +117,34 @@ pub fn state_reset(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pin_json(
-    id: String,
-    profile_id: String,
-    path: String,
-    title: String,
-    chat_id: Option<String>,
-    pinned_at: i64,
-    position: Option<i64>,
-) -> Value {
-    json!({
-        "id": id,
-        "profileId": profile_id,
-        "path": path,
-        "title": title,
-        "chatId": chat_id,
-        "pinnedAt": pinned_at,
-        "position": position,
-    })
+/// Every read of a pin. Its chat is where that chat's work carries on now: the row keeps the chat
+/// it was linked to, and a chat that has rolled over since answers with the newest session of its
+/// stack that is not archived (the newest of all when every one is).
+const PIN_SELECT: &str = "SELECT id, profile_id, path, title,
+        COALESCE((SELECT t.id FROM chats c JOIN chats t ON t.stack_id = c.stack_id
+                  WHERE c.id = pinned_pages.chat_id
+                  ORDER BY t.archived, t.created_at DESC, t.id DESC LIMIT 1), chat_id),
+        pinned_at, position
+     FROM pinned_pages";
+
+/// One row of [`PIN_SELECT`], as the ops answer it.
+fn pin_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": r.get::<_, String>(0)?,
+        "profileId": r.get::<_, String>(1)?,
+        "path": r.get::<_, String>(2)?,
+        "title": r.get::<_, String>(3)?,
+        "chatId": r.get::<_, Option<String>>(4)?,
+        "pinnedAt": r.get::<_, i64>(5)?,
+        "position": r.get::<_, Option<i64>>(6)?,
+    }))
 }
 
 fn pin_by_key(tx: &Transaction<'_>, profile: &str, key: &str) -> rusqlite::Result<Option<Value>> {
     tx.query_row(
-        "SELECT id, profile_id, path, title, chat_id, pinned_at, position FROM pinned_pages
-         WHERE profile_id = ?1 AND path_key = ?2",
+        &format!("{PIN_SELECT} WHERE profile_id = ?1 AND path_key = ?2"),
         [profile, key],
-        |r| {
-            Ok(pin_json(
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-            ))
-        },
+        pin_json,
     )
     .optional()
 }
@@ -240,21 +232,11 @@ const PIN_ORDER: &str = "ORDER BY position IS NULL, position, pinned_at DESC, ro
 /// that profile's pages and the ones pinned before any profile existed.
 pub fn list(tx: &Transaction<'_>, profile: Option<&str>) -> rusqlite::Result<Vec<Value>> {
     let mut st = tx.prepare(&format!(
-        "SELECT id, profile_id, path, title, chat_id, pinned_at, position FROM pinned_pages
+        "{PIN_SELECT}
          WHERE (?1 IS NULL OR profile_id = ?1 OR profile_id = '')
          {PIN_ORDER}"
     ))?;
-    let rows = st.query_map([profile], |r| {
-        Ok(pin_json(
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-            r.get(6)?,
-        ))
-    })?;
+    let rows = st.query_map([profile], pin_json)?;
     rows.collect()
 }
 
@@ -336,21 +318,10 @@ pub fn is_pinned_for(tx: &Transaction<'_>, profile: &str, key: &str) -> rusqlite
 
 /// The pin for a page, for any profile that has pinned it.
 pub fn pins_for_key(tx: &Transaction<'_>, key: &str) -> rusqlite::Result<Vec<Value>> {
-    let mut st = tx.prepare(
-        "SELECT id, profile_id, path, title, chat_id, pinned_at, position FROM pinned_pages
-         WHERE path_key = ?1 ORDER BY pinned_at DESC",
-    )?;
-    let rows = st.query_map([key], |r| {
-        Ok(pin_json(
-            r.get(0)?,
-            r.get(1)?,
-            r.get(2)?,
-            r.get(3)?,
-            r.get(4)?,
-            r.get(5)?,
-            r.get(6)?,
-        ))
-    })?;
+    let mut st = tx.prepare(&format!(
+        "{PIN_SELECT} WHERE path_key = ?1 ORDER BY pinned_at DESC"
+    ))?;
+    let rows = st.query_map([key], pin_json)?;
     rows.collect()
 }
 
@@ -362,6 +333,10 @@ mod tests {
     fn db() -> (tempfile::TempDir, Database) {
         let mut reg = MigrationRegistry::new();
         reg.initializer("pages", init);
+        // The roll-over column belongs to the chats crate; a pin's reads follow it.
+        reg.initializer("stacks", |tx| {
+            tx.execute_batch("ALTER TABLE chats ADD COLUMN stack_id TEXT;")
+        });
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap();
         (dir, db)
@@ -468,6 +443,42 @@ mod tests {
         // The same page in two profiles is two pins.
         pin_it("i4", "profile-a", "k1", None, None, 50).unwrap();
         assert_eq!(db.snapshot(|tx| pins_for_key(tx, "k1")).unwrap().len(), 2);
+
+        // The linked chat rolls over twice: every read answers with the session that carries on,
+        // with the row itself untouched. A restored older session wins over an archived newer one,
+        // and with all of them archived the newest is still the answer.
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO chats (id, project_id, created_at, updated_at) VALUES ('c2', 'p', 5, 5), ('c3', 'p', 9, 9);
+                 UPDATE chats SET stack_id = 'c1';",
+            )
+        })
+        .unwrap();
+        for (archived, want) in [
+            (["c1", "c2"].as_slice(), "c3"),
+            (&["c1", "c3"], "c2"),
+            (&["c1", "c2", "c3"], "c3"),
+        ] {
+            db.write(|tx| {
+                tx.execute("UPDATE chats SET archived = 0", [])?;
+                for id in archived {
+                    tx.execute("UPDATE chats SET archived = 1 WHERE id = ?1", [id])?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+            let read = |rows: Vec<Value>| rows[0]["chatId"].as_str().map(str::to_owned);
+            for got in [
+                read(db.snapshot(|tx| list(tx, Some(""))).unwrap()),
+                read(
+                    db.snapshot(|tx| pins_for_key(tx, "k1"))
+                        .unwrap()
+                        .split_off(1),
+                ),
+            ] {
+                assert_eq!(got.as_deref(), Some(want), "archived: {archived:?}");
+            }
+        }
 
         // Deleting the linked chat keeps the pin and clears the link.
         db.write(|tx| tx.execute("DELETE FROM chats WHERE id = 'c1'", []))
