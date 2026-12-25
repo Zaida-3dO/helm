@@ -143,7 +143,7 @@ export function untilText(until: number, now: number): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
   const day = d.toDateString() === new Date(now).toDateString() ? '' : `${d.toLocaleDateString('en-GB', { weekday: 'short' })} `;
-  return `at ${day}${hh}:${mm}`;
+  return `${day}at ${hh}:${mm}`;
 }
 
 // ————— The build queue: features to run one after another. —————

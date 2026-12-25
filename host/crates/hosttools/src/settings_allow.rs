@@ -374,6 +374,7 @@ mod tests {
             "fastMode",
             "localGames",
             "rolloverTokens",
+            "rolloverTokensByModel",
         ] {
             assert_eq!(access(k), Some(Access::Direct), "{k}");
         }

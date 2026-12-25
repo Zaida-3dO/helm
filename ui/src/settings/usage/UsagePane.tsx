@@ -1,4 +1,4 @@
-// Settings → Usage. Tab one: plan usage cards. Tab two: feedback threads about Helm. Tab three: what agents said about Helm's features. Every empty state names its reason.
+// Settings → Usage. Tab one: plan usage cards and how big new chats start. Tab two: feedback threads about Helm. Tab three: what agents said about Helm's features. Every empty state names its reason.
 
 import { useEffect, useState } from 'react';
 import type { UsageSnapshot } from '../../api/usage.ts';
@@ -8,6 +8,7 @@ import { useUsageStore } from '../../usage/UsageMeter.tsx';
 import { Button, PillTabs } from '../../ui/index.ts';
 import { FeedbackTab } from './FeedbackTab.tsx';
 import { HelmFeedbackTab } from './HelmFeedbackTab.tsx';
+import { StartSizes } from './StartSizes.tsx';
 import '../../usage/usage.css';
 
 type TabId = 'usage' | 'helm-feedback' | 'feedback';
@@ -31,7 +32,12 @@ export function UsagePane() {
           { id: 'feedback', label: 'Agent feedback' },
         ]}
       />
-      {tab === 'usage' ? <UsageTab /> : tab === 'helm-feedback' ? <HelmFeedbackTab /> : <FeedbackTab />}
+      {tab === 'usage' ? (
+        <>
+          <UsageTab />
+          <StartSizes />
+        </>
+      ) : tab === 'helm-feedback' ? <HelmFeedbackTab /> : <FeedbackTab />}
     </div>
   );
 }

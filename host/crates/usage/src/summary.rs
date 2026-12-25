@@ -510,10 +510,11 @@ pub fn digest(db: &Database, a: &Value, compare: &str, env: &DigestEnv) -> ToolR
 /// figure for a Claude model id, the size the local server last reported for a local id. It comes
 /// with the model id (one string; a local chat's carries its server) and provider. This one
 /// reading backs both the digest's `chat` block and the `chat_context` op that feeds the chat's
-/// context line, so the two never disagree. For a local chat the measured reading also carries
+/// gauge, so the two never disagree. For a local chat the measured reading also carries
 /// `comfortTokens` (the size the user says this model works well up to — the setting, else 70%
 /// of the window) and `suggestModel` (the other local model Settings names in its place, null
-/// when nobody named one); a Claude chat gets null for both.
+/// when nobody named one); a Claude chat gets null for both. `rollover` is the size the chat rolls
+/// over at and the range its own size may take, known before anything was measured.
 pub fn chat_context(
     db: &Database,
     chat_id: &str,
@@ -536,6 +537,14 @@ pub fn chat_context(
             helm_chats::turn_usage::context_reported_at(tx, chat_id),
             reported,
         ))
+    })?;
+    let rollover = db.snapshot(|tx| {
+        let window = provider.as_ref().and_then(|_| local_window(&model_id));
+        helm_chats::autoroll::size(
+            tx,
+            chat_id,
+            window.map(|tokens| helm_chats::autoroll::Window { tokens }),
+        )
     })?;
     // The context size and its window: for a Claude model what Claude Code reported for it in this
     // chat, else the standard figure for the model id; the server's own last-reported figure for a
@@ -578,11 +587,13 @@ pub fn chat_context(
                 // Both are null for a Claude chat: `fit` is only asked on a local one.
                 "comfortTokens": comfort,
                 "suggestModel": fit.1,
-                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat.",
+                "rollover": rollover,
+                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat. rollover is the size the chat rolls over into a fresh one at (at null: never by itself), its own size if it has one, the usual size, and the least and most its own can be; app_chat update rolloverTokens sets its own.",
             })
         }
         None => json!({
             "contextTokens": null,
+            "rollover": rollover,
             "notes": "No turn of this chat has reported usage yet, so its context size has not been measured.",
         }),
     };
@@ -1130,7 +1141,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::read(
             "app_usage_summary",
-            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the plan's 5-hour and weekly windows (percent used and left, reset time, age of the reading) and thisChat: the share of the week this chat's work may use, and why and until when its next turn would wait. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). The longest lists are trimmed to keep answers small.",
+            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the plan's 5-hour and weekly windows (percent used and left, reset time, age of the reading) and thisChat: the share of the week this chat's work may use, and why and until when its next turn would wait. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). newChats (not with a chatId or session) says how many tokens a new chat starts with, per kind of model and by part (the parts are estimates), with the change against the two weeks before and a warning when it grew by a tenth. The longest lists are trimmed to keep answers small.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1182,6 +1193,11 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 local_fit: &lf,
             };
             let mut out = digest(&db, &a, &compare, &env)?;
+            if a.get("chatId").is_none() && a.get("session").is_none() {
+                out["newChats"] = json!(db
+                    .snapshot(|tx| helm_chats::startsize::report(tx, now))
+                    .unwrap_or_default());
+            }
             if fresh || a.get("plan").and_then(Value::as_bool).unwrap_or(false) {
                 out["plan"] = match read {
                     None => json!({

@@ -5,7 +5,7 @@
 //! | `usage_get` | blocking | `{}` to [`UsageSnapshot`](crate::types::UsageSnapshot) |
 //! | `usage_refresh` | blocking | `{}` to the snapshot at once; a read starts when the 60 s floor allows, and its result arrives as the `plan_usage` event (the snapshot's fields) |
 //! | `usage_cost` | blocking | `{chatId}` or `{projectId}` to [`CostReport`](crate::types::CostReport): tokens, the reported cost and the estimated weekly share ([`crate::summary::cost_report`]) |
-//! | `chat_context` | blocking | `{chatId}` to the chat's context reading ([`crate::summary::chat_context`]): the last measured call's context tokens over the model's real window — the chat line's source |
+//! | `chat_context` | blocking | `{chatId}` to the chat's context reading ([`crate::summary::chat_context`]): the last measured call's context tokens over the model's real window, and the size it rolls over at |
 
 use crate::service::UsageService;
 use crate::summary::cost_report;
@@ -34,7 +34,7 @@ struct ContextArgs {
     chat_id: String,
 }
 
-/// The chat's context reading for its context line: the newest recorded turn's measured context
+/// The chat's context reading for its gauge: the newest recorded turn's measured context
 /// over the model's real window (the same reading the usage digest gives agents).
 fn chat_context_op(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ContextArgs =

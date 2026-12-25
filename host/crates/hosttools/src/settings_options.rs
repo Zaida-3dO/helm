@@ -165,6 +165,7 @@ const ROLLOVER_TOKENS: Kind = Kind::Int {
     max: 2_000_000,
     step: 1,
 };
+const ROLLOVER_SIZE: Kind = Kind::Either(&[&ZERO, &ROLLOVER_TOKENS]);
 const SEND_MODE: Kind = Kind::Choice(&["asap", "interrupt"]);
 const WAIT_LIMIT: Kind = Kind::IntOrNull { min: 5, max: 3600 };
 const LONG_COMMANDS: Kind = Kind::Choice(&["off", "warn", "redirect"]);
@@ -669,9 +670,19 @@ fn table() -> Vec<Entry> {
         },
         Entry {
             key: "rolloverTokens",
-            kind: Kind::Either(&[&ZERO, &ROLLOVER_TOKENS]),
+            kind: ROLLOVER_SIZE,
             default: null,
-            about: "The context size, in tokens, at which an idle chat is asked to roll over into a fresh one: 0 switches it off, otherwise 50000 to 2000000. Null uses Helm's own size.",
+            about: "The context size, in tokens, at which an idle chat is asked to roll over into a fresh one: 0 switches it off, otherwise 50000 to 2000000. Null uses Helm's own size. One chat's own size: app_chat (update, rolloverTokens).",
+        },
+        Entry {
+            key: "rolloverTokensByModel",
+            kind: Kind::Map {
+                keys: &[],
+                of: &ROLLOVER_SIZE,
+                max: 128,
+            },
+            default: || json!({}),
+            about: "The roll-over size of single models, as {modelId: tokens}; a model left out follows rolloverTokens. Send the whole object.",
         },
         Entry {
             key: "agentSettingsAll",

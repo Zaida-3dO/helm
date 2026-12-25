@@ -23,7 +23,7 @@
 //! | `shown_galleries`, `shown_images`, `option_boards` | pictures an agent showed in the chat and the option boards it offered, with the user's answers ([`crate::shown_images`]) |
 //! | `picture_counts` | per picture chat: how many pictures each message makes ([`crate::pictures`]) |
 //! | `picture_picks`, `picture_variations` | the picture a picture chat's next round starts from, and "More like this" rounds not yet started ([`crate::pictures`]) |
-//! | `fork_carry` | a message fork's carried history, sent once with its first prompt ([`crate::fork`]) |
+//! | `fork_carry` | what a new chat carries with its first prompt, once: a message fork's history ([`crate::fork`]), or a successor's word that its roll-over size can rise ([`crate::autoroll`]) |
 //! | `chat_file_cleanup` | files a hard delete left behind, removed after commit and retried at startup ([`crate::delete`]) |
 //! | `submission_context` | the panel-context block a composer send carried |
 //! | `chat_succession` | a roll-over successor's predecessor, read when the successor's first message is sent ([`crate::rollover`]) |
@@ -32,6 +32,7 @@
 //! | `chat_dispatch_holds` | the turn starts waiting for capacity, with their class, line and reason ([`crate::queue`]) |
 //! | `build_queue` | the features to run one after another: their order, state, and the chat that runs each one ([`crate::buildqueue`]) |
 //! | `chat_card_answers` | per chat: when the person last answered one of its worker's own cards (a tool permission, a plan or a question), which leaves no other row behind |
+//! | `chat_start_sizes`, `chat_start_warned` | how big each new chat started, by part, and the growth already told of ([`crate::startsize`]) |
 //! | view `chat_search_source` | the searchable message text the search crate indexes ([`crate::search_source`]) |
 //!
 //! Recovery, inside the one startup transaction:
@@ -67,6 +68,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-rollover-stack", rollover_stack)
         .initializer("chats-build-queue", build_queue)
         .initializer("chats-card-answers", card_answers)
+        .initializer("chats-start-sizes", crate::startsize::init)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
@@ -604,6 +606,9 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // sidebar row is expanded), so every PC viewing the chat shows the same. JSON as
         // written by `chat_set_sidebar_state`; null means all folded.
         ("chats", "sidebar_state", "TEXT"),
+        // The size in tokens the chat rolls over at: 0 never, null follows its model's size or
+        // the general setting (see [`crate::autoroll`]).
+        ("chats", "rollover_tokens", "INTEGER"),
         // How many naming runs a chat has spent: the automatic title keeps retrying on the chat's
         // later sends until a real one lands, and this counts the tries (see [`crate::titles`]).
         ("chat_titles", "attempts", "INTEGER NOT NULL DEFAULT 0"),

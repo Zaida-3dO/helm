@@ -1,0 +1,16 @@
+/* The sizes set for single models: name, size, remove. */
+.rollover-models {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(8 * var(--ui-unit));
+}
+.rollover-model {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--ui-unit));
+  font-size: calc(12 * var(--ui-unit));
+}
+.rollover-model input {
+  width: calc(72 * var(--ui-unit));
+}

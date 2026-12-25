@@ -67,9 +67,9 @@ pub fn set_created_by(tx: &Connection, chat_id: &str, creator: &str) -> rusqlite
     Ok(())
 }
 
-/// A successor chat (roll over) keeps what its predecessor was: muted or not, and made by the same
-/// chat, so the crew that managed the old chat still manages the new one, and the same person's
-/// work or nobody's.
+/// A successor chat (roll over) keeps what its predecessor was: muted or not, made by the same
+/// chat (so the crew that managed the old chat still manages the new one), the same person's work
+/// or nobody's, and rolling over at the same size of its own.
 pub fn inherit(tx: &Connection, from: &str, to: &str, now: i64) -> rusqlite::Result<()> {
     if is_muted(tx, from)? {
         set_muted(tx, to, true, now)?;
@@ -79,7 +79,8 @@ pub fn inherit(tx: &Connection, from: &str, to: &str, now: i64) -> rusqlite::Res
          WHERE id = ?2",
         params![from, to],
     )?;
-    crate::starter::inherit(tx, from, to)
+    crate::starter::inherit(tx, from, to)?;
+    crate::autoroll::inherit(tx, from, to)
 }
 
 #[cfg(test)]

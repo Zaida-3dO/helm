@@ -44,7 +44,7 @@ test('the wait line names the reason, the place it waits on, when it ends, or th
     [e({ reason: 'local_cap', serverId: null }), 0, null, 'Waiting for the local model'],
     [e({ reason: 'claude_capacity', why: 'full', until: now + 40 * MIN }), 1, null, "Claude's limit is reached · goes on in 40 min"],
     [e({ reason: 'claude_capacity', why: 'pace', until: now + 120 * MIN }), 1, null, "Leaving Claude's limit for you for now · goes on at 12:00"],
-    [e({ reason: 'claude_capacity', why: 'weekShare', until: now + 26 * 60 * MIN }), 1, null, "Keeping the rest of Claude's week for you · goes on at Tue 12:00"],
+    [e({ reason: 'claude_capacity', why: 'weekShare', until: now + 26 * 60 * MIN }), 1, null, "Keeping the rest of Claude's week for you · goes on Tue at 12:00"],
     [e({ reason: 'claude_capacity' }), 1, null, "Claude's limit is reached"],
     [e({ reason: 'manual' }), 3, null, 'Parked by you'],
     [e({ reason: 'at_limit' }), 0, 'Strata', 'Too many chats running'],

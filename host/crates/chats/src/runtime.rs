@@ -300,6 +300,12 @@ pub trait Spawner: Send + Sync {
     fn restricted(&self, _chat_id: &str) -> Option<Vec<String>> {
         None
     }
+
+    /// What the launch of a new chat measured of its first request, handed out once
+    /// ([`crate::startsize`]).
+    fn launch_parts(&self, _chat_id: &str) -> Option<crate::startsize::Parts> {
+        None
+    }
 }
 
 /// Which chats may call only the host tools their launch listed, recorded as each worker is
@@ -426,6 +432,7 @@ pub struct ProcessSpawner {
     db: Option<Arc<Database>>,
     /// The chats whose last launch kept them to their listed host tools.
     restricted: RestrictedChats,
+    launch_parts: crate::startsize::LaunchParts,
 }
 
 impl ProcessSpawner {
@@ -446,6 +453,7 @@ impl ProcessSpawner {
             chat_token: None,
             db: None,
             restricted: RestrictedChats::default(),
+            launch_parts: Default::default(),
         }
     }
 
@@ -556,6 +564,21 @@ impl Spawner for ProcessSpawner {
             }
             None => (None, None),
         };
+        // A new chat of the usual kind: how much each part of its start weighs.
+        if req.resume_session_id.is_none() && extras.lean.is_none() {
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .filter(|_| claude.setting_sources.is_none())
+                .map(PathBuf::from);
+            let parts = crate::startsize::Parts::measure(
+                &req.cwd,
+                req.local.is_some(),
+                &extras,
+                claude.append_system_prompt.as_deref(),
+                host_tools.as_ref(),
+                home.as_deref(),
+            );
+            self.launch_parts.note(&req.chat_id, parts);
+        }
         // Lean tools for a local chat: Claude Code's own MCP servers stay off (Helm's own tools
         // are not among them).
         if req
@@ -744,6 +767,10 @@ impl Spawner for ProcessSpawner {
 
     fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
         self.restricted.get(chat_id)
+    }
+
+    fn launch_parts(&self, chat_id: &str) -> Option<crate::startsize::Parts> {
+        self.launch_parts.take(chat_id)
     }
 }
 
