@@ -6,7 +6,7 @@
 //! - [`before_window`] runs at every start and is quick however many chats there are: a stop can
 //!   only have cut short what was being written at that moment, so it compares the last line of
 //!   the logs written last with the database.
-//! - [`after_window`] reads in full every log written since the last time it finished, while the
+//! - [`check_logs`] reads in full every log written since the last time it finished, while the
 //!   app is already in use. It finds what the first pass cannot: a line the database refused
 //!   earlier on. The first run on a profile reads every log once.
 //!
@@ -14,7 +14,7 @@
 
 use crate::runtime::ChatRuntime;
 use crate::types::ChatEvent;
-use crate::{clock::Clock, delete, edit, packed, session_log, store};
+use crate::{clock::Clock, edit, session_log, store, tidy};
 use helm_core::db::Database;
 use helm_core::profile::Profile;
 use rusqlite::OptionalExtension;
@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const LAST_MOMENT: Duration = Duration::from_secs(60);
 /// File times and the clock may disagree a little.
 const SLACK: Duration = Duration::from_secs(600);
-/// The `counters` row holding when the last finished [`after_window`] pass began.
+/// The `counters` row holding when the last finished [`check_logs`] pass began.
 const CHECKED: &str = "session-logs-checked";
 const PAUSE: Duration = Duration::from_millis(15);
 
@@ -115,20 +115,18 @@ pub fn before_window(db: &Database, profile: &Profile, clock: &Clock) {
     }
 }
 
-/// On its own thread once the window is up.
-pub fn after_window(runtime: &ChatRuntime, profile: &Profile) {
+/// Once the window is up, on a thread that may take its time.
+pub(crate) fn check_logs(runtime: &ChatRuntime, profile: &Profile) {
     let db = &runtime.sh.db;
-    // Files a hard delete could not remove last time.
-    let n = delete::run_cleanup(db, &profile.path(""));
-    if n > 0 {
-        log::info!("file cleanup: {n} leftover paths settled");
-    }
+    let sessions = profile.path("sessions");
     let began = helm_core::now_ms();
     let last: Option<i64> = db
         .snapshot(|tx| {
-            tx.query_row("SELECT value FROM counters WHERE key = ?1", [CHECKED], |r| {
-                r.get(0)
-            })
+            tx.query_row(
+                "SELECT value FROM counters WHERE key = ?1",
+                [CHECKED],
+                |r| r.get(0),
+            )
             .optional()
         })
         .unwrap_or_default();
@@ -137,16 +135,18 @@ pub fn after_window(runtime: &ChatRuntime, profile: &Profile) {
         .and_then(|ms| (UNIX_EPOCH + Duration::from_millis(ms)).checked_sub(SLACK))
         .unwrap_or(UNIX_EPOCH);
     let mut checked = 0usize;
-    for (_, chat) in logs(&profile.path("sessions"))
-        .iter()
-        .take_while(|(at, _)| *at >= from)
-    {
+    for (_, chat) in logs(&sessions).iter().take_while(|(at, _)| *at >= from) {
         if !is_chat(db, chat) {
             continue;
         }
         let keys = catch_up(db, profile, &runtime.sh.clock, chat);
         if !keys.is_empty() {
             show(runtime, chat, &keys);
+        }
+        if last.is_none() {
+            if let Err(e) = tidy::slim(db, &sessions, chat) {
+                log::warn!("chat {chat}: its spare copies stay in the database: {e}");
+            }
         }
         checked += 1;
         std::thread::sleep(PAUSE);

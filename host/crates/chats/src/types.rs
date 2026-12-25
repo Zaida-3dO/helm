@@ -930,14 +930,18 @@ pub struct Usage {
     pub cost_usd: f64,
 }
 
-/// A tool call made by an assistant row. `args` is the call's JSON, cut to 4 KiB on a whole
-/// character, with `truncated` set when it was cut.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+/// A tool call made by an assistant row. What it was called with is on the call's own row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallSummary {
     pub id: String,
     pub name: String,
+    /// Always empty, like `truncated`: Helm 2 cannot read a row that lacks them.
+    #[serde(default)]
+    #[ts(skip)]
     pub args: String,
+    #[serde(default)]
+    #[ts(skip)]
     pub truncated: bool,
 }
 
@@ -1021,7 +1025,7 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tools: Option<Vec<ToolCallSummary>>,
-    /// For a `toolResult` row: the call's arguments, bounded like [`ToolCallSummary::args`].
+    /// For a `toolResult` row: the call's arguments as JSON, cut to 4 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_args: Option<String>,

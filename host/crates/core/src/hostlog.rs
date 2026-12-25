@@ -140,7 +140,12 @@ mod tests {
         for i in 2..6 {
             line(i);
         }
-        for (name, i) in [("host.log", 5), ("host.1.log", 4), ("host.2.log", 3), ("host.3.log", 2)] {
+        for (name, i) in [
+            ("host.log", 5),
+            ("host.1.log", 4),
+            ("host.2.log", 3),
+            ("host.3.log", 2),
+        ] {
             assert_eq!(text(name), format!("line {i:0>2} padded to size\n"));
         }
         let mut files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
@@ -148,6 +153,9 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         files.sort();
-        assert_eq!(files, ["host.1.log", "host.2.log", "host.3.log", "host.log"]);
+        assert_eq!(
+            files,
+            ["host.1.log", "host.2.log", "host.3.log", "host.log"]
+        );
     }
 }

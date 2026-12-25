@@ -22,7 +22,8 @@ use crate::db::{timed, Database, MigrationRegistry};
 /// SQL for the chats that had work in hand when Helm ended: the only ones that can hold a
 /// half-written message. True until recovery rewrites their status, so it serves capture steps and
 /// the first updates below. It keeps a start from reading every message ever stored.
-pub const WORKING_CHATS: &str = "SELECT id FROM chats WHERE status IN ('running', 'starting', 'stopping', 'importing')
+pub const WORKING_CHATS: &str =
+    "SELECT id FROM chats WHERE status IN ('running', 'starting', 'stopping', 'importing')
      UNION SELECT chat_id FROM runs WHERE ended_at IS NULL
      UNION SELECT chat_id FROM chat_retry_markers";
 

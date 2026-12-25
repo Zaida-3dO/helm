@@ -3,17 +3,15 @@
 //! claim some project folders (its `include` patterns, matched on the folder's name) for another
 //! profile on this PC, so that person's sessions are filed under them; the first source leaves
 //! those folders to it. A session Helm ran itself is already indexed as a Helm chat, so it is left
-//! out: its id is in the chat's binding file or in a usage line of the chat's session log.
+//! out: its id is in the chat's binding file or on one of the chat's turns.
 
 use super::{file_stamp, glob_match, Audience, Built, Entry, Env, Feed, Listing};
 use crate::model::{Kind, Source};
 use crate::sources::claude_code::build_titled_session_doc;
 use crate::store;
 use helm_chats::session_log::ClaudeBinding;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// A record bigger than this is not read.

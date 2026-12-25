@@ -7,7 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-flate2 = "1"
 helm-core.workspace = true
 helm-ipc.workspace = true
 helm-platform.workspace = true

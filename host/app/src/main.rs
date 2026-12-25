@@ -194,6 +194,7 @@ fn main() -> ExitCode {
         .unwrap_or(0);
     let clock = Arc::new(helm_chats::clock::Clock::new(seed));
     helm_chats::catchup::before_window(&db, &profile, &clock);
+    helm_chats::tidy::set_launches_aside(&profile);
 
     let mut ops = OpRegistry::new();
     registrations::ops(&mut ops);
@@ -554,7 +555,7 @@ fn run_app(
             runtime.start_continuations();
             {
                 let (runtime, profile) = (runtime.clone(), profile.clone());
-                std::thread::spawn(move || helm_chats::catchup::after_window(&runtime, &profile));
+                std::thread::spawn(move || helm_chats::tidy::run(&runtime, &profile));
             }
             // The always-on launcher: its files, its copy, its logon entry, started or stopped
             // to match the switch in Settings -> Hub.

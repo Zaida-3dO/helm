@@ -17,14 +17,17 @@ pub mod tables;
 
 pub use registry::{MigrationRegistry, Step};
 
-use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, Transaction, TransactionBehavior};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 /// A snapshot reader's busy timeout, before it falls back to waiting on the writer.
 pub const READER_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+/// Empty pages amounting to less than this stay in the file: later writes fill them.
+const WORTH_REWRITING: i64 = 100 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -44,9 +47,12 @@ pub enum DbError {
 pub struct Database {
     path: PathBuf,
     writer: Mutex<Connection>,
+    /// Stops what the writer is doing; used only while `rewriting`.
+    interrupt: InterruptHandle,
+    rewriting: AtomicBool,
     /// Tests: make the next snapshot reader find the database busy.
     #[cfg(test)]
-    reader_busy: std::sync::atomic::AtomicBool,
+    reader_busy: AtomicBool,
 }
 
 impl Database {
@@ -73,6 +79,8 @@ impl Database {
         }
         Ok(Self {
             path: path.to_owned(),
+            interrupt: conn.get_interrupt_handle(),
+            rewriting: AtomicBool::new(false),
             writer: Mutex::new(conn),
             #[cfg(test)]
             reader_busy: Default::default(),
@@ -164,8 +172,45 @@ impl Database {
         out
     }
 
-    /// Fold the WAL back into the main file (the last quit step).
+    /// Whether a tenth of the file or more is empty pages, and worth [`Self::rewrite`].
+    pub fn is_wasteful(&self) -> Result<bool, DbError> {
+        Ok(self.snapshot(|tx| {
+            let of = |name| tx.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+            let empty = of("freelist_count")?;
+            Ok::<_, rusqlite::Error>(
+                empty * 10 >= of("page_count")? && empty * of("page_size")? >= WORTH_REWRITING,
+            )
+        })?)
+    }
+
+    /// Write the whole file again without its empty pages, which gives their space back to the
+    /// disk. Every write waits until it is done (tens of seconds for a file of gigabytes); reads
+    /// carry on. Cut short at any point, the file is as it was. `Ok(false)` when the disk
+    /// has no room for the two copies it takes on the way.
+    pub fn rewrite(&self) -> Result<bool, DbError> {
+        let size = std::fs::metadata(&self.path)?.len();
+        for dir in [self.path.parent(), Some(&std::env::temp_dir())] {
+            if helm_platform::fs::free_space(dir.unwrap_or(&self.path))? < size * 3 {
+                return Ok(false);
+            }
+        }
+        {
+            let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+            self.rewriting.store(true, Ordering::SeqCst);
+            let done = conn.execute_batch("VACUUM");
+            self.rewriting.store(false, Ordering::SeqCst);
+            done?;
+        }
+        self.checkpoint()?;
+        Ok(true)
+    }
+
+    /// Fold the WAL back into the main file (the last quit step). A rewrite still running is
+    /// given up.
     pub fn checkpoint(&self) -> Result<(), DbError> {
+        if self.rewriting.load(Ordering::SeqCst) {
+            self.interrupt.interrupt();
+        }
         let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
@@ -432,6 +477,48 @@ pub(crate) mod tests {
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
         db.checkpoint().unwrap();
         assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    }
+
+    /// A rewrite gives the empty pages back and keeps every row, whether it finishes or the app
+    /// quits in the middle.
+    #[test]
+    fn a_rewrite_gives_space_back_and_loses_nothing() {
+        let (_d, db) = temp_db(&MigrationRegistry::new());
+        db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, b BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 150000)
+                 INSERT INTO t SELECT i, randomblob(1000) FROM n;
+                 DELETE FROM t WHERE id % 40 <> 0;",
+            )
+        })
+        .unwrap();
+        db.checkpoint().unwrap();
+        let sum = || -> (i64, String) {
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT count(*), group_concat(hex(substr(b, 1, 4))) FROM t",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+        };
+        let size = || std::fs::metadata(db.path()).unwrap().len();
+        let (rows, full) = (sum(), size());
+        assert!(db.is_wasteful().unwrap());
+        std::thread::scope(|s| {
+            let run = s.spawn(|| db.rewrite());
+            while !db.rewriting.load(Ordering::SeqCst) && !run.is_finished() {
+                std::hint::spin_loop();
+            }
+            db.checkpoint().unwrap();
+        });
+        assert_eq!(sum(), rows, "stopped by a quit");
+        assert!(db.rewrite().unwrap());
+        assert_eq!(sum(), rows);
+        assert!(size() < full / 10, "{} of {full}", size());
+        assert!(!db.is_wasteful().unwrap());
     }
 
     #[test]

@@ -6,7 +6,6 @@
 //! append and the projection is repaired by [`catch_up`] ([`crate::catchup`] says when). Torn lines are
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
-use crate::packed;
 use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, Usage};
 use helm_core::db::Database;
 use rusqlite::{OptionalExtension, Transaction};
@@ -210,15 +209,6 @@ pub fn log_path(sessions: &Path, chat_id: &str) -> PathBuf {
     sessions.join(format!("{chat_id}.jsonl"))
 }
 
-/// How long a chat's log is as plain text; 0 when it has none.
-pub fn size(sessions: &Path, chat_id: &str) -> i64 {
-    let path = log_path(sessions, chat_id);
-    if let Err(e) = packed::unpack(&path) {
-        log::error!("chat {chat_id}: session log not unpacked: {e}");
-    }
-    std::fs::metadata(path).map_or(0, |m| m.len() as i64)
-}
-
 fn torn_path(log: &Path) -> PathBuf {
     let mut p = log.as_os_str().to_owned();
     p.push(".torn");
@@ -275,12 +265,16 @@ fn parse_object(bytes: &[u8]) -> Option<Map<String, Value>> {
     }
 }
 
-/// Read a session log, plain or packed. A missing file reads as empty.
+/// Read a session log. A missing file reads as empty.
 pub fn read(path: &Path) -> Result<LogRead, LogError> {
-    parse(&packed::read_bytes(path)?.unwrap_or_default())
+    match std::fs::read(path) {
+        Ok(bytes) => parse(&bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LogRead::default()),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// The id of a plain log's last entry, read from the end of the file. `None` when the last line is
+/// The id of a log's last entry, read from the end of the file. `None` when the last line is
 /// not a whole entry (a torn one, the header, or a log with nothing in it).
 pub fn last_entry_id(path: &Path) -> io::Result<Option<String>> {
     let mut f = std::fs::File::open(path)?;
@@ -448,7 +442,6 @@ impl SessionLog {
     pub fn open(sessions: &Path, header: &Header) -> Result<(Self, LogRead), LogError> {
         helm_core::privfs::create_private_dir_all(sessions)?;
         let path = log_path(sessions, &header.chat_id);
-        packed::unpack(&path)?;
         if !path.exists() {
             let mut line = serde_json::to_value(header).map_err(io::Error::other)?;
             line["type"] = json!("header");
@@ -519,7 +512,6 @@ impl SessionLog {
         }
         line.push_str(&serde_json::to_string(entry).map_err(io::Error::other)?);
         line.push('\n');
-        let _files = packed::for_append(&self.path)?;
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.path)?;
         f.write_all(line.as_bytes())?;
         f.flush()?;
@@ -775,6 +767,20 @@ pub fn upsert_row(
     )
 }
 
+/// The tools whose calls name the file they changed.
+pub const FILE_TOOLS: [&str; 3] = ["Edit", "MultiEdit", "Write"];
+
+/// Whether `entries.raw` holds the entry itself: only for what the change card under a turn is
+/// worked out from. Everything else is read from its row, and whole from the log.
+pub(crate) fn keeps_raw(raw: &Map<String, Value>) -> bool {
+    let text = |key| raw.get(key).and_then(Value::as_str);
+    match text("type") {
+        Some("shellChanges") => true,
+        Some("tool") => text("toolName").is_some_and(|t| FILE_TOOLS.contains(&t)),
+        _ => false,
+    }
+}
+
 /// Project one log entry into `entries` and `messages`. Idempotent.
 pub fn project(
     tx: &Transaction<'_>,
@@ -788,9 +794,14 @@ pub fn project(
     };
     let kind = raw.get("type").and_then(Value::as_str).unwrap_or("unknown");
     let parent = raw.get("parentId").and_then(Value::as_str);
+    let kept = if keeps_raw(raw) {
+        Value::Object(raw.clone()).to_string()
+    } else {
+        String::new()
+    };
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO entries(chat_id, entry_id, parent_id, kind, raw) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (chat_id, id, parent, kind, Value::Object(raw.clone()).to_string()),
+        (chat_id, id, parent, kind, kept),
     )? > 0;
     match serde_json::from_value::<Entry>(Value::Object(raw.clone())) {
         Ok(Entry::Usage(u)) => {
@@ -825,18 +836,6 @@ pub fn project(
         Err(_) => {}
     }
     Ok(inserted)
-}
-
-/// [`catch_up`], answering how many entries were projected.
-#[cfg(test)]
-pub fn reconcile(
-    db: &Database,
-    sessions: &Path,
-    artifacts: &Path,
-    chat_id: &str,
-    revision: i64,
-) -> Result<usize, LogError> {
-    catch_up(db, sessions, artifacts, chat_id, revision).map(|keys| keys.len())
 }
 
 /// Project every log entry the database does not have yet, and post one inert notice row per
@@ -1025,7 +1024,7 @@ mod tests {
         assert_eq!(r.entries[0]["parentId"], Value::Null);
     }
 
-    /// The writer dies between the log append and the projection; reconcile repairs it, and
+    /// The writer dies between the log append and the projection; [`catch_up`] repairs it, and
     /// running it again adds nothing.
     #[test]
     fn a_crash_between_append_and_projection_is_repaired_without_duplicates() {
@@ -1043,9 +1042,14 @@ mod tests {
         // Appended, then "killed" before projecting.
         log.append(&mut msg("m:2", "lost in the crash")).unwrap();
         assert_eq!(count(&db, "c"), 1);
-        assert_eq!(reconcile(&db, &sessions, &artifacts, "c", 2).unwrap(), 1);
+        assert_eq!(
+            catch_up(&db, &sessions, &artifacts, "c", 2).unwrap(),
+            ["m:2"]
+        );
         assert_eq!(count(&db, "c"), 2);
-        assert_eq!(reconcile(&db, &sessions, &artifacts, "c", 3).unwrap(), 0);
+        assert!(catch_up(&db, &sessions, &artifacts, "c", 3)
+            .unwrap()
+            .is_empty());
         assert_eq!(count(&db, "c"), 2, "no duplicate rows");
         // A re-run leaves projected rows alone (it does not rewrite them from the log).
         let revs: Vec<i64> = db
@@ -1088,8 +1092,8 @@ mod tests {
             "the record after the damage is recovered"
         );
         assert_eq!(r.torn.len(), 1);
-        reconcile(&db, &sessions, &artifacts, "c", 1).unwrap();
-        reconcile(&db, &sessions, &artifacts, "c", 2).unwrap();
+        catch_up(&db, &sessions, &artifacts, "c", 1).unwrap();
+        catch_up(&db, &sessions, &artifacts, "c", 2).unwrap();
         let q = std::fs::read_to_string(torn_path(&path)).unwrap();
         assert_eq!(q.lines().count(), 1, "quarantined once");
         let notices: i64 = db

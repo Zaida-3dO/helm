@@ -9,8 +9,8 @@
 //! | [`schema`] | side tables and recovery steps |
 //! | [`store`] | chat rows, drafts, submissions and transcript pages |
 //! | [`session_log`] | the session log, its projection and repair (`SESSION-FORMAT.md`) |
-//! | [`packed`] | the logs of long-archived chats, compressed |
 //! | [`catchup`] | bringing the database level with the logs, before and after the window opens |
+//! | [`tidy`] | giving disk space back, behind the window |
 //! | [`catalogue`] | the Claude model catalogue |
 //! | `model_refusal` | a model Claude no longer runs: what the refusal names and what replaces it |
 //! | [`clock`] | the revision clock for UI events |
@@ -89,7 +89,6 @@ pub mod ops;
 pub mod outage;
 pub mod outcome;
 pub mod output_save;
-pub mod packed;
 pub mod pictures;
 pub mod queue;
 pub mod queue_tools;
@@ -112,6 +111,7 @@ pub mod store;
 pub mod submit;
 pub mod summary;
 pub mod thumbs;
+pub mod tidy;
 mod timeline;
 pub mod titles;
 pub mod tools;

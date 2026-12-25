@@ -17,9 +17,8 @@ use helm_core::db::Database;
 use helm_core::secrets::looks_like_secret;
 use helm_profiles::store as profiles;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The most chunks the hub takes in one put; a longer doc is sent as parts.
 pub const MAX_DOC_CHUNKS: usize = 200;
