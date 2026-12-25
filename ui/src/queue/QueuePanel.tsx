@@ -196,10 +196,10 @@ function ActiveRow({
         <ProfileChip profileId={a.profileId} profiles={profiles} />
       </span>
       <div className="queue-actions">
-        <Button variant="ghost" className="queue-btn" title="Pause this chat: it finishes the current step, stops at the next boundary and waits" onClick={() => act(a.chatId, 'pause')} data-testid="queue-pause">
+        <Button variant="ghost" className="queue-btn" title="Pause this chat after the step it is on" onClick={() => act(a.chatId, 'pause')} data-testid="queue-pause">
           <IconPause size={13} />
         </Button>
-        <Button variant="ghost" className="queue-btn" title="Stop this chat at once: its worker is taken down" onClick={() => act(a.chatId, 'stop')} data-testid="queue-stop">
+        <Button variant="ghost" className="queue-btn" title="Stop this chat now, part-way through its step" onClick={() => act(a.chatId, 'stop')} data-testid="queue-stop">
           <IconStop size={13} />
         </Button>
       </div>
@@ -415,7 +415,7 @@ function BuildQueueTab({
           ))}
         </div>
       )}
-      <span className="queue-foot">The host runs one feature at a time and starts the next when a build has been quiet for a while.</span>
+      <span className="queue-foot">Features are built one at a time; the next starts after the builds have been quiet for a while.</span>
     </>
   );
 }

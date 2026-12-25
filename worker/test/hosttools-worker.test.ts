@@ -367,6 +367,9 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
     assert.equal(shown.text, "Rule added: Keep notes, because this chat used Read", "the transcript line is the host's");
     const c2 = await check();
     assert.equal(c2.tool, "Bash");
+    // The host may ask for more time than the short wait, and its later answer still counts.
+    s.host.send({ type: "rule_verdict", id: String(c2.id), waitMs: 5_000 });
+    await new Promise((r) => setTimeout(r, 600));
     s.host.send({ type: "rule_verdict", id: String(c2.id), stop: "Refused by the rule \"Kill by PID\": name the process id.", row: "A rule stopped a call: Kill by PID, because this chat ran taskkill" });
     assert.match(String((await s.host.waitForType("rule_stopped", 5000, 0)).text), /^A rule stopped a call: Kill by PID/);
     await check(); // The third identical call gets no answer: past the short timeout it goes through.

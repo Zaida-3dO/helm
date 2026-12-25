@@ -67,8 +67,8 @@ export function FlagNote({ chatId, ops, devOps }: { chatId: string; ops: ChatOps
     try {
       await f();
       setDone(true);
-    } catch {
-      toast.show({ kind: 'error', text: 'Could not update this flag.' });
+    } catch (e) {
+      toast.show({ kind: 'error', text: `The flag did not change: ${String((e as Error)?.message ?? e)}` });
     } finally {
       setBusy(false);
     }

@@ -57,7 +57,7 @@ impl Problem {
                 self.tool
             ),
             What::Unfinished => format!(
-                "This chat was not archived: {} had not finished when the turn ended. It stays open, so you can check it and archive it again.",
+                "This chat was not archived: {} was still running when the agent stopped. It stays open, so you can check it and archive it again.",
                 self.tool
             ),
         }

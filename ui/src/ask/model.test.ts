@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConsentRequest } from '../api/consent.ts';
-import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, splitRecommended, type Ask } from './model.ts';
+import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
 
 test('1-9 pick an option that exists; other keys pick nothing', () => {
   assert.equal(pickIndex('1', 3), 0);
@@ -83,9 +83,18 @@ test('a request that ran out stays until it is cleared, asked again or a day old
   assert.deepEqual([24, 0.2, 121].map((min) => expiresIn(now + min * 60_000, now)), ['expires in 24 min', 'expires in 1 min', null]);
 });
 
-test("one option is recommended: the agent's own, and Helm's pick only where it marked none", () => {
-  assert.equal(recommendedIndex(['Red (Recommended)', 'Blue'], 'Blue'), 0);
-  assert.equal(recommendedIndex(['Red', 'Blue'], 'Blue'), 1);
-  assert.equal(recommendedIndex(['Red', 'Blue'], 'Green'), null);
-  assert.equal(recommendedIndex(['Red', 'Blue']), null);
+test("one option is recommended: Helm's pick where it sends one, else the agent's own mark", () => {
+  for (const [options, pick, want] of [
+    [['Red (Recommended)', 'Blue'], 'Blue', 1],
+    [['Red (Recommended)', 'Blue'], '', 0],
+    [['Red', 'Blue (Recommended)'], 'Blue', 1],
+    [['Red', 'Blue'], 'Blue', 1],
+    [['Red (Recommended)', 'Blue'], 'Green', 0],
+    [['Red', 'Blue'], 'Green', null],
+    [['Red', 'Blue'], undefined, null],
+  ] as const) {
+    assert.equal(recommendedIndex(options, pick), want, `${options.join()} ${pick}`);
+  }
+  assert.ok(sameChoice('Add it (Recommended)', 'Add it') && sameChoice(' JSON ', 'JSON (Recommended)'));
+  assert.ok(!sameChoice('Merge and release (Recommended)', 'Merge'));
 });

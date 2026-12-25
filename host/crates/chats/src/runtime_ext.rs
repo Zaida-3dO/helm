@@ -13,6 +13,7 @@
 //! | `fastMode` | Claude Code's fast mode, as the default new chats start with | direct |
 //! | `worktreeTools` | let Claude Code's own worktree tools through | direct |
 //! | `scheduleTools` | let Claude Code's own schedule tools be offered | direct |
+//! | `hiddenClaudeSkills` | Claude Code's own skills left out of the list a chat reads | direct |
 //! | `skipPermissions` | launch chats with permissions bypassed, or asking | approval |
 //! | `subagentLimits` | which chats get sub-agent limits: `off` or `all` | direct |
 //! | `subagentHardStop` | refuse a sub-agent's tool calls past the hard limit | direct |
@@ -36,12 +37,13 @@ pub const SOFT_TURNS: &str = "subagentSoftTurns";
 pub const FAST_MODE: &str = "fastMode";
 pub const WORKTREE_TOOLS: &str = "worktreeTools";
 pub const SCHEDULE_TOOLS: &str = "scheduleTools";
+pub const HIDDEN_SKILLS: &str = "hiddenClaudeSkills";
 pub const SKIP_PERMISSIONS: &str = "skipPermissions";
 pub const SUBAGENT_LIMITS: &str = "subagentLimits";
 pub const HARD_STOP: &str = "subagentHardStop";
 pub const EXECUTABLE: &str = "claudeExecutable";
 
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     SHELL_CHANGES,
     LOW_PRIORITY,
     TOOL_OUTPUT_CAP,
@@ -49,6 +51,7 @@ const KEYS: [&str; 11] = [
     FAST_MODE,
     WORKTREE_TOOLS,
     SCHEDULE_TOOLS,
+    HIDDEN_SKILLS,
     SKIP_PERMISSIONS,
     SUBAGENT_LIMITS,
     HARD_STOP,
@@ -75,6 +78,7 @@ fn value_of(rt: &ClaudeRuntime, key: &str) -> Value {
         FAST_MODE => json!(rt.fast_mode),
         WORKTREE_TOOLS => json!(rt.worktree_tools),
         SCHEDULE_TOOLS => json!(rt.schedule_tools),
+        HIDDEN_SKILLS => json!(rt.hidden_claude_skills),
         SKIP_PERMISSIONS => json!(rt.skip_permissions),
         SUBAGENT_LIMITS => serde_json::to_value(rt.subagent_limits).unwrap_or(Value::Null),
         HARD_STOP => json!(rt.subagent_hard_stop),
@@ -103,6 +107,19 @@ fn changed(rt: &ClaudeRuntime, key: &str, value: &Value) -> Result<ClaudeRuntime
         SCHEDULE_TOOLS => out.schedule_tools = flag()?,
         SKIP_PERMISSIONS => out.skip_permissions = flag()?,
         HARD_STOP => out.subagent_hard_stop = flag()?,
+        HIDDEN_SKILLS => {
+            out.hidden_claude_skills = serde_json::from_value::<Vec<String>>(v)
+                .ok()
+                .filter(|names| {
+                    names.len() <= 64
+                        && names.iter().all(|n| {
+                            (1..=64).contains(&n.len())
+                                && n.chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
+                        })
+                })
+                .ok_or_else(|| format!("{key} is a list of up to 64 skill names."))?;
+        }
         SOFT_TURNS => {
             let n = v
                 .as_u64()
@@ -175,6 +192,7 @@ impl SettingsExtension for RuntimeKeys {
             FAST_MODE => "Claude Code's fast mode: faster output from the same model. This is the default new chats start with; a chat can set its own pick with the composer's lightning toggle.",
             WORKTREE_TOOLS => "Let Claude Code's own worktree tools (EnterWorktree, ExitWorktree) through to chats.",
             SCHEDULE_TOOLS => "Let Claude Code's own schedule tools be offered; each call is redirected to Helm's schedules.",
+            HIDDEN_SKILLS => "Claude Code's own skills left out of the list every chat reads at its start, to keep that start small; the person can still type one as a command. \"claude.ai\" stands for the skills that come with the Claude account: those are not loaded at all, not even when typed, until \"claude.ai\" is taken off the list. A value replaces the whole list. Leave workflow-authoring out of it: hiding that one makes a chat's start larger.",
             SKIP_PERMISSIONS => "Launch chats with permissions bypassed (true) or asking (false).",
             HARD_STOP => "Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).",
             SOFT_TURNS => "Turns before a sub-agent is told to hand off; the hard stop comes 30% later.",
@@ -190,6 +208,7 @@ impl SettingsExtension for RuntimeKeys {
                 "max": MAX_SOFT_TURNS,
             }),
             SUBAGENT_LIMITS => json!({"type": "enum", "allowed": ["off", "all"]}),
+            HIDDEN_SKILLS => json!({"type": "array", "items": "a skill name", "maxItems": 64}),
             EXECUTABLE => json!({"type": "string", "maxLength": 500}),
             _ => json!({"type": "boolean"}),
         };

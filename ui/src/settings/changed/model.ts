@@ -4,6 +4,8 @@ export interface SettingChange {
   changeId: number;
   chatId: string;
   key: string;
+  /** The name the setting goes by, from the host. */
+  name: string;
   before: unknown;
   after: unknown;
   at: number;
@@ -17,7 +19,7 @@ export function parseChanges(v: unknown): SettingChange[] {
   return list.flatMap((c): SettingChange[] => {
     const r = c as Partial<SettingChange> | null;
     if (!r || typeof r.changeId !== 'number' || typeof r.key !== 'string' || typeof r.at !== 'number') return [];
-    return [{ changeId: r.changeId, chatId: String(r.chatId ?? ''), key: r.key, before: r.before ?? null, after: r.after ?? null, at: r.at, undone: r.undone === true }];
+    return [{ changeId: r.changeId, chatId: String(r.chatId ?? ''), key: r.key, name: typeof r.name === 'string' && r.name ? r.name : r.key, before: r.before ?? null, after: r.after ?? null, at: r.at, undone: r.undone === true }];
   });
 }
 
@@ -41,7 +43,7 @@ const WEEK_SHARE_KEY = 'weekShare';
 type ServerMap = Record<string, { url?: string | null; unencrypted?: boolean } | undefined>;
 
 /** "Allowed plain http for nas (http://…)" or "moved nas from … to …", one clause per server. */
-function unencryptedText(c: SettingChange): string | null {
+export function unencryptedText(c: { before?: unknown; after?: unknown }): string | null {
   const after = c.after && typeof c.after === 'object' ? (c.after as ServerMap) : null;
   const before = (c.before && typeof c.before === 'object' ? (c.before as ServerMap) : {}) as ServerMap;
   if (!after) return null;
@@ -66,14 +68,6 @@ export function changeText(c: SettingChange): string {
     return `${shares.length === 1 ? 'One chat' : `${shares.length} chats`} may use ${shares[0]?.weekPct ?? 100}% of this week`;
   }
   return `was ${describeValue(c.before)}, now ${describeValue(c.after)}`;
-}
-
-/** A setting's key as a readable name: `compactSidebar` → "Compact sidebar". */
-export function keyTitle(key: string): string {
-  if (key === UNENCRYPTED_SERVERS_KEY) return 'Plain http for MCP servers';
-  if (key === WEEK_SHARE_KEY) return "Claude's week";
-  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
-  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /**

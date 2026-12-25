@@ -7,4 +7,8 @@ export type AutocompleteArgs = { chatId: string,
 /**
  * A fresh UUID per request.
  */
-requestId: string, draft: string, };
+requestId: string, draft: string, 
+/**
+ * Ask even while the last failure's cooldown runs.
+ */
+retry?: boolean, };

@@ -868,7 +868,7 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     assert!(
         texts(&h, &qc)
             .iter()
-            .any(|t| t.contains("it applies from the next turn")),
+            .any(|t| t.contains("it counts from your next message")),
         "the transcript says when it lands"
     );
 

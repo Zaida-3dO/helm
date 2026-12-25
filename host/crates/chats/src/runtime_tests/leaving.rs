@@ -359,7 +359,7 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         (
             "unfinished",
             "",
-            "Bash had not finished when the turn ended",
+            "Bash was still running when the agent stopped",
         ),
     ] {
         let (chat, _, w) = running_turn(&mut h).await;

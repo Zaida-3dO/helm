@@ -66,7 +66,7 @@ impl Actor {
                     // rather than letting the queued request answer on the old one.
                     self.context_row(
                         ContextKind::Notice,
-                        "The model was changed: the turn stops now and starts again on the new model.",
+                        "The model was changed: your last message is being answered again by the new one.",
                     );
                     self.switch_restart = self.turn_opened_by.clone();
                     self.provider_switch_pending = true;
@@ -116,7 +116,7 @@ impl Actor {
                     // of that queue, so the new effort lands at the next turn instead.
                     self.context_row(
                         ContextKind::Notice,
-                        "The effort was changed: it applies from the next turn, since this one is already waiting at the model server.",
+                        "The effort was changed: it counts from your next message, as this one is already in line for an answer.",
                     );
                 } else {
                     self.switch_at_step = Some(StepSwitch::Effort);
@@ -161,14 +161,14 @@ impl Actor {
                     |m| crate::local::words(self.sh.local.get().cloned(), &m),
                 );
                 format!(
-                    "The model was changed to {to}: the turn carries on there from its last step."
+                    "The model was changed to {to}: the work carries on with it from where it was."
                 )
             }
             StepSwitch::Effort => {
                 let to = chat
                     .and_then(|c| c.effort)
                     .unwrap_or_else(|| "default".into());
-                format!("The effort was changed to {to}: the turn carries on with it from its last step.")
+                format!("The effort was changed to {to}: the work carries on with it from where it was.")
             }
         };
         self.context_row(ContextKind::Notice, &text);

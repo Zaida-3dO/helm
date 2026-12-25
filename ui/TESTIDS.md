@@ -51,7 +51,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `chat-view` | The open chat | `data-chat-id`, `data-chat-status` |
 | `chat-status` | The chat's status, a visually hidden span (screen readers and tests; not a visible pill) | text = the status |
 | `chat-local-status` | A busy chat on a local model server, a visually hidden span: whether its turn waits queued there or is being answered | `data-ahead` (count ahead, 0 when unknown); text = the wording |
-| `chat-mcp-notice` | The chat's one line when a tool server it was given cannot connect on this PC ("<server> is not connected on this PC: <reason>. Fix it in Settings → MCP."); not drawn for a chat that runs on another device | text = the line |
+| `chat-mcp-notice` | The chat's one line when a tool server it was given cannot connect on this PC ("<server> is not connected on this PC: <reason>." with a Fix button that opens Settings → MCP); not drawn for a chat that runs on another device | text = the line |
 | `composer` | The editable message box (Lexical `contenteditable`) | |
 | `send` | Send button (reads Send, Steer or Interrupt) | `disabled` while the draft is empty |
 | `stop` | Stop button, shown only while a turn runs (Stop; whatever Claude had not read is sent again right away) | |
@@ -120,7 +120,8 @@ breaks those checks, so change them only together with the checks. Everything el
 | `attach-files` | The composer's one Attach files or folders button (opens `attach-menu`: Files… for the native multi-file dialog, Folder… for the folder dialog) | disabled at 20 attachments |
 | `attach-menu` | The menu under the attach button | |
 | `mention-menu` | The `@` file list above the box while an `@word` is typed | rows are `role="option"` with `data-path` |
-| `autocomplete-unavailable` | The dim marker at the editor's bottom right after autocomplete failed | the reason is its `title` |
+| `autocomplete-unavailable` | The crossed-out sparkle beside the composer's buttons while suggestions are on for the chat and not coming; a press asks again | the reason is its `title` |
+| `next-timer` | The clock beside the composer's buttons while a schedule will send into the open chat; a press opens Schedules | its label is the schedule's name and next run |
 | `settings-scroll-on-send` | Settings → Chat: scroll to the latest message when I send | |
 | `user-bubble` | The reader's own message bubble in the transcript; its `title` is the time tooltip ("Today at 3:41 PM · 5 minutes ago") | |
 | `dock-compacting` | The activity dock's second line while the chat compacts its conversation: what is happening and how long it has taken | |

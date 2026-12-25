@@ -74,8 +74,6 @@ export interface EditorProps {
    * the paste is dealt with, or null to let the editor paste as usual.
    */
   onPaste?: (data: DataTransfer) => string | true | null;
-  /** Drawn inside the editor box, over its bottom right corner (the autocomplete marker). */
-  trailing?: ReactNode;
   /** Live dictation's sentence in progress: drawn after the draft's end, in its own style, until it settles. */
   provisional?: string | null;
   /** False makes the draft read-only (a chat on a device that cannot take a message now). */
@@ -508,7 +506,7 @@ function markupKey(editor: LexicalEditor, e: KeyboardEvent): boolean {
   return false;
 }
 
-export function Editor({ initialText, placeholder, onChange, onKey, handle, ghost, commands, onPaste, trailing, provisional, editable = true }: EditorProps) {
+export function Editor({ initialText, placeholder, onChange, onKey, handle, ghost, commands, onPaste, provisional, editable = true }: EditorProps) {
   const [composition] = useState(() => new Composition());
   const config = {
     namespace: 'helm-composer',
@@ -538,7 +536,6 @@ export function Editor({ initialText, placeholder, onChange, onKey, handle, ghos
         <Bridge onKey={onKey} handle={handle} onPaste={onPaste} composition={composition} />
         {ghost && <Ghost ghost={ghost} />}
         {provisional ? <Provisional text={provisional} /> : null}
-        {trailing}
       </div>
     </LexicalComposer>
   );

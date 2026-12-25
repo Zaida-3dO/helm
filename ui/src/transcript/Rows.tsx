@@ -131,7 +131,6 @@ const CONTEXT_LABEL: Record<string, string> = {
   compaction: 'Context compacted',
   modelChange: 'Model changed',
   effortChange: 'Effort changed',
-  notice: 'Notice',
   restart: 'Helm restarted',
   fork: 'Fork',
   edit: 'Edited',
@@ -282,8 +281,9 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     // A checked stop that was legitimate stands on its own line: the class word (Blocker, Plan
     // limit, Failure, Stopped to ask) on a chip, with the one-line reason Helm filed.
     const stop = stopKindLabel(kind);
-    // A line about a rule is a whole sentence already.
-    const label = kind === 'rules' || kind === 'ruleStop' ? '' : (stop ?? CONTEXT_LABEL[kind] ?? 'Notice');
+    // A line about a rule and a notice are whole sentences already, and no line says its label twice.
+    const named = kind === 'rules' || kind === 'ruleStop' || kind === 'notice' ? '' : (stop ?? CONTEXT_LABEL[kind] ?? '');
+    const label = row.text.toLowerCase().includes(named.toLowerCase()) && !stop ? '' : named;
     // A notice says why something did not happen (a local model that cannot load, say): its words are
     // plain text, not the muted side note the other context rows are.
     const notice = kind === 'notice';

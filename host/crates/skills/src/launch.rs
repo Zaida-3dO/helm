@@ -155,17 +155,24 @@ pub struct Resolved {
     /// Names two sources gave one plugin; the first is loaded.
     pub clashes: Vec<Clash>,
     /// A Claude Code hook matcher (a regex) for the tool calls any rule with a moment trigger
-    /// cares about, so its worker registers the PreToolUse hook at all. `None` when no rule needs
-    /// one; it is fixed at worker start and only that chat's own layers feed it.
+    /// cares about and for the tools that save an entry, so its worker registers the PreToolUse
+    /// hook. It is fixed at worker start and only that chat's own layers feed it.
     pub rule_matcher: Option<String>,
     /// The rules marked for helpers, as one text ([`helper_rules`]). Fixed at worker start too.
     pub helper_rules: Option<String>,
+    /// Shared memory is connected, so Claude Code's own memory notes stay off: a lesson is kept in
+    /// one place.
+    pub shared_memory: bool,
 }
 
 /// The matcher for one chat's layers: every `tools:` glob of a rule with a moment trigger, plus
-/// the tools that carry `commands:` (shells) or look at paths (`folders`/`hosts` rules).
-fn build_rule_matcher(layers: &[(&Path, &str)]) -> Option<String> {
-    let mut alts: BTreeSet<String> = BTreeSet::new();
+/// the tools that carry `commands:` (shells) or look at paths (`folders`/`hosts` rules), plus the
+/// tools that save an entry, which is looked at first ([`crate::judge`]).
+fn build_rule_matcher(layers: &[(&Path, &str)]) -> String {
+    let mut alts: BTreeSet<String> = crate::judge::SAVE_TOOLS
+        .iter()
+        .map(|t| triggers::glob_to_regex(t))
+        .collect();
     for (root, layer_key) in layers {
         for r in load_rules(root, layer_key) {
             let w = &r.front.when;
@@ -200,7 +207,7 @@ fn build_rule_matcher(layers: &[(&Path, &str)]) -> Option<String> {
             }
         }
     }
-    (!alts.is_empty()).then(|| alts.into_iter().collect::<Vec<_>>().join("|"))
+    alts.into_iter().collect::<Vec<_>>().join("|")
 }
 
 /// The layer launch for `who`: collect the skills, merge the agents, build the plugin folders.
@@ -229,14 +236,16 @@ pub fn resolve(profile_dir: &Path, who: &ChatKnowledge) -> Resolved {
             .is_some_and(|p| !p.is_home)
             .then(|| GUEST_SETTING_SOURCES.map(str::to_owned).to_vec()),
         clashes: collected.clashes,
-        rule_matcher: build_rule_matcher(
+        rule_matcher: Some(build_rule_matcher(
             &roots
                 .iter()
                 .zip(&keys)
                 .map(|(r, k)| (r.as_path(), k.as_str()))
                 .collect::<Vec<_>>(),
-        ),
+        )),
         helper_rules: helper_rules(profile_dir, who),
+        shared_memory: helm_mcp::config::read_servers(profile_dir)
+            .is_ok_and(|s| helm_mcp::presets::connected_memory_server(&s).is_some()),
     }
 }
 
@@ -967,7 +976,7 @@ mod tests {
         assert_eq!(rules_budget(&data, &home), (whole_sum, RULES_PROMPT_CAP));
 
         // The matcher this chat's worker would start with: tool globs converted, shells added
-        // for commands, and `None` when no rule watches a moment.
+        // for commands. With no rules at all it still names the tools that save an entry.
         let m = resolve(&data, &home).rule_matcher.unwrap();
         assert!(
             m.contains("(^|__)app_save_rule$") && m.contains("mcp__.*browser.*"),
@@ -977,10 +986,20 @@ mod tests {
             m.contains("Bash") && m.contains("PowerShell") && m.contains("Monitor"),
             "{m}"
         );
-        assert_eq!(
-            resolve(&tmp.path().join("empty"), &ChatKnowledge::default()).rule_matcher,
-            None
+        let bare = resolve(&tmp.path().join("empty"), &ChatKnowledge::default());
+        let m = bare.rule_matcher.unwrap();
+        assert!(
+            m.contains("(^|__)app_save_rule$") && !m.contains("Bash"),
+            "{m}"
         );
+        // Claude Code's own memory goes off only where shared memory is there to take its place.
+        assert!(!bare.shared_memory);
+        fs::write(
+            data.join("mcp-servers.json"),
+            r#"{"version":1,"servers":[{"id":"helm_hub","name":"Hub","enabled":true,"transport":{"type":"http","url":"https://hub.example/mcp"}}]}"#,
+        )
+        .unwrap();
+        assert!(resolve(&data, &home).shared_memory);
 
         // Helpers get the marked rules only, those waiting for a tool call included, as far as
         // this chat's own conditions hold; what does not fit is named by its file.

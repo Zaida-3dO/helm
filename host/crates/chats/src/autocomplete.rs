@@ -32,11 +32,18 @@ pub const COOLDOWN: Duration = Duration::from_secs(30);
 pub const BUSY_RETRY_MS: i64 = 500;
 pub const CONTEXT_CHARS: usize = 1_200;
 
+/// What the composer says when suggestions are not coming.
+const NO_MODEL: &str =
+    "Claude is at its limit and no local model is ready. Suggestions come back by themselves.";
+const NO_ANSWER: &str = "The suggestion model did not answer.";
+
 /// The app-wide state: one request at a time, and the failure cooldown.
 #[derive(Default)]
 pub(crate) struct AutocompleteGate {
     pub busy: bool,
     pub cooldown_until: Option<Instant>,
+    /// Why the last request gave nothing, said again while the cooldown lasts.
+    problem: Option<&'static str>,
 }
 
 /// Whether the user turned autocomplete on (missing or unreadable means off).
@@ -113,6 +120,14 @@ fn empty(retry: Option<i64>) -> AutocompleteResult {
     AutocompleteResult {
         completion: String::new(),
         retry_after_ms: retry,
+        problem: None,
+    }
+}
+
+fn failed(problem: &str) -> AutocompleteResult {
+    AutocompleteResult {
+        problem: Some(problem.to_owned()),
+        ..empty(Some(COOLDOWN.as_millis() as i64))
     }
 }
 
@@ -123,6 +138,10 @@ pub async fn suggest(
 ) -> Result<AutocompleteResult, helm_ipc::ApiError> {
     if uuid::Uuid::parse_str(&a.request_id).is_err() {
         return Err(helm_ipc::ApiError::bad_args("requestId must be a UUID."));
+    }
+    // The person pressed the marker: ask again now.
+    if a.retry {
+        rt.sh.autocomplete.lock().unwrap().cooldown_until = None;
     }
     let n = a.draft.trim().chars().count();
     if !(4..=8_000).contains(&n) {
@@ -153,7 +172,10 @@ pub async fn suggest(
                 .cooldown_until
                 .unwrap()
                 .saturating_duration_since(Instant::now());
-            return Ok(empty(Some(left.as_millis() as i64)));
+            return Ok(AutocompleteResult {
+                problem: g.problem.map(str::to_owned),
+                ..empty(Some(left.as_millis() as i64))
+            });
         }
         if g.busy {
             return Ok(empty(Some(BUSY_RETRY_MS)));
@@ -183,13 +205,14 @@ pub async fn suggest(
     match out {
         Ok(Ok(Ok(c))) => Ok(AutocompleteResult {
             completion: c,
-            retry_after_ms: None,
+            ..empty(None)
         }),
-        // Nothing was asked, so nothing is wrong: the other chats' requests go on.
-        Ok(Ok(Err(Miss::NoModel(_)))) => Ok(empty(Some(COOLDOWN.as_millis() as i64))),
+        // Nothing was asked, so there is no cooldown: the other chats' requests go on.
+        Ok(Ok(Err(Miss::NoModel(_)))) => Ok(failed(NO_MODEL)),
         _ => {
             g.cooldown_until = Some(Instant::now() + COOLDOWN);
-            Ok(empty(Some(COOLDOWN.as_millis() as i64)))
+            g.problem = Some(NO_ANSWER);
+            Ok(failed(NO_ANSWER))
         }
     }
 }
@@ -248,6 +271,14 @@ mod tests {
             ("missing", false),
         ] {
             assert_eq!(db.snapshot(|tx| suggestable(tx, id)).unwrap(), want, "{id}");
+        }
+        for (id, want) in [
+            ("claude", Some(false)),
+            ("local", Some(true)),
+            ("missing", None),
+        ] {
+            let got = db.snapshot(|tx| crate::on_local_model(tx, id)).unwrap();
+            assert_eq!(got, want, "{id}");
         }
     }
 

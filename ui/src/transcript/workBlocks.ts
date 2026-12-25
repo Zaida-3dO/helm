@@ -203,14 +203,16 @@ function groupable(r: MessageRow): boolean {
 }
 
 /**
- * How long the agent worked over these rows: the time between them, leaving out what follows a
- * finished answer, when the chat sat idle until something woke it.
+ * How long the agent worked over these rows: the time between them, leaving out the waits: after a
+ * finished, failed or stopped reply, and before a schedule's message, when the chat sat idle until
+ * something woke it.
  */
 export function workedMs(rows: readonly MessageRow[]): number {
   let ms = 0;
   let prev: MessageRow | undefined;
   for (const r of rows) {
-    const idle = prev?.role === 'assistant' && prev.details?.stopReason === 'end_turn' && prev.text.trim() !== '';
+    const over = prev?.role === 'assistant' && (prev.details?.stopReason === 'end_turn' || prev.status === 'error' || prev.status === 'interrupted');
+    const idle = over || r.details?.origin === 'schedule';
     if (prev && !idle) ms += Math.max(0, r.timestamp - prev.timestamp);
     prev = r;
   }

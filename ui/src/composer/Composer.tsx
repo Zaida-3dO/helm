@@ -36,6 +36,7 @@ import { Recall } from './recall.ts';
 import { ImageViewer } from '../transcript/ImageViewer.tsx';
 import { applySlash, commandWithArgs, helmCommand, matchesHidden, moveActive, rankSkills, SCOPE_LABEL, skillMenu, skillQuery, slashAt, withHelmCommands, type Skill, type SlashWord } from './skills.ts';
 import { SendHold, holdStep } from './hold.ts';
+import { NextTimer } from '../schedules/NextTimer.tsx';
 import { rollOverChat, SidebarActions } from '../sidebar/actions.ts';
 import { SidebarData } from '../sidebar/data.ts';
 import { sidebarUndo } from '../sidebar/undo.ts';
@@ -131,8 +132,6 @@ const uid = () => globalThis.crypto.randomUUID();
 const ATTACH_MENU_HEIGHT = 84;
 /** The autocomplete marker stays at least this long after a failure. */
 const AUTOCOMPLETE_MARKER_MS = 30_000;
-/** When the host asks for a pause this long or longer the helper failed (a short pause is only the rate limit or a busy helper). */
-const AUTOCOMPLETE_FAILED_MS = 10_000;
 
 export function isBusy(status: ChatRecord['status']): boolean {
   return status === 'running' || status === 'starting' || status === 'stopping';
@@ -726,29 +725,31 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   /** Live dictation's sentence in progress; settled sentences go straight into the draft. */
   const [liveText, setLiveText] = useState('');
   const asked = useRef<string>('');
+  const suggesting = autocomplete && !remote && !isLocalModel(chat.model);
+  const askSuggestion = (base: string, retry = false) =>
+    void ops
+      .autocomplete(chat.id, base, retry)
+      .then((r) => {
+        // A wait for the request budget says nothing is wrong; only a problem marks.
+        if (r.problem) markAutocomplete(r.problem);
+        else if (r.completion || (retry && r.retryAfterMs === null)) markAutocomplete(null);
+        if (r.completion && (editor.current?.getText() ?? '') === base && editor.current?.caretAtEnd()) setGhost({ base, completion: r.completion });
+      })
+      .catch((e: unknown) => markAutocomplete(e instanceof ApiError ? e.message : 'The request could not be sent.'));
   useEffect(() => {
     setGhost((g) => (g && g.base === draftText ? g : null));
-    if (!autocomplete || remote || isLocalModel(chat.model) || skillPrefix !== null || draftText.trim().length < 4 || asked.current === draftText) return;
+    if (!suggesting || skillPrefix !== null || draftText.trim().length < 4 || asked.current === draftText) return;
     const t = setTimeout(() => {
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
       asked.current = draftText;
-      const base = draftText;
-      void ops
-        .autocomplete(chat.id, base)
-        .then((r) => {
-          if (r.completion) markAutocomplete(null);
-          else if (r.retryAfterMs !== null && r.retryAfterMs >= AUTOCOMPLETE_FAILED_MS) {
-            markAutocomplete(`The suggestion model did not answer, or the request limit was reached. Trying again in ${Math.ceil(r.retryAfterMs / 1000)} s.`);
-          }
-          if (r.completion && (editor.current?.getText() ?? '') === base && editor.current?.caretAtEnd()) setGhost({ base, completion: r.completion });
-        })
-        .catch((e: unknown) => markAutocomplete(e instanceof ApiError ? e.message : 'The request could not be sent.'));
+      askSuggestion(draftText);
     }, 350);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autocomplete, remote, chat.model, draftText, skillPrefix, ops, chat.id]);
-  // A dim marker says suggestions are not coming, with the reason on hover. It stays until the
-  // next suggestion that works, and at least AUTOCOMPLETE_MARKER_MS.
+  }, [suggesting, draftText, skillPrefix, ops, chat.id]);
+  // A crossed-out sparkle by the buttons says suggestions are not coming, with the reason on hover;
+  // pressing it asks again. It stays until the next suggestion that works, and at least
+  // AUTOCOMPLETE_MARKER_MS.
   const [acFail, setAcFail] = useState<{ reason: string; at: number } | null>(null);
   const acClear = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markAutocomplete = (reason: string | null) => {
@@ -1135,18 +1136,6 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           provisional={liveText || null}
           commands={commands}
           onPaste={onPasteData}
-          trailing={
-            <>
-              {acFail && (
-                <span className="editor-unavailable" title={acFail.reason} data-testid="autocomplete-unavailable">
-                  <IconSparkles size={12} className="editor-unavailable-icon" /> Autocomplete unavailable
-                </span>
-              )}
-              <span className="visually-hidden" role="status" aria-live="polite">
-                {acFail ? `Autocomplete unavailable. ${acFail.reason}` : ''}
-              </span>
-            </>
-          }
         />
         <div className="composer-bar">
           <div className="composer-selects">
@@ -1168,6 +1157,27 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
                 {a.render(actx)}
               </span>
             ))}
+            {!remote && <NextTimer chatId={chat.id} />}
+            <span className="visually-hidden" role="status" aria-live="polite">
+              {suggesting && acFail ? `No autocomplete. ${acFail.reason}` : ''}
+            </span>
+            {suggesting && acFail && (
+              <Button
+                variant="icon"
+                className="autocomplete-off"
+                label="No autocomplete. Try again"
+                title={`No autocomplete. ${acFail.reason}${acFail.reason.endsWith('by themselves.') ? '' : ' Press to try again.'}`}
+                data-testid="autocomplete-unavailable"
+                onClick={() => {
+                  setAcFail(null);
+                  askSuggestion(draftText, true);
+                  // The button goes away: what is typed next belongs in the box.
+                  editor.current?.focus();
+                }}
+              >
+                <IconSparkles size={15} />
+              </Button>
+            )}
             {offBy === null && <MicButton editor={editor} onLiveText={setLiveText} />}
             {/* A picture chat takes pictures only: one attached starts the round from it. */}
             {picture ? (

@@ -1130,10 +1130,36 @@ pub fn register_worker_lines(l: &mut helm_hosttools::lines::WorkerLines, profile
             }
         };
         let work = move || {
-            let verdict = check_rule_call(&dir, &chat, &check);
-            if let Some(b) = services.get::<helm_hosttools::lines::Broadcaster>() {
-                if !b.0.send_to_worker(&chat, &verdict) {
-                    log::debug!("chat {chat}: a rule verdict found no worker (it ended first)");
+            let Some(b) = services.get::<helm_hosttools::lines::Broadcaster>() else {
+                return;
+            };
+            let mut verdict = check_rule_call(&dir, &chat, &check);
+            let mut hold = None;
+            // A save that no rule stopped is read before it goes through. That takes longer than a
+            // rule check, so the worker is told how long to wait.
+            if verdict.get("stop").is_none() {
+                if let Some(entry) = crate::judge::entry_of(&check.tool, &check.input) {
+                    let until = std::time::Instant::now() + crate::judge::WORKER_WAIT;
+                    let wait = crate::judge::WORKER_WAIT.as_millis() as u64;
+                    b.0.send_to_worker(
+                        &chat,
+                        &serde_json::json!({"type": "rule_verdict", "id": check.id, "waitMs": wait}),
+                    );
+                    let who = crate::launch::who(&chat);
+                    if let Some(held) = crate::judge::review(&services, &dir, &chat, &who, &entry) {
+                        verdict = serde_json::json!({"type": "rule_verdict", "id": check.id, "stop": held.reason, "row": held.row});
+                        hold = Some((held, until));
+                    }
+                }
+            }
+            let sent = b.0.send_to_worker(&chat, &verdict);
+            if !sent {
+                log::debug!("chat {chat}: a rule verdict found no worker (it ended first)");
+            }
+            // The worker had stopped waiting and let the save through: nothing was held.
+            if let Some((held, until)) = hold {
+                if !sent || std::time::Instant::now() >= until {
+                    crate::judge::forget(&held);
                 }
             }
         };
@@ -1857,6 +1883,26 @@ mod tests {
         ));
         let v3 = verdict("n1 again");
         assert!(v3["context"].is_null(), "spent: {v3}");
+
+        // A save: the worker is told to wait, then gets the hold; sent again it goes through.
+        let save = serde_json::json!({
+            "type": "rule_check", "id": "n4", "tool": "mcp__helm__app_save_rule",
+            "input": { "title": "Tests", "text": "For now, skip the tests." },
+            "cwd": "C:/work/repo", "epoch": "fake-session:0"
+        });
+        for held in [true, false] {
+            assert!(l.handle(
+                &WorkerLineCtx {
+                    chat_id: chat,
+                    services: &services,
+                    events: &events,
+                },
+                &save
+            ));
+            assert!(verdict("the wait")["waitMs"].as_u64().unwrap() > 1_500);
+            let v = verdict("the hold");
+            assert_eq!(v["stop"].is_string(), held, "{v}");
+        }
     }
 
     #[test]
