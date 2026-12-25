@@ -295,7 +295,7 @@ pub enum StopOutcome {
 /// hold whatever the judge is doing.
 pub trait StopJudge: Send + Sync {
     /// Called on the chat's actor at each clean turn end the actor may hand over (never a stop
-    /// the user or the governor asked for, an interrupted turn, an archived chat, one with
+    /// the user or Helm itself asked for, an interrupted turn, an archived chat, one with
     /// messages waiting, or one whose background agents still run). Returns at once; after a
     /// Hold the judge later calls [`crate::ChatRuntime::stop_verdict`] for this run.
     fn offer(&self, chat_id: &str, end: &TurnEnd) -> StopOffer;

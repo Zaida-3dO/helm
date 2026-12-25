@@ -995,18 +995,9 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     if (held) held.chatId = c.chat.id; // the same title already names it
   }
 
-  // Settings → Usage governor: a calm stand-in. Save updates the settings and echoes them back.
-  let governor = { enabled: true, selectivePct: 70, windDownPct: 85, stopPct: 95, atStop: 'stop' as 'stop' | 'wrapUp' };
-  const governorView = () => ({ settings: governor, defaults: governor, band: 'surplus', usedPct: 20, since: null, told: 0, stopped: 0 });
-
   const ops: Record<string, (a: Record<string, unknown>) => unknown> = {
     app_info: () => ({ name: 'Helm', edition: 'desktop', version: 'dev', schemaVersion: 1, profileDir: '(fake host)' }),
     quit_request: () => null,
-    governor_state: () => governorView(),
-    governor_settings: (a) => {
-      governor = { ...governor, ...(a.settings as object) } as typeof governor;
-      return governorView();
-    },
     chat_create: (a) => {
       const chat = newChat(String(a.cwd), typeof a.model === 'string' ? a.model : undefined, typeof a.effort === 'string' ? a.effort : undefined).chat;
       // The board it asked for: the projects fake shows it there (without one it picks the board itself).

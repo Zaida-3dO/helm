@@ -413,7 +413,7 @@ async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 }
 
 /// `chat_stop_no_resend`: as `chat_stop`, but what Claude had not read is not sent again. For
-/// callers that stop a chat on their own account (a roll over, the usage governor).
+/// callers that stop a chat on their own account (a roll over).
 async fn chat_stop_no_resend(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;

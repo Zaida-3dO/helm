@@ -3,6 +3,7 @@
 
 use crate::types::*;
 use helm_core::db::Database;
+use helm_core::plan_limits::{Refusal, Window, UNKNOWN_RESET_MS};
 use rusqlite::{params, OptionalExtension, Transaction};
 
 /// A reading is stale after 15 minutes.
@@ -162,6 +163,7 @@ pub fn apply_control(
             }
         })
         .collect();
+    figures_open(s, at);
 }
 
 /// One window from a chat's `rate_limit_event`.
@@ -169,12 +171,88 @@ pub struct Passive {
     pub kind: String,
     pub pct: Option<f64>,
     pub resets_at: Option<i64>,
+    /// Whether Claude took the request the event is about; `None` when it did not say.
+    pub answered: Option<bool>,
+}
+
+/// An answer this soon after a refusal may belong to a request sent before it.
+const IN_FLIGHT_MS: i64 = 60_000;
+/// The figures can stand still for up to about an hour, so one read sooner than this after a
+/// refusal may still be from before it.
+const FIGURE_LAG_MS: i64 = 60 * 60_000;
+/// A figure below this, once it can be trusted, says the window is open after all.
+const CLEARLY_OPEN_PCT: f64 = 90.0;
+
+/// Claude refused a turn: its window is shut until `until`, or, when that is not known, until the
+/// window's own reset as the figures have it.
+pub fn refuse(
+    s: &mut StoredUsage,
+    window: Window,
+    model: Option<String>,
+    until: Option<i64>,
+    at: i64,
+) {
+    let known = match window {
+        Window::FiveHour => &s.five_hour,
+        Window::Week => &s.weekly,
+    }
+    .as_ref()
+    .and_then(|w| w.resets_at);
+    let in_window = |t: &i64| *t > at && *t <= at + window.length_ms() + SAME_WINDOW_MS;
+    let until = until
+        .filter(in_window)
+        .or(known.filter(in_window))
+        .unwrap_or(at + UNKNOWN_RESET_MS);
+    s.refusals
+        .retain(|r| r.until > at && !(r.window == window && r.model == model));
+    s.refusals.push(Refusal {
+        window,
+        model,
+        until,
+        at,
+    });
+}
+
+/// Claude took a request (for `model`'s own limit when it has one): what shut it is over.
+fn answered(s: &mut StoredUsage, model: Option<&str>, at: i64) {
+    s.refusals.retain(|r| {
+        at - r.at < IN_FLIGHT_MS || r.model.as_deref().is_some_and(|m| Some(m) != model)
+    });
+}
+
+/// New figures: a refusal is over once its window has begun again, or reads clearly open. A limit
+/// on one model says nothing in the plan-wide figures, so it stands.
+fn figures_open(s: &mut StoredUsage, at: i64) {
+    let (five, week) = (s.five_hour.clone(), s.weekly.clone());
+    s.refusals.retain(|r| {
+        let w = match r.window {
+            Window::FiveHour => &five,
+            Window::Week => &week,
+        };
+        let Some(w) = w.as_ref().filter(|w| w.at == at && r.model.is_none()) else {
+            return true;
+        };
+        let begun_again = w.resets_at.is_some_and(|t| t > r.until + SAME_WINDOW_MS);
+        let trusted = begun_again || at - r.at >= FIGURE_LAG_MS;
+        !(trusted && w.pct.is_some_and(|p| p < CLEARLY_OPEN_PCT))
+    });
 }
 
 /// Merge a chat's rate-limit windows. Returns whether anything changed.
 pub fn apply_passive(s: &mut StoredUsage, windows: &[Passive], at: i64) -> bool {
     let before = s.clone();
     for w in windows {
+        let (window, model) = match w.kind.as_str() {
+            "five_hour" => (Window::FiveHour, None),
+            "seven_day_opus" => (Window::Week, Some("opus")),
+            "seven_day_sonnet" => (Window::Week, Some("sonnet")),
+            _ => (Window::Week, None),
+        };
+        match w.answered {
+            Some(true) => answered(s, model, at),
+            Some(false) => refuse(s, window, model.map(str::to_owned), w.resets_at, at),
+            None => {}
+        }
         let new = UsageWindow {
             pct: w.pct,
             resets_at: w.resets_at,

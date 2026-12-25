@@ -145,12 +145,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("schedule_runs", Data),
     ("schedule_progress", Data),
     ("schedule_reminders", Data),
-    // AFK and the usage governor.
+    // AFK.
     ("afk_settings", Tool),
     ("afk_spans", Data),
     ("afk_digests", Data),
     ("afk_events", Data),
-    ("governor_settings", Tool),
     // The question gatekeeper: its settings and its audit trail of the asks it looked at.
     ("gate_settings", Tool),
     ("gate_asks", Data),

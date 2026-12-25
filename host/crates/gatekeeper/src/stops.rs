@@ -53,20 +53,6 @@ const LAST_CHARS: usize = 6_000;
 /// and wakes the chat; a dev server or a watcher never does, and must not keep the judge away.
 const OWN_JOB_MS: i64 = 30 * 60_000;
 
-/// Plan usage, as a percentage the host trusts, if there is one.
-pub trait UsageProbe: Send + Sync {
-    fn used_pct(&self, now: i64) -> Option<f64>;
-}
-
-/// The app's reading: the usage meter's own service.
-pub struct UsageMeter(pub Arc<helm_usage::UsageService>);
-
-impl UsageProbe for UsageMeter {
-    fn used_pct(&self, now: i64) -> Option<f64> {
-        helm_governor::bands::used_pct(&self.0.snapshot(now), now)
-    }
-}
-
 /// What the judge needs from the chat runtime. The app's version goes through [`ChatRuntime`];
 /// tests stand in for it.
 pub trait Host: Send + Sync {
@@ -157,7 +143,6 @@ pub struct StopGate {
     events: Arc<dyn EventSink>,
     host: Arc<dyn Host>,
     gate: Arc<Gate>,
-    usage: Option<Arc<dyn UsageProbe>>,
 }
 
 /// A held turn end on its way to the judging thread.
@@ -188,23 +173,20 @@ impl StopGate {
         db: Arc<Database>,
         events: Arc<dyn EventSink>,
         rt: ChatRuntime,
-        usage: Option<Arc<dyn UsageProbe>>,
     ) -> Arc<Self> {
-        Self::build(db, events, Arc::new(rt), usage)
+        Self::build(db, events, Arc::new(rt))
     }
 
     pub(crate) fn build(
         db: Arc<Database>,
         events: Arc<dyn EventSink>,
         host: Arc<dyn Host>,
-        usage: Option<Arc<dyn UsageProbe>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             db,
             events,
             host,
             gate: Arc::new(Gate::with_caps(stoproute::STOP_CAPS)),
-            usage,
         })
     }
 
@@ -403,8 +385,8 @@ impl StopGate {
             "turns": read.turns,
             "last": read.last_tail,
             "facts": {
-                "usedPct": read.used_pct,
-                "band": read.band,
+                "usedPct": read.usage.pct(),
+                "limitReached": matches!(read.usage, Usage::Reached(_)),
                 "localWorking": read.local_working,
                 "nudges": read.chain.nudges,
                 "lastNudgeQuestion": read.chain.last_question,
@@ -464,7 +446,235 @@ impl StopGate {
 
     fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
         let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
-        let used = self.usage.as_ref().and_then(|u| u.used_pct(now));
+        self.db.snapshot(|tx| {
+            let title: String =
+                tx.query_row("SELECT title FROM chats WHERE id = ?1", [chat_id], |r| {
+                    r.get(0)
+                })?;
+            // The same rules the queue holds its next turn by.
+            let plan = helm_core::plan_limits::read_in(tx, now)?;
+            let who = helm_chats::starter::who(tx, chat_id, None)?;
+            let used = [plan.five_hour, plan.week]
+                .into_iter()
+                .flatten()
+                .map(|f| f.pct)
+                .reduce(f64::max);
+            let usage = match (plan.may_start(who, None, now), used) {
+                (Some(w), _) => Usage::Reached(w.pct.or(used).unwrap_or(100.0)),
+                (None, Some(p)) => Usage::Below(p),
+                (None, None) => Usage::Unknown,
+            };
+            let last = last_message(tx, chat_id)?;
+                let pre = Pre {
+                    // A gathering chat returned above; this keeps the table's shape honest.
+                    gather_only: false,
+                    run_mode,
+                    local_chat: local,
+                    side_chat: side,
+                    live_conversation: live_conversation(tx, chat_id)?,
+                    last: &last,
+                    open_wait: !helm_waits::store::open(tx, Some(chat_id))?.is_empty(),
+                };
+                Ok(Some(Seen {
+                    profile,
+                    settings,
+                    title,
+                    skip: stoproute::pre_model(&pre),
+                }))
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Decide whether to hold a turn end, and open its record if so. Everything but starting the
+    /// judging thread.
+    fn begin(&self, chat_id: &str, end: &TurnEnd) -> Offered {
+        let Some(seen) = self.see(chat_id) else {
+            return Offered::Pass;
+        };
+        let now = helm_core::now_ms();
+        if let Some(skip) = seen.skip {
+            // It ended without asking for anything: what it had is finished, so work handed to it
+            // from now on starts a new count.
+            if skip == Skip::NotAStop {
+                let _ = self.db.write(|tx| store::note_end(tx, chat_id, now));
+            }
+            return Offered::Pass;
+        }
+        let ask_id = uuid::Uuid::new_v4().to_string();
+        let slot = match self.gate.lock().admit(now) {
+            Ok(s) => s,
+            Err(why) => {
+                let reason = match why {
+                    route::PassReason::Paused => "paused",
+                    _ => "limit",
+                };
+                let _ = self.db.write(|tx| {
+                    store::pass_stop(
+                        tx,
+                        &ask_id,
+                        &seen.profile,
+                        chat_id,
+                        &seen.title,
+                        &end.run_id,
+                        reason,
+                        now,
+                    )
+                });
+                return Offered::Pass;
+            }
+        };
+        let opened = self.db.write(|tx| {
+            store::open_stop_ask(
+                tx,
+                &ask_id,
+                &seen.profile,
+                chat_id,
+                &seen.title,
+                &end.run_id,
+                now,
+            )
+        });
+        if !matches!(opened, Ok(true)) {
+            // The record could not be opened, or this run already has one.
+            self.gate.release(slot);
+            return Offered::Pass;
+        }
+        Offered::Hold(Box::new(Held {
+            chat_id: chat_id.to_owned(),
+            run_id: end.run_id.clone(),
+            ask_id,
+            slot,
+            settings: seen.settings,
+            started: now,
+        }))
+    }
+
+    /// Judge one held turn end, and answer for it. Runs on a thread of its own.
+    pub(crate) fn finish(&self, held: Held) {
+        let mut slot = held.slot;
+        let decided = self.decide(&held, &mut slot);
+        // The helper is done: the next waiting judgement may start while this one settles.
+        self.gate.release(slot);
+        self.apply(&held, decided);
+    }
+
+    /// The judge's say, without applying it.
+    fn decide(&self, h: &Held, slot: &mut Slot) -> Decided {
+        let now = helm_core::now_ms();
+        let failed = Decided::failed;
+        if self.host.shutting_down() {
+            return failed();
+        }
+        if self.host.waiting_on_user(&h.chat_id) {
+            // What it waits on is already in front of the user.
+            return Decided::quiet("needs_you");
+        }
+        let job = self.host.own_job_since(&h.chat_id);
+        if job.is_some_and(|since| now - since < OWN_JOB_MS) {
+            // Its own job wakes it when it ends: it waits on that, not on the user.
+            return Decided::quiet("own_jobs");
+        }
+        let Ok(read) = self.read_facts(&h.chat_id, h.settings.bar(), now) else {
+            return failed();
+        };
+        let facts = read.facts();
+        if read.children_busy > 0 {
+            let call = match stoproute::bound(
+                Nudge::Children {
+                    count: read.children_busy,
+                },
+                &facts,
+            ) {
+                Route::Continue(n) => Call::Continue(n),
+                Route::Stop { kind, line } => Call::Stop {
+                    kind,
+                    line,
+                    question: String::new(),
+                },
+                Route::Done => Call::Done,
+            };
+            return Decided {
+                call,
+                nudges: read.untold(),
+                by: "rule",
+                ..failed()
+            }
+            .unless_repeated(&read.chain);
+        }
+        // The helper runs only when a slot is free, within the time the hold leaves it.
+        if !self.gate.wait_to_run(*slot, self.host.wait_for_slot()) {
+            log::info!("the stop judge was busy too long for chat {}", h.chat_id);
+            return failed();
+        }
+        *slot = Slot::Running;
+        let mut job = json!({
+            "kind": "stop",
+            "title": read.title,
+            "turns": read.turns,
+            "last": read.last_tail,
+            "facts": {
+                "usedPct": read.usage.pct(),
+                "limitReached": matches!(read.usage, Usage::Reached(_)),
+                "localWorking": read.local_working,
+                "nudges": read.chain.nudges,
+                "lastNudgeQuestion": read.chain.last_question,
+                "childrenBusy": read.children_busy,
+            },
+            "policy": h.settings.policy_text(),
+            "bar": h.settings.bar(),
+            "model": h.settings.model,
+        });
+        if let Some(ms) = self.host.helper_ms() {
+            job["timeoutMs"] = json!(ms);
+        }
+        let answer = match self.host.run_helper(&job) {
+            Ok(v) => {
+                let a = stoproute::parse_answer(&v);
+                if a.is_none() {
+                    let said = v
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("not a verdict");
+                    log::warn!(
+                        "the stop helper gave no verdict for chat {}: {said}",
+                        h.chat_id
+                    );
+                }
+                a
+            }
+            Err(e) => {
+                log::warn!("the stop helper did not answer for chat {}: {e}", h.chat_id);
+                None
+            }
+        };
+        let Some(answer) = answer else {
+            if !self.host.shutting_down() && self.gate.lock().note_failure(helm_core::now_ms()) {
+                log::warn!("the stop judge paused itself after repeated failures");
+            }
+            return failed();
+        };
+        let call = match stoproute::route(&answer, &facts) {
+            Route::Continue(n) => Call::Continue(n),
+            Route::Stop { kind, line } => Call::Stop {
+                kind,
+                line,
+                question: answer.question.clone(),
+            },
+            Route::Done => Call::Done,
+        };
+        Decided {
+            call,
+            answer: Some(answer),
+            nudges: read.untold(),
+            by: "claude",
+            ..failed()
+        }
+        .unless_repeated(&read.chain)
+    }
+
+    fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
+        let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
         self.db.snapshot(|tx| {
             let title: String =
                 tx.query_row("SELECT title FROM chats WHERE id = ?1", [chat_id], |r| {
@@ -495,8 +705,6 @@ impl StopGate {
                 turns: recent_turns(tx, chat_id)?,
                 last_tail: stoproute::tail(&last, LAST_CHARS),
                 last,
-                used_pct: used,
-                band: band.as_str(),
                 usage,
                 local_working: local_working(tx)?,
                 children_busy: children_busy(tx, chat_id)?,
@@ -830,8 +1038,6 @@ struct Read {
     turns: Vec<Value>,
     last: String,
     last_tail: String,
-    used_pct: Option<f64>,
-    band: &'static str,
     usage: Usage,
     local_working: i64,
     children_busy: i64,

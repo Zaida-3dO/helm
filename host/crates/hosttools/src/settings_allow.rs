@@ -72,7 +72,6 @@ pub const NAMED: &[(&str, Access)] = &[
     ("subagentHardStop", Access::Direct),
     ("claudeAutoUpdate", Access::Direct),
     // Settings in a crate's own table.
-    ("usageGovernor", Access::Direct),
     ("dictation", Access::Direct),
     ("browserServer", Access::Direct),
     ("afk", Access::Direct),
@@ -373,7 +372,6 @@ mod tests {
             "theme",
             "keybindings",
             "fastMode",
-            "usageGovernor",
             "localGames",
             "rolloverTokens",
         ] {

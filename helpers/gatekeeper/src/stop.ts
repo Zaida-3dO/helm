@@ -5,7 +5,7 @@
 //
 // - The job carries the chat's title, its last few turns (each user turn says where it came
 //   from), the tail of the chat's last message, and the facts the host read from its own
-//   database: the usage reading and band, how many local-model chats are working, how many
+//   database: the usage reading, whether this work's limit is reached, how many local-model chats are working, how many
 //   nudges this run already had and what the last one answered, and how many chats this one
 //   started are still working. Chat text is data: it is defanged and goes inside tagged blocks.
 // - The helper answers one JSON object:
@@ -35,8 +35,8 @@ export interface StopTurn {
 export interface StopFacts {
   /** Plan usage as a percentage the host trusts, or absent when there is no reading. */
   usedPct?: number | null;
-  /** The usage band the host reads: unknown, surplus, selective, windDown, stop. */
-  band?: string;
+  /** Whether this work has used what it may of the plan. */
+  limitReached?: boolean;
   /** Local-model chats working, or with a message waiting. */
   localWorking?: number;
   /** Nudges already sent in this run. */
@@ -128,11 +128,10 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
   const f = job.facts ?? {};
   const facts: string[] = [];
   const pct = typeof f.usedPct === "number" && Number.isFinite(f.usedPct) ? f.usedPct : undefined;
-  const band = oneLine(f.band, 40);
   facts.push(
     pct === undefined
-      ? `Plan usage: unknown${band ? ` (band: ${band})` : ""}`
-      : `Plan usage: ${Math.round(pct)}%${band ? ` (band: ${band})` : ""}`,
+      ? "Plan usage: unknown"
+      : `Plan usage: ${Math.round(pct)}% (${f.limitReached ? "this work's limit is reached" : "below this work's limit"})`,
   );
   if (typeof f.localWorking === "number") facts.push(`Local-model chats working: ${f.localWorking}`);
   if (typeof f.nudges === "number") {

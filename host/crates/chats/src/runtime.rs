@@ -1031,30 +1031,12 @@ impl ChatRuntime {
             loop {
                 tokio::time::sleep(every).await;
                 let Some(sh) = weak.upgrade() else { break };
-                let minutes = sh
-                    .db
-                    .snapshot(|tx| Ok::<_, rusqlite::Error>(stall_minutes(tx)))
-                    .unwrap_or(DEFAULT_STALL_MINUTES);
-                let after = sh.cfg.limits.stall_unit * minutes;
-                // A local server answers one request at a time, so a local chat's gaps between
-                // outputs are longer by nature: it gets twice the quiet before a silent.
-                let local_after = after * 2;
-                let busy: Vec<ActorHandle> = sh
-                    .actors
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|h| h.live.lock().unwrap().thread.status.is_busy())
-                    .cloned()
-                    .collect();
-                for h in busy {
-                    let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
-                }
+                let rt = ChatRuntime { sh: sh.clone() };
+                rt.look_again();
                 // A chat that is doing nothing has no business holding a saved send: one that
                 // has sat there for two ticks was never handed over, so it is handed over now.
                 // Never while a GPU hold is on or a picture is being made: those keep messages
                 // back on purpose, and their end hands them over.
-                let rt = ChatRuntime { sh: sh.clone() };
                 let picture = rt.local_models().is_some_and(|l| l.picture_in_progress());
                 if !crate::submit::gpu_hold_on(&rt) && !picture {
                     let old = helm_core::now_ms()
@@ -1155,6 +1137,68 @@ impl ChatRuntime {
             .iter()
             .filter_map(|(id, h)| Some((id.clone(), h.live.lock().unwrap().hold_wait?)))
             .collect()
+    }
+
+    /// Have every busy chat look at itself now: a start that waits goes through the queue's gate
+    /// again, and one that has gone quiet is noticed. The tick does this by itself; whoever
+    /// changes what a start waits for calls it to save that wait.
+    pub fn look_again(&self) {
+        let sh = &self.sh;
+        let minutes = sh
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(stall_minutes(tx)))
+            .unwrap_or(DEFAULT_STALL_MINUTES);
+        let after = sh.cfg.limits.stall_unit * minutes;
+        // A local server answers one request at a time, so a local chat's gaps between outputs
+        // are longer by nature: it gets twice the quiet before a silent.
+        let local_after = after * 2;
+        let busy: Vec<ActorHandle> = sh
+            .actors
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|h| h.live.lock().unwrap().thread.status.is_busy())
+            .cloned()
+            .collect();
+        for h in busy {
+            let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
+        }
+    }
+
+    /// What the plan has left, from a Claude process that is already running, or `None` when no
+    /// chat has one that can say within `at_most`. No model is called and no chat notices. Not
+    /// for an async thread: it waits.
+    pub fn plan_usage_now(&self, at_most: Duration) -> Option<Value> {
+        /// Chats asked before giving up: the first is nearly always enough.
+        const ASK: usize = 3;
+        let mut live: Vec<ActorHandle> =
+            self.sh.actors.lock().unwrap().values().cloned().collect();
+        // A chat at work has a process; an idle one may.
+        live.sort_by_key(|h| !h.live.lock().unwrap().thread.status.is_busy());
+        let each = at_most / ASK as u32;
+        let mut asked = 0;
+        for h in live {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            if enqueue(&h.tx, Cmd::PlanUsage { reply }).is_err() {
+                continue;
+            }
+            let got = self
+                .sh
+                .handle
+                .block_on(async { tokio::time::timeout(each, answer).await });
+            match got {
+                Ok(Ok(v)) if v.get("ok") == Some(&Value::Bool(true)) => return Some(v),
+                // Said at once that it has no process: not worth counting.
+                Ok(Err(_)) => {}
+                _ => {
+                    asked += 1;
+                    if asked == ASK {
+                        break;
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The chats with a turn open right now: each with the server its turn runs on (nothing

@@ -679,7 +679,6 @@ mod tests {
         // The extensions that need a live service to build: their keys by name.
         ext_keys.extend([
             helm_mcp::unencrypted::KEY,
-            helm_governor::ext::KEY,
             helm_relay::hub_view::KEY,
             helm_devices::devices_view_key::KEY,
             helm_gatekeeper::wmode_ext::KEY,

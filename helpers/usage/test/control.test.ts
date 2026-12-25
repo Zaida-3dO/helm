@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { controlArgs, controlRequests, EXIT_GRACE_MS, readControlUsage } from "../src/control.ts";
-import { normaliseControl, toMillis } from "../src/normalise.ts";
+import { normaliseControl, toMillis } from "../../../worker/src/usage/normalise.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(here, "fake-usage-claude.ts");

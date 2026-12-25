@@ -4,7 +4,8 @@
 //
 // The binary names the window in `rateLimitType` (`five_hour`, `seven_day`, `seven_day_opus`,
 // `seven_day_sonnet`, `overage`), gives the reset time in epoch seconds and includes
-// `utilization` only near a threshold (host/crates/usage/NOTES.md). Utilization is read as a
+// `utilization` only near a threshold (host/crates/usage/NOTES.md). Its `status` says whether the
+// request went through. Utilization is read as a
 // fraction when it is 1 or less and as a percent otherwise.
 
 export interface PlanUsageWindow {
@@ -13,6 +14,8 @@ export interface PlanUsageWindow {
   pct: number | null;
   /** Epoch milliseconds, or null. */
   resetsAt: number | null;
+  /** Whether Claude took the request this event is about, or null when the event does not say. */
+  answered: boolean | null;
 }
 
 export interface PlanUsageLine {
@@ -40,6 +43,13 @@ export function planUsageFromRateLimit(rec: Json, now: number): PlanUsageLine | 
   if (typeof u === "number" && Number.isFinite(u) && u >= 0) pct = Math.min(100, u <= 1 ? u * 100 : u);
   const r = info.resetsAt;
   const resetsAt = typeof r === "number" && Number.isFinite(r) && r > 0 ? Math.round(r < 1e11 ? r * 1000 : r) : null;
-  if (pct === null && resetsAt === null) return null;
-  return { type: "plan_usage", source: "rate_limit_event", windows: [{ kind, pct, resetsAt }], at: now };
+  // A request over the window can still go through on extra usage the person has paid for.
+  const answered =
+    info.isUsingOverage === true || info.status === "allowed" || info.status === "allowed_warning"
+      ? true
+      : info.status === "rejected"
+        ? info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+        : null;
+  if (pct === null && resetsAt === null && answered === null) return null;
+  return { type: "plan_usage", source: "rate_limit_event", windows: [{ kind, pct, resetsAt, answered }], at: now };
 }

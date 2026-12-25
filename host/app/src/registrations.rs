@@ -25,7 +25,6 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_schedules::register_ops(reg);
     helm_afk::register_ops(reg);
     helm_gatekeeper::register_ops(reg);
-    helm_governor::register_ops(reg);
     helm_localmodels::register_ops(reg);
     helm_spanish::register_ops(reg);
     helm_relay::register_ops(reg);
@@ -65,7 +64,6 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     reg.initializer("retired-tables", helm_core::db::retired::drop_tables);
     helm_afk::register_migrations(reg);
     helm_gatekeeper::register_migrations(reg);
-    helm_governor::register_migrations(reg);
     helm_localmodels::register_migrations(reg);
     helm_spanish::register_migrations(reg);
     helm_waits::register_migrations(reg);
@@ -99,11 +97,9 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // Saved for later: the reminder sweep's service.
     helm_saved::register_services(services, events);
 
-    // After usage, which the governor reads.
     helm_afk::register_services(services, events);
     // The question gate, installed on the chat runtime before any chat can raise a card.
     helm_gatekeeper::register_services(services, events);
-    helm_governor::register_services(services, events);
     helm_localmodels::register_services(services, events);
     // The Spanish layer: the learner and its timer. After the local models, before the relay.
     helm_spanish::register_services(services, events);
@@ -179,12 +175,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
             img.private_roots().to_vec(),
         ));
     }
-    // What a chat may only stage for the user to approve: where the voice goes for dictation, and
-    // the governor that can stop chats.
+    // What a chat may only stage for the user to approve: where the voice goes for dictation.
     extensions.push(helm_dictation::ext::settings_extension());
-    if let Some(governor) = services.get::<helm_governor::Governor>() {
-        extensions.push(helm_governor::ext::settings_extension(governor));
-    }
     // Servers a chat has opted in to plain http on the private network, with Undo.
     if let Some(store) = services.get::<helm_mcp::McpStore>() {
         extensions.push(helm_mcp::unencrypted::settings_extension(store));
@@ -468,7 +460,8 @@ pub fn attach_host_tools(
     }
     // Auto-AFK signals and the 30 s AFK tick.
     helm_afk::start(runtime, &dispatcher.ctx().services);
-    helm_governor::start(runtime, dispatcher);
+    // The plan-usage meter's own reads, and when a chat the plan's limits stopped may go on.
+    helm_usage::start(runtime, &dispatcher.ctx().services);
     helm_localmodels::start(runtime, dispatcher);
     // The outbound line to the hub (off until a connection is saved).
     helm_relay::start(

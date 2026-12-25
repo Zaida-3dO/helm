@@ -57,7 +57,7 @@ pub(crate) enum Cmd {
         reply: oneshot::Sender<ChatStatus>,
     },
     /// Stop, and do not send again what Claude had not read: it reads "not sent" instead. For a
-    /// stop that is not the user's own (a roll over, the usage governor), which must not start
+    /// stop that is not the user's own (a roll over), which must not start
     /// the next turn by itself.
     StopNoResend {
         reply: oneshot::Sender<ChatStatus>,
@@ -127,6 +127,10 @@ pub(crate) enum Cmd {
     /// Re-read the model catalogue from the live worker's `get_state`; answers whether it did.
     RefreshCatalogue {
         reply: oneshot::Sender<bool>,
+    },
+    /// Ask the live worker what the plan has left. No answer comes when it cannot say.
+    PlanUsage {
+        reply: oneshot::Sender<Value>,
     },
     /// A line for the worker from another crate (`WorkerBroadcast`); held until it is ready.
     WorkerLine(Value),
@@ -215,6 +219,9 @@ enum Pending {
     },
     Catalogue {
         reply: oneshot::Sender<bool>,
+    },
+    PlanUsage {
+        reply: oneshot::Sender<Value>,
     },
 }
 
@@ -1094,6 +1101,7 @@ impl Actor {
                 | Cmd::StallCheck { .. }
                 | Cmd::SendBehavior(_)
                 | Cmd::AfkSweep
+                | Cmd::PlanUsage { .. }
                 | Cmd::Unstick { auto: true }
         ) {
             self.touch();
@@ -1305,6 +1313,12 @@ impl Actor {
                     self.request(json!({"type": "get_state"}), Pending::Catalogue { reply });
                 } else {
                     let _ = reply.send(false);
+                }
+            }
+            Cmd::PlanUsage { reply } => {
+                // Dropping the reply is the answer of a chat that cannot say.
+                if self.link.is_some() && self.ready && self.launched_local.is_none() {
+                    self.request(json!({"type": "read_usage"}), Pending::PlanUsage { reply });
                 }
             }
             Cmd::ApplyEdit => {

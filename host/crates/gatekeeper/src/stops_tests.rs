@@ -61,19 +61,11 @@ impl Host for Fake {
     }
 }
 
-struct Pct(Mutex<Option<f64>>);
-impl UsageProbe for Pct {
-    fn used_pct(&self, _: i64) -> Option<f64> {
-        *self.0.lock().unwrap()
-    }
-}
-
 struct T {
     _dir: tempfile::TempDir,
     db: Arc<Database>,
     gate: Arc<StopGate>,
     fake: Arc<Fake>,
-    usage: Arc<Pct>,
     chat: String,
 }
 
@@ -87,12 +79,10 @@ fn t() -> T {
     reg.initializer("gatekeeper", crate::store::init);
     let db = Arc::new(Database::open(&dir.path().join("t.db"), &reg).unwrap());
     let fake = Arc::new(Fake::default());
-    let usage = Arc::new(Pct(Mutex::new(Some(40.0))));
     let gate = StopGate::build(
         db.clone(),
         Arc::new(helm_ipc::NullSink),
         fake.clone(),
-        Some(usage.clone()),
     );
     let chat = db
         .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, 1))
@@ -102,14 +92,28 @@ fn t() -> T {
         db,
         gate,
         fake,
-        usage,
         chat,
     };
     t.say(&t.chat, STOPPING);
+    t.week_used(Some(40.0));
+    t.db.write(|tx| helm_chats::starter::mark_person(tx, &t.chat))
+        .unwrap();
     t
 }
 
 impl T {
+    /// What the meter has kept of the week, which ends in an hour.
+    fn week_used(&self, pct: Option<f64>) {
+        let now = helm_core::now_ms();
+        let row = json!({"weekly": pct.map(|p| json!({"pct": p, "resetsAt": now + 3_600_000, "at": now}))});
+        self.db
+            .write(|tx| {
+                tx.execute_batch("CREATE TABLE IF NOT EXISTS plan_usage(id INTEGER PRIMARY KEY, body TEXT)")?;
+                tx.execute("INSERT OR REPLACE INTO plan_usage(id, body) VALUES (1, ?1)", [row.to_string()])
+            })
+            .unwrap();
+    }
+
     fn new_chat(&self) -> String {
         self.db
             .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, 1))
@@ -522,7 +526,7 @@ fn what_the_judge_does_with_each_answer() {
     assert_eq!(k.verdict, "decided", "usage is at 40%: carry on");
     assert!(t.sent().last().unwrap().contains("40%"));
     t.end_chain();
-    *t.usage.0.lock().unwrap() = Some(91.0);
+    t.week_used(Some(91.0));
     let l = t.run("l", Some(Ok(limit.clone())));
     assert_eq!(l.stop_class.as_deref(), Some("limit"));
     t.sql("DELETE FROM chat_flags", &[]);
@@ -536,7 +540,7 @@ fn what_the_judge_does_with_each_answer() {
     assert!(t.sent().last().unwrap().contains("local-model chats"));
     t.end_chain();
     t.sql("UPDATE chats SET status = 'idle' WHERE id = ?1", &[&local]);
-    *t.usage.0.lock().unwrap() = None;
+    t.week_used(None);
     let n = t.run("n", Some(Ok(limit)));
     assert_eq!(
         n.stop_class.as_deref(),

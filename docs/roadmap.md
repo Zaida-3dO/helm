@@ -13,7 +13,7 @@ is **v1.0**.
 - The side panel (files, Changes with diffs and review comments, vault notes, quick open), the
   terminal dock, action buttons and quick replies, and Mod+K search.
 - Host tools with consent, the MCP client and the plan-usage meter.
-- Schedules, away mode and the usage governor.
+- Schedules and away mode.
 - The hub: shared memory, the relay line and a Telegram bot (its own, or a bot another service
   already runs), connected in Settings → Hub. Messages from Telegram carry a badge in the chat.
 - A per-user Windows installer.

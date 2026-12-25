@@ -168,7 +168,7 @@ impl Actor {
     /// A clean turn end, offered to the stop judge. True when the judge holds it: the turn's
     /// finish (the completion row, its event and the "finished" notice) waits until the judge's
     /// verdict, the next message, or the hold ending. Never offered: a stop the user or the
-    /// governor asked for, an interrupted turn, an archived or retiring chat, a quit, a chat being
+    /// app asked for, an interrupted turn, an archived or retiring chat, a quit, a chat being
     /// rolled over or stopped by its parent's roll over (Helm decides what it does next), a chat
     /// with messages waiting to go out, or one whose background agents still run (it is not over).
     pub(super) fn stop_hold_offer(&mut self, run: Option<String>) -> bool {
