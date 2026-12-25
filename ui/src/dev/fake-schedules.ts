@@ -48,7 +48,7 @@ export function schedulesFakeOps(projectsOf: (ctx: FakeOpContext) => ProjectNode
     ]);
     ran('backup', DAY, [{ status: 'failed', error: 'The program did not finish within 10 minutes.' }, { status: 'nothingToDo' }]);
     ran('report', 30 * DAY, [{}, { status: 'uncertain', error: 'Helm closed during the send; not replayed.' }]);
-    reminders = [{ id: 'r1', scheduleId: 'backup', title: '"Copy the photos" did not work', message: 'The program did not finish within 10 minutes. No more notes until it works again.', chatId: null, chatTitle: '', createdAt: now - 2 * HOUR }];
+    reminders = [{ id: 'r1', scheduleId: 'backup', title: '"Copy the photos" did not work', message: 'The program did not finish within 10 minutes.', chatId: null, chatTitle: '', createdAt: now - 2 * HOUR }];
     const fresh = { destination: 'newChat', chatId: '', projectId } as const;
     return [
       make('mail', { title: 'Answer new mail', message: 'Draft a reply to each new message.', kind: 'script', script: 'python new-mail.py', ...fresh, models: [{ model: 'opus', effort: 'high' }, { model: 'local/ollama/llama3.2:3b' }], timing: { kind: 'interval', seconds: 600 } }, { nextRunAt: now + 7 * MIN, runCount: 12 }),

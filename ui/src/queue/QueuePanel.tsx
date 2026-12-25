@@ -17,7 +17,7 @@ import type { QueueStore } from './store.ts';
 import { BuildQueueStore } from './store.ts';
 import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
-import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, waitLine } from './model.ts';
+import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, moreWeekLabel, showsProfile, waitLine } from './model.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
 import { Button, Dialog, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
 import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconToTop, IconX } from '../ui/icons.tsx';
@@ -75,7 +75,7 @@ export function QueuePanel({
   const buildStore = useMemo(() => new BuildQueueStore(buildQueueOps(api)), [api]);
   const buildEntries = useSyncExternalStore(buildStore.subscribe, buildStore.getSnapshot);
   useEffect(() => bus.on('build_queue_changed', () => buildStore.refresh()), [bus, buildStore]);
-  const act = (chatId: string, action: MoveAction, beforeChatId?: string | null) => {
+  const act = (chatId: string, action: MoveAction, beforeChatId?: string | null, weekPct?: number) => {
     store.act(chatId, action, beforeChatId).catch(toastError);
   };
   // Drag one row to stand where it was dropped: the host renumbers the line and answers
@@ -233,7 +233,7 @@ function QueueRow({
   index: number;
   summary: QueueSummary;
   now: number;
-  act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
+  act: (chatId: string, action: MoveAction, beforeChatId?: string | null, weekPct?: number) => void;
   onOpen: (chatId: string) => void;
   onClose: () => void;
   reorder: QueueReorder;
@@ -262,9 +262,9 @@ function QueueRow({
         {e.class !== 'normal' && <span className="queue-class" title={`This start is from ${CLASS_LABEL[e.class] ?? e.class}`}>{e.class}</span>}
       </span>
       <div className="queue-actions">
-        {e.why === 'weekShare' && (
-          <Button variant="secondary" className="queue-btn" title="Let this work use more of Claude's week: 95%, then all of it" onClick={() => act(e.chatId, 'more_week')} data-testid="queue-more-week">
-            Allow more
+        {e.nextShare != null && (
+          <Button variant="secondary" className="queue-btn" title="Until the week resets" onClick={() => act(e.chatId, 'more_week', null, e.nextShare)} data-testid="queue-more-week">
+            {moreWeekLabel(e.nextShare)}
           </Button>
         )}
         <Button variant="ghost" className="queue-btn" title="To top: push to the front of its line" onClick={() => act(e.chatId, 'top')} data-testid="queue-top">

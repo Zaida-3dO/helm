@@ -200,7 +200,7 @@ export function chatOps(api: Api) {
      *  one-shot on the host; it refuses a chat that does not wait on the plan windows). */
     startAnyway: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'start_anyway' }),
     /** Let the piece of work this chat belongs to use more of Claude's week than its usual share. */
-    moreWeek: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'more_week' }),
+    moreWeek: (chatId: string, weekPct: number) => api<QueueSummary>('queue_action', { chatId, action: 'more_week', weekPct }),
     /** Send again: the host hands over once more what this chat holds that nothing is moving (a
      *  message left Pending with no turn opening and no wait in the queue). */
     sendAgain: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'resend' }),

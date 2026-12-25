@@ -21,9 +21,9 @@ test("line 1 names what the chat is doing", async () => {
   const { dockState } = await import('./dockModel.ts');
   const t = { compacting: null, interactions: [], liveTools: [], subagentsRunning: 0 };
   assert.equal(dockState('starting', t).label, 'Starting agent');
-  // A turn held back says so, however long that takes; once it runs the reason is history.
-  const held = { model: 'opus', localAhead: null, hold: "Claude's limit is reached" };
-  assert.deepEqual(dockState('starting', t, held), { key: 'held', label: 'Waiting to start', detail: held.hold });
+  // A turn held back says so, however long that takes (the waiting message says why); once it runs that is history.
+  const held = { model: 'opus', localAhead: null, hold: true };
+  assert.deepEqual(dockState('starting', t, held), { key: 'held', label: 'Waiting to start', detail: null });
   assert.equal(dockState('running', t, held).label, 'Working');
   assert.equal(dockState('stopping', t).label, 'Stopping safely');
   assert.equal(dockState('running', t).label, 'Working');

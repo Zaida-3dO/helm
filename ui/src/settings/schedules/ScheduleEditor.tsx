@@ -190,7 +190,7 @@ export function ScheduleEditor({
             <span>Program</span>
             <TextInput value={script} onChange={(e) => setScript(e.target.value)} placeholder="python new-mail.py" maxLength={500} data-testid="schedule-script" />
             <span className="sched-fine">
-              Exit code 0: nothing to do. 10: the message is sent with what the program printed. Anything else, or still running after 10 minutes: it broke, and the message says so.
+              Exit code 0: nothing to do. 10: send the message with what it printed. Anything else, or over 10 minutes: it failed, and you are told.
             </span>
           </label>
         )}
@@ -209,9 +209,9 @@ export function ScheduleEditor({
             />
           </div>
         )}
-        {newChat && !program && (
+        {newChat && (
           <p className="sched-fine" data-testid="schedule-newchat-note">
-            At most one run an hour.
+            At most one chat an hour.
           </p>
         )}
         {newChat ? (
@@ -242,11 +242,11 @@ export function ScheduleEditor({
           </div>
         )}
         {newChat && <ModelList value={models} onChange={setModels} />}
-        {newChat && <Checkbox label="Mute its chats" checked={muted} onChange={setMuted} data-testid="schedule-muted" />}
+        {newChat && <Checkbox label="No notifications from its chats" checked={muted} onChange={setMuted} data-testid="schedule-muted" />}
         <label className="sched-field">
           <span>{reminder ? 'Note' : program ? 'Message (optional)' : 'Message'}</span>
           <TextArea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} data-testid="schedule-message" />
-          {program && <span className="sched-fine">Leave it empty if the program does the whole job: you then get a note if it breaks.</span>}
+          {program && <span className="sched-fine">Leave it empty if the program does the whole job.</span>}
         </label>
         <div className="sched-field">
           <span>When</span>

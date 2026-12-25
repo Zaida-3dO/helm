@@ -106,7 +106,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
     return done ? <FinishedLine turn={done} /> : null;
   }
   const canStop = Boolean(onStopTool && latest && thread.sendBehavior.toolStop && thread.capabilities.stopTool && latest.stoppable);
-  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead, hold: holdLine(chat.state, now) });
+  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead, hold: holdLine(chat.state, now) !== null });
   const held = state.key === 'held';
   const loading = state.key === 'loading' ? thread.loading : undefined;
   const working = live || (thread.subagentsRunning ?? 0) > 0;

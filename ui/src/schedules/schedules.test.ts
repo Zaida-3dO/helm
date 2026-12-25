@@ -20,6 +20,7 @@ import {
   relativeFuture,
   runText,
   sameTiming,
+  needsApproval,
   statusText,
   textProblem,
   timingText,
@@ -163,7 +164,7 @@ test('titles and messages are checked the way the host checks them', () => {
 });
 
 test('the status line says when it runs or why it does not', () => {
-  const sent = { kind: 'prompt' } as const;
+  const sent = { kind: 'prompt', destination: 'chat', message: 'Go' } as const;
   assert.equal(statusText({ state: 'paused', nextRunAt: NOW + 1, endedReason: null, definition: sent }, NOW), 'Paused');
   assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: null, definition: sent }, NOW), 'Finished');
   assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: 'ran 3 times', definition: sent }, NOW), 'Finished: ran 3 times');
@@ -171,8 +172,11 @@ test('the status line says when it runs or why it does not', () => {
   assert.equal(statusText({ state: 'active', nextRunAt: NOW + 25 * 60_000, endedReason: null, definition: sent }, NOW), 'Next run in 25 min');
   assert.match(statusText({ state: 'active', nextRunAt: NOW - 1, endedReason: null, definition: sent }, NOW), /waiting for the chat/);
   const program = { state: 'active', nextRunAt: NOW - 1, endedReason: null } as const;
-  assert.match(statusText({ ...program, definition: { kind: 'script' } }, NOW), /^Its program needs/);
-  assert.match(statusText({ ...program, definition: { kind: 'script', script: 'node look.js' } }, NOW), /its last run or its chat/);
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script' } }, NOW), /^Its program needs/);
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script', script: 'node look.js' } }, NOW), /its last run or its chat/);
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script', destination: 'newChat', script: 'node look.js' } }, NOW), /one chat an hour/);
+  assert.match(statusText({ ...program, definition: { ...sent, destination: 'newChat' } }, NOW), /its last chat to start/);
+  assert.deepEqual([needsApproval({ state: 'active', definition: { kind: 'script' } }), needsApproval({ state: 'paused', definition: { kind: 'script' } })], [true, false]);
   for (const [status, kind, message, text] of [
     ['started', 'script', 'Go', 'Sent'],
     ['nothingToDo', 'script', 'Go', 'Nothing to do'],

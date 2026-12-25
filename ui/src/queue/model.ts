@@ -26,17 +26,22 @@ export function reasonLabel(reason: string): string {
 }
 
 /** Why a chat waits on Claude's plan limits, and when it goes on by itself. */
-export function claudeWait(why: string | undefined, until: number | undefined, now: number): string {
+export function claudeWait({ why, until, share }: Pick<QueueEntry, 'why' | 'until' | 'share'>, now: number): string {
   const base =
-    why === 'weekShare' ? "Keeping the rest of Claude's week for you" : why === 'pace' ? "Leaving Claude's limit for you for now" : "Claude's limit is reached";
+    why === 'weekShare' ? `This work has used its ${share != null ? `${share}%` : 'share'} of Claude's week` : why === 'pace' ? 'Automatic work, waiting to save Claude for you' : "Claude's limit is reached";
   return until != null && until > now ? `${base} · goes on ${untilText(until, now)}` : base;
+}
+
+/** The button that lets work go on past its share of the week, named by the share it gives. */
+export function moreWeekLabel(nextShare: number): string {
+  return nextShare >= 100 ? 'Let it use all of it' : `Let it use ${nextShare}%`;
 }
 
 /** "Waiting for the local model on Strata · 2 waiting ahead" — the line a row shows for its
  * wait: the reason, the place it waits on for a local-server wait, and how many of yours stand
  * ahead. A wait on Claude's limits says when it ends instead. */
 export function waitLine(entry: QueueEntry, ahead: number, now: number, serverLabel?: string | null): string {
-  if (entry.reason === 'claude_capacity') return claudeWait(entry.why, entry.until, now);
+  if (entry.reason === 'claude_capacity') return claudeWait(entry, now);
   const base = reasonLabel(entry.reason);
   if (entry.reason === 'manual') return base;
   const why = entry.reason === 'local_cap' && serverLabel ? `${base} on ${serverLabel}` : base;

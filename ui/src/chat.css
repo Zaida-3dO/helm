@@ -1327,6 +1327,8 @@ button.danger {
 
 .queue-pill {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 5px;
   margin: 0 2px 7px 0;
@@ -1337,6 +1339,10 @@ button.danger {
   line-height: 17px;
   color: var(--tone);
   background: color-mix(in srgb, var(--tone) 12%, var(--surface));
+}
+
+.queue-pill > svg {
+  flex: none;
 }
 
 .queue-item .queue-bubble {

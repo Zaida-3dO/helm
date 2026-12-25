@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLine, activeWait, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, waitLine } from './model.ts';
+import { activeLine, activeWait, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, moreWeekLabel, waitLine } from './model.ts';
 import type { BuildQueueEntry, QueueEntry, QueueSummary } from '../api/generated/index.ts';
 import { dropBefore } from '../ui/useDragReorder.ts';
 
@@ -43,14 +43,15 @@ test('the wait line names the reason, the place it waits on, when it ends, or th
     [e({ reason: 'local_cap', serverId: 'strata' }), 2, 'Strata', 'Waiting for the local model on Strata · 2 waiting ahead'],
     [e({ reason: 'local_cap', serverId: null }), 0, null, 'Waiting for the local model'],
     [e({ reason: 'claude_capacity', why: 'full', until: now + 40 * MIN }), 1, null, "Claude's limit is reached · goes on in 40 min"],
-    [e({ reason: 'claude_capacity', why: 'pace', until: now + 120 * MIN }), 1, null, "Leaving Claude's limit for you for now · goes on at 12:00"],
-    [e({ reason: 'claude_capacity', why: 'weekShare', until: now + 26 * 60 * MIN }), 1, null, "Keeping the rest of Claude's week for you · goes on Tue at 12:00"],
+    [e({ reason: 'claude_capacity', why: 'pace', until: now + 120 * MIN }), 1, null, "Automatic work, waiting to save Claude for you · goes on at 12:00"],
+    [e({ reason: 'claude_capacity', why: 'weekShare', share: 90, until: now + 26 * 60 * MIN }), 1, null, "This work has used its 90% of Claude's week · goes on Tue at 12:00"],
     [e({ reason: 'claude_capacity' }), 1, null, "Claude's limit is reached"],
     [e({ reason: 'manual' }), 3, null, 'Parked by you'],
     [e({ reason: 'at_limit' }), 0, 'Strata', 'Too many chats running'],
   ] as const) {
     assert.equal(waitLine(entry, ahead, now, server), want);
   }
+  assert.deepEqual([95, 100].map(moreWeekLabel), ['Let it use 95%', 'Let it use all of it']);
 });
 
 test('the working line says where the turn is running, and a profile tag stands for other people', () => {

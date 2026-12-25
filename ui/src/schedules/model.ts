@@ -86,8 +86,14 @@ export function relativeFuture(at: number, now: number): string {
   return `in ${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+/** Whether the schedule stands still until its program is approved: on the card in the chat that made
+ * it, or by saving the program in the editor. */
+export function needsApproval(s: { state: Schedule['state']; definition: Pick<Definition, 'kind' | 'script'> }): boolean {
+  return s.state === 'active' && s.definition.kind === 'script' && !s.definition.script;
+}
+
 /** The status line of a schedule: when it next runs, or why it will not. */
-export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'> & { definition: Pick<Definition, 'kind' | 'script'> }, now: number): string {
+export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'> & { definition: Pick<Definition, 'kind' | 'script' | 'destination' | 'message'> }, now: number): string {
   const program = s.definition.kind === 'script';
   switch (s.state) {
     case 'paused':
@@ -97,9 +103,12 @@ export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReaso
     case 'cancelled':
       return 'Cancelled';
     case 'active':
-      if (program && !s.definition.script) return 'Its program needs your approval';
+      if (needsApproval(s)) return 'Its program needs your approval';
       if (s.nextRunAt === null) return 'Waiting';
       if (s.nextRunAt > now) return `Next run ${relativeFuture(s.nextRunAt, now)}`;
+      if (s.definition.destination === 'newChat' && sends(s.definition)) {
+        return program ? 'Due. It opens one chat an hour at most, once its last one has started' : 'Due, waiting for its last chat to start';
+      }
       return program ? 'Due, waiting for its last run or its chat to finish' : 'Due, waiting for the chat to be free';
   }
 }

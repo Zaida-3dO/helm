@@ -1121,7 +1121,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={chat.id}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy && chat.state?.kind !== 'queued' ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
           editable={!chat.archived}
           onChange={onChange}
           onKey={onKey}

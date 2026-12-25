@@ -12,10 +12,11 @@ export function queueOps(api: Api) {
     list: () => api<QueueSummary>('queue_list', {}),
     /**
      * One move on one waiting start; the answer is the fresh queue. `move` names the
-     * waiting chat to stand in front of (`beforeChatId`; none means the end of the line).
+     * waiting chat to stand in front of (`beforeChatId`; none means the end of the line), `more_week`
+     * the share of Claude's week it gives.
      */
-    act: (chatId: string, action: QueueAction, beforeChatId?: string | null) =>
-      api<QueueSummary>('queue_action', { chatId, action, ...(beforeChatId ? { beforeChatId } : {}) }),
+    act: (chatId: string, action: QueueAction, beforeChatId?: string | null, weekPct?: number) =>
+      api<QueueSummary>('queue_action', { chatId, action, ...(beforeChatId ? { beforeChatId } : {}), ...(weekPct != null ? { weekPct } : {}) }),
   };
 }
 

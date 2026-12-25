@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveKey, sendTooltip, stopTooltip, type KeyContext, type KeyShape } from './keymap.ts';
 import { DRAFT_DEBOUNCE_MS, DraftSaver, nextRevision, takeHostDraft, type Timers } from './drafts.ts';
-import { claudeHold, holdLine, inFlightView, RESEND_AFTER_MS, waitReason } from './inFlight.ts';
+import { claudeHold, holdLine, inFlightView, RESEND_AFTER_MS, waitReason, type ClaudeHold } from './inFlight.ts';
 import { row, submission } from '../dev/fixtures.ts';
 import type { MessageRow } from '../api/types.ts';
 import { liveRuns, wrapMarker } from './markup.ts';
@@ -253,7 +253,7 @@ test('a hold on Claude\'s limits says why and when it ends', () => {
   const now = 1_763_000_000_000;
   assert.equal(
     holdLine({ kind: 'queued', reason: 'claude_capacity', why: 'pace', pct: 35, until: now + 20 * 60_000 }, now),
-    "Leaving Claude's limit for you for now · goes on in 20 min",
+    "Automatic work, waiting to save Claude for you · goes on in 20 min",
   );
   // A missing part says nothing about itself; the line still names the limit.
   assert.equal(holdLine({ kind: 'queued', reason: 'claude_capacity' }, now), "Claude's limit is reached");
@@ -267,8 +267,8 @@ test('a hold on Claude\'s limits says why and when it ends', () => {
   assert.equal(holdLine({ kind: 'generating', since: now }, now), null);
   assert.equal(holdLine(null, now), null);
   // Only the Claude hold arms the override; the chat limit has no button, only its words.
-  assert.equal(claudeHold({ kind: 'queued', reason: 'claude_capacity' }), 'full');
-  assert.equal(claudeHold({ kind: 'queued', reason: 'claude_capacity', why: 'weekShare' }), 'weekShare');
+  assert.equal(claudeHold({ kind: 'queued', reason: 'claude_capacity' })?.why, 'full');
+  assert.deepEqual(claudeHold({ kind: 'queued', reason: 'claude_capacity', why: 'weekShare', nextShare: 95 }), { why: 'weekShare', nextShare: 95 });
   assert.ok(!claudeHold({ kind: 'queued', reason: 'at_limit' }));
   assert.ok(!claudeHold({ kind: 'queued' }));
   assert.ok(!claudeHold(undefined));
@@ -276,20 +276,20 @@ test('a hold on Claude\'s limits says why and when it ends', () => {
 
 test('a waiting message on a Claude hold offers Start anyway', () => {
   const caps = { withdraw: true, deliverNow: true, stopTool: false, compact: false };
-  const v = inFlightView([submission({ id: 'p1', mode: 'prompt', state: 'saved' })], { capabilities: caps, claudeHold: 'pace' });
+  const v = inFlightView([submission({ id: 'p1', mode: 'prompt', state: 'saved' })], { capabilities: caps, claudeHold: { why: 'pace' } });
   assert.deepEqual(v.map((i) => [i.submission.id, i.label, i.actions]), [['p1', 'Pending', ['startAnyway']]]);
-  assert.deepEqual(inFlightView([submission({ id: 'p1', mode: 'prompt', state: 'saved' })], { capabilities: caps, claudeHold: 'weekShare' })[0]!.actions, ['startAnyway', 'moreWeek']);
+  assert.deepEqual(inFlightView([submission({ id: 'p1', mode: 'prompt', state: 'saved' })], { capabilities: caps, claudeHold: { why: 'weekShare', nextShare: 95 } })[0]!.actions, ['startAnyway', 'moreWeek']);
   // No hold: the same row offers nothing it did before.
   assert.deepEqual(inFlightView([submission({ id: 'p2', mode: 'prompt', state: 'saved' })], { capabilities: caps })[0]!.actions, []);
   // A saved message that has waited on a chat doing nothing is not on its way: Send again.
   // (quiet: the time now, given only when the chat is idle, interrupted or stopped.)
-  const waited = (extra: { state?: 'saved' | 'accepted'; createdAt: number }, ctx: { quiet?: { now: number }; claudeHold?: string; held?: boolean }) =>
+  const waited = (extra: { state?: 'saved' | 'accepted'; createdAt: number }, ctx: { quiet?: { now: number }; claudeHold?: ClaudeHold; held?: boolean }) =>
     inFlightView([submission({ id: 'w1', mode: 'prompt', state: extra.state ?? 'saved', createdAt: extra.createdAt })], { capabilities: caps, ...ctx })[0]!.actions;
   assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS } }), ['resend']);
   assert.deepEqual(waited({ createdAt: 1 }, { quiet: { now: RESEND_AFTER_MS } }), [], 'not yet');
   assert.deepEqual(waited({ createdAt: 0 }, {}), [], 'a chat that is working holds it for a turn that is coming');
   assert.deepEqual(waited({ createdAt: 0, state: 'accepted' }, { quiet: { now: RESEND_AFTER_MS } }), ['withdraw'], 'one Claude holds unread is withdrawn, not resent');
-  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, claudeHold: 'full' }), ['startAnyway'], 'a plan hold has its own button');
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, claudeHold: { why: 'full' } }), ['startAnyway'], 'a plan hold has its own button');
   assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, held: true }), [], 'a card hold or a picture wait keeps it back on purpose');
 });
 

@@ -5,7 +5,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Run, Schedule, Template } from '../../schedules/api.ts';
-import { destinationText, endSummary, runText, statusText, timingText } from '../../schedules/model.ts';
+import { destinationText, endSummary, needsApproval, runText, statusText, timingText } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
 import { schedulesView } from '../../schedules/view.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
@@ -92,6 +92,10 @@ export function SchedulesPane() {
   const shown = showInactive ? all : live;
   const defaultChat = selected && chats.some((c) => c.id === selected) ? selected : (chats[0]?.id ?? null);
 
+  const openChat = (chatId: string | null) => {
+    schedulesView.close(); // even for the chat already selected, which would not close it by itself
+    shell.select(chatId);
+  };
   const save = async (patch: SavePatch) => {
     const target = editing;
     if (!target) return;
@@ -160,10 +164,7 @@ export function SchedulesPane() {
                   {r.chatId && (
                     <Button
                       variant="text"
-                      onClick={() => {
-                        schedulesView.close(); // even for the chat already selected, which would not close it by itself
-                        shell.select(r.chatId);
-                      }}
+                      onClick={() => openChat(r.chatId)}
                       data-testid={`reminder-${r.id}-open`}
                     >
                       Open {r.chatTitle || 'chat'}
@@ -219,7 +220,7 @@ export function SchedulesPane() {
         )}
         <ul className="sched-rows">
           {shown.map((s) => (
-            <ScheduleRow key={s.id} schedule={s} store={store} now={now} onEdit={() => setEditing({ schedule: s, title: s.definition.title, message: s.definition.message, chatId: s.definition.chatId, timing: s.definition.timing, kind: s.definition.kind, destination: s.definition.destination, projectId: s.definition.projectId ?? null })} />
+            <ScheduleRow key={s.id} schedule={s} store={store} now={now} maker={chats.find((c) => c.id === s.definition.createdByChat)?.id ?? null} onOpenChat={openChat} onEdit={() => setEditing({ schedule: s, title: s.definition.title, message: s.definition.message, chatId: s.definition.chatId, timing: s.definition.timing, kind: s.definition.kind, destination: s.definition.destination, projectId: s.definition.projectId ?? null })} />
           ))}
         </ul>
         {all.length > live.length && (
@@ -291,7 +292,22 @@ function TemplateCard({
   );
 }
 
-function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; store: ScheduleStore; now: number; onEdit: () => void }) {
+function ScheduleRow({
+  schedule: s,
+  store,
+  now,
+  maker,
+  onOpenChat,
+  onEdit,
+}: {
+  schedule: Schedule;
+  store: ScheduleStore;
+  now: number;
+  /** The chat that made it, while it is listed: the card that asks for its program's approval is there. */
+  maker: string | null;
+  onOpenChat: (chatId: string) => void;
+  onEdit: () => void;
+}) {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -338,6 +354,11 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
         </div>
         <div className="sched-fine" data-testid={`schedule-${s.id}-status`}>
           {statusText(s, now)}
+          {needsApproval(s) && (
+            <Button variant="text" className="sched-approve" onClick={() => (maker ? onOpenChat(maker) : onEdit())} data-testid={`schedule-${s.id}-approve`}>
+              {maker ? 'Open the chat that asks' : 'Type the program'}
+            </Button>
+          )}
         </div>
         {ends && (
           <div className="sched-fine" data-testid={`schedule-${s.id}-ends`}>

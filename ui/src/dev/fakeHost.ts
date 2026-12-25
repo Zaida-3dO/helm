@@ -135,12 +135,12 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
 
   // A small capacity queue for the dev host: held starts so the Queue panel has rows to show,
   // reorder and drag alike.
-  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean; why?: string };
+  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean; why?: string; share?: number; nextShare?: number };
   let fakeHolds: FakeHold[] = [
     { chatId: 'dev-queue-chat', title: 'Waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-2', title: 'Another waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-3', title: 'A parked chat', reason: 'manual', class: 'normal', serverId: null, since: 0, top: false },
-    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false, why: 'weekShare' },
+    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false, why: 'weekShare', share: 90, nextShare: 95 },
   ];
   const fakeQueueList = () => ({
     active: [
@@ -982,7 +982,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/demo');
     c.chat.title = 'Seeded chat';
     seed(c, opts.seedRows);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, until: Date.now() + 3 * 24 * 60 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, share: 90, nextShare: 95, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) {
       held.chatId = c.chat.id;
@@ -992,7 +992,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/plan-limit');
     c.chat.title = 'Held by the plan limit';
     seed(c, 3);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, until: Date.now() + 3 * 24 * 60 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, share: 90, nextShare: 95, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) held.chatId = c.chat.id; // the same title already names it
   }
@@ -1254,7 +1254,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       const c = find(a.chatId);
       const tokens = Number(new URLSearchParams(globalThis.location?.search ?? '').get('context')) || (c.rows.length ? 52_000 : null);
       const byModel = (prefs.get('rolloverTokensByModel') ?? {}) as Record<string, number>;
-      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 250_000;
+      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 300_000;
       const own = c.chat.rolloverTokens ?? null;
       return {
         contextTokens: tokens,
