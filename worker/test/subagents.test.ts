@@ -180,12 +180,25 @@ describe("subagent translation", () => {
     );
   });
 
+  test("a turn ended by one of its calls closes that call as done and any other as cut off", () => {
+    const s = make();
+    for (const id of ["other", "archive"]) s.t.handle({ type: "assistant", message: { id: `m_${id}`, content: [{ type: "tool_use", id, name: "Bash", input: {} }] }, parent_tool_use_id: null });
+    s.t.onResult({ type: "result", subtype: "error_during_execution", is_error: true }, { finishedBy: "archive" });
+    assert.deepEqual(
+      s.of("tool_execution_end").map((e) => [e.toolCallId, e.isError]),
+      [
+        ["archive", false],
+        ["other", true],
+      ],
+    );
+  });
+
   test("a turn's end stops its foreground agents but not background ones; losing the CLI ends all", () => {
     const s = make(0);
     s.t.handle(agentCall("fg", { description: "d", prompt: "p" }));
     s.t.handle(agentCall("bg", { description: "d", prompt: "p" }));
     s.t.handle(task("task_started", { task_id: "t_bg", tool_use_id: "bg", task_type: "local_agent", is_backgrounded: true }));
-    s.t.onResult({ type: "result", subtype: "success" }, true);
+    s.t.onResult({ type: "result", subtype: "success" }, "stopped");
     assert.deepEqual(
       s.of("subagent_end").map((e) => [e.toolCallId, e.status]),
       [["fg", "stopped"]],

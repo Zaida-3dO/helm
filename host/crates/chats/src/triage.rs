@@ -131,6 +131,15 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether this database has the table of waits, which another crate makes.
+pub(crate) fn has_waits(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_waits')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// The chats waiting on helpers of their own, as one set of chat ids: a chat they parented or
 /// started that is working now, or a wait they declared that is still open. The waits table
 /// belongs to another crate, so where it has not been made (a database without it) there are none.
@@ -138,11 +147,7 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// The `IS NOT NULL` filters matter: one NULL in the set would make `NOT (c.id IN (...))`
 /// unknown for every chat.
 fn helpers_working_ids(tx: &Transaction<'_>) -> rusqlite::Result<String> {
-    let waits: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_waits')",
-        [],
-        |r| r.get(0),
-    )?;
+    let waits = has_waits(tx)?;
     let mut sql = String::from(
         "SELECT k.parent_chat_id FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.parent_chat_id IS NOT NULL UNION ALL SELECT k.created_by_chat FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.created_by_chat IS NOT NULL",
     );

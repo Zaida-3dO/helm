@@ -204,6 +204,23 @@ impl Actor {
         );
     }
 
+    /// The chat archived itself: its parent is told if it never heard from it.
+    pub(super) fn notify_parent_left(&self) {
+        let id = self.chat_id.clone();
+        let found = self
+            .sh
+            .db
+            .snapshot(|tx| crate::childnote::left_without_a_word(tx, &id));
+        let (Ok(Some(parent)), Some(chat)) = (found, self.chat()) else {
+            return;
+        };
+        self.send_note_to_parent(
+            parent,
+            crate::childnote::left_note(&chat.title),
+            "archived-child",
+        );
+    }
+
     /// A local model's turn that ended with a tool call written out as text did nothing: the
     /// chat is sent one line to make the call itself. A second such turn right after it means
     /// the model cannot, so the chat is flagged for the person ("the local model's tool calls

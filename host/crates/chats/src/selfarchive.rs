@@ -8,22 +8,25 @@
 //!
 //! - a call of the archive call's own step that failed, or any call that had not finished when the
 //!   turn ended, keeps the chat open;
-//! - so does a hand-off that never went through: a message, a change to a chat or a task-board
-//!   write earlier in the turn that failed, with no later success aimed at the same target (a
-//!   message that failed to one chat is not put right by one that reached another);
-//! - any other failed call does not: the chat saw the error and went on, and a read that failed or
-//!   a call a hook refused is no reason to keep a finished chat.
+//! - so does a call earlier in the turn that failed and that no later one put right (a message
+//!   that failed to one chat is not put right by one that reached another);
+//! - some failures lose nothing, since the chat saw the error and went on: Claude Code's own tools
+//!   (files, the shell, the web), a tool that only reads, and a call that a hook refused.
 //!
 //! A chat that stays open gets a notice row naming the call and why, so it can put it right and
-//! archive itself again.
+//! archive itself again. A message that reaches the chat before it has gone is answered first: it
+//! drops the request, and so does the chat calling archive with `archived: false`. A chat that is
+//! rolling over is archived by the roll over.
 //!
 //! Archiving another chat does not come through here.
 
 use crate::runtime::{ChatRuntime, Shared};
 use crate::types::ContextKind;
+use helm_hosttools::HostToolRegistry;
 use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// Chats that asked to be archived when their turn ends, with the id of the call that asked.
@@ -71,15 +74,19 @@ pub(crate) fn request(chat_id: &str, call: Option<&str>) {
 }
 
 /// Drop the chat's request: its turn was stopped on purpose, the chat was archived by someone
-/// else, or its worker is gone.
-pub(crate) fn forget(chat_id: &str) {
-    PENDING.lock().unwrap().remove(chat_id);
+/// else, or its worker is gone. Answers whether there was one.
+pub(crate) fn forget(chat_id: &str) -> bool {
+    PENDING.lock().unwrap().remove(chat_id).is_some()
 }
 
-/// Whether the chat has asked to be archived when its turn ends.
+/// Whether the chat is archived when its turn ends, if the turn went well.
 pub(crate) fn asked(chat_id: &str) -> bool {
-    PENDING.lock().unwrap().contains_key(chat_id)
+    PENDING.lock().unwrap().contains_key(chat_id) && !crate::rollover::rolling_over(chat_id)
 }
+
+/// What the transcript says when a message drops the request.
+pub(crate) const STAYS_FOR_MESSAGE: &str =
+    "This chat was not archived: a message arrived as it was closing, and is answered first.";
 
 /// What became of a request to be archived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,9 +98,12 @@ pub(crate) enum Leaving {
 }
 
 /// The chat's turn has just ended and it is quiet: carry out a request it left, if the turn went
-/// well. `None` when it left none (or is archived already).
+/// well. `None` when it left none, is archived already, or is rolling over.
 pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) -> Option<Leaving> {
     let call = PENDING.lock().unwrap().remove(chat_id)?;
+    if crate::rollover::rolling_over(chat_id) {
+        return None;
+    }
     let Some(seam) = sh.host.get().cloned() else {
         return Some(Leaving::StaysOpen);
     };
@@ -111,26 +121,24 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) -> Option<Leaving> {
     if archived != Some(false) {
         return None;
     }
-    match sh.db.snapshot(|tx| problem(tx, chat_id, call.as_deref())) {
-        Ok(None) => {
-            let id = chat_id.to_owned();
-            sh.handle.spawn_blocking(move || {
-                if let Err(e) = crate::manage::chat_archive(&seam.ctx, json!({"chatId": id})) {
-                    log::warn!("self-archive of {id}: {}", e.message);
-                }
-            });
-            return Some(Leaving::Archived);
-        }
-        Ok(Some(p)) => rt.add_context_row(chat_id, ContextKind::Notice, &p.notice()),
+    let why = match sh.db.snapshot(|tx| problem(tx, chat_id, call.as_deref())) {
+        Ok(None) => match crate::manage::chat_archive(&seam.ctx, json!({"chatId": chat_id})) {
+            Ok(_) => return Some(Leaving::Archived),
+            Err(e) => {
+                log::warn!("self-archive of {chat_id}: {}", e.message);
+                format!(
+                    "This chat was not archived ({}). It stays open, so you can archive it again.",
+                    e.message.trim_end_matches('.')
+                )
+            }
+        },
+        Ok(Some(p)) => p.notice(),
         Err(e) => {
             log::warn!("self-archive check for {chat_id}: {e}");
-            rt.add_context_row(
-                chat_id,
-                ContextKind::Notice,
-                "This chat was not archived: Helm could not check that its other calls finished. It stays open, so you can archive it again.",
-            );
+            "This chat was not archived: Helm could not check that its other calls finished. It stays open, so you can archive it again.".to_owned()
         }
-    }
+    };
+    rt.add_context_row(chat_id, ContextKind::Notice, &why);
     Some(Leaving::StaysOpen)
 }
 
@@ -142,40 +150,59 @@ fn problem(
     chat_id: &str,
     call: Option<&str>,
 ) -> rusqlite::Result<Option<Problem>> {
+    let rows = calls_of_turn(tx, chat_id)?;
     let step = match call {
         Some(call) => step_of(tx, chat_id, call)?,
-        None => None,
-    };
-    let Some(step) = step else {
-        return problem_in_turn(tx, chat_id, call);
+        None => Vec::new(),
     };
     for (id, name) in step.iter().filter(|(id, _)| Some(id.as_str()) != call) {
-        let row: Option<(String, String)> = tx
-            .query_row(
-                "SELECT status, text FROM messages WHERE chat_id = ?1 AND source_key = ?2",
-                rusqlite::params![chat_id, format!("t:{id}")],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+        let row = rows.iter().find(|r| r.id == *id);
         let what = match row {
-            Some((status, _)) if status == "complete" => continue,
-            Some((status, text)) if status == "error" => What::Failed(short_error(&text)),
+            Some(r) if r.status == "complete" => continue,
+            Some(r) if r.status == "error" => What::Failed(short_error(&r.text)),
             _ => What::Unfinished,
         };
         return Ok(Some(Problem {
-            tool: short_name(name),
+            tool: row.map_or(short_name(name), Row::tool).to_owned(),
             what,
         }));
     }
-    problem_in_turn(tx, chat_id, call)
+    for (i, row) in rows.iter().enumerate() {
+        if Some(row.id.as_str()) == call {
+            continue;
+        }
+        let what = match (row.status.as_str(), &row.effect) {
+            ("streaming" | "interrupted", _) => What::Unfinished,
+            ("error", Some(effect)) if !row.text.starts_with(HOOK_REFUSAL) => {
+                // The archive call counts as a later call: it is what puts an archive call that
+                // was refused before it right.
+                let put_right = rows[i + 1..].iter().any(|later| {
+                    (later.status == "complete" || Some(later.id.as_str()) == call)
+                        && later
+                            .effect
+                            .as_ref()
+                            .is_some_and(|l| effect.put_right_by(l))
+                });
+                if put_right {
+                    continue;
+                }
+                What::Failed(short_error(&row.text))
+            }
+            _ => continue,
+        };
+        return Ok(Some(Problem {
+            tool: row.tool().to_owned(),
+            what,
+        }));
+    }
+    Ok(None)
 }
 
+/// How Claude Code starts the answer to a call that a hook refused.
+const HOOK_REFUSAL: &str = "PreToolUse:";
+
 /// The calls (id and tool name) of the assistant message that made call `call`.
-fn step_of(
-    tx: &Connection,
-    chat_id: &str,
-    call: &str,
-) -> rusqlite::Result<Option<Vec<(String, String)>>> {
+fn step_of(tx: &Connection, chat_id: &str, call: &str) -> rusqlite::Result<Vec<(String, String)>> {
     let mut st = tx.prepare(
         "SELECT details FROM messages
          WHERE chat_id = ?1 AND role = 'assistant' AND instr(details, ?2) > 0
@@ -194,76 +221,10 @@ fn step_of(
             .filter_map(|t| Some((t["id"].as_str()?.to_owned(), t["name"].as_str()?.to_owned())))
             .collect();
         if calls.iter().any(|(id, _)| id == call) {
-            return Ok(Some(calls));
+            return Ok(calls);
         }
     }
-    Ok(None)
-}
-
-/// A call of the turn (since the message that opened it; a steer read mid-turn does not open one)
-/// that never came back (still running, or cut off when the turn ended), or a hand-off that failed
-/// and that no later call put right. The archive call counts as a later call: it is what puts an
-/// archive call that was refused before it right.
-fn problem_in_turn(
-    tx: &Connection,
-    chat_id: &str,
-    call: Option<&str>,
-) -> rusqlite::Result<Option<Problem>> {
-    let mut st = tx.prepare(
-        "SELECT COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), status, text,
-                CASE WHEN json_valid(details) THEN json_extract(details, '$.toolArgs') END
-         FROM messages
-         WHERE chat_id = ?1 AND role = 'toolResult'
-           AND id > (SELECT COALESCE(MAX(id), 0) FROM messages
-                     WHERE chat_id = ?1 AND role = 'user'
-                       AND COALESCE(json_extract(details, '$.mode'), '') <> 'steer')
-         ORDER BY id",
-    )?;
-    let rows = st
-        .query_map([chat_id], |r| {
-            Ok(Row {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                status: r.get(2)?,
-                text: r.get(3)?,
-                args: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (i, row) in rows.iter().enumerate() {
-        let Row {
-            id,
-            name,
-            status,
-            text,
-            ..
-        } = row;
-        if Some(id.as_str()) == call {
-            continue;
-        }
-        let what = match status.as_str() {
-            "streaming" | "interrupted" => What::Unfinished,
-            "error" => {
-                let Some(aim) = hand_off(row) else {
-                    continue;
-                };
-                let put_right = rows[i + 1..].iter().any(|later| {
-                    (later.status == "complete" || Some(later.id.as_str()) == call)
-                        && hand_off(later).is_some_and(|l| aim.put_right_by(&l))
-                });
-                if put_right {
-                    continue;
-                }
-                What::Failed(short_error(text))
-            }
-            _ => continue,
-        };
-        return Ok(Some(Problem {
-            tool: short_name(name),
-            what,
-        }));
-    }
-    Ok(None)
+    Ok(Vec::new())
 }
 
 /// One tool result of the turn, as far as the check needs it.
@@ -272,151 +233,171 @@ struct Row {
     name: String,
     status: String,
     text: String,
-    /// The call's arguments as stored with the row (cut at 4096 bytes).
-    args: String,
+    effect: Option<Effect>,
 }
 
-/// A call that hands something on: what it does and what it was aimed at.
-#[derive(Debug, PartialEq, Eq)]
-struct HandOff {
-    /// `message`, `chat <action>` or `board <tool>`.
-    what: String,
-    /// The chat, recipient or board item; `None` when the stored arguments no longer say.
-    target: Option<String>,
+impl Row {
+    /// The tool by the name the chat used for it: inside a generic call, the one it named.
+    fn tool(&self) -> &str {
+        match &self.effect {
+            Some(effect) if self.name == GENERIC => &effect.tool,
+            _ => &self.name,
+        }
+    }
 }
 
-impl HandOff {
-    /// Whether `later` did what this one failed to: the same thing, to the same target as far as
-    /// both still name theirs. An id may be given in full or by its start.
-    fn put_right_by(&self, later: &HandOff) -> bool {
-        self.what == later.what
-            && match (&self.target, &later.target) {
-                (Some(a), Some(b)) => {
-                    a == b || (a.len().min(b.len()) >= 8 && (a.starts_with(b) || b.starts_with(a)))
-                }
-                _ => true,
+/// The tool that calls any other by its name.
+const GENERIC: &str = "app_mcp_call";
+
+/// The turn's tool calls, oldest first: those since the message that opened it (a steer read in
+/// the middle of a turn does not open one).
+fn calls_of_turn(tx: &Connection, chat_id: &str) -> rusqlite::Result<Vec<Row>> {
+    let mut st = tx.prepare(
+        "SELECT COALESCE(tool_call_id, ''), COALESCE(tool_name, ''), status, text,
+                CASE WHEN json_valid(details) THEN json_extract(details, '$.effect') END
+         FROM messages
+         WHERE chat_id = ?1 AND role = 'toolResult'
+           AND id > (SELECT COALESCE(MAX(id), 0) FROM messages
+                     WHERE chat_id = ?1 AND role = 'user'
+                       AND COALESCE(json_extract(details, '$.mode'), '') <> 'steer')
+         ORDER BY id",
+    )?;
+    let rows = st.query_map([chat_id], |r| {
+        Ok(Row {
+            id: r.get(0)?,
+            name: short_name(&r.get::<_, String>(1)?).to_owned(),
+            status: r.get(2)?,
+            text: r.get(3)?,
+            effect: r
+                .get::<_, Option<String>>(4)?
+                .and_then(|e| serde_json::from_str(&e).ok()),
+        })
+    })?;
+    rows.collect()
+}
+
+/// What a call changes, kept with its row (`details.effect`) from its whole arguments, which the
+/// row itself keeps only in part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Effect {
+    /// The tool that does it, whichever way it was called.
+    tool: String,
+    /// What it was aimed at: the arguments that name a thing or an action.
+    aim: BTreeMap<String, String>,
+}
+
+/// The arguments that say what a call is aimed at.
+const AIMS: [&str; 11] = [
+    "action",
+    "chatId",
+    "id",
+    "itemId",
+    "item_id",
+    "name",
+    "path",
+    "projectId",
+    "scheduleId",
+    "title",
+    "to",
+];
+
+impl Effect {
+    /// What the call changes, or `None` when a failure of it loses nothing: one of Claude Code's
+    /// own tools, or one that only reads. `name` is the tool as Claude Code calls it, `source`
+    /// which server it came from (with the real tool of a call through `app_mcp_call`).
+    pub(crate) fn of(
+        tools: &HostToolRegistry,
+        name: &str,
+        source: &Value,
+        args: &Value,
+    ) -> Option<Self> {
+        let inner = source["tool"].as_str()?;
+        let args = match short_name(name) {
+            GENERIC if inner != GENERIC => &args["arguments"],
+            _ => args,
+        };
+        let merged = tools.rewrite(inner, args).ok().flatten();
+        let (tool, args) = match &merged {
+            Some((member, args)) => (*member, args),
+            None => (inner, args),
+        };
+        let (tool, reads) = match source["kind"].as_str()? {
+            "host" => (
+                tool.to_owned(),
+                tools.get(tool).is_some_and(|t| !t.spec.mutating),
+            ),
+            "mcp" => {
+                let tool = mcp_tool(source["server"].as_str().unwrap_or_default(), tool);
+                let reads = only_reads(&tool);
+                (tool, reads)
             }
-    }
-}
-
-/// The hand-off a call makes, or `None` for any other call. A tool counts the same whether it was
-/// called by its own name, through the merged chat tool or through the generic MCP tool.
-fn hand_off(row: &Row) -> Option<HandOff> {
-    let args = args_of(row);
-    let tool = short_name(&row.name);
-    if tool != "app_mcp_call" {
-        return hand_off_by(&row.name, &tool, &args);
-    }
-    // The real tool's name is stored after its arguments, so a call cut at the stored limit has
-    // lost it: such a call is not judged.
-    let name = args["name"].as_str()?;
-    let inner = args.get("arguments").cloned().unwrap_or_default();
-    hand_off_by(name, &short_name(name), &inner)
-}
-
-fn hand_off_by(name: &str, tool: &str, args: &Value) -> Option<HandOff> {
-    let text = |key: &str| {
-        args[key]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    let first = |keys: &[&str]| keys.iter().find_map(|k| text(k));
-    let made = |what: String, target| Some(HandOff { what, target });
-    match tool {
-        "app_send_message" => made("message".into(), first(&["chatId", "to"])),
-        "app_chat" => made(
-            format!("chat {}", text("action").unwrap_or_default()),
-            text("chatId"),
-        ),
-        "app_set_chat_archived" => made("chat archive".into(), text("chatId")),
-        "app_update_chat" => made("chat update".into(), text("chatId")),
-        "app_telegram_send" | "app_telegram_group_send" | "app_gmail_send" => {
-            made(tool.to_owned(), None)
+            _ => return None,
+        };
+        if reads {
+            return None;
         }
-        _ => {
-            let write = board_write(name)?;
-            made(
-                format!("board {write}"),
-                first(&["id", "itemId", "item_id"]),
-            )
+        let aim = AIMS
+            .iter()
+            .filter_map(|k| {
+                let v = match &args[*k] {
+                    Value::String(s) if !s.is_empty() => s.chars().take(200).collect::<String>(),
+                    Value::Number(n) => n.to_string(),
+                    _ => return None,
+                };
+                Some(((*k).to_owned(), v))
+            })
+            .collect();
+        Some(Self { tool, aim })
+    }
+
+    /// Whether `later` did what this one failed to: the same tool, with nothing aimed elsewhere.
+    /// An id may be given in full or by its start.
+    fn put_right_by(&self, later: &Self) -> bool {
+        self.tool == later.tool
+            && self.aim.iter().all(|(k, a)| {
+                later.aim.get(k).is_none_or(|b| {
+                    a == b
+                        || (k.to_lowercase().ends_with("id")
+                            && a.len().min(b.len()) >= 8
+                            && (a.starts_with(b.as_str()) || b.starts_with(a.as_str())))
+                })
+            })
+    }
+}
+
+/// An MCP tool by one name, however it was called: by its own (`complete_item` of the server
+/// `board`) or by the one the tool search gives (`mcp_board_complete_item_<hash>`, with the tool's
+/// part cut to 20 characters).
+fn mcp_tool(server: &str, tool: &str) -> String {
+    if let Some((found, hash)) = tool.strip_prefix("mcp_").and_then(|t| t.rsplit_once('_')) {
+        if hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return found.to_owned();
         }
     }
-}
-
-/// The task-board tool a name stands for, when it is one that writes: `mcp__<server>__<tool>`, or
-/// the generic MCP tool's `mcp_<server>_<tool>_<hash>`.
-fn board_write(name: &str) -> Option<&str> {
-    let at = name.find("standup")? + "standup".len();
-    let tool = name[at..].trim_start_matches('_');
-    let tool = match tool.rsplit_once('_') {
-        Some((t, hash)) if hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => t,
-        _ => tool,
+    let clean = |s: &str| {
+        s.to_lowercase()
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
     };
-    let reads = ["get_", "list_", "read_", "search"];
-    (!tool.is_empty() && !reads.iter().any(|r| tool.starts_with(r))).then_some(tool)
+    let short: String = clean(tool).chars().take(20).collect();
+    format!("{}_{}", clean(server), short.trim_end_matches('_'))
 }
 
-/// The call's arguments. Those cut at the stored limit are no longer whole JSON; their keys are
-/// written in sorted order, so the short fields that name a chat or an action (`action`, `chatId`,
-/// `id`) come before a long message body and are usually still whole in the part that was kept.
-fn args_of(row: &Row) -> Value {
-    match serde_json::from_str(&row.args) {
-        Ok(args) => args,
-        Err(_) => Value::Object(whole_fields(&row.args)),
-    }
-}
-
-/// The top-level fields of a JSON object cut short whose value is a string that was kept whole.
-/// Reading stops at the first value that is not a string or at the cut.
-fn whole_fields(cut: &str) -> serde_json::Map<String, Value> {
-    let mut fields = serde_json::Map::new();
-    let mut rest = cut.trim_start();
-    let Some(r) = rest.strip_prefix('{') else {
-        return fields;
-    };
-    rest = r;
-    loop {
-        rest = rest.trim_start().trim_start_matches(',').trim_start();
-        let Some((key, r)) = string_literal(rest) else {
-            return fields;
-        };
-        let Some(r) = r.trim_start().strip_prefix(':') else {
-            return fields;
-        };
-        let Some((value, r)) = string_literal(r.trim_start()) else {
-            return fields;
-        };
-        fields.insert(key, Value::String(value));
-        rest = r;
-    }
-}
-
-/// A whole JSON string literal at the start of `s`, decoded, and what follows it.
-fn string_literal(s: &str) -> Option<(String, &str)> {
-    if !s.starts_with('"') {
-        return None;
-    }
-    let mut escaped = false;
-    for (i, c) in s.char_indices().skip(1) {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '"' => {
-                let text = serde_json::from_str::<String>(&s[..=i]).ok()?;
-                return Some((text, &s[i + 1..]));
-            }
-            _ => {}
-        }
-    }
-    None
+/// Whether an MCP tool only reads, going by the words of its name.
+fn only_reads(tool: &str) -> bool {
+    const READS: [&str; 7] = ["fetch", "find", "get", "list", "query", "read", "search"];
+    const CHANGES: [&str; 11] = [
+        "add", "complete", "create", "delete", "mark", "remove", "save", "send", "set", "update",
+        "write",
+    ];
+    let has = |words: &[&str]| tool.split('_').any(|w| words.contains(&w));
+    has(&READS) && !has(&CHANGES)
 }
 
 /// A tool as the chat knows it: Claude Code's `mcp__<server>__` prefix is left off.
-fn short_name(name: &str) -> String {
+fn short_name(name: &str) -> &str {
     match name.strip_prefix("mcp__") {
-        Some(rest) => rest.rsplit("__").next().unwrap_or(rest).to_owned(),
-        None => name.to_owned(),
+        Some(rest) => rest.rsplit("__").next().unwrap_or(rest),
+        None => name,
     }
 }
 
@@ -434,78 +415,118 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hand_off_is_known_by_what_it_does_and_where_it_was_aimed() {
+    fn a_call_is_known_by_what_it_changes_and_where_it_was_aimed() {
+        let mut tools = HostToolRegistry::new();
+        crate::tools::register_host_tools(&mut tools);
+        let merged = helm_hosttools::surface::FACADES;
+        tools.facade(*merged.iter().find(|f| f.name == "app_chat").unwrap());
+        let effect = |name: &str, kind: &str, server: &str, tool: &str, args: &Value| {
+            let source = json!({"kind": kind, "server": server, "tool": tool});
+            Effect::of(&tools, name, &source, args)
+        };
+        let host = |tool: &str, args: Value| {
+            effect(&format!("mcp__helm__{tool}"), "host", "Helm", tool, &args)
+        };
+        let board = |tool: &str, args: Value| {
+            let name = format!("mcp__agent_standup__{tool}");
+            effect(&name, "mcp", "agent_standup", tool, &args)
+        };
+        let generic = |kind: &str, tool: &str, args: Value| {
+            let args = json!({"name": tool, "arguments": args});
+            effect("mcp__helm__app_mcp_call", kind, "MCP", tool, &args)
+        };
         let long = "x".repeat(5000);
-        let row = |name: &str, args: Value| Row {
-            id: String::new(),
-            name: name.to_owned(),
-            status: "error".to_owned(),
-            text: String::new(),
-            args: crate::session_log::cut(&args.to_string(), 4096).to_owned(),
-        };
-        let send = "mcp__helm__app_send_message";
-        let generic = "mcp__helm__app_mcp_call";
-        let board = "mcp_agent_standup_complete_item_0123456789ab";
-        let rows = [
+        let hashed = "mcp_agent_standup_complete_item_0123456789ab";
+
+        // Failures of these lose nothing.
+        for (label, got) in [
             (
-                "a long hand-off keeps its chat",
-                row(send, json!({"chatId": "ben", "message": long})),
-                Some(("message", Some("ben"))),
+                "a shell command",
+                effect("Bash", "native", "Claude Code", "Bash", &json!({})),
+            ),
+            ("a read", host("app_read_chat", json!({"chatId": "ben"}))),
+            ("a board read", board("get_item", json!({"id": "a1"}))),
+            (
+                "a read by its found name",
+                generic("mcp", "mcp_notes_search_notes_0123456789ab", json!({})),
             ),
             (
-                "a long hand-off by name only cannot be read",
-                row(send, json!({"message": long, "to": "Ben"})),
-                Some(("message", None)),
+                "a call from before sources were kept",
+                Effect::of(&tools, "x", &Value::Null, &Value::Null),
             ),
-            (
-                "a chat action keeps its action and chat",
-                row(
-                    "mcp__helm__app_chat",
-                    json!({"action": "update", "chatId": "c\"y", "note": long}),
-                ),
-                Some(("chat update", Some("c\"y"))),
-            ),
-            (
-                "a board write through the generic tool",
-                row(generic, json!({"name": board, "arguments": {"id": "a1"}})),
-                Some(("board complete_item", Some("a1"))),
-            ),
-            (
-                "the same board write by its own name",
-                row("mcp__agent_standup__complete_item", json!({"id": "a1"})),
-                Some(("board complete_item", Some("a1"))),
-            ),
-            (
-                "a board read",
-                row("mcp__agent_standup__get_item", json!({"id": "a1"})),
-                None,
-            ),
-            (
-                "another tool through the generic tool",
-                row(generic, json!({"name": "notes__nudge", "arguments": {}})),
-                None,
-            ),
-            (
-                "any other tool",
-                row("Bash", json!({"command": long})),
-                None,
-            ),
-        ];
-        for (label, row, want) in rows {
-            let got = hand_off(&row);
-            let got = got.as_ref().map(|h| (h.what.as_str(), h.target.as_deref()));
-            assert_eq!(got, want, "{label}");
-        }
-        let to = |target: Option<&str>| HandOff {
-            what: "board note".into(),
-            target: target.map(str::to_owned),
-        };
-        for (a, b, right) in [
-            (Some("0123abcd-1"), Some("0123abcd"), true),
-            (Some("a1"), Some("a12"), false),
-            (Some("a1"), None, true),
         ] {
-            assert_eq!(to(a).put_right_by(&to(b)), right, "{a:?} {b:?}");
+            assert_eq!(got, None, "{label}");
+        }
+
+        // (the call that failed, a later one that worked, whether it did what the first was for)
+        for (label, failed, later, right) in [
+            (
+                "the same message to the same chat, however long",
+                host(
+                    "app_send_message",
+                    json!({"message": long, "chatId": "ben"}),
+                ),
+                host(
+                    "app_send_message",
+                    json!({"message": "short", "chatId": "ben"}),
+                ),
+                true,
+            ),
+            (
+                "a message to another chat",
+                host(
+                    "app_send_message",
+                    json!({"message": long, "chatId": "ben"}),
+                ),
+                host("app_send_message", json!({"message": long, "chatId": "cy"})),
+                false,
+            ),
+            (
+                "a merged tool, then the tool it stands for",
+                host(
+                    "app_chat",
+                    json!({"action": "update", "chatId": "ben", "title": "A"}),
+                ),
+                host("app_update_chat", json!({"chatId": "ben", "title": "A"})),
+                true,
+            ),
+            (
+                "another action of a merged tool",
+                host("app_chat", json!({"action": "update", "chatId": "ben"})),
+                host("app_chat", json!({"action": "archive", "chatId": "ben"})),
+                false,
+            ),
+            (
+                "a board write by its own name, then through the generic tool",
+                board("complete_item", json!({"id": "a1"})),
+                generic("mcp", hashed, json!({"id": "a1", "summary": long})),
+                true,
+            ),
+            (
+                "the same write to another item",
+                generic("mcp", hashed, json!({"id": "a1", "summary": long})),
+                generic("mcp", hashed, json!({"id": "a12"})),
+                false,
+            ),
+            (
+                "an item named by the start of its id",
+                board("add_note", json!({"itemId": "0123abcd-1"})),
+                board("add_note", json!({"itemId": "0123abcd"})),
+                true,
+            ),
+            (
+                "a host tool through the generic tool",
+                generic("host", "app_schedule", json!({"action": "create"})),
+                host("app_schedule", json!({"action": "create"})),
+                true,
+            ),
+        ] {
+            let (failed, later) = (failed.expect(label), later.expect(label));
+            assert_eq!(
+                failed.put_right_by(&later),
+                right,
+                "{label}: {failed:?} {later:?}"
+            );
         }
     }
 }

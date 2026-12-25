@@ -217,8 +217,6 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         extensions.push(helm_chats::runtime_ext::settings_extension(
             profile.dir.clone(),
         ));
-        // A chat's edits to the repository list, which Undo puts back.
-        extensions.push(helm_projects::repo_undo::settings_extension(&profile.dir));
         // A chat's edits to the rules and skills, which Undo puts back.
         extensions.push(helm_skills::undo::settings_extension(&profile.dir));
     }
@@ -410,10 +408,10 @@ fn norm_folder(s: &str) -> String {
 }
 
 /// Who a chat is, as rule triggers see it: the plain lookup (profile, project, folder) plus what
-/// only the app can answer — whether it runs chats of its own, and whether it
-/// came in through a relay channel or runs right on the profile folder. Those two decide the
-/// kind of chat (orchestrating / household), so a home chat pointed at a git folder keeps its
-/// household rules instead of reading as a coding chat.
+/// only the app can answer: whether it runs chats of its own, and whether it came in through a
+/// relay channel or runs right on the profile folder. A home chat pointed at a git folder keeps its
+/// household rules instead of reading as a coding chat, and the rules for orchestrating chats on
+/// top when it has started some.
 struct RuleFacts {
     inner: helm_skills::launch::DbLookup,
     profile_dir: std::path::PathBuf,
@@ -427,21 +425,14 @@ impl helm_skills::launch::ChatLookup for RuleFacts {
             .db
             .snapshot(|tx| helm_chats::store::has_open_children(tx, chat_id))
             .unwrap_or(false);
-        if !who.orchestrating {
-            let home_folder = who.cwd.as_deref().is_some_and(|c| {
-                norm_folder(c) == norm_folder(&self.profile_dir.to_string_lossy())
-            });
-            let channel = who.cwd.as_deref().is_some_and(|c| {
-                helm_relay::channel::channel_of_folder(&self.profile_dir, c).is_some()
-            });
-            if home_folder || channel {
-                // Say what the chat *is*, not that it has no folder: a tool call carries its own
-                // cwd and the launch prefers what the worker reports, so clearing the folder here
-                // would be undone at both places. The flag decides the kind wherever the folder
-                // goes; the folder stays for path triggers to read.
-                who.household = true;
-            }
-        }
+        // Say what the chat *is*, not that it has no folder: a tool call carries its own cwd and
+        // the launch prefers what the worker reports, so clearing the folder here would be undone
+        // at both places. The flag decides the kind wherever the folder goes; the folder stays for
+        // path triggers to read.
+        who.household = who.cwd.as_deref().is_some_and(|c| {
+            norm_folder(c) == norm_folder(&self.profile_dir.to_string_lossy())
+                || helm_relay::channel::channel_of_folder(&self.profile_dir, c).is_some()
+        });
         who
     }
 }
@@ -929,24 +920,22 @@ mod host_tool_tests {
 
 #[cfg(test)]
 mod launch_tests {
+    /// A new folder for `test`, with a database in it.
+    fn profile(test: &str) -> (std::path::PathBuf, std::sync::Arc<helm_core::db::Database>) {
+        let now = helm_core::now_ms();
+        let dir = std::env::temp_dir().join(format!("helm-{test}-{}-{now}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        super::migrations(&mut reg);
+        let db = helm_core::db::Database::open(&dir.join("t.sqlite3"), &reg).unwrap();
+        (dir, std::sync::Arc::new(db))
+    }
+
     /// The link-hint fragment reaches every launch: the list is not empty and adds a
     /// system-prompt fragment teaching the clickable link forms.
     #[test]
     fn launch_contributors_add_the_vault_instructions() {
-        let dir = std::env::temp_dir().join(format!(
-            "helm-launch-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut reg = helm_core::db::MigrationRegistry::new();
-        super::migrations(&mut reg);
-        let db = std::sync::Arc::new(
-            helm_core::db::Database::open(&dir.join("t.sqlite3"), &reg).unwrap(),
-        );
+        let (dir, db) = profile("launch");
         let list = super::launch_contributors(&db);
         assert!(!list.is_empty());
         let extras = list.collect(&helm_workers::contrib::LaunchCtx {
@@ -975,6 +964,43 @@ mod launch_tests {
             lean.host_tools,
             ["app_telegram_group_send", "app_telegram_group_react"]
         );
+    }
+
+    /// A chat on the home folder is a house chat, and stays one once it has chats of its own.
+    #[test]
+    fn what_kind_of_chat_it_is_does_not_change_when_it_starts_others() {
+        use helm_skills::launch::ChatLookup;
+        let (dir, db) = profile("kind-of-chat");
+        let facts = super::RuleFacts {
+            inner: helm_skills::launch::DbLookup { db: db.clone() },
+            profile_dir: dir.clone(),
+        };
+        for (cwd, household) in [(dir.clone(), true), (dir.join("work"), false)] {
+            let cwd = cwd.to_string_lossy().into_owned();
+            let chat = |parent: Option<&str>| {
+                db.write(|tx| {
+                    let id = helm_chats::store::create_chat(tx, &cwd, None, None, 1)?;
+                    tx.execute(
+                        "UPDATE chats SET parent_chat_id = ?2 WHERE id = ?1",
+                        [Some(id.as_str()), parent],
+                    )?;
+                    Ok::<_, rusqlite::Error>(id)
+                })
+                .unwrap()
+            };
+            let id = chat(None);
+            for with_children in [false, true] {
+                if with_children {
+                    chat(Some(&id));
+                }
+                let who = facts.of_chat(&id);
+                assert_eq!(
+                    (who.household, who.orchestrating),
+                    (household, with_children),
+                    "{cwd}"
+                );
+            }
+        }
     }
 }
 

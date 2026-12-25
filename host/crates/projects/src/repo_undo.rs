@@ -16,9 +16,10 @@
 //! ring and its Undo can reach it.
 
 use crate::repos::{self, Entry};
+use helm_core::db::Database;
 use helm_hosttools::{SettingsExtension, StagedPart};
 use helm_ipc::AppEvent;
-use helm_worktrees::{config, offlist, rules};
+use helm_worktrees::{config, rules};
 use rusqlite::{params, Transaction};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -146,16 +147,18 @@ pub fn restore(tx: &Transaction<'_>, target: &Value, now: i64) -> Result<(), Str
     Ok(())
 }
 
-/// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. `profile_dir` is
-/// where the list of repositories with worktrees off is rewritten after an Undo.
-pub fn settings_extension(profile_dir: &std::path::Path) -> Arc<dyn SettingsExtension> {
-    Arc::new(RepositoryList {
-        off_list: profile_dir.join(offlist::FILE_NAME),
-    })
+/// The extension to register as a [`helm_hosttools::SettingsExtensions`] entry. What the list
+/// keeps on disk (the push guards, and the off list in `profile_dir`) follows an Undo.
+pub(crate) fn settings_extension(
+    db: Arc<Database>,
+    profile_dir: PathBuf,
+) -> Arc<dyn SettingsExtension> {
+    Arc::new(RepositoryList { db, profile_dir })
 }
 
 struct RepositoryList {
-    off_list: PathBuf,
+    db: Arc<Database>,
+    profile_dir: PathBuf,
 }
 
 impl SettingsExtension for RepositoryList {
@@ -191,15 +194,11 @@ impl SettingsExtension for RepositoryList {
     }
 
     fn restore(&self, tx: &Transaction<'_>, _key: &str, value: &Value) -> Result<(), String> {
-        restore(tx, value, helm_core::now_ms())?;
-        // The git stand-in reads this file, so it follows the list. A failure here is not the
-        // Undo's: the next change to the list writes it again.
-        if let Ok(lines) = repos::off_lines(tx) {
-            if let Err(e) = offlist::write(&self.off_list, &lines) {
-                log::warn!("the worktree off list was not written: {e}");
-            }
-        }
-        Ok(())
+        restore(tx, value, helm_core::now_ms())
+    }
+
+    fn after_commit(&self, _key: &str) {
+        crate::repo_ops::refresh_files(&self.db, &self.profile_dir);
     }
 
     fn changed_event(&self, _key: &str) -> AppEvent {

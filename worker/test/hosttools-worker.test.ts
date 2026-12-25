@@ -70,7 +70,7 @@ test("Claude Code reaches host tools through the helm MCP server, attributed per
   }
 });
 
-test("a chat that archives itself ends its turn as complete; a turn that fails on its own still ends as failed", async () => {
+test("a chat that archives itself ends its turn as complete, unless the turn fails on its own or a message is read first", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-ht-w-"));
   const archive = { name: "app_set_chat_archived", description: "Archive a chat.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: true };
   const s = startWithFixture("self-archive", { launch: { hostTools: [archive], chatToolsDirectory: dir } });
@@ -88,6 +88,17 @@ test("a chat that archives itself ends its turn as complete; a turn that fails o
     }
     const call = s.host.ofType("tool_execution_end").find((e) => e.toolCallId === "tu_1");
     assert.equal(call?.isError, false, "the archive call is not shown as failed");
+    // A message is read while the step's other call still runs: the turn is not ended under it.
+    const interrupts = () => s.received().filter((r) => r.type === "control_request" && (r.request as Json).subtype === "interrupt").length;
+    const before = interrupts();
+    const from = s.host.events.length;
+    assert.equal((await prompt(s.host, "finish and archive yourself")).success, true);
+    const r = await s.host.waitFor((e) => e.type === "chat_request" && !answered.includes(e), 10_000, 0);
+    fs.writeFileSync(path.join(dir, String(r.id), "response.json"), JSON.stringify({ id: r.id, ok: true, result: { archivePending: true } }));
+    await s.host.waitFor((e) => e.type === "tool_execution_end" && e.toolCallId === "tu_4", 10_000, from);
+    assert.equal((await prompt(s.host, "wait", { streamingBehavior: "steer" })).success, true);
+    const settled = await s.host.waitForType("agent_settled", 10_000, from);
+    assert.deepEqual([settled.outcome, settled.error, interrupts()], ["complete", undefined, before]);
   } finally {
     await s.done();
     fs.rmSync(dir, { recursive: true, force: true });

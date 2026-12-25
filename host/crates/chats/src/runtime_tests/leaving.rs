@@ -267,6 +267,76 @@ async fn worker_call(
     panic!("no answer to {op}");
 }
 
+/// The host tools a chat calls in these tests, answered by the harness's own ops.
+fn with_host_tools(h: &H) {
+    let mut reg = helm_hosttools::HostToolRegistry::new();
+    crate::tools::register_host_tools(&mut reg);
+    let merged = helm_hosttools::surface::FACADES;
+    reg.facade(*merged.iter().find(|f| f.name == "app_chat").unwrap());
+    h.rt.attach_host(crate::hostcalls::HostSeam {
+        ctx: h.api.ctx().clone(),
+        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(reg)).with_ops(h.api.clone())),
+        lines: Arc::new(helm_hosttools::WorkerLines::new()),
+    });
+}
+
+/// One step of the model: a message that makes `calls` (id, tool, arguments), each then running
+/// under the source the worker works out for it.
+async fn step(w: &FakeWorker, message: &str, calls: &[(&str, &str, &Value)]) {
+    let content: Vec<Value> = calls
+        .iter()
+        .map(|(id, name, args)| json!({"type": "toolCall", "id": id, "name": name, "arguments": args}))
+        .collect();
+    w.emit(json!({"type": "message_end", "message": {"id": message, "role": "assistant", "status": "complete", "content": content}}))
+        .await;
+    for (id, name, args) in calls {
+        let source = match name.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+            Some(("helm", "app_mcp_call")) => {
+                json!({"kind": "mcp", "server": "MCP", "tool": args["name"]})
+            }
+            Some(("helm", tool)) => json!({"kind": "host", "server": "Helm", "tool": tool}),
+            Some((server, tool)) => json!({"kind": "mcp", "server": server, "tool": tool}),
+            None => json!({"kind": "native", "server": "Claude Code", "tool": name}),
+        };
+        w.emit(json!({"type": "tool_execution_start", "toolCallId": id, "toolName": name, "args": args, "toolSource": source, "stoppable": false}))
+            .await;
+    }
+}
+
+/// A call of the step came back, with `error` when it failed.
+async fn returned(w: &FakeWorker, id: &str, name: &str, error: Option<&str>) {
+    w.emit(json!({"type": "tool_execution_end", "toolCallId": id, "toolName": name, "result": {"text": error.unwrap_or("{\"delivered\":true}")}, "isError": error.is_some()}))
+        .await;
+}
+
+/// The chat archives itself through `tool`, alone in its step. Answers what the tool said.
+async fn archives_itself(h: &H, w: &FakeWorker, chat: &str, tool: &str) -> Value {
+    let args = json!({"action": "archive", "chatId": chat, "archived": true});
+    step(w, "msg_archive", &[("tc_archive", tool, &args)]).await;
+    let answer = worker_call(
+        h,
+        w,
+        chat,
+        "tc_archive",
+        "app_set_chat_archived",
+        json!({"chatId": chat}),
+    )
+    .await;
+    returned(w, "tc_archive", tool, None).await;
+    answer
+}
+
+const ARCHIVE: &str = "mcp__helm__app_set_chat_archived";
+/// How a call to a chat that does not exist fails.
+const NO_CHAT: &str = "There is no chat with that id.";
+
+/// The notices that say why `chat` was not archived.
+fn stays_open(chat: &str) -> String {
+    format!(
+        "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context' AND text LIKE 'This chat was not archived%'"
+    )
+}
+
 /// A chat that archives itself in the same step as another call is archived once its turn is
 /// over, and only if that call worked. A hand-off message sent beside the archive lands, and the
 /// chat is archived after; a call that failed, or had not come back when the turn ended, leaves
@@ -275,13 +345,7 @@ async fn worker_call(
 #[tokio::test(start_paused = true)]
 async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
     let mut h = harness();
-    let mut reg = helm_hosttools::HostToolRegistry::new();
-    crate::tools::register_host_tools(&mut reg);
-    h.rt.attach_host(crate::hostcalls::HostSeam {
-        ctx: h.api.ctx().clone(),
-        tools: Arc::new(helm_hosttools::HostTools::new(Arc::new(reg)).with_ops(h.api.clone())),
-        lines: Arc::new(helm_hosttools::WorkerLines::new()),
-    });
+    with_host_tools(&h);
     let receiver = h.create().await;
     let missing = uuid::Uuid::new_v4().to_string();
     // (the call made beside the archive, the chat it messages, what the notice must say)
@@ -307,22 +371,15 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
             ),
         };
         let archive_args = json!({"chatId": chat, "archived": true});
-        // One step of the model: both calls in the same message.
-        w.emit(json!({"type": "message_end", "message": {"id": "msg_step", "role": "assistant", "status": "complete", "content": [
-            {"type": "toolCall", "id": "tc_send", "name": send_tool, "arguments": send_args},
-            {"type": "toolCall", "id": "tc_archive", "name": "mcp__helm__app_set_chat_archived", "arguments": archive_args}]}}))
-            .await;
-        for (id, name, args) in [
-            ("tc_send", send_tool, &send_args),
-            (
-                "tc_archive",
-                "mcp__helm__app_set_chat_archived",
-                &archive_args,
-            ),
-        ] {
-            w.emit(json!({"type": "tool_execution_start", "toolCallId": id, "toolName": name, "args": args, "stoppable": false}))
-                .await;
-        }
+        step(
+            &w,
+            "msg_step",
+            &[
+                ("tc_send", send_tool, &send_args),
+                ("tc_archive", ARCHIVE, &archive_args),
+            ],
+        )
+        .await;
         let (sent, archive) = if label == "unfinished" {
             let archive = worker_call(
                 &h,
@@ -358,15 +415,10 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         assert_eq!(archive["ok"], true, "{label}: {archive}");
         assert_eq!(archive["result"]["archivePending"], true, "{label}");
         if let Some(sent) = &sent {
-            let (failed, text) = match sent["ok"] == true {
-                true => (false, sent["result"].to_string()),
-                false => (true, sent["error"].as_str().unwrap_or_default().to_owned()),
-            };
-            w.emit(json!({"type": "tool_execution_end", "toolCallId": "tc_send", "toolName": send_tool, "result": {"text": text}, "isError": failed}))
-                .await;
+            let error = (sent["ok"] != true).then(|| sent["error"].as_str().unwrap_or_default());
+            returned(&w, "tc_send", send_tool, error).await;
         }
-        w.emit(json!({"type": "tool_execution_end", "toolCallId": "tc_archive", "toolName": "mcp__helm__app_set_chat_archived", "result": {"text": archive["result"].to_string()}, "isError": false}))
-            .await;
+        returned(&w, "tc_archive", ARCHIVE, None).await;
         let archived = format!("SELECT archived FROM chats WHERE id = '{chat}'");
         assert_eq!(
             h.col(&archived),
@@ -376,9 +428,7 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         // The worker ends the turn once the step has returned.
         w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
             .await;
-        let notices = format!(
-            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context' AND text LIKE 'This chat was not archived%'"
-        );
+        let notices = stays_open(&chat);
         if label == "worked" {
             h.until("archived once the turn is over", |h| {
                 h.col(&archived) == ["1"]
@@ -404,222 +454,293 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         }
     }
 
-    // The whole turn counts, not only the archive's own step: a hand-off that failed in an earlier
-    // step keeps the chat open, unless a later one did the same thing to the same target. Any
-    // other failed call does not.
+    // The whole turn counts, not only the archive's own step: a call that failed in an earlier step
+    // keeps the chat open, unless a later one did the same thing to the same target or the failure
+    // lost nothing.
     let send = "mcp__helm__app_send_message";
     let chat_tool = "mcp__helm__app_chat";
+    let generic = "mcp__helm__app_mcp_call";
     let update = |chat: &str| json!({"action": "update", "chatId": chat});
     let hand_off = |chat: &str| json!({"chatId": chat, "message": "Ana's hand-off"});
-    // (label, the earlier steps as (call id, tool, arguments, failed), the tool the archive call
-    // is made with, whether the chat is archived, what the notice names when it is not)
-    // A hand-off long enough that its stored arguments are cut.
+    // Long enough that the row keeps only part of the arguments.
     let long_hand_off =
         |chat: &str| json!({"chatId": chat, "message": "Ana's hand-off. ".repeat(400)});
-    type Step<'a> = (&'a str, &'a str, Value, bool);
-    let rows: Vec<(&str, Vec<Step>, &str, bool, &str)> = vec![
+    let complete = |summary: &str| json!({"name": "mcp_agent_standup_complete_item_0123456789ab", "arguments": {"id": "a1", "summary": summary}});
+    let long_summary = "Built and tested. ".repeat(420);
+    // (label, the earlier calls as (tool, arguments, error), the tool the archive call is made
+    // with, the call the notice names when the chat stays open)
+    type Call<'a> = (&'a str, Value, Option<&'a str>);
+    let rows: Vec<(&str, Vec<Call>, &str, Option<&str>)> = vec![
         (
             "a long hand-off retried to the same chat",
             vec![
-                ("tc_1", send, long_hand_off("ben"), true),
-                ("tc_2", send, long_hand_off("ben"), false),
+                (send, long_hand_off("ben"), Some(NO_CHAT)),
+                (send, long_hand_off("ben"), None),
             ],
-            "mcp__helm__app_set_chat_archived",
-            true,
-            "",
+            ARCHIVE,
+            None,
         ),
         (
             "a long hand-off retried to a different chat",
             vec![
-                ("tc_1", send, long_hand_off("ben"), true),
-                ("tc_2", send, long_hand_off("cy"), false),
+                (send, long_hand_off("ben"), Some(NO_CHAT)),
+                (send, long_hand_off("cy"), None),
             ],
-            "mcp__helm__app_set_chat_archived",
-            false,
-            "app_send_message failed (There is no chat with that id.",
+            ARCHIVE,
+            Some("app_send_message"),
         ),
         (
             "a hand-off that failed and was not retried",
-            vec![("tc_1", send, hand_off("ben"), true)],
-            "mcp__helm__app_set_chat_archived",
-            false,
-            "app_send_message failed (There is no chat with that id.",
-        ),
-        (
-            "a hand-off retried to the same chat",
-            vec![
-                ("tc_1", send, hand_off("ben"), true),
-                ("tc_2", send, hand_off("ben"), false),
-            ],
-            "mcp__helm__app_set_chat_archived",
-            true,
-            "",
+            vec![(send, hand_off("ben"), Some(NO_CHAT))],
+            ARCHIVE,
+            Some("app_send_message"),
         ),
         (
             "a retry of an action on a different chat",
             vec![
-                ("tc_1", chat_tool, update("ben"), true),
-                ("tc_2", chat_tool, update("cy"), false),
+                (chat_tool, update("ben"), Some(NO_CHAT)),
+                (chat_tool, update("cy"), None),
             ],
-            "mcp__helm__app_set_chat_archived",
-            false,
-            "app_chat failed (There is no chat with that id.",
+            ARCHIVE,
+            Some("app_chat"),
         ),
         (
             "a failed update, then the archive made through the same tool",
-            vec![("tc_1", chat_tool, update("ben"), true)],
+            vec![(chat_tool, update("ben"), Some(NO_CHAT))],
             chat_tool,
-            false,
-            "app_chat failed (There is no chat with that id.",
+            Some("app_chat"),
         ),
         (
             "the same action retried on the same chat",
             vec![
-                ("tc_1", chat_tool, update("ben"), true),
-                ("tc_2", chat_tool, update("ben"), false),
+                (chat_tool, update("ben"), Some(NO_CHAT)),
+                (chat_tool, update("ben"), None),
             ],
             chat_tool,
-            true,
-            "",
+            None,
         ),
         (
-            "a failed Bash, then another Bash that worked",
+            "failures that lose nothing: the shell, a read, a call a hook refused",
             vec![
-                ("tc_1", "Bash", json!({"command": "cargo test"}), true),
                 (
-                    "tc_2",
                     "Bash",
-                    json!({"command": "cargo test -p ana"}),
-                    false,
+                    json!({"command": "cargo test"}),
+                    Some("exit code 1"),
+                ),
+                (
+                    "mcp__helm__app_read_chat",
+                    json!({"chatId": "ben"}),
+                    Some(NO_CHAT),
+                ),
+                (
+                    "mcp__notes__nudge",
+                    json!({}),
+                    Some("PreToolUse:mcp__notes__nudge hook error: use the notes tool"),
                 ),
             ],
-            "mcp__helm__app_set_chat_archived",
-            true,
-            "",
-        ),
-        (
-            "a read and a refused call the chat went on from",
-            vec![
-                ("tc_1", "Bash", json!({"command": "cargo test"}), true),
-                ("tc_2", "mcp__notes__nudge", json!({}), true),
-            ],
             chat_tool,
-            true,
-            "",
+            None,
         ),
         (
             "an archive call that was refused, then this one",
             vec![(
-                "tc_1",
                 chat_tool,
                 json!({"action": "archive", "chatId": "$self"}),
-                true,
+                Some(NO_CHAT),
             )],
             chat_tool,
-            true,
-            "",
+            None,
         ),
         (
             "a board write that failed, then went through the generic tool",
             vec![
                 (
-                    "tc_1",
                     "mcp__agent_standup__complete_item",
                     json!({"id": "a1"}),
-                    true,
+                    Some(NO_CHAT),
                 ),
-                (
-                    "tc_2",
-                    "mcp__helm__app_mcp_call",
-                    json!({"name": "mcp_agent_standup_complete_item_0123456789ab", "arguments": {"id": "a1"}}),
-                    false,
-                ),
+                (generic, complete("Built."), None),
             ],
             chat_tool,
-            true,
-            "",
+            None,
         ),
         (
-            "a board write that never went through",
-            vec![(
-                "tc_1",
-                "mcp__helm__app_mcp_call",
-                json!({"name": "mcp_agent_standup_complete_item_0123456789ab", "arguments": {"id": "a1"}}),
-                true,
-            )],
+            "a board write that never went through, with a report too long to keep",
+            vec![(generic, complete(&long_summary), Some(NO_CHAT))],
             chat_tool,
-            false,
-            "app_mcp_call failed (There is no chat with that id.",
+            Some("agent_standup_complete_item"),
+        ),
+        (
+            "a next chat that did not start",
+            vec![(
+                "mcp__helm__app_create_chat",
+                json!({"title": "Part two"}),
+                Some(NO_CHAT),
+            )],
+            ARCHIVE,
+            Some("app_create_chat"),
+        ),
+        (
+            "a question that was never asked",
+            vec![(
+                "mcp__helm__app_telegram_ask",
+                json!({"question": "Go on?"}),
+                Some(NO_CHAT),
+            )],
+            ARCHIVE,
+            Some("app_telegram_ask"),
         ),
     ];
-    for (label, steps, archive_tool, archives, notice) in rows {
+    for (label, calls, archive_tool, names) in rows {
         let (chat, _, w) = running_turn(&mut h).await;
-        for (n, (id, name, mut args, failed)) in steps.into_iter().enumerate() {
+        for (n, (name, mut args, error)) in calls.into_iter().enumerate() {
             if args["chatId"] == "$self" {
                 args["chatId"] = json!(chat);
             }
-            w.emit(json!({"type": "message_end", "message": {"id": format!("msg_{n}"), "role": "assistant", "status": "complete", "content": [
-                {"type": "toolCall", "id": id, "name": name, "arguments": args}]}}))
-                .await;
-            w.emit(json!({"type": "tool_execution_start", "toolCallId": id, "toolName": name, "args": args, "stoppable": false}))
-                .await;
-            let text = if failed {
-                "There is no chat with that id."
-            } else {
-                "{\"delivered\":true}"
-            };
-            w.emit(json!({"type": "tool_execution_end", "toolCallId": id, "toolName": name, "result": {"text": text}, "isError": failed}))
-                .await;
+            let id = format!("tc_{n}");
+            step(&w, &format!("msg_{n}"), &[(id.as_str(), name, &args)]).await;
+            returned(&w, &id, name, error).await;
         }
-        // The archive call alone in its own step.
-        let archive_args = json!({"action": "archive", "chatId": chat, "archived": true});
-        w.emit(json!({"type": "message_end", "message": {"id": "msg_archive", "role": "assistant", "status": "complete", "content": [
-            {"type": "toolCall", "id": "tc_archive", "name": archive_tool, "arguments": archive_args}]}}))
-            .await;
-        w.emit(json!({"type": "tool_execution_start", "toolCallId": "tc_archive", "toolName": archive_tool, "args": archive_args, "stoppable": false}))
-            .await;
-        let archive = worker_call(
-            &h,
-            &w,
-            &chat,
-            "tc_archive",
-            "app_set_chat_archived",
-            json!({"chatId": chat}),
-        )
-        .await;
+        let archive = archives_itself(&h, &w, &chat, archive_tool).await;
         assert_eq!(
             archive["result"]["archivePending"], true,
             "{label}: {archive}"
         );
-        w.emit(json!({"type": "tool_execution_end", "toolCallId": "tc_archive", "toolName": archive_tool, "result": {"text": archive["result"].to_string()}, "isError": false}))
-            .await;
         w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
             .await;
         let archived = format!("SELECT archived FROM chats WHERE id = '{chat}'");
-        let notices = format!(
-            "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context' AND text LIKE 'This chat was not archived%'"
-        );
-        if archives {
-            h.until(label, |h| h.col(&archived) == ["1"]).await;
-            assert!(h.col(&notices).is_empty(), "{label}");
+        let notices = stays_open(&chat);
+        match names {
+            None => {
+                h.until(label, |h| h.col(&archived) == ["1"]).await;
+                assert!(h.col(&notices).is_empty(), "{label}");
+                assert_eq!(
+                    h.col(&format!(
+                        "SELECT r.status || ' ' || c.status || ' ' || COALESCE(c.error, '-')
+                         FROM chats c JOIN runs r ON r.chat_id = c.id WHERE c.id = '{chat}'"
+                    )),
+                    ["complete idle -"],
+                    "{label}: it ended as finished"
+                );
+            }
+            Some(tool) => {
+                h.until(label, |h| !h.col(&notices).is_empty()).await;
+                let text = h.col(&notices).remove(0);
+                assert!(
+                    text.contains(&format!(": {tool} failed (There is no chat with that id.")),
+                    "{label}: {text}"
+                );
+                assert_eq!(h.col(&archived), ["0"], "{label}: it stays open");
+            }
+        }
+    }
+}
+
+/// What else can happen between a chat archiving itself and its turn's end. A roll over asked for
+/// in the same turn wins, whichever came first. A message the chat reads meanwhile is answered and
+/// the chat stays, and so it does when it changes its mind. An archive that fails says so.
+#[tokio::test(start_paused = true)]
+async fn a_chat_on_its_way_out_can_still_be_kept() {
+    let mut h = harness();
+    with_host_tools(&h);
+    let kept = "It stays open, so you can archive it again.";
+    // (what happens, when the chat archives itself, what the notice says)
+    for (event, archives, notice) in [
+        ("roll over", "after", None),
+        ("roll over", "before", None),
+        (
+            "message",
+            "before",
+            Some("a message arrived as it was closing"),
+        ),
+        ("changed mind", "before", None),
+        ("changed mind, as text", "never", None),
+        ("no archive", "before", Some(kept)),
+    ] {
+        let label = format!("{event}, archives itself {archives}");
+        let (chat, _, mut w) = running_turn(&mut h).await;
+        if archives == "before" {
+            let answer = archives_itself(&h, &w, &chat, ARCHIVE).await;
             assert_eq!(
-                h.col(&format!(
-                    "SELECT r.status || ' ' || c.status || ' ' || COALESCE(c.error, '-')
-                     FROM chats c JOIN runs r ON r.chat_id = c.id WHERE c.id = '{chat}'"
-                )),
-                ["complete idle -"],
-                "{label}: it ended as finished"
-            );
-        } else {
-            h.until(label, |h| !h.col(&notices).is_empty()).await;
-            let text = h.col(&notices).remove(0);
-            assert!(text.contains(notice), "{label}: {text}");
-            assert_eq!(
-                h.col(&archived),
-                ["0"],
-                "{label}: an earlier failure keeps it open"
+                answer["result"]["archivePending"], true,
+                "{label}: {answer}"
             );
         }
+        match event {
+            "roll over" => {
+                let tool = "mcp__helm__app_roll_over";
+                step(&w, "msg_roll", &[("tc_roll", tool, &json!({}))]).await;
+                let r = worker_call(&h, &w, &chat, "tc_roll", "app_roll_over", json!({})).await;
+                assert_eq!(r["ok"], true, "{label}: {r}");
+                returned(&w, "tc_roll", tool, None).await;
+            }
+            "message" => {
+                let (sid, _) = h.send(&chat, "Wait, one more thing", "default").await;
+                let p = w.expect("prompt").await;
+                ack(&w, &p).await;
+                w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
+                    .await;
+                h.until("the message was read", |h| h.state(&sid) == "delivered")
+                    .await;
+            }
+            "changed mind" | "changed mind, as text" => {
+                let text = event != "changed mind";
+                let archived = if text { json!("false") } else { json!(false) };
+                let args = json!({"chatId": chat, "archived": archived});
+                let r = worker_call(&h, &w, &chat, "tc_stay", "app_set_chat_archived", args).await;
+                assert_eq!(r["ok"], !text, "{label}: {r}");
+            }
+            _ => {
+                h.db.write(|tx| {
+                    tx.execute_batch(
+                        "CREATE TRIGGER full BEFORE UPDATE OF archived ON chats
+                         BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+                    )
+                })
+                .unwrap()
+            }
+        }
+        if archives == "after" {
+            let answer = archives_itself(&h, &w, &chat, ARCHIVE).await;
+            assert!(
+                answer["result"]["note"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("rolling over")),
+                "{label}: {answer}"
+            );
+        }
+        if event == "roll over" {
+            let text = "Goal: finish it. Left to do: part two.";
+            w.emit(json!({"type": "message_end", "message": {"id": "msg_last", "role": "assistant", "content": [{"type": "text", "text": text}], "status": "complete"}}))
+                .await;
+        }
+        w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+            .await;
+        let archived = format!("SELECT archived FROM chats WHERE id = '{chat}'");
+        let notices = stays_open(&chat);
+        if event == "roll over" {
+            h.until(&label, |h| h.col(&archived) == ["1"]).await;
+            assert_eq!(
+                h.col(&format!(
+                    "SELECT COUNT(*) FROM chat_succession WHERE predecessor_id = '{chat}'"
+                )),
+                ["1"],
+                "{label}: the work went on in a new chat"
+            );
+            let _successor = h.worker().await;
+            assert!(h.col(&notices).is_empty(), "{label}");
+            continue;
+        }
+        h.until(&label, |h| h.status(&chat) == "idle").await;
+        if let Some(says) = notice {
+            h.until(&label, |h| !h.col(&notices).is_empty()).await;
+            let text = h.col(&notices).remove(0);
+            assert!(text.contains(says), "{label}: {text}");
+        } else {
+            let_pass(Duration::from_millis(200)).await;
+            assert!(h.col(&notices).is_empty(), "{label}");
+        }
+        assert_eq!(h.col(&archived), ["0"], "{label}: it stays open");
     }
 }
 

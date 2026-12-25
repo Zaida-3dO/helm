@@ -2136,6 +2136,12 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     );
     let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
     assert!(text.contains("'refs/heads/main'"), "{text}");
+    let db = ctx.services.need::<Database>().unwrap();
+    let picture = || {
+        db.snapshot(|tx| Ok::<_, rusqlite::Error>(crate::repo_undo::projection(tx).unwrap()))
+            .unwrap()
+    };
+    let before = picture();
     repo_update(
         &ctx,
         json!({"repoId": id, "expectedRevision": e["revision"], "protectedBases": ["main", "release"]}),
@@ -2143,6 +2149,17 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     .unwrap();
     let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
     assert!(text.contains("'refs/heads/release'"), "{text}");
+    // Undo of that edit reaches the hooks as well.
+    let undo = crate::repo_undo::settings_extension(db.clone(), profile.clone());
+    db.write(|tx| {
+        undo.restore(tx, crate::repo_undo::KEY, &before)
+            .map_err(rusqlite::Error::InvalidParameterName)
+    })
+    .unwrap();
+    undo.after_commit(crate::repo_undo::KEY);
+    assert_eq!(picture(), before);
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(!text.contains("release"), "{text}");
     let e = repo_set_push_guard(&ctx, json!({"repoId": id, "on": false})).unwrap();
     assert_eq!(
         (&e["pushGuard"], &e["pushGuardProblem"]),
