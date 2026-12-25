@@ -11,6 +11,7 @@ import { Button, Checkbox, Picker, SettingRow, TextInput, toast } from '../../ui
 import {
   DEFAULT_MODEL,
   newChatMode,
+  outsideLine,
   PERMISSION_OPTIONS,
   replyLength,
   statusLine,
@@ -48,6 +49,26 @@ function Component({ name, found, testId }: { name: string; found: Found | null;
         {found?.upgradeCommand && !line?.ready && <UpgradeCommand command={found.upgradeCommand} />}
       </div>
     </div>
+  );
+}
+
+/** What stands under a repository's name: its folder, then what is out of the ordinary. */
+function RepoLines({ repo }: { repo: RepoRow }) {
+  const outside = outsideLine(repo);
+  return (
+    <>
+      {repo.pushGuardProblem ? `${repoSummary(repo)}. ${repo.pushGuardProblem}` : repoSummary(repo)}
+      {outside && (
+        <details className="rt-outside" data-testid={`runtime-repo-outside-${repo.repoId}`}>
+          <summary>{outside}</summary>
+          {repo.worktreesOutside!.paths.map((p) => (
+            <div key={p} className="rt-component-path">
+              {p}
+            </div>
+          ))}
+        </details>
+      )}
+    </>
   );
 }
 
@@ -323,7 +344,7 @@ export function RuntimePane() {
             The git clones of your projects. With worktrees off, chats are stopped from making one there; they pick it up when they next start. With the main branch guarded, agents push branches and open pull requests, and your own pushes go through as always. Both guard against accidents; neither is a lock.
           </p>
           {repos.map((r) => (
-            <SettingRow key={r.repoId} title={r.repoId} description={r.pushGuardProblem ? `${repoSummary(r)}. ${r.pushGuardProblem}` : repoSummary(r)}>
+            <SettingRow key={r.repoId} title={r.repoId} description={<RepoLines repo={r} />}>
               <div className="rt-repo-switches">
                 <Checkbox
                   label="Worktrees"

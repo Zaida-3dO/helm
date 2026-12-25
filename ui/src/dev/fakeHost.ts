@@ -886,8 +886,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
   const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
-  const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; pushGuard?: boolean; locations: { id: string; path: string }[] }[] = [
-    { repoId: 'github.com/me/demo', remoteUrl: 'https://github.com/me/demo', worktreesAllowed: true, locations: [{ id: 'l1', path: 'C:/Users/me/Documents/Coding/demo' }] },
+  const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; pushGuard?: boolean; worktreesOutside?: { root: string; paths: string[] }; locations: { id: string; path: string }[] }[] = [
+    { repoId: 'github.com/me/demo', remoteUrl: 'https://github.com/me/demo', worktreesAllowed: true, worktreesOutside: { root: 'C:\\w', paths: ['C:\\demo-fix', 'C:\\Users\\me\\Documents\\Coding\\demo-login'] }, locations: [{ id: 'l1', path: 'C:/Users/me/Documents/Coding/demo' }] },
   ];
 
   function find(chatId: unknown): FakeChat {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claudeUpdateRow, DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, repoSummary, replyLength, sourceLabel, statusLine, tokenRow, turnOptions, type ClaudeUpdateStatus } from './model.ts';
+import { claudeUpdateRow, DEFAULT_MODEL, looksLikeToken, modelOptions, newChatMode, outsideLine, repoSummary, replyLength, sourceLabel, statusLine, tokenRow, turnOptions, type ClaudeUpdateStatus } from './model.ts';
 
 test('a found component shows its version and where it came from; a missing one shows why', () => {
   assert.deepEqual(statusLine({ path: 'C:/node/node.exe', source: 'PATH', version: 'v24.14.0', problem: null }), {
@@ -19,6 +19,8 @@ test('a found component shows its version and where it came from; a missing one 
   assert.equal(repoSummary(repo([])), 'No checkout listed');
   assert.equal(repoSummary(repo(['C:/a'])), 'C:/a');
   assert.equal(repoSummary(repo(['C:/a', 'C:/b', 'C:/c'])), 'C:/a and 2 more');
+  const outside = (...paths: string[]) => outsideLine({ ...repo(['C:/a']), worktreesOutside: { root: 'C:\\w', paths } });
+  assert.deepEqual([outsideLine(repo(['C:/a'])), outside('C:\\x'), outside('C:\\x', 'C:\\y')], ['', '1 worktree outside C:\\w', '2 worktrees outside C:\\w']);
 });
 
 test("the model picker starts with Claude Code's default and keeps a stored model it no longer lists", () => {
