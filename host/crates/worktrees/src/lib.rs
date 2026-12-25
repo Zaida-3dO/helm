@@ -6,7 +6,7 @@
 //! | [`rules`] | the short root, name and length rules, and path comparison |
 //! | [`links`] | finding and removing links (junctions, symlinks) without following them |
 //! | [`remove`] | the removal rule and the removal itself |
-//! | [`config`] | the remote, default branch and clone check read from a `.git` folder |
+//! | [`config`] | the remote, default branch, clone check and misplaced worktrees read from a `.git` folder |
 //! | [`git`] | finding the real git and running it |
 //! | [`offlist`] | the file listing checkouts whose worktrees are off |
 //! | [`pushhook`] | the `pre-push` hook that keeps agents off protected branches |

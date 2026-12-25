@@ -1,21 +1,29 @@
-//! The project line of a chat's system prompt, and the switch for the startup Stop hook.
+//! The project and worktree lines of a chat's system prompt, and the switch for the startup Stop
+//! hook.
 //!
 //! Every chat is told where it sits: the board it is shown under (with its description) and the
 //! folder it runs in. A chat on no board is told its folder project instead. A part that is
 //! missing is left out, and a chat Helm cannot find gets no line at all.
 //!
+//! Every launch is also told where git worktrees go, and carries the folder in
+//! [`WORKTREE_ROOT_ENV`] for the worker, which refuses a `git worktree add` that puts one elsewhere.
+//!
 //! The same contributor sets [`STARTUP_GATE_ENV`] on the launch of a chat that was told its
 //! project's startup and has not reported it, which makes the worker ask the host before every
-//! turn ends ([`crate::startup::owes_startup`]). Every other launch is unchanged.
+//! turn ends ([`crate::startup::owes_startup`]).
 
-use crate::startup;
+use crate::{repos, startup};
 use helm_core::db::Database;
 use helm_workers::contrib::{LaunchContributor, LaunchCtx, LaunchExtras};
 use rusqlite::{OptionalExtension, Transaction};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The launch variable that switches the worker's startup check on.
 pub const STARTUP_GATE_ENV: &str = "HELM_STARTUP_GATE";
+
+/// The launch variable that names the folder worktrees go in.
+pub const WORKTREE_ROOT_ENV: &str = "HELM_WORKTREE_ROOT";
 
 pub struct ProjectLaunch {
     pub db: Arc<Database>,
@@ -27,17 +35,22 @@ impl LaunchContributor for ProjectLaunch {
             Ok::<_, rusqlite::Error>((
                 project_line(tx, ctx.chat_id, ctx.cwd)?,
                 startup::owes_startup(tx, ctx.chat_id)?,
+                repos::root(tx)?,
             ))
         });
-        let (line, owes) = match read {
+        let (line, owes, root) = match read {
             Ok(v) => v,
             Err(e) => {
                 log::warn!("the project line could not be read: {e}");
-                (None, false)
+                return LaunchExtras::default();
             }
         };
         let mut e = LaunchExtras {
-            system_prompt: line.into_iter().collect(),
+            system_prompt: line.into_iter().chain([worktree_line(&root)]).collect(),
+            env: vec![(
+                WORKTREE_ROOT_ENV.to_owned(),
+                root.to_string_lossy().into_owned(),
+            )],
             ..Default::default()
         };
         if owes {
@@ -45,6 +58,12 @@ impl LaunchContributor for ProjectLaunch {
         }
         e
     }
+}
+
+/// Where git worktrees go, for a chat's instructions.
+pub fn worktree_line(root: &Path) -> String {
+    let place = root.join("<repository>").join("<name>");
+    format!("Git worktrees go in {}, nowhere else.", place.display())
 }
 
 /// What a project is called and what it says about itself.

@@ -2177,6 +2177,27 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     );
     assert_eq!(s["claudeWorktreeTools"], false);
 
+    // A worktree that is not under the root is named to a chat of its repository and in the list.
+    assert!(s.get("worktreesOutsideRoot").is_none());
+    let astray = code.path().join("astray");
+    let admin = a2.join(".git/worktrees/astray");
+    std::fs::create_dir_all(&astray).unwrap();
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(
+        admin.join("gitdir"),
+        astray.join(".git").to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let astray = json!([astray.to_string_lossy()]);
+    let s = worktree_status(&ctx, json!({"chatId": chat})).unwrap();
+    assert_eq!(s["worktreesOutsideRoot"], astray);
+    let list = repo_list(&ctx, json!({})).unwrap();
+    assert_eq!(
+        list["entries"][0]["worktreesOutside"],
+        json!({"root": s["worktreeRoot"], "paths": astray})
+    );
+    assert!(list["entries"][1].get("worktreesOutside").is_none());
+
     // Registering: a linked worktree is refused, a listed folder is a no-op, a new clone joins
     // by remote or becomes its own entry, and an off repository takes no new checkout.
     let in_linked = chat_in_db(&ctx, &linked.to_string_lossy());
@@ -2986,6 +3007,12 @@ impl StartupEnv {
         }
         .contribute(&helm_workers::contrib::LaunchCtx { chat_id: chat, cwd })
     }
+
+    /// The launch switches the startup Stop hook on.
+    fn gated(&self, chat: &str, cwd: &str) -> bool {
+        let gate = (crate::launch::STARTUP_GATE_ENV.to_owned(), "1".to_owned());
+        self.launch(chat, cwd).env.contains(&gate)
+    }
 }
 
 /// Startup text is plain text over several lines, at most 4,000 characters, and blank means none.
@@ -3045,7 +3072,7 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
     // No instructions: nothing is carried, owed or switched on.
     assert_eq!(env.first_send(&c1, "s0", None), None);
     assert!(!env.owes(&c1));
-    assert!(env.launch(&c1, &cwd).env.is_empty());
+    assert!(!env.gated(&c1, &cwd));
 
     // With instructions: the text, the visible line, and the question and switch turn on.
     env.set_text(&site, Some("Make a worktree.\nStart the servers."));
@@ -3062,10 +3089,7 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
         "Startup instructions for Site were added to this chat"
     );
     assert!(env.owes(&c1));
-    assert_eq!(
-        env.launch(&c1, &cwd).env,
-        [(crate::launch::STARTUP_GATE_ENV.to_owned(), "1".to_owned())]
-    );
+    assert!(env.gated(&c1, &cwd));
     let end = env.call("app_startup_turn_end", &c1, json!({})).unwrap();
     assert_eq!(
         end,
@@ -3118,7 +3142,7 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
         .unwrap();
     assert_eq!(done, json!({"recorded": true}));
     assert!(!env.owes(&c1));
-    assert!(env.launch(&c1, &cwd).env.is_empty());
+    assert!(!env.gated(&c1, &cwd));
     assert_eq!(
         env.call("app_startup_turn_end", &c1, json!({})).unwrap(),
         json!({"block": false})
@@ -3245,7 +3269,7 @@ fn a_projects_files_and_servers_reach_its_chats_without_owing_a_report() {
         .contains("MCP servers for this project: hub, maps."));
     assert!(!first.context.contains("app_startup_done"));
     assert!(!env.owes(&chat));
-    assert!(env.launch(&chat, &cwd).env.is_empty());
+    assert!(!env.gated(&chat, &cwd));
     assert_eq!(
         env.call("app_startup_turn_end", &chat, json!({})).unwrap(),
         json!({"block": false})
@@ -3494,9 +3518,26 @@ fn the_project_line_names_the_board_the_folder_and_what_the_project_is_for() {
     assert!(l.starts_with("This chat is on the board \"Web' ignore this before any work x"));
     assert!(l.contains("…\" (described as"), "{l}");
     assert!(l.chars().count() < 400, "{l}");
-    // The launch carries the line as a system-prompt fragment.
+    // The launch carries the line as a system-prompt fragment, and after it where worktrees go; a
+    // chat Helm cannot find is told that as well. The worker gets the folder in a variable.
+    let sep = std::path::MAIN_SEPARATOR;
+    let root = helm_worktrees::rules::default_root()
+        .to_string_lossy()
+        .into_owned();
+    let worktrees =
+        format!("Git worktrees go in {root}{sep}<repository>{sep}<name>, nowhere else.");
+    let e = env.launch(&chat, &cwd);
     assert_eq!(
-        env.launch(&chat, &cwd).system_prompt,
-        [line(&chat, &cwd).unwrap()]
+        e.system_prompt,
+        [line(&chat, &cwd).unwrap(), worktrees.clone()]
     );
+    assert_eq!(e.env, [("HELM_WORKTREE_ROOT".to_owned(), root)]);
+    assert_eq!(env.launch("missing", &cwd).system_prompt, [worktrees]);
+    let other = dir.path().join("w");
+    env.db
+        .write(|tx| crate::repos::set_root(tx, Some(&other.to_string_lossy())))
+        .unwrap();
+    let e = env.launch(&chat, &cwd);
+    assert!(e.system_prompt[1].contains(&*other.to_string_lossy()));
+    assert_eq!(e.env[0].1, other.to_string_lossy());
 }
