@@ -56,8 +56,7 @@ export function startWithFixture(name: string, opts: StartOpts = {}): Started {
   const host = new FakeHost({
     launcher: WORKER,
     launch,
-    // The suite may run inside a chat, whose own worktree root must not reach the worker under test.
-    env: { ...process.env, HELM_WORKTREE_ROOT: undefined, ...(opts.env ?? {}), FAKE_CLAUDE_LOG: logPath },
+    env: { ...process.env, ...(opts.env ?? {}), FAKE_CLAUDE_LOG: logPath },
     maxRecordBytes: typeof limits.maxRecordBytes === "number" ? limits.maxRecordBytes : undefined,
   });
   const entries = () => readJsonl(logPath);

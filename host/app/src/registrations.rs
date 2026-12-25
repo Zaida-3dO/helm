@@ -698,9 +698,10 @@ pub fn launch_contributors(
             profile_dir.to_path_buf(),
         )));
     }
-    // The git stand-in goes on a chat's PATH only while some repository has worktrees off.
+    // The git stand-in goes first on every chat's PATH.
     if let Some(profile_dir) = db.path().parent() {
         c.add(Arc::new(helm_projects::guard::GitGuard::new(
+            db.clone(),
             profile_dir.to_path_buf(),
         )));
     }

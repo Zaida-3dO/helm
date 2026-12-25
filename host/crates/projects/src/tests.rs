@@ -2266,24 +2266,21 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     );
 }
 
-/// The git stand-in reaches a chat's launch only while a repository has worktrees off.
+/// The git stand-in reaches every chat's launch, with the folder worktrees go in.
 #[test]
-fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
+fn the_git_stand_in_is_on_every_chats_path() {
     use helm_workers::contrib::{LaunchContributor, LaunchCtx};
     let d = tempfile::tempdir().unwrap();
     let shim = d.path().join("helm-git.exe");
     std::fs::write(&shim, b"not really a program").unwrap();
-    let guard = crate::guard::GitGuard::new(d.path().to_path_buf()).with_shim_source(shim);
+    let (_db_dir, db) = temp_db();
+    let guard =
+        crate::guard::GitGuard::new(Arc::new(db), d.path().to_path_buf()).with_shim_source(shim);
     let ctx = LaunchCtx {
         chat_id: "c",
         cwd: "C:/w",
     };
-    let list = d.path().join(helm_worktrees::offlist::FILE_NAME);
-    assert!(
-        guard.contribute(&ctx).is_empty(),
-        "nothing is off: the launch is untouched"
-    );
-    std::fs::write(&list, "r\tC:/code/r\n").unwrap();
+    // Every chat gets it, with nothing switched off.
     let x = guard.contribute(&ctx);
     assert_eq!(x.path_prepend, [d.path().join("agent-bin")]);
     let installed = if cfg!(windows) { "git.exe" } else { "git" };
@@ -2292,6 +2289,12 @@ fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
         .env
         .iter()
         .any(|(k, v)| k == "HELM_WORKTREE_OFF_LIST" && v.ends_with("worktrees-off.tsv")));
+    let root = helm_worktrees::rules::default_root();
+    let root = (
+        crate::guard::WORKTREE_ROOT_ENV.to_owned(),
+        root.to_string_lossy().into_owned(),
+    );
+    assert!(x.env.contains(&root));
     // Bash's login profile puts Git's own folder ahead of the inherited `PATH`, so bash also gets
     // `git` as an exported function that calls the stand-in.
     let function = x
@@ -2302,11 +2305,9 @@ fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
         .expect("bash gets a git function");
     assert!(function.starts_with("() {") && function.ends_with("\n}"));
     assert!(function.contains("git") && function.contains("\"$@\""));
-    std::fs::write(&list, "").unwrap();
-    assert!(
-        guard.contribute(&ctx).is_empty(),
-        "switched back on: untouched again"
-    );
+    // Without the program the launch is left as it is.
+    let gone = guard.with_shim_source(d.path().join("missing"));
+    assert!(gone.contribute(&ctx).is_empty());
 }
 
 /// The exported `git` function names the stand-in the way bash writes paths.
@@ -3007,12 +3008,6 @@ impl StartupEnv {
         }
         .contribute(&helm_workers::contrib::LaunchCtx { chat_id: chat, cwd })
     }
-
-    /// The launch switches the startup Stop hook on.
-    fn gated(&self, chat: &str, cwd: &str) -> bool {
-        let gate = (crate::launch::STARTUP_GATE_ENV.to_owned(), "1".to_owned());
-        self.launch(chat, cwd).env.contains(&gate)
-    }
 }
 
 /// Startup text is plain text over several lines, at most 4,000 characters, and blank means none.
@@ -3072,7 +3067,7 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
     // No instructions: nothing is carried, owed or switched on.
     assert_eq!(env.first_send(&c1, "s0", None), None);
     assert!(!env.owes(&c1));
-    assert!(!env.gated(&c1, &cwd));
+    assert!(env.launch(&c1, &cwd).env.is_empty());
 
     // With instructions: the text, the visible line, and the question and switch turn on.
     env.set_text(&site, Some("Make a worktree.\nStart the servers."));
@@ -3089,7 +3084,10 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
         "Startup instructions for Site were added to this chat"
     );
     assert!(env.owes(&c1));
-    assert!(env.gated(&c1, &cwd));
+    assert_eq!(
+        env.launch(&c1, &cwd).env,
+        [(crate::launch::STARTUP_GATE_ENV.to_owned(), "1".to_owned())]
+    );
     let end = env.call("app_startup_turn_end", &c1, json!({})).unwrap();
     assert_eq!(
         end,
@@ -3142,7 +3140,7 @@ fn a_new_chats_first_message_carries_the_startup_instructions_once_until_it_repo
         .unwrap();
     assert_eq!(done, json!({"recorded": true}));
     assert!(!env.owes(&c1));
-    assert!(!env.gated(&c1, &cwd));
+    assert!(env.launch(&c1, &cwd).env.is_empty());
     assert_eq!(
         env.call("app_startup_turn_end", &c1, json!({})).unwrap(),
         json!({"block": false})
@@ -3269,7 +3267,7 @@ fn a_projects_files_and_servers_reach_its_chats_without_owing_a_report() {
         .contains("MCP servers for this project: hub, maps."));
     assert!(!first.context.contains("app_startup_done"));
     assert!(!env.owes(&chat));
-    assert!(!env.gated(&chat, &cwd));
+    assert!(env.launch(&chat, &cwd).env.is_empty());
     assert_eq!(
         env.call("app_startup_turn_end", &chat, json!({})).unwrap(),
         json!({"block": false})
@@ -3519,7 +3517,7 @@ fn the_project_line_names_the_board_the_folder_and_what_the_project_is_for() {
     assert!(l.contains("…\" (described as"), "{l}");
     assert!(l.chars().count() < 400, "{l}");
     // The launch carries the line as a system-prompt fragment, and after it where worktrees go; a
-    // chat Helm cannot find is told that as well. The worker gets the folder in a variable.
+    // chat Helm cannot find is told that as well.
     let sep = std::path::MAIN_SEPARATOR;
     let root = helm_worktrees::rules::default_root()
         .to_string_lossy()
@@ -3531,7 +3529,6 @@ fn the_project_line_names_the_board_the_folder_and_what_the_project_is_for() {
         e.system_prompt,
         [line(&chat, &cwd).unwrap(), worktrees.clone()]
     );
-    assert_eq!(e.env, [("HELM_WORKTREE_ROOT".to_owned(), root)]);
     assert_eq!(env.launch("missing", &cwd).system_prompt, [worktrees]);
     let other = dir.path().join("w");
     env.db
@@ -3539,5 +3536,4 @@ fn the_project_line_names_the_board_the_folder_and_what_the_project_is_for() {
         .unwrap();
     let e = env.launch(&chat, &cwd);
     assert!(e.system_prompt[1].contains(&*other.to_string_lossy()));
-    assert_eq!(e.env[0].1, other.to_string_lossy());
 }

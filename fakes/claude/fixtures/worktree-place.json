@@ -1,9 +1,0 @@
-{
-  "description": "A Bash call that adds a worktree beside the checkout: the worktree hook's PreToolUse hook_callback for it, then the turn ends.",
-  "steps": [
-    { "await": { "type": "user" }, "as": "p" },
-    { "init": {} },
-    { "hook": { "toolUseId": "wt1", "tool": "Bash", "input": { "command": "git worktree add ../fix" }, "cwd": "/src/app", "callback": "helm-worktree-place" }, "as": "hk" },
-    { "result": "done" }
-  ]
-}

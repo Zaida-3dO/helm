@@ -26,7 +26,6 @@ import { NATIVE_SCHEDULE_MATCHER, SCHEDULE_REDIRECT_HOOK_ID, scheduleRedirect } 
 import { SUBAGENT_MODEL_HOOK_ID, SUBAGENT_MODEL_MATCHER, SubagentModelGuard } from "./subagentmodel.ts";
 import { SHELL_CHANGES_HOOK_ID, ShellChangeCapture } from "./shellchanges.ts";
 import { StreamTranslator } from "./translate.ts";
-import { WORKTREE_PLACE_HOOK_ID, WORKTREE_ROOT_ENV, worktreePlaceHook, worktreePlaceRefusal } from "./worktreeplace.ts";
 import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
 import { IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal } from "./imageread.ts";
@@ -408,7 +407,6 @@ export class ClaudeDriver implements Driver {
     if (this.subagentModel) preToolUse.push({ matcher: SUBAGENT_MODEL_MATCHER, hookCallbackIds: [SUBAGENT_MODEL_HOOK_ID] });
     // A local model that cannot view pictures: a Read of a picture file is refused before it runs.
     if (this.launch.claude?.local?.vision === false) preToolUse.push(imageReadHook());
-    if (this.deps.env[WORKTREE_ROOT_ENV]) preToolUse.push(worktreePlaceHook());
     const hooks: Json = {};
     if (preToolUse.length > 0) hooks.PreToolUse = preToolUse;
     // The turn-end check: a chat that owes its project's startup.
@@ -907,10 +905,6 @@ export class ClaudeDriver implements Driver {
     }
     if (req.callback_id === IMAGE_READ_HOOK_ID) {
       const reason = imageReadRefusal(obj(input.tool_input));
-      return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
-    }
-    if (req.callback_id === WORKTREE_PLACE_HOOK_ID) {
-      const reason = worktreePlaceRefusal(input, this.launch.cwd, this.deps.env[WORKTREE_ROOT_ENV]);
       return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
     }
     if (req.callback_id === BUDGET_HOOK_ID) {

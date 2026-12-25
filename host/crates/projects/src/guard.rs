@@ -1,8 +1,8 @@
-//! Putting the git stand-in on a chat's `PATH`, only while some repository has worktrees off.
+//! Putting the git stand-in on a chat's `PATH`.
 //!
-//! With no repository off a launch is untouched: no `PATH` change, no variables. With one off,
-//! the chat's `PATH` starts with a folder in the profile that holds the stand-in as `git.exe`,
-//! and two variables name the real git and the off list.
+//! Every chat's `PATH` starts with a folder in the profile that holds the stand-in as `git.exe`,
+//! and variables name the real git, the folder worktrees go in and the list of checkouts whose
+//! worktrees are off. Without the stand-in program a launch is left as it is.
 //!
 //! A `PATH` prefix alone does not hold in a bash login shell: Git for Windows' profile rebuilds
 //! `PATH` with its own `mingw64/bin` (the real `git.exe`) in front of the inherited one, and Claude
@@ -11,22 +11,29 @@
 //! function wins over any `PATH` lookup. PowerShell, `cmd` and programs that start `git` by name
 //! use the `PATH` prefix. Not covered: `command git`, and a git called by its full path.
 
+use crate::repos;
+use helm_core::db::Database;
 use helm_workers::contrib::{LaunchContributor, LaunchCtx, LaunchExtras};
 use helm_worktrees::{git::find_git, offlist};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The variable that names the folder worktrees go in, for the stand-in.
+pub const WORKTREE_ROOT_ENV: &str = "HELM_WORKTREE_ROOT";
 
 /// The folder in the profile holding the stand-in.
 pub const BIN_DIR: &str = "agent-bin";
 const SHIM_NAME: &str = "helm-git.exe";
 
 pub struct GitGuard {
+    db: Arc<Database>,
     profile_dir: PathBuf,
     /// Where the stand-in program is built or installed; found beside the app when `None`.
     shim_source: Option<PathBuf>,
 }
 
 impl GitGuard {
-    pub fn new(profile_dir: PathBuf) -> Self {
+    pub fn new(db: Arc<Database>, profile_dir: PathBuf) -> Self {
         // The folder goes on `PATH`, where Windows' verbatim prefix does not work.
         let plain = profile_dir.to_string_lossy();
         let profile_dir = match plain.strip_prefix(r"\\?\") {
@@ -34,6 +41,7 @@ impl GitGuard {
             _ => profile_dir,
         };
         Self {
+            db,
             profile_dir,
             shim_source: None,
         }
@@ -110,16 +118,10 @@ pub fn bash_git_function(shim: &Path) -> String {
 
 impl LaunchContributor for GitGuard {
     fn contribute(&self, _ctx: &LaunchCtx<'_>) -> LaunchExtras {
-        let list = self.profile_dir.join(offlist::FILE_NAME);
-        if offlist::read(&list).is_empty() {
-            return LaunchExtras::default();
-        }
         let dir = match self.install() {
             Ok(d) => d,
             Err(e) => {
-                log::warn!(
-                    "worktrees are off for a repository but the git stand-in is unavailable: {e}"
-                );
+                log::warn!("the git stand-in is unavailable: {e}");
                 return LaunchExtras::default();
             }
         };
@@ -128,7 +130,10 @@ impl LaunchContributor for GitGuard {
             env: vec![
                 (
                     "HELM_WORKTREE_OFF_LIST".into(),
-                    list.to_string_lossy().into_owned(),
+                    self.profile_dir
+                        .join(offlist::FILE_NAME)
+                        .to_string_lossy()
+                        .into_owned(),
                 ),
                 (
                     BASH_GIT_FUNCTION_VAR.into(),
@@ -138,6 +143,13 @@ impl LaunchContributor for GitGuard {
             system_prompt: Vec::new(),
             ..Default::default()
         };
+        match self.db.snapshot(repos::root) {
+            Ok(root) => extras.env.push((
+                WORKTREE_ROOT_ENV.into(),
+                root.to_string_lossy().into_owned(),
+            )),
+            Err(e) => log::warn!("the worktree folder could not be read: {e}"),
+        }
         if let Some(real) = find_git(Some(Path::new(&dir))) {
             extras
                 .env
