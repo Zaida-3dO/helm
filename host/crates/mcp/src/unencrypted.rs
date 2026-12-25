@@ -83,7 +83,6 @@ impl SettingsExtension for Unencrypted {
                 "type": "object",
                 "default": {},
                 "about": "Read only here: the MCP servers that have \"Allow unencrypted on my network\" on, with their urls. Turn it on or off with allowPrivateHttp in app_add_mcp_server or app_edit_mcp_server; that is for plain http to a private-network address only, and the user is shown a notice with Undo. Undo removes a server the change added and puts back the address of one it edited.",
-                "hasEffect": true,
             })
         })
     }

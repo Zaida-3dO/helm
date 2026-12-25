@@ -125,6 +125,7 @@ pub fn find_hidden(v: &serde_json::Value) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn hidden_characters_are_found_in_text_and_in_json() {
@@ -174,5 +175,45 @@ mod tests {
             find_hidden(&json!({"id\u{202e}": "ok"})).as_deref(),
             Some("id")
         );
+    }
+
+    /// A raw control byte makes a source file look binary, and a text search then skips it
+    /// without a word. Written as an escape it means the same and stays findable.
+    #[test]
+    fn no_source_file_holds_a_raw_control_byte() {
+        const SKIP: &[&str] = &["target", "node_modules", "dist", "gen", "out"];
+        const TEXT: &[&str] = &[
+            "rs", "ts", "tsx", "js", "mjs", "json", "md", "css", "html", "toml", "yml", "py",
+            "ps1", "sh", "sql", "txt",
+        ];
+        fn walk(dir: &Path, seen: &mut usize, bad: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    if !SKIP.contains(&name.as_str()) && !name.starts_with('.') {
+                        walk(&path, seen, bad);
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|x| TEXT.contains(&x.to_string_lossy().as_ref()))
+                {
+                    *seen += 1;
+                    let raw = |b: &u8| (*b < 32 && !b"\t\n\r".contains(b)) || *b == 127;
+                    if std::fs::read(&path).unwrap().iter().any(raw) {
+                        bad.push(path);
+                    }
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let (mut seen, mut bad) = (0, Vec::new());
+        for top in [
+            "host", "ui", "worker", "helpers", "fakes", "checks", "hub", "tools",
+        ] {
+            walk(&root.join(top), &mut seen, &mut bad);
+        }
+        assert!(seen > 500, "the scan found too few files: wrong root?");
+        assert!(bad.is_empty(), "raw control bytes in {bad:?}");
     }
 }

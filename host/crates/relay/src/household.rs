@@ -24,11 +24,11 @@
 //! `peer` frame up the line and wait for the hub's `peer_result` ([`crate::client::LineHandle::peer`]).
 //! Nothing is copied to disk: the answers go to the window and are forgotten.
 
-use crate::client::{Client, LineHandle};
+use crate::client::LineHandle;
 use crate::gate::{self, Admitted};
 use helm_core::db::Database;
-use helm_core::prefs::{self, PrefError, PrefKey};
-use helm_ipc::{ApiError, AppEvent, OpClass, OpCtx, OpRegistry};
+use helm_core::prefs::{self, PrefKey};
+use helm_ipc::{ApiError, OpCtx, OpRegistry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -69,11 +69,6 @@ pub fn load(db: &Database) -> Sharing {
     db.snapshot(|tx| Ok::<_, rusqlite::Error>(prefs::get_or(tx, SHARING, Sharing::default())))
         .unwrap_or_default()
         .normalised()
-}
-
-pub fn save(db: &Database, s: Sharing) -> Result<(), PrefError> {
-    let value = serde_json::to_value(s.normalised()).expect("plain");
-    db.write(|tx| prefs::set(tx, SHARING, &value))
 }
 
 const CHATS_OFF: &str = "This person is not sharing their chat list with the household.";
@@ -181,9 +176,7 @@ pub fn shared_transcript(mut page: Value) -> Value {
 // ---------------------------------------------------------------------------------- ops
 
 pub fn register_ops(reg: &mut OpRegistry) {
-    reg.blocking("household_get", OpClass::Blocking, sharing_get)
-        .blocking("household_set", OpClass::Maintenance, sharing_set)
-        .async_op("peer_people", peer_people)
+    reg.async_op("peer_people", peer_people)
         .async_op("peer_list_chats", peer_list_chats)
         .async_op("peer_read_chat", peer_read_chat)
         .async_op("peer_send", peer_send);
@@ -191,43 +184,6 @@ pub fn register_ops(reg: &mut OpRegistry) {
 
 fn parse<T: for<'de> Deserialize<'de>>(args: Value, hint: &str) -> Result<T, ApiError> {
     serde_json::from_value(args).map_err(|_| ApiError::bad_args(hint))
-}
-
-fn sharing_get(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
-    let db = ctx.services.need::<Database>()?;
-    serde_json::to_value(load(&db)).map_err(|e| ApiError::internal(e.to_string()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SetArgs {
-    #[serde(default)]
-    chats: Option<bool>,
-    #[serde(default)]
-    transcripts: Option<bool>,
-    #[serde(default)]
-    messages: Option<bool>,
-}
-
-/// Change the switches (an absent one stays); answers with the values now in force and tells the
-/// hub at once.
-fn sharing_set(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
-    let a: SetArgs = parse(
-        args,
-        "Expected chats, transcripts and messages, each true or false.",
-    )?;
-    let db = ctx.services.need::<Database>()?;
-    let mut s = load(&db);
-    s.chats = a.chats.unwrap_or(s.chats);
-    s.transcripts = a.transcripts.unwrap_or(s.transcripts);
-    s.messages = a.messages.unwrap_or(s.messages);
-    let s = s.normalised();
-    save(&db, s).map_err(|_| ApiError::internal("The sharing switches could not be saved."))?;
-    if let Some(c) = ctx.services.get::<Client>() {
-        c.set_sharing(s);
-    }
-    ctx.events.emit(AppEvent::new("household_changed"));
-    serde_json::to_value(s).map_err(|e| ApiError::internal(e.to_string()))
 }
 
 /// An id the hub gave us (a person, a machine, a chat): short, no control characters.

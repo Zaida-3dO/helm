@@ -1109,7 +1109,7 @@ mod tests {
         let e = env();
         assert_eq!(e.ext.keys(), vec![KEY]);
         assert!(e.ext.describe(KEY).is_some());
-        assert!(e.ext.describe("theme").is_none());
+        assert!(e.ext.describe("appearance").is_none());
         assert_eq!(e.ext.changed_event(KEY).kind, EVENT);
         // The said list is the app's own, phrased with an "or".
         let efforts = helm_chats::catalogue::EFFORTS;
@@ -1296,7 +1296,7 @@ mod tests {
         assert_eq!(both.keys(), vec![KEY, VOICE_KEY, SPEAKER_KEY, GROUPS_KEY]);
         assert!(both.describe(VOICE_KEY).is_some() && both.describe(KEY).is_some());
         assert!(both.describe(SPEAKER_KEY).is_some());
-        assert!(both.describe("theme").is_none());
+        assert!(both.describe("appearance").is_none());
         assert_eq!(both.changed_event(VOICE_KEY).kind, VOICE_EVENT);
         assert_eq!(both.changed_event(KEY).kind, EVENT);
 

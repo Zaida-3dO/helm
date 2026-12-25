@@ -338,7 +338,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        assert!(direct_message("theme").contains("app_update_settings"));
+        assert!(direct_message("appearance").contains("app_update_settings"));
         assert!(not_a_setting("selection").contains("not a Helm setting"));
         assert!(access("nonsense").is_none() && access("hubConnection").is_none());
         assert!(
@@ -369,7 +369,7 @@ mod tests {
         }
         // Tuning is Direct, and so is what the old tiers held back.
         for k in [
-            "theme",
+            "appearance",
             "keybindings",
             "fastMode",
             "localGames",
@@ -378,7 +378,7 @@ mod tests {
         ] {
             assert_eq!(access(k), Some(Access::Direct), "{k}");
         }
-        assert!(direct_pref_keys().len() > 50);
+        assert!(direct_pref_keys().len() > 3 * keys.len());
         for (id, title, what) in CREDENTIALS {
             assert!(!id.is_empty() && !title.is_empty() && !what.is_empty());
         }
@@ -431,11 +431,7 @@ mod tests {
         out
     }
 
-    /// No text anywhere in the app tells a chat to ask the user to do what it could not: the
-    /// only alternative to changing a setting is staging it. This reads every non-test Rust and
-    /// interface source, so writing a dead end again fails here.
-    #[test]
-    fn no_source_text_sends_a_chat_to_the_user_instead_of_a_call() {
+    fn sources() -> (Vec<PathBuf>, Vec<PathBuf>) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
@@ -460,6 +456,67 @@ mod tests {
             rust.len() > 100 && ui.len() > 50,
             "the scan found too few files: wrong root?"
         );
+        (rust, ui)
+    }
+
+    /// A setting is there because something uses it: its name, or the constant that stands for
+    /// it, appears in the app outside the lists that declare and describe settings. One that is
+    /// only declared would tell a chat it changed something when nothing did.
+    #[test]
+    fn every_setting_is_used_by_something() {
+        let (rust, ui) = sources();
+        let lists = [
+            "core/src/prefs/classes.rs",
+            "core/src/prefs/mod.rs",
+            "hosttools/src/settings_options.rs",
+            "hosttools/src/settings_allow.rs",
+        ];
+        let mut declared = String::new();
+        let mut used = String::new();
+        for f in rust.iter().chain(ui.iter()) {
+            let raw = std::fs::read_to_string(f).unwrap();
+            if f.ends_with(lists[1]) {
+                declared = raw;
+            } else if !lists.iter().any(|l| f.ends_with(l)) {
+                used.push_str(&without_tests(&raw));
+            }
+        }
+        // The file that declares the constants also has functions the rest of the app calls: a
+        // constant used in one counts, one that is only declared and allowed does not.
+        let (head, tail) = declared.split_once("pub const GENERIC_ALLOWLIST").unwrap();
+        let tail = tail.split_once("\n];").unwrap().1;
+        let functions: String = without_tests(&format!("{head}{tail}"))
+            .lines()
+            .filter(|l| !l.starts_with("pub const ") && !l.trim_start().starts_with("//"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let words: std::collections::HashSet<&str> = used
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .chain(functions.split(|c: char| !c.is_alphanumeric() && c != '_'))
+            .collect();
+        let constant = |key: &str| {
+            let call = format!("PrefKey::classified(\"{key}\")");
+            let before = &declared[..declared.find(&call)?];
+            before.rsplit("pub const ").next()?.split(':').next()
+        };
+        let unused: Vec<&str> = helm_core::prefs::classes::CLASSIFIED
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| {
+                !used.contains(&format!("\"{k}\""))
+                    && !used.contains(&format!("'{k}'"))
+                    && !constant(k).is_some_and(|c| words.contains(c))
+            })
+            .collect();
+        assert!(unused.is_empty(), "settings nothing uses: {unused:?}");
+    }
+
+    /// No text anywhere in the app tells a chat to ask the user to do what it could not: the
+    /// only alternative to changing a setting is staging it. This reads every non-test Rust and
+    /// interface source, so writing a dead end again fails here.
+    #[test]
+    fn no_source_text_sends_a_chat_to_the_user_instead_of_a_call() {
+        let (rust, ui) = sources();
         let mut found = Vec::new();
         for f in rust.iter().chain(ui.iter()) {
             // This file lists the phrases it forbids.
