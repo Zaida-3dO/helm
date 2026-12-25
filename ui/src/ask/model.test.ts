@@ -41,18 +41,33 @@ test('arrow keys, Home and End walk the options and wrap; other keys move nothin
   }
 });
 
-test('one card is open: the one the user opened, else the newest that was not put away', () => {
-  const ask = (id: string, at: number, quiet = false) => ({ id, at, quiet }) as Ask;
-  const asks = [ask('old', 1), ask('new', 2), ask('reply', 3, true)];
-  for (const [away, held, want] of [
-    [[], null, 'new'],
-    [['new'], null, 'old'],
-    [['new', 'old'], null, null],
-    [[], 'old', 'old'],
-    [['reply'], 'reply', 'reply'],
-    [[], 'gone', 'new'],
-  ] as [string[], string | null, string | null][]) {
-    assert.equal(openAsk(asks, new Set(away), held)?.id ?? null, want, JSON.stringify([away, held]));
+test('one card is open: the one the user opened, the one already there, else the newest that was not put away', () => {
+  const ask = (id: string, kind: Ask['kind'], at: number, more: Partial<Ask> = {}) => ({ id, kind, at, ...more }) as Ask;
+  const asks = [ask('q1', 'question', 1), ask('ok1', 'approve', 2), ask('plan', 'plan', 3), ask('ok2', 'approve', 4), ask('reply', 'question', 5, { quiet: true })];
+  const later = [...asks, ask('q2', 'question', 6)];
+  const over = [ask('ok1', 'approve', 2, { quiet: true, expired: true }), ask('ok2', 'approve', 4)];
+  const checked = [ask('q1', 'question', 1, { quiet: true, checking: true }), ask('ok1', 'approve', 2)];
+  for (const [list, away, held, last, want] of [
+    [asks, [], null, null, 'ok2'],
+    [asks, ['ok2'], null, null, 'plan'],
+    [asks, ['ok2', 'plan', 'ok1', 'q1'], null, null, null],
+    [asks, [], 'q1', null, 'q1'],
+    [asks, ['reply'], 'reply', null, 'reply'],
+    [asks, [], 'gone', null, 'ok2'],
+    // An open approval or plan stays, whatever arrives.
+    [later, [], null, 'ok1', 'ok1'],
+    [later, [], null, 'plan', 'plan'],
+    [over, [], null, 'ok1', 'ok1'],
+    // An open question gives way to a newer question only.
+    [asks, [], null, 'q1', 'q1'],
+    [later, [], null, 'q1', 'q2'],
+    [asks, [], null, 'reply', 'reply'],
+    // Put away, answered or being checked: the next one opens.
+    [asks, ['ok1'], null, 'ok1', 'ok2'],
+    [asks, [], null, 'gone', 'ok2'],
+    [checked, [], null, 'q1', 'ok1'],
+  ] as [Ask[], string[], string | null, string | null, string | null][]) {
+    assert.equal(openAsk(list, new Set(away), held, last)?.id ?? null, want, JSON.stringify([list.length, away, held, last]));
   }
 });
 

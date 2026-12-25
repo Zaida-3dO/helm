@@ -1,6 +1,7 @@
 // Everything a chat waits for the user on, in one place: the agent's own questions, permissions and
 // plans, the approvals Helm holds, and the choices a reply ends on. One card is open over the chat;
-// the rest wait as rows above the composer. A card put away keeps what was typed in it.
+// the rest wait as rows above the composer. A card put away keeps what was typed in it, except a
+// secret.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { parseReplyQuestion } from '../actions/options.ts';
@@ -33,10 +34,20 @@ export interface AskBodyProps {
   byUser: boolean;
 }
 
-// Kept while the app runs, so a card is as it was after a look at another chat.
-const drafts = new Map<string, AskDraft>();
-const putAway = new Set<string>();
-const seenAt = new Map<string, number>();
+/** What a chat's cards remember, so one is as it was after a look at another chat. */
+interface AskMemory {
+  drafts: Map<string, AskDraft>;
+  putAway: Set<string>;
+  seenAt: Map<string, number>;
+}
+const memory = new Map<string, AskMemory>();
+function memoryOf(chatId: string): AskMemory {
+  let m = memory.get(chatId);
+  if (!m) memory.set(chatId, (m = { drafts: new Map(), putAway: new Set(), seenAt: new Map() }));
+  return m;
+}
+/** Each step of a question set is a card of its own to type in. */
+const draftKey = (a: Ask) => (a.from === 'agent' ? `${a.id}:${a.card.step ?? 0}` : a.id);
 
 const CLEARED_KEY = 'helm-asks-cleared';
 function readCleared(): Set<string> {
@@ -57,11 +68,18 @@ function useConsent(chatId: string, remote: boolean) {
   // A chat that runs on another device answers over the wire; the card and its guards are the same.
   const ops = useMemo(() => consentOps(api, remote ? chatId : undefined), [api, remote, chatId]);
   const [list, setList] = useState<ConsentList>({ pending: [], decided: [] });
+  const [read, setRead] = useState<'no' | 'yes' | 'failed'>('no');
   const refetch = useCallback(() => {
     ops
       .list(chatId)
-      .then((l) => setList({ pending: Array.isArray(l.pending) ? l.pending : [], decided: Array.isArray(l.decided) ? l.decided : [] }))
-      .catch((e: unknown) => console.error('reading the approvals failed', e));
+      .then((l) => {
+        setList({ pending: Array.isArray(l.pending) ? l.pending : [], decided: Array.isArray(l.decided) ? l.decided : [] });
+        setRead('yes');
+      })
+      .catch((e: unknown) => {
+        console.error('reading the approvals failed', e);
+        setRead('failed');
+      });
   }, [ops, chatId]);
   useEffect(() => {
     refetch();
@@ -74,7 +92,7 @@ function useConsent(chatId: string, remote: boolean) {
       window.removeEventListener('focus', refetch);
     };
   }, [bus, chatId, refetch]);
-  return { ops, list, refetch };
+  return { ops, list, read, refetch };
 }
 
 export interface AsksInput {
@@ -91,7 +109,8 @@ export interface AsksInput {
 /** The open card, and the rows of those that wait. */
 export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: AsksInput): { card: ReactNode; waiting: ReactNode } {
   const { api } = useShell();
-  const { ops, list, refetch } = useConsent(chatId, remote);
+  const { ops, list, read, refetch } = useConsent(chatId, remote);
+  const { drafts, putAway, seenAt } = memoryOf(chatId);
   const [, redraw] = useState(0);
   const [held, setHeld] = useState<string | null>(null);
   const [cleared, setCleared] = useState(readCleared);
@@ -116,19 +135,28 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
     if (ran) out.push({ from: 'consent', id: ran.id, kind: 'approve', title: titleOf(ran), at: ran.createdAt, request: ran, expired: true, quiet: true });
     if (reply && asked) out.push({ from: 'reply', id: `reply:${reply.id}`, kind: 'question', title: firstLine(asked.question).replace(/[*_`#]/g, ''), at: reply.timestamp, asked, quiet: true });
     return out;
-  }, [interactions, list, cleared, now, reply, asked]);
+  }, [interactions, list, cleared, now, reply, asked, seenAt]);
 
-  // A card that arrives goes on top, but never takes one away the user is typing in, and one that
-  // expires while it is open stays to say so.
+  // An answered or withdrawn card is forgotten, once everything that can bring one has been read.
+  const known = !!thread && !!chat && rows.length > 0 && read === 'yes';
+  useEffect(() => {
+    if (!known) return;
+    const ids = new Set(asks.map((a) => a.id));
+    const keys = new Set(asks.map(draftKey));
+    for (const k of [...drafts.keys()]) if (!keys.has(k)) drafts.delete(k);
+    for (const id of [...putAway]) if (!ids.has(id)) putAway.delete(id);
+    for (const id of [...seenAt.keys()]) if (!ids.has(id)) seenAt.delete(id);
+  }, [known, asks, drafts, putAway, seenAt]);
+
+  // Which card a new one may replace is openAsk's to say; the one the user is typing in stays.
   const last = useRef<string | null>(null);
   const typing = focused && document.activeElement instanceof HTMLInputElement && box.current?.contains(document.activeElement);
-  const ranOut = asks.find((a) => a.expired)?.id === last.current ? last.current : null;
-  const open = openAsk(asks, putAway, held ?? (typing ? last.current : null) ?? ranOut);
+  const open = openAsk(asks, putAway, held ?? (typing ? last.current : null), last.current);
   last.current = open?.id ?? null;
   const waiting = asks.filter((a) => a !== open).sort((a, b) => Number(!!a.expired) - Number(!!b.expired) || b.at - a.at);
 
-  // A card the user opened gives way to the next one that arrives.
-  const newest = asks.reduce((at, a) => (a.quiet ? at : Math.max(at, a.at)), 0);
+  // A card the user opened gives way to the next question that arrives, where openAsk lets it.
+  const newest = asks.reduce((at, a) => (a.quiet || a.kind !== 'question' ? at : Math.max(at, a.at)), 0);
   const newestSeen = useRef(newest);
   useEffect(() => {
     if (newest > newestSeen.current && !typing) setHeld(null);
@@ -165,8 +193,7 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
   });
 
   const draw = (a: Ask): ReactNode => {
-    // Each step of a question set is a card of its own to type in.
-    const key = a.from === 'agent' ? `${a.id}:${a.card.step ?? 0}` : a.id;
+    const key = draftKey(a);
     const shared: AskBodyProps = {
       draft: drafts.get(key) ?? {},
       setDraft: (d) => {
@@ -180,9 +207,7 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
     if (a.from === 'reply') return <ReplyAsk key={a.id} asked={a.asked} onSend={(text) => sendActionText(api, chatId, text)} {...shared} />;
     const c = a.request;
     if (a.expired) {
-      const again = () => {
-        void sendActionText(api, chatId, `Your request "${summaryParts(c).title}" expired before I answered it. If it is still needed, ask me again.`).then(() => clear(c.id));
-      };
+      const again = () => sendActionText(api, chatId, `Your request "${summaryParts(c).title}" expired before I answered it. If it is still needed, ask me again.`).then(() => clear(c.id));
       return <ExpiredAsk key={`${a.id}:expired`} request={c} at={clock(c.expiresAt)} onPutAway={() => away(a.id)} onClear={() => clear(c.id)} onAskAgain={again} />;
     }
     return (
@@ -209,31 +234,43 @@ export function useAsks({ chat, chatId, thread, rows, remote, lock, onAnswer }: 
         {draw(open)}
       </div>
     ),
-    waiting: waiting.map((a) => (
-      <div key={a.id} className="dock-row" data-tone={a.expired || a.checking ? undefined : 'accent'} data-testid="ask-waiting" data-kind={a.kind} data-expired={a.expired || undefined}>
-        <AskIcon kind={a.kind} expired={a.expired} />
-        <span className="dock-row-text" title={a.title}>
-          <b>{a.expired ? `Expired at ${clock(a.from === 'consent' ? a.request.expiresAt : 0)}` : KIND_LABEL[a.kind]}</b>
-          {a.title && ` · ${a.title}`}
-          {a.checking && (
-            <span className="muted" data-testid="gate-line" data-state="checking">
-              {' '}
-              · Helm is checking whether it can answer this
-            </span>
-          )}
-        </span>
-        <Button
-          small
-          variant={a.expired || a.checking ? 'text' : 'primary'}
-          data-testid="ask-open"
-          onClick={() => {
-            putAway.delete(a.id);
-            setHeld(a.id);
-          }}
-        >
-          {a.kind === 'question' ? 'Answer' : 'Look'}
-        </Button>
-      </div>
-    )),
+    waiting: [
+      // On another device's chat, "the device is away" already says it.
+      read === 'failed' && !lock && (
+        <div key="unread" className="dock-row" role="status" data-testid="asks-unread">
+          <AskIcon kind="approve" />
+          <span className="dock-row-text">Approvals could not be read</span>
+          <Button small variant="text" onClick={refetch}>
+            Try again
+          </Button>
+        </div>
+      ),
+      ...waiting.map((a) => (
+        <div key={a.id} className="dock-row" data-tone={a.expired || a.checking ? undefined : 'accent'} data-testid="ask-waiting" data-kind={a.kind} data-expired={a.expired || undefined}>
+          <AskIcon kind={a.kind} expired={a.expired} />
+          <span className="dock-row-text" title={a.title}>
+            <b>{a.expired ? `Expired at ${clock(a.from === 'consent' ? a.request.expiresAt : 0)}` : KIND_LABEL[a.kind]}</b>
+            {a.title && ` · ${a.title}`}
+            {a.checking && (
+              <span className="muted" data-testid="gate-line" data-state="checking">
+                {' '}
+                · Helm is checking whether it can answer this
+              </span>
+            )}
+          </span>
+          <Button
+            small
+            variant={a.expired || a.checking ? 'text' : 'primary'}
+            data-testid="ask-open"
+            onClick={() => {
+              putAway.delete(a.id);
+              setHeld(a.id);
+            }}
+          >
+            {a.kind === 'question' ? 'Answer' : 'Look'}
+          </Button>
+        </div>
+      )),
+    ],
   };
 }

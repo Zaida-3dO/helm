@@ -11,15 +11,18 @@
   left: 0;
   right: 0;
   display: flex;
-  justify-content: center;
   max-height: calc(100% - 72 * var(--ui-unit));
-  padding: 0 var(--space-7);
+  padding: 0 38px;
   pointer-events: none;
 }
 .ask {
   display: flex;
   flex-direction: column;
-  width: min(calc(560 * var(--ui-unit)), 100%);
+  --ask-width: min(calc(560 * var(--ui-unit)), 100%);
+  width: var(--ask-width);
+  /* Over the middle of the messages' column, wherever that stands in the chat (chat.css). */
+  --ask-room: calc(100% - var(--rail-gutter, 0px));
+  margin-left: calc(max(0px, (var(--ask-room) - var(--chat-column)) / 2 * var(--column-factor, 0.75)) + max(0px, (min(var(--chat-column), var(--ask-room)) - var(--ask-width)) / 2));
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--accent-line);
@@ -29,6 +32,7 @@
   font-size: var(--type-md);
   text-align: left;
   pointer-events: auto;
+  container: ask / inline-size;
 }
 .ask:focus {
   outline: none;
@@ -206,6 +210,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-4);
   padding: calc(14 * var(--ui-unit)) calc(18 * var(--ui-unit)) calc(16 * var(--ui-unit));
 }
@@ -227,6 +232,17 @@
 .ask-note {
   flex: 1 1 calc(160 * var(--ui-unit));
   min-width: 0;
+}
+/* The buttons stay together in the corner: where they no longer fit beside the note, it stands above. */
+@container ask (max-width: 27em) {
+  .ask-note {
+    flex-basis: 100%;
+  }
+}
+@container ask (max-width: 37em) {
+  .ask-note:has(+ .ask-minutes) {
+    flex-basis: 100%;
+  }
 }
 .ask-minutes {
   display: inline-flex;

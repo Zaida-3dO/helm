@@ -33,13 +33,17 @@ export function agentKind(i: Pick<Interaction, 'attention'>): AskKind {
 }
 
 /**
- * The card that is open: the one the user opened (or is typing in), else the newest that was not
- * put away. The rest wait in the bottom row.
+ * The card that is open: the one the user opened (`held`), else the one that was open already
+ * (`last`), else the newest that was not put away. An approval or a plan never gives way and never
+ * takes an open card's place, so a click meant for one thing cannot allow another; only a newer
+ * question replaces an open question. The rest wait in the bottom row.
  */
-export function openAsk(asks: readonly Ask[], away: ReadonlySet<string>, held: string | null): Ask | null {
+export function openAsk(asks: readonly Ask[], away: ReadonlySet<string>, held: string | null, last: string | null = null): Ask | null {
   const kept = held ? asks.find((a) => a.id === held) : undefined;
   if (kept) return kept;
-  return asks.filter((a) => !a.quiet && !away.has(a.id)).reduce<Ask | null>((top, a) => (top && top.at > a.at ? top : a), null);
+  const on = asks.find((a) => a.id === last && !a.checking && !away.has(a.id)) ?? null;
+  if (on && on.kind !== 'question') return on;
+  return asks.filter((a) => !a.quiet && !away.has(a.id) && (!on || a.kind === 'question')).reduce((top, a) => (top && top.at > a.at ? top : a), on);
 }
 
 /** How long an expired request stays in the bottom row, unless it is cleared. */

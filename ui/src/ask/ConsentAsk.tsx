@@ -134,7 +134,18 @@ export function ConsentAsk({ request: c, chatId, remote, now, draft, setDraft, o
 }
 
 /** A request that ran out unanswered. */
-export function ExpiredAsk({ request: c, at, onPutAway, onClear, onAskAgain }: { request: ConsentRequest; at: string; onPutAway: () => void; onClear: () => void; onAskAgain: () => void }) {
+export function ExpiredAsk({ request: c, at, onPutAway, onClear, onAskAgain }: { request: ConsentRequest; at: string; onPutAway: () => void; onClear: () => void; onAskAgain: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Once it is sent, the card is cleared and gone.
+  const again = () => {
+    setBusy(true);
+    setError(null);
+    onAskAgain().catch((e: unknown) => {
+      setBusy(false);
+      setError(String((e as { message?: unknown })?.message ?? e));
+    });
+  };
   return (
     <AskFrame
       kind="approve"
@@ -147,13 +158,18 @@ export function ExpiredAsk({ request: c, at, onPutAway, onClear, onAskAgain }: {
       foot={
         <>
           <span className="grow" />
-          <Button data-testid="ask-again" onClick={onAskAgain}>
+          <Button data-testid="ask-again" busy={busy} onClick={again}>
             Ask me again
           </Button>
         </>
       }
     >
       <div className="ask-message">Nothing was changed.</div>
+      {error && (
+        <div className="ask-error" role="alert">
+          {error}
+        </div>
+      )}
     </AskFrame>
   );
 }

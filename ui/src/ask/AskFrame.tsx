@@ -74,18 +74,21 @@ export interface AskOptionProps extends ButtonHTMLAttributes<HTMLButtonElement> 
   n: number;
   label: string;
   desc?: string;
+  /** What speaks for and against it, in one line. */
+  points?: string;
   /** What is said of it at its right end: Recommended, Your answer. */
   chip?: string | null;
   slotRef?: Ref<HTMLButtonElement>;
 }
 
-export function AskOption({ n, label, desc, chip, slotRef, className, ...rest }: AskOptionProps) {
+export function AskOption({ n, label, desc, points, chip, slotRef, className, ...rest }: AskOptionProps) {
   return (
     <button type="button" ref={slotRef} className={`ask-option${className ? ` ${className}` : ''}`} {...rest}>
       <kbd aria-hidden="true">{n < 9 ? n + 1 : ''}</kbd>
       <span className="ask-option-text">
         <span className="ask-option-label">{label}</span>
         {desc && <span className="ask-option-desc">{desc}</span>}
+        {points && <span className="ask-option-desc">{points}</span>}
       </span>
       {chip && <span className="ask-option-chip">{chip}</span>}
     </button>

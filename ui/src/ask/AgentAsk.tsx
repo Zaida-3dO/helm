@@ -5,7 +5,7 @@
 // the user's own words when allowed and a way back to earlier steps. The worker removing the
 // request from the thread removes the card.
 
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import type { InteractionAnswer } from '../api/ops.ts';
 import type { Interaction } from '../api/types.ts';
 import { Markdown } from '../transcript/Markdown.tsx';
@@ -57,7 +57,10 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
   };
   const options = i.options ?? [];
   // Going back to a step brings the user's own words back; a chosen option is marked in the list.
-  const other = draft.other ?? (i.prefill && !options.includes(i.prefill) ? i.prefill : '');
+  // A secret is kept nowhere but in the open card, and only for its own step.
+  const [secret, setSecret] = useState({ step, text: '' });
+  const typed = i.secret ? (secret.step === step ? secret.text : undefined) : draft.other;
+  const other = typed ?? (i.prefill && !options.includes(i.prefill) ? i.prefill : '');
   const brief = i.gate?.state === 'escalated' ? i.gate.brief : undefined;
   const recommended = kind === 'question' ? recommendedIndex(options, brief?.recommendation) : null;
   const helmPick = brief && recommended !== null && options[recommended]!.trim() === brief.recommendation.trim();
@@ -118,16 +121,16 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
         kind === 'question' ? (
           <>
             {(i.step ?? 0) > 0 && (
-              <Button variant="text" data-testid="question-back" onClick={() => answer({ goto: (i.step ?? 0) - 1, value: other || undefined })}>
+              <Button variant="text" ref={settle.slot('back')} data-testid="question-back" onClick={(e) => settle.counts(e, 'back') && answer({ goto: (i.step ?? 0) - 1, value: other || undefined })}>
                 Back
               </Button>
             )}
             {i.allowOther ? (
-              <AskOther value={other} onChange={(v) => setDraft({ other: v })} onSend={() => answer({ value: other })} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
+              <AskOther value={other} onChange={(v) => (i.secret ? setSecret({ step, text: v }) : setDraft({ other: v }))} onSend={() => answer({ value: other })} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
             ) : (
               <span className="grow" />
             )}
-            <Button variant="text" data-testid="question-cancel" onClick={() => answer({ cancelled: true })}>
+            <Button variant="text" ref={settle.slot('skip')} data-testid="question-cancel" onClick={(e) => settle.counts(e, 'skip') && answer({ cancelled: true })}>
               Skip
             </Button>
           </>
@@ -162,7 +165,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
                 n={n}
                 label={splitRecommended(o).label}
                 desc={i.optionDescriptions?.[n] || about?.means}
-                title={[about?.pros && `Good: ${about.pros}`, about?.cons && `Bad: ${about.cons}`, about?.cost && `Cost: ${about.cost}`].filter(Boolean).join('\n') || undefined}
+                points={[about?.pros && `Good: ${about.pros}`, about?.cons && `Bad: ${about.cons}`, about?.cost && !/^none\.?$/i.test(about.cost.trim()) && `Cost: ${about.cost}`].filter(Boolean).join(' · ')}
                 chip={yours ? 'Your answer' : n === recommended ? 'Recommended' : null}
                 slotRef={settle.slot(o)}
                 data-testid={testId}
