@@ -47,9 +47,9 @@
 
   /* Colours with a meaning, for the first frame: shell/colours.ts solves them again for the skin and
      the user's own colours. Their pale backgrounds and borders are mixed below. */
-  --accent-2: #8e5300;
+  --accent-2: #6f4fa1;
   --on-accent-2: #ffffff;
-  --from-timer: #954074;
+  --from-timer: #865900;
   --success: #007131;
   --warn: #865900;
   --danger: #b33736;
@@ -138,9 +138,9 @@
   --chat-selected-fill: #334855;
   --accent-mark: #00b2f6;
   --chat-selected-quiet: 50%;
-  --accent-2: #e39849;
+  --accent-2: #b897f0;
   --on-accent-2: #000000;
-  --from-timer: #e488be;
+  --from-timer: #da9e3f;
   --success: #62c37a;
   --warn: #da9e3f;
   --danger: #ff7e77;

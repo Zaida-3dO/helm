@@ -184,8 +184,8 @@ test('every preset, second colour, tint and contrast choice stays readable in li
 });
 
 test('the second colour follows the accent, the timer keeps clear of both, and the first frame matches', () => {
-  assert.deepEqual([4, 235, 170].map(matchingHue), [194, 65, 0]);
-  for (const [accent, second, want] of [[4, 194, 75], [250, 80, 345], [235, 65, 345], [75, 265, 345]] as const) assert.equal(timerHue(accent, second), want, `${accent}/${second}`);
+  assert.deepEqual([4, 60, 145, 185, 235, 340].map(matchingHue), [194, 250, 335, 300, 300, 195], 'opposite, or a spare hue where opposite means a state');
+  for (const [accent, second, want] of [[4, 194, 75], [250, 80, 345], [235, 300, 75], [75, 265, 345]] as const) assert.equal(timerHue(accent, second), want, `${accent}/${second}`);
   assert.equal(hueOf([128, 128, 128]), 235, 'a grey accent counts as the plain blue');
   assert.ok(Math.abs(hueOf(oklchToRgb(0.6, 0.13, 194)) - 194) <= 2);
   // What styles.css holds for the plain skin is what the solver will write over it.

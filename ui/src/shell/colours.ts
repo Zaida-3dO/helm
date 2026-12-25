@@ -267,8 +267,18 @@ const TINT_START = { soft: 0.04, strong: 0.09 } as const;
 
 const hueDistance = (a: number, b: number): number => Math.min((a - b + 360) % 360, (b - a + 360) % 360);
 
-/** The second colour's hue while it follows the accent: nearly opposite, so the two never blur. */
-export const matchingHue = (accent: number): number => (accent + 190) % 360;
+/** Hues with no meaning of their own: teal and violet. */
+const SPARE_HUES = [195, 300] as const;
+
+/**
+ * The second colour's hue while it follows the accent: nearly opposite, so the two never blur. Where
+ * that lands beside done, may be stuck or failed, the spare hue furthest from the accent instead.
+ */
+export function matchingHue(accent: number): number {
+  const opposite = (accent + 190) % 360;
+  if (STATES.every(([, h]) => hueDistance(h, opposite) >= 30)) return opposite;
+  return hueDistance(SPARE_HUES[0], accent) >= hueDistance(SPARE_HUES[1], accent) ? SPARE_HUES[0] : SPARE_HUES[1];
+}
 
 /** The timer's hue: whichever of a few sits furthest from both of the user's colours. */
 export function timerHue(accent: number, second: number): number {
