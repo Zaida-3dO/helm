@@ -88,6 +88,20 @@ pub struct ClaudeLaunch {
     /// The rules every sub-agent of the chat is given as it starts. Absent when none is marked so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub helper_rules: Option<String>,
+    /// Claude Code settings the launch pins (`--settings`), over the chat's own settings files.
+    /// Absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<Value>,
+}
+
+impl ClaudeLaunch {
+    /// Pin one Claude Code setting for this launch.
+    pub fn pin(&mut self, key: &str, value: Value) {
+        let settings = self
+            .settings
+            .get_or_insert_with(|| Value::Object(Default::default()));
+        settings[key] = value;
+    }
 }
 
 /// Where a local chat's model lives and how far it may think. `baseUrl` is a loopback address;
@@ -192,6 +206,38 @@ pub struct ClaudeRuntime {
     /// changes it through the settings tools.
     #[serde(default = "yes")]
     pub low_priority: bool,
+    /// Claude Code's own skills left out of the list a chat reads at its start (the person can
+    /// still type one as a command). [`CLAUDE_AI_SKILLS`] stands for all those that come with the
+    /// Claude account. A missing key means [`QUIET_SKILLS`].
+    #[serde(default = "quiet_skills")]
+    pub hidden_claude_skills: Vec<String>,
+}
+
+/// The entry of `hiddenClaudeSkills` that keeps the account's own skills from being brought in.
+pub const CLAUDE_AI_SKILLS: &str = "claude.ai";
+
+/// What `hiddenClaudeSkills` holds until someone changes it: skills whose job Helm does itself, or
+/// that only a person asks for. `workflow-authoring` must never join them: once it is hidden,
+/// Claude Code sends its whole guide with the tool it belongs to, thousands of tokens more.
+pub const QUIET_SKILLS: &[&str] = &[
+    CLAUDE_AI_SKILLS,
+    "batch",
+    "debug",
+    "deep-research",
+    "doctor",
+    "fewer-permission-prompts",
+    "keybindings-help",
+    "loop",
+    "plugin-authoring",
+    "run",
+    "run-skill-generator",
+    "schedule",
+    "update-config",
+    "verify",
+];
+
+fn quiet_skills() -> Vec<String> {
+    QUIET_SKILLS.iter().map(|s| (*s).to_owned()).collect()
 }
 
 /// Which chats the sub-agent limits apply to. A file may still hold `orchestrator`, a scope that
@@ -243,6 +289,7 @@ impl Default for ClaudeRuntime {
             schedule_tools: false,
             shell_changes: true,
             low_priority: true,
+            hidden_claude_skills: quiet_skills(),
         }
     }
 }
@@ -333,7 +380,22 @@ pub fn claude_launch(
         setting_sources: None,
         rule_matcher: None,
         helper_rules: None,
+        settings: None,
     };
+    let (account, hidden): (Vec<&String>, Vec<&String>) = runtime
+        .hidden_claude_skills
+        .iter()
+        .partition(|s| *s == CLAUDE_AI_SKILLS);
+    if !account.is_empty() {
+        c.pin("syncClaudeAiSkills", Value::Bool(false));
+    }
+    if !hidden.is_empty() {
+        let off = hidden
+            .into_iter()
+            .map(|s| (s.clone(), Value::from("user-invocable-only")))
+            .collect();
+        c.pin("skillOverrides", Value::Object(off));
+    }
     if let Some(t) = test {
         c.command = Some(t.command.clone());
         c.command_args = Some(t.args.clone());
@@ -407,6 +469,7 @@ mod tests {
             schedule_tools: true,
             shell_changes: false,
             low_priority: false,
+            hidden_claude_skills: vec!["loop".into()],
         };
         mine.save(dir.path()).unwrap();
         assert_eq!(ClaudeRuntime::load(dir.path()), (mine.clone(), None));
@@ -450,6 +513,21 @@ mod tests {
         assert_eq!(all.subagent_turns(), MIN_SOFT_TURNS);
         assert_eq!(mine.subagent_turns(), 0, "off is off");
         let off = claude_launch(&mine, None, None, None, None);
+        // The skills left out of the chat's list, as Claude Code settings: the account's own are
+        // one switch, the rest are named.
+        assert_eq!(
+            off.settings,
+            Some(serde_json::json!({"skillOverrides": {"loop": "user-invocable-only"}}))
+        );
+        let quiet = launch.settings.unwrap();
+        assert_eq!(quiet["syncClaudeAiSkills"], false);
+        assert!(quiet["skillOverrides"].get(CLAUDE_AI_SKILLS).is_none());
+        assert!(quiet["skillOverrides"].get("workflow-authoring").is_none());
+        let shown = ClaudeRuntime {
+            hidden_claude_skills: vec![],
+            ..mine.clone()
+        };
+        assert_eq!(claude_launch(&shown, None, None, None, None).settings, None);
         assert_eq!(
             (
                 off.subagent_soft_turns,

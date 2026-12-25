@@ -537,6 +537,9 @@ impl Spawner for ProcessSpawner {
         // rule-note hook when this arrives.
         claude.rule_matcher = knowledge.rule_matcher;
         claude.helper_rules = knowledge.helper_rules;
+        if knowledge.shared_memory {
+            claude.pin("autoMemoryEnabled", Value::Bool(false));
+        }
         if let Some(l) = &req.local {
             apply_local_launch(&mut claude, &mut env, l)?;
         }

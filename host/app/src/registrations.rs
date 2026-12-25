@@ -256,7 +256,12 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // Other crates reach running workers through the chat runtime (helm_hosttools::lines).
     if let Some(rt) = services.get::<helm_chats::ChatRuntime>() {
         services.insert(Arc::new(helm_hosttools::LaunchRecords(rt.clone())));
-        services.insert(Arc::new(helm_hosttools::Broadcaster(rt)));
+        services.insert(Arc::new(helm_hosttools::Broadcaster(rt.clone())));
+        // What a chat is about to save for later chats is read first, by the same short-lived
+        // helper that judges its questions.
+        services.insert(Arc::new(helm_skills::judge::ReaderHandle(Arc::new(
+            SaveReader(rt),
+        ))));
     }
     services.insert(Arc::new(allow_kinds()));
     services.insert(Arc::new(helm_consent::ConsentWake::default()));
@@ -594,6 +599,32 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
     k
 }
 
+/// Reads what a chat is about to save, through the chat runtime.
+struct SaveReader(Arc<helm_chats::ChatRuntime>);
+
+impl helm_skills::judge::Reader for SaveReader {
+    fn ask(&self, job: &serde_json::Value) -> Result<serde_json::Value, String> {
+        // While the plan's limit is reached no helper can answer, so none is started.
+        if helm_core::plan_limits::claude_shut(self.0.db(), helm_core::now_ms()).is_some() {
+            return Err("Claude is at its limit".into());
+        }
+        self.0.spawner().run_gatekeeper(job)
+    }
+
+    fn said(&self, chat_id: &str) -> Vec<String> {
+        // The person's own words: a message from another chat or from Helm is not theirs.
+        const OWN: [&str; 5] = ["typed", "answer", "remote", "telegram", "voice"];
+        self.0
+            .db()
+            .snapshot(|tx| helm_chats::triage::recent_turns(tx, chat_id))
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| t["from"].as_str().is_some_and(|f| OWN.contains(&f)))
+            .filter_map(|t| t["text"].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
 /// Launch contributors: what each crate adds to every worker launch (`PATH`
 /// prefixes, variables, system-prompt fragments; `helm_workers::contrib`). Each crate adds one
 /// `add` line. Nothing contributed means a launch identical to one without this seam.
@@ -603,22 +634,8 @@ pub fn launch_contributors(
     // The prompt addendum layer owns the system-prompt text: one contributor
     // composing every section. Each crate adds one `register_section` line.
     let mut a = helm_hosttools::Addendum::new();
-    a.register_section(Arc::new(helm_hosttools::sections::VerbositySection {
+    a.register_section(Arc::new(helm_hosttools::sections::RepliesSection {
         db: db.clone(),
-    }))
-    // The tool runs and thinking are already shown as collapsible records; this says the reply's
-    // prose should not narrate them as well.
-    .register_section(Arc::new(helm_hosttools::StaticSection {
-        id: "prose",
-        order: 12,
-        text: helm_hosttools::sections::PROSE_ADDENDUM,
-    }))
-    // A work-in-progress line is a declared tool call, never prose: the same section rides on
-    // Claude launches and local-model launches alike, since every launch gets the addendum.
-    .register_section(Arc::new(helm_hosttools::StaticSection {
-        id: "progress",
-        order: 13,
-        text: helm_hosttools::sections::PROGRESS_ADDENDUM,
     }))
     .register_section(Arc::new(helm_hosttools::sections::AdoptedSection {
         id: "links",

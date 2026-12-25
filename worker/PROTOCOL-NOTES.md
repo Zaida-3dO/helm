@@ -587,15 +587,16 @@ tool output is not capped by Helm; the CLI's own limits apply.
 
 ## Rule notes
 
-Registered only when the launch carries `claude.ruleMatcher` (a rule with a moment trigger named
-its tools at this chat's start; the matcher arrives fixed and does not change mid-worker): one
+Registered when the launch carries `claude.ruleMatcher` (the tools a rule with a moment trigger
+names, and the tools that save a rule, a memory or a guide line; the matcher arrives fixed at the
+chat's start and does not change mid-worker): one
 `PreToolUse` entry, that matcher, callback `helm-rule-notes`. It rides on its own: a chat needs no
 host tools for it.
 
 | Line | Direction | Fields and behaviour |
 |---|---|---|
 | `rule_check` | worker → host | `id`, `tool` (the tool's full name), `input` (over 64 KiB it goes as its path fields only — `file_path`, `notebook_path`, `path`, `paths` — so a big Write or Edit still matches its folder; nothing left is `{}`), `cwd?` (the hook input's), `root?` (the chat's own folder, when there is no cwd), `epoch` (`<worker session id>:<compactions>`: it changes with a new worker or a compaction, which restarts the notes), `agentId?` (the sub-agent making the call; its notes and refusals count apart from the root chat's). |
-| `rule_verdict` | host → worker, no response | `id`, then at most one of: `stop` (a one-time refusal carrying the rule as the reason), or `context` (the note for the call) with `shown` (`[{key, revision}]`: which rules that note carried), and with either a `row` (the transcript's line: the rule's title, who it went to and why). |
+| `rule_verdict` | host → worker, no response | `id`, then at most one of: `waitMs` (the answer takes longer: wait this long for the next `rule_verdict` of the same id, at most 45 s), `stop` (a one-time refusal carrying the rule as the reason), or `context` (the note for the call) with `shown` (`[{key, revision}]`: which rules that note carried), and with either a `row` (the transcript's line: the rule's title, who it went to and why). |
 | `rules_shown` | worker → host event | The worker shows the note through the hook answer and confirms it: `text` (the verdict's `row`), `keys` (the `shown` pairs echoed back — only now are they spent for this context), `agentId`. |
 | `rule_stopped` | worker → host event | A rule refused the call: `text` (the verdict's `row`), which stays visible in the transcript. |
 

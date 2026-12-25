@@ -1,0 +1,655 @@
+//! A look at every rule, memory and guide line a chat is about to save, before it is saved.
+//!
+//! What a chat saves is read word for word by every later chat, so a single incident written up as
+//! a law, a copy of something already there or a fact that will be wrong next month costs all of
+//! them. The worker's rule hook sees each tool call first ([`crate::triggers`]); a call that saves
+//! an entry ([`entry_of`]) comes here, whichever tool it goes through:
+//!
+//! 1. [`findings`]: plain checks that need no model (a version, a date, "for now", a tool that does
+//!    not exist, a title close to a saved one);
+//! 2. the [`Reader`]: a short-lived helper that reads the entry beside what is already saved and
+//!    what the person said, with the findings as hints.
+//!
+//! An entry that does not pass is held **once**: the call is refused with the reason, the better
+//! text and what to do, and the same save sent again goes through whatever the judge thinks. With no
+//! answer from the reader the findings alone decide, so nothing waits on a model. What a person
+//! writes in Settings never comes here.
+
+use crate::launch::{self, ChatKnowledge};
+use crate::memories::{HubMemory, MemoryHub, MemoryHubHandle};
+use helm_ipc::Services;
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long the reader may take; the worker is told to wait a little longer ([`WORKER_WAIT`]).
+pub const READER_BUDGET: Duration = Duration::from_secs(20);
+/// How long the worker holds the call for the answer.
+pub const WORKER_WAIT: Duration = Duration::from_secs(30);
+/// A save sent again within this time is the same save.
+const HOLD_FOR: Duration = Duration::from_secs(30 * 60);
+/// A change to a guide smaller than this (a typo, a number) or larger (the guide written anew) is
+/// not a line being added.
+const GUIDE_CHARS: std::ops::RangeInclusive<usize> = 40..=4_000;
+/// How much of a guide the reader sees beside the new lines.
+const GUIDE_CONTEXT: usize = 12_000;
+
+/// The helper that reads an entry, and what the person said in the chat. The app connects both.
+pub trait Reader: Send + Sync {
+    fn ask(&self, job: &Value) -> Result<Value, String>;
+    /// The person's own last messages in the chat, oldest first.
+    fn said(&self, chat_id: &str) -> Vec<String>;
+}
+
+/// The connected [`Reader`], in [`Services`].
+pub struct ReaderHandle(pub Arc<dyn Reader>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Rule,
+    Memory,
+    Guide,
+}
+
+impl Kind {
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Rule => "rule",
+            Kind::Memory => "memory",
+            Kind::Guide => "guide line",
+        }
+    }
+}
+
+/// One entry on its way to being saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub kind: Kind,
+    /// Whose it is, and when a chat sees it.
+    pub audience: String,
+    pub when: String,
+    pub title: String,
+    pub text: String,
+    /// The rule it rewrites, or the guide it goes into.
+    pub place: Option<String>,
+}
+
+/// The tools an entry is saved with, as rule-trigger tool patterns: the chat's hook always asks
+/// about them.
+pub const SAVE_TOOLS: &[&str] = &[
+    "app_save_rule",
+    "app_save_memory",
+    "app_mcp_call",
+    "memory_write",
+    "Write",
+    "Edit",
+    "MultiEdit",
+];
+
+fn text_at<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+}
+
+/// The entry a tool call would save, or `None` for every other call.
+pub fn entry_of(tool: &str, input: &Value) -> Option<Entry> {
+    let last = |name: &str| name.rsplit("__").next().unwrap_or(name).to_owned();
+    let (name, args) = match last(tool).as_str() {
+        "app_mcp_call" => (last(text_at(input, "name")), input.get("arguments")?),
+        own => (own.to_owned(), input),
+    };
+    let owner = || match (text_at(args, "person"), text_at(args, "scope")) {
+        ("", "everyone") => "everyone".to_owned(),
+        ("", _) => "this chat's person".to_owned(),
+        (person, _) => person.to_owned(),
+    };
+    match name.as_str() {
+        "app_save_rule" => {
+            let text = text_at(args, "text");
+            let when = match args.get("when").filter(|w| w.is_object()) {
+                Some(w) => w.to_string(),
+                None if args.get("always") == Some(&Value::Bool(true))
+                    || text.chars().count() <= launch::INLINE_RULE_CHARS =>
+                {
+                    "whole in every chat".into()
+                }
+                None => "one line in every chat, the rest on demand".into(),
+            };
+            Some(Entry {
+                kind: Kind::Rule,
+                audience: owner(),
+                when,
+                title: text_at(args, "title").into(),
+                text: text.into(),
+                place: args
+                    .get("replace")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        }
+        n if n == "app_save_memory"
+            || n == "memory_write"
+            || (n.starts_with("mcp_") && n.contains("_memory_write_")) =>
+        {
+            Some(Entry {
+                kind: Kind::Memory,
+                audience: owner(),
+                when: "found by search".into(),
+                title: text_at(args, "title").into(),
+                text: text_at(args, "body").into(),
+                place: None,
+            })
+        }
+        "Write" | "Edit" | "MultiEdit" => guide_lines(args),
+        _ => None,
+    }
+    // A change of a rule's marks alone, or a call the tool itself will refuse.
+    .filter(|e| !e.text.is_empty())
+}
+
+/// The lines a file tool adds to a guide that chats load (`CLAUDE.md`, `AGENTS.md`).
+fn guide_lines(args: &Value) -> Option<Entry> {
+    let path = text_at(args, "file_path");
+    let file = Path::new(path).file_name()?.to_str()?;
+    if !["claude.md", "agents.md"].contains(&file.to_lowercase().as_str()) {
+        return None;
+    }
+    let mut old = String::new();
+    let mut new = String::new();
+    if let Some(content) = args.get("content").and_then(Value::as_str) {
+        old = read_guide(path)?;
+        new = content.to_owned();
+    }
+    let edits = args.get("edits").and_then(Value::as_array);
+    for e in edits.into_iter().flatten().chain([args]) {
+        for (key, all) in [("old_string", &mut old), ("new_string", &mut new)] {
+            all.push('\n');
+            all.push_str(text_at(e, key));
+        }
+    }
+    let had: BTreeSet<&str> = old.lines().map(str::trim).collect();
+    let added: Vec<&str> = new
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !had.contains(l.trim()))
+        .collect();
+    let text = added.join("\n");
+    GUIDE_CHARS.contains(&text.chars().count()).then(|| Entry {
+        kind: Kind::Guide,
+        audience: "everyone who works in that folder".into(),
+        when: "whole in every chat there".into(),
+        title: file.to_owned(),
+        text,
+        place: Some(path.to_owned()),
+    })
+}
+
+fn read_guide(path: &str) -> Option<String> {
+    let bytes = helm_core::privfs::read_capped(Path::new(path), 256 * 1024).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Words of `text` as a check compares them: letters, digits, `_`, `-` and `.` inside.
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || "_-.".contains(c)))
+        .map(|w| w.trim_matches(|c| c == '.' || c == '-'))
+        .filter(|w| !w.is_empty())
+}
+
+/// Two titles that share most of their longer words.
+fn close(a: &str, b: &str) -> bool {
+    let words = |t: &str| {
+        tokens(t)
+            .filter(|w| w.len() > 3)
+            .map(str::to_lowercase)
+            .collect::<BTreeSet<_>>()
+    };
+    let (a, b) = (words(a), words(b));
+    let shared = a.intersection(&b).count();
+    shared >= 2 && shared * 5 >= a.len().min(b.len()) * 3
+}
+
+/// What the plain checks object to, each as the end of "it …". `titles` are the saved entries'
+/// titles with where they are; `tool_exists` knows Helm's own tools.
+pub fn findings(
+    e: &Entry,
+    titles: &[(String, String)],
+    tool_exists: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some((_, place)) = titles.iter().find(|(t, _)| close(t, &e.title)) {
+        out.push(format!("is close to {place}, which may only need a change"));
+    }
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let mut seen_tool = false;
+    let (mut dated, mut version, mut id) = (false, false, false);
+    for w in tokens(&e.text) {
+        let parts: Vec<&str> = w.trim_start_matches(['v', 'V']).split('.').collect();
+        version |= parts.len() >= 3 && parts.iter().all(|p| digits(p));
+        let day: Vec<&str> = w.split('-').collect();
+        dated |= day.len() == 3 && day[0].len() == 4 && day.iter().all(|p| digits(p));
+        id |= w.len() >= 8
+            && w.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+            && w.chars().any(|c| c.is_ascii_digit())
+            && w.chars().any(|c| c.is_ascii_alphabetic());
+        if w.starts_with("app_") && w.len() > 6 && !seen_tool && !tool_exists(w) {
+            seen_tool = true;
+            out.push(format!("names {w}, a tool Helm does not have"));
+        }
+    }
+    // A memory may hold such facts; an instruction that does is wrong as soon as they change.
+    if e.kind != Kind::Memory {
+        for (hit, what) in [
+            (version, "a version number"),
+            (dated, "a date"),
+            (id, "an id"),
+        ] {
+            if hit {
+                out.push(format!("names {what}, which will be out of date"));
+            }
+        }
+        let text = e.text.to_lowercase();
+        if let Some(w) = [
+            "for now",
+            "at the moment",
+            "until further notice",
+            "this week",
+            "yesterday",
+        ]
+        .iter()
+        .find(|w| text.contains(**w))
+        {
+            out.push(format!("says \"{w}\", so it is about today's work"));
+        }
+    }
+    out
+}
+
+/// Saves held and not sent again yet, by chat and entry.
+static HELD: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// What a chat is told when its save is held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// For the agent: why, the better text, what to call.
+    pub reason: String,
+    /// For the transcript.
+    pub row: String,
+}
+
+/// Look at `entry` before `chat_id` saves it. `None` lets the save through.
+pub fn review(
+    services: &Services,
+    profile_dir: &Path,
+    chat_id: &str,
+    who: &ChatKnowledge,
+    entry: &Entry,
+) -> Option<Held> {
+    let key = format!(
+        "{chat_id}\n{}\n{}",
+        entry.kind.word(),
+        entry
+            .place
+            .clone()
+            .unwrap_or_else(|| entry.title.to_lowercase())
+    );
+    {
+        let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
+        let held = held.get_or_insert_with(HashMap::new);
+        held.retain(|_, at| at.elapsed() < HOLD_FOR);
+        if held.remove(&key).is_some() {
+            return None;
+        }
+    }
+    let (titles, saved) = saved_beside(services, profile_dir, chat_id, who, entry);
+    let registry = services.get::<helm_hosttools::HostToolRegistry>();
+    let found = findings(entry, &titles, &|t| {
+        registry.as_ref().is_none_or(|r| r.get(t).is_some())
+    });
+    let answer = services.get::<ReaderHandle>().map(|r| {
+        r.0.ask(&json!({
+            "kind": "knowledge",
+            "entry": {
+                "kind": entry.kind.word(),
+                "for": entry.audience,
+                "when": entry.when,
+                "title": entry.title,
+                "text": entry.text,
+            },
+            "said": r.0.said(chat_id),
+            "saved": saved,
+            "findings": found,
+            "timeoutMs": READER_BUDGET.as_millis() as u64,
+        }))
+    });
+    let held = settle(entry, &found, answer.and_then(|a| a.ok()).as_ref())?;
+    HELD.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key, Instant::now());
+    Some(held)
+}
+
+/// What is already saved that the entry is read against: titles with their place, and the text the
+/// reader gets.
+fn saved_beside(
+    services: &Services,
+    profile_dir: &Path,
+    chat_id: &str,
+    who: &ChatKnowledge,
+    entry: &Entry,
+) -> (Vec<(String, String)>, String) {
+    match entry.kind {
+        Kind::Rule => {
+            let mut titles = Vec::new();
+            let mut lines = Vec::new();
+            for (_, rules) in launch::rule_groups(profile_dir, who) {
+                for r in rules {
+                    if entry.place.as_deref() == Some(r.entry.path.as_str()) {
+                        continue;
+                    }
+                    lines.push(format!(
+                        "- {}: {}. {}",
+                        r.entry.path,
+                        r.entry.title,
+                        r.summary()
+                    ));
+                    titles.push((r.entry.title.clone(), r.entry.path.clone()));
+                }
+            }
+            (titles, lines.join("\n"))
+        }
+        Kind::Memory => {
+            let hub: Option<Arc<dyn MemoryHub>> = match services.get::<MemoryHubHandle>() {
+                Some(h) => Some(h.0.clone()),
+                None => services
+                    .get::<helm_mcp::McpStore>()
+                    .map(|store| Arc::new(HubMemory { store }) as Arc<dyn MemoryHub>),
+            };
+            let person = helm_mcp::lines::chat_person(services, chat_id).person;
+            let near = hub.and_then(|h| {
+                h.call(
+                    person.as_deref(),
+                    "memory_search",
+                    json!({"query": entry.title, "limit": 5}),
+                )
+                .ok()
+            });
+            let rows: Vec<(String, String)> = near
+                .as_ref()
+                .and_then(|n| n.get("results"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    let id = r["id"].to_string();
+                    (
+                        text_at(r, "title").to_owned(),
+                        format!("memory {}", id.trim_matches('"')),
+                    )
+                })
+                .collect();
+            let text = rows
+                .iter()
+                .map(|(t, p)| format!("- {p}: {t}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (rows, text)
+        }
+        Kind::Guide => {
+            let guide = entry.place.as_deref().and_then(read_guide);
+            let text = guide.unwrap_or_default();
+            (Vec::new(), text.chars().take(GUIDE_CONTEXT).collect())
+        }
+    }
+}
+
+/// The verdict: the reader's when it gave one, else what the plain checks found.
+fn settle(entry: &Entry, found: &[String], answer: Option<&Value>) -> Option<Held> {
+    let verdict = answer.map(|a| text_at(a, "verdict")).unwrap_or_default();
+    let (why, then) = match verdict {
+        "save" => return None,
+        "rewrite" | "merge" | "move" | "drop" => {
+            let a = answer?;
+            let text = text_at(a, "text");
+            let into = text_at(a, "into");
+            let then = match verdict {
+                "rewrite" if !text.is_empty() => {
+                    format!("Send it again with this text instead:\n\n{text}")
+                }
+                "merge" if !into.is_empty() => {
+                    let how = match entry.kind {
+                        Kind::Rule => "app_save_rule with replace",
+                        Kind::Memory => "memory_update",
+                        Kind::Guide => "an edit",
+                    };
+                    let so = if text.is_empty() {
+                        ".".into()
+                    } else {
+                        format!(", so that it says:\n\n{text}")
+                    };
+                    format!("Change {into} instead ({how}){so}")
+                }
+                "move" => match into {
+                    "memory" => "Save it with memory_write instead.".into(),
+                    "rule" => "Save it with app_save_rule instead.".into(),
+                    "guide" => "Put it in the CLAUDE.md of the code it is about instead.".into(),
+                    "skill" => "Make it part of a skill instead.".into(),
+                    "task" => "Put it on the task board instead.".into(),
+                    _ => "Keep it with the work it is about instead.".into(),
+                },
+                "drop" => "Leave it out.".into(),
+                _ => "Reword it and send it again.".to_owned(),
+            };
+            (text_at(a, "why").to_owned(), then)
+        }
+        _ if found.is_empty() => return None,
+        _ => (
+            format!("It {}.", found.join("; it ")),
+            "Reword it and send it again.".to_owned(),
+        ),
+    };
+    let what = entry.kind.word();
+    Some(Held {
+        reason: format!(
+            "Not saved yet. Later chats follow this {what} word for word, so it is checked first. {why}\n\n{then}\n\nIf it should stand as it is, or the user asked for it in these words, send the same call again: the second time it is saved."
+        ),
+        row: format!("Checked before saving the {what} \"{}\": {why}", entry.title),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(title: &str, text: &str) -> Value {
+        json!({"title": title, "text": text, "scope": "everyone"})
+    }
+
+    #[test]
+    fn a_save_is_found_whichever_tool_makes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let guide = tmp.path().join("CLAUDE.md");
+        std::fs::write(&guide, "# Guide\n\n- Run the tests before you push.\n").unwrap();
+        let guide = guide.to_string_lossy().into_owned();
+        let line = "- Build the panel from its own folder, never from the root.";
+        let own = rule("T", "Do it.");
+        for (tool, input, want) in [
+            (
+                "mcp__helm__app_save_rule",
+                own.clone(),
+                Some((Kind::Rule, "Do it.")),
+            ),
+            (
+                "mcp__helm__app_mcp_call",
+                json!({"name": "app_save_rule", "arguments": own}),
+                Some((Kind::Rule, "Do it.")),
+            ),
+            (
+                "mcp__helm__app_mcp_call",
+                json!({"name": "mcp_notes_memory_write_12ab34cd56ef", "arguments": {"title": "T", "body": "A fact."}}),
+                Some((Kind::Memory, "A fact.")),
+            ),
+            (
+                "mcp__notes__memory_write",
+                json!({"title": "T", "body": "A fact."}),
+                Some((Kind::Memory, "A fact.")),
+            ),
+            (
+                "Edit",
+                json!({"file_path": guide, "old_string": "- Run the tests before you push.", "new_string": format!("- Run the tests before you push.\n{line}")}),
+                Some((Kind::Guide, line)),
+            ),
+            (
+                "Write",
+                json!({"file_path": guide, "content": format!("# Guide\n\n- Run the tests before you push.\n{line}\n")}),
+                Some((Kind::Guide, line)),
+            ),
+            // Not a save: marks alone, a small fix, another file, another tool.
+            (
+                "mcp__helm__app_save_rule",
+                json!({"title": "T", "replace": "rules/t.md", "always": true}),
+                None,
+            ),
+            (
+                "Edit",
+                json!({"file_path": guide, "old_string": "tests", "new_string": "checks"}),
+                None,
+            ),
+            (
+                "Write",
+                json!({"file_path": "C:/work/notes.md", "content": line}),
+                None,
+            ),
+            (
+                "mcp__helm__app_mcp_call",
+                json!({"name": "memory_search", "arguments": {"query": "x"}}),
+                None,
+            ),
+        ] {
+            let got = entry_of(tool, &input);
+            assert_eq!(
+                got.as_ref().map(|e| (e.kind, e.text.as_str())),
+                want,
+                "{tool} {input}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plain_checks_name_what_will_not_last() {
+        let saved = [(
+            "Push small commits often".to_owned(),
+            "rules/push.md".to_owned(),
+        )];
+        let exists = |t: &str| t == "app_schedule";
+        let entry = |kind, title: &str, text: &str| Entry {
+            kind,
+            audience: "everyone".into(),
+            when: "whole in every chat".into(),
+            title: title.into(),
+            text: text.into(),
+            place: None,
+        };
+        for (title, text, want) in [
+            (
+                "Say it once",
+                "Say each thing once; use app_schedule for reminders.",
+                None,
+            ),
+            ("Waits", "Wait 1.5 seconds between calls, 24-7.", None),
+            (
+                "Commits: push small and often",
+                "Do it.",
+                Some("rules/push.md"),
+            ),
+            ("T", "Since 2.4.1 this is off.", Some("a version number")),
+            ("T", "Decided 2030-01-31.", Some("a date")),
+            ("T", "See 1a2b3c4d for why.", Some("an id")),
+            ("T", "For now, skip the tests.", Some("for now")),
+            (
+                "T",
+                "Call app_do_everything first.",
+                Some("app_do_everything"),
+            ),
+        ] {
+            let got = findings(&entry(Kind::Rule, title, text), &saved, &exists);
+            match want {
+                None => assert!(got.is_empty(), "{text}: {got:?}"),
+                Some(w) => assert!(got.len() == 1 && got[0].contains(w), "{text}: {got:?}"),
+            }
+        }
+        // A memory is where such facts belong.
+        let fact = entry(Kind::Memory, "T", "Checked 2030-01-31 on 2.4.1, for now.");
+        assert!(findings(&fact, &[], &exists).is_empty());
+    }
+
+    struct Fixed(Mutex<Vec<Value>>, Result<Value, String>);
+    impl Reader for Fixed {
+        fn ask(&self, job: &Value) -> Result<Value, String> {
+            self.0.lock().unwrap().push(job.clone());
+            self.1.clone()
+        }
+        fn said(&self, _: &str) -> Vec<String> {
+            vec!["always say it once".into()]
+        }
+    }
+
+    #[test]
+    fn a_save_is_held_once_with_the_better_text_and_never_without_a_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let who = ChatKnowledge::default();
+        let run = |chat: &str, answer: Result<Value, String>, args: &Value| {
+            let reader = Arc::new(Fixed(Mutex::default(), answer));
+            let mut s = Services::new();
+            s.insert(Arc::new(ReaderHandle(reader.clone())));
+            let entry = entry_of("app_save_rule", args).unwrap();
+            let held = review(&s, tmp.path(), chat, &who, &entry);
+            let asked = reader.0.lock().unwrap().clone();
+            (held, asked)
+        };
+        let good = rule("Say it once", "Say each thing once.");
+        let bad = rule("One bug", "For now, skip the tests.");
+        let verdict = |v: &str, into: &str, text: &str| {
+            Ok(json!({"verdict": v, "why": "It is one incident.", "into": into, "text": text}))
+        };
+        let down = || Err("no answer".to_owned());
+
+        let (held, asked) = run("a", verdict("save", "", ""), &bad);
+        assert_eq!(held, None, "the reader outranks the plain checks");
+        assert_eq!(asked[0]["entry"]["text"], "For now, skip the tests.");
+        assert_eq!(asked[0]["said"][0], "always say it once");
+        assert_eq!(asked[0]["findings"].as_array().unwrap().len(), 1);
+
+        for (chat, answer, args, want) in [
+            (
+                "b",
+                verdict("rewrite", "", "Run the tests that cover the change."),
+                &good,
+                "Run the tests that cover",
+            ),
+            (
+                "c",
+                verdict("merge", "rules/tests.md", "Both."),
+                &good,
+                "Change rules/tests.md instead",
+            ),
+            ("d", verdict("move", "memory", ""), &good, "memory_write"),
+            ("e", verdict("drop", "", ""), &good, "Leave it out."),
+            ("f", down(), &bad, "for now"),
+        ] {
+            let held = run(chat, answer.clone(), args).0.expect(chat);
+            assert!(held.reason.contains(want), "{chat}: {}", held.reason);
+            // The same save again goes through unread; the one after it is a new save.
+            let (again, asked) = run(chat, answer.clone(), args);
+            assert_eq!((again, asked.len()), (None, 0), "{chat}");
+            assert!(run(chat, answer, args).0.is_some(), "{chat}");
+        }
+        // No answer and nothing found: it is saved.
+        assert_eq!(run("g", down(), &good).0, None);
+    }
+}
