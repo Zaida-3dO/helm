@@ -4,25 +4,17 @@
 // time zone they run in.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { Run, RunStatus, Schedule, Template } from '../../schedules/api.ts';
-import { destinationText, endSummary, statusText, timingText } from '../../schedules/model.ts';
+import type { Run, Schedule, Template } from '../../schedules/api.ts';
+import { destinationText, endSummary, runText, statusText, timingText } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
 import { schedulesView } from '../../schedules/view.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, toast } from '../../ui/index.ts';
-import { IconCheck, IconClock, IconRemind } from '../../ui/icons.tsx';
+import { IconCheck, IconClock, IconRemind, IconTerminal } from '../../ui/icons.tsx';
 import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
 import '../../schedules/schedules.css';
 import './schedules-pane.css';
-
-const RUN_LABEL: Record<RunStatus, string> = {
-  dispatching: 'Sending',
-  started: 'Sent',
-  failed: 'Not sent',
-  blocked: 'Chat unavailable',
-  uncertain: 'Unknown (Helm closed while sending)',
-};
 
 /** The machine's time zone, e.g. "Europe/London (UTC+01:00)". */
 function timeZoneText(): string {
@@ -48,7 +40,7 @@ export function SchedulesSettings() {
   return (
     <div className="sched-pane" data-testid="schedules-settings">
       <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, or just reminds you. Your schedules and the ready-made ones are in the
+        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, runs a program that decides whether to, or just reminds you. Your schedules and the ready-made ones are in the
         sidebar's Schedules view.
       </p>
       <p className="sched-fine">Times are in your computer's time zone ({timeZoneText()}).</p>
@@ -118,6 +110,8 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         projectId: patch.projectId,
+        models: patch.models,
+        script: patch.script,
         ...(patch.timingChanged ? { timing: patch.timing } : {}),
         ...patch.end,
       });
@@ -131,6 +125,8 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         ...(patch.projectId ? { projectId: patch.projectId } : {}),
+        ...(patch.models.length > 0 ? { models: patch.models } : {}),
+        ...(patch.script !== null ? { script: patch.script } : {}),
         ...(target.template ? { template: target.template } : {}),
         ...(patch.end.endAt !== null ? { endAt: patch.end.endAt } : {}),
         ...(patch.end.maxRuns !== null ? { maxRuns: patch.end.maxRuns } : {}),
@@ -144,7 +140,7 @@ export function SchedulesPane() {
   return (
     <div className="sched-pane" data-testid="schedules-pane">
       <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, or just reminds you. It only runs while Helm is open and your computer is awake.
+        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, runs a program that decides whether to, or just reminds you. It only runs while Helm is open and your computer is awake.
         If runs were missed, you get one, not one per missed time, and a chat that is busy gets its message when it is free.
       </p>
       <p className="sched-fine" data-testid="schedule-zone">
@@ -340,7 +336,8 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
     <li className="sched-row" data-testid="schedule-row" data-schedule-id={s.id} data-state={s.state}>
       <div className="sched-row-main">
         <div className="sched-row-title">
-          {s.definition.kind === 'reminder' && <IconRemind size={13} />} {s.definition.title}
+          {s.definition.kind === 'reminder' && <IconRemind size={13} />}
+          {s.definition.kind === 'script' && <IconTerminal size={13} />} {s.definition.title}
         </div>
         <div className="sched-fine">
           {timingText(s.definition.timing)} · {destinationText(s)}
@@ -405,7 +402,7 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
           {runs?.map((r) => (
             <li key={r.scheduledAt} className="sched-run" data-status={r.status}>
               <span>{new Date(r.scheduledAt).toLocaleString()}</span>
-              <span>{RUN_LABEL[r.status]}</span>
+              <span>{runText(r, s.definition)}</span>
               {r.error && <span className="sched-fine">{r.error}</span>}
             </li>
           ))}
