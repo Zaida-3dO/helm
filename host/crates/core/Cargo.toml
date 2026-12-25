@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Tests only: `now_ms` follows the test runtime's clock, which a test can pause and move.
+test-clock = []
+
 [dependencies]
 helm-platform.workspace = true
 helm-ipc.workspace = true

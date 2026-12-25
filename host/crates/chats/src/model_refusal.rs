@@ -6,7 +6,8 @@
 //! model and the message can go again. This module reads those two answers and names the model to
 //! move to; the actor does the rest, once per message.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// How a turn on a refused model ends: "There's an issue with the selected model (claude-...). It
 /// may not exist or you may not have access to it. ..."
@@ -60,7 +61,7 @@ pub(crate) fn moved_line(from: &str, to: &str, resent: bool) -> String {
 /// the limit stands as it was.
 pub(crate) fn left_after_update(limit: Duration) -> Option<Duration> {
     let since = helm_workers::claude_gate::gate().last_held()?;
-    let left = (since + limit).saturating_duration_since(Instant::now());
+    let left = (Instant::from_std(since) + limit).saturating_duration_since(Instant::now());
     (!left.is_zero()).then_some(left)
 }
 
