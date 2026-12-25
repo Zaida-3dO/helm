@@ -61,55 +61,26 @@ impl ClaudeCodeFeed {
     }
 }
 
-/// The native session ids named in one session log's usage lines.
-fn log_sessions(path: &Path) -> Vec<String> {
-    let Ok(f) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in BufReader::new(f).lines().map_while(Result::ok) {
-        if !line.contains("\"nativeSession\"") {
-            continue;
-        }
-        if let Some(id) = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| v.get("nativeSession")?.as_str().map(str::to_owned))
-        {
-            out.push(id);
-        }
-    }
-    out
-}
-
 /// Every Claude Code session id a Helm chat has used.
 pub fn helm_sessions(env: &Env) -> HashSet<String> {
-    let mut ids = HashSet::new();
+    // The sessions chats ran turns in, and the ones that are bound but have not finished a turn.
+    let mut ids: HashSet<String> = env
+        .db
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT DISTINCT native_session FROM chat_turn_usage WHERE native_session IS NOT NULL",
+            )?;
+            let ids = st.query_map([], |r| r.get(0))?;
+            ids.collect::<rusqlite::Result<_>>()
+        })
+        .unwrap_or_default();
     let Ok(rd) = std::fs::read_dir(&env.sessions) else {
         return ids;
     };
-    let mut cache = env.native_cache.lock().unwrap_or_else(|p| p.into_inner());
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(chat) = name.strip_suffix(".claude.json") {
-            if let Some(id) =
-                ClaudeBinding::load(&env.sessions, chat).and_then(|b| b.native_session_id)
-            {
-                ids.insert(id);
-            }
-        } else if name.ends_with(".jsonl") {
-            let Ok(meta) = e.metadata() else { continue };
-            let stamp = file_stamp(&meta);
-            let path = e.path();
-            match cache.get(&path) {
-                Some((s, found)) if *s == stamp => ids.extend(found.iter().cloned()),
-                _ => {
-                    let found = log_sessions(&path);
-                    ids.extend(found.iter().cloned());
-                    cache.insert(path, (stamp, found));
-                }
-            }
-        }
-    }
+    ids.extend(rd.flatten().filter_map(|e| {
+        let name = e.file_name().into_string().ok()?;
+        ClaudeBinding::load(&env.sessions, name.strip_suffix(".claude.json")?)?.native_session_id
+    }));
     ids
 }
 

@@ -246,9 +246,7 @@ pub fn stage(
     let sid = uuid::Uuid::parse_str(&a.submission_id)
         .map_err(|_| Refusal::new("bad_args", "submissionId must be a UUID."))?
         .to_string();
-    let log_len = std::fs::metadata(session_log::log_path(sessions, &a.chat_id))
-        .map(|m| m.len() as i64)
-        .unwrap_or(0);
+    let log_len = session_log::size(sessions, &a.chat_id);
     let now = helm_core::now_ms();
     // Files linked for the images are made inside the transaction; if it rolls back they must go.
     let made = std::cell::RefCell::new(Vec::<String>::new());
@@ -347,9 +345,7 @@ pub fn apply(
     let sessions = profile_dir.join("sessions");
     // The log only grows after an edit is staged (a message that arrived while the worker closed).
     // One shorter than it was then is not the log the edit point was chosen in.
-    let now_len = std::fs::metadata(session_log::log_path(&sessions, chat_id))
-        .map(|m| m.len() as i64)
-        .unwrap_or(0);
+    let now_len = session_log::size(&sessions, chat_id);
     if now_len < staged_len {
         return Err(internal(
             "the session log is shorter than when the edit was staged".into(),

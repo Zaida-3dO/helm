@@ -62,7 +62,7 @@ impl Database {
         configure_writer(&conn)?;
         migrate(&mut conn)?;
         run_feature_steps(&mut conn, registry)?;
-        if let Err(e) = caps::trim(&conn) {
+        if let Err(e) = timed("caps", || caps::trim(&conn)) {
             log::warn!("trimming the capped tables failed: {e}");
         }
         for suffix in ["-wal", "-shm"] {
@@ -202,6 +202,17 @@ fn configure_writer(conn: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Every start waits for the steps run through here, so one that takes long is named in the log.
+pub(crate) fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let out = f();
+    let took = started.elapsed();
+    if took >= Duration::from_millis(250) {
+        log::warn!("start-up step {step} took {} ms", took.as_millis());
+    }
+    out
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found > schema::CURRENT_VERSION {
@@ -232,7 +243,7 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
 fn run_feature_steps(conn: &mut Connection, reg: &MigrationRegistry) -> Result<(), DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for step in &reg.initializers {
-        (step.run)(&tx).map_err(|e| {
+        timed(step.name, || (step.run)(&tx)).map_err(|e| {
             log::error!("initializer {} failed: {e}", step.name);
             e
         })?;
@@ -247,7 +258,7 @@ fn run_feature_steps(conn: &mut Connection, reg: &MigrationRegistry) -> Result<(
             |r| r.get(0),
         )?;
         if !done {
-            (step.run)(&tx)?;
+            timed(step.name, || (step.run)(&tx))?;
             tx.execute(
                 "INSERT INTO counters(key, value) VALUES (?1, ?2)",
                 (&key, crate::now_ms()),
