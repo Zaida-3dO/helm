@@ -22,7 +22,8 @@
 use crate::runtime::ChatRuntime;
 use crate::types::*;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 pub const MIN_GAP_MS: i64 = 2_500;
 pub const MAX_PER_MINUTE: usize = 10;

@@ -375,6 +375,50 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
     }
 }
 
+/// Let `d` pass on the test's clock. A paused clock moves on by itself whenever nothing is left to
+/// do, but stands still while a blocking job runs, which may be waiting for the test itself: it is
+/// then moved by hand, at about its real pace.
+pub async fn let_pass(d: Duration) {
+    static TICK: std::sync::LazyLock<Arc<tokio::sync::Notify>> = std::sync::LazyLock::new(|| {
+        let tick = Arc::new(tokio::sync::Notify::new());
+        let t = tick.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(5));
+            t.notify_waiters();
+        });
+        tick
+    });
+    let passed = tokio::time::sleep(d);
+    tokio::pin!(passed);
+    let blocked = async {
+        for _ in 0..3 {
+            TICK.notified().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = &mut passed => return,
+        () = blocked => {}
+    }
+    let before = tokio::time::Instant::now();
+    std::thread::sleep(Duration::from_millis(1));
+    if tokio::time::Instant::now() == before {
+        tokio::time::advance(d).await;
+    } else {
+        // Not a paused clock: it gets there without help.
+        passed.await;
+    }
+}
+
+/// The wait after a test's `n`-th look at something, 10 ms on its clock. That clock does not know
+/// of work on a plain thread, so past the first looks each one also takes a real moment.
+pub async fn poll_wait(n: usize) {
+    let_pass(Duration::from_millis(10)).await;
+    if n > 20 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The ack limit for the test that waits for it to expire.
 const ACK_TIMEOUT_TEST: Duration = Duration::from_millis(400);
 
@@ -390,7 +434,10 @@ fn main() -> Caller {
 }
 
 impl H {
+    /// Call an op as the window does. No two calls share a moment: what is ordered by time then
+    /// comes in the order the test made it.
     pub async fn call(&self, op: &str, args: Value) -> Result<Value, helm_ipc::ApiError> {
+        let_pass(Duration::from_millis(1)).await;
         self.api.call(&main(), op, args).await
     }
 
@@ -457,16 +504,36 @@ impl H {
             .unwrap()
     }
 
-    /// Poll until `f` holds (the actor runs on its own task). The window is wide on purpose: a
-    /// full lib suite on a loaded machine can starve this test's actor task for tens of seconds,
-    /// and the state change itself is certain — the wait must outlast the scheduling, not fail
-    /// with it. Only the absence of a change is ever asserted on a short timer.
+    /// Run `f` on a blocking thread: a call that waits for the chat's actor would otherwise hold
+    /// the one thread that actor runs on.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&ChatRuntime) -> T + Send + 'static,
+    ) -> T {
+        let rt = self.rt.clone();
+        tokio::task::spawn_blocking(move || f(&rt)).await.unwrap()
+    }
+
+    pub async fn gate_verdict(&self, chat: &str, id: &str, o: crate::seams::GateOutcome) -> bool {
+        let (chat, id) = (chat.to_owned(), id.to_owned());
+        self.blocking(move |rt| rt.gate_verdict(&chat, &id, o))
+            .await
+    }
+
+    pub async fn stop_verdict(&self, chat: &str, run: &str, o: crate::seams::StopOutcome) -> bool {
+        let (chat, run) = (chat.to_owned(), run.to_owned());
+        self.blocking(move |rt| rt.stop_verdict(&chat, &run, o))
+            .await
+    }
+
+    /// Poll until `f` holds (the actor runs on its own task). The clock is the test's own, so a
+    /// minute of polling costs nothing.
     pub async fn until(&self, what: &str, f: impl Fn(&H) -> bool) {
-        for _ in 0..6_000 {
+        for n in 0..6_000 {
             if f(self) {
                 return;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            poll_wait(n).await;
         }
         panic!("timed out waiting for: {what}");
     }
@@ -518,7 +585,7 @@ pub async fn echo(w: &FakeWorker, sid: &str) {
 
 /// The usual shape plus the ordering rule and the flush: get_state precedes the prompt, streaming
 /// rows are flushed, the reply completes, the submission and chat settle.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_turn_streams_and_settles() {
     let mut h = harness();
     let chat = h.create().await;
@@ -596,7 +663,7 @@ async fn a_turn_streams_and_settles() {
 
 /// No answer in time makes the submission uncertain, and it is never written again; a repeat
 /// of the same submission id sends nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_unanswered_prompt_becomes_uncertain_and_is_not_resent() {
     let mut h = harness_with(Limits {
         ack: ACK_TIMEOUT_TEST,
@@ -642,7 +709,7 @@ async fn running_turn(h: &mut H) -> (String, String, FakeWorker) {
 /// A message sent while Claude works goes straight to it, whichever way it is sent, and is read
 /// at the next tool boundary (Pending until then). Nothing waits in Helm for the turn to end, and
 /// the old "queue" action no longer exists.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_busy_send_goes_to_claude_at_once() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -709,7 +776,7 @@ async fn a_busy_send_goes_to_claude_at_once() {
 /// steers it cancelled and anything not yet handed over — goes back to it at once as the next
 /// turn, oldest first: the first opens it and the rest are read at its tool boundaries. Nothing
 /// is held and nothing is dropped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn stop_hands_the_unread_messages_to_the_next_turn_at_once() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -769,7 +836,7 @@ async fn stop_hands_the_unread_messages_to_the_next_turn_at_once() {
 
 /// A stop made on the app's own account (a roll over, the usage governor) sends nothing again:
 /// what Claude had not read reads "not sent", and no turn opens by itself.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_stop_that_asks_for_no_resend_leaves_the_unread_messages_unsent() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -805,7 +872,7 @@ async fn a_stop_that_asks_for_no_resend_leaves_the_unread_messages_unsent() {
 
 /// A failed turn holds nothing back: the chat is simply interrupted, and the next message
 /// starts a turn at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_failed_turn_leaves_nothing_held() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -822,7 +889,7 @@ async fn a_failed_turn_leaves_nothing_held() {
 /// and sends the message again: once per message, only when nothing else came of the turn, and
 /// never for a model of no known family. The chat never looks finished in between. A change to
 /// such a model, refused by a running worker, moves the chat too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once_more() {
     async fn refuse(w: &FakeWorker, message: &str, model: &str) {
         let error = format!("There's an issue with the selected model ({model}). It may not exist or you may not have access to it. Run --model to pick a different model.");
@@ -1066,7 +1133,8 @@ async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once
 
 /// While Claude Code is being updated no worker starts, so none of a start's limits run out: they
 /// count from the end of the update, and then apply as ever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// In real time: the update lock keeps its own.
+#[tokio::test]
 async fn a_start_that_waits_for_an_update_keeps_its_whole_time() {
     // (the message's own limit is the short one, or the start's)
     for ack_is_short in [true, false] {
@@ -1088,7 +1156,7 @@ async fn a_start_that_waits_for_an_update_keeps_its_whole_time() {
         let _w = h.worker().await;
         tokio::time::sleep(short * 3).await;
         assert_eq!(h.status(&chat), "starting", "ack: {ack_is_short}");
-        let freed = std::time::Instant::now();
+        let freed = tokio::time::Instant::now();
         drop(hold);
         h.until("the limit applies after the update", |h| {
             h.status(&chat) == "interrupted"
@@ -1101,7 +1169,7 @@ async fn a_start_that_waits_for_an_update_keeps_its_whole_time() {
 /// A chat whose worker never shows Claude Code read the opening message is ended with a plain
 /// error once the start limit passes, and its worker is closed so the next send starts a new one;
 /// a worker that does show it (the turn opens) is left alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_start_that_never_gets_going_is_ended_and_its_worker_closed() {
     // (the worker reads the message, the chat's status at the end)
     for (reads, want) in [(false, "interrupted"), (true, "running")] {
@@ -1148,7 +1216,7 @@ async fn a_start_that_never_gets_going_is_ended_and_its_worker_closed() {
 /// A Stop on a chat whose turn never began closes the worker instead of asking it to abort, and
 /// answers `stopped` once the worker is gone. A worker that cannot be closed is given up on after
 /// the stop limit with a plain failure, and the chat's next message starts a new worker.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_stop_before_the_turn_began_closes_the_worker() {
     // (the worker ignores the close, the stop's answer, the chat's status, the error's start)
     for (survives, answer, status, error) in [
@@ -1189,7 +1257,7 @@ async fn a_stop_before_the_turn_began_closes_the_worker() {
 }
 
 /// A worker that does not settle within the stop limit is closed, and the run is interrupted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_stop_that_never_settles_closes_the_worker() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -1211,7 +1279,7 @@ async fn a_stop_that_never_settles_closes_the_worker() {
 }
 
 /// Interactions are held per chat, answered through the op, and dismissed on settle.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn interactions_pass_through() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -1261,7 +1329,7 @@ async fn interactions_pass_through() {
 
 /// While an AFK policy is installed it answers questions at once, leaves permission cards
 /// waiting (with a transcript line), and puts its text on each new turn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn afk_policy_answers_questions_and_defers_cards() {
     use crate::seams::{AfkAction, AfkPolicy};
     use crate::types::{Interaction, InteractionAttention};
@@ -1343,7 +1411,7 @@ async fn afk_policy_answers_questions_and_defers_cards() {
 /// hold a card; the test plays the gate's late verdict by hand (`gate_verdict`), the user's
 /// answer during the hold, and the hold deadline (shortened). Every row ends with the card in
 /// the user's hands, the gate's hands, or answered — nothing is ever dropped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_question_gate_holds_cards_until_it_judges_them() {
     use crate::seams::{GateOffer, GateOutcome, QuestionGate};
     use crate::types::{
@@ -1621,7 +1689,7 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                         "a held card is not counted"
                     );
                     match c.then {
-                    Then::Decided => h.rt.gate_verdict(
+                    Then::Decided => h.gate_verdict(
                         &chat,
                         &id,
                         GateOutcome::Decide {
@@ -1632,17 +1700,15 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                             marker: "Helm answered for you: ship it".into(),
                             ask_id: "ask-1".into(),
                         },
-                    ),
-                    Then::Escalated | Then::EscalatedThenAfk => h
-                        .rt
-                        .gate_verdict(&chat, &id, GateOutcome::Escalate { brief: brief() }),
-                    Then::FailedVerdict => h.rt.gate_verdict(
+                    ).await,
+                    Then::Escalated | Then::EscalatedThenAfk => h.gate_verdict(&chat, &id, GateOutcome::Escalate { brief: brief() }).await,
+                    Then::FailedVerdict => h.gate_verdict(
                         &chat,
                         &id,
                         GateOutcome::Failed {
                             note: "Helm couldn't check this one.".into(),
                         },
-                    ),
+                    ).await,
                     Then::UserAnswered => {
                         h.call(
                             "interaction_answer",
@@ -1653,11 +1719,11 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                         let ans = w.expect("extension_ui_response").await;
                         assert_eq!((ans["id"].as_str(), ans["value"].as_str()), (Some(id.as_str()), Some("hold")));
                         // The verdict arrives after the user answered: it finds no card.
-                        h.rt.gate_verdict(
+                        h.gate_verdict(
                             &chat,
                             &id,
                             GateOutcome::Escalate { brief: brief() },
-                        )
+                        ).await
                     }
                         _ => unreachable!(),
                     }
@@ -1692,13 +1758,14 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
                         })
                         .await;
                         assert!(
-                            !h.rt.gate_verdict(
+                            !h.gate_verdict(
                                 &chat,
                                 &id,
                                 GateOutcome::Failed {
                                     note: "late".into()
                                 }
-                            ),
+                            )
+                            .await,
                             "a second verdict on a gone card is false"
                         );
                     }
@@ -1778,7 +1845,7 @@ async fn the_question_gate_holds_cards_until_it_judges_them() {
 /// (`stop_verdict`), a message during the hold, the worker leaving, an archive, a Stop and the
 /// deadline (shortened). Every wait is on a state the actor has already settled, never on a
 /// sleep; every row ends with the turn finished exactly once, or dropped on purpose.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
     use crate::seams::{StopJudge, StopKind, StopOffer, StopOutcome, TurnEnd};
     use crate::types::ContextKind;
@@ -2008,20 +2075,25 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
 
         match then {
             Continue => {
-                assert!(h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Continue));
+                assert!(
+                    h.stop_verdict(&chat, &end.run_id, StopOutcome::Continue)
+                        .await
+                );
                 assert!(holds(&h).is_empty() && !checking(&h, &chat));
                 assert_eq!(completions(&h), 0, "carrying on drops the finish");
                 assert!(h.col("SELECT 1 FROM chat_completions").is_empty());
             }
             Stop(kind, ck) => {
-                let ok = h.rt.stop_verdict(
-                    &chat,
-                    &end.run_id,
-                    StopOutcome::Stop {
-                        kind,
-                        line: "Blocker: needs a sign-in.".into(),
-                    },
-                );
+                let ok = h
+                    .stop_verdict(
+                        &chat,
+                        &end.run_id,
+                        StopOutcome::Stop {
+                            kind,
+                            line: "Blocker: needs a sign-in.".into(),
+                        },
+                    )
+                    .await;
                 assert!(ok);
                 h.until("the class row, then the finish", |h| completions(h) == 1)
                     .await;
@@ -2032,13 +2104,15 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 assert!(holds(&h).is_empty() && !checking(&h, &chat));
             }
             Done(line) => {
-                let ok = h.rt.stop_verdict(
-                    &chat,
-                    &end.run_id,
-                    StopOutcome::Done {
-                        line: line.map(str::to_owned),
-                    },
-                );
+                let ok = h
+                    .stop_verdict(
+                        &chat,
+                        &end.run_id,
+                        StopOutcome::Done {
+                            line: line.map(str::to_owned),
+                        },
+                    )
+                    .await;
                 assert!(ok);
                 h.until("the finish", |h| completions(h) == 1).await;
                 let want: Vec<String> = line
@@ -2048,7 +2122,10 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 assert_eq!(context_rows(&h), want);
             }
             Failed => {
-                assert!(h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Failed));
+                assert!(
+                    h.stop_verdict(&chat, &end.run_id, StopOutcome::Failed)
+                        .await
+                );
                 h.until("the finish", |h| completions(h) == 1).await;
                 assert!(context_rows(&h).is_empty());
             }
@@ -2065,7 +2142,8 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 assert_eq!(completions(&h), 1);
                 assert!(holds(&h).is_empty() && !checking(&h, &chat));
                 assert!(
-                    !h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Continue),
+                    !h.stop_verdict(&chat, &end.run_id, StopOutcome::Continue)
+                        .await,
                     "the late verdict finds the hold gone"
                 );
                 // The next turn's end is held on its own, under its own run: the old verdict
@@ -2080,14 +2158,18 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 .await;
                 let second = ended(&judge).remove(1);
                 assert_ne!(second.run_id, end.run_id);
-                assert!(!h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Failed));
+                assert!(
+                    !h.stop_verdict(&chat, &end.run_id, StopOutcome::Failed)
+                        .await
+                );
                 assert!(
                     checking(&h, &chat),
                     "an earlier turn's verdict ends no later hold"
                 );
-                assert!(h
-                    .rt
-                    .stop_verdict(&chat, &second.run_id, StopOutcome::Continue));
+                assert!(
+                    h.stop_verdict(&chat, &second.run_id, StopOutcome::Continue)
+                        .await
+                );
                 assert_eq!(
                     completions(&h),
                     1,
@@ -2098,7 +2180,10 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 w.exit().await;
                 h.until("the finish", |h| completions(h) == 1).await;
                 assert!(holds(&h).is_empty() && !checking(&h, &chat));
-                assert!(!h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Continue));
+                assert!(
+                    !h.stop_verdict(&chat, &end.run_id, StopOutcome::Continue)
+                        .await
+                );
             }
             Archive => {
                 h.call("chat_archive", json!({"chatId": chat}))
@@ -2109,19 +2194,28 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
                 })
                 .await;
                 assert_eq!(completions(&h), 0, "an archived chat announces nothing");
-                assert!(!h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Continue));
+                assert!(
+                    !h.stop_verdict(&chat, &end.run_id, StopOutcome::Continue)
+                        .await
+                );
             }
             StopWhileHeld => {
                 h.call("chat_stop", json!({"chatId": chat})).await.unwrap();
                 h.until("the finish", |h| completions(h) == 1).await;
                 assert!(holds(&h).is_empty() && !checking(&h, &chat));
-                assert!(!h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Continue));
+                assert!(
+                    !h.stop_verdict(&chat, &end.run_id, StopOutcome::Continue)
+                        .await
+                );
             }
             _ => unreachable!(),
         }
         if !matches!(then, Continue | Archive | Send) {
             // A verdict twice finishes nothing twice.
-            assert!(!h.rt.stop_verdict(&chat, &end.run_id, StopOutcome::Failed));
+            assert!(
+                !h.stop_verdict(&chat, &end.run_id, StopOutcome::Failed)
+                    .await
+            );
             assert_eq!(completions(&h), 1);
         }
     }
@@ -2160,7 +2254,7 @@ async fn the_stop_judge_holds_a_turn_end_until_it_answers() {
 }
 
 /// Tool start and end are written as they happen, with the live tool on the thread.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn tools_are_written_at_start_and_end() {
     let mut h = harness();
     let (chat, _, w) = running_turn(&mut h).await;
@@ -2274,7 +2368,7 @@ async fn tools_are_written_at_start_and_end() {
 }
 
 /// A model change not acknowledged within the limit fails the run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_unacknowledged_model_change_fails_the_run() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -2296,7 +2390,7 @@ async fn an_unacknowledged_model_change_fails_the_run() {
 
 /// A line added from another crate lands in the transcript as a context
 /// row, in order with the chat's own rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_line_from_another_crate_becomes_a_context_row() {
     let h = harness();
     let chat = h.create().await;
@@ -2317,7 +2411,7 @@ async fn a_line_from_another_crate_becomes_a_context_row() {
 }
 
 /// Retry states land on the failed message's details.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn retry_states_land_on_the_failed_message() {
     let mut h = harness();
     let (_chat, _, w) = running_turn(&mut h).await;
@@ -2350,7 +2444,7 @@ async fn retry_states_land_on_the_failed_message() {
 /// The wait limit arms only for the user's accepted steer, sends deliver_now with
 /// minRunMs = min(limit, 10 s), retries every interval while the answer is `waiting`, and stops
 /// after any other answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_wait_limit_retries_while_waiting_then_stops() {
     // The maintenance tick hands every live chat the stored send behaviour, and a tick landing
     // mid-test would overwrite the short limit set straight on the live thread below with the
@@ -2395,7 +2489,7 @@ async fn the_wait_limit_retries_while_waiting_then_stops() {
 
 /// Beyond the active-chat cap a send is not refused: it is taken and waits at the chat's
 /// start — visibly, with a record in the queue — and opens when a place frees.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn sends_beyond_the_active_cap_wait_in_the_queue_and_open_when_one_frees() {
     let mut l = limits();
     l.max_active = 1;
@@ -2456,7 +2550,7 @@ async fn sends_beyond_the_active_cap_wait_in_the_queue_and_open_when_one_frees()
 /// While the plan allowance reads used up, a new start waits at its start with that reason
 /// recorded, and the window's own reset releases it — no new send. An interactive send instead
 /// gets an answer in words and is never left waiting.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
     use crate::submit::{host_send, HostSend};
     // The state mirror is written on the maintenance tick, and the queued hold must be seen
@@ -2559,7 +2653,7 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
 /// Start anyway forces exactly one held send through a full Claude window: the same saved send
 /// opens its turn while the windows still read full, the next send after it waits again, and a
 /// chat that does not wait on the windows is refused in words.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn start_anyway_opens_one_held_send_and_the_next_start_waits_again() {
     let mut h = harness();
     let now = helm_core::now_ms();
@@ -2682,7 +2776,7 @@ fn seed_window(h: &H, pct: f64, reset_in: i64) {
 /// chat goes back to showing the wait, and the same send opens the turn once the window opens.
 /// Without it the send sat parked inside the chat with no hold shown, the tick never visited the
 /// chat again (it was no longer busy) and every later send queued behind it for good.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit() {
     // The default tick (5 s) is left alone: a tick that lands as the failed turn ends would
     // reopen the wait by luck and hide the very gap this test is for.
@@ -2735,7 +2829,7 @@ async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit(
 /// The way out for a message that is saved but that nothing is handing to Claude: Send again
 /// (`resend`) hands it over at once, and the tick does the same by itself for one that has sat
 /// for two ticks on a chat doing nothing. A chat that is working is left alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_saved_send_nothing_is_moving_goes_over_by_resend_or_by_the_tick() {
     use crate::submit::{insert_submission, NewSubmission};
     use crate::types::{SubmissionMode, SubmissionOrigin, SubmissionState};
@@ -2866,7 +2960,7 @@ async fn a_saved_send_nothing_is_moving_goes_over_by_resend_or_by_the_tick() {
 
 /// The queue line, moved by hand: to the front, parked until released, and sent back. Against a
 /// local server's cap of one, where every opening is a real turn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
     let mut h = harness_with(Limits {
         tick: Duration::from_millis(50),
@@ -3025,7 +3119,7 @@ async fn the_queue_line_can_be_reordered_parked_and_sent_back() {
 /// request that never came from Helm — even when this app's own count sits under the cap. The
 /// panel read shows the line and the working chats beside it, and a pause from the panel parks
 /// a waiting chat by hand.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn local_turns_wait_on_what_the_server_says_it_carries() {
     let mut h = harness_with(Limits {
         tick: Duration::from_millis(50),
@@ -3127,7 +3221,7 @@ async fn local_turns_wait_on_what_the_server_says_it_carries() {
 /// Pause and stop from the queue panel reach any chat of this host, whoever's it is: the pause
 /// arrives as a steer the chat reads at its next boundary, the stop takes the worker down with
 /// the existing stop semantics, and both leave a transcript row naming who asked.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_queue_panel_can_pause_and_stop_a_working_chat() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -3188,7 +3282,7 @@ async fn the_queue_panel_can_pause_and_stop_a_working_chat() {
 /// chat: the halt finds the chat no longer working and lets the note — and its transcript
 /// row — go. The halt is called directly: through the queue action an idle row takes the park
 /// branch instead, which never reaches the busy check inside the halt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_pause_note_is_dropped_when_the_turn_ends_before_it_lands() {
     let mut h = harness();
     let (chat, _, _w) = running_turn(&mut h).await;
@@ -3223,7 +3317,7 @@ async fn a_pause_note_is_dropped_when_the_turn_ends_before_it_lands() {
 }
 
 /// Withdraw: the text comes back as a newer draft revision.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_withdrawn_steer_returns_as_a_newer_draft() {
     use base64::Engine as _;
     let mut h = harness();
@@ -3402,7 +3496,7 @@ async fn a_withdrawn_steer_returns_as_a_newer_draft() {
 }
 
 /// A send whose worker cannot start is `rejected` and stays in `pending` so the user can recover it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_send_that_could_not_start_stays_recoverable() {
     use base64::Engine as _;
     let h = harness();
@@ -3496,7 +3590,7 @@ async fn a_send_that_could_not_start_stays_recoverable() {
 }
 
 /// The worker dying mid-turn interrupts the run and makes in-flight submissions uncertain.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worker_crash_interrupts_the_run() {
     let mut h = harness();
     let (chat, sid, w) = running_turn(&mut h).await;
@@ -3526,7 +3620,7 @@ impl crate::outage::Probe for Reached {
 /// resuming the conversation with the fixed prompt rather than re-running anything. A chat the
 /// user stopped, whose worker died the same way, is never carried on, and neither is one whose
 /// worker died before Claude read the turn's prompt (there is nothing to continue).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one_is_not() {
     // Every end here is the test's own kill line, never Helm's stop deadline: push that deadline
     // out so the scripted kill is the only thing that ends a worker, whatever the machine does.
@@ -3667,7 +3761,7 @@ async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one
 
 /// A chat owed a continuation gets one prompt, of harness origin, resuming the native session;
 /// once only.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_restart_continuation_is_sent_once_with_the_native_session() {
     let mut h = harness();
     let chat = h.create().await;
@@ -3765,7 +3859,7 @@ async fn a_restart_continuation_is_sent_once_with_the_native_session() {
 /// update is told whether it took, even though it had no continuation of its own. Each gets one
 /// prompt and the update's record is taken once. When Helm came back on the old version, the
 /// asker hears that the update did not take and the working chat gets the plain continuation.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_update_note_reaches_the_working_chats_and_the_one_that_asked() {
     let h = harness();
     let diagnostics = h.rt.sh.cfg.profile_dir.join("diagnostics");
@@ -3827,7 +3921,7 @@ async fn an_update_note_reaches_the_working_chats_and_the_one_that_asked() {
 /// never held: in a chat with no continuation the first opens a turn and the rest are read as it
 /// works; in a chat that gets a continuation they all follow it as steers. A row an older version
 /// left in its retired waiting state reads the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_restart_hands_over_what_was_never_sent() {
     let mut h = harness();
     let db = h.db.clone();
@@ -3884,7 +3978,7 @@ async fn a_restart_hands_over_what_was_never_sent() {
 }
 
 /// The drain records a continuation for the running chat and sends shutdown.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_quit_drain_records_continuations_and_shuts_workers_down() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -3907,7 +4001,7 @@ async fn the_quit_drain_records_continuations_and_shuts_workers_down() {
 // ---------------------------------------------------------------------------------------------
 
 /// A send from a button or a notification leaves the draft alone; a composer send clears it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_action_send_leaves_the_draft_untouched() {
     let h = harness();
     let chat = h.create().await;
@@ -3962,7 +4056,7 @@ async fn an_action_send_leaves_the_draft_untouched() {
 /// reload; a plain send stores neither, a page's metadata on another origin is ignored, and a
 /// send that carries a kind keeps it in both the waiting row and the transcript row, and a word
 /// outside the closed set is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_page_send_keeps_its_origin_and_card_words() {
     let h = harness();
     let page = h.create().await;
@@ -4100,7 +4194,7 @@ fn send_args(
 
 /// The context builder runs for composer sends only; its block rides the prompt as
 /// `context`; a refusal refuses the send; the generation counts worker launches.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn composer_sends_carry_the_built_context_block() {
     use crate::types::SendOrigin;
     let mut h = harness();
@@ -4179,7 +4273,7 @@ async fn composer_sends_carry_the_built_context_block() {
 /// A chat that has not started is offered its project's startup text with its first message: the
 /// text rides the prompt ahead of the rest of the context, one visible line says so, a roll-over
 /// successor's predecessor is passed on, and a chat that has run is never asked again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_new_chats_first_message_carries_the_startup_text_and_a_started_chat_is_not_asked() {
     use crate::types::SendOrigin;
     struct Seam(Mutex<Vec<(String, Option<String>)>>);
@@ -4270,7 +4364,7 @@ async fn a_new_chats_first_message_carries_the_startup_text_and_a_started_chat_i
 /// A rule that was not there when the chat's prompt was built arrives hidden on the next message,
 /// with one visible Rules row, and never again in the same context. The harness has no rules
 /// section of its own, so the test records the launch itself — a launch that showed nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_rule_added_after_the_launch_rides_the_next_message_once() {
     use crate::types::SendOrigin;
     let mut h = harness();
@@ -4352,7 +4446,7 @@ async fn a_rule_added_after_the_launch_rides_the_next_message_once() {
 }
 
 /// An approval puts the chat in Needs you and on the badge; answering it takes it off.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn attention_follows_the_waiting_tracker() {
     let mut h = harness();
     let (chat, _, w) = running_turn(&mut h).await;
@@ -4405,7 +4499,7 @@ async fn attention_follows_the_waiting_tracker() {
 
 /// A clean finish writes one completion, announced once, and holds the chat in the finished
 /// group without counting it; the next turn drops it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_clean_turn_leaves_one_unread_completion() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -4445,7 +4539,7 @@ async fn a_clean_turn_leaves_one_unread_completion() {
 /// Acknowledging the completion takes the chat out of the finished group, also when a summary
 /// read lands between the write and the writer's own publish (the read must publish what it
 /// found, or the event-only listeners such as the toast withdrawals never hear of it).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn acknowledging_the_completion_clears_the_finished_row() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -4510,7 +4604,7 @@ async fn acknowledging_the_completion_clears_the_finished_row() {
 /// sent. An idle chat's worker is simply retired. Both stop deadlines are parked far out here:
 /// every end in this scenario is the scripted worker's own settle line, never Helm's kill timer,
 /// so no scheduling delay can turn one path of this test into the other.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn archive_takes_a_running_chat_at_once_and_a_dying_worker_cannot_bring_it_back() {
     let mut h = harness_with(Limits {
         stop: Duration::from_secs(30),
@@ -4597,7 +4691,7 @@ async fn archive_takes_a_running_chat_at_once_and_a_dying_worker_cannot_bring_it
 /// deadline (8 s) has certainly passed, while the swapped-in stop deadline (60 s from the
 /// restore) certainly has not — the only way the chat survives untouched is the deadline being
 /// dropped.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn undo_inside_the_archive_window_drops_the_short_kill_deadline() {
     let mut h = harness_with(Limits {
         stop: Duration::from_secs(60),
@@ -4605,7 +4699,7 @@ async fn undo_inside_the_archive_window_drops_the_short_kill_deadline() {
         ..limits()
     });
     let (chat, _, mut w) = running_turn(&mut h).await;
-    let archived_at = std::time::Instant::now();
+    let archived_at = tokio::time::Instant::now();
     h.call("chat_archive", json!({"chatId": chat}))
         .await
         .unwrap();
@@ -4634,7 +4728,7 @@ async fn undo_inside_the_archive_window_drops_the_short_kill_deadline() {
 /// A worker that never answers the stop is killed after the archive stop limit — and the kill is
 /// not an error. The window is deliberately tiny: the scripted worker stays silent, so there is
 /// nothing for the deadline to race with, however late the machine schedules.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worker_that_never_answers_the_stop_is_killed_at_the_archive_limit() {
     let mut h = harness_with(Limits {
         archive_stop: Duration::from_millis(300),
@@ -4660,7 +4754,7 @@ async fn a_worker_that_never_answers_the_stop_is_killed_at_the_archive_limit() {
 /// per child per hour, and none to an idle parent: a timer starts no model call); a running tool
 /// call and a card waiting on the person never raise it, and the next output ends the whole
 /// thing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_silent_running_chat_shows_as_stalled_until_output() {
     let mut h = harness_with(Limits {
         tick: Duration::from_millis(50),
@@ -4829,7 +4923,7 @@ async fn a_silent_running_chat_shows_as_stalled_until_output() {
 /// text) tells its parent once, even when the parent is idle: an idle parent is the one that
 /// would otherwise wait for ever. A turn that closes normally says nothing, and the next
 /// unfinished turn is a new spell with a new note.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_child_that_ends_its_turn_unfinished_tells_its_parent_once_per_spell() {
     let mut h = harness();
     let parent = h.create().await;
@@ -4871,7 +4965,7 @@ async fn a_child_that_ends_its_turn_unfinished_tells_its_parent_once_per_spell()
 /// sent one line to make the call itself, and a second such turn right after raises the flag and
 /// tells the parent. A reply that explains the format, and a turn on a Claude model, are left
 /// alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_local_turn_that_writes_its_tool_call_as_text_is_nudged_once_then_flagged() {
     const MARKUP: &str = "<tool_call>
 <function=Bash>
@@ -4981,7 +5075,7 @@ and send it as the reply.",
 }
 
 /// A muted chat leaves the badge and every group, but keep-awake still counts it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_muted_chat_is_out_of_the_badge_but_still_busy() {
     let mut h = harness();
     let (chat, _, w) = running_turn(&mut h).await;
@@ -5021,7 +5115,7 @@ async fn badge_of(h: &H) -> Value {
 }
 
 /// Addressing or snoozing takes a chat out of the groups until new activity.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn addressed_and_snoozed_chats_leave_the_groups() {
     let h = harness();
     let chat = h.create().await;
@@ -5060,7 +5154,7 @@ async fn addressed_and_snoozed_chats_leave_the_groups() {
 }
 
 /// Archiving, or changing the model, drops a pending restart continuation.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_changed_chat_loses_its_pending_continuation() {
     let h = harness();
     let a = h.create().await;
@@ -5082,7 +5176,7 @@ async fn a_changed_chat_loses_its_pending_continuation() {
 /// The last effort picked for a model is kept for the chat's owner and offered back by the
 /// picker. A chat on Claude Code's default keeps it under the model the default stands for,
 /// since that is the model the picker shows the chat as.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_last_effort_picked_for_a_model_is_offered_back_to_its_owner() {
     let h = harness();
     let made = h
@@ -5151,7 +5245,7 @@ async fn the_last_effort_picked_for_a_model_is_offered_back_to_its_owner() {
 
 /// The composer's fast-mode bolt: the chat holds its own pick, and `null` drops it so the chat
 /// follows the new-chat default again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn fast_mode_is_the_chats_own_pick_with_a_null_fallback() {
     let h = harness();
     let chat = h.create().await;
@@ -5253,7 +5347,7 @@ async fn set_sidebar(h: &H, chat: &str, state: Value) -> Result<Value, helm_ipc:
     .await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn sidebar_state_follows_the_chat() {
     let h = harness();
     let chat = h.create().await;
@@ -5396,7 +5490,7 @@ async fn first_turn(h: &mut H, chat: &str) -> FakeWorker {
 
 /// A whole-chat fork copies the history, ends it with a boundary, is idempotent on the fork
 /// id, and its first launch resumes the source's Claude session as a new one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_whole_chat_fork_copies_history_and_resumes_as_a_new_session() {
     let mut h = harness();
     let chat = h.create().await;
@@ -5447,7 +5541,7 @@ async fn a_whole_chat_fork_copies_history_and_resumes_as_a_new_session() {
 
 /// A message fork stops at the chosen reply, starts a fresh session, and its first prompt
 /// carries the history up to there, once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_message_fork_is_cut_at_the_reply_and_carries_it_once() {
     let mut h = harness();
     let chat = h.create().await;
@@ -5617,7 +5711,7 @@ async fn a_message_fork_is_cut_at_the_reply_and_carries_it_once() {
 
 /// Placement and creation: a fork lands right below its source and later rows shift; a
 /// side chat quotes its excerpt, is hidden from the list and is never placed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn forks_are_placed_below_the_source_and_side_chats_stay_hidden() {
     let mut h = harness();
     let a = h.create().await;
@@ -5726,7 +5820,7 @@ fn user_row(h: &H, chat: &str, text: &str) -> i64 {
 
 /// Resend replaces the message and everything after it; the old branch is kept inactive,
 /// its submissions are superseded, the worker restarts fresh and gets the edited text.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_edit_replaces_the_branch_and_keeps_the_old_one_inactive() {
     let mut h = harness();
     let chat = h.create().await;
@@ -5802,7 +5896,7 @@ async fn an_edit_replaces_the_branch_and_keeps_the_old_one_inactive() {
 }
 
 /// A crash between stage and apply is repaired at startup; the message waits for Recover.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_crash_between_stage_and_apply_is_repaired_at_startup() {
     let mut h = harness();
     let chat = h.create().await;
@@ -5915,7 +6009,7 @@ async fn a_crash_between_stage_and_apply_is_repaired_at_startup() {
 /// A message whose only content is its picture is content for an edit too: the open reports it
 /// as having attachments, an empty edit stages (carrying a fresh copy of the picture), and the
 /// same empty edit on a plain text message stays refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_image_only_message_edits_with_empty_text() {
     let mut h = harness();
     let chat = h.create().await;
@@ -5968,7 +6062,7 @@ async fn an_image_only_message_edits_with_empty_text() {
 }
 
 /// Edits are refused while the chat works, and only for the user's sent messages.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn edits_are_refused_while_busy_and_for_replies() {
     let mut h = harness();
     let chat = h.create().await;
@@ -6042,7 +6136,7 @@ fn job_running(h: &H, chat: &str) -> bool {
 /// stand-in is the shown title but is never marked done, each next send runs the naming again
 /// on the conversation so far, the cap stops the runs, and neither a good title nor a rename by
 /// hand lets a run start once more.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_naming_keeps_trying_until_a_real_title_lands() {
     let h = harness();
     // Once the script runs out the helper fails, for every chat after the first.
@@ -6207,7 +6301,7 @@ async fn the_naming_keeps_trying_until_a_real_title_lands() {
 }
 
 /// The first send writes the fallback at once, then the automatic title replaces it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_fresh_chat_gets_its_fallback_then_an_automatic_title() {
     let h = harness();
     *h.spawner.title.lock().unwrap() = Ok("Fix the login redirect".into());
@@ -6243,7 +6337,7 @@ more detail",
 /// chat, and for a chat on a local model server the `local` name resolved through that chat's own
 /// server (address and window on the job; the key travels too, and the process spawner moves it
 /// into the helper's environment). Nothing set leaves the job as it was.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_configured_background_model_rides_on_the_helper_job() {
     let h = harness();
     *h.spawner.title.lock().unwrap() = Ok("Fix the login redirect".into());
@@ -6462,7 +6556,7 @@ async fn a_configured_background_model_rides_on_the_helper_job() {
 
 /// A title job the burst cap stops before its helper ever ran costs the chat nothing: the
 /// attempt the run had charged goes back, and the next send takes the chat's first real look.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_title_job_the_burst_cap_stops_costs_the_chat_nothing() {
     use std::sync::atomic::Ordering;
     let h = harness();
@@ -6496,7 +6590,7 @@ async fn a_title_job_the_burst_cap_stops_costs_the_chat_nothing() {
 }
 
 /// A manual rename wins over a title that arrives later; a failed job keeps the fallback.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_manual_rename_wins_and_a_failure_keeps_the_fallback() {
     let h = harness();
     *h.spawner.title.lock().unwrap() = Ok("Generated title".into());
@@ -6641,7 +6735,7 @@ async fn a_manual_rename_wins_and_a_failure_keeps_the_fallback() {
 /// A message the host sends into a fresh chat (another chat's, a schedule's) names the chat as a
 /// typed one does: the fallback title at once, from the body and not from the header, and a title
 /// job; a chat that already has a message is left alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_host_sent_first_message_names_the_chat() {
     use crate::submit::{host_send, HostSend};
     use crate::types::SubmissionOrigin;
@@ -6745,7 +6839,7 @@ async fn a_host_sent_first_message_names_the_chat() {
 }
 
 /// An attached image rides the prompt as an image block; an image-only send is allowed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn attached_images_ride_the_prompt() {
     use base64::Engine as _;
     let mut h = harness();
@@ -6844,7 +6938,7 @@ async fn attached_images_ride_the_prompt() {
 
 /// A message sent while a turn runs has no row until the worker echoes it: the echo carries the
 /// image for the bubble.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_steer_with_an_image_gets_it_from_the_echo() {
     use base64::Engine as _;
     let mut h = harness();
@@ -6883,7 +6977,7 @@ async fn a_steer_with_an_image_gets_it_from_the_echo() {
 }
 
 /// The bubble's thumbnail is a small cached copy; the full image stays available.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_bubble_thumbnail_is_small_and_cached() {
     use base64::Engine as _;
     let h = harness();
@@ -7052,7 +7146,7 @@ async fn image_bytes(h: &H, chat: &str, id: &str) -> Result<String, String> {
 
 /// A chat reopened from its history still shows the images: the rows come back from the session log
 /// with the images in them.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_chat_rebuilt_from_its_log_still_has_its_images() {
     use base64::Engine as _;
     let mut h = harness();
@@ -7083,7 +7177,7 @@ async fn a_chat_rebuilt_from_its_log_still_has_its_images() {
 
 /// A fork, whole or cut at a reply, shows the images sent in its copied history, and keeps them
 /// when the source chat is deleted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn forked_chats_have_their_own_copies_of_the_images() {
     use base64::Engine as _;
     let mut h = harness();
@@ -7201,7 +7295,7 @@ async fn forked_chats_have_their_own_copies_of_the_images() {
 
 /// An edited message sent again keeps its images: the new bubble shows them and they ride the
 /// prompt; the old message keeps its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_edited_message_keeps_its_images() {
     use base64::Engine as _;
     let mut h = harness();
@@ -7275,7 +7369,7 @@ async fn reply_ref(h: &H, chat: &str) -> (String, String) {
 
 /// An edited message sent again keeps its files, folders and chat references too: the agent
 /// hears about them again, and the new bubble shows the chips.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_edited_message_keeps_its_references_too() {
     let mut h = harness();
     let chat = h.create().await;
@@ -7380,7 +7474,7 @@ async fn an_edited_message_keeps_its_references_too() {
 
 /// A recovered draft can carry its message's pictures and files again: the sent message keeps
 /// its own, and new copies wait in the unstaged set for the next send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_recovered_draft_gets_fresh_copies_of_its_attachments() {
     use base64::Engine as _;
     let mut h = harness();
@@ -7563,7 +7657,7 @@ fn attachment_files(h: &H) -> usize {
 
 /// A fork whose source image vanishes after it was checked fails cleanly: no fork chat, no log, no
 /// copied file, and no log naming a copy that has no row.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_fork_fails_cleanly_when_a_source_image_vanishes() {
     let mut h = harness();
     let chat = h.create().await;
@@ -7611,7 +7705,7 @@ async fn a_fork_fails_cleanly_when_a_source_image_vanishes() {
 }
 
 /// An edit that fails after its images were linked leaves no stray file behind.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_failed_edit_leaves_no_stray_image_file() {
     let mut h = harness();
     let chat = h.create().await;
@@ -7654,7 +7748,7 @@ async fn a_failed_edit_leaves_no_stray_image_file() {
 }
 
 /// The skills a worker reports at get_state are what skills_list answers.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn skills_come_from_the_workers_get_state() {
     let mut h = harness();
     // One of the reported skills is one of Helm's own: the host marks it so the `/` menu can say
@@ -7714,7 +7808,7 @@ async fn side_fork(h: &H, a: &str, mid: i64) -> String {
 }
 
 /// A side chat is promoted into the list, or discarded (confirm needed once it sent).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn side_chats_are_promoted_or_discarded() {
     let mut h = harness();
     let a = h.create().await;
@@ -7782,7 +7876,7 @@ async fn side_chats_are_promoted_or_discarded() {
 
 /// A new long-command setting relaunches an idle worker at once and a
 /// running one at its next idle point.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_long_command_change_relaunches_workers_when_idle() {
     let mut h = harness();
     let (chat, _, mut w) = running_turn(&mut h).await;
@@ -7829,7 +7923,7 @@ async fn a_long_command_change_relaunches_workers_when_idle() {
 /// never interrupted — its worker closes once the turn settles, and the turn after sees the tool
 /// gone again after a second flip. MCP servers need none of this: they reach a running worker
 /// over its live config line (helm_mcp's lines tests).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_web_search_change_restarts_a_running_chat_at_its_next_turn() {
     struct Flip(AtomicBool);
     impl helm_hosttools::WebToolsSource for Flip {
@@ -7926,7 +8020,7 @@ async fn a_web_search_change_restarts_a_running_chat_at_its_next_turn() {
 /// refused every other host tool by the host itself, whichever way its worker asks, while its
 /// listed tools and the worker's own hook calls run. A chat in any other folder is not touched,
 /// and a later launch of the same chat that keeps it to no list lifts the restriction.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
     use helm_workers::contrib::{LaunchContributor, LaunchCtx, LaunchExtras, LeanLaunch};
     struct KeepTo(String, Arc<AtomicBool>);
@@ -8040,7 +8134,7 @@ async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
 /// Past the idle-worker cap the least recently used idle worker is retired, and an idle chat
 /// whose worker still runs a background job is never picked: retiring it would end the job, just
 /// like one with a running sub-agent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_least_recently_used_idle_worker_is_retired_past_the_cap() {
     let mut h = harness_with(Limits {
         max_idle_workers: 1,
@@ -8084,7 +8178,7 @@ async fn the_least_recently_used_idle_worker_is_retired_past_the_cap() {
 }
 
 /// Model_catalogue {refresh: true} re-reads the catalogue from a live worker.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_catalogue_refresh_reads_a_live_get_state() {
     let mut h = harness();
     let chat = h.create().await;
@@ -8117,7 +8211,7 @@ async fn a_catalogue_refresh_reads_a_live_get_state() {
 
 /// A full worker channel: with every slot but one taken, ordinary commands do not fit and
 /// an interrupt still does, without waiting.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_full_channel_keeps_its_last_slot_for_interrupts() {
     use crate::runtime::enqueue;
     let (tx, mut rx) = mpsc::channel::<crate::actor::Cmd>(3);
@@ -8144,7 +8238,7 @@ async fn a_full_channel_keeps_its_last_slot_for_interrupts() {
 
 /// A "send soon" retries a full channel until a slot frees, and gives the command back
 /// once its window has passed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_send_soon_waits_for_a_slot_then_gives_up_after_its_window() {
     use crate::runtime::{enqueue, send_soon};
     let (tx, mut rx) = mpsc::channel::<crate::actor::Cmd>(2);
@@ -8185,7 +8279,7 @@ async fn a_send_soon_waits_for_a_slot_then_gives_up_after_its_window() {
     assert!(matches!(rx.recv().await, Some(crate::actor::Cmd::Archived)));
 
     assert!(enqueue(&tx, crate::actor::Cmd::Retire).is_ok());
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let r = send_soon(
         &tx,
         crate::actor::Cmd::Dispatch(String::new()),
@@ -8201,7 +8295,7 @@ async fn a_send_soon_waits_for_a_slot_then_gives_up_after_its_window() {
 
 /// A worker exiting unexpectedly: after a crash the next send relaunches the worker, and
 /// the uncertain submission is not replayed into it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn after_a_worker_crash_the_next_send_relaunches_without_replaying() {
     let mut h = harness();
     let (chat, lost, w) = running_turn(&mut h).await;
@@ -8232,7 +8326,7 @@ async fn after_a_worker_crash_the_next_send_relaunches_without_replaying() {
 
 /// An undelivered consent decision: the upkeep redelivers under the same submission id,
 /// and a repeat of that id never reaches the agent a second time.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_host_send_repeated_under_one_submission_id_is_delivered_once() {
     use crate::submit::{host_send, HostSend};
     let mut h = harness();
@@ -8275,7 +8369,7 @@ async fn a_host_send_repeated_under_one_submission_id_is_delivered_once() {
 /// A saved submission the hand-off never ran for (the host stopped first): a retry under the
 /// same id hands it to the chat then, instead of reporting "saved" forever and leaving the
 /// caller to retry an impossible send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_host_send_retry_hands_over_a_saved_row_the_first_hand_off_missed() {
     use crate::submit::{host_send, HostSend};
     let mut h = harness();
@@ -8340,7 +8434,7 @@ async fn a_host_send_retry_hands_over_a_saved_row_the_first_hand_off_missed() {
 /// decision again at the next tick (and the stop's own carry hands the saved row over); and
 /// "refused" once the chat is archived, so the upkeep stops retrying a chat that is gone and the
 /// row is never carried to a worker.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_retry_answers_like_a_new_send_when_the_chat_cannot_take_it() {
     use crate::submit::{host_send, HostSend};
     // This scenario is a stop that settles: its worker answers and finishes. The stop's kill
@@ -8440,7 +8534,7 @@ async fn a_retry_answers_like_a_new_send_when_the_chat_cannot_take_it() {
 
 /// A stalled flag the host died with is cleared by startup recovery, so the next turn's
 /// output leaves it clear; an idle chat never reads as stalled.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_stalled_flag_left_by_a_crash_is_cleared_and_never_shows_on_an_idle_chat() {
     let mut h = harness();
     let chat = h.create().await;
@@ -8503,7 +8597,7 @@ async fn a_stalled_flag_left_by_a_crash_is_cleared_and_never_shows_on_an_idle_ch
 /// `permission_mode_kept` line (Claude Code left plan mode, or refused the pick) moves the kept mode,
 /// and a refused first pick is dropped; a pick no worker has had yet is not overridden. An unknown
 /// mode is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_picked_permission_mode_reaches_the_worker_and_its_successors() {
     use crate::submit::{note_kept_mode as kept, permission_start_line as start};
     let line = |m: &str| Some(json!({"type": "set_permission_mode", "mode": m}));
@@ -8583,7 +8677,7 @@ async fn a_picked_permission_mode_reaches_the_worker_and_its_successors() {
 /// Files, folders and chats attached by reference. The host checks
 /// the path (absolute, existing; file or folder read from the disk), keeps one reference per target
 /// in a draft, links them with the send, and the prompt carries a section naming them as data.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn references_ride_the_prompt_as_a_data_section() {
     let mut h = harness();
     let chat = h.create().await;
@@ -8740,7 +8834,7 @@ async fn references_ride_the_prompt_as_a_data_section() {
 
 /// A fresh chat's `/` menu borrows the list another worker in the same folder
 /// reported, and keeps it after that worker is gone; a chat in another folder gets nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_fresh_chat_borrows_its_folders_skills() {
     let mut h = harness();
     let chat = h.create().await;
@@ -8785,7 +8879,7 @@ async fn a_fresh_chat_borrows_its_folders_skills() {
 
 /// Find in chat over the whole stored history: counts per row, the same searchable text as the
 /// find bar, the active branch only, and paging across scan steps.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn chat_find_searches_the_whole_history_in_steps() {
     let h = harness();
     let chat = h.create().await;
@@ -8849,7 +8943,7 @@ async fn chat_find_searches_the_whole_history_in_steps() {
         .is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_idle_check_flags_a_quiet_chat_once_and_new_activity_clears_it() {
     let h = harness();
     let chat = h.create().await;
@@ -8922,7 +9016,7 @@ async fn the_idle_check_flags_a_quiet_chat_once_and_new_activity_clears_it() {
 /// Roll over asks the agent for a hand-off, starts a successor in the same folder whose first
 /// message carries it, archives the old chat and opens the new one. A chat with no reply, or one
 /// that is working, is refused.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn roll_over_hands_the_work_to_a_successor_and_archives_the_old_chat() {
     let mut h = harness();
     let chat = h.create().await;
@@ -9209,7 +9303,7 @@ async fn worker_call(
 /// chat is archived after; a call that failed, or had not come back when the turn ended, leaves
 /// the chat open with a notice that names the call and why. A call that failed in an earlier
 /// step of the turn does the same, unless a later call of the same tool went through.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
     let mut h = harness();
     let mut reg = helm_hosttools::HostToolRegistry::new();
@@ -9563,7 +9657,7 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
 /// A quiet chat grown past the roll-over setting runs the same flow the button runs, at the end
 /// of its turn: the hand-off request goes out while the chat is idle, and the turn's end inside
 /// that roll over is not itself a roll-over trigger (the in-flight guard holds).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
     let mut h = harness();
     attach_ops_host(&h);
@@ -9613,7 +9707,7 @@ async fn a_chat_grown_past_the_setting_rolls_itself_over_at_its_turn_end() {
 /// roll over it starts is still running when its turn ends. The window rows: a local chat's line
 /// is a share of its server's window (65,536 tokens here, so 29,282); a Claude chat's is the
 /// setting alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
     let h = harness();
     attach_ops_host(&h);
@@ -9769,7 +9863,7 @@ async fn the_auto_roll_over_trigger_checks_every_case_in_one_pass() {
 /// report once it has been quiet past the grace, writes a line in the chat, leaves the chat
 /// that received the report alone, does nothing while the setting is off, and does not archive a
 /// chat the person restored again for the same report.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn the_sweep_archives_a_finished_chat_once_and_not_the_one_that_got_its_report() {
     let h = harness();
     attach_ops_host(&h);
@@ -10002,7 +10096,7 @@ fn loading_text(h: &H) -> Option<String> {
 /// ready before the worker starts (with the loading line up until the first words), a refusal
 /// gives the text back, its turns cost nothing, and another model on its server starts a new
 /// worker. The cross-provider moves have their own tests.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     let mut h = harness();
     let (open, gate) = std::sync::mpsc::channel();
@@ -10714,7 +10808,7 @@ async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
 /// model server's queue is a wait, not work — stops the turn at once and opens it again on
 /// the new model, instead of letting the queued request be answered on the old one. The same
 /// in the other direction. A running turn takes the change at its next step instead (below).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -10835,7 +10929,7 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
 /// sent meanwhile never reaches the old worker and follows the note. A turn that has acted with
 /// nothing in flight is carried on at once, never opened again. A local chat's new effort carries
 /// the turn over on the same worker, since a turn keeps the thinking budget it started with.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11190,7 +11284,7 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
 /// A send that lands while the previous worker is still winding down (a relaunch from any
 /// cause) is never handed to the closing worker: the closing link is set aside and a fresh
 /// worker starts, so the prompt reaches a worker that can answer and is not left uncertain.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11238,7 +11332,7 @@ async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
 /// An effort-only change on a local chat is retold to the live worker (which maps the effort
 /// to the local model's thinking budget) instead of respawning it: no shutdown goes out and
 /// no second worker starts. A model change still relaunches.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_effort_change_on_a_local_chat_reaches_the_live_worker() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11304,7 +11398,7 @@ async fn an_effort_change_on_a_local_chat_reaches_the_live_worker() {
 /// A worker that exits while the chat's model is still being made ready ends the run
 /// interrupted and gives the typed text back: the preparation's later answer must not open a
 /// turn on the run that has already ended.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_worker_exit_during_preparation_does_not_reopen_the_turn() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11447,7 +11541,7 @@ async fn settled_turn(
 /// A chat that has started can change its model in either direction between a local model server
 /// and Claude: the next worker resumes the chat's own Claude Code session, so the conversation
 /// carries across the switch, and the transcript's notice row carries the changer's reason.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11556,7 +11650,7 @@ async fn a_started_chat_moves_between_local_and_claude_in_both_directions() {
 /// chat keeps its own when the entry does not), and while a picture is in progress the move waits
 /// and says what it waits on. A chat that already holds the picked model, and a source with no
 /// list, leave the chat alone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
     let mut h = harness();
     use crate::submit::{insert_submission, NewSubmission};
@@ -11786,6 +11880,7 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
     assert_eq!(h.state("for-the-card"), "saved");
     // Two chats taking turns on the loaded model must not starve it: a new automatic send to a
     // quiet chat on the busy server waits behind the older held one.
+    tokio::time::advance(Duration::from_millis(1)).await;
     let behind = send(&h, &later, "behind-it", SubmissionOrigin::Schedule, None);
     assert!(!behind.delivered);
     let why = behind.held_reason.unwrap_or_default();
@@ -11858,7 +11953,7 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
 /// A switch to a local model waits for the chat's background agents, but a message that would open
 /// a turn must not go to the old worker meanwhile: the agents are stopped, with a notice, and the
 /// message goes to a worker on the new model.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its_agents() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -11924,7 +12019,7 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
 /// A model change whose conversation plainly will not fit the target's window is refused with a
 /// roll over offered instead of a turn that would be cut off; taking the offer rolls the chat over
 /// into a successor that runs on that model, carrying the hand-off.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
     let mut h = harness();
     let local = Arc::new(FakeLocal {
@@ -12063,6 +12158,14 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
     let sm = w.expect("set_model").await;
     w.respond(&sm, json!({})).await;
     w.exit().await;
+    h.until("the worker is gone", |h| {
+        !h.rt.sh.actors.lock().unwrap()[&chat]
+            .live
+            .lock()
+            .unwrap()
+            .has_worker
+    })
+    .await;
     let started = h
         .call(
             "chat_roll_over",
@@ -12130,7 +12233,7 @@ async fn a_model_change_too_large_for_the_target_offers_a_roll_over() {
 /// the later one says how many would be answered before it, the first one says the server is busy
 /// without a number, and neither counts as stalled while it waits. Its first words end the wait
 /// (silence starts it again); a turn that ends takes the flag with it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn local_chats_say_who_the_model_server_is_busy_with() {
     // The wait check runs on the maintenance tick, so the test speeds the tick up.
     let mut h = harness_with(Limits {
@@ -12305,7 +12408,7 @@ async fn local_chats_say_who_the_model_server_is_busy_with() {
 /// A local model server carries a soft cap of our chats. A new local turn whose server already
 /// carries the cap waits at its start — visibly queued, with its place in line, and nothing
 /// asked of the server — and opens by itself when a place frees.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn new_local_turns_wait_when_the_server_carries_its_cap() {
     let mut h = harness_with(Limits {
         tick: Duration::from_millis(50),
@@ -12667,7 +12770,7 @@ impl crate::pictures::Pictures for FakePictures {
 /// gallery row (or a plain sentence when the picture fails), and a switch to a text model hands
 /// the earlier rounds to the text model's first prompt. A text chat that has started can never
 /// become a picture chat; one that has not, can.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_picture_chat_makes_pictures_on_the_host_and_hands_over_to_text() {
     let pics = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakePictures {

@@ -583,7 +583,7 @@ mod tests {
         h
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_entry_joins_the_back_and_a_drag_reorders_the_line() {
         let h = harness_seeded();
         let db = h.db.clone();
@@ -724,7 +724,7 @@ mod tests {
 
     /// The whole tick on hand-written rows: the two-minute window from a restart, and one start
     /// per look, front of the line only.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_tick_settles_and_starts_exactly_one_at_a_time() {
         let h = harness_seeded();
         let rt = &h.rt;
@@ -784,7 +784,7 @@ mod tests {
         assert_eq!(entry_by_id(&db, &e2.id).unwrap().state, RUNNING);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_paused_entry_holds_its_slot_while_its_chat_works() {
         let h = harness_seeded();
         let rt = &h.rt;
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(resume(rt, &e3.id).unwrap(), Some(WAITING.to_owned()));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_entry_that_cannot_start_holds_the_line_and_a_lost_chat_settles() {
         let h = harness_seeded();
         let rt = &h.rt;

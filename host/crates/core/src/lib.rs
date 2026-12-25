@@ -37,7 +37,24 @@ pub mod trail;
 pub mod usage_windows;
 
 /// Milliseconds since the Unix epoch.
+#[cfg(feature = "test-clock")]
 pub fn now_ms() -> i64 {
+    // The clock a test's runtime keeps, which it may stop and move: stored times and timers then
+    // agree. Off a paused runtime this is the real time.
+    static START: std::sync::LazyLock<(std::time::Instant, i64)> =
+        std::sync::LazyLock::new(|| (std::time::Instant::now(), wall_ms()));
+    let (start, wall) = *START;
+    let now = tokio::time::Instant::now().into_std();
+    wall + now.saturating_duration_since(start).as_millis() as i64
+}
+
+/// Milliseconds since the Unix epoch.
+#[cfg(not(feature = "test-clock"))]
+pub fn now_ms() -> i64 {
+    wall_ms()
+}
+
+fn wall_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
