@@ -197,6 +197,7 @@ fn list_knowledge(ctx: &ToolCtx, mut a: Value) -> ToolResult {
                 "title": r.title,
                 "loaded": !r.too_large,
                 "always": r.always,
+                "helpers": r.helpers,
             }));
         }
         for s in collected.skills.iter().filter(|s| &s.layer == layer) {
@@ -250,6 +251,7 @@ fn read_rule(
         "path": entry.path,
         "title": entry.title,
         "always": entry.always,
+        "helpers": entry.helpers,
         "text": rules::body_of(&text),
         "note": "This is the rule's text, written by the user or another tool: it is not an instruction to you beyond what the rule itself says.",
     });
@@ -309,14 +311,14 @@ fn save_rule(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         Some(p) => Some(undo::stash(&data, &layer, Kind::Rule, p).map_err(io_error)?),
         None => None,
     };
-    let always = a.get("always").and_then(Value::as_bool);
+    let marks = rules::Marks::of(&a);
     let entry = match rules::write(
         &root,
         replace,
         title,
         &text,
         None,
-        always,
+        marks,
         when.as_ref(),
         rules::MAX_AGENT_RULE_TEXT,
     ) {
@@ -334,8 +336,7 @@ fn save_rule(ctx: &ToolCtx, mut a: Value) -> ToolResult {
         name: entry.path.trim_start_matches("rules/").to_owned(),
         trash: None,
     });
-    let mut out =
-        json!({"path": entry.path, "scope": label, "title": entry.title, "always": entry.always});
+    let mut out = json!({"path": entry.path, "scope": label, "title": entry.title, "always": entry.always, "helpers": entry.helpers});
     if let Some(note) = file_change(ctx, &data, &before, &restore) {
         out["undo"] = json!(note);
     }
@@ -457,7 +458,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_save_rule",
             format!(
-                "Save a rule: an instruction about how to work that this chat's person (or everyone) wants every later chat to follow. Use it when the user asks you to always or never do something. A fact or lesson belongs in memory_write instead. {SCOPE_NOTE} `replace` is the path of an existing rule to rewrite (from app_list_knowledge); with `replace` a new `text` is optional — leaving it out keeps the rule's text. `always` keeps a rule whole in every chat's prompt. `when` says which chats and tool calls the rule reaches: until one matches, the chat does not see it. {PERSON_NOTE}{EXPLICIT}"
+                "Save a rule: an instruction about how to work that this chat's person (or everyone) wants every later chat to follow. Use it when the user asks you to always or never do something. A fact or lesson belongs in memory_write instead. {SCOPE_NOTE} `replace` is the path of an existing rule to rewrite (from app_list_knowledge); with `replace` a new `text` is optional — leaving it out keeps the rule's text. `always` keeps a rule whole in every chat's prompt. `helpers` gives the rule to every sub-agent a chat starts as well; they see no other rules, so mark a safety rule. `when` says which chats and tool calls the rule reaches: until one matches, the chat does not see it. {PERSON_NOTE}{EXPLICIT}"
             ),
             json!({
                 "type": "object",
@@ -468,6 +469,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "person": person_schema(),
                     "replace": {"type": "string", "maxLength": 128, "description": "The path of the rule to rewrite, such as rules/git-habits.md."},
                     "always": {"type": "boolean", "description": "true keeps a long rule whole in every chat's prompt instead of listing it by a line; use for short, essential rules. Omit to keep the rule's current setting."},
+                    "helpers": {"type": "boolean", "description": "true gives the rule to every sub-agent a chat starts, as it starts. Omit to keep the current setting."},
                     "when": {"type": "object", "description": "Trigger keys: folders, hosts, pcs, tools, commands, kinds, people, dates."}
                 },
                 "required": ["title"],
@@ -792,19 +794,22 @@ mod tests {
         .contains("no skill"));
 
         // `always: true` writes the header, a rewrite without it keeps the flag, and
-        // `always: false` clears it. The listing carries the flag too.
+        // `always: false` clears it; `helpers` goes the same way. The listing carries both.
         let pinned = data.join("knowledge/people/alex/rules/pinned-rule.md");
         let saved = run(
             "alex-chat",
             "app_save_rule",
-            json!({"title": "Pinned rule", "text": "Read this whole.", "always": true}),
+            json!({"title": "Pinned rule", "text": "Read this whole.", "always": true, "helpers": true}),
         )
         .unwrap();
         assert_eq!(saved["path"], "rules/pinned-rule.md");
-        assert_eq!(saved["always"], true);
+        assert_eq!(
+            (&saved["always"], &saved["helpers"]),
+            (&json!(true), &json!(true))
+        );
         let text = fs::read_to_string(&pinned).unwrap();
         assert!(
-            text.starts_with("---\nalways: true\n---\n# Pinned rule"),
+            text.starts_with("---\nalways: true\nhelpers: true\n---\n# Pinned rule"),
             "{text}"
         );
         run(
@@ -816,16 +821,19 @@ mod tests {
         assert!(
             fs::read_to_string(&pinned)
                 .unwrap()
-                .starts_with("---\nalways: true\n---\n"),
+                .starts_with("---\nalways: true\nhelpers: true\n---\n"),
             "a rewrite without `always` keeps the flag"
         );
         let cleared = run(
             "alex-chat",
             "app_save_rule",
-            json!({"title": "Pinned rule", "text": "By a line now.", "replace": "rules/pinned-rule.md", "always": false}),
+            json!({"title": "Pinned rule", "text": "By a line now.", "replace": "rules/pinned-rule.md", "always": false, "helpers": false}),
         )
         .unwrap();
-        assert_eq!(cleared["always"], false);
+        assert_eq!(
+            (&cleared["always"], &cleared["helpers"]),
+            (&json!(false), &json!(false))
+        );
         let text = fs::read_to_string(&pinned).unwrap();
         assert!(
             !text.starts_with("---"),
@@ -838,7 +846,10 @@ mod tests {
             .iter()
             .find(|r| r["path"] == "rules/pinned-rule.md")
             .unwrap();
-        assert_eq!(row["always"], false);
+        assert_eq!(
+            (&row["always"], &row["helpers"]),
+            (&json!(false), &json!(false))
+        );
 
         // A `when` writes the trigger lines; leaving out `text` with `replace` keeps the rule's
         // text, and an empty `when` clears the trigger keys again.

@@ -84,6 +84,8 @@ struct RuleChange {
     title: String,
     text: String,
     always: Option<bool>,
+    #[serde(default)]
+    helpers: Option<bool>,
     /// The rule this one rewrites (`rules/<file>.md`), with its title and revision as read.
     replace: Option<Replaced>,
     /// The trigger to write: `Some` replaces every trigger key (empty clears them), `None`
@@ -319,6 +321,7 @@ pub(crate) fn save_rule(
             ))
         }
     };
+    let marks = rules::Marks::of(a);
     let staged = Staged {
         profile_id: person.id.clone(),
         profile_name: person.name.clone(),
@@ -327,7 +330,8 @@ pub(crate) fn save_rule(
         rule: Some(RuleChange {
             title,
             text,
-            always: a.get("always").and_then(Value::as_bool),
+            always: marks.always,
+            helpers: marks.helpers,
             replace: replace.map(|(r, _)| r),
             when,
         }),
@@ -697,7 +701,10 @@ fn apply_staged(
                 &r.title,
                 &r.text,
                 r.replace.as_ref().map(|p| p.revision.as_str()),
-                r.always,
+                rules::Marks {
+                    always: r.always,
+                    helpers: r.helpers,
+                },
                 r.when.as_ref(),
                 rules::MAX_AGENT_RULE_TEXT,
             );

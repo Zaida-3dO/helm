@@ -85,6 +85,9 @@ pub struct ClaudeLaunch {
     /// worker registers its rule-note hook only when this is set. Absent when no rule needs one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_matcher: Option<String>,
+    /// The rules every sub-agent of the chat is given as it starts. Absent when none is marked so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper_rules: Option<String>,
 }
 
 /// Where a local chat's model lives and how far it may think. `baseUrl` is a loopback address;
@@ -338,6 +341,7 @@ pub fn claude_launch(
         agents_file: None,
         setting_sources: None,
         rule_matcher: None,
+        helper_rules: None,
     };
     if let Some(t) = test {
         c.command = Some(t.command.clone());

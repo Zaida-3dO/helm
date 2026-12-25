@@ -63,6 +63,8 @@ export interface ClaudeLaunch {
   pluginDirs?: string[];
   /** A file of agent definitions the CLI loads for this launch (`--agents`): Helm's own agents folder. */
   agentsFile?: string;
+  /** The rules every sub-agent is given as it starts. Absent: no rule is marked for them. */
+  helperRules?: string;
   /** Run on a local model server. Absent: a normal Claude chat. */
   local?: LocalLaunch;
 }

@@ -9,6 +9,7 @@
     { "result": "first" },
     { "await": { "type": "user" }, "as": "p2" },
     { "emit": { "type": "system", "subtype": "compact_boundary", "session_id": "fake-session", "compact_metadata": { "trigger": "auto", "pre_tokens": 900 } } },
+    { "hook": { "toolUseId": "", "input": {}, "callback": "helm-helper-rules", "agent": "sub-9", "event": "SubagentStart" } },
     { "hook": { "toolUseId": "n4", "tool": "Read", "input": { "file_path": "C:/work/repo/src/b.rs" }, "callback": "helm-rule-notes", "agent": "sub-9" } },
     { "result": "second" }
   ]

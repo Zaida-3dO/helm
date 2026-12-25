@@ -48,10 +48,10 @@
 //   { "text": s, "parent": toolUseId }      a subagent's text message: one assistant record with
 //                                           parent_tool_use_id and no partial stream, as the CLI sends
 //   { "backgroundTasks": [ { "taskId", "description", "type"? } ] }
-//   { "hook": { "toolUseId", "tool"?, "input", "callback"?, "agent"?, "cwd"? }, "as"?: name }
-//        a PreToolUse hook_callback for the first PreToolUse callback the client registered in
-//        initialize (or the one named by "callback", when the client registered it); with agent_id
-//        when "agent" is set. The client's answer is saved under "as". No registration: nothing
+//   { "hook": { "toolUseId", "tool"?, "input", "callback"?, "agent"?, "cwd"?, "event"? }, "as"?: name }
+//        a PreToolUse hook_callback (or the "event" named) for the first PreToolUse callback the
+//        client registered in initialize (or the one named by "callback", when the client
+//        registered it); with agent_id when "agent" is set. The client's answer is saved under "as". No registration: nothing
 //        is sent and "as" is saved as {"none": true}.
 //   { "result": s, "isError"?: bool, "subtype"?: s }          end the turn
 //   { "modelCall": { "prompt"?: s }, "as"?: name }
@@ -497,8 +497,8 @@ function hookCallbackId(tool?: string): string | undefined {
 
 function registeredCallback(id: string): boolean {
   const hooks = (saved.init?.hooks ?? {}) as Json;
-  const pre = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as Json[]) : [];
-  return pre.some((m) => Array.isArray(m.hookCallbackIds) && (m.hookCallbackIds as unknown[]).includes(id));
+  const all = Object.values(hooks).flatMap((h) => (Array.isArray(h) ? (h as Json[]) : []));
+  return all.some((m) => Array.isArray(m.hookCallbackIds) && (m.hookCallbackIds as unknown[]).includes(id));
 }
 
 function cond(c: Json): boolean {
@@ -611,7 +611,7 @@ async function run(steps: Step[]): Promise<boolean> {
           callback_id: cb,
           input: {
             session_id: SESSION,
-            hook_event_name: "PreToolUse",
+            hook_event_name: h.event ?? "PreToolUse",
             tool_name: h.tool ?? "Bash",
             tool_input: h.input ?? {},
             tool_use_id: h.toolUseId,

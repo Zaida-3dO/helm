@@ -509,6 +509,7 @@ impl Spawner for ProcessSpawner {
         // The hook matcher a chat's rule triggers need, if any: the worker only registers its
         // rule-note hook when this arrives.
         claude.rule_matcher = knowledge.rule_matcher;
+        claude.helper_rules = knowledge.helper_rules;
         if let Some(l) = &req.local {
             apply_local_launch(&mut claude, &mut env, l)?;
         }

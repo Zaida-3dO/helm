@@ -24,6 +24,10 @@ tooLarge: boolean,
  */
 always: boolean, 
 /**
+ * The header says `helpers: true`: every helper a chat starts gets the rule too.
+ */
+helpers: boolean, 
+/**
  * The trigger keys as the header declares them; all empty for a rule with no trigger.
  * Empty here as well for a rule too large to load.
  */

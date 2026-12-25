@@ -90,7 +90,7 @@ const noWhen = (): RuleWhen => ({
   from: null, until: null, review: null, problems: [],
 });
 const rule = (path: string, when?: RuleWhen, whenSummary?: string): RuleRow => ({
-  path, title: path, size: 10, revision: '1', tooLarge: false, always: false, ...(when ? { when } : {}), ...(whenSummary ? { whenSummary } : {}),
+  path, title: path, size: 10, revision: '1', tooLarge: false, always: false, helpers: false, ...(when ? { when } : {}), ...(whenSummary ? { whenSummary } : {}),
 });
 
 test('rules: trigger dates, labels and badges read a header the way the host does', () => {
@@ -127,6 +127,7 @@ test('rules: trigger dates, labels and badges read a header the way the host doe
     ruleFlags(rule('rules/b.md', { ...noWhen(), until: '2026-11-01', review: '2026-10-01', problems: ['tools: bad value'] }), today).map((b) => b.kind),
     ['expired', 'problem'],
   );
+  assert.deepEqual(ruleFlags({ ...rule('rules/h.md'), helpers: true }, today).map((b) => b.label), ['Helpers too']);
   assert.deepEqual(ruleFlags(rule('rules/c.md', { ...noWhen(), from: '2026-12-01' }), today).map((b) => b.kind), ['upcoming']);
 });
 

@@ -50,14 +50,15 @@ export function ruleHasTrigger(when: RuleWhen | null | undefined): boolean {
 }
 
 export interface RuleFlag {
-  kind: 'expired' | 'upcoming' | 'review' | 'problem';
+  kind: 'helpers' | 'expired' | 'upcoming' | 'review' | 'problem';
   label: string;
   title: string;
 }
 
 /** The badges a rule row shows. A rule is at most one of Expired, Not yet started and Review. */
-export function ruleFlags(r: Pick<RuleRow, 'when'>, today: string): RuleFlag[] {
+export function ruleFlags(r: Pick<RuleRow, 'when' | 'helpers'>, today: string): RuleFlag[] {
   const out: RuleFlag[] = [];
+  if (r.helpers) out.push({ kind: 'helpers', label: 'Helpers too', title: 'The helpers a chat starts follow it as well' });
   const d = ruleDates(r.when, today);
   if (d.expired) out.push({ kind: 'expired', label: 'Expired', title: `ended on ${dateLabel(r.when?.until, today)}` });
   else if (d.notYet) out.push({ kind: 'upcoming', label: 'Not yet started', title: `starts on ${dateLabel(r.when?.from, today)}` });

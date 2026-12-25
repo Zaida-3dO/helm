@@ -14,6 +14,7 @@ import { DEFAULT_EFFORT, isEffort, type Json, type Launch, type UiResponse } fro
 import { isAlive, treeKill } from "../../process/kill.ts";
 import { appendText, buildClaudeArgs, modelTakesEffort } from "./args.ts";
 import { buildClaudeEnv, contextRefusalNote, localExtraBody, localThinkingTokens } from "./env.ts";
+import { HELPER_RULES_HOOK_ID, helperRulesHook, helperRulesReply } from "./helperrules.ts";
 import { Interactions } from "./interactions.ts";
 import { BUDGET_HOOK_ID, SubagentBudget, subagentRule } from "./limits.ts";
 import { isLongCommandLevel, LongCommandPolicy, PROMPT_RULE, SHELL_TOOLS_MATCHER } from "./longcmd.ts";
@@ -411,6 +412,7 @@ export class ClaudeDriver implements Driver {
     if (preToolUse.length > 0) hooks.PreToolUse = preToolUse;
     // The turn-end check: a chat that owes its project's startup.
     if (this.stopChannel) hooks.Stop = [stopHook()];
+    if (this.launch.claude?.helperRules) hooks.SubagentStart = [helperRulesHook()];
     if (Object.keys(hooks).length > 0) initRequest.hooks = hooks;
     const init = await this.control(initRequest, this.limits.controlTimeoutMs);
     markLaunch("initialized");
@@ -903,6 +905,7 @@ export class ClaudeDriver implements Driver {
       const reason = this.subagentModel.decide(obj(input.tool_input));
       return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});
     }
+    if (req.callback_id === HELPER_RULES_HOOK_ID) return this.controlReply(requestId, helperRulesReply(this.launch.claude?.helperRules));
     if (req.callback_id === IMAGE_READ_HOOK_ID) {
       const reason = imageReadRefusal(obj(input.tool_input));
       return this.controlReply(requestId, reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } } : {});

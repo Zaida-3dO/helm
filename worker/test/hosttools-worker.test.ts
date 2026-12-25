@@ -331,8 +331,8 @@ test("sub-agent limits register one hook and add a rule to the chat's instructio
   }
 });
 
-test("rule notes ride matching tool calls only when the launch asks: note, stop once, no answer passes, and a compaction opens a fresh epoch", async () => {
-  const s = startWithFixture("rule-notes", { claude: { ruleMatcher: "Bash|Read" }, limits: { ruleNoteTimeoutMs: 300 } });
+test("rule notes ride matching tool calls only when the launch asks: note, stop once, no answer passes, a compaction opens a fresh epoch, and a starting sub-agent gets the helper rules", async () => {
+  const s = startWithFixture("rule-notes", { claude: { ruleMatcher: "Bash|Read", helperRules: "### Kill by PID\nNever by name." }, limits: { ruleNoteTimeoutMs: 300 } });
   try {
     await s.host.ready();
     const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
@@ -371,8 +371,9 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
       .map((r) => (((r.response as Json).response as Json).hookSpecificOutput as Json | undefined) ?? {});
     assert.deepEqual(
       replies.map((h) => h.permissionDecision ?? (h.additionalContext ? "note" : "allow")),
-      ["note", "deny", "allow", "note"],
+      ["note", "deny", "allow", "note", "note"],
     );
+    assert.deepEqual(replies[3], { hookEventName: "SubagentStart", additionalContext: "### Kill by PID\nNever by name." });
     assert.equal(replies[1].permissionDecisionReason, "Refused by the rule \"Kill by PID\": name the process id.");
   } finally {
     await s.done();
@@ -384,7 +385,7 @@ test("with no matcher in the launch the worker registers no rule hook and never 
   try {
     await s.host.ready();
     const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
-    assert.ok(!JSON.stringify(init.hooks ?? {}).includes("helm-rule-notes"), "no matcher: no hook");
+    assert.ok(!/helm-(rule-notes|helper-rules)/.test(JSON.stringify(init.hooks ?? {})), "nothing in the launch: no hook");
     await prompt(s.host, "start");
     await s.host.waitForType("agent_settled", 8000, 0);
     await prompt(s.host, "more");
