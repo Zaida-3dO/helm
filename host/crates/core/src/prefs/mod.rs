@@ -98,9 +98,9 @@ pub const ROLLOVER_TOKENS: PrefKey = PrefKey::classified("rolloverTokens");
 /// How many of our chats one local model server may carry at once (0 to 12, default 3;
 /// 0 switches the cap off). A new local chat waits at its start while the cap is carried.
 pub const LOCAL_CHAT_CAP: PrefKey = PrefKey::classified("localChatCap");
-/// The percent of the Claude plan windows at which a new Claude chat waits for the window to
-/// reset (0 to 100, default 95; 0 switches it off). The default lives in `helm-chats`.
-pub const CLAUDE_HOLD_PCT: PrefKey = PrefKey::classified("claudeHoldPct");
+/// The share of the Claude week that work a person started may use (50 to 100, default 90; see
+/// [`crate::plan_limits`]).
+pub const CLAUDE_WEEK_PCT: PrefKey = PrefKey::classified("claudeWeekPct");
 /// Transcript element toggles: `{tokens, turnTime, fileChanges, timeline}` each
 /// `shown` or `hidden`; strict on write, a missing key reads as shown.
 pub const CHAT_ELEMENTS: PrefKey = PrefKey::classified("chatElements");
@@ -423,7 +423,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             ),
         },
         "localChatCap" => int_in(0, 12, "must be 0 to 12"),
-        "claudeHoldPct" => int_in(0, 100, "must be 0 to 100 (0 switches it off)"),
+        "claudeWeekPct" => int_in(50, 100, "must be 50 to 100"),
         "autocomplete" => match value.as_object() {
             Some(m) if m.len() == 1 && m.get("enabled").is_some_and(Value::is_boolean) => Ok(()),
             _ => Err(PrefError::Invalid {

@@ -85,6 +85,11 @@ pub enum ChatState {
         #[ts(optional)]
         #[ts(type = "number")]
         until: Option<i64>,
+        /// For a Claude hold, which rule holds it: `full`, `weekShare` or `pace`
+        /// ([`helm_core::plan_limits::Why`]).
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional)]
+        why: Option<String>,
     },
     /// The model is answering: `since` is the last output, Unix ms.
     Generating {
@@ -269,6 +274,14 @@ pub struct QueueEntry {
     pub class: String,
     /// The local model server it waits on; nothing else has one.
     pub server_id: Option<String>,
+    /// For a wait on Claude's allowance: which rule holds it (`full`, `weekShare` or `pace`) and
+    /// when the wait ends, Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub until: Option<i64>,
     /// When the wait began, Unix ms.
     #[ts(type = "number")]
     pub since: i64,
@@ -337,7 +350,7 @@ pub struct QueueSummary {
 pub struct QueueActionArgs {
     pub chat_id: String,
     /// `top`, `up`, `down`, `move`, `hold`, `release`, `cancel`, `pause`, `stop`,
-    /// `start_anyway` or `resend`. `pause` tells a working chat to halt at its next boundary (and
+    /// `start_anyway`, `more_week` or `resend`. `pause` tells a working chat to halt at its next boundary (and
     /// parks a waiting one); `stop` takes down a working chat's worker at once (and ends a
     /// waiting one's wait). Both stamp the acting profile on the target's transcript. `resend`
     /// hands over again what a chat holds that nothing is moving: a message left "Pending" with
@@ -347,6 +360,11 @@ pub struct QueueActionArgs {
     #[serde(default)]
     #[ts(optional)]
     pub before_chat_id: Option<String>,
+    /// For `more_week`: the percent of the Claude week the chat's whole piece of work may use
+    /// ([`crate::queue::MORE_WEEK_PCT`] when not given).
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub week_pct: Option<u64>,
 }
 
 /// One entry of the build queue: a feature to run, in the order the queue keeps them

@@ -148,9 +148,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // this device.
     ("selectedDevice", Internal),
     // Tuning that a chat changes itself.
-    // The percent of the Claude plan windows at which a new Claude chat waits for the reset
-    // (0 switches it off). The default lives in `helm-chats` with the queue.
-    ("claudeHoldPct", DIRECT),
+    // The share of the Claude week that work a person started may use.
+    ("claudeWeekPct", DIRECT),
     ("globalHotkey", DIRECT),
     ("terminalShell", DIRECT),
     ("backgroundModel", DIRECT),

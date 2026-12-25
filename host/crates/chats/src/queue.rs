@@ -6,9 +6,9 @@
 //!
 //! - **A manual hold** — the user (or a queue tool) parked this chat; it waits until released,
 //!   whatever the other answers say.
-//! - **Capacity** — a Claude chat whose plan windows read full waits for the window to reset
-//!   (which lifts the hold by itself, because an expired window stops counting), and any chat
-//!   waits while the whole app already runs as many working chats as it may run at once. An
+//! - **Capacity** — a Claude chat waits while the rules on the plan's limits say so
+//!   ([`helm_core::plan_limits`]): always until a known time, which lifts the hold by itself. Any
+//!   chat waits while the whole app already runs as many working chats as it may run at once. An
 //!   interactive start is never held here; with Claude's windows full it is answered where it
 //!   stands (a plain sentence, nothing started).
 //! - **The local server's cap** — at most `localChatCap` of our chats work on one local model
@@ -148,7 +148,8 @@ fn goes_first(w: &Waiter, mine: &Mine) -> bool {
 ///   itself says it is carrying, floored by this instance's chats open on it.
 /// - `cap`: how many chats that place may carry (`0` would hold everything — the caller passes
 ///   `usize::MAX` when the cap is off).
-/// - `claude_full`: the plan windows read at or over the hold threshold.
+/// - `claude_waits`: the rules on Claude's plan limits say this turn has to wait
+///   ([`helm_core::plan_limits`]).
 /// - `at_limit`: the app already runs its most working chats.
 /// - `manual`: this chat is parked by hand.
 ///
@@ -161,7 +162,7 @@ pub fn decide(
     waiters: &[Waiter],
     working: usize,
     cap: usize,
-    claude_full: bool,
+    claude_waits: bool,
     at_limit: bool,
     manual: bool,
 ) -> Verdict {
@@ -174,13 +175,13 @@ pub fn decide(
     }
     let older = ahead(mine, waiters);
     if mine.class == QueueClass::Interactive {
-        return if claude_full {
+        return if claude_waits {
             Verdict::Refuse
         } else {
             Verdict::Go
         };
     }
-    if claude_full {
+    if claude_waits {
         return Verdict::Hold(CLAUDE_CAPACITY, older);
     }
     if at_limit {
@@ -496,6 +497,7 @@ use crate::types::{QueueActive, QueueEntry, QueueServer, QueueSummary};
 /// waiting ones, each openable and haltable); what every local server carries; and what the
 /// Claude windows say.
 pub fn summary(db: &Database, rt: &crate::runtime::ChatRuntime) -> QueueSummary {
+    let waits = rt.hold_waits();
     let entries = db
         .snapshot(|tx| {
             let mut st = tx.prepare(
@@ -506,8 +508,12 @@ pub fn summary(db: &Database, rt: &crate::runtime::ChatRuntime) -> QueueSummary 
                  ORDER BY h.top DESC, h.seq",
             )?;
             let rows = st.query_map([], |r| {
+                let chat_id: String = r.get(0)?;
+                let wait = waits.get(&chat_id);
                 Ok(QueueEntry {
-                    chat_id: r.get(0)?,
+                    why: wait.map(|w| w.why.as_str().to_owned()),
+                    until: wait.map(|w| w.until),
+                    chat_id,
                     title: r.get(1)?,
                     reason: r.get(2)?,
                     class: r.get(3)?,
@@ -564,20 +570,18 @@ pub fn summary(db: &Database, rt: &crate::runtime::ChatRuntime) -> QueueSummary 
         })
         .collect();
     let now = helm_core::now_ms();
-    let capacity = helm_core::usage_windows::capacity(db, now);
+    let shut = helm_core::plan_limits::claude_shut(db, now);
     let claude_queued = entries
         .iter()
         .filter(|e| e.reason == CLAUDE_CAPACITY || e.reason == AT_LIMIT)
         .count() as i64;
-    let hold = helm_core::usage_windows::hold_pct(db);
-    let claude_full = hold != 0 && capacity.is_some_and(|c| c.full_at(hold));
     QueueSummary {
         entries,
         active,
         servers,
         claude_queued,
-        claude_full,
-        claude_until: capacity.and_then(|c| c.until),
+        claude_full: shut.is_some(),
+        claude_until: shut.map(|w| w.until),
     }
 }
 
@@ -853,6 +857,27 @@ pub fn action(
     Ok(summary(db, rt))
 }
 
+/// The share of the Claude week a person's yes gives a piece of work, unless they name another.
+pub const MORE_WEEK_PCT: u64 = 95;
+
+/// The person lets the piece of work this chat belongs to use `pct` of the Claude week. Whatever
+/// of it waited for that starts at once.
+pub fn more_week(
+    rt: &crate::runtime::ChatRuntime,
+    chat_id: &str,
+    pct: Option<u64>,
+) -> Result<QueueSummary, helm_ipc::ApiError> {
+    let pct = pct.unwrap_or(MORE_WEEK_PCT);
+    if !(50..=100).contains(&pct) {
+        return Err(helm_ipc::ApiError::bad_args("weekPct is 50 to 100."));
+    }
+    rt.db()
+        .write(|tx| crate::starter::allow_week(tx, chat_id, Some(pct)))
+        .map_err(|e| helm_ipc::ApiError::internal(e.to_string()))?;
+    rt.look_again();
+    Ok(summary(rt.db(), rt))
+}
+
 // ------------------------------------------------------------------ halting any chat from the panel
 
 /// Who is acting: the name of the profile this Helm is showing (the home profile while all of
@@ -989,26 +1014,25 @@ pub(crate) fn halt_working(rt: &crate::runtime::ChatRuntime, chat_id: &str, by: 
 
 // ------------------------------------------------------------------ Claude plan capacity
 
-/// What the plan windows say right now, and whether they read used up: the core's one reading,
-/// the same rules the usage governor acts on (an expired window counts as gone — which is what
-/// releases a capacity hold at the reset — and a stale reading answers nothing). `None` is
-/// unknown, treated as not full everywhere.
-pub use helm_core::usage_windows::claude_full;
-
-/// The plain sentence a full window answers an interactive start with. No jargon: it goes to a
-/// person on Telegram or by voice, not to a log.
-pub fn claude_full_line(cap: &helm_core::usage_windows::Capacity, now: i64) -> String {
-    match cap.until {
-        Some(until) if until > now => {
+/// The plain sentence an interactive start is answered with while Claude answers nobody. No
+/// jargon: it goes to a person on Telegram or by voice, not to a log.
+pub fn claude_full_line(shut: Option<helm_core::plan_limits::Wait>, now: i64) -> String {
+    match shut.map(|w| w.until).filter(|until| *until > now) {
+        Some(until) => {
             let minutes = ((until - now) / 60_000).max(1);
+            let when = match minutes {
+                1 => "1 minute".to_owned(),
+                m if m < 120 => format!("{m} minutes"),
+                m if m < 48 * 60 => format!("{} hours", (m + 30) / 60),
+                m => format!("{} days", (m + 12 * 60) / (24 * 60)),
+            };
             format!(
                 "Claude's plan allowance is used up right now, and it should open again in about \
-                 {minutes} minute{} — nothing was started, so please send it again then.",
-                if minutes == 1 { "" } else { "s" }
+                 {when} — nothing was started, so please send it again then."
             )
         }
-        _ => "Claude's plan allowance is used up right now — nothing was started, so please send \
-              it again in a little while."
+        None => "Claude's plan allowance is used up right now — nothing was started, so please \
+                 send it again in a little while."
             .to_owned(),
     }
 }
@@ -1026,7 +1050,7 @@ mod tests {
 
     #[test]
     fn the_gate_is_one_table_of_answers() {
-        // (mine, waiters, working, cap, claude_full, at_limit, manual, expected)
+        // (mine, waiters, working, cap, claude_waits, at_limit, manual, expected)
         let normal = m(QueueClass::Normal, false, 5);
         type Case = (Mine, Vec<Waiter>, usize, usize, bool, bool, bool, Verdict);
         let cases: Vec<Case> = vec![

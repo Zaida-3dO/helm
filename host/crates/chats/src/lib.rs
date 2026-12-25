@@ -104,6 +104,7 @@ pub mod send_behavior;
 pub mod session_log;
 pub mod shown_images;
 mod spawning;
+pub mod starter;
 pub mod store;
 pub mod submit;
 pub mod summary;

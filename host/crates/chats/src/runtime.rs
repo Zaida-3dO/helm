@@ -841,6 +841,8 @@ pub(crate) struct Live {
     /// Why this chat's turn start waits (`crate::queue` reason code), while it does. The mirror
     /// of the chat record's `queueReason`.
     pub hold_reason: Option<&'static str>,
+    /// What the plan's rules said, while Claude's allowance is what this start waits for.
+    pub hold_wait: Option<helm_core::plan_limits::Wait>,
     /// The queue pushed this chat's held start to the front of its line.
     pub hold_top: bool,
 }
@@ -1136,6 +1138,17 @@ impl ChatRuntime {
             }
         }
         per.into_values().collect()
+    }
+
+    /// What the rules on Claude's plan limits answered each chat that waits for its allowance.
+    pub(crate) fn hold_waits(&self) -> HashMap<String, helm_core::plan_limits::Wait> {
+        self.sh
+            .actors
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, h)| Some((id.clone(), h.live.lock().unwrap().hold_wait?)))
+            .collect()
     }
 
     /// The chats with a turn open right now: each with the server its turn runs on (nothing

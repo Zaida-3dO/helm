@@ -559,6 +559,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         held_at_start: None,
         hold_class: None,
         hold_reason: None,
+        hold_wait: None,
         hold_top: false,
     }));
     let actor = Actor {

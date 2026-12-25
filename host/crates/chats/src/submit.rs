@@ -125,6 +125,7 @@ pub(crate) fn insert_submission(
         "INSERT INTO submission_meta(submission_id, origin, priority, kind) VALUES (?1, ?2, ?3, ?4)",
         params![id, origin.as_str(), priority, kind.map(MessageKind::as_str)],
     )?;
+    crate::starter::wrote(tx, chat_id, origin)?;
     // The user writing in the chat (here or on another of their devices) answers anything its
     // agent flagged for them.
     if matches!(

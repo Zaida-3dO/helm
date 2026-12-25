@@ -2102,6 +2102,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     // The chat that makes a chat is the only one besides the user that may mute or unmute it.
     db.write(|tx| {
         crate::mute::set_created_by(tx, &id, &ctx.caller_chat_id)?;
+        crate::starter::inherit(tx, &ctx.caller_chat_id, &id)?;
         // The new chat belongs to the caller's profile, not to whichever the sidebar shows.
         tx.execute(
             "UPDATE chats SET profile_id =

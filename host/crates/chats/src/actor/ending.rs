@@ -268,8 +268,8 @@ impl Actor {
         if self.launched_local.is_some() {
             return error;
         }
-        let cap = helm_core::usage_windows::capacity(&self.sh.db, now());
-        crate::outage::plan_limit_error(&chrono::Local, &error, cap).unwrap_or(error)
+        let shut = helm_core::plan_limits::claude_shut(&self.sh.db, now());
+        crate::outage::plan_limit_error(&chrono::Local, &error, shut).unwrap_or(error)
     }
 
     /// The turn is over (`agent_settled`, or a forced end).

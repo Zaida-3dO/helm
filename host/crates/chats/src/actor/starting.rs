@@ -245,13 +245,20 @@ impl Actor {
     /// when another app or person is using it. The cap is deliberately soft at the margin: a chat that has passed
     /// this check but has not opened its turn yet counts as neither working nor waiting, so
     /// briefly one chat more than the cap can be preparing; it settles as soon as the turn
-    /// opens. A chat on Claude instead asks the plan windows (`claudeHoldPct`) and the app's
+    /// opens. A chat on Claude instead asks the plan's rules ([`Self::plan_wait`]) and the app's
     /// own working-chat limit. In every case an interactive start is never held, and a
     /// hand-parked chat waits whatever the rest answers.
-    pub(super) fn turn_gate(&self, sid: &str) -> (crate::queue::QueueClass, crate::queue::Verdict) {
+    pub(super) fn turn_gate(
+        &self,
+        sid: &str,
+    ) -> (
+        crate::queue::QueueClass,
+        crate::queue::Verdict,
+        Option<helm_core::plan_limits::Wait>,
+    ) {
         use crate::queue;
         let Some(chat) = self.chat() else {
-            return (queue::QueueClass::Normal, queue::Verdict::Go);
+            return (queue::QueueClass::Normal, queue::Verdict::Go, None);
         };
         let local = local_of(&chat);
         let (class, seq) = self.my_place(sid);
@@ -287,18 +294,50 @@ impl Actor {
             }
             None => (0, self.plan_line(), usize::MAX),
         };
-        // The plan windows answer only for chats that run on Claude; local chats cost the plan
-        // nothing. A Start anyway lets exactly its own chat's one start through while they read
-        // full (the Go path spends it); it never reaches an interactive start, which the
-        // windows answer in words instead of queueing.
-        let claude_full = local.is_none()
-            && !(self.start_anyway && class != queue::QueueClass::Interactive)
-            && helm_core::usage_windows::claude_full(&self.sh.db, now()).is_some();
+        // The plan's rules answer only for chats that run on Claude; local chats cost the plan
+        // nothing. A Start anyway lets exactly its own chat's one start through while they say
+        // wait (the Go path spends it); it never reaches an interactive start, which is answered
+        // in words instead of queueing.
+        let wait = if local.is_some()
+            || (self.start_anyway && class != queue::QueueClass::Interactive)
+        {
+            None
+        } else {
+            self.plan_wait(chat.model.as_deref(), Some(sid))
+        };
         let at_limit = self.working_chats() >= self.sh.cfg.limits.max_active;
         (
             class,
-            queue::decide(&mine, &waiters, working, cap, claude_full, at_limit, manual),
+            queue::decide(
+                &mine,
+                &waiters,
+                working,
+                cap,
+                wait.is_some(),
+                at_limit,
+                manual,
+            ),
+            wait,
         )
+    }
+
+    /// What Claude's plan limits say about a turn of this chat opened by the saved send `sid`.
+    fn plan_wait(
+        &self,
+        model: Option<&str>,
+        sid: Option<&str>,
+    ) -> Option<helm_core::plan_limits::Wait> {
+        let origin = sid.and_then(|s| self.submission(s)).map(|s| s.origin);
+        self.sh
+            .db
+            .snapshot(|tx| {
+                let who = crate::starter::who(tx, &self.chat_id, origin)?;
+                Ok::<_, rusqlite::Error>(
+                    helm_core::plan_limits::read_in(tx, now())?.may_start(who, model, now()),
+                )
+            })
+            .ok()
+            .flatten()
     }
 
     /// Park this turn start at the chat's start: the send stays saved, the chat shows as
@@ -342,6 +381,9 @@ impl Actor {
     pub(super) fn set_queue_reason(&self, on: Option<&'static str>) {
         {
             let mut live = self.live.lock().unwrap();
+            if on != Some(crate::queue::CLAUDE_CAPACITY) {
+                live.hold_wait = None;
+            }
             if live.hold_reason == on {
                 return;
             }
@@ -361,12 +403,7 @@ impl Actor {
     /// The plain sentence a full plan window answers an interactive start with, in the
     /// transcript and (through the relay's own reply line) back to the speaker or Telegram.
     pub(super) fn claude_full_notice(&self) -> String {
-        match crate::queue::claude_full(&self.sh.db, now()) {
-            Some(cap) => crate::queue::claude_full_line(&cap, now()),
-            None => "Claude's plan allowance is used up right now — nothing was started, so \
-                     please send it again in a little while."
-                .to_owned(),
-        }
+        crate::queue::claude_full_line(helm_core::plan_limits::claude_shut(&self.sh.db, now()), now())
     }
 
     /// Note that this chat's turn is held at its start (keeping its place if it already was) or
@@ -396,7 +433,7 @@ impl Actor {
         // The queue first: nothing refuses a start — what cannot open now waits at the chat's
         // start, and an interactive start with Claude's windows full is answered in words
         // instead of started. A Claude chat's turn opens straight after this answer.
-        let (class, verdict) = self.turn_gate(sid);
+        let (class, verdict, wait) = self.turn_gate(sid);
         let server = local.as_ref().map(|(s, _)| s.as_str());
         match verdict {
             crate::queue::Verdict::Go => {
@@ -427,6 +464,8 @@ impl Actor {
             crate::queue::Verdict::Hold(reason, a) => {
                 let ahead = (reason != crate::queue::MANUAL).then_some(a);
                 self.arm_hold(sid, class, reason, server, ahead);
+                self.live.lock().unwrap().hold_wait =
+                    wait.filter(|_| reason == crate::queue::CLAUDE_CAPACITY);
                 return true;
             }
         }

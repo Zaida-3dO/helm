@@ -189,7 +189,8 @@ fn queue_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 
 /// `queue_action`: one move on one waiting start — `top`, `up`, `down`, `move`, `hold`,
 /// `release`, `cancel`, `start_anyway` (let a Claude-held start through the plan windows
-/// once) or `resend` (hand over again what a chat holds that nothing is moving) — answering
+/// once), `more_week` (the person lets the chat's piece of work use more of the Claude week) or
+/// `resend` (hand over again what a chat holds that nothing is moving) — answering
 /// with the fresh summary. `move` takes a `beforeChatId` (or none, for the
 /// end of the line). `cancel` gives a waiting send back to its owner (typed text to the draft,
 /// as a refusal would); nothing is ever deleted. `pause` and `stop` work on any chat this host
@@ -199,6 +200,9 @@ fn queue_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn queue_action(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: QueueActionArgs = parse_args(args)?;
     let rt = runtime(ctx)?;
+    if a.action == "more_week" {
+        return to_value(&crate::queue::more_week(&rt, &a.chat_id, a.week_pct)?);
+    }
     to_value(&crate::queue::action(
         &rt,
         &a.chat_id,

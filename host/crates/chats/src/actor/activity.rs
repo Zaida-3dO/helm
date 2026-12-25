@@ -91,17 +91,15 @@ impl Actor {
             let live = self.live.lock().unwrap();
             let reason = live.hold_reason;
             if reason.is_some() || live.local_ahead.is_some() {
-                // A Claude hold carries the gating window's own words: how full it reads and
-                // when it reopens. The reading is the gate's (`capacity`); unknown answers
-                // nothing, exactly as in the gate.
-                let cap = (reason == Some(crate::queue::CLAUDE_CAPACITY))
-                    .then(|| helm_core::usage_windows::capacity(&self.sh.db, now()))
-                    .flatten();
+                // A Claude hold says which rule holds it, how full the window reads and when
+                // the wait ends.
+                let wait = live.hold_wait;
                 return Some(ChatState::Queued {
                     ahead: live.local_ahead.filter(|a| *a >= 0),
                     reason: reason.map(str::to_owned),
-                    pct: cap.map(|c| c.pct),
-                    until: cap.and_then(|c| c.until),
+                    pct: wait.and_then(|w| w.pct),
+                    until: wait.map(|w| w.until),
+                    why: wait.map(|w| w.why.as_str().to_owned()),
                 });
             }
         }

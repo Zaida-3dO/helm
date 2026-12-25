@@ -61,6 +61,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-triage-priority", crate::triage::init)
         .initializer("chats-created-by", crate::mute::init)
         .initializer("chats-late-columns", late_columns)
+        .initializer("chats-started-by", crate::starter::init)
         .initializer("chats-activity-state", activity_state)
         .initializer("chats-dispatch-holds", dispatch_holds)
         .initializer("chats-rollover-stack", rollover_stack)

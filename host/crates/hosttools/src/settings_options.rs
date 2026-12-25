@@ -507,14 +507,14 @@ fn table() -> Vec<Entry> {
             about: "How many chats one local model server carries at once before new ones wait their turn. 0 switches the limit off.",
         },
         Entry {
-            key: "claudeHoldPct",
+            key: "claudeWeekPct",
             kind: Kind::Int {
-                min: 0,
+                min: 50,
                 max: 100,
                 step: 1,
             },
-            default: || json!(95),
-            about: "Percent used at which new Claude turns wait for the plan window to reopen. 0 switches the hold off.",
+            default: || json!(helm_core::plan_limits::DEFAULT_WEEK_PCT),
+            about: "Percent of the Claude week that work a person started may use; the rest is left for messages they type. One chat's work can be given more in the queue.",
         },
         Entry {
             key: "scrollOnSend",
