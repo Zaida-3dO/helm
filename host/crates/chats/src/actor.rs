@@ -121,8 +121,7 @@ pub(crate) enum Cmd {
     },
     /// Apply the staged edit once the worker has closed, then send its submission.
     ApplyEdit,
-    /// The send behaviour changed: a different long-command setting relaunches
-    /// the worker, at once when idle and at the next idle point when busy.
+    /// The send behaviour changed.
     SendBehavior(SendBehavior),
     /// Re-read the model catalogue from the live worker's `get_state`; answers whether it did.
     RefreshCatalogue {
@@ -398,8 +397,6 @@ struct Actor {
     /// handed over once it has exited (an edit's new turn takes them), or left saved for the
     /// next start when the app is quitting.
     held_for_exit: Vec<String>,
-    /// The long-command setting the running worker was launched with.
-    launched_long: Option<LongCommands>,
     /// Whether Helm's web search was offered to the running worker's launch: the tool list is
     /// fixed when a worker starts, so when the user enters or forgets the search key or flips
     /// "Offer in Claude chats", this no longer matches and the worker is restarted (a changed
@@ -612,7 +609,6 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         activity_written: None,
         edit_waiting: false,
         held_for_exit: Vec::new(),
-        launched_long: None,
         launched_web_tools: None,
         launched_window: None,
         relaunch_on_idle: false,
@@ -1278,15 +1274,6 @@ impl Actor {
                 };
                 if changed {
                     self.emit_thread();
-                }
-                if self.link.is_some() && self.launched_long.is_some_and(|l| l != sb.long_commands)
-                {
-                    // Running background agents live in the worker too: wait for them.
-                    if self.status().is_busy() || self.agents_running() {
-                        self.relaunch_on_idle = true;
-                    } else {
-                        self.relaunch_worker();
-                    }
                 }
             }
             Cmd::WorkerLine(line) => {

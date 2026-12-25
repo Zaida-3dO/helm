@@ -17,7 +17,7 @@ use crate::types::*;
 use helm_core::db::Database;
 use helm_ipc::{ApiError, EventSink};
 use helm_workers::contrib::{self, LaunchContributors, LaunchCtx};
-use helm_workers::launch::{claude_launch, test_claude, ClaudeRuntime, Launch, LaunchSendBehavior};
+use helm_workers::launch::{claude_launch, test_claude, ClaudeRuntime, Launch};
 use helm_workers::node::{resolve_node, NodeLookup};
 use helm_workers::{stage, SpawnSpec, WorkerOutput, MAX_RECORD_BYTES};
 use serde_json::Value;
@@ -167,7 +167,6 @@ pub struct SpawnRequest {
     /// The chat's own fast-mode pick; `None` follows the runtime file's fast mode. The launch
     /// resolves the two ([`effective_fast_mode`]) and the worker passes the result to the CLI.
     pub fast_mode: Option<bool>,
-    pub send_behavior: SendBehavior,
     /// Host tools for this launch; `None` when the host-tool seam is not attached (tests).
     pub host: Option<HostLaunch>,
     /// The chat runs on a local model server: what to start it with.
@@ -563,13 +562,6 @@ impl Spawner for ProcessSpawner {
             harness: "claude",
             cwd: req.cwd.clone(),
             claude,
-            send_behavior: LaunchSendBehavior {
-                long_commands: serde_json::to_value(req.send_behavior.long_commands)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_else(|| "off".into()),
-                opt_in: send_behavior::opt_in(&req.send_behavior),
-            },
             limits: None,
             host_tools,
             chat_tools_directory,
@@ -1165,9 +1157,8 @@ impl ChatRuntime {
         out
     }
 
-    /// Hand every chat the stored send behaviour. An actor whose worker was
-    /// launched with another long-command setting relaunches it (idle now, busy at the next idle
-    /// point). The maintenance tick calls this, so a change applies within one tick.
+    /// Hand every chat the stored send behaviour. The maintenance tick calls this, so a change
+    /// applies within one tick.
     pub fn apply_send_behavior(&self) {
         let sb = self
             .sh

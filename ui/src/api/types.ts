@@ -61,5 +61,4 @@ export const HOME_SEND_BEHAVIOR: SendBehavior = {
   showChoices: true,
   waitLimitSeconds: 30,
   toolStop: true,
-  longCommands: 'redirect',
 };

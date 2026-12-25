@@ -1,0 +1,27 @@
+{
+  "description": "A kill by name asks the PreToolUse hook. Then a sub-agent its parent waits for runs a command that is moved to the background and ends its turn: the SubagentStop hook may hold it until the command ends and send it back to work with the outcome; when it does not, the result is lost.",
+  "steps": [
+    {"await": {"type": "user"}, "as": "p"},
+    {"init": {"tools": []}},
+    {"tool": {"id": "k1", "name": "Bash", "input": {"command": "taskkill /F /IM node.exe"}}},
+    {"hook": {"toolUseId": "k1", "input": {"command": "taskkill /F /IM node.exe"}}, "as": "kill"},
+    {"if": {"saved": "kill", "match": {"response": {"response": {"hookSpecificOutput": {"permissionDecision": "deny"}}}}}, "then": [{"toolResult": {"id": "k1", "text": "PreToolUse:Bash hook error: {{kill.response.response.hookSpecificOutput.permissionDecisionReason}}", "isError": true}}], "else": [{"toolResult": {"id": "k1", "text": "no hook refused this"}}]},
+    {"tool": {"id": "a1", "name": "Agent", "input": {"description": "run the tests", "prompt": "run the tests and report", "run_in_background": false}}},
+    {"taskStarted": {"taskId": "helper_1", "toolUseId": "a1", "type": "local_agent", "prompt": "run the tests and report"}},
+    {"tool": {"id": "s1", "name": "Bash", "input": {"command": "npm test"}, "parent": "a1"}},
+    {"hook": {"toolUseId": "s1", "input": {"command": "npm test"}, "agent": "helper_1"}, "as": "before"},
+    {"taskStarted": {"taskId": "bg_1", "toolUseId": "s1", "background": true, "description": "npm test"}},
+    {"backgroundTasks": [{"taskId": "bg_1", "description": "npm test"}]},
+    {"toolResult": {"id": "s1", "text": "Command did not complete within its 10s timeout and was moved to the background with ID: bg_1.", "parent": "a1"}},
+    {"hook": {"event": "PostToolUse", "toolUseId": "s1", "input": {"command": "npm test"}, "agent": "helper_1", "response": {"backgroundTaskId": "bg_1", "timedOutAfterMs": 10000, "backgroundEndsWithFinalResponse": true}}, "as": "after"},
+    {"text": "I will wait for the tests.", "parent": "a1"},
+    {"hook": {"event": "SubagentStop", "agent": "helper_1"}, "wait": false, "as": "stop"},
+    {"sleep": 200},
+    {"taskNotification": {"taskId": "bg_1", "toolUseId": "s1", "status": "completed", "summary": "Background command \"npm test\" completed (exit code 0)"}},
+    {"backgroundTasks": []},
+    {"if": {"saved": "stop", "match": {"none": true}}, "then": [], "else": [{"await": {"type": "control_response", "response": {"request_id": "{{stop.request_id}}"}}, "as": "held"}]},
+    {"if": {"saved": "held", "match": {"response": {"response": {"decision": "block"}}}}, "then": [{"text": "All tests pass.", "parent": "a1"}, {"hook": {"event": "SubagentStop", "agent": "helper_1"}, "as": "again"}, {"toolResult": {"id": "a1", "text": "The helper reports: all tests pass."}}], "else": [{"toolResult": {"id": "a1", "text": "The helper reports: I will wait for the tests."}}]},
+    {"text": "Done."},
+    {"result": "done"}
+  ]
+}

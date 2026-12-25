@@ -602,32 +602,6 @@ async fn running_agents_keep_their_worker_from_the_idle_cap_and_show_at_quit() {
     assert!(h.rt.running_titles().is_empty());
 }
 
-/// A send-behaviour relaunch waits for running agents, then happens.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_relaunch_waits_for_running_agents() {
-    let mut h = harness();
-    let mut w = running(&mut h).await;
-    let chat = the_chat(&h);
-    launch_agent(&w, "sa_1").await;
-    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
-        .await;
-    h.until("chat idle", |h| h.status(&chat) == "idle").await;
-    let sb = crate::types::SendBehavior {
-        long_commands: crate::types::LongCommands::Off,
-        ..crate::send_behavior::HOME_DEFAULTS
-    };
-    assert_ne!(sb, crate::send_behavior::HOME_DEFAULTS);
-    let _ = crate::runtime::enqueue(&h.rt.actor(&chat).tx, crate::actor::Cmd::SendBehavior(sb));
-    assert_eq!(
-        w.no_command_for(Duration::from_millis(300)).await,
-        None,
-        "no relaunch while the agent runs"
-    );
-    w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "done", "durationMs": 10}))
-        .await;
-    w.expect("shutdown").await;
-}
-
 /// A turn's opening writes (status, run, user row, 'dispatching', fork carry) are one transaction:
 /// between the send and the prompt line reaching a warm worker the actor makes exactly one.
 /// (The count is the actor's own `dispatch`, so unrelated timers cannot disturb it.)

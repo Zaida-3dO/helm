@@ -13,7 +13,7 @@ import type { SendShortcut } from '../../composer/keymap.ts';
 import { ROLL_OVER_TOKENS } from '../../transcript/rowMeta.ts';
 import { registerSettingsPane } from '../registry.ts';
 import { ELEMENTS, isShown, parseChatElements, type ChatElements } from './elements.ts';
-import { LONG_COMMANDS, parseSendBehavior, SEND_MODES, sendBehaviorDiff, WAIT_LIMITS, waitLimitLabel, type LongCommands, type SendMode } from './sendBehavior.ts';
+import { parseSendBehavior, SEND_MODES, sendBehaviorDiff, WAIT_LIMITS, waitLimitLabel, type SendMode } from './sendBehavior.ts';
 import { parseNameList } from '../applied.ts';
 
 function ChatPane() {
@@ -245,16 +245,6 @@ function ChatPane() {
           value={String(sb.waitLimitSeconds)}
           options={WAIT_LIMITS.map((s) => ({ value: String(s), title: waitLimitLabel(s) }))}
           onChange={(v) => setSendBehavior({ waitLimitSeconds: v === 'null' ? null : Number(v) })}
-        />
-      </SettingRow>
-      <SettingRow title="Long commands" description="What happens when Claude starts a build, a test run, a server or a long sleep in the foreground." testId="setting-long-commands">
-        <Picker<LongCommands>
-          settings
-          label="Long commands"
-          testId="settings-long-commands"
-          value={sb.longCommands}
-          options={LONG_COMMANDS.map((m) => ({ value: m, title: { off: 'Allow them', warn: 'Remind Claude', redirect: 'Send to the background (default)' }[m] }))}
-          onChange={(longCommands) => setSendBehavior({ longCommands })}
         />
       </SettingRow>
       <SettingRow title="Stop one tool" description="Show a Stop button on a running tool, to end it without ending the whole turn." testId="setting-tool-stop">

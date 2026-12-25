@@ -61,7 +61,6 @@ export type { LiveTool } from './LiveTool.ts';
 export type { LocalLoading } from './LocalLoading.ts';
 export type { LocalModelInfo } from './LocalModelInfo.ts';
 export type { LocalServerKind } from './LocalServerKind.ts';
-export type { LongCommands } from './LongCommands.ts';
 export type { MessageDetails } from './MessageDetails.ts';
 export type { MessageEditOpenArgs } from './MessageEditOpenArgs.ts';
 export type { MessageEditOpenResult } from './MessageEditOpenResult.ts';

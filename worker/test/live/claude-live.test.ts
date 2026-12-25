@@ -1,6 +1,6 @@
 // Opt-in smoke test against the real claude executable. Skipped unless HELM_LIVE_CLAUDE=1.
 // The first test spends a little of the signed-in plan's usage (a haiku step and a sonnet step),
-// so run it once per change, never in a loop. The second spends nothing: the real binary talks to
+// so run it once per change, never in a loop. The others spend nothing: the real binary talks to
 // the fake local model server, with a scratch config folder and every outside connection refused.
 // Neutral temp working folder; user settings (and so the user's hooks) are not loaded; CLAUDECODE
 // and credential variables are stripped by the worker.
@@ -32,6 +32,24 @@ function startReal(claude: Record<string, unknown>, env: Record<string, string |
       fs.rmSync(cwd, { recursive: true, force: true });
     },
   };
+}
+
+const KEY = "fake-test-key";
+
+/** An environment for a real CLI that reaches the fake server only: every other connection is refused. */
+async function offline() {
+  const sink = net.createServer((s) => s.destroy());
+  await new Promise<void>((r) => sink.listen(0, "127.0.0.1", () => r()));
+  const proxy = `http://127.0.0.1:${(sink.address() as net.AddressInfo).port}`;
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "helm-live-cfg-"));
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const k of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|HELM_)/i.test(k)) delete env[k];
+  Object.assign(env, { CLAUDE_CONFIG_DIR: scratch, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+  const close = () => {
+    sink.close();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  };
+  return { env, scratch, close };
 }
 
 const assistants = (host: FakeHost) =>
@@ -74,11 +92,6 @@ test("live: a haiku turn end to end, moved to sonnet while its tool call runs", 
 });
 
 test("live: model and effort changes made during a tool call reach the real CLI's next request (nothing spent)", { skip: !live, timeout: 240_000 }, async () => {
-  // Every connection that does not go to the fake server is refused, so nothing leaves the machine.
-  const sink = net.createServer((s) => s.destroy());
-  await new Promise<void>((r) => sink.listen(0, "127.0.0.1", () => r()));
-  const proxy = `http://127.0.0.1:${(sink.address() as net.AddressInfo).port}`;
-  const KEY = "fake-test-key";
   const models = ["claude-haiku-4-5", "claude-opus-4-5", "fake-flash"].map((name) => ({ name, loaded: true }));
   // The turn's first request runs one slow command; the request carrying its result answers.
   const fake = await startFakeLocalModel({
@@ -92,10 +105,7 @@ test("live: model and effort changes made during a tool call reach the real CLI'
       return tools.includes("Bash") ? { toolUse: { name: "Bash", input: { command: "sleep 6", description: "Wait six seconds" } } } : { text: "ok" };
     },
   });
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "helm-live-cfg-"));
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const k of Object.keys(env)) if (/^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|HELM_)/i.test(k)) delete env[k];
-  Object.assign(env, { CLAUDE_CONFIG_DIR: scratch, HTTPS_PROXY: proxy, HTTP_PROXY: proxy, NO_PROXY: "127.0.0.1,localhost", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
+  const { env, close } = await offline();
   /** One turn; `changes` are sent once the command runs. The main requests (the ones offering tools) come back. */
   const turn = async (claude: Json, extra: Record<string, string>, changes: Json[], again = false) => {
     const from = fake.messages().length;
@@ -141,7 +151,45 @@ test("live: model and effort changes made during a tool call reach the real CLI'
     );
   } finally {
     await fake.close();
-    sink.close();
-    fs.rmSync(scratch, { recursive: true, force: true });
+    close();
+  }
+});
+
+test("live: a command over ten seconds is moved to the background, and whoever ran it gets its outcome (nothing spent)", { skip: !live, timeout: 240_000 }, async () => {
+  const say = (body: Json) => JSON.stringify(((body.messages as Json[] | undefined) ?? []).at(-1)?.content ?? "");
+  const step = (body: Json) => ((body.messages as Json[] | undefined) ?? []).filter((m) => m.role === "assistant").length;
+  const isHelper = (body: Json) => JSON.stringify((body.messages as Json[] | undefined)?.[0] ?? "").includes("HELPER JOB");
+  const command = (text: string) => ({ toolUse: { name: "Bash", input: { command: `sleep 14; echo ${text}`, timeout: 600_000, description: "A slow command" } } });
+  // The chat starts a helper it waits for, then runs a slow command itself and ends its turn. Both
+  // ends of a turn on a running command are followed by a step that has the outcome.
+  const fake = await startFakeLocalModel({
+    key: KEY,
+    models: [{ name: "fake-flash", loaded: true }],
+    reply: (body) =>
+      isHelper(body)
+        ? [command("HELPER-OUTPUT"), "I will wait.", "HELPER REPORT"][step(body)] ?? "extra"
+        : [{ toolUse: { name: "Agent", input: { description: "helper", prompt: "HELPER JOB", subagent_type: "general-purpose", run_in_background: false } } }, command("OWN-OUTPUT"), "I will wait too.", "All done."][step(body)] ?? "extra",
+  });
+  const { env, scratch, close } = await offline();
+  // A user's own limits do not bring long waits back.
+  fs.writeFileSync(path.join(scratch, "settings.json"), JSON.stringify({ env: { BASH_DEFAULT_TIMEOUT_MS: "600000", BASH_MAX_TIMEOUT_MS: "600000" } }));
+  const { host, done } = startReal({ skipPermissions: true, settingSources: ["user"], model: "fake-flash", local: { baseUrl: fake.url, model: "fake-flash" } }, { ...env, HELM_LOCAL_MODEL_KEY: KEY });
+  try {
+    assert.equal((await host.ready(60_000)).success, true);
+    assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Go." }, 60_000)).success, true);
+    await host.waitFor(() => assistants(host).some((m) => m.content.some((c) => c.text === "All done.")), 90_000, 0);
+    const asked = fake.messages().map((m) => m.body ?? {}).filter((b) => Array.isArray(b.tools) && b.tools.length > 0);
+    const [helper, own] = [asked.filter(isHelper).map(say), asked.filter((b) => !isHelper(b)).map(say)];
+    for (const moved of [helper[1], own[2]]) assert.match(moved ?? "", /moved to the background[^]*do not start a second copy/);
+    assert.match(helper[1] ?? "", /Helm: to wait for this command, end your turn/);
+    assert.match(helper[2] ?? "", /completed[^]*Carry on with its result/);
+    assert.match(own[1] ?? "", /HELPER REPORT/);
+    assert.match(own[3] ?? "", /completed/);
+    assert.deepEqual([helper.length, own.length], [3, 4]);
+    assert.deepEqual(host.violations, []);
+  } finally {
+    await done();
+    await fake.close();
+    close();
   }
 });
