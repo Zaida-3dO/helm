@@ -1,22 +1,26 @@
 //! The host's own log written to a file, for release builds where stderr is lost
 //! under `windows_subsystem = "windows"`.
 //!
-//! The file rolls like the other diagnostics logs: past [`FILE_CAP`] it is renamed to
-//! `<name>.old.log` (replacing any older one) and a fresh file starts. A log line that
-//! cannot be written is dropped: the logger never takes the app down.
+//! Past [`FILE_CAP`] the file is renamed to `<name>.1.log`, the older ones move up a number, and a
+//! fresh file starts. [`OLD_FILES`] of them are kept, which is some months of an ordinary day's
+//! lines, so a fault noticed late can still be traced. A log line that cannot be written is
+//! dropped: the logger never takes the app down.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The log file is kept under this size; one older file is kept.
+/// Each log file is kept under this size.
 pub const FILE_CAP: u64 = 2 * 1024 * 1024;
+/// How many older files are kept beside the current one.
+pub const OLD_FILES: usize = 12;
 
 /// A size-capped rolling file behind a mutex, usable as an `env_logger` sink.
 pub struct RollingFile {
     path: PathBuf,
     cap: u64,
+    old_files: usize,
     inner: Mutex<Option<Open>>,
 }
 
@@ -30,14 +34,37 @@ impl RollingFile {
         RollingFile {
             path: path.into(),
             cap: FILE_CAP,
+            old_files: OLD_FILES,
             inner: Mutex::new(None),
         }
     }
 
     #[cfg(test)]
-    fn with_cap(mut self, cap: u64) -> Self {
+    fn with_limits(mut self, cap: u64, old_files: usize) -> Self {
         self.cap = cap;
+        self.old_files = old_files;
         self
+    }
+
+    fn old_file(&self, n: usize) -> PathBuf {
+        self.path.with_extension(format!("{n}.log"))
+    }
+
+    /// Move the current file and the older ones up a number; the oldest is dropped.
+    fn roll(&self) -> io::Result<()> {
+        let _ = std::fs::remove_file(self.old_file(self.old_files));
+        for n in (1..self.old_files).rev() {
+            let from = self.old_file(n);
+            if from.exists() {
+                std::fs::rename(from, self.old_file(n + 1))?;
+            }
+        }
+        // The one older file earlier versions kept joins the numbered ones.
+        let earlier = self.path.with_extension("old.log");
+        if self.old_files > 1 && earlier.exists() {
+            std::fs::rename(earlier, self.old_file(2))?;
+        }
+        std::fs::rename(&self.path, self.old_file(1))
     }
 
     /// Open the file for appending, rolling the old one away first when it has passed the cap.
@@ -47,9 +74,7 @@ impl RollingFile {
         }
         let len = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
         let written = if len > self.cap {
-            let old = self.path.with_extension("old.log");
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&self.path, &old)?;
+            self.roll()?;
             0
         } else {
             len
@@ -95,33 +120,34 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn lines_append_and_the_file_rolls_once_past_the_cap() {
+    fn lines_append_and_the_file_rolls_keeping_a_few_older_ones() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("diagnostics").join("host.log");
-        let mut log = RollingFile::new(&path).with_cap(40);
-        for i in 0..8 {
+        let text = |name: &str| {
+            std::fs::read_to_string(dir.path().join("diagnostics").join(name)).unwrap()
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_extension("old.log"), "from an earlier version").unwrap();
+        // A restart carries on in the same file, and rolls it first when it is past the cap.
+        let line = |i: usize| {
+            let mut log = RollingFile::new(&path).with_limits(20, 3);
             writeln!(log, "line {i:0>2} padded to size").unwrap();
+            log.flush().unwrap();
+        };
+        line(0);
+        line(1);
+        assert_eq!(text("host.2.log"), "from an earlier version");
+        for i in 2..6 {
+            line(i);
         }
-        log.flush().unwrap();
-        // A restart over a file past the cap also rolls it before appending.
-        let mut again = RollingFile::new(&path).with_cap(40);
-        writeln!(again, "the newest line").unwrap();
-        again.flush().unwrap();
-        let current = std::fs::read_to_string(&path).unwrap();
-        assert!(current.contains("the newest line"));
-        assert!(
-            current.len() <= 40 + 16,
-            "the current file stays near the cap"
-        );
-        let rolled = dir.path().join("diagnostics").join("host.old.log");
-        let old = std::fs::read_to_string(&rolled).unwrap();
-        assert!(old.contains("line 0"), "older lines survive, once");
-        assert!(!old.contains("the newest line"));
-        // And one log plus one older file is all the folder holds.
-        let files: Vec<_> = std::fs::read_dir(dir.path().join("diagnostics"))
+        for (name, i) in [("host.log", 5), ("host.1.log", 4), ("host.2.log", 3), ("host.3.log", 2)] {
+            assert_eq!(text(name), format!("line {i:0>2} padded to size\n"));
+        }
+        let mut files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(files, ["host.log", "host.old.log"]);
+        files.sort();
+        assert_eq!(files, ["host.1.log", "host.2.log", "host.3.log", "host.log"]);
     }
 }

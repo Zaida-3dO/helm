@@ -3,16 +3,17 @@
 //!
 //! The host writes the log from worker events, then projects each entry into `messages` and
 //! `entries` by `source_key` (the entry id). Projection is idempotent, so a crash between the
-//! append and the projection is repaired by [`reconcile`] at startup. Torn lines are
+//! append and the projection is repaired by [`catch_up`] ([`crate::catchup`] says when). Torn lines are
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
+use crate::packed;
 use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, Usage};
 use helm_core::db::Database;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT_VERSION: &str = "helm-session 1";
@@ -209,6 +210,15 @@ pub fn log_path(sessions: &Path, chat_id: &str) -> PathBuf {
     sessions.join(format!("{chat_id}.jsonl"))
 }
 
+/// How long a chat's log is as plain text; 0 when it has none.
+pub fn size(sessions: &Path, chat_id: &str) -> i64 {
+    let path = log_path(sessions, chat_id);
+    if let Err(e) = packed::unpack(&path) {
+        log::error!("chat {chat_id}: session log not unpacked: {e}");
+    }
+    std::fs::metadata(path).map_or(0, |m| m.len() as i64)
+}
+
 fn torn_path(log: &Path) -> PathBuf {
     let mut p = log.as_os_str().to_owned();
     p.push(".torn");
@@ -265,13 +275,37 @@ fn parse_object(bytes: &[u8]) -> Option<Map<String, Value>> {
     }
 }
 
-/// Read a session log. A missing file reads as empty.
+/// Read a session log, plain or packed. A missing file reads as empty.
 pub fn read(path: &Path) -> Result<LogRead, LogError> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LogRead::default()),
-        Err(e) => return Err(e.into()),
-    };
+    parse(&packed::read_bytes(path)?.unwrap_or_default())
+}
+
+/// The id of a plain log's last entry, read from the end of the file. `None` when the last line is
+/// not a whole entry (a torn one, the header, or a log with nothing in it).
+pub fn last_entry_id(path: &Path) -> io::Result<Option<String>> {
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut tail = Vec::new();
+    let mut take = 64 * 1024;
+    loop {
+        let from = len.saturating_sub(take);
+        f.seek(SeekFrom::Start(from))?;
+        tail.clear();
+        (&mut f).take(len - from).read_to_end(&mut tail)?;
+        let Some(body) = tail.strip_suffix(b"\n") else {
+            return Ok(None);
+        };
+        let start = body.iter().rposition(|&b| b == b'\n').map(|p| p + 1);
+        if start.is_none() && from > 0 {
+            take *= 8;
+            continue;
+        }
+        return Ok(parse_object(&body[start.unwrap_or(0)..])
+            .and_then(|m| Some(m.get("id")?.as_str()?.to_owned())));
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<LogRead, LogError> {
     let mut out = LogRead::default();
     let mut ids: HashSet<String> = HashSet::new();
     let mut offset = 0usize;
@@ -414,6 +448,7 @@ impl SessionLog {
     pub fn open(sessions: &Path, header: &Header) -> Result<(Self, LogRead), LogError> {
         helm_core::privfs::create_private_dir_all(sessions)?;
         let path = log_path(sessions, &header.chat_id);
+        packed::unpack(&path)?;
         if !path.exists() {
             let mut line = serde_json::to_value(header).map_err(io::Error::other)?;
             line["type"] = json!("header");
@@ -425,10 +460,9 @@ impl SessionLog {
             f.write_all(format!("{line}\n").as_bytes())?;
             f.sync_data()?;
         }
-        let read = read(&path)?;
-        let needs_newline = std::fs::read(&path)
-            .map(|b| b.last().is_some_and(|&c| c != b'\n'))
-            .unwrap_or(false);
+        let bytes = std::fs::read(&path)?;
+        let needs_newline = bytes.last().is_some_and(|&c| c != b'\n');
+        let read = parse(&bytes)?;
         let ids = read
             .entries
             .iter()
@@ -485,6 +519,7 @@ impl SessionLog {
         }
         line.push_str(&serde_json::to_string(entry).map_err(io::Error::other)?);
         line.push('\n');
+        let _files = packed::for_append(&self.path)?;
         let mut f = std::fs::OpenOptions::new().append(true).open(&self.path)?;
         f.write_all(line.as_bytes())?;
         f.flush()?;
@@ -792,8 +827,8 @@ pub fn project(
     Ok(inserted)
 }
 
-/// Startup repair: project every log entry the database does not have yet, and post one
-/// inert notice row per newly quarantined torn fragment. Returns how many entries were projected.
+/// [`catch_up`], answering how many entries were projected.
+#[cfg(test)]
 pub fn reconcile(
     db: &Database,
     sessions: &Path,
@@ -801,23 +836,43 @@ pub fn reconcile(
     chat_id: &str,
     revision: i64,
 ) -> Result<usize, LogError> {
+    catch_up(db, sessions, artifacts, chat_id, revision).map(|keys| keys.len())
+}
+
+/// Project every log entry the database does not have yet, and post one inert notice row per
+/// newly quarantined torn fragment. Returns the ids of the entries projected. A chat with an edit
+/// waiting to be applied is left alone: applying the edit writes the log and the rows together.
+pub fn catch_up(
+    db: &Database,
+    sessions: &Path,
+    artifacts: &Path,
+    chat_id: &str,
+    revision: i64,
+) -> Result<Vec<String>, LogError> {
     let path = log_path(sessions, chat_id);
     let read = read(&path)?;
     let fresh_torn = quarantine(&path, &read.torn)?;
-    let n = db
+    let level = fresh_torn.is_empty()
+        && db
+            .snapshot(|tx| missing(tx, chat_id, &read.entries).map(|m| m.is_empty()))
+            .map_err(|e| LogError::Io(io::Error::other(e)))?;
+    if level {
+        return Ok(Vec::new());
+    }
+    let keys = db
         .write(|tx| {
-            let mut n = 0;
-            for raw in &read.entries {
-                let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
-                let known: Option<i64> = tx
-                    .query_row(
-                        "SELECT 1 FROM entries WHERE chat_id = ?1 AND entry_id = ?2",
-                        (chat_id, id),
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if known.is_none() && project(tx, artifacts, chat_id, raw, revision)? {
-                    n += 1;
+            let editing: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_edits WHERE chat_id = ?1)",
+                [chat_id],
+                |r| r.get(0),
+            )?;
+            if editing {
+                return Ok(Vec::new());
+            }
+            let mut keys = Vec::new();
+            for raw in missing(tx, chat_id, &read.entries)? {
+                if project(tx, artifacts, chat_id, raw, revision)? {
+                    keys.extend(raw.get("id").and_then(Value::as_str).map(str::to_owned));
                 }
             }
             for t in &fresh_torn {
@@ -836,10 +891,29 @@ pub fn reconcile(
                 };
                 upsert_row(tx, artifacts, chat_id, &row, revision)?;
             }
-            Ok::<_, rusqlite::Error>(n)
+            Ok::<_, rusqlite::Error>(keys)
         })
         .map_err(|e| LogError::Io(io::Error::other(e)))?;
-    Ok(n)
+    Ok(keys)
+}
+
+/// The entries of a log the database has no record of.
+fn missing<'a>(
+    conn: &rusqlite::Connection,
+    chat_id: &str,
+    entries: &'a [Map<String, Value>],
+) -> rusqlite::Result<Vec<&'a Map<String, Value>>> {
+    let mut st = conn.prepare("SELECT entry_id FROM entries WHERE chat_id = ?1")?;
+    let known: HashSet<String> = st
+        .query_map([chat_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(entries
+        .iter()
+        .filter(|raw| {
+            let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
+            !known.contains(id)
+        })
+        .collect())
 }
 
 /// `sessions/<chat>.claude.json`: what the host needs to resume the native session.

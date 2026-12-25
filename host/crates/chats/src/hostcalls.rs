@@ -250,7 +250,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn requests_lines_and_broadcasts_reach_the_host_tools_seam() {
         let mut h = harness();
         let mut reg = HostToolRegistry::new();
@@ -345,7 +345,7 @@ mod tests {
         assert!(!h.rt.send_to_worker("no-such-chat", &json!({"type": "x"})));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn without_the_seam_a_launch_lists_no_host_tools() {
         let mut h = harness();
         let chat = h.create().await;

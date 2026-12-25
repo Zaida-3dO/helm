@@ -84,8 +84,6 @@ pub struct Env {
     pub sessions: PathBuf,
     /// The Claude desktop app's `claude-code-sessions` folder, when it can be found.
     pub desktop_sessions: Option<PathBuf>,
-    /// Chat folders' session ids by session file, keyed by the file's stamp.
-    pub(crate) native_cache: Mutex<HashMap<PathBuf, (String, Vec<String>)>>,
 }
 
 impl Env {
@@ -95,7 +93,6 @@ impl Env {
             claude_projects,
             sessions,
             desktop_sessions: None,
-            native_cache: Mutex::new(HashMap::new()),
         }
     }
 

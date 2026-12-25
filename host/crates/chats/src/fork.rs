@@ -221,9 +221,6 @@ pub(crate) fn source_entries(
     source: &str,
 ) -> Result<Vec<Map<String, Value>>, Refusal> {
     let path = session_log::log_path(sessions, source);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
     session_log::read(&path).map(|r| r.entries).map_err(|e| {
         Refusal::new(
             "internal",
