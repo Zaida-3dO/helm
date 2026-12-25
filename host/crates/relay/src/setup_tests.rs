@@ -450,8 +450,8 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
         ("home", json!({}), "at least one change"),
         (
             "home",
-            json!({"theme": "dark"}),
-            "theme needs no approval: change it yourself with app_update_settings",
+            json!({"appearance": "dark"}),
+            "appearance needs no approval: change it yourself with app_update_settings",
         ),
         (
             "home",
@@ -511,7 +511,11 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
                                   "person": "Pat", "machine": "Laptop"}}),
             "this PC itself",
         ),
-        ("home", pairing(&format!("{file}"), "Pat"), "absolute path"),
+        (
+            "home",
+            pairing(&format!("{file}\u{1b}"), "Pat"),
+            "absolute path",
+        ),
     ];
     for (chat, changes, part) in rows {
         let err = e.stage(chat, changes.clone()).unwrap_err();

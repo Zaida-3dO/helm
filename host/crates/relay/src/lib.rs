@@ -85,9 +85,6 @@
 //! - `hub_pair {address, fallback?, code}` ([`pair`]): answers `{connection, personId,
 //!   personName, machineId, machineName, memoryServer, profileId}`. `relay_connection_get` now
 //!   also carries `personName` and `machineName` (empty unless paired by code).
-//! - `household_get` → `{chats, transcripts, messages}` and `household_set` (the same keys, each
-//!   optional; answers the values now in force; event `household_changed`). All three are off
-//!   until turned on; a switch counts only while the one before it is on.
 //! - `peer_people {}` → the hub's `{people: [{personId, name, machines: [{machineId, name,
 //!   online, ...}]}]}`; `peer_list_chats {personId, machineId?, limit?, offset?}` → `{chats:
 //!   [{chatId, title, status, projectName, profileName, updatedAt, needsAttention}],

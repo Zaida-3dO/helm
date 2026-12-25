@@ -33,7 +33,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { startFakeTelegram, type FakeTelegram } from "../../fakes/telegram/server.ts";
-import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, REPO, scratchDir, send, tid, waitText, type App } from "./harness.ts";
+import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, openSettings, REPO, scratchDir, send, tid, waitText, type App } from "./harness.ts";
 
 const HUB_EXE =
   process.env.HELM_E2E_HUB_EXE ?? path.join(REPO, "hub", "target", "debug", process.platform === "win32" ? "helm-hub.exe" : "helm-hub");
@@ -294,9 +294,7 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
   test("R4c: Settings → Hub → Groups saves a group, lists it after the pane is reopened, and refuses a bad id", async () => {
     const page = app!.page;
     const openHub = async () => {
-      await page.keyboard.press("Control+Comma");
-      await page.click('.settings-group-tab[data-group="Machine & updates"]');
-      await page.click('.settings-tab[data-tab="hub"]');
+      await openSettings(page, "hub");
       await page.waitForSelector(tid("hub-groups"), { timeout: 15_000 });
     };
     await openHub();

@@ -59,38 +59,12 @@ enum Kind {
 
 const BOOL: Kind = Kind::Bool;
 const STR_256: Kind = Kind::Text { max: 256 };
-const ID_200: Kind = Kind::Text { max: 200 };
 const SKILL_128: Kind = Kind::SkillName { max: 128 };
 const KEEP_AWAKE_MODES: &[&str] = &["off", "busy", "always"];
-
-/// Keys that no part of Helm reads yet: a value is stored and validated but changes nothing the
-/// user can see. `describe` says so, so an agent does not report a change that did nothing.
-const NOT_READ: &[&str] = &[
-    "theme",
-    "codeThemes",
-    "fontFamilies",
-    "animationControls",
-    "themeEffects",
-    "cursorTrail",
-    "customCursors",
-    "moveCompletedTasksToTop",
-    "reviewWrap",
-    "inspectorVisible",
-    "inspectorWidth",
-    "collapsedProjects",
-    "expandedChats",
-    "defaultHarness",
-    "taskTriage",
-    "tasks",
-];
 
 /// Object keys where an update that names some fields keeps the others, instead of replacing the
 /// whole object.
 const MERGED: &[&str] = &["fontSizes", "sounds", "desktopPet", "sendBehavior"];
-
-/// What the tools say about an unread key.
-const NOT_READ_NOTE: &str =
-    "Nothing in Helm reads this setting yet, so changing it has no visible effect.";
 
 /// What a setting is, its default (`null` when the default is Helm's built-in behaviour rather
 /// than a stored value) and a sentence on what it does.
@@ -117,7 +91,6 @@ const SIDEBAR_ITEMS: &[&str] = &[
     "archived",
     "coder",
 ];
-const THEME_EFFECTS: &[&str] = helm_core::prefs::THEME_EFFECT_IDS;
 
 const SIDEBAR_ITEM: Kind = Kind::Choice(SIDEBAR_ITEMS);
 const FONT_SIZE_RESPONSE: Kind = Kind::Int {
@@ -173,12 +146,6 @@ const LONG_COMMANDS: Kind = Kind::Choice(&["off", "warn", "redirect"]);
 fn table() -> Vec<Entry> {
     vec![
         Entry {
-            key: "theme",
-            kind: Kind::Choice(COLOUR_MODES),
-            default: || json!("system"),
-            about: "Not read by Helm: the colour mode is the appearance setting. Change appearance instead.",
-        },
-        Entry {
             key: "appearance",
             kind: Kind::Choice(COLOUR_MODES),
             default: || json!("system"),
@@ -201,12 +168,6 @@ fn table() -> Vec<Entry> {
             about: "The interface skin.",
         },
         Entry {
-            key: "codeThemes",
-            kind: Kind::AnyObject,
-            default: null,
-            about: "Code colour themes: {defaults: {light, dark}, languages: {...}}. Null uses the bundled themes.",
-        },
-        Entry {
             key: "fontSizes",
             kind: Kind::Fields(&[
                 ("response", &FONT_SIZE_RESPONSE),
@@ -217,44 +178,10 @@ fn table() -> Vec<Entry> {
             about: "Text sizes in pixels. Send only the sizes to change: the others keep their values.",
         },
         Entry {
-            key: "fontFamilies",
-            kind: Kind::Fields(&[("ui", &STR_256), ("code", &STR_256)]),
-            default: || json!({"ui": "", "code": ""}),
-            about: "Font names for the interface and for code; an empty string is the system font. Send the whole object: it replaces the stored one.",
-        },
-        Entry {
             key: "dopamine",
             kind: Kind::Either(&[&LEVELS, &ANY_OBJECT]),
             default: || json!("standard"),
             about: "How much motion and flair the interface shows: a level, or {version, mode, custom} for a custom set.",
-        },
-        Entry {
-            key: "animationControls",
-            kind: Kind::AnyObject,
-            default: null,
-            about: "Per-effect animation overrides. Null uses the level chosen by dopamine.",
-        },
-        Entry {
-            key: "themeEffects",
-            kind: Kind::Map {
-                keys: THEME_EFFECTS,
-                of: &BOOL,
-                max: 16,
-            },
-            default: || json!({}),
-            about: "Turns single theme effects on or off by id; an id left out follows the skin. Send the whole object.",
-        },
-        Entry {
-            key: "cursorTrail",
-            kind: Kind::Bool,
-            default: || json!(true),
-            about: "Allow the cursor trail effect.",
-        },
-        Entry {
-            key: "customCursors",
-            kind: Kind::Bool,
-            default: || json!(true),
-            about: "Allow custom cursors.",
         },
         Entry {
             key: "pauseAnimationsOnScroll",
@@ -277,18 +204,6 @@ fn table() -> Vec<Entry> {
             },
             default: || json!([]),
             about: "Sidebar entries to hide, by id. An empty list shows them all. Helm's sidebar has newChat, search and attention; the other ids are accepted and ignored.",
-        },
-        Entry {
-            key: "moveCompletedTasksToTop",
-            kind: Kind::Bool,
-            default: || json!(false),
-            about: "Show completed tasks at the top of the task list.",
-        },
-        Entry {
-            key: "reviewWrap",
-            kind: Kind::Bool,
-            default: || json!(true),
-            about: "Wrap long lines in diffs and review views.",
         },
         Entry {
             key: "zoomLevel",
@@ -349,12 +264,6 @@ fn table() -> Vec<Entry> {
             about: "Whether the sidebar is shown.",
         },
         Entry {
-            key: "inspectorVisible",
-            kind: Kind::Bool,
-            default: || json!(false),
-            about: "Whether the side panel is shown.",
-        },
-        Entry {
             key: "sidebarWidth",
             kind: Kind::Int {
                 min: 200,
@@ -365,46 +274,10 @@ fn table() -> Vec<Entry> {
             about: "Sidebar width in pixels.",
         },
         Entry {
-            key: "inspectorWidth",
-            kind: Kind::Int {
-                min: 280,
-                max: 4096,
-                step: 1,
-            },
-            default: || json!(370),
-            about: "Side panel width in pixels.",
-        },
-        Entry {
-            key: "collapsedProjects",
-            kind: Kind::List {
-                of: &ID_200,
-                max: 4096,
-                distinct: false,
-            },
-            default: || json!([]),
-            about: "Project ids collapsed in the sidebar. An empty list leaves them all expanded.",
-        },
-        Entry {
-            key: "expandedChats",
-            kind: Kind::List {
-                of: &ID_200,
-                max: 500,
-                distinct: false,
-            },
-            default: || json!([]),
-            about: "Chat ids whose sub-chats are expanded in the sidebar.",
-        },
-        Entry {
             key: "sendShortcut",
             kind: Kind::Choice(&["enter", "mod-enter"]),
             default: || json!("mod-enter"),
             about: "How the composer sends. enter sends on Enter (Shift+Enter is a new line); mod-enter sends on Ctrl+Enter (Enter is a new line). Takes effect at once.",
-        },
-        Entry {
-            key: "defaultHarness",
-            kind: Kind::Choice(&["claude", "codex"]),
-            default: || json!("claude"),
-            about: "The agent a new chat starts with. Only Claude Code runs chats today.",
         },
         Entry {
             key: "newChat",
@@ -456,12 +329,6 @@ fn table() -> Vec<Entry> {
             about: "Projects mode (repositories and the task board). Chats see its extra tools from their next launch.",
         },
         Entry {
-            key: "tasks",
-            kind: Kind::AnyObject,
-            default: null,
-            about: "The task-board connection. Change it only when the user explicitly asks.",
-        },
-        Entry {
             key: "keybindings",
             kind: Kind::Map {
                 keys: &[],
@@ -470,12 +337,6 @@ fn table() -> Vec<Entry> {
             },
             default: || json!({}),
             about: "Keyboard shortcuts as {commandId: chord}; a null chord clears that shortcut. A chord Windows or the web view keeps (Alt+F4, F12, anything with the Windows key...) and one chord given to two commands are refused.",
-        },
-        Entry {
-            key: "sidebarView",
-            kind: Kind::Choice(&["projects", "activity"]),
-            default: || json!("projects"),
-            about: "How the sidebar lists chats: by project, or by recent activity.",
         },
         Entry {
             key: "terminalHeight",
@@ -904,12 +765,7 @@ pub fn describe(key: &str) -> Option<Value> {
     let e = entry(key)?;
     let mut o = e.kind.describe();
     o["default"] = (e.default)();
-    if NOT_READ.contains(&key) {
-        o["hasEffect"] = json!(false);
-        o["about"] = json!(format!("{NOT_READ_NOTE} {}", e.about));
-    } else {
-        o["about"] = json!(e.about);
-    }
+    o["about"] = json!(e.about);
     if MERGED.contains(&key) || key == COLOURS_KEY {
         o["merge"] = json!(true);
     }
@@ -950,11 +806,6 @@ pub fn merge_colours(stored: Option<&Value>, update: &Value, profile: &str) -> V
     } else {
         Value::Object(map)
     }
-}
-
-/// True when nothing in Helm reads `key` yet.
-pub fn is_not_read(key: &str) -> bool {
-    NOT_READ.contains(&key)
 }
 
 /// The value to store for an update. A key in [`MERGED`] keeps the fields the update leaves out:
@@ -1181,36 +1032,6 @@ mod tests {
         );
         assert_eq!(describe("sounds").unwrap()["merge"], true);
         assert!(describe("taskTriage").unwrap().get("merge").is_none());
-    }
-
-    #[test]
-    fn keys_nothing_reads_say_so_and_the_others_do_not() {
-        for k in NOT_READ {
-            assert!(keys().contains(k), "{k} is not an agent key");
-            let d = describe(k).unwrap();
-            assert_eq!(d["hasEffect"], false, "{k}");
-            assert!(
-                d["about"].as_str().unwrap().starts_with(NOT_READ_NOTE),
-                "{k}"
-            );
-            assert!(is_not_read(k));
-        }
-        for k in [
-            "appearance",
-            "interfaceTheme",
-            "sounds",
-            "sendShortcut",
-            "zoomLevel",
-            "keepAwake",
-            "chatElements",
-            "dopamine",
-            "pauseAnimationsOnScroll",
-            "customColours",
-            "desktopPet",
-        ] {
-            assert!(describe(k).unwrap().get("hasEffect").is_none(), "{k}");
-            assert!(!is_not_read(k));
-        }
     }
 
     #[test]
