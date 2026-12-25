@@ -223,7 +223,7 @@ export function Diff({
   const loadWhole = () => {
     const api = panelStore.api;
     if (!api) {
-      setLoad({ busy: false, error: 'The panel is not connected to the host yet.' });
+      setLoad({ busy: false, error: 'Helm is still starting. Try again in a moment.' });
       return;
     }
     setLoad({ busy: true, error: null });

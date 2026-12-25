@@ -29,7 +29,7 @@ const VIEWS: { id: PrView; label: string }[] = [
 
 export function entryFor(data: PrTabData): PrEntry {
   const api = panelStore.api;
-  if (!api) throw new Error('The side panel is not connected to the host yet.');
+  if (!api) throw new Error('Helm is still starting. Try again in a moment.');
   return getEntry(data, api);
 }
 

@@ -155,11 +155,49 @@ pub fn question_of(i: &Interaction) -> String {
     one.chars().take(4 * MAX_PROBLEM).collect()
 }
 
-/// A plain write-up built from the card itself, used when the judge's is unusable: the
-/// question as asked, and its own options.
+/// How sure the judge has to be before its pick replaces the one the agent marked.
+const SURE: f64 = 0.9;
+
+/// An option's label, lower-cased and without the mark an agent puts on the one it would take,
+/// and whether it had that mark.
+fn unmarked(option: &str) -> (String, bool) {
+    let o = option.trim().to_ascii_lowercase();
+    for w in ["recommended", "default"] {
+        for tag in [
+            format!("({w})"),
+            format!("[{w}]"),
+            format!("- {w}"),
+            format!("\u{2013} {w}"),
+            format!("\u{2014} {w}"),
+        ] {
+            if let Some(label) = o.strip_suffix(&tag) {
+                return (label.trim_end().to_owned(), true);
+            }
+        }
+    }
+    (o, false)
+}
+
+/// The agent's own mark stands: a card carries one recommendation, and the judge's replaces
+/// the agent's only when it is very sure of a different one. Otherwise the judge's pick and
+/// its reason are left off.
+pub fn defer_to_agent(brief: &mut GateBrief, options: &[String], confidence: f64) {
+    let Some((theirs, _)) = options.iter().map(|o| unmarked(o)).find(|(_, m)| *m) else {
+        return;
+    };
+    // Whole labels: a shorter option that merely starts the marked one is a different choice.
+    let agrees = unmarked(&brief.recommendation).0 == theirs;
+    if !agrees && confidence < SURE {
+        brief.recommendation.clear();
+        brief.why.clear();
+    }
+}
+
+/// What a card gets when the judge's write-up is unusable: nothing of Helm's own. The card
+/// shows the agent's question, message and options as they came.
 pub fn fallback_brief(i: &Interaction) -> GateBrief {
     GateBrief {
-        problem: cap(&question_of(i), MAX_PROBLEM),
+        problem: String::new(),
         options: i
             .options
             .clone()
@@ -284,12 +322,42 @@ mod tests {
             gate: None,
         };
         let b = fallback_brief(&i);
-        assert_eq!(b.problem, "Which port? — Two are free.");
+        assert_eq!(b.problem, "", "the card shows the agent's own words");
         assert_eq!(b.options.len(), 2);
         assert_eq!(b.options[0].label, "8080");
         assert_eq!(b.recommendation, "", "the fallback recommends nothing");
         i.options = None;
         assert!(fallback_brief(&i).options.is_empty());
         assert_eq!(question_of(&i), "Which port? — Two are free.");
+    }
+
+    #[test]
+    fn one_recommendation_is_shown() {
+        for (options, pick, confidence, kept) in [
+            (["Red (Recommended)", "Blue"], "Blue", 0.8, ""),
+            (["Red (Recommended)", "Blue"], "Blue", 0.95, "Blue"),
+            (["Red (Recommended)", "Blue"], "Red", 0.2, "Red"),
+            (["Red - default", "Blue"], "Blue", 0.5, ""),
+            (["Red", "Blue"], "Blue", 0.2, "Blue"),
+            (
+                ["Merge and release (Recommended)", "Merge"],
+                "Merge",
+                0.2,
+                "",
+            ),
+            (
+                ["Red [recommended]", "Blue"],
+                "Red (Recommended)",
+                0.2,
+                "Red (Recommended)",
+            ),
+        ] {
+            let mut b = clean_brief(&json!({"problem": "p", "options": [{"label": "Red"}],
+                "recommendation": pick, "why": "w"}))
+            .unwrap();
+            defer_to_agent(&mut b, &options.map(str::to_owned), confidence);
+            assert_eq!(b.recommendation, kept, "{options:?} {pick} {confidence}");
+            assert_eq!(b.why.is_empty(), kept.is_empty());
+        }
     }
 }

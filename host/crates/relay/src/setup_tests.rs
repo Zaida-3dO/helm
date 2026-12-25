@@ -671,7 +671,7 @@ fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
         let rows: Vec<&str> = card.summary.lines().collect();
         assert_eq!(rows.len(), 2, "one title and one row: {rows:?}");
         assert!(
-            rows[1].starts_with("gatekeeper policy: Old. \u{2192} "),
+            rows[1].starts_with("Gatekeeper policy: Old. \u{2192} "),
             "{rows:?}"
         );
         assert!(

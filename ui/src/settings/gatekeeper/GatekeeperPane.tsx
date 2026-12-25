@@ -225,7 +225,7 @@ function GatekeeperPane() {
             </div>
             {open === r.id && (
               <div className="gk-detail" data-testid="gate-history-detail">
-                {r.brief && <p className="gk-detail-brief">{r.brief.problem}</p>}
+                {r.brief?.problem && <p className="gk-detail-brief">{r.brief.problem}</p>}
                 {detailRows(r).map((d, n) => (
                   <div key={n} className="gk-detail-row">
                     <span className="gk-detail-label">{d.label}</span>

@@ -8,4 +8,8 @@ completion: string,
 /**
  * Set when the request was not run (budget, busy, cooldown): ask again after this long.
  */
-retryAfterMs: number | null, };
+retryAfterMs: number | null, 
+/**
+ * Why suggestions are not coming, in words; absent when nothing is wrong.
+ */
+problem?: string, };

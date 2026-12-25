@@ -4,6 +4,9 @@
 // (worker/PROTOCOL-NOTES.md, "Rule notes"). The host decides everything: which rules fire on this
 // call, whether one of them stops it once, and which notes this chat has not been sent yet.
 //
+// A call that saves something for later chats takes the host longer: it first answers `waitMs`, how
+// long the hook should wait for the real answer.
+//
 // No answer in time: the call is let through and a line is logged — rule notes only inform, they
 // never hold work up. A note counts as shown only when the worker confirms it with `rules_shown`;
 // an unacknowledged answer may come again on a later call.
@@ -14,6 +17,8 @@ import type { Json } from "../../protocol/types.ts";
 /** The callback id the worker registers for rule notes. */
 export const RULE_NOTES_HOOK_ID = "helm-rule-notes";
 export const RULE_NOTE_TIMEOUT_MS = 1_500;
+/** The longest the host may ask the hook to wait: Claude Code gives a hook a minute. */
+const MAX_WAIT_MS = 45_000;
 /** Inputs past this size go as their path fields only, so a big Write or Edit still matches its folder. */
 const MAX_INPUT_CHARS = 64 * 1024;
 
@@ -51,7 +56,7 @@ function shrinkInput(input: Json): Json {
 
 export class RuleNotes {
   private readonly o: Required<RuleNoteOptions>;
-  private readonly pending = new Map<string, (verdict: Json | undefined) => void>();
+  private readonly pending = new Map<string, { settle: (verdict: Json | undefined) => void; wait: (ms: number) => void }>();
   /** Per-worker id; the epoch is `<session>:<compactions>`, so a new worker or a compaction starts the notes afresh. */
   private readonly session = randomUUID().slice(0, 8);
   private compactions = 0;
@@ -68,10 +73,14 @@ export class RuleNotes {
   /** A `rule_verdict` from the host. False when it answers nothing this worker asked. */
   onVerdict(line: Json): boolean {
     const id = typeof line.id === "string" ? line.id : "";
-    const settle = this.pending.get(id);
-    if (!settle) return false;
+    const call = this.pending.get(id);
+    if (!call) return false;
+    if (typeof line.waitMs === "number") {
+      call.wait(Math.min(Math.max(line.waitMs, 0), MAX_WAIT_MS));
+      return true;
+    }
     this.pending.delete(id);
-    settle(line);
+    call.settle(line);
     return true;
   }
 
@@ -82,19 +91,28 @@ export class RuleNotes {
     if (call.cwd) line.cwd = call.cwd;
     if (call.root) line.root = call.root;
     if (call.agentId) line.agentId = call.agentId;
+    let waited = this.o.timeoutMs;
     const verdict = await new Promise<Json | undefined>((resolve) => {
-      const timer = setTimeout(() => {
+      const gaveUp = () => {
         this.pending.delete(id);
         resolve(undefined);
-      }, this.o.timeoutMs);
-      this.pending.set(id, (v) => {
-        clearTimeout(timer);
-        resolve(v);
+      };
+      let timer = setTimeout(gaveUp, waited);
+      this.pending.set(id, {
+        settle: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        wait: (ms) => {
+          clearTimeout(timer);
+          waited = ms;
+          timer = setTimeout(gaveUp, ms);
+        },
       });
       this.o.emit(line);
     });
     if (!verdict) {
-      this.o.diag(`rule notes: no answer from Helm within ${this.o.timeoutMs} ms; the ${call.tool} call was let through`);
+      this.o.diag(`rule notes: no answer from Helm within ${waited} ms; the ${call.tool} call was let through`);
       return {};
     }
     // The transcript's line about it, in the host's words.
@@ -121,7 +139,7 @@ export class RuleNotes {
 
   /** The worker is going away: let anything still waiting through rather than hang the CLI. */
   close(): void {
-    for (const settle of this.pending.values()) settle({});
+    for (const call of this.pending.values()) call.settle({});
     this.pending.clear();
   }
 }

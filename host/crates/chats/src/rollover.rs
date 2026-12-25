@@ -1138,7 +1138,7 @@ async fn wait_for_handoff(
         let text = handoff_after(rt, &chat.id, asked_at)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
-                "The agent ended its turn without a hand-off. Nothing was changed.".to_owned()
+                "The agent stopped without writing a hand-off. Nothing was changed.".to_owned()
             })?;
         return Ok(Handoff {
             text,

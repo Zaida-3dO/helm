@@ -59,7 +59,7 @@ export function LeafSlots(): null {
         run: (row, ctx) => {
           savedOps(api)
             .save(savedFromRow(row, ctx))
-            .then(() => toast.show({ kind: 'info', text: 'Saved for later — open Settings → Saved to see it.' }))
+            .then(() => toast.show({ kind: 'info', text: 'Kept in Settings → Saved' }))
             .catch((e: unknown) => toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` }));
         },
       }),
@@ -71,7 +71,7 @@ export function LeafSlots(): null {
           const { title, body } = savedFromText(sel.text);
           savedOps(api)
             .save({ chatId: sel.chatId, title, body })
-            .then(() => toast.show({ kind: 'info', text: 'Saved for later — open Settings → Saved to see it.' }))
+            .then(() => toast.show({ kind: 'info', text: 'Kept in Settings → Saved' }))
             .catch((e: unknown) => toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` }));
         },
       }),

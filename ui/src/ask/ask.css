@@ -195,9 +195,23 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.ask-option-desc {
+.ask-option-desc,
+.ask-option-why {
   color: var(--secondary);
   font-size: var(--type-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Two lines at most: the rest is in the tooltip. */
+.ask-option-why {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.ask-option-why b {
+  color: var(--accent-2);
+  font-weight: 600;
 }
 .ask-option-chip {
   flex: none;

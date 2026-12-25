@@ -106,24 +106,26 @@ export function splitRecommended(option: string): { label: string; recommended: 
   return { label: label || option, recommended: label !== option.trim() };
 }
 
-/**
- * The option that takes focus when the user opens a question, so Enter takes the default: the one
- * tagged recommended, else the first. Only questions have one; an approval or a plan never does, so a
- * stray Enter cannot allow anything.
- */
-export function defaultIndex(kind: AskKind, options: readonly string[]): number | null {
-  if (kind !== 'question' || options.length === 0) return null;
-  const tagged = options.findIndex((o) => splitRecommended(o).recommended);
-  return tagged >= 0 ? tagged : 0;
+/** Whether two spellings are the same choice, with or without the Recommended tag. */
+export function sameChoice(a: string, b: string): boolean {
+  return splitRecommended(a.trim()).label === splitRecommended(b.trim()).label;
 }
 
 /**
- * The one option marked Recommended. The agent's own mark stands: a question Helm is sure about it
- * answers itself, so one that reaches the user is one it was not sure of, and its pick is used
- * only where the agent marked none.
+ * The one option marked Recommended. Helm sends a pick of its own only where the agent marked
+ * none, or where it is very sure of a different one, so its pick stands whenever it names an option.
  */
 export function recommendedIndex(options: readonly string[], helmPick?: string): number | null {
-  const tagged = options.findIndex((o) => splitRecommended(o).recommended);
-  const at = tagged >= 0 || !helmPick?.trim() ? tagged : options.findIndex((o) => o.trim() === helmPick.trim());
+  const picked = helmPick?.trim() ? options.findIndex((o) => sameChoice(o, helmPick)) : -1;
+  const at = picked >= 0 ? picked : options.findIndex((o) => splitRecommended(o).recommended);
   return at >= 0 ? at : null;
+}
+
+/**
+ * The option that takes focus when the user opens a question, so Enter takes the default: the
+ * recommended one, else the first. Only questions have one; an approval or a plan never does, so a
+ * stray Enter cannot allow anything.
+ */
+export function defaultIndex(kind: AskKind, options: readonly string[], recommended = recommendedIndex(options)): number | null {
+  return kind !== 'question' || options.length === 0 ? null : (recommended ?? 0);
 }

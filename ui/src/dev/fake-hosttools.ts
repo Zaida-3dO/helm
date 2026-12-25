@@ -99,8 +99,8 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
   };
   // Two sample changes so Settings → General has something to show and undo.
   const changes = [
-    { changeId: 2, chatId: 'fake', key: 'compactSidebar', before: null, after: true, at: Date.now() - 3_600_000, undone: false },
-    { changeId: 1, chatId: 'fake', key: 'zoomLevel', before: 100, after: 120, at: Date.now() - 86_400_000, undone: false },
+    { changeId: 2, chatId: 'fake', key: 'compactSidebar', name: 'Compact sidebar', before: null, after: true, at: Date.now() - 3_600_000, undone: false },
+    { changeId: 1, chatId: 'fake', key: 'zoomLevel', name: 'Zoom level', before: 100, after: 120, at: Date.now() - 86_400_000, undone: false },
   ];
   const handler: FakeOpHandler = (op, args, ctx) => {
     emitLive = ctx.emit;

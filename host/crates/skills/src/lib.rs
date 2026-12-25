@@ -18,6 +18,7 @@ pub mod bindings;
 pub mod examples;
 pub mod for_person;
 pub mod help;
+pub mod judge;
 pub mod launch;
 pub mod layers;
 pub mod memories;
@@ -34,6 +35,7 @@ pub use tools::register_host_tools;
 
 use serde::Serialize;
 use std::fs;
+use std::io::Read as _;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -110,9 +112,11 @@ pub fn list(root: &Path) -> Vec<SkillEntry> {
 /// The `description:` line of a SKILL.md front matter block; "" when there is none. Only the head
 /// of the file is read: this labels a list, it does not render the skill.
 pub(crate) fn front_description(path: &Path) -> String {
-    let Ok(head) = helm_core::privfs::read_capped(path, 8 * 1024) else {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|f| f.take(8 * 1024).read_to_end(&mut head));
+    if read.is_err() {
         return String::new();
-    };
+    }
     let text = String::from_utf8_lossy(&head);
     let mut lines = text.lines().skip_while(|l| l.trim().is_empty());
     if lines.next().map(str::trim) != Some("---") {
@@ -444,6 +448,12 @@ mod tests {
         ] {
             write(&f, &format!("---\n{front}\n---\nbody\n"));
             assert_eq!(front_description(&f), want, "{front}");
+            // A long skill is labelled like a short one: only its head is read.
+            write(
+                &f,
+                &format!("---\n{front}\n---\n{}", "Step.\n".repeat(3000)),
+            );
+            assert_eq!(front_description(&f), want, "long: {front}");
         }
     }
 

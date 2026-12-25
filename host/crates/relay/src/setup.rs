@@ -36,7 +36,7 @@ use crate::pair;
 use helm_consent::store::{self as consent, NewRequest};
 use helm_consent::{AllowKind, AllowKinds, Applier, ApplyJob, Canonical};
 use helm_core::db::Database;
-use helm_hosttools::settings_allow::{CREDENTIALS, CREDENTIALS_KEY};
+use helm_hosttools::settings_allow::{name, CREDENTIALS, CREDENTIALS_KEY};
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use helm_ipc::{AppEvent, EventSink, Services};
 use rusqlite::Transaction;
@@ -117,45 +117,22 @@ fn host_port(line_url: &str) -> &str {
     pair::authority(line_url).unwrap_or(line_url)
 }
 
-/// The settings a chat stages: (key, its name on a card, the page of Settings that holds it).
-const NAMES: &[(&str, &str, &str)] = &[
-    (
-        "agentSettingsAll",
-        "Repository tools without asking",
-        "general",
-    ),
-    ("boardAddress", "Board address", "projects"),
-    ("claudeExecutable", "Claude Code program", "runtime"),
-    ("deleteProfile", "Remove a profile", "profiles"),
-    ("localModelScripts", "Local model scripts", "localmodels"),
-    ("localServers", "Local model servers", "localmodels"),
-    (
-        "newChatPermissionMode",
-        "Permissions in new chats",
-        "runtime",
-    ),
-    (
-        "skipPermissions",
-        "Chats run without permission checks",
-        "runtime",
-    ),
-    ("telegram", "Telegram", "hub"),
-    ("updateSource", "Update folder", "general"),
-    (
-        "updateWithoutAsking",
-        "Update Helm without asking",
-        "general",
-    ),
-    ("workmode", "How chats work", "gatekeeper"),
+/// The settings a chat stages: (key, the page of Settings that holds it).
+const PAGES: &[(&str, &str)] = &[
+    ("agentSettingsAll", "general"),
+    ("boardAddress", "projects"),
+    ("claudeExecutable", "runtime"),
+    ("deleteProfile", "profiles"),
+    ("dictation", "shell"),
+    ("localModelScripts", "localmodels"),
+    ("localServers", "localmodels"),
+    ("newChatPermissionMode", "runtime"),
+    ("skipPermissions", "runtime"),
+    ("telegram", "hub"),
+    ("updateSource", "general"),
+    ("updateWithoutAsking", "general"),
+    ("workmode", "gatekeeper"),
 ];
-
-/// The name a setting goes by on a card.
-fn label(key: &str) -> &str {
-    NAMES
-        .iter()
-        .find(|(k, ..)| *k == key)
-        .map_or(key, |(_, name, _)| name)
-}
 
 /// The page of Settings a request is about, when all of it is on one page.
 fn page(target: &Value) -> Option<String> {
@@ -168,8 +145,8 @@ fn page(target: &Value) -> Option<String> {
         pages.push(Some("hub".into()));
     }
     for key in s.settings.keys() {
-        let known = NAMES.iter().find(|(k, ..)| k == key);
-        pages.push(known.map(|(.., page)| (*page).to_owned()));
+        let known = PAGES.iter().find(|(k, _)| k == key);
+        pages.push(known.map(|(_, page)| (*page).to_owned()));
     }
     pages.dedup();
     match pages.as_mut_slice() {
@@ -189,7 +166,7 @@ fn title(s: &Staged) -> String {
         }
         (_, 1) => match s.settings.keys().next().map(String::as_str) {
             Some("deleteProfile") => "Remove a profile?".into(),
-            Some(key) => format!("Change \u{201c}{}\u{201d}?", label(key)),
+            Some(key) => format!("Change \u{201c}{}\u{201d}?", name(key)),
             None => "Change this setting?".into(),
         },
         _ => "Change these settings?".into(),
@@ -409,11 +386,11 @@ fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
         // A setting that is an object shows the fields that change, not the whole of it.
         let parts = field_changes(&c.from, &c.to);
         let rows: Vec<(String, &Value, &Value)> = if parts.is_empty() {
-            vec![(label(key).to_owned(), &c.from, &c.to)]
+            vec![(name(key), &c.from, &c.to)]
         } else {
             parts
                 .into_iter()
-                .map(|(path, f, t)| (format!("{} {path}", label(key)), f, t))
+                .map(|(path, f, t)| (format!("{} {path}", name(key)), f, t))
                 .collect()
         };
         for (name, f, t) in rows {
@@ -855,7 +832,7 @@ fn apply_staged(
             if moved {
                 return format!(
                     "Nothing changed: {} is not what the card showed any more. Stage it again.",
-                    label(key)
+                    name(key)
                 );
             }
         }
@@ -933,14 +910,14 @@ fn apply_staged(
                     if now != c.from {
                         drift.push(format!(
                             "{} was {}, not {} as the card said.",
-                            label(&a.key),
+                            name(&a.key),
                             show(&a.key, &now),
                             show(&a.key, &c.from)
                         ));
                     }
                     done.push(format!(
                         "{} is now {}.",
-                        label(&a.key),
+                        name(&a.key),
                         show(&a.key, &effective(&a.key, a.after.as_ref()))
                     ));
                 }
@@ -952,7 +929,7 @@ fn apply_staged(
                 } else {
                     done.join(" ")
                 };
-                let names: Vec<&str> = s.settings.keys().map(|k| label(k)).collect();
+                let names: Vec<String> = s.settings.keys().map(|k| name(k)).collect();
                 return format!(
                     "{lead}; these did not change: {}. {why} Stage them again.",
                     names.join(", ")

@@ -17,7 +17,7 @@ export function SettingsNotices({ api, bus, onOpenChat }: { api: Api; bus: Event
           void api<unknown>('settings_undo', { changeIds: n.changeIds }).catch((err: unknown) =>
             toast.show({ kind: 'error', text: err instanceof Error ? err.message : String((err as { message?: unknown })?.message ?? err) }),
           );
-        toast.show({ kind: 'info', tone: 'second', icon: 'settings', text: n.text, open: () => onOpenChat(n.chatId), action: { label: 'Undo', run: undo } });
+        toast.show({ kind: 'info', tone: 'accent', icon: 'settings', text: n.text, open: () => onOpenChat(n.chatId), action: { label: 'Undo', run: undo } });
       }),
     [api, bus, onOpenChat],
   );

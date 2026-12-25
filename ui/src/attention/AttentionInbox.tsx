@@ -73,7 +73,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
     setTriageOn(on);
     ops.setTriageEnabled(on).catch((e) => {
       setTriageOn(!on);
-      toast.show({ kind: 'error', text: `Could not change this setting: ${String((e as Error)?.message ?? e)}` });
+      toast.show({ kind: 'error', text: `The idle-chat check was not switched: ${String((e as Error)?.message ?? e)}` });
     });
   };
   // The delay and prompt as typed, and as last saved.
@@ -102,7 +102,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
     const next = { enabled: triageOn !== false, delayMinutes: delay, prompt: promptText.trim() };
     ops.setTriageSettings(next).then(
       () => setSaved(next),
-      (e) => toast.show({ kind: 'error', text: `Could not change this setting: ${String((e as Error)?.message ?? e)}` }),
+      (e) => toast.show({ kind: 'error', text: `The idle-chat check was not saved: ${String((e as Error)?.message ?? e)}` }),
     );
   };
   const [busy, setBusy] = useState<string | null>(null);

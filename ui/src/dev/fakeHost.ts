@@ -1476,6 +1476,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       return { scheduled: true };
     },
     autocomplete_suggest: (a) => {
+      // "no suggestions" in the draft shows the marker the composer draws when they stop coming.
+      if (String(a.draft).includes('no suggestions')) return { completion: '', retryAfterMs: 30_000, problem: 'The suggestion model did not answer.' };
       const words = ['component', 'composer', 'completion', 'transcript', 'thinking'];
       const last = String(a.draft ?? '').split(/\s/).pop() ?? '';
       const hit = last.length >= 2 ? words.find((w) => w.startsWith(last) && w !== last) : undefined;

@@ -199,7 +199,6 @@ function NewFeedback({ ops, onFiled, onCancel }: { ops: Ops; onFiled: (id: numbe
     setBusy(true);
     void ops.create(title.trim(), text.trim()).then(
       (r) => {
-        toast.show({ kind: 'info', text: 'Feedback saved.' });
         onFiled(r.id);
       },
       (e) => {

@@ -114,7 +114,6 @@ export function ProjectPill({ chat, pc }: { chat: ChatRecord | null; pc: string 
     if (!picked?.path) return;
     try {
       await shell.api('chat_set_folder', { chatId: row.chatId, cwd: picked.path });
-      toast.show({ kind: 'info', text: `This chat now runs in ${baseName(picked.path)}.` });
     } catch (e) {
       err(e);
     }

@@ -96,7 +96,7 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
       const set = await until("the app_update_settings answer", () => mcpAnswer(3));
       assert.equal(((set.result as Json).structuredContent as Json).applied && true, true, JSON.stringify(set));
       await page().waitForSelector(tid("notice"), { timeout: 15_000 });
-      assert.match(String(await page().textContent(tid("notice"))), /compactSidebar/);
+      assert.match(String(await page().textContent(tid("notice"))), /Compact sidebar: on, set by a chat/);
       assert.equal(await api(page(), "preference_get", { key: "compactSidebar" }), true);
       await page().locator(tid("notice")).getByRole("button", { name: "Undo" }).click();
       await until("the value restored", async () => (await api(page(), "preference_get", { key: "compactSidebar" })) === null || undefined);

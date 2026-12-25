@@ -139,11 +139,12 @@ export function chatOps(api: Api) {
     resolveSideChat: (chatId: string, action: 'promote' | 'discard', confirmed?: boolean) =>
       api<ChatRecord | null>('side_chat_resolve', { chatId, action, ...(confirmed ? { confirmed } : {}) }),
     /** The rest of the word being typed; empty when there is nothing to show. */
-    autocomplete: (chatId: string, draft: string) =>
-      api<{ completion: string; retryAfterMs: number | null }>('autocomplete_suggest', {
+    autocomplete: (chatId: string, draft: string, retry = false) =>
+      api<{ completion: string; retryAfterMs: number | null; problem?: string }>('autocomplete_suggest', {
         chatId,
         requestId: globalThis.crypto.randomUUID(),
         draft,
+        ...(retry ? { retry } : {}),
       }),
     /** The CLI's commands and skills for this chat; empty until it has run. `scope` says where
      * one comes from when Helm can say (`helm-skill` for one from Helm's own skills folder). */

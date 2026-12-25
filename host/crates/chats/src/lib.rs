@@ -129,6 +129,7 @@ pub mod turn_usage;
 pub mod types;
 mod windup;
 
+pub use background::on_local_model;
 pub use hostcalls::HostSeam;
 pub use ops::register_ops;
 pub use output_save::FileSaver;

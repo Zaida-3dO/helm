@@ -2326,6 +2326,10 @@ pub struct AutocompleteArgs {
     /// A fresh UUID per request.
     pub request_id: String,
     pub draft: String,
+    /// Ask even while the last failure's cooldown runs.
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub retry: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -2336,6 +2340,10 @@ pub struct AutocompleteResult {
     /// Set when the request was not run (budget, busy, cooldown): ask again after this long.
     #[ts(type = "number | null")]
     pub retry_after_ms: Option<i64>,
+    /// Why suggestions are not coming, in words; absent when nothing is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub problem: Option<String>,
 }
 
 /// `side_chat_resolve`.
