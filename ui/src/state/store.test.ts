@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventBus } from '../api/events.ts';
+import type { TranscriptPage } from '../api/types.ts';
 import { ChatStore, MAX_THREADS } from './store.ts';
 import { chat, row, submission, thread } from '../dev/fixtures.ts';
 
@@ -30,6 +31,43 @@ test('host events reach the store, and stale ones are dropped', () => {
   bus.dispatch({ kind: 'refresh', chatId: 'c1' });
   assert.equal(store.view('c1').refreshes, 1);
   assert.ok(notified >= 5);
+});
+
+test('a row that arrives during a fresh read survives the older page', async () => {
+  const user = row({ id: 1, role: 'user' });
+  const page = (over: Partial<TranscriptPage> = {}): TranscriptPage => ({
+    chatId: 'c1',
+    messages: [user],
+    hasOlder: false,
+    hasNewer: false,
+    olderCursor: null,
+    newerCursor: null,
+    runs: [],
+    pending: [],
+    sessionMarks: [],
+    revision: 1,
+    ...over,
+  });
+  const reply = row({ id: 2, role: 'assistant', text: 'the reply', revision: 9 });
+  const cases = [
+    { name: 'the page missed the reply', page: page(), want: [1, 2] },
+    { name: 'the page holds an older copy', page: page({ messages: [user, row({ id: 2, role: 'assistant', text: 'the', revision: 4 })] }), want: [1, 2] },
+    { name: 'the page stops short of the newest row', page: page({ hasNewer: true, newerCursor: '1' }), want: [1] },
+  ];
+  for (const c of cases) {
+    const store = new ChatStore();
+    store.rows('c1', [row({ id: 7, role: 'assistant', text: 'removed since' })]);
+    await store.reread('c1', async () => {
+      store.rows('c1', [reply]);
+      return c.page;
+    });
+    const { rows } = store.view('c1');
+    assert.deepEqual(rows.map((r) => r.id), c.want, c.name);
+    if (c.want.includes(2)) assert.equal(rows[1]!.text, 'the reply', c.name);
+    // The next read owns the list again: a row from before it is not put back.
+    await store.reread('c1', async () => page());
+    assert.deepEqual(store.view('c1').rows.map((r) => r.id), [1], c.name);
+  }
 });
 
 test('unwatched threads are evicted past MAX_THREADS; watched ones stay', () => {

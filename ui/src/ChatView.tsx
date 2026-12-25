@@ -189,10 +189,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const reload = useCallback(async () => {
     // The chat opens as one window across its roll-over stack: an older session's rows keep
     // loading as the reader scrolls up, with a divider where the sessions meet.
-    const [{ chat, thread }, page] = await Promise.all([ops.get(chatId), ops.page(chatId, { stack: true })]);
-    store.chat(chat);
-    store.thread(thread);
-    store.page(page, 'replace');
+    const page = await store.reread(chatId, async () => {
+      const [{ chat, thread }, fresh] = await Promise.all([ops.get(chatId), ops.page(chatId, { stack: true })]);
+      store.chat(chat);
+      store.thread(thread);
+      return fresh;
+    });
     const top = page.messages.reduce((m, r) => Math.max(m, r.id), 0);
     readUpTo.current = Number.isFinite(readUpTo.current) ? Math.max(readUpTo.current, top) : top;
   }, [ops, store, chatId]);
@@ -206,9 +208,11 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const jumpAround = useCallback(
     async (rowId: number) => {
       // The row may sit in any session of the stack; the host resolves it there.
-      const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
-      store.setKeep(chatId, 'oldest');
-      store.page(page, 'replace');
+      await store.reread(chatId, async () => {
+        const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
+        store.setKeep(chatId, 'oldest');
+        return page;
+      });
       // The jump is an effect on the target, so clear it first: the same link clicked again jumps again.
       flushSync(() => setJumpTo(null));
       setJumpTo(rowId);
@@ -562,7 +566,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         onJumpLatest={async () => {
           setJumpTo(null);
           store.setKeep(chatId, 'newest');
-          if (view.hasNewer) store.page(await ops.page(chatId, { stack: true }), 'replace');
+          if (view.hasNewer) await store.reread(chatId, () => ops.page(chatId, { stack: true }));
         }}
         onFollowChange={(f) => store.setKeep(chatId, f ? 'newest' : 'oldest')}
       />
