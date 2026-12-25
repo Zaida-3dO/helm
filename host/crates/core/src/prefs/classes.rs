@@ -170,6 +170,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("householdSharing", DIRECT),
     // Context size at which an idle chat is asked to roll over into a fresh one (0 = never).
     ("rolloverTokens", DIRECT),
+    // The same size for single models, by model id.
+    ("rolloverTokensByModel", DIRECT),
     // The few settings a chat stages for the user to approve. Each reason names a concrete
     // danger; the list is kept short on purpose (a test caps it).
     (

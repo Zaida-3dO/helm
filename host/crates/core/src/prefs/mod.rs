@@ -95,6 +95,9 @@ pub const STALL_MINUTES: PrefKey = PrefKey::classified("stallMinutes");
 /// Context size at which an idle chat is asked to roll over into a fresh one (0 to 2 000 000;
 /// 0 switches it off). The default lives in `helm-chats` with the roll-over flow.
 pub const ROLLOVER_TOKENS: PrefKey = PrefKey::classified("rolloverTokens");
+/// The same size for single models: `{modelId: tokens}`. A model left out follows
+/// [`ROLLOVER_TOKENS`]; a chat with a size of its own follows neither.
+pub const ROLLOVER_TOKENS_BY_MODEL: PrefKey = PrefKey::classified("rolloverTokensByModel");
 /// How many of our chats one local model server may carry at once (0 to 12, default 3;
 /// 0 switches the cap off). A new local chat waits at its start while the cap is carried.
 pub const LOCAL_CHAT_CAP: PrefKey = PrefKey::classified("localChatCap");
@@ -158,6 +161,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     KEYBINDINGS,
     STALL_MINUTES,
     ROLLOVER_TOKENS,
+    ROLLOVER_TOKENS_BY_MODEL,
     LOCAL_CHAT_CAP,
     CHAT_ELEMENTS,
     AUTOCOMPLETE,
@@ -193,6 +197,17 @@ pub const NO_PROFILE: &str = "default";
 
 /// A chat model that names a picture model; one can never be the default for new chats.
 const PICTURE_MODEL_PREFIX: &str = "image/";
+
+/// A size a chat may roll over at: 0 for never, and nothing below the context a fresh chat starts
+/// with, where it would roll over every other turn.
+fn rollover_tokens(value: &Value) -> bool {
+    matches!(value.as_i64(), Some(0 | 50_000..=2_000_000))
+}
+
+/// Whether `id` can name a model in a map keyed by model.
+fn model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control)
+}
 
 /// The most models one profile keeps a last effort for.
 const MODEL_EFFORTS_EACH: usize = 128;
@@ -413,14 +428,19 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         "inspectorWidth" => int_in(280, 4096, "must be 280 to 4096"),
         "terminalHeight" => int_in(80, 4096, "must be 80 to 4096"),
         "stallMinutes" => int_in(1, 1440, "must be 1 to 1440"),
-        // Below the context a fresh chat starts with, a chat would roll over every other turn.
-        "rolloverTokens" => match value.as_i64() {
-            Some(0) => Ok(()),
-            _ => int_in(
-                50_000,
-                2_000_000,
-                "must be 0 (switched off) or 50000 to 2000000",
-            ),
+        "rolloverTokens" if rollover_tokens(value) => Ok(()),
+        "rolloverTokens" => Err(PrefError::Invalid {
+            key: k,
+            why: "must be 0 (switched off) or 50000 to 2000000",
+        }),
+        "rolloverTokensByModel" => match value.as_object() {
+            Some(m) if m.len() <= 128 && m.iter().all(|(id, n)| model_id(id) && rollover_tokens(n)) => {
+                Ok(())
+            }
+            _ => Err(PrefError::Invalid {
+                key: k,
+                why: "must be {model id: 0 (never) or 50000 to 2000000}, at most 128 models",
+            }),
         },
         "localChatCap" => int_in(0, 12, "must be 0 to 12"),
         "claudeHoldPct" => int_in(0, 100, "must be 0 to 100 (0 switches it off)"),
@@ -785,12 +805,10 @@ fn validate_model_efforts(value: &Value) -> Result<(), PrefError> {
             return Err(bad("an entry has more than 128 models"));
         }
         for (model, effort) in models {
-            let model_ok =
-                !model.is_empty() && model.len() <= 200 && !model.chars().any(char::is_control);
             let effort_ok = effort.as_str().is_some_and(|e| {
                 !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_lowercase())
             });
-            if !model_ok || !effort_ok {
+            if !model_id(model) || !effort_ok {
                 return Err(bad(
                     "models are names of at most 200 bytes, efforts are short lowercase words",
                 ));
@@ -1067,6 +1085,13 @@ mod tests {
             ("rolloverTokens", json!(0), json!(2_000_001)),
             ("rolloverTokens", json!(50_000), json!(49_999)),
             ("rolloverTokens", json!(0), json!(1)),
+            (
+                "rolloverTokensByModel",
+                json!({"opus": 600_000, "local/s/m": 0}),
+                json!({"opus": 1}),
+            ),
+            ("rolloverTokensByModel", json!({}), json!({"": 300_000})),
+            ("rolloverTokensByModel", json!({}), json!(300_000)),
             (
                 "fontSizes",
                 json!({"interface": 14, "response": 16}),

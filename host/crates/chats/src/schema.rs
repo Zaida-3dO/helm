@@ -23,7 +23,7 @@
 //! | `shown_galleries`, `shown_images`, `option_boards` | pictures an agent showed in the chat and the option boards it offered, with the user's answers ([`crate::shown_images`]) |
 //! | `picture_counts` | per picture chat: how many pictures each message makes ([`crate::pictures`]) |
 //! | `picture_picks`, `picture_variations` | the picture a picture chat's next round starts from, and "More like this" rounds not yet started ([`crate::pictures`]) |
-//! | `fork_carry` | a message fork's carried history, sent once with its first prompt ([`crate::fork`]) |
+//! | `fork_carry` | what a new chat carries with its first prompt, once: a message fork's history ([`crate::fork`]), or a successor's word that its roll-over size can rise ([`crate::autoroll`]) |
 //! | `chat_file_cleanup` | files a hard delete left behind, removed after commit and retried at startup ([`crate::delete`]) |
 //! | `submission_context` | the panel-context block a composer send carried |
 //! | `chat_succession` | a roll-over successor's predecessor, read when the successor's first message is sent ([`crate::rollover`]) |
@@ -603,6 +603,9 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // sidebar row is expanded), so every PC viewing the chat shows the same. JSON as
         // written by `chat_set_sidebar_state`; null means all folded.
         ("chats", "sidebar_state", "TEXT"),
+        // The size in tokens the chat rolls over at: 0 never, null follows its model's size or
+        // the general setting (see [`crate::autoroll`]).
+        ("chats", "rollover_tokens", "INTEGER"),
         // How many naming runs a chat has spent: the automatic title keeps retrying on the chat's
         // later sends until a real one lands, and this counts the tries (see [`crate::titles`]).
         ("chat_titles", "attempts", "INTEGER NOT NULL DEFAULT 0"),

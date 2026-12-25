@@ -113,7 +113,7 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                         c.side_source_id, EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id),
                         CASE WHEN c.status IN ('starting', 'running', 'stopping')
                              THEN a.state ELSE NULL END,
-                        c.stack_id, c.prev_session_id, c.next_session_id
+                        c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens
                  FROM chats c JOIN projects p ON p.id = c.project_id
                  LEFT JOIN chat_activity a ON a.chat_id = c.id WHERE c.id = ?1",
                 crate::local::MODEL_ID_SQL
@@ -148,13 +148,18 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                     r.get::<_, Option<String>>(16)?,
                     r.get::<_, Option<String>>(17)?,
                     r.get::<_, Option<String>>(18)?,
+                    r.get::<_, Option<i64>>(19)?,
                 ))
             },
         )
         .optional()?;
-    let Some((mut m, stack_id, prev, next)) = row else {
+    let Some((mut m, stack_id, prev, next, rollover)) = row else {
         return Ok(None);
     };
+    // Its own roll-over size; a chat without one follows the usual size.
+    if let Some(tokens) = rollover {
+        m["rolloverTokens"] = json!(tokens);
+    }
     // A session of a roll-over stack says which stack it is in, which session of it runs the
     // chat now, and what sits before and after it; an archived one also says where to follow.
     if let Some(stack) = stack_id {
@@ -631,10 +636,11 @@ fn list_chats(ctx: &ToolCtx, a: Value) -> ToolResult {
 }
 
 /// This chat's own details: its id (what a child chat should report back to), title, board,
-/// parent chat and model. Plus, when some of the chat's tool servers are not connected, the
+/// parent chat and model, and the context size it rolls over at. Plus, when some of the chat's tool servers are not connected, the
 /// reason words — so an agent missing a tool can tell the person why, instead of going silent.
 fn this_chat(ctx: &ToolCtx, _a: Value) -> ToolResult {
     let mut m = meta(ctx, &ctx.caller_chat_id)?;
+    m["rollover"] = json!(crate::autoroll::size_of(&rt(ctx)?.sh, &ctx.caller_chat_id));
     if let Some(g) = ctx.services.get::<helm_hosttools::McpChatProblemsGate>() {
         let servers: Vec<Value> =
             g.0.problems(&ctx.caller_chat_id)
@@ -2223,12 +2229,24 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                 .ok_or_else(|| refuse("muted must be true or false."))?,
         ),
     };
+    // The chat's own roll-over size: a number, or null to follow the usual one again.
+    let rollover = match a.get("rolloverTokens") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(n) => Some(Some(n.as_u64().ok_or_else(|| {
+            refuse(
+                "rolloverTokens must be a size in tokens, 0 for never, or null for the usual size.",
+            )
+        })?)),
+    };
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
         return Err(refuse("That chat is archived."));
     }
-    // Mute, profile and sharing have no Undo of their own: the user is shown a notice with Undo.
+    // Mute, roll-over size, profile and sharing have no Undo of their own: the user is shown a
+    // notice with Undo.
     let fields_before = if muted.is_some()
+        || rollover.is_some()
         || ["profileId", "shareWith", "unshareFrom"]
             .iter()
             .any(|k| a.get(*k).is_some())
@@ -2327,6 +2345,10 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         ctx.op("chat_mute", json!({"chatId": id, "muted": muted}))
             .await?;
     }
+    if let Some(tokens) = rollover {
+        ctx.op("chat_set_rollover", json!({"chatId": id, "tokens": tokens}))
+            .await?;
+    }
     // Whose chat it is, and who else sees it: any person's, named by their profile id (see the
     // profiles key of app_get_settings).
     if let Some(p) = str_arg(&a, "profileId") {
@@ -2349,6 +2371,9 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         }
     }
     let mut out = meta(&ctx, &id)?;
+    if rollover.is_some() {
+        out["rollover"] = json!(crate::autoroll::size_of(&rt(&ctx)?.sh, &id));
+    }
     if let (Some(before), Ok(after)) = (
         fields_before,
         ctx.op("chat_fields_snapshot", json!({"chatId": id})).await,
@@ -2368,7 +2393,7 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     Ok(out)
 }
 
-/// The change-ring key a chat's mute, profile and sharing are filed under.
+/// The change-ring key a chat's mute, roll-over size, profile and sharing are filed under.
 const CHAT_FIELDS_KEY: &str = "chatFields";
 
 async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, ToolError> {
@@ -2687,7 +2712,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2696,6 +2721,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "projectId": {"type": "string"},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
+                    "rolloverTokens": {"type": ["integer", "null"], "minimum": 0, "description": "0: never by itself. null: the usual size again. Held between what the chat started with + 20000 and what its model holds; the answer's rollover block says the result."},
                     "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
                     "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
                     "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},

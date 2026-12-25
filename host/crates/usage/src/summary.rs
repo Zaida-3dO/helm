@@ -513,7 +513,8 @@ pub fn digest(db: &Database, a: &Value, compare: &str, env: &DigestEnv) -> ToolR
 /// context line, so the two never disagree. For a local chat the measured reading also carries
 /// `comfortTokens` (the size the user says this model works well up to — the setting, else 70%
 /// of the window) and `suggestModel` (the other local model Settings names in its place, null
-/// when nobody named one); a Claude chat gets null for both.
+/// when nobody named one); a Claude chat gets null for both. `rollover` is the size the chat rolls
+/// over at and the range its own size may take, known before anything was measured.
 pub fn chat_context(
     db: &Database,
     chat_id: &str,
@@ -536,6 +537,14 @@ pub fn chat_context(
             helm_chats::turn_usage::context_reported_at(tx, chat_id),
             reported,
         ))
+    })?;
+    let rollover = db.snapshot(|tx| {
+        let window = provider.as_ref().and_then(|_| local_window(&model_id));
+        helm_chats::autoroll::size(
+            tx,
+            chat_id,
+            window.map(|tokens| helm_chats::autoroll::Window { tokens }),
+        )
     })?;
     // The context size and its window: for a Claude model what Claude Code reported for it in this
     // chat, else the standard figure for the model id; the server's own last-reported figure for a
@@ -578,11 +587,13 @@ pub fn chat_context(
                 // Both are null for a Claude chat: `fit` is only asked on a local one.
                 "comfortTokens": comfort,
                 "suggestModel": fit.1,
-                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat.",
+                "rollover": rollover,
+                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat. rollover is the size the chat rolls over into a fresh one at (at null: never by itself), its own size if it has one, the usual size, and the least and most its own can be; app_chat update rolloverTokens sets its own.",
             })
         }
         None => json!({
             "contextTokens": null,
+            "rollover": rollover,
             "notes": "No turn of this chat has reported usage yet, so its context size has not been measured.",
         }),
     };

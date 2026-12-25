@@ -207,6 +207,11 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub summary_at: Option<i64>,
+    /// The chat's own roll-over size in tokens, 0 for never; left out while it follows the usual
+    /// one ([`crate::autoroll`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub rollover_tokens: Option<i64>,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a
@@ -2067,6 +2072,17 @@ pub struct ChatSetFastModeArgs {
     #[serde(default)]
     #[ts(optional)]
     pub on: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSetRolloverArgs {
+    pub chat_id: String,
+    /// The chat's own roll-over size in tokens (0 for never); `null` drops it so the chat follows
+    /// the usual size again.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub tokens: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

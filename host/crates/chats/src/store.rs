@@ -29,7 +29,8 @@ const CHAT_COLUMNS: &str = concat!(
     ", c.stack_id, c.prev_session_id, c.next_session_id",
     ", c.fast_mode",
     ", c.sidebar_state",
-    ", sm.summary, sm.summary_at"
+    ", sm.summary, sm.summary_at",
+    ", c.rollover_tokens"
 );
 
 /// The joins [`CHAT_COLUMNS`] needs, after `FROM chats c`.
@@ -90,6 +91,7 @@ fn chat_from_row(r: &Row<'_>, revision: i64) -> rusqlite::Result<ChatRecord> {
             .and_then(|j| serde_json::from_str::<crate::types::SidebarState>(&j).ok()),
         summary: r.get(34)?,
         summary_at: r.get(35)?,
+        rollover_tokens: r.get(36)?,
     })
 }
 
