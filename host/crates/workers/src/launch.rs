@@ -538,6 +538,21 @@ mod tests {
         );
     }
 
+    /// Every field of a launch that is named as a key (`localKey`, `apiKeyMode`), at any depth. A
+    /// skill's name is a field too, and may only begin like one (`keybindings-help`).
+    fn key_fields(v: &serde_json::Value) -> Vec<String> {
+        let inner: Vec<&serde_json::Value> = match v {
+            serde_json::Value::Object(o) => o.values().collect(),
+            serde_json::Value::Array(a) => a.iter().collect(),
+            _ => Vec::new(),
+        };
+        let own = v.as_object().into_iter().flat_map(|o| o.keys());
+        own.filter(|k| k.to_lowercase().ends_with("key") || k.to_lowercase().contains("apikey"))
+            .cloned()
+            .chain(inner.into_iter().flat_map(key_fields))
+            .collect()
+    }
+
     #[test]
     fn the_launch_never_carries_api_key_mode() {
         let rt = ClaudeRuntime {
@@ -627,7 +642,7 @@ mod tests {
             serde_json::json!({"baseUrl": "http://127.0.0.1:9101", "model": "qwen3:8b-helm-64k",
                                "contextTokens": 65536, "thinkingTokens": 8192, "vision": false})
         );
-        assert!(!v.to_string().to_lowercase().contains("key"));
+        assert_eq!(key_fields(&v), Vec::<String>::new());
         // Plugin folders reach the CLI only when the spawner put one in (Helm's skills plugin).
         assert!(
             v.get("pluginDirs").is_none(),
