@@ -60,7 +60,7 @@ export function dockState(
     if (thread.compacting) return { key: 'compacting', label: 'Compacting conversation', detail: thread.compacting.retrying ? 'Retrying' : null };
     // A card the question gate is still checking is not waiting on the user yet: only count
     // cards the user can actually answer.
-    if (thread.interactions.some((i) => i.gate?.state !== 'checking')) return { key: 'waiting', label: 'Waiting for you', detail: 'Answer the card below to carry on' };
+    if (thread.interactions.some((i) => i.gate?.state !== 'checking')) return { key: 'waiting', label: 'Waiting for you', detail: 'Answer the card to carry on' };
     // The model server answers one request at a time: say when this chat is the one waiting.
     if (onLocal && local.localAhead != null) return { key: 'model-waiting', label: localWaitLabel(local.localAhead, local.name), detail: null };
     // A picture chat runs no agent: its turn is ComfyUI making the picture.
@@ -108,7 +108,7 @@ export function finishedTurn(rows: readonly MessageRow[], runEndedAt: number | n
 
 /** The settled line's count: "3 done", or "2 files edited" when the turn changed files. */
 export function finishedCount(t: Pick<FinishedTurn, 'tools' | 'edits'>): string | null {
-  if (t.edits > 0) return `${t.edits} ${t.edits === 1 ? 'file' : 'files'} edited`;
+  if (t.edits > 0) return `${t.edits} ${t.edits === 1 ? 'file' : 'files'} changed`;
   return t.tools.length > 0 ? `${t.tools.length} done` : null;
 }
 

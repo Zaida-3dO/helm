@@ -1,0 +1,125 @@
+// The rules of the ask cards (questions, approvals and plans), pure and tested: which card is open
+// and which wait in the bottom row, which option is recommended, and what a key does.
+
+import type { ConsentRequest } from '../api/consent.ts';
+import type { InteractionAnswer } from '../api/ops.ts';
+import type { Interaction } from '../api/types.ts';
+import type { ReplyQuestion } from '../actions/options.ts';
+
+/** Keys in the first 400 ms after a card (or a new step) appears are ignored. */
+export const KEY_GUARD_MS = 400;
+
+export type AskKind = 'question' | 'approve' | 'plan';
+
+/** One thing a chat waits for the user on. */
+export type Ask = {
+  id: string;
+  kind: AskKind;
+  title: string;
+  /** When it arrived: the newest is on top. */
+  at: number;
+  /** It never opens by itself: it is already readable in the chat, being checked, or expired. */
+  quiet?: boolean;
+  /** Helm is checking whether it can answer this one itself. */
+  checking?: boolean;
+  expired?: boolean;
+} & ({ from: 'agent'; card: Interaction } | { from: 'consent'; request: ConsentRequest } | { from: 'reply'; asked: ReplyQuestion });
+
+export const KIND_LABEL: Record<AskKind, string> = { question: 'Question', approve: 'Approve', plan: 'Plan' };
+
+/** The kind of the agent's own card. */
+export function agentKind(i: Pick<Interaction, 'attention'>): AskKind {
+  return i.attention === 'question' || i.attention === 'plan' ? i.attention : 'approve';
+}
+
+/**
+ * The card that is open: the one the user opened (or is typing in), else the newest that was not
+ * put away. The rest wait in the bottom row.
+ */
+export function openAsk(asks: readonly Ask[], away: ReadonlySet<string>, held: string | null): Ask | null {
+  const kept = held ? asks.find((a) => a.id === held) : undefined;
+  if (kept) return kept;
+  return asks.filter((a) => !a.quiet && !away.has(a.id)).reduce<Ask | null>((top, a) => (top && top.at > a.at ? top : a), null);
+}
+
+/** How long an expired request stays in the bottom row, unless it is cleared. */
+export const EXPIRED_SHOWN_MS = 24 * 3_600_000;
+
+/** The request that ran out unanswered and is still worth showing: the newest, not cleared, and not asked again since. */
+export function expiredRequest(pending: readonly ConsentRequest[], decided: readonly ConsentRequest[], cleared: ReadonlySet<string>, now: number): ConsentRequest | null {
+  const ran = decided.filter((c) => c.state === 'expired' && c.decidedAt === null && now - c.expiresAt < EXPIRED_SHOWN_MS && !cleared.has(c.id));
+  const last = ran.reduce<ConsentRequest | null>((top, c) => (top && top.expiresAt > c.expiresAt ? top : c), null);
+  const again = (c: ConsentRequest) => last !== null && c.createdAt > last.createdAt && c.kind === last.kind && c.summary === last.summary;
+  return last && ![...pending, ...decided].some(again) ? last : null;
+}
+
+/** "expires in 24 min", once the end is less than two hours away. */
+export function expiresIn(at: number, now: number): string | null {
+  const min = Math.ceil((at - now) / 60_000);
+  return min > 120 ? null : min <= 1 ? 'expires in 1 min' : `expires in ${min} min`;
+}
+
+/** 1–9 pick the matching option; anything else (or a number past the options) picks nothing. */
+export function pickIndex(key: string, count: number): number | null {
+  if (!/^[1-9]$/.test(key)) return null;
+  const n = Number(key) - 1;
+  return n < count ? n : null;
+}
+
+/**
+ * Where focus goes on an arrow key among `count` options, from `current` (-1 when none is focused);
+ * it wraps. Down and Right step on, Up and Left step back, Home and End jump. Null for any other key.
+ */
+export function moveIndex(key: string, current: number, count: number): number | null {
+  if (count <= 0) return null;
+  switch (key) {
+    case 'ArrowDown':
+    case 'ArrowRight':
+      return (current + 1) % count;
+    case 'ArrowUp':
+    case 'ArrowLeft':
+      return current <= 0 ? count - 1 : current - 1;
+    case 'Home':
+      return 0;
+    case 'End':
+      return count - 1;
+    default:
+      return null;
+  }
+}
+
+/** What choosing an option sends: a plan's approval is a confirmation; anything else its value. */
+export function optionAnswer(kind: AskKind, option: string): InteractionAnswer {
+  if (kind === 'plan') return { value: option, confirmed: option === 'Approve plan' };
+  return { value: option };
+}
+
+const RECOMMENDED_TAG = /\s*[([](?:recommended|default)[)\]]\s*$|\s+[-–—]\s*(?:recommended|default)\s*$/i;
+
+/** An option written "Use SQLite (Recommended)": the label without the tag, and whether it was there. */
+export function splitRecommended(option: string): { label: string; recommended: boolean } {
+  const label = option.replace(RECOMMENDED_TAG, '').trim();
+  return { label: label || option, recommended: label !== option.trim() };
+}
+
+/**
+ * The option that takes focus when the user opens a question, so Enter takes the default: the one
+ * tagged recommended, else the first. Only questions have one; an approval or a plan never does, so a
+ * stray Enter cannot allow anything.
+ */
+export function defaultIndex(kind: AskKind, options: readonly string[]): number | null {
+  if (kind !== 'question' || options.length === 0) return null;
+  const tagged = options.findIndex((o) => splitRecommended(o).recommended);
+  return tagged >= 0 ? tagged : 0;
+}
+
+/**
+ * The one option marked Recommended. The agent's own mark stands: a question Helm is sure about it
+ * answers itself, so one that reaches the user is one it was not sure of, and its pick is used
+ * only where the agent marked none.
+ */
+export function recommendedIndex(options: readonly string[], helmPick?: string): number | null {
+  const tagged = options.findIndex((o) => splitRecommended(o).recommended);
+  const at = tagged >= 0 || !helmPick?.trim() ? tagged : options.findIndex((o) => o.trim() === helmPick.trim());
+  return at >= 0 ? at : null;
+}

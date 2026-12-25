@@ -15,7 +15,6 @@ import { registerMessageAction, registerSelectionAction } from '../transcript/sl
 import { toast } from '../ui/index.ts';
 import { IconBookmark, IconReply } from '../ui/icons.tsx';
 import { explainAppliesTo, ExplainPlainlyIcon } from './ExplainPlainly.tsx';
-import { AnswerButton } from './AnswerPopup.tsx';
 import { QuickReplies } from './Replies.tsx';
 import { EXPLAIN_PLAINLY_TEXT, sendActionText } from './send.ts';
 
@@ -24,11 +23,6 @@ export function LeafSlots(): null {
   useEffect(() => {
     const api = shell.api;
     const offs = [
-      registerComposerAccessory({
-        id: 'leaf-answer-button',
-        placement: 'above',
-        render: (ctx) => <AnswerButton chatId={ctx.chat.id} />,
-      }),
       registerComposerAccessory({
         id: 'leaf-quick-replies',
         placement: 'above',

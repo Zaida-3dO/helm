@@ -19,7 +19,7 @@ import { openTasks } from './tasks/index.ts';
 import { devicesStoreFor } from './devices/store.ts';
 import { remoteHostOf } from './devices/state.ts';
 import type { SendShortcut } from './composer/keymap.ts';
-import { SETTINGS_DIALOG, SettingsDialog } from './settings/index.ts';
+import { requestPane, SETTINGS_DIALOG, SettingsDialog, settingsPanes } from './settings/index.ts';
 import './settings/general.tsx';
 import './settings/shell/ShellPane.tsx';
 import './settings/keyboard/index.tsx';
@@ -60,7 +60,6 @@ import { TerminalDock } from './terminal/TerminalDock.tsx';
 import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
 import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
-import './hosttools/index.ts'; // the Allow cards
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
@@ -200,11 +199,19 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
       showSlot(req.view);
       return true;
     });
+    // Settings links (`helm://settings/<page>`) open Settings on that page.
+    const offSettings = registerLinkRoute('settings', (req) => {
+      if (!settingsPanes().some((p) => p.id === req.pane)) return 'Settings has no page by that name.';
+      requestPane(req.pane);
+      shell.openDialog(SETTINGS_DIALOG);
+      return true;
+    });
     return () => {
       offPage();
       offPanel();
+      offSettings();
     };
-  }, [api, bus, ops]);
+  }, [api, bus, ops, shell]);
   // A chat that shows the user a file or a page (app_open_panel) pushes it through a `panel_open`
   // event naming that chat: it lands in the chat's own panel, even while another chat is on screen.
   useEffect(

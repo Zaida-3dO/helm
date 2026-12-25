@@ -21,6 +21,7 @@ import { ReplyActions, UserActions } from './MessageActions.tsx';
 import { rowFootersFor, type SlotContext } from './slots.ts';
 import { canEditRow, slotContextFor } from './session.ts';
 import { Glyph } from './icons.tsx';
+import { SettingsText } from '../settings/SettingsText.tsx';
 import { SignInAgain } from './SignInAgain.tsx';
 import { isSignInError } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
@@ -299,7 +300,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         {row.text && (
           <span className={notice ? 'context-notice-text' : 'muted'}>
             {label && ' · '}
-            {row.text}
+            <SettingsText text={row.text} />
           </span>
         )}
         {kind === 'signIn' && ctx.canSignIn !== false && <SignInAgain message="Claude Code could not refresh its sign-in for about half an hour. Sign in again; Helm carries on by itself once it works." />}
@@ -331,7 +332,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       {error && (
         <div className="error-row" data-testid="error-row" title={error.raw}>
           <Glyph name="alert" size={14} />
-          <span>{error.text}</span>
+          <SettingsText text={error.text} />
           {ctx.onTryAgain && row.id === ctx.latestAssistantId && !ctx.running && !isSignInError(row.details?.errorMessage) && (
             <Button small onClick={ctx.onTryAgain} data-testid="error-try-again">
               Try again

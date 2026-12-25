@@ -33,6 +33,8 @@ export type GateResult =
   | { action: 'page'; pageId: string }
   /** A view of the side panel for the chat. */
   | { action: 'panel'; view: PanelView }
+  /** A page of Settings, by its id. */
+  | { action: 'settings'; pane: string }
   | { action: 'refuse'; reason: string };
 
 export const REFUSED = {
@@ -173,6 +175,8 @@ export function gateTarget(target: unknown): GateResult {
         return link.messageId === undefined ? { action: 'chat', chatId: link.chatId } : { action: 'chat', chatId: link.chatId, messageId: link.messageId };
       case 'page':
         return { action: 'page', pageId: link.pageId };
+      case 'settings':
+        return { action: 'settings', pane: link.pane };
       case 'panel':
         return { action: 'panel', view: link.view };
       case 'file': {
@@ -236,6 +240,7 @@ export function gateTarget(target: unknown): GateResult {
 
 type ChatRoute = (req: Extract<GateResult, { action: 'chat' }>, ctx: LinkContext) => Promise<boolean | string> | boolean | string;
 type PageRoute = (req: Extract<GateResult, { action: 'page' }>, ctx: LinkContext) => Promise<boolean | string> | boolean | string;
+type SettingsRoute = (req: Extract<GateResult, { action: 'settings' }>) => boolean | string;
 type PanelRoute = (req: Extract<GateResult, { action: 'panel' }>, ctx: LinkContext) => Promise<boolean | string> | boolean | string;
 
 export type LinkOutcome = { ok: true; action: GateResult['action'] } | { ok: false; reason: string };
@@ -270,7 +275,7 @@ interface LinkDeps {
   notify: (message: string) => void;
 }
 
-const routes: { file?: FileRoute; vault?: VaultRoute; path?: PathRoute; chat?: ChatRoute; page?: PageRoute; panel?: PanelRoute } = {};
+const routes: { file?: FileRoute; vault?: VaultRoute; path?: PathRoute; chat?: ChatRoute; page?: PageRoute; panel?: PanelRoute; settings?: SettingsRoute } = {};
 let deps: LinkDeps = {
   openExternal: () => Promise.reject(new Error('The link handler is not connected yet.')),
   notify: (m) => console.warn(m),
@@ -288,9 +293,10 @@ export function registerLinkRoute(kind: 'path', route: PathRoute): () => void;
 export function registerLinkRoute(kind: 'chat', route: ChatRoute): () => void;
 export function registerLinkRoute(kind: 'page', route: PageRoute): () => void;
 export function registerLinkRoute(kind: 'panel', route: PanelRoute): () => void;
+export function registerLinkRoute(kind: 'settings', route: SettingsRoute): () => void;
 export function registerLinkRoute(
-  kind: 'file' | 'vault' | 'path' | 'chat' | 'page' | 'panel',
-  route: FileRoute | VaultRoute | PathRoute | ChatRoute | PageRoute | PanelRoute,
+  kind: 'file' | 'vault' | 'path' | 'chat' | 'page' | 'panel' | 'settings',
+  route: FileRoute | VaultRoute | PathRoute | ChatRoute | PageRoute | PanelRoute | SettingsRoute,
 ): () => void {
   (routes as Record<string, unknown>)[kind] = route;
   return () => {
@@ -389,8 +395,9 @@ export async function handleLink(target: LinkTarget, ctx: LinkContext, opts: { s
         return fail(typeof r === 'string' ? r : 'The chat could not be opened.');
       }
       case 'page':
-      case 'panel': {
-        const route = gate.action === 'page' ? routes.page : routes.panel;
+      case 'panel':
+      case 'settings': {
+        const route = routes[gate.action];
         if (!route) return fail(NOT_AVAILABLE);
         const r = await (route as (req: GateResult, ctx: LinkContext) => Promise<boolean | string> | boolean | string)(gate, ctx);
         if (r === true) return { ok: true, action: gate.action };

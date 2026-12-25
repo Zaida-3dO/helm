@@ -77,6 +77,12 @@ breaks those checks, so change them only together with the checks. Everything el
 | `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("Earlier session · <title> · rolled over <date>") | |
 | `tool-status` / `tool-box` / `result-grid` | A tool row's trailing status, its opened output or diff box, and the key/value grid for host and MCP results | `tool-card` also carries `data-source` (`host` `mcp` `native`) |
 | `thinking` | The Thinking disclosure of a reply | |
+| `ask-over` | The open ask card at the foot of the chat: an approval, a question, a plan, or choices a reply ends on | the card inside has `data-settled` = `true` once its buttons count (a click before that does nothing) |
+| `ask-put-away` / `ask-clear` | The card's minus, which puts it away as a row, and the cross that clears an expired one | |
+| `ask-waiting` / `ask-open` | One row at the bottom of the chat for an ask that is not open, and its button that opens it | `ask-waiting`: `data-kind`, `data-expired` |
+| `ask-expired` / `ask-again` | An approval that ran out of time, opened, and its Ask me again button | |
+| `ask-place` | The chip on an approval that opens the Settings page it changes | `data-page` = the page id |
+| `answer-popup` / `answer-option` / `answer-other` / `answer-send` | The card for choices a reply ends on: the card, one choice, the own-words field, and Send (only when several can be picked) | |
 | `interaction-card` | An approval, question or plan card | `data-attention` (`approval` `question` `plan`) |
 | `approval-button` | One approval option | `data-option` = the option text (`Allow once`, `Allow for this session`, `Deny`, `Stop turn`) |
 | `question-button` | One question option, or the free-text Answer button | `data-option` = the option text, or `(other)` |
@@ -175,6 +181,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `shell` / `topbar` / `topbar-title` / `panel-toggle` | App frame and top bar | `panel-toggle`: `aria-pressed` |
 | `topbar-local-status` | The top bar's wording for a busy chat on a local model server (queued behind other work, or being answered) | `data-ahead` (count ahead, 0 when unknown) |
 | `settings` / `settings-pane` / `appearance` / `theme` / `motion` / `sound-level` | Settings dialog, a pane, the Appearance pane's colour-mode control, its Theme skin picker, its Motion and flair picker (Quiet / Standard / Maximal) and its Sound level picker | `settings-pane`: `data-pane` = pane id; the tab bar is two rows — groups are `settings-group[data-group]` buttons (`.settings-group-tab`), panes of the chosen group are `.settings-tab[data-tab]`; `appearance` segments are `[data-value]` (`system` `light` `dark`) |
+| `settings-link` | The name of a Settings page inside a notice or an error, which opens that page | `data-page` = the page id |
 | `toast-slot` / `notice` | The notices (top-right of the main area, below the top bar, newest first, three at most) and one of them | `notice`: `data-kind` (`error` `info` `restored` `undo` `reorganize`), `data-tone` |
 | `place-head` / `place-back` / `place-full` / `place-close` | A side place's header and its Back, Full screen and Close buttons | `place-head`: `data-full` in full screen |
 | `load-failed` | A read that failed, with Try again | |
@@ -317,8 +324,8 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 
 | Hook | Element | Attributes |
 |---|---|---|
-| `gate-line` | The quiet line on an answer card while the question gate holds it or after a failed hold | `data-state` (`checking` `failed`) |
-| `gate-brief` / `gate-brief-option` | On an escalated card, the gate's write-up above the choices (problem, the real options with what each means, pros, cons and cost, and what Helm would pick), and one option in it | `gate-brief-option`: `data-label` |
+| `gate-line` | On the waiting row of a question Helm is still checking | `data-state` = `checking` |
+| `gate-brief` | On a question Helm passed on, its one-paragraph account of the problem; the choices below are the ordinary `question-button`s, and a choice's good, bad and cost are its tooltip | |
 | `gate-review-link` | The (Review) link on an "Answered for you" transcript row: opens the decision card below the row, or Settings → Gatekeeper for a row with no record | carries `aria-expanded` when it opens the card |
 | `gate-decision` / `gate-decision-option` / `gate-decision-other` / `gate-decision-why` / `gate-decision-send` / `gate-decision-cancel` / `gate-decision-error` | The open decision card below an "Answered for you" row, one option in it, the own-answer field, the reason field, Send, Cancel and a refused change's message | `gate-decision`: `data-ask-id`, `data-state` (the record's state), `data-can-change` (`true` `false`); `gate-decision-option`: `data-option`, `data-chosen` (`helm` `yours`, absent otherwise), `aria-pressed` while picked |
 | `gate-decided` / `gate-decided-row` / `gate-review-fine` / `gate-review-asked` / `gate-change-open` / `gate-change-input` / `gate-change-send` / `gate-change-cancel` | The Needs attention dialog's "Decided for you" section at its foot (never counted in the badge), one row in it, its Fine and Should have asked me buttons, and the Change answer form: its button, the text field, Send and Cancel | `gate-decided-row`: `data-ask-id` |

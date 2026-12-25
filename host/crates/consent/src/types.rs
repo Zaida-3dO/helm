@@ -79,6 +79,8 @@ pub struct ConsentRequest {
     /// id of a gallery stored in the chat (read with the chat's own picture ops). `None` for
     /// every other card.
     pub picture: Option<String>,
+    /// The page of Settings the request is about (its id), which the card links to.
+    pub page: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

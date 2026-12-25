@@ -49,6 +49,7 @@ import { useScrollOnSend } from './scrollOnSend.ts';
 import { MicButton } from './MicButton.tsx';
 import { unconfirmedText, type RemoteComposer } from '../devices/state.ts';
 import { useHiddenSkills } from '../settings/applied.ts';
+import { SettingsText } from '../settings/SettingsText.tsx';
 import { accessoriesAt, accessorySide, announceSent, collectSendContributions, mountComposer, pictureControlsShown, type AccessoryContext } from './slots.ts';
 import './composer.css';
 // The dock items and banners above the box share the dock sheet (ChatView mounts this composer).
@@ -941,7 +942,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       {gpuHold.notice}
       {error && (
         <div className="composer-error error" data-testid="composer-error">
-          {error}
+          <SettingsText text={error} />
         </div>
       )}
       {unconfirmed && (

@@ -1,4 +1,4 @@
-/* The gatekeeper's screens: the hold and brief lines on an interaction card, the "Decided for
+/* The gatekeeper's screens: the decision card, the "Decided for
    you" review section in the Needs attention inbox, and the Settings pane. The gate's own colour
    mark: a calm blue-green, used thinly (a hairline and the chip), never a fill. */
 
@@ -14,134 +14,21 @@
   --gk-bad: #e07b74;
 }
 
-/* On an interaction card the gate writes one quiet line, or a brief above the choices. */
-
-.ia-gate {
-  margin: 10px 0 2px;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.ia-gate-brief {
-  margin: 12px 0 4px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--gk-mark);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--gk-mark) 5%, var(--surface));
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ia-gate-brief-problem {
-  font-size: 13px;
-  color: var(--text);
-}
-
-.ia-gate-brief-options {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ia-gate-brief-option {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ia-gate-brief-option-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.ia-gate-brief-option-label {
-  font-weight: 600;
-  color: var(--text);
-}
-
-.ia-gate-brief-option-means,
-.ia-gate-brief-option-facts {
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.ia-gate-brief-reco {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.ia-gate-brief-reco-label {
-  color: var(--gk-mark);
-  font-weight: 600;
-}
-
-.ia-gate-recommended {
-  border-color: color-mix(in srgb, var(--gk-mark) 55%, var(--line));
-}
-
-/* The decision card under an "Answered for you" row: the interaction card's look, plainer and
-   tighter — no corner glow — left-aligned under the row's centred line. */
-
+/* The decision card under an "Answered for you" row, in the flow of the chat. */
 .gk-decision {
-  margin: 8px auto 0;
-  max-width: 520px;
-  text-align: left;
-  color: var(--text);
+  margin: var(--space-4) auto 0;
+  box-shadow: none;
 }
-
-/* The corner glow goes; the hairline and the card's shape stay. */
-.gk-decision .ia-card {
-  background: var(--surface);
+.gk-review-link,
+.gk-review-link:hover:not(:disabled) {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: inherit;
 }
-
-.gk-decision .ia-head {
-  padding: 10px 14px 0;
-}
-
-.gk-decision .ia-body {
-  padding: 8px 14px 12px;
-}
-
-.gk-decision .ia-option[aria-pressed='true'] {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-}
-
-/* The card's own "Something else" field carries no send icon, so it needs no room for one. */
-.gk-decision .ia-other input {
-  padding-right: 12px;
-}
-
-.gk-decision .gk-decision-why {
-  width: 100%;
-}
-
-.gk-decision-because,
-.gk-decision-status {
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.gk-decision-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.gk-decision-error {
-  font-size: 12px;
-  color: var(--gk-bad);
+.gk-decision-line {
+  flex: 1 1 100%;
 }
 
 /* The Needs attention inbox's "Decided for you" tab: the question, the answer, then the chat and

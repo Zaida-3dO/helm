@@ -14,4 +14,5 @@ Links that open inside Helm, in these exact forms:
 - helm://files/<percent-encoded absolute path>, optionally :<line>
 - helm://pages/<page id>
 - helm://panel/changes, helm://panel/files, helm://panel/tasks
+- helm://settings/<page>, a page of Settings: agents, appearance, chat, data, devices, gatekeeper, general, github, hub, imagegen, keyboard, library, localmodels, mcp, memory, profiles, projects, queue, runtime, saved, schedules, shell, skills, spanish, usage, vaults or websearch. Link there instead of writing directions to it.
 app_open_panel, app_list_pages and the chat tools return ready-made links: copy them exactly.

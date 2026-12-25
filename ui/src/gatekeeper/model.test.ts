@@ -13,7 +13,6 @@ import {
   decisionStatus,
   detailRows,
   frequencyLabel,
-  gateLine,
   reviewLabel,
   reviewParts,
   stateLabel,
@@ -56,12 +55,6 @@ test('the review list and card lines: wording per verdict, state, channel and ma
   assert.equal(tookText(null), null);
   assert.equal(tookText(undefined), null);
 
-  assert.equal(gateLine('checking'), 'Checking whether this needs you…');
-  assert.equal(gateLine('failed'), "Helm couldn't check this one.");
-  assert.equal(gateLine('failed', 'The judgement ran out of time.'), 'The judgement ran out of time.');
-  assert.equal(gateLine('failed', '   '), "Helm couldn't check this one.");
-  assert.equal(gateLine('escalated'), null);
-  assert.equal(gateLine('decided'), null);
 
   for (const [got, want] of [
     [verdictLabel('checking'), 'Checking'],

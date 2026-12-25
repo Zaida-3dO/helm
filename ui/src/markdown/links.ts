@@ -58,7 +58,9 @@ export type HelmLink =
   | { form: 'file'; path: string; line?: number; column?: number }
   /** A pinned page, by its pin id. */
   | { form: 'page'; pageId: string }
-  | { form: 'panel'; view: PanelView };
+  | { form: 'panel'; view: PanelView }
+  /** A page of Settings, by its id. */
+  | { form: 'settings'; pane: string };
 
 /** The longest decoded path a file link may carry. */
 const MAX_LINK_PATH = 4096;
@@ -70,6 +72,7 @@ const MAX_LINE = 10_000_000;
 const FILE_LINK = /^helm:\/\/files\/([A-Za-z0-9\-._~%!$&'()*+,;=@:/]+)$/;
 const PAGE_LINK = /^helm:\/\/pages\/([A-Za-z0-9-]{1,64})$/;
 const PANEL_LINK = /^helm:\/\/panel\/([a-z]+)$/;
+const SETTINGS_LINK = /^helm:\/\/settings\/([a-z-]{1,32})$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
 
@@ -117,6 +120,7 @@ function fileLinkPath(encoded: string): { path: string; line?: number; column?: 
  *   helm://files/<percent-encoded path>[:line[:col]]   a file, resolved against the chat
  *   helm://pages/<pin id>                     a pinned page
  *   helm://panel/changes | files | tasks      a view of the side panel
+ *   helm://settings/<page>                    a page of Settings
  */
 export function parseHelmLink(href: string): HelmLink | null {
   if (typeof href !== 'string' || href.length > 8 * 1024) return null;
@@ -131,6 +135,8 @@ export function parseHelmLink(href: string): HelmLink | null {
   if (m) return { form: 'page', pageId: m[1] as string };
   m = PANEL_LINK.exec(href);
   if (m && (PANEL_VIEWS as readonly string[]).includes(m[1] as string)) return { form: 'panel', view: m[1] as PanelView };
+  m = SETTINGS_LINK.exec(href);
+  if (m) return { form: 'settings', pane: m[1] as string };
   return null;
 }
 

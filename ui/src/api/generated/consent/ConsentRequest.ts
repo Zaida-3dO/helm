@@ -50,4 +50,8 @@ decidedVia: string | null,
  * id of a gallery stored in the chat (read with the chat's own picture ops). `None` for
  * every other card.
  */
-picture: string | null, };
+picture: string | null, 
+/**
+ * The page of Settings the request is about (its id), which the card links to.
+ */
+page: string | null, };

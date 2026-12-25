@@ -268,6 +268,11 @@ export function rows(page: Page, role?: string): Locator {
   return page.locator(role ? tid("transcript-row", `[data-role="${role}"]`) : tid("transcript-row"));
 }
 
+/** Answers a card. Its buttons count only once the card has been in view for a moment. */
+export async function answer(page: Page, button: "approval" | "question" | "plan", option: string): Promise<void> {
+  await page.click(`[data-settled="true"] ${tid(`${button}-button`, `[data-option="${option}"]`)}`);
+}
+
 export async function waitText(page: Page, text: string, timeoutMs = 20_000): Promise<void> {
   await page.waitForFunction(
     (t) => [...document.querySelectorAll('[data-testid="transcript-row"]')].some((r) => (r.textContent ?? "").includes(t)),

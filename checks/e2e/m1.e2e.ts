@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import {
+  answer,
   api,
   assertShown,
   countRowsWith,
@@ -78,7 +79,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       const card = page().locator(tid("interaction-card", '[data-attention="approval"]'));
       await card.waitFor({ timeout: 20_000 });
       assert.ok((await page().locator(tid("tool-card")).count()) >= 1, "tool card shown");
-      await page().click(tid("approval-button", '[data-option="Allow once"]'));
+      await answer(page(), "approval", "Allow once");
       // The second call's card is shown. (A live turn folds its earlier work as it goes, so the first
       // call may already be behind "Worked for": wait for the second by its command, not a count.)
       await page().waitForFunction(
@@ -87,7 +88,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
         { timeout: 20_000 },
       );
       await card.waitFor({ timeout: 20_000 });
-      await page().click(tid("approval-button", '[data-option="Deny"]'));
+      await answer(page(), "approval", "Deny");
       await waitText(page(), "second call denied");
       await waitStatus(page(), "idle");
     });
@@ -98,14 +99,14 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await newChat(page(), folder());
       await send(page(), "[E3] plan it");
       await page().locator(tid("interaction-card", '[data-attention="question"]')).waitFor({ timeout: 20_000 });
-      await page().click(tid("question-button", '[data-option="Red"]'));
+      await answer(page(), "question", "Red");
       await page().waitForSelector(tid("question-button", '[data-option="Large"]'), { timeout: 20_000 });
-      await page().click(tid("question-button", '[data-option="Large"]'));
+      await answer(page(), "question", "Large");
       // The reply streams in paced; wait for its last answer before reading the row.
       const answers = await waitRowText(page(), "Large");
       assert.match(answers, /Answers:/);
       await page().locator(tid("interaction-card", '[data-attention="plan"]')).waitFor({ timeout: 20_000 });
-      await page().click(tid("plan-button", '[data-option="Approve plan"]'));
+      await answer(page(), "plan", "Approve plan");
       await waitText(page(), "Plan approved; starting.");
       assert.match(answers, /Red/);
       assert.match(answers, /Large/);
@@ -394,9 +395,9 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       report.card = await assertShown(page(), tid("interaction-card"));
       report.allow = await assertShown(page(), tid("approval-button", '[data-option="Allow once"]'));
       await shot(page(), OUT, "U11-approval");
-      await page().click(tid("approval-button", '[data-option="Allow once"]'));
+      await answer(page(), "approval", "Allow once");
       await page().locator(tid("interaction-card", '[data-attention="approval"]')).waitFor({ timeout: 20_000 });
-      await page().click(tid("approval-button", '[data-option="Deny"]'));
+      await answer(page(), "approval", "Deny");
       await waitStatus(page(), "idle");
       await send(page(), "[E4] look around");
       await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });

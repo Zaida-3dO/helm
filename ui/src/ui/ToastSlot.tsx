@@ -1,6 +1,7 @@
 // The notices on screen: top right of the main area, below the top bar.
 
 import { useSyncExternalStore, type ReactNode } from 'react';
+import { SettingsText } from '../settings/SettingsText.tsx';
 import { Button } from './controls.tsx';
 import { IconArchive, IconCheck, IconSliders } from './icons.tsx';
 import { Toast } from './misc.tsx';
@@ -33,7 +34,7 @@ export function ToastSlotView() {
           action={t.action && { label: t.action.label, hint: t.action.hint, onClick: close(t, t.action.run) }}
           onDismiss={close(t)}
         >
-          {t.text}
+          {t.open ? t.text : <SettingsText text={t.text} />}
         </Toast>
       ))}
       {more > 0 && (

@@ -26,7 +26,7 @@ export function GatekeeperReviewLink({ onClick, expanded }: GatekeeperReviewLink
   return (
     <button
       type="button"
-      className="ia-link"
+      className="gk-review-link"
       data-testid="gate-review-link"
       aria-expanded={onClick ? expanded : undefined}
       onClick={onClick ?? (() => openGatekeeperSettings(shell))}

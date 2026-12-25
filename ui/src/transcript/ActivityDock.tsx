@@ -11,9 +11,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatRecord, MessageRow, ThreadState } from '../api/types.ts';
 import { IconBrowser, IconCheck, IconChevronRight, IconFileText, IconSearch, IconStop, IconTerminal, IconWand } from '../ui/icons.tsx';
 import { WheelMark } from '../ui/status/index.ts';
+import { Button } from '../ui/controls.tsx';
 import { useLayer } from '../ui/hooks.ts';
 import { toolKind, toolLabel, toolStatus, toolTarget, toolVerb } from './toolKinds.ts';
-import { formatElapsed } from './workBlocks.ts';
+import { formatElapsed, plainElapsed } from './workBlocks.ts';
 import { SubagentRosterChip } from './subagents/SubagentRoster.tsx';
 import { newestTurn, turnChecklist } from './checklist.ts';
 import { LiveChecklist } from './LiveChecklist.tsx';
@@ -21,6 +22,7 @@ import { useShell } from '../shell/context.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { isPictureModelId } from '../state/localModel.ts';
 import { backgroundShells, dockActivity, dockShown, dockState, finishedCount, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
+import '../ask/ask.css';
 import '../composer/dock.css';
 import './activityDock.css';
 
@@ -278,33 +280,21 @@ function FinishedLine({ turn }: { turn: FinishedTurn }) {
   const count = finishedCount(turn);
   return (
     <div className="activity-dock settled" data-testid="activity-dock" data-state="finished" ref={root}>
-      <div className="ad-surface">
-        <span className="ad-glyph" aria-hidden="true">
-          <IconCheck size={20} />
-        </span>
-        <div className="ad-lines">
-          <div className="ad-line1">
-            <span className="ad-state">Finished</span>
-            {turn.elapsedMs >= 1000 && <span className="ad-preview">Worked for {formatElapsed(turn.elapsedMs)}</span>}
-          </div>
-        </div>
-        <div className="ad-side">
-          <button
-            ref={toggle}
-            type="button"
-            className={`ad-details${details ? ' open' : ''}`}
-            aria-expanded={details}
-            data-testid="dock-details"
-            onClick={() => setDetails((d) => !d)}
-          >
-            Details <IconChevronRight size={12} />
-          </button>
+      <div className="dock-row">
+        <IconCheck size={15} />
+        <span className="dock-row-text">
+          <b>Finished</b>
+          {turn.elapsedMs >= 1000 && <span className="muted"> in {plainElapsed(turn.elapsedMs)}</span>}
           {count && (
-            <div className="ad-counts">
-              <span data-testid="finished-count">{count}</span>
-            </div>
+            <span className="muted" data-testid="finished-count">
+              {' '}
+              · {count}
+            </span>
           )}
-        </div>
+        </span>
+        <Button ref={toggle} small variant="text" aria-expanded={details} data-testid="dock-details" onClick={() => setDetails((d) => !d)}>
+          Details
+        </Button>
       </div>
       {details && (
         <div className="ad-details-pop" role="region" aria-label="Activity" data-testid="dock-details-pop">

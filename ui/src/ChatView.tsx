@@ -23,7 +23,7 @@ import { useModelDisplayName } from './state/modelNames.ts';
 import type { Flushers } from './shell/quit.ts';
 import type { ChatStore } from './state/store.ts';
 import { ActivityDock } from './transcript/ActivityDock.tsx';
-import { InteractionCard } from './transcript/InteractionCard.tsx';
+import { useAsks } from './ask/Asks.tsx';
 import type { LinkTarget } from './transcript/Markdown.tsx';
 import type { RowContext } from './transcript/Rows.tsx';
 import { Transcript } from './transcript/Transcript.tsx';
@@ -40,6 +40,7 @@ import { isSignInError } from './transcript/signin.ts';
 import { SignInAgain } from './transcript/SignInAgain.tsx';
 import { requestPane } from './settings/registry.ts';
 import { SETTINGS_DIALOG } from './settings/SettingsDialog.tsx';
+import { SettingsText } from './settings/SettingsText.tsx';
 import { IconFork } from './ui/icons.tsx';
 import { accessoriesAt, composerApi, onComposerSent } from './composer/slots.ts';
 import { recallPrompts } from './composer/recall.ts';
@@ -487,6 +488,18 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     });
   }, [ops, chatId, view.chat?.sideSourceId, remote]);
 
+  // Cards show on every device that has the chat open, the home PC included; on a mirrored chat the
+  // answer travels to the PC that runs it, and the first answer wins.
+  const asks = useAsks({
+    chat: chat ?? null,
+    chatId,
+    thread: thread ?? null,
+    rows: view.rows,
+    remote: !!remote,
+    lock: remote && !remote.state.live ? remote.state.text : null,
+    onAnswer: (id, a) => void ops.answer(chatId, id, a).catch(() => undefined),
+  });
+
   if (!chat) return <div className="chat-loading muted">{notice ?? 'Loading the chat…'}</div>;
 
   const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
@@ -509,12 +522,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       {remote && <RemoteChatBar state={remote.state} chatId={chatId} />}
       {mcpNotice && (
         <div className="notice" role="status" data-testid="chat-mcp-notice">
-          {mcpNotice}
+          <SettingsText text={mcpNotice} />
         </div>
       )}
       {notice && (
         <div className="notice" role="status">
-          {notice}
+          <SettingsText text={notice} />
           <button type="button" className="small" onClick={() => setNotice(null)}>
             Dismiss
           </button>
@@ -545,9 +558,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         onFollowChange={(f) => store.setKeep(chatId, f ? 'newest' : 'oldest')}
       />
       </div>
-      {thread?.interactions.map((i) => (
-        <InteractionCard key={i.id} interaction={i} lock={remote && !remote.state.live ? remote.state.text : null} onAnswer={(id, a) => void ops.answer(chatId, id, a).catch(() => undefined)} />
-      ))}
+      {asks.card}
       {/* The composer dock: banners, then other areas' dock items (the
           review tray), then the in-flight list, in one capped, scrolling live region above the box. */}
       <div className="composer-dock" role="region" aria-label="Composer" aria-live="polite" data-testid="composer-dock">
@@ -639,13 +650,6 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         modelLabel={modelName}
         suggestLabel={stepUpName}
       />
-      {/* Allow cards show on every device that has the chat open, the home PC included; on a
-          mirrored chat the answer travels to the PC that runs it, and the first answer wins. */}
-      {accessoriesAt('consent').map((a) => (
-        <div key={a.id} className="composer-accessory" data-accessory={a.id}>
-          {a.render({ chat, thread, busy, draftEmpty: !chat.draft, remote: !!remote })}
-        </div>
-      ))}
       {accessoriesAt('dock').map((a) => (
         <div key={a.id} className="composer-accessory" data-accessory={a.id}>
           {a.render({ chat, thread, busy, draftEmpty: !chat.draft })}
@@ -655,7 +659,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       {/* A transcript that is not at its newest page cannot end with them, so they stack here. */}
       {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows, reader)} claudeHold={claudeHold(chat?.state)} rows={view.rows} reader={reader} held={held} />}
       </div>
-      {/* The activity line sits directly on the box, below the in-flight messages. */}
+      {/* What waits for the user, then the activity line, directly on the box. */}
+      {asks.waiting}
       {thread && <ActivityDock chat={chat} thread={thread} turnStartedAt={turnStartedAt} onStopTool={stopTool} rows={view.hasNewer ? undefined : view.rows} runEndedAt={view.lastRunEndedAt} />}
       <Composer
         recall={recallPrompts(view.rows)}

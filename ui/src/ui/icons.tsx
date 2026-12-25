@@ -76,8 +76,10 @@ import {
   Maximize2,
   MessageSquare,
   MessageSquareDot,
+  Hourglass,
   Mic,
   Minimize2,
+  Minus,
   Monitor,
   Moon,
   NotebookPen,
@@ -144,6 +146,8 @@ export const IconInfo = kitIcon(Info, 'info');
 export const IconAlert = kitIcon(CircleAlert, 'circle-alert');
 export const IconWarning = kitIcon(TriangleAlert, 'triangle-alert');
 export const IconSuccess = kitIcon(CircleCheck, 'circle-check');
+export const IconMinus = kitIcon(Minus, 'minus');
+export const IconHourglass = kitIcon(Hourglass, 'hourglass');
 export const IconHelp = kitIcon(CircleHelp, 'circle-help');
 export const IconExternalLink = kitIcon(ExternalLink, 'external-link');
 export const IconArrowUpRight = kitIcon(ArrowUpRight, 'arrow-up-right');

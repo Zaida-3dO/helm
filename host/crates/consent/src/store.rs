@@ -344,7 +344,7 @@ fn by_tool_use(tx: &Transaction<'_>, chat: &str, id: &str) -> rusqlite::Result<O
 }
 
 const COLUMNS: &str = "id, chat_id, kind, summary, reason, evidence, state, grant_minutes,
-    created_at, expires_at, decided_at, grant_expires_at, note, outcome, decided_via, picture";
+    created_at, expires_at, decided_at, grant_expires_at, note, outcome, decided_via, picture, target";
 
 /// How many columns [`COLUMNS`] names. The upkeep select appends `used_at` after all of them,
 /// so it is read at this index; counting from `COLUMNS` keeps the two in step when a column
@@ -387,6 +387,7 @@ fn row_to_view(kinds: &AllowKinds, r: &rusqlite::Row<'_>) -> rusqlite::Result<Co
         outcome: r.get(13)?,
         decided_via: r.get(14)?,
         picture: r.get(15)?,
+        page: kinds.page(&kind, &r.get::<_, String>(16)?),
         kind,
     })
 }

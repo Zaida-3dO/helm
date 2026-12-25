@@ -1,0 +1,181 @@
+// A card the agent is stopped on: a question, a tool that needs permission, or a plan.
+//
+// Approvals offer exactly the answers the worker sent (a request over 64 KiB comes with only Deny
+// and Stop turn), and show the agent's words as plain text. Questions go one step at a time, with
+// the user's own words when allowed and a way back to earlier steps. The worker removing the
+// request from the thread removes the card.
+
+import { useRef, type KeyboardEvent } from 'react';
+import type { InteractionAnswer } from '../api/ops.ts';
+import type { Interaction } from '../api/types.ts';
+import { Markdown } from '../transcript/Markdown.tsx';
+import { Button } from '../ui/index.ts';
+import { AskFrame, AskOption, AskOther, AskWhy } from './AskFrame.tsx';
+import { inertLines } from './inert.ts';
+import { agentKind, defaultIndex, KEY_GUARD_MS, moveIndex, optionAnswer, pickIndex, recommendedIndex, splitRecommended } from './model.ts';
+import type { AskBodyProps } from './Asks.tsx';
+import { useSettle } from './useSettle.ts';
+
+/** The agent's words as plain text, one element per line, with any hidden character shown. */
+export function Inert({ text }: { text: string }) {
+  return (
+    <>
+      {inertLines(text).map((line, i) => (
+        <div key={i} className="ask-inert" dir="auto">
+          {line}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Context({ i, plain }: { i: Interaction; plain: boolean }) {
+  if (!i.context?.length) return null;
+  return (
+    <dl className="ask-context">
+      {i.context.map((c, n) => (
+        <div key={n}>
+          <dt>{c.label}</dt>
+          <dd>{c.markdown && !plain ? <Markdown text={c.text} /> : <pre className="mono"><Inert text={c.text} /></pre>}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** An answer that lets something happen: never given by Enter or a number key. */
+const allows = (option: string) => option !== 'Deny' && option !== 'Stop turn' && option !== 'Keep planning';
+
+export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, byUser }: AskBodyProps & { card: Interaction; onAnswer: (requestId: string, answer: InteractionAnswer) => void; lock: string | null }) {
+  const kind = agentKind(i);
+  const step = `${i.id}:${i.step ?? 0}`;
+  const settle = useSettle(step);
+  const shown = useRef({ step, at: performance.now() });
+  if (shown.current.step !== step) shown.current = { step, at: performance.now() };
+  const answer = (a: InteractionAnswer) => {
+    if (!lock) onAnswer(i.id, a);
+  };
+  const options = i.options ?? [];
+  // Going back to a step brings the user's own words back; a chosen option is marked in the list.
+  const other = draft.other ?? (i.prefill && !options.includes(i.prefill) ? i.prefill : '');
+  const brief = i.gate?.state === 'escalated' ? i.gate.brief : undefined;
+  const recommended = kind === 'question' ? recommendedIndex(options, brief?.recommendation) : null;
+  const helmPick = brief && recommended !== null && options[recommended]!.trim() === brief.recommendation.trim();
+  const problem = brief?.problem.trim();
+  const message = problem && problem !== i.title?.trim() ? problem : i.message;
+  const focusAt = byUser ? defaultIndex(kind, options) : null;
+  const testId = kind === 'plan' ? 'plan-button' : kind === 'question' ? 'question-button' : 'approval-button';
+
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (performance.now() - shown.current.at < KEY_GUARD_MS) return e.preventDefault();
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (kind !== 'question') {
+      if (e.key === 'Enter' && target.closest('[data-allows]')) e.preventDefault();
+      return;
+    }
+    const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('.ask-option'));
+    const to = moveIndex(e.key, buttons.indexOf(target as HTMLButtonElement), buttons.length);
+    const n = pickIndex(e.key, options.length);
+    if (to === null && n === null) return;
+    e.preventDefault();
+    if (to !== null) buttons[to]!.focus();
+    else answer(optionAnswer(kind, options[n!]!));
+  };
+
+  const button = (option: string, primary: boolean, send: () => void) => (
+    <Button
+      key={option}
+      variant={primary ? 'primary' : 'secondary'}
+      ref={settle.slot(option)}
+      data-testid={testId}
+      data-option={option}
+      data-allows={allows(option) ? '' : undefined}
+      disabled={!!lock}
+      onClick={(e) => settle.counts(e, option) && send()}
+    >
+      {option}
+    </Button>
+  );
+  // The answers as they came, the one that goes ahead last and filled.
+  const answers =
+    options.length === 0
+      ? [button('No', false, () => answer({ confirmed: false })), button('Confirm', true, () => answer({ confirmed: true }))]
+      : [...options].reverse().map((o) => button(o, o === options[0] && allows(o), () => answer(optionAnswer(kind, o))));
+
+  return (
+    <AskFrame
+      boxRef={settle.box}
+      kind={kind}
+      meta={[i.steps && i.steps > 1 ? `${(i.step ?? 0) + 1} of ${i.steps}` : '', i.header ?? ''].filter(Boolean).join(' · ')}
+      title={kind === 'question' ? i.title || 'Your agent needs an answer' : <Inert text={i.title ?? ''} />}
+      onPutAway={onPutAway}
+      data-testid="interaction-card"
+      data-attention={kind === 'approve' ? 'approval' : kind}
+      data-locked={lock ? 'true' : undefined}
+      onKeyDown={onKey}
+      foot={
+        kind === 'question' ? (
+          <>
+            {(i.step ?? 0) > 0 && (
+              <Button variant="text" data-testid="question-back" onClick={() => answer({ goto: (i.step ?? 0) - 1, value: other || undefined })}>
+                Back
+              </Button>
+            )}
+            {i.allowOther ? (
+              <AskOther value={other} onChange={(v) => setDraft({ other: v })} onSend={() => answer({ value: other })} secret={i.secret} disabled={!!lock} inputId="question-other" sendId="question-button" />
+            ) : (
+              <span className="grow" />
+            )}
+            <Button variant="text" data-testid="question-cancel" onClick={() => answer({ cancelled: true })}>
+              Skip
+            </Button>
+          </>
+        ) : (
+          <>
+            <span className="grow" />
+            {answers}
+          </>
+        )
+      }
+    >
+      {message && (
+        <div className="ask-message" data-testid={problem ? 'gate-brief' : undefined}>
+          {kind === 'approve' ? <Inert text={message} /> : <Markdown text={message.replace(/\n/g, '  \n')} />}
+        </div>
+      )}
+      {helmPick && brief?.why && <AskWhy>{brief.why}</AskWhy>}
+      <Context i={i} plain={kind === 'approve'} />
+      {lock && (
+        <div className="ask-message" role="status" data-testid="interaction-locked">
+          {lock}
+        </div>
+      )}
+      {kind === 'question' && options.length > 0 && (
+        <div className="ask-options" role="group" aria-label="Choices">
+          {options.map((o, n) => {
+            const about = brief?.options.find((b) => b.label.trim() === o.trim());
+            const yours = !brief && i.prefill === o;
+            return (
+              <AskOption
+                key={o}
+                n={n}
+                label={splitRecommended(o).label}
+                desc={i.optionDescriptions?.[n] || about?.means}
+                title={[about?.pros && `Good: ${about.pros}`, about?.cons && `Bad: ${about.cons}`, about?.cost && `Cost: ${about.cost}`].filter(Boolean).join('\n') || undefined}
+                chip={yours ? 'Your answer' : n === recommended ? 'Recommended' : null}
+                slotRef={settle.slot(o)}
+                data-testid={testId}
+                data-option={o}
+                data-autofocus={focusAt === n ? '' : undefined}
+                data-on={yours || n === recommended ? '' : undefined}
+                disabled={!!lock}
+                onClick={(e) => settle.counts(e, o) && answer(optionAnswer(kind, o))}
+              />
+            );
+          })}
+        </div>
+      )}
+    </AskFrame>
+  );
+}
