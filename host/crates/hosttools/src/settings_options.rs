@@ -145,7 +145,7 @@ const DELAY_MINUTES: Kind = Kind::Int {
     max: 1440,
     step: 1,
 };
-const ACCENT_HUE: Kind = Kind::IntOrNull { min: 0, max: 359 };
+const COLOUR_HUE: Kind = Kind::IntOrNull { min: 0, max: 359 };
 const COLOUR_TINTS: Kind = Kind::Choice(&["none", "soft", "strong"]);
 const COLOUR_CONTRASTS: Kind = Kind::Choice(&["standard", "more"]);
 const SHOWN_OR_HIDDEN: Kind = Kind::Choice(&["shown", "hidden"]);
@@ -317,12 +317,13 @@ fn table() -> Vec<Entry> {
         Entry {
             key: "customColours",
             kind: Kind::Fields(&[
-                ("accentHue", &ACCENT_HUE),
+                ("accentHue", &COLOUR_HUE),
+                ("secondHue", &COLOUR_HUE),
                 ("tint", &COLOUR_TINTS),
                 ("contrast", &COLOUR_CONTRASTS),
             ]),
-            default: || json!({"accentHue": null, "tint": "none", "contrast": "standard"}),
-            about: "Your own colours, on top of any skin, for the profile this chat belongs to: accentHue is the accent's hue in degrees (0 red, 25 orange, 145 green, 235 blue, 285 violet; null uses the skin's own), tint washes the background with that hue, contrast more raises text contrast. Send only the fields to change. Colours are always adjusted to stay readable.",
+            default: || json!({"accentHue": null, "secondHue": null, "tint": "none", "contrast": "standard"}),
+            about: "Your own colours, on top of any skin, for the profile this chat belongs to: accentHue is the accent's hue in degrees (0 red, 25 orange, 145 green, 235 blue, 285 violet; null uses the skin's own), secondHue the hue for other agents and finished work (null matches the accent), tint washes the background with that hue, contrast more raises text contrast. Send only the fields to change. Colours are always adjusted to stay readable.",
         },
         Entry {
             key: "keepAwake",
@@ -1084,7 +1085,7 @@ mod tests {
         assert!(check("customColours", &json!({"accentHue": 4})).is_ok());
         assert!(check(
             "customColours",
-            &json!({"accentHue": null, "tint": "strong"})
+            &json!({"accentHue": null, "secondHue": 75, "tint": "strong"})
         )
         .is_ok());
         assert!(check("customColours", &json!({"contrast": "more"})).is_ok());

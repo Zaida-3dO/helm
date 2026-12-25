@@ -146,7 +146,7 @@ button.danger {
  * the sender (linked to the sending chat when one did) and one line of digest, collapsed to two
  * lines; the whole text the agent received opens behind the chevron. */
 .note-card {
-  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+  border-left: 3px solid var(--accent-line);
 }
 .note-card-head {
   display: flex;
@@ -211,7 +211,7 @@ button.danger {
   font-size: 13px;
 }
 .note-card.open .note-card-body {
-  border-top: 1px solid var(--md-border, currentColor);
+  border-top: 1px solid var(--line);
   padding-top: 4px;
 }
 /* The small tag beside the sender's name: what the message between chats was for. */
@@ -221,7 +221,7 @@ button.danger {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--muted);
-  border: 1px solid var(--md-border, currentColor);
+  border: 1px solid var(--line);
   border-radius: 4px;
   padding: 0 4px;
 }
@@ -243,7 +243,7 @@ button.danger {
   margin-top: 6px;
   margin-bottom: 2px;
   padding: 7px 8px 8px 10px;
-  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+  border-left: 3px solid var(--accent-line);
 }
 .notes-tile-row {
   display: flex;
@@ -341,7 +341,7 @@ button.danger {
  * kind tag, and the first line of the message. The same left-rule language as the note card reads
  * back at you that you get. */
 .sent-card {
-  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+  border-left: 3px solid var(--accent-line);
 }
 .sent-card-head {
   display: flex;
@@ -371,7 +371,7 @@ button.danger {
 /* A message a page wrote: the page's card. Collapsed it shows the page's name and a summary;
  * it expands to the whole text the agent received. */
 .page-card {
-  border-left: 3px solid var(--helm-accent, var(--md-border, currentColor));
+  border-left: 3px solid var(--accent-line);
 }
 .page-card-head {
   display: flex;
@@ -962,7 +962,7 @@ button.danger {
 }
 
 .tool-box-btn:active:not(:disabled) {
-  background: var(--active, var(--hover));
+  background: var(--accent-bg);
 }
 
 .tool-box-btn:focus-visible {
@@ -1500,7 +1500,7 @@ button.danger {
 }
 
 .selection-toolbar button:active {
-  background: var(--active, var(--hover));
+  background: var(--accent-bg);
 }
 
 .selection-toolbar button:focus-visible {
@@ -1700,7 +1700,7 @@ button.danger {
   content: 'Code';
   display: block;
   padding: 5px 12px;
-  border-bottom: 1px solid var(--md-border);
+  border-bottom: 1px solid var(--line);
   font-family: var(--font-ui);
   font-size: 11px;
   line-height: 1.5;
@@ -1989,7 +1989,7 @@ button.danger {
 
 .tl-card-path {
   margin-top: 4px;
-  font-family: var(--mono, monospace);
+  font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -2007,7 +2007,7 @@ button.danger {
   padding: 6px 8px;
   border-radius: 6px;
   background: var(--hover);
-  font-family: var(--mono, monospace);
+  font-family: var(--font-mono);
   font-size: 11px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

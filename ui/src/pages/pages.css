@@ -196,7 +196,7 @@
 
 /* The PC a pin lives on, a detail on the row rather than a group of its own. */
 .pg-list-on {
-  color: var(--text-muted);
+  color: var(--muted);
   font-style: italic;
 }
 

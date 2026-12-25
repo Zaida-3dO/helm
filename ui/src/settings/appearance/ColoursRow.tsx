@@ -1,11 +1,11 @@
-// Settings → Appearance → Colours: your own accent, tint and contrast on top of any skin. The
+// Settings → Appearance → Colours: your own accent, second colour, tint and contrast on top of any skin. The
 // colours belong to the profile that is active on this device. Every change shows at once (the
 // same `preferences` event the host sends after a save) and is saved after a short pause, so
 // dragging the hue slider does not write on every step. A failed save puts the old colours back.
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { COLOUR_PRESETS, COLOURS_DEFAULT, COLOURS_DEFAULT_PROFILE, CUSTOM_COLOURS_PREF, colourProfileKey, coloursAdjusted, coloursFor, isDefaultColours, onColoursAdjusted, withColours, type Colours, type Tint } from '../../shell/colours.ts';
+import { COLOUR_PRESETS, COLOURS_DEFAULT, COLOURS_DEFAULT_PROFILE, CUSTOM_COLOURS_PREF, colourProfileKey, coloursAdjusted, coloursFor, isDefaultColours, matchingHue, onColoursAdjusted, withColours, type Colours, type Tint } from '../../shell/colours.ts';
 import { Button, Checkbox, Segmented, SettingRow, toast } from '../../ui/index.ts';
 
 const SAVE_DELAY_MS = 300;
@@ -13,6 +13,49 @@ const SAVE_DELAY_MS = 300;
 /** A hue as the swatches and the slider paint it: a fixed, mid lightness so the row reads at a glance. */
 const swatch = (hue: number) => `oklch(0.66 0.16 ${hue})`;
 const HUE_TRACK = `linear-gradient(to right, ${[0, 60, 120, 180, 240, 300, 359].map(swatch).join(', ')})`;
+
+/** One of the two colours: its swatches (the first gives the choice back) over its hue slider. */
+function HueRow({ id, name, hint, hue, none, noneShort, resting, onChange }: { id: string; name: string; hint?: string; hue: number | null; none: string; noneShort: string; resting: number; onChange: (hue: number | null, delayed?: boolean) => void }) {
+  return (
+    <div className="colour-row">
+      <div className="colour-row-name" title={hint}>
+        {name}
+      </div>
+      <div className="colour-presets" role="group" aria-label={name}>
+        <button type="button" className="colour-swatch colour-swatch-skin" data-testid={`${id}-preset-skin`} aria-pressed={hue === null} title={none} aria-label={none} onClick={() => onChange(null)} />
+        {COLOUR_PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            className="colour-swatch"
+            data-testid={`${id}-preset-${p.id}`}
+            aria-pressed={hue === p.hue}
+            title={p.title}
+            aria-label={p.title}
+            style={{ background: swatch(p.hue) }}
+            onClick={() => onChange(p.hue)}
+          />
+        ))}
+      </div>
+      <label className="colour-hue-row">
+        <span>Hue</span>
+        <input
+          type="range"
+          className="colour-hue"
+          data-testid={`${id}-hue`}
+          min={0}
+          max={359}
+          step={1}
+          value={hue ?? resting}
+          aria-label={`${name} hue`}
+          style={{ background: HUE_TRACK }}
+          onChange={(e) => onChange(Number(e.target.value), true)}
+        />
+        <span className="colour-hue-value tabular">{hue === null ? noneShort : `${hue}°`}</span>
+      </label>
+    </div>
+  );
+}
 
 export function ColoursRow() {
   const shell = useShell();
@@ -101,50 +144,21 @@ export function ColoursRow() {
   return (
     <SettingRow
       title="Colours"
-      description="Your own accent colour, on top of the theme. It is always adjusted to stay readable, in light and dark. Applies to the profile you are using."
+      description="Yours alone, on top of the theme. Always kept readable, in light and dark."
       testId="setting-colours"
     >
       <div className="colours-control" data-testid="colours-control">
-        <div className="colour-presets" role="group" aria-label="Accent colour">
-          <button
-            type="button"
-            className="colour-swatch colour-swatch-skin"
-            data-testid="colour-preset-skin"
-            aria-pressed={hue === null}
-            title="Skin's own"
-            aria-label="Skin's own"
-            onClick={() => change({ accentHue: null })}
-          />
-          {COLOUR_PRESETS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className="colour-swatch"
-              data-testid={`colour-preset-${p.id}`}
-              aria-pressed={hue === p.hue}
-              title={p.title}
-              aria-label={p.title}
-              style={{ background: swatch(p.hue) }}
-              onClick={() => change({ accentHue: p.hue })}
-            />
-          ))}
-        </div>
-        <label className="colour-hue-row">
-          <span>Hue</span>
-          <input
-            type="range"
-            className="colour-hue"
-            data-testid="colour-hue"
-            min={0}
-            max={359}
-            step={1}
-            value={hue ?? 0}
-            aria-label="Accent hue"
-            style={{ background: HUE_TRACK }}
-            onChange={(e) => change({ accentHue: Number(e.target.value) }, true)}
-          />
-          <span className="colour-hue-value tabular">{hue === null ? 'Skin' : `${hue}°`}</span>
-        </label>
+        <HueRow id="colour" name="Accent" hue={hue} none="Skin's own" noneShort="Skin" resting={0} onChange={(accentHue, delayed) => change({ accentHue }, delayed)} />
+        <HueRow
+          id="second-colour"
+          name="Second colour"
+          hint="Other agents, and work that has finished"
+          hue={colours.secondHue}
+          none="Match my accent"
+          noneShort="Match"
+          resting={matchingHue(hue ?? 0)}
+          onChange={(secondHue, delayed) => change({ secondHue }, delayed)}
+        />
         <div className="colour-options">
           <Segmented<Tint>
             label="Background tint"

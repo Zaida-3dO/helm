@@ -9,7 +9,9 @@ import {
   colourProfileKey,
   coloursFor,
   contrastRatio,
+  hueOf,
   isDefaultColours,
+  matchingHue,
   mixRgb,
   oklabToRgb,
   oklchToRgb,
@@ -18,6 +20,7 @@ import {
   readBase,
   rgbToOklab,
   solveColours,
+  timerHue,
   toHex,
   withColours,
   type ColourBase,
@@ -100,29 +103,32 @@ test('colour maths: the WCAG ratio, OKLab round trips and the colour text forms'
 
 test('stored colours: one entry per profile, read back safely, written without touching the others', () => {
   assert.deepEqual(parseColours(undefined), COLOURS_DEFAULT);
-  assert.deepEqual(parseColours({ accentHue: 4, tint: 'soft', contrast: 'more' }), { accentHue: 4, tint: 'soft', contrast: 'more' });
-  for (const bad of [{ accentHue: 360 }, { accentHue: -1 }, { accentHue: 4.5 }, { accentHue: '4' }, { tint: 'heavy' }, { contrast: 'high' }, 7, 'x', []]) {
+  assert.deepEqual(parseColours({ accentHue: 4, secondHue: 194, tint: 'soft', contrast: 'more' }), { accentHue: 4, secondHue: 194, tint: 'soft', contrast: 'more' });
+  for (const bad of [{ accentHue: 360 }, { accentHue: -1 }, { accentHue: 4.5 }, { accentHue: '4' }, { secondHue: 360 }, { tint: 'heavy' }, { contrast: 'high' }, 7, 'x', []]) {
     assert.deepEqual(parseColours(bad), COLOURS_DEFAULT, JSON.stringify(bad));
   }
   assert.deepEqual(parseColours({ accentHue: 0 }), { ...COLOURS_DEFAULT, accentHue: 0 });
   for (const [active, key] of [['p-1', 'p-1'], [null, 'default'], [undefined, 'default'], ['', 'default'], ['all', 'default'], ['x'.repeat(65), 'default'], [7, 'default']] as [unknown, string][]) {
     assert.equal(colourProfileKey(active), key, String(active));
   }
-  const map = { default: { accentHue: 4, tint: 'none', contrast: 'standard' }, 'p-1': { accentHue: 235, tint: 'soft', contrast: 'standard' } };
+  const map = { default: { accentHue: 4, secondHue: null, tint: 'none', contrast: 'standard' }, 'p-1': { accentHue: 235, secondHue: 75, tint: 'soft', contrast: 'standard' } };
   assert.equal(coloursFor(map, 'p-1').accentHue, 235);
   assert.deepEqual(coloursFor(map, 'p-2'), COLOURS_DEFAULT);
   assert.deepEqual(coloursFor(null, 'default'), COLOURS_DEFAULT);
   assert.deepEqual(coloursFor({ constructor: { accentHue: 1 } }, 'toString'), COLOURS_DEFAULT);
-  const next = withColours(map, 'default', { accentHue: 285, tint: 'none', contrast: 'more' });
-  assert.deepEqual(next, { default: { accentHue: 285, tint: 'none', contrast: 'more' }, 'p-1': map['p-1'] });
+  const next = withColours(map, 'default', { accentHue: 285, secondHue: 20, tint: 'none', contrast: 'more' });
+  assert.deepEqual(next, { default: { accentHue: 285, secondHue: 20, tint: 'none', contrast: 'more' }, 'p-1': map['p-1'] });
   // A profile back at the defaults leaves the map; the last one leaving clears the preference.
   assert.deepEqual(withColours(map, 'default', COLOURS_DEFAULT), { 'p-1': map['p-1'] });
   assert.equal(withColours({ default: map.default }, 'default', COLOURS_DEFAULT), null);
   assert.equal(withColours(null, 'default', COLOURS_DEFAULT), null);
-  assert.ok(isDefaultColours(COLOURS_DEFAULT) && !isDefaultColours({ ...COLOURS_DEFAULT, contrast: 'more' }));
+  assert.ok(isDefaultColours(COLOURS_DEFAULT) && !isDefaultColours({ ...COLOURS_DEFAULT, contrast: 'more' }) && !isDefaultColours({ ...COLOURS_DEFAULT, secondHue: 0 }));
 });
 
-test('every preset, tint and contrast choice stays readable in light and dark on all nine skins', () => {
+/** The colours with a meaning, solved whether or not the user picked one. */
+const TONES = ['--accent-2', '--from-timer', '--success', '--warn', '--danger'];
+
+test('every preset, second colour, tint and contrast choice stays readable in light and dark on all nine skins', () => {
   assert.equal(COLOUR_PRESETS.length, 8);
   assert.deepEqual(
     COLOUR_PRESETS.map((p) => [p.id, p.hue]),
@@ -133,17 +139,33 @@ test('every preset, tint and contrast choice stays readable in light and dark on
   for (const skin of SKINS) {
     for (const mode of MODES) {
       const base = baseFor(skin, mode);
-      for (const preset of COLOUR_PRESETS) {
+      const share = mode === 'dark' ? 0.16 : 0.1;
+      for (const [n, preset] of [{ id: 'skin', hue: null }, ...COLOUR_PRESETS].entries()) {
         for (const tint of ['none', 'soft', 'strong'] as const) {
           for (const contrast of ['standard', 'more'] as const) {
             cases++;
-            const c: Colours = { accentHue: preset.hue, tint, contrast };
-            const label = `${skin} ${mode} ${preset.id} ${tint} ${contrast}`;
+            // Every accent meets a second colour that follows it and one that was picked.
+            const secondHue = tint === 'soft' ? null : COLOUR_PRESETS[(n + cases) % 8]!.hue;
+            const c: Colours = { accentHue: preset.hue, secondHue, tint, contrast };
+            const label = `${skin} ${mode} ${preset.id}/${secondHue} ${tint} ${contrast}`;
             const need = contrast === 'more' ? 7 : 4.5;
             const { vars } = solveColours(c, mode, base);
             const colour = (name: string, fallback: Rgb): Rgb => parseColour(vars[name] ?? '') ?? fallback;
             const pages = [colour('--bg', base.bg), colour('--sidebar', base.sidebar), colour('--surface', base.surface)];
             const origPages = [base.bg, base.sidebar, base.surface];
+            for (const name of TONES) {
+              const tone = colour(name, base.bg);
+              for (const bg of pages) {
+                assert.ok(contrastRatio(tone, bg) >= need, `${label}: ${name} reads on a page (${contrastRatio(tone, bg).toFixed(2)})`);
+                assert.ok(contrastRatio(tone, mixRgb(bg, tone, share)) >= need, `${label}: ${name} reads on its own pale background`);
+              }
+            }
+            assert.ok(contrastRatio(colour('--on-accent-2', [0, 0, 0]), colour('--accent-2', [0, 0, 0])) >= need, `${label}: text on the second colour reads`);
+            for (const name of Object.keys(vars)) assert.ok((COLOUR_VARS as readonly string[]).includes(name), `${label}: ${name}`);
+            if (preset.hue === null) {
+              assert.equal(vars['--accent'], undefined, `${label}: the skin keeps its own accent`);
+              continue;
+            }
             const accent = colour('--accent', [0, 0, 0]);
             assert.notEqual(vars['--accent'], undefined, label);
             pages.forEach((bg, i) => {
@@ -153,37 +175,52 @@ test('every preset, tint and contrast choice stays readable in light and dark on
             });
             assert.ok(contrastRatio(colour('--on-accent-fill', [0, 0, 0]), colour('--accent-fill', [0, 0, 0])) >= need, `${label}: text on the accent fill reads`);
             assert.ok(contrastRatio(base.onSelected, colour('--chat-selected-fill', base.selected)) >= Math.min(need, contrastRatio(base.onSelected, base.selected)), `${label}: the selected row's text reads`);
-            // Nothing outside the cleared set is ever written.
-            for (const name of Object.keys(vars)) assert.ok((COLOUR_VARS as readonly string[]).includes(name), `${label}: ${name}`);
           }
         }
       }
     }
   }
-  assert.equal(cases, 9 * 2 * 8 * 3 * 2);
+  assert.equal(cases, 9 * 2 * 9 * 3 * 2);
+});
+
+test('the second colour follows the accent, the timer keeps clear of both, and the first frame matches', () => {
+  assert.deepEqual([4, 235, 170].map(matchingHue), [194, 65, 0]);
+  for (const [accent, second, want] of [[4, 194, 75], [250, 80, 345], [235, 65, 345], [75, 265, 345]] as const) assert.equal(timerHue(accent, second), want, `${accent}/${second}`);
+  assert.equal(hueOf([128, 128, 128]), 235, 'a grey accent counts as the plain blue');
+  assert.ok(Math.abs(hueOf(oklchToRgb(0.6, 0.13, 194)) - 194) <= 2);
+  // What styles.css holds for the plain skin is what the solver will write over it.
+  for (const mode of MODES) {
+    const plain = blocks.get(mode === 'light' ? ":root, :root[data-theme='light']" : ":root[data-theme='dark']")!;
+    const { vars } = solveColours(COLOURS_DEFAULT, mode, baseFor('default', mode));
+    for (const name of [...TONES, '--on-accent-2']) {
+      const [a, b] = [parseColour(plain.get(name) ?? '')!, parseColour(vars[name]!)!];
+      assert.ok(a.every((x, i) => Math.abs(x - b[i]!) <= 6), `${mode} ${name}: ${plain.get(name)} and ${vars[name]}`);
+    }
+  }
 });
 
 test('no hue changes nothing, more contrast alone lifts the quiet text, and the note says when the colour was adjusted', () => {
   const light = baseFor('default', 'light');
   const dark = baseFor('default', 'dark');
-  assert.deepEqual(solveColours(COLOURS_DEFAULT, 'light', light), { vars: {}, adjusted: false });
+  const own = solveColours(COLOURS_DEFAULT, 'light', light);
+  assert.deepEqual([Object.keys(own.vars).sort(), own.adjusted], [[...TONES, '--on-accent-2'].sort(), false]);
   // No hue means no tint to wash with, and the accent stays the skin's own.
-  assert.deepEqual(solveColours({ accentHue: null, tint: 'strong', contrast: 'standard' }, 'dark', dark), { vars: {}, adjusted: false });
-  const more = solveColours({ accentHue: null, tint: 'none', contrast: 'more' }, 'light', light);
+  assert.equal(solveColours({ ...COLOURS_DEFAULT, tint: 'strong' }, 'dark', dark).vars['--bg'], undefined);
+  const more = solveColours({ accentHue: null, secondHue: null, tint: 'none', contrast: 'more' }, 'light', light);
   assert.equal(more.vars['--accent'], undefined);
   assert.ok(contrastRatio(parseColour(more.vars['--muted'] ?? '')!, light.bg) >= 7, 'muted text reaches 7:1');
   assert.ok(contrastRatio(parseColour(more.vars['--secondary'] ?? '')!, light.surface) >= 7, 'secondary text reaches 7:1');
   // Red on the light default starts too pale for 4.5:1 and is darkened; the answer says so.
-  const red = solveColours({ accentHue: 4, tint: 'none', contrast: 'standard' }, 'light', light);
+  const red = solveColours({ accentHue: 4, secondHue: null, tint: 'none', contrast: 'standard' }, 'light', light);
   assert.equal(red.adjusted, true);
   // The same hue lands on a different lightness per mode: lighter to be read on the dark pages.
-  const darkRed = solveColours({ accentHue: 4, tint: 'none', contrast: 'standard' }, 'dark', dark);
+  const darkRed = solveColours({ accentHue: 4, secondHue: null, tint: 'none', contrast: 'standard' }, 'dark', dark);
   assert.ok(rgbToOklab(parseColour(darkRed.vars['--accent']!)!)[0] > rgbToOklab(parseColour(red.vars['--accent']!)!)[0]);
   // A tint that would spoil the text is eased off rather than refused: on white pages with muted
   // text just past 4.5:1, the strong wash cannot stay, and what is left still reads.
   const white = parseColour('#ffffff')!;
   const edge: ColourBase = { ...light, bg: white, sidebar: white, surface: white, surfaceAlt: white, muted: parseColour('#767676')! };
-  const eased = solveColours({ accentHue: 4, tint: 'strong', contrast: 'standard' }, 'light', edge);
+  const eased = solveColours({ accentHue: 4, secondHue: null, tint: 'strong', contrast: 'standard' }, 'light', edge);
   assert.equal(eased.adjusted, true);
   const page = parseColour(eased.vars['--bg'] ?? '#ffffff')!;
   assert.ok(contrastRatio(edge.muted, page) >= Math.min(4.5, contrastRatio(edge.muted, white) - 0.05));
@@ -202,22 +239,23 @@ test('applyColours writes the overrides on the root and a default clears every o
     '--secondary': toHex(light.secondary),
     '--muted': toHex(light.muted),
     '--on-selected': toHex(light.onSelected),
+    '--accent': toHex(light.accent),
   };
   const set = new Map<string, string>();
   const root = { style: { setProperty: (k: string, v: string) => set.set(k, v), removeProperty: (k: string) => set.delete(k) } } as unknown as HTMLElement;
   const g = globalThis as { getComputedStyle?: unknown };
   g.getComputedStyle = () => ({ getPropertyValue: (n: string) => names[n] ?? '' });
   try {
-    const r = applyColours(root, { accentHue: 4, tint: 'soft', contrast: 'standard' }, 'light');
+    const r = applyColours(root, { accentHue: 4, secondHue: null, tint: 'soft', contrast: 'standard' }, 'light');
     assert.equal(r.adjusted, true);
     assert.ok(set.has('--accent') && set.has('--accent-bg') && set.has('--bg'), 'accent, its wash and the tinted page are written');
-    applyColours(root, { accentHue: 235, tint: 'none', contrast: 'standard' }, 'light');
+    applyColours(root, { accentHue: 235, secondHue: null, tint: 'none', contrast: 'standard' }, 'light');
     assert.ok(!set.has('--bg'), 'the tint from the earlier colours is gone');
     assert.equal(applyColours(root, COLOURS_DEFAULT, 'light').adjusted, false);
-    assert.equal(set.size, 0, 'the skin shows through again');
+    assert.ok(!set.has('--accent') && set.has('--accent-2'), "the skin's own accent shows through again, with a second colour to match");
     // A page the solver cannot read leaves the skin alone.
     names['--bg'] = 'var(--nope)';
-    assert.equal(applyColours(root, { accentHue: 4, tint: 'none', contrast: 'standard' }, 'light').adjusted, false);
+    assert.equal(applyColours(root, { accentHue: 4, secondHue: null, tint: 'none', contrast: 'standard' }, 'light').adjusted, false);
     assert.equal(set.size, 0);
   } finally {
     delete g.getComputedStyle;

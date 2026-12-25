@@ -63,7 +63,7 @@
 .sb-root .sb-toggle,
 .sb-root .sb-children,
 .sb-prompt-error {
-  color: var(--sb-danger, #d46a6a);
+  color: var(--danger);
 }
 
 .sb-root .sb-error-x {
@@ -153,7 +153,7 @@
   font-weight: 650;
   line-height: 1.2;
   font-variant-numeric: tabular-nums;
-  color: var(--att-triage, var(--warning-text));
+  color: var(--warn);
 }
 
 /* Workspace status popover. */
@@ -780,22 +780,22 @@
   color: var(--warning-text, var(--sb-secondary));
 }
 .sb-mark[data-kind='flagged'][data-flag-kind='quiet'] {
-  color: var(--att-triage, var(--sb-secondary));
+  color: var(--warn);
 }
 .sb-mark[data-kind='flagged'][data-flag-kind='under'] {
-  color: var(--att-triage, var(--sb-secondary));
+  color: var(--warn);
 }
 
 /* In dark themes the two tokens' brightness is the other way round: the flag that waits on you takes
    the brighter one. On the selected row's lighter fill every flag does, to stay readable. */
 :root[data-theme='dark'] .sb-mark[data-kind='flagged'] {
-  color: var(--att-triage, var(--sb-secondary));
+  color: var(--warn);
 }
 :root[data-theme='dark'] .sb-mark[data-kind='flagged']:is([data-flag-kind='quiet'], [data-flag-kind='under']) {
   color: var(--warning-text, var(--sb-secondary));
 }
 :root[data-theme='dark'] .sb-chat-wrap[data-selected='true'] .sb-mark[data-kind='flagged'] {
-  color: var(--att-triage, var(--sb-secondary));
+  color: var(--warn);
 }
 
 /* The queue: a pause mark and how many stand ahead, in place of the old "Queued N" tag. */
@@ -804,7 +804,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--att-triage, var(--warning-text, var(--sb-muted)));
+  color: var(--warn);
 }
 
 .sb-queue-n {
@@ -1026,7 +1026,7 @@
   font-size: 10px;
   line-height: 1.4;
   color: var(--sb-muted);
-  border: 1px solid var(--sb-border, var(--sb-muted));
+  border: 1px solid var(--line);
   border-radius: 7px;
   padding: 0 5px;
 }
@@ -1361,7 +1361,7 @@
 }
 
 .sb-device-dot[data-online='true'] {
-  background: var(--success, #4caf50);
+  background: var(--success);
   opacity: 1;
 }
 
@@ -1489,5 +1489,5 @@
   text-align: center;
   font-variant-numeric: tabular-nums;
   color: var(--bg, #fff);
-  background: var(--att-triage, var(--warning-text));
+  background: var(--warn);
 }

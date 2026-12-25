@@ -1,12 +1,4 @@
-/* The Needs attention inbox. The triage colour marks every flag, count and card accent. */
-
-:root {
-  --att-triage: #956116;
-}
-
-:root[data-theme='dark'] {
-  --att-triage: #dca24b;
-}
+/* The Needs attention inbox. */
 
 .att-body {
   padding: 16px 20px 18px;
@@ -58,7 +50,7 @@
   gap: 10px;
   padding: 9px 12px;
   border: 1px solid var(--line);
-  border-left: 2px solid var(--att-triage);
+  border-left: 2px solid var(--warn);
   border-radius: 9px;
   background: var(--surface);
 }
@@ -90,7 +82,7 @@
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  color: var(--att-triage);
+  color: var(--warn);
 }
 
 .att-card-project {
@@ -196,8 +188,8 @@
 }
 
 .att-chip[data-priority='high'] {
-  border-color: var(--att-triage);
-  color: var(--att-triage);
+  border-color: var(--warn);
+  color: var(--warn);
 }
 
 /* Muted chats holding something: collapsed, below the cards, never counted. */

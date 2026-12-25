@@ -21,7 +21,7 @@
 }
 
 .activity-dock.settled .ad-details-list li > .ui-icon:nth-last-child(2) {
-  color: var(--success, var(--accent));
+  color: var(--success);
 }
 
 /* ---- Alive while it works ---- */
@@ -69,7 +69,7 @@
 
 .activity-dock .ad-details:active:not(:disabled),
 .activity-dock .ad-tool-stop:active:not(:disabled) {
-  background: var(--active, var(--hover));
+  background: var(--accent-bg);
   transform: translateY(0.5px);
 }
 

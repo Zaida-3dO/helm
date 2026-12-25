@@ -84,7 +84,7 @@ pub const ANIMATION_CONTROLS: PrefKey = PrefKey::classified("animationControls")
 pub const THEME_EFFECTS: PrefKey = PrefKey::classified("themeEffects");
 /// Settings > Appearance: pause animations while the page scrolls (off when missing).
 pub const PAUSE_ANIMATIONS_ON_SCROLL: PrefKey = PrefKey::classified("pauseAnimationsOnScroll");
-/// Settings > Appearance > Colours: `{profileId | "default": {accentHue, tint, contrast}}`.
+/// Settings > Appearance > Colours: `{profileId | "default": {accentHue, secondHue, tint, contrast}}`.
 pub const CUSTOM_COLOURS: PrefKey = PrefKey::classified("customColours");
 /// Settings > Appearance > Desktop pet: `{enabled, kind, size, bubble, position}`; null leaves it off.
 pub const DESKTOP_PET: PrefKey = PrefKey::classified("desktopPet");
@@ -627,7 +627,7 @@ fn validate_theme_effects(value: &Value) -> Result<(), PrefError> {
 }
 
 /// `customColours`: at most 16 entries keyed by a profile id (or "default") of 1 to 64 bytes; each
-/// entry holds only `accentHue` (0 to 359 or null), `tint` and `contrast`.
+/// entry holds only `accentHue` and `secondHue` (0 to 359 or null), `tint` and `contrast`.
 fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
     let bad = |why: &'static str| PrefError::Invalid {
         key: "customColours",
@@ -644,18 +644,20 @@ fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
             return Err(bad("profile keys must be 1 to 64 visible bytes"));
         }
         let Some(fields) = entry.as_object() else {
-            return Err(bad("each entry must be {accentHue, tint, contrast}"));
+            return Err(bad("each entry must be {accentHue, secondHue, tint, contrast}"));
         };
         for (name, v) in fields {
             let ok = match name.as_str() {
-                "accentHue" => v.is_null() || v.as_i64().is_some_and(|n| (0..=359).contains(&n)),
+                "accentHue" | "secondHue" => {
+                    v.is_null() || v.as_i64().is_some_and(|n| (0..=359).contains(&n))
+                }
                 "tint" => matches!(v.as_str(), Some("none" | "soft" | "strong")),
                 "contrast" => matches!(v.as_str(), Some("standard" | "more")),
-                _ => return Err(bad("an entry has only accentHue, tint and contrast")),
+                _ => return Err(bad("an entry has only accentHue, secondHue, tint and contrast")),
             };
             if !ok {
                 return Err(bad(
-                    "accentHue is 0 to 359 or null, tint is none, soft or strong, contrast is standard or more",
+                    "accentHue and secondHue are 0 to 359 or null, tint is none, soft or strong, contrast is standard or more",
                 ));
             }
         }
@@ -1102,7 +1104,7 @@ mod tests {
             (
                 "customColours",
                 json!({
-                    "default": {"accentHue": 4, "tint": "soft", "contrast": "more"},
+                    "default": {"accentHue": 4, "secondHue": 194, "tint": "soft", "contrast": "more"},
                     "p-1": {"accentHue": null}
                 }),
                 json!({"default": {"accentHue": 360}}),

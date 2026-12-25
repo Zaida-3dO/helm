@@ -1,10 +1,15 @@
-// Your own colours (the `customColours` preference): an accent hue, a background tint and a
-// contrast choice, laid over whichever skin is on. The value is a map keyed by profile id (or
+// Your own colours (the `customColours` preference): an accent hue, a second hue, a background tint
+// and a contrast choice, laid over whichever skin is on. The value is a map keyed by profile id (or
 // "default"), so each profile keeps its own.
 //
 // Readable contrast always: a colour is never refused, it is adjusted. The accent's lightness is
 // stepped until the accent reads as text on every background and the best of white or black reads
 // on the accent (4.5:1, or 7:1 on "more contrast"); a tint that would spoil the text is eased off.
+//
+// Every other colour that carries a meaning is solved the same way, whether or not a colour was
+// picked: the second colour (another agent), the timer's, and done, may be stuck and failed. Their
+// pale backgrounds and borders are mixed in styles.css.
+//
 // `solveColours` is the pure part (no DOM) so the table test can run every skin; `applyColours`
 // reads the skin's own values, solves, and writes the overrides on the root element.
 //
@@ -16,11 +21,13 @@ export type Contrast = 'standard' | 'more';
 export interface Colours {
   /** The accent's hue in degrees (0 to 359), or null to keep the skin's own accent. */
   accentHue: number | null;
+  /** The second colour's hue, or null to follow the accent. */
+  secondHue: number | null;
   tint: Tint;
   contrast: Contrast;
 }
 
-export const COLOURS_DEFAULT: Colours = { accentHue: null, tint: 'none', contrast: 'standard' };
+export const COLOURS_DEFAULT: Colours = { accentHue: null, secondHue: null, tint: 'none', contrast: 'standard' };
 export const CUSTOM_COLOURS_PREF = 'customColours';
 /** The map key used while no profile is active (or every profile is shown). */
 export const COLOURS_DEFAULT_PROFILE = 'default';
@@ -40,9 +47,10 @@ export const COLOUR_PRESETS = [
 /** One entry of the stored map; each field is kept only when it is the right shape. */
 export function parseColours(v: unknown): Colours {
   const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
-  const h = o.accentHue;
+  const hue = (h: unknown) => (typeof h === 'number' && Number.isInteger(h) && h >= 0 && h <= 359 ? h : null);
   return {
-    accentHue: typeof h === 'number' && Number.isInteger(h) && h >= 0 && h <= 359 ? h : null,
+    accentHue: hue(o.accentHue),
+    secondHue: hue(o.secondHue),
     tint: o.tint === 'soft' || o.tint === 'strong' ? o.tint : 'none',
     contrast: o.contrast === 'more' ? 'more' : 'standard',
   };
@@ -60,7 +68,7 @@ export function coloursFor(map: unknown, profile: string): Colours {
 }
 
 export function isDefaultColours(c: Colours): boolean {
-  return c.accentHue === null && c.tint === 'none' && c.contrast === 'standard';
+  return c.accentHue === null && c.secondHue === null && c.tint === 'none' && c.contrast === 'standard';
 }
 
 /**
@@ -70,7 +78,7 @@ export function isDefaultColours(c: Colours): boolean {
 export function withColours(map: unknown, profile: string, c: Colours): Record<string, unknown> | null {
   const next: Record<string, unknown> = map && typeof map === 'object' && !Array.isArray(map) ? { ...(map as Record<string, unknown>) } : {};
   if (isDefaultColours(c)) delete next[profile];
-  else next[profile] = { accentHue: c.accentHue, tint: c.tint, contrast: c.contrast };
+  else next[profile] = { accentHue: c.accentHue, secondHue: c.secondHue, tint: c.tint, contrast: c.contrast };
   return Object.keys(next).length === 0 ? null : next;
 }
 
@@ -196,6 +204,7 @@ export interface ColourBase {
   secondary: Rgb;
   muted: Rgb;
   onSelected: Rgb;
+  accent: Rgb;
 }
 
 const BASE_VARS: Record<keyof ColourBase, string> = {
@@ -209,6 +218,7 @@ const BASE_VARS: Record<keyof ColourBase, string> = {
   secondary: '--secondary',
   muted: '--muted',
   onSelected: '--on-selected',
+  accent: '--accent',
 };
 
 type Backdrops = Pick<ColourBase, 'bg' | 'sidebar' | 'surface' | 'surfaceAlt' | 'hover' | 'selected'>;
@@ -228,10 +238,10 @@ export function readBase(get: (name: string) => string): ColourBase | null {
 }
 
 /** Every variable the colours can override; all are cleared before a new set is written. */
-export const COLOUR_VARS = ['--accent', '--chrome-accent', '--accent-mark', '--accent-fill', '--fx-accent', '--on-accent-fill', '--accent-bg', '--chat-selected-fill', '--bg', '--sidebar', '--surface', '--surface-alt', '--hover', '--selected', '--muted', '--secondary'] as const;
+export const COLOUR_VARS = ['--accent', '--chrome-accent', '--accent-mark', '--accent-fill', '--fx-accent', '--on-accent-fill', '--accent-bg', '--chat-selected-fill', '--bg', '--sidebar', '--surface', '--surface-alt', '--hover', '--selected', '--muted', '--secondary', '--accent-2', '--on-accent-2', '--from-timer', '--success', '--warn', '--danger'] as const;
 
 export interface Solved {
-  /** The variables to set, as hex colours. Empty when nothing is overridden. */
+  /** The variables to set, as hex colours. */
   vars: Record<string, string>;
   /** True when the result differs from what was asked so the text stays readable. */
   adjusted: boolean;
@@ -240,7 +250,52 @@ export interface Solved {
 /** Where the accent starts looking for a lightness that reads, in OKLCH. */
 const ACCENT_START = { light: 0.62, dark: 0.72 } as const;
 const ACCENT_CHROMA = 0.16;
+/** The other solved colours start a little nearer the text and a little quieter than the accent. */
+const TONE_START = { light: 0.6, dark: 0.74 } as const;
+const TONE_CHROMA = 0.13;
+/** Done, may be stuck, failed: fixed hues, so they mean the same under every colour. */
+const STATES = [
+  ['--success', 150, 0.14],
+  ['--warn', 75, 0.13],
+  ['--danger', 25, 0.16],
+] as const;
+/** The hues a timer may take, the first one winning a tie; green comes last, since green is done. */
+const TIMER_HUES = [75, 345, 305, 145] as const;
+/** What a skin with a grey accent counts as. */
+const PLAIN_HUE = 235;
 const TINT_START = { soft: 0.04, strong: 0.09 } as const;
+
+const hueDistance = (a: number, b: number): number => Math.min((a - b + 360) % 360, (b - a + 360) % 360);
+
+/** The second colour's hue while it follows the accent: nearly opposite, so the two never blur. */
+export const matchingHue = (accent: number): number => (accent + 190) % 360;
+
+/** The timer's hue: whichever of a few sits furthest from both of the user's colours. */
+export function timerHue(accent: number, second: number): number {
+  const near = (h: number) => Math.min(hueDistance(h, accent), hueDistance(h, second));
+  return TIMER_HUES.reduce<number>((best, h) => (near(h) > near(best) ? h : best), TIMER_HUES[0]);
+}
+
+/** The hue of a colour in degrees, or the plain skin's for one that is all but grey. */
+export function hueOf(rgb: Rgb): number {
+  const [, a, b] = rgbToOklab(rgb);
+  return Math.hypot(a, b) < 0.02 ? PLAIN_HUE : (Math.round((Math.atan2(b, a) * 180) / Math.PI) + 360) % 360;
+}
+
+/** White or black, whichever reads better on `rgb`. */
+const inkOn = (rgb: Rgb): Rgb => (contrastRatio(WHITE, rgb) >= contrastRatio(BLACK, rgb) ? WHITE : BLACK);
+
+/** Step the lightness away from the page until the colour passes `reads`; `steps` is how many it took. */
+function stepped(hue: number, chroma: number, start: number, dark: boolean, reads: (c: Rgb) => boolean): { colour: Rgb; steps: number } {
+  let steps = 0;
+  let colour = oklchToRgb(start, chroma, hue);
+  for (; steps < 40 && !reads(colour); steps++) {
+    const next = start + (dark ? 1 : -1) * 0.02 * (steps + 1);
+    if (next < 0.05 || next > 0.98) break;
+    colour = oklchToRgb(next, chroma, hue);
+  }
+  return { colour, steps };
+}
 
 export function solveColours(c: Colours, mode: 'light' | 'dark', base: ColourBase): Solved {
   const vars: Record<string, string> = {};
@@ -290,38 +345,38 @@ export function solveColours(c: Colours, mode: 'light' | 'dark', base: ColourBas
     }
   }
 
+  const dark = mode === 'dark';
+  /** How much of a colour goes into its own pale background; styles.css mixes the same shares. */
+  const share = dark ? 0.16 : 0.1;
+
   // Accent: step the lightness until it reads as text on every background and carries white or black text.
   if (hue !== null) {
-    const dark = mode === 'dark';
-    const start: number = dark ? ACCENT_START.dark : ACCENT_START.light;
-    const accentBgShare = dark ? 0.16 : 0.1;
-    const reads = (accent: Rgb): boolean => {
-      const tintBg = mixRgb(back.bg, accent, accentBgShare);
-      const onFill = contrastRatio(WHITE, accent) >= contrastRatio(BLACK, accent) ? WHITE : BLACK;
-      return [...PAGES.map((k) => back[k]), tintBg].every((bg) => contrastRatio(accent, bg) >= need) && contrastRatio(onFill, accent) >= need;
-    };
-    let step = 0;
-    let accent = oklchToRgb(start, ACCENT_CHROMA, hue);
-    for (; step < 40 && !reads(accent); step++) {
-      const next = start + (dark ? 1 : -1) * 0.02 * (step + 1);
-      if (next < 0.05 || next > 0.98) break;
-      accent = oklchToRgb(next, ACCENT_CHROMA, hue);
-    }
-    if (step > 0) adjusted = true;
-    const onFill = contrastRatio(WHITE, accent) >= contrastRatio(BLACK, accent) ? WHITE : BLACK;
+    const { colour: accent, steps } = stepped(hue, ACCENT_CHROMA, ACCENT_START[mode], dark, (c) => [...PAGES.map((k) => back[k]), mixRgb(back.bg, c, share)].every((bg) => contrastRatio(c, bg) >= need) && contrastRatio(inkOn(c), c) >= need);
+    if (steps > 0) adjusted = true;
     const hex = toHex(accent);
     for (const name of ['--accent', '--chrome-accent', '--accent-mark', '--accent-fill', '--fx-accent']) vars[name] = hex;
-    vars['--on-accent-fill'] = toHex(onFill);
-    vars['--accent-bg'] = toHex(mixRgb(back.bg, accent, accentBgShare));
+    vars['--on-accent-fill'] = toHex(inkOn(accent));
+    vars['--accent-bg'] = toHex(mixRgb(back.bg, accent, share));
     // The selected chat row takes a share of the accent while its own text still reads.
-    for (const share of [0.22, 0.16, 0.1, 0.05]) {
-      const fill = mixRgb(back.selected, accent, share);
+    for (const part of [0.22, 0.16, 0.1, 0.05]) {
+      const fill = mixRgb(back.selected, accent, part);
       if (contrastRatio(base.onSelected, fill) >= need) {
         vars['--chat-selected-fill'] = toHex(fill);
         break;
       }
     }
   }
+
+  // The colours with a meaning: each reads as text on every page and on its own pale background.
+  const tone = (h: number, chroma: number): Rgb =>
+    stepped(h, chroma, TONE_START[mode], dark, (c) => PAGES.every((k) => contrastRatio(c, back[k]) >= need && contrastRatio(c, mixRgb(back[k], c, share)) >= need)).colour;
+  const first = hue ?? hueOf(base.accent);
+  const secondHue = c.secondHue ?? matchingHue(first);
+  const second = tone(secondHue, TONE_CHROMA);
+  vars['--accent-2'] = toHex(second);
+  vars['--on-accent-2'] = toHex(inkOn(second));
+  vars['--from-timer'] = toHex(tone(timerHue(first, secondHue), TONE_CHROMA));
+  for (const [name, h, chroma] of STATES) vars[name] = toHex(tone(h, chroma));
   return { vars, adjusted };
 }
 
@@ -336,7 +391,6 @@ export function clearColours(root: HTMLElement): void {
  */
 export function applyColours(root: HTMLElement, c: Colours, mode: 'light' | 'dark'): { adjusted: boolean } {
   clearColours(root);
-  if (isDefaultColours(c)) return { adjusted: false };
   const style = getComputedStyle(root);
   const base = readBase((name) => style.getPropertyValue(name));
   if (!base) return { adjusted: false };
