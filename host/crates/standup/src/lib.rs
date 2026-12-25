@@ -1,8 +1,8 @@
 //! The Agent Standup client: every read, and one write.
 //!
-//! Helm reads board projects from Agent Standup over fixed GET routes. The few writes Helm does
-//! make live elsewhere, each behind its own op: the workflow crate's writer and the projects
-//! crate's `board_project_create` (Helm's "New project"). The one write in this crate is a board
+//! Helm reads board projects from Agent Standup over fixed GET routes. Creating
+//! a board project lives elsewhere, behind the projects crate's `board_project_create` (Helm's
+//! "New project"). The one write in this crate is a board
 //! project's title, when the user renames it in Helm (see [`write`]). The bearer token Helm holds
 //! for it can write, so this crate's guard is on the **method**: the one transport seam for reads,
 //! [`Transport::get`], is the only way a read leaves this crate, the title write has a seam of its

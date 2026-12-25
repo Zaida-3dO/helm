@@ -402,7 +402,7 @@ mod tests {
             },
         )
         .blocking(
-            ToolSpec::read("app_workflow_gate", "The worker's own.", obj())
+            ToolSpec::read("app_startup_turn_end", "The worker's own.", obj())
                 .when(crate::spec::Condition::Worker),
             |_, _| Ok(json!({"block": false})),
         );
@@ -492,7 +492,7 @@ mod tests {
             ("app_read_chat", false),
             ("app_mcp_call", false),
             ("app_update_settings", false),
-            ("app_workflow_gate", true),
+            ("app_startup_turn_end", true),
         ] {
             let r = call(&t, &c, &req(name, json!({}), false)).await;
             assert_eq!(r["ok"], passes, "{name}: {r}");

@@ -33,7 +33,7 @@ const MCP: &str =
 const CHANGES: &str = "it changes chats, projects or folders; send the request to a chat in Helm with app_send_message and that chat does it";
 const SETTINGS: &str = "settings are read and changed by a chat in Helm: send the request to one with app_send_message";
 const SCHEDULES: &str = "schedules are made by a chat in Helm on the user's request: send the request to one with app_send_message";
-const CONSENT: &str = "approvals and workflow decisions are made in Helm: send the request to a chat there with app_send_message and that chat stages it for the user to approve";
+const CONSENT: &str = "approvals are given in Helm: send the request to a chat there with app_send_message and that chat stages it for the user to approve";
 const LOCAL: &str = "it works on Helm's own local records";
 const TOOLS: &str = "it lists or runs the PC's own tools";
 const EDITOR: &str = "it reads the user's code editor on the PC";
@@ -93,6 +93,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_knowledge", Class::Denied(LOCAL)),
     ("app_list_attention", Class::Allowed),
     ("app_list_chats", Class::Allowed),
+    ("app_list_failures", Class::Denied(LOCAL)),
     ("app_list_feedback", Class::Denied(LOCAL)),
     ("app_list_forwards", Class::Denied(PORTS)),
     ("app_list_knowledge", Class::Denied(LOCAL)),
@@ -115,7 +116,6 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_offer_options", Class::Denied(LOCAL)),
     ("app_open_chat", Class::Denied(CHANGES)),
     ("app_open_panel", Class::Denied(CHANGES)),
-    ("app_orchestrator_on", Class::Denied(CONSENT)),
     ("app_pages", Class::Denied(LOCAL)),
     ("app_pin_page", Class::Denied(LOCAL)),
     ("app_progress", Class::Denied(LOCAL)),
@@ -178,12 +178,6 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_worktree_status", Class::Denied(LOCAL)),
     ("app_wait_for", Class::Denied(LOCAL)),
     ("app_web_search", Class::Denied(SEARCH)),
-    ("app_workflow", Class::Denied(CONSENT)),
-    ("app_workflow_consent", Class::Denied(CONSENT)),
-    ("app_workflow_gate", Class::Denied(CONSENT)),
-    ("app_workflow_report", Class::Denied(CONSENT)),
-    ("app_workflow_take_over", Class::Denied(CONSENT)),
-    ("app_workflow_turn_end", Class::Denied(CONSENT)),
 ];
 
 /// The argument names each allowed tool takes from an outside caller.
@@ -525,7 +519,6 @@ mod tests {
             "app_mcp_call",
             "app_add_mcp_server",
             "app_request_allow",
-            "app_workflow_consent",
             "app_create_project",
             "app_subagent",
             "app_bogus",
@@ -681,11 +674,7 @@ mod tests {
         assert!(admit_remote("app_list_waiting", &json!({})).unwrap().remote);
         assert!(!admit("app_list_chats", &json!({})).unwrap().remote);
         // The consent tools stay out of reach of the page too.
-        for t in [
-            "app_request_allow",
-            "app_workflow_gate",
-            "app_orchestrator_on",
-        ] {
+        for t in ["app_request_allow", "app_startup_turn_end"] {
             assert!(admit_remote(t, &json!({})).is_err(), "{t}");
         }
         // A message typed on the page is the user's, and still no approval.

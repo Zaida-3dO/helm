@@ -8,6 +8,7 @@ import { installContextMenuPolicy } from './safety/contextMenu.ts';
 import { installErrorReporting } from './safety/report.ts';
 import './styles.css';
 import './ui/ui.css';
+import './ui/parts.css';
 import './ui/status/status.css';
 import './chat.css';
 
@@ -27,6 +28,12 @@ async function boot(): Promise<{ api: Api; bus: EventBus }> {
 }
 
 void boot().then(async ({ api, bus }) => {
+  // The kit's parts on one page, for looking at them while they change.
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has('kit')) {
+    const { KitPage } = await import('./dev/KitPage.tsx');
+    createRoot(document.getElementById('root')!).render(<KitPage />);
+    return;
+  }
   // The desktop pet's window shows its own small page instead of the app.
   if (new URLSearchParams(location.search).get('window') === 'pet') {
     const { PetApp } = await import('./pet/PetApp.tsx');

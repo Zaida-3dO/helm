@@ -69,7 +69,7 @@ function SearchBody({ close }: { close: () => void }) {
           filters: () => filters.current,
           currentProjectId: () => shell.selection.projectId,
           open: (hit) => {
-            shell.select(hit.chatId, hit.messageId ? { messageId: hit.messageId } : {});
+            shell.chooseChat(hit.chatId, hit.messageId ? { messageId: hit.messageId } : {});
             closeNow();
           },
         }),

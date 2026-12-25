@@ -73,9 +73,9 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
       const chats = ((res.structuredContent as Json).chats as Json[]).map((c) => c.chatId);
       assert.ok(chats.includes(chat), "the caller is listed with includeCurrent");
       const tools = (((mcpAnswer(1)?.result as Json).tools as Json[]) ?? []).map((t) => t.name);
-      // The list holds the core tools; settings and Allow are reached by group, and still answer to their names.
-      for (const t of ["app_list_chats", "app_help", "app_list_tools", "app_mcp_call"]) assert.ok(tools.includes(t), t);
-      for (const t of ["app_update_settings", "app_settings", "app_request_allow"]) assert.ok(!tools.includes(t), `${t} is not in the chat's own list`);
+      // A Claude chat is listed every tool; one that was merged into another only answers to its old name.
+      for (const t of ["app_list_chats", "app_help", "app_list_tools", "app_mcp_call", "app_settings", "app_request_allow"]) assert.ok(tools.includes(t), t);
+      assert.ok(!tools.includes("app_update_settings"), "a merged tool's old name is not listed");
       // Native MCP stays on: no --strict-mcp-config, and the helm SDK server is on the CLI line.
       const start = fs
         .readFileSync(path.join(profile, "fake-claude.log"), "utf8")
@@ -91,14 +91,14 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
     }
   });
 
-  test("H2: a chat's settings change shows the 8 s toast, and Undo restores the value", async () => {
+  test("H2: a chat's settings change shows a notice, and Undo restores the value", async () => {
     try {
       const set = await until("the app_update_settings answer", () => mcpAnswer(3));
       assert.equal(((set.result as Json).structuredContent as Json).applied && true, true, JSON.stringify(set));
-      await page().waitForSelector(tid("settings-toast"), { timeout: 15_000 });
-      assert.match(String(await page().textContent(tid("settings-toast"))), /compactSidebar/);
+      await page().waitForSelector(tid("notice"), { timeout: 15_000 });
+      assert.match(String(await page().textContent(tid("notice"))), /compactSidebar/);
       assert.equal(await api(page(), "preference_get", { key: "compactSidebar" }), true);
-      await page().locator(tid("settings-toast")).getByRole("button", { name: "Undo" }).click();
+      await page().locator(tid("notice")).getByRole("button", { name: "Undo" }).click();
       await until("the value restored", async () => (await api(page(), "preference_get", { key: "compactSidebar" })) === null || undefined);
       assert.equal(await api(page(), "preference_get", { key: "compactSidebar" }), null);
     } finally {
@@ -131,10 +131,11 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
       assert.equal(list.pending.length, 0);
       assert.equal(list.decided[0].state, "allowed");
       // The decision reaches the agent as a note from Helm, exactly once.
-      const notes = () => fakeIn().filter((r) => r.type === "user" && JSON.stringify(r).includes("[Helm] The user allowed"));
+      // Counted by how the message starts: the helper that titles chats is sent the note too, quoted in its own prompt.
+      const notes = () => fakeIn().filter((r) => r.type === "user" && String(((r.message as Json).content as Json[])[0]?.text).startsWith("[Helm] The user allowed"));
       await until("the decision note", () => (notes().length > 0 ? true : undefined), 90_000);
       await new Promise((r) => setTimeout(r, 2_000));
-      assert.equal(notes().length, 1);
+      assert.equal(notes().length, 1, JSON.stringify(notes()));
       assert.deepEqual(await app!.cspViolations(), []);
     } finally {
       await shot(page(), OUT, "w4-hosttools-allow");

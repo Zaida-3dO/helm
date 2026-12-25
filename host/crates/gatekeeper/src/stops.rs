@@ -53,20 +53,6 @@ const LAST_CHARS: usize = 6_000;
 /// and wakes the chat; a dev server or a watcher never does, and must not keep the judge away.
 const OWN_JOB_MS: i64 = 30 * 60_000;
 
-/// Plan usage, as a percentage the host trusts, if there is one.
-pub trait UsageProbe: Send + Sync {
-    fn used_pct(&self, now: i64) -> Option<f64>;
-}
-
-/// The app's reading: the usage meter's own service.
-pub struct UsageMeter(pub Arc<helm_usage::UsageService>);
-
-impl UsageProbe for UsageMeter {
-    fn used_pct(&self, now: i64) -> Option<f64> {
-        helm_governor::bands::used_pct(&self.0.snapshot(now), now)
-    }
-}
-
 /// What the judge needs from the chat runtime. The app's version goes through [`ChatRuntime`];
 /// tests stand in for it.
 pub trait Host: Send + Sync {
@@ -157,7 +143,6 @@ pub struct StopGate {
     events: Arc<dyn EventSink>,
     host: Arc<dyn Host>,
     gate: Arc<Gate>,
-    usage: Option<Arc<dyn UsageProbe>>,
 }
 
 /// A held turn end on its way to the judging thread.
@@ -184,27 +169,20 @@ struct Seen {
 }
 
 impl StopGate {
-    pub fn new(
-        db: Arc<Database>,
-        events: Arc<dyn EventSink>,
-        rt: ChatRuntime,
-        usage: Option<Arc<dyn UsageProbe>>,
-    ) -> Arc<Self> {
-        Self::build(db, events, Arc::new(rt), usage)
+    pub fn new(db: Arc<Database>, events: Arc<dyn EventSink>, rt: ChatRuntime) -> Arc<Self> {
+        Self::build(db, events, Arc::new(rt))
     }
 
     pub(crate) fn build(
         db: Arc<Database>,
         events: Arc<dyn EventSink>,
         host: Arc<dyn Host>,
-        usage: Option<Arc<dyn UsageProbe>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             db,
             events,
             host,
             gate: Arc::new(Gate::with_caps(stoproute::STOP_CAPS)),
-            usage,
         })
     }
 
@@ -403,8 +381,8 @@ impl StopGate {
             "turns": read.turns,
             "last": read.last_tail,
             "facts": {
-                "usedPct": read.used_pct,
-                "band": read.band,
+                "usedPct": read.usage.pct(),
+                "limitReached": matches!(read.usage, Usage::Reached(_)),
                 "localWorking": read.local_working,
                 "nudges": read.chain.nudges,
                 "lastNudgeQuestion": read.chain.last_question,
@@ -464,30 +442,24 @@ impl StopGate {
 
     fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
         let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
-        let used = self.usage.as_ref().and_then(|u| u.used_pct(now));
         self.db.snapshot(|tx| {
-            let title: String =
-                tx.query_row("SELECT title FROM chats WHERE id = ?1", [chat_id], |r| {
-                    r.get(0)
-                })?;
-            let gov = helm_governor::store::load(tx).unwrap_or_default();
-            // The governor's own lines while it is on; its defaults while it is off.
-            let lines = if gov.enabled {
-                gov
-            } else {
-                helm_governor::GovernorSettings::default()
-            };
-            let band = helm_governor::bands::band_of(used, &lines);
-            let usage = match (used, band) {
-                (Some(p), helm_governor::Band::WindDown | helm_governor::Band::Stop) => {
-                    Usage::Near(p)
-                }
-                (Some(p), helm_governor::Band::Unknown) => {
-                    let _ = p;
-                    Usage::Unknown
-                }
-                (Some(p), _) => Usage::Below(p),
-                (None, _) => Usage::Unknown,
+            let (title, model): (String, Option<String>) = tx.query_row(
+                "SELECT title, model FROM chats WHERE id = ?1",
+                [chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            // The same rules the queue holds its next turn by.
+            let plan = helm_core::plan_limits::read_in(tx, now)?;
+            let who = helm_chats::starter::who(tx, chat_id, None, now)?;
+            let used = [plan.five_hour, plan.week]
+                .into_iter()
+                .flatten()
+                .map(|f| f.pct)
+                .reduce(f64::max);
+            let usage = match (plan.may_start(who, model.as_deref(), now), used) {
+                (Some(w), _) => Usage::Reached(w.pct.or(used).unwrap_or(100.0)),
+                (None, Some(p)) => Usage::Below(p),
+                (None, None) => Usage::Unknown,
             };
             let last = last_message(tx, chat_id)?;
             Ok(Read {
@@ -495,8 +467,6 @@ impl StopGate {
                 turns: recent_turns(tx, chat_id)?,
                 last_tail: stoproute::tail(&last, LAST_CHARS),
                 last,
-                used_pct: used,
-                band: band.as_str(),
                 usage,
                 local_working: local_working(tx)?,
                 children_busy: children_busy(tx, chat_id)?,
@@ -732,7 +702,6 @@ impl StopGate {
             events: self.events.clone(),
             host: self.host.clone(),
             gate: self.gate.clone(),
-            usage: self.usage.clone(),
         }
     }
 }
@@ -830,8 +799,6 @@ struct Read {
     turns: Vec<Value>,
     last: String,
     last_tail: String,
-    used_pct: Option<f64>,
-    band: &'static str,
     usage: Usage,
     local_working: i64,
     children_busy: i64,

@@ -372,11 +372,6 @@ pub fn trim_row(row: &mut Value) -> bool {
     cut_field(row, "thinkingTail", TRIMMED_TEXT_BYTES / 16);
     if let Some(d) = row.get_mut("details") {
         cut_field(d, "toolArgs", 8 * 1024);
-        if let Some(Value::Array(tools)) = d.get_mut("tools") {
-            for t in tools {
-                cut_field(t, "args", 8 * 1024);
-            }
-        }
     }
     shrink_to(row, MAX_ROW_BYTES);
     true

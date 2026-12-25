@@ -1,5 +1,10 @@
 {
   "description": "One turn that prints three rate_limit_event lines (a threshold line with a number, a reset-only line, an ignored overage line), then the result.",
+  "usage": {
+    "subscription_type": "max",
+    "rate_limits_available": true,
+    "rate_limits": { "five_hour": { "utilization": 82, "resets_at": "2099-01-01T04:00:00+00:00" }, "seven_day": { "utilization": 56, "resets_at": "2099-01-03T12:00:00+00:00" }, "model_scoped": [] }
+  },
   "steps": [
     { "await": { "type": "user" }, "as": "p" },
     { "init": {} },

@@ -13,12 +13,10 @@
 // renewal lock behind.
 
 import { spawn } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { buildClaudeEnv } from "../../../worker/src/drivers/claude/env.ts";
+import { helperFolder } from "../../folder.ts";
 import { resolveClaude } from "../../../worker/src/drivers/claude/resolve.ts";
-import { normaliseControl, type ControlReading } from "./normalise.ts";
+import { usageAnswer, type ControlReading } from "../../../worker/src/usage/normalise.ts";
 
 export interface ControlJob {
   /** The claude executable and any leading arguments; resolved like the worker's when absent. */
@@ -79,26 +77,22 @@ export function readControlUsage(job: ControlJob = {}): Promise<ControlResult> {
         return;
       }
     }
-    // A neutral folder, so no project hooks or settings are picked up.
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "helm-usage-"));
     let version: string | null = null;
     let done = false;
     let buf = "";
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, controlArgs(job.commandArgs), {
-        cwd,
+        cwd: helperFolder(),
         env: buildClaudeEnv(process.env, {}),
         stdio: ["pipe", "pipe", "ignore"],
         windowsHide: true,
       });
     } catch (e) {
-      fs.rmSync(cwd, { recursive: true, force: true });
       resolve({ ok: false, reason: "error", message: (e as Error).message, version: null });
       return;
     }
-    // The folder is the child's working directory: it is removed once the child has gone, and
-    // the answer waits for that (the helper exits right after answering).
+    // The answer waits for the child to go (the helper exits right after answering).
     const finish = (r: ControlResult) => {
       if (done) return;
       done = true;
@@ -108,29 +102,18 @@ export function readControlUsage(job: ControlJob = {}): Promise<ControlResult> {
       } catch {
         // The child is already gone.
       }
-      let cleaned = false;
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        try {
-          fs.rmSync(cwd, { recursive: true, force: true });
-        } catch {
-          // Best effort; the folder is empty.
-        }
-        resolve(r);
-      };
       if (child.exitCode !== null || child.signalCode !== null) {
-        cleanup();
+        resolve(r);
         return;
       }
       const killer = setTimeout(() => child.kill(), EXIT_GRACE_MS);
       killer.unref();
       child.once("close", () => {
         clearTimeout(killer);
-        cleanup();
+        resolve(r);
       });
       // The answer never waits much longer than the grace period, even for a binary that will not die.
-      setTimeout(cleanup, EXIT_GRACE_MS + 1_000).unref();
+      setTimeout(() => resolve(r), EXIT_GRACE_MS + 1_000).unref();
     };
     const timer = setTimeout(
       () => finish({ ok: false, reason: "timeout", message: "The claude binary did not answer the usage request in time.", version }),
@@ -166,14 +149,7 @@ export function readControlUsage(job: ControlJob = {}): Promise<ControlResult> {
           finish({ ok: false, reason: "unsupported", message: String(resp.error ?? "The binary refused the usage request."), version });
           return;
         }
-        const n = normaliseControl(body);
-        if (n.kind === "no_limits") {
-          finish({ ok: false, reason: "no_limits", message: "The binary reports no plan limits for this sign-in.", version });
-        } else if (n.kind === "no_figures") {
-          finish({ ok: false, reason: "no_figures", message: "The binary returned no usage figures this time.", version });
-        } else {
-          finish({ ok: true, reading: n.reading, version });
-        }
+        finish(usageAnswer(body, version));
         return;
       }
     });

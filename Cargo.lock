@@ -1775,7 +1775,6 @@ dependencies = [
  "helm-core",
  "helm-hosttools",
  "helm-ipc",
- "helm-workflow",
  "log",
  "rusqlite",
  "serde",
@@ -1803,7 +1802,6 @@ dependencies = [
  "helm-dictation",
  "helm-gatekeeper",
  "helm-github",
- "helm-governor",
  "helm-hosttools",
  "helm-imagegen",
  "helm-ipc",
@@ -1832,7 +1830,6 @@ dependencies = [
  "helm-waits",
  "helm-webtools",
  "helm-workers",
- "helm-workflow",
  "log",
  "rusqlite",
  "serde_json",
@@ -1996,7 +1993,6 @@ version = "2.12.0"
 dependencies = [
  "helm-chats",
  "helm-core",
- "helm-governor",
  "helm-hosttools",
  "helm-ipc",
  "helm-projects",
@@ -2035,25 +2031,6 @@ version = "2.12.0"
 dependencies = [
  "helm-worktrees",
  "tempfile",
-]
-
-[[package]]
-name = "helm-governor"
-version = "2.12.0"
-dependencies = [
- "helm-chats",
- "helm-core",
- "helm-hosttools",
- "helm-ipc",
- "helm-usage",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -2282,6 +2259,7 @@ name = "helm-platform"
 version = "2.12.0"
 dependencies = [
  "keyring",
+ "libc",
  "log",
  "tempfile",
  "thiserror 2.0.21",
@@ -2547,6 +2525,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "ts-rs",
 ]
 
@@ -2603,32 +2582,6 @@ dependencies = [
  "uuid",
  "windows-sys 0.59.0",
  "winreg 0.56.0",
-]
-
-[[package]]
-name = "helm-workflow"
-version = "2.12.0"
-dependencies = [
- "helm-chats",
- "helm-consent",
- "helm-core",
- "helm-hosttools",
- "helm-ipc",
- "helm-platform",
- "helm-standup",
- "helm-workers",
- "helm-worktrees",
- "hex",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "ts-rs",
- "ureq",
- "uuid",
 ]
 
 [[package]]

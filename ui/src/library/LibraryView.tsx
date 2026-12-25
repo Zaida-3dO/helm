@@ -19,7 +19,7 @@ import { LibraryGrid } from './LibraryGrid.tsx';
 import { peekLibraryPreview, useLibraryImage } from './libraryImages.ts';
 import { ALL_ALBUMS, albumTitle, blockedText, countWords, drawnOrder, emptyText, groupByDay, isPicture, personChoices, tileLine, type PersonFilter } from './model.ts';
 import { AlbumPicker, ChatPicker, type AlbumPick } from './pickers.tsx';
-import { libraryStoreFor, restorePanel, type LibraryStore, type TileSize } from './store.ts';
+import { libraryStoreFor, type LibraryStore, type TileSize } from './store.ts';
 
 /** The search waits this long after the last key before asking. */
 const SEARCH_DELAY_MS = 200;
@@ -74,7 +74,7 @@ function SearchBox({ store, query }: { store: LibraryStore; query: string }) {
   );
 }
 
-export function LibraryView({ visible }: { visible: boolean }) {
+export function LibraryView() {
   const shell = useShell();
   const store = libraryStoreFor(shell.api);
   const s = useSyncExternalStore(store.subscribe, store.snapshot);
@@ -87,15 +87,14 @@ export function LibraryView({ visible }: { visible: boolean }) {
   const sendRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!visible) {
-      store.hide();
-      return;
-    }
     store.show();
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), CLOCK_MS);
-    return () => clearInterval(t);
-  }, [visible, store]);
+    return () => {
+      clearInterval(t);
+      store.hide();
+    };
+  }, [store]);
 
   const groups = useMemo(() => groupByDay(s.items, now), [s.items, now]);
   const order = useMemo(() => drawnOrder(groups), [groups]);
@@ -107,7 +106,7 @@ export function LibraryView({ visible }: { visible: boolean }) {
   const people = useMemo(() => personChoices(s.people, s.items), [s.people, s.items]);
   const blocked = s.status || !s.available ? blockedText(s.status, s.available) : null;
 
-  useLayer('panel', visible && selected.length > 0, () => store.clear());
+  useLayer('panel', selected.length > 0, () => store.clear());
 
   const open = (item: LibraryItem) => {
     if (isPicture(item.mime)) {
@@ -126,8 +125,7 @@ export function LibraryView({ visible }: { visible: boolean }) {
           toast.show({ kind: 'info', text: 'Nothing could be attached to that chat.' });
           return;
         }
-        restorePanel();
-        shell.select(chatId);
+        shell.chooseChat(chatId);
       })
       .catch((e: unknown) => toast.show({ kind: 'error', text: `Could not send to the chat: ${e instanceof Error ? e.message : String((e as { message?: unknown })?.message ?? e)}` }));
   };

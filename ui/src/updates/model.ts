@@ -17,9 +17,10 @@ export function busyLines(p: Pick<UpdatePrepare, 'busy' | 'busyTotal'>): string[
 }
 
 /** The sentence under the title: what happens and what is kept. */
-export function restartBody(p: Pick<UpdatePrepare, 'version' | 'busyTotal'>): string {
+export function restartBody(p: Pick<UpdatePrepare, 'version' | 'busyTotal' | 'takesLonger'>): string {
+  const longer = p.takesLonger ? ' This time that takes about a minute longer, to free up disk space.' : '';
   const stop = p.busyTotal > 0 ? ' Work that is still running will be stopped:' : '';
-  return `Helm will save your drafts, close, install version ${p.version} and open again.${stop}`;
+  return `Helm will save your drafts, close, install version ${p.version} and open again.${longer}${stop}`;
 }
 
 /** What to tell the user when the restart did not happen (null when it is under way). */

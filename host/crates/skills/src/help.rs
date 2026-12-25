@@ -189,7 +189,7 @@ mod tests {
                 "Body text goes on. ".repeat(60)
             ),
         );
-        // A chat with no folder and no orchestrator is a household chat, so this coding-only
+        // A chat with no folder is a household chat, so this coding-only
         // rule is kept back: out of the prompt and the index, still readable by topic.
         write(
             &root.join("rules/work-only.md"),
@@ -250,7 +250,7 @@ mod tests {
             "Pinned",
             "New body.",
             None,
-            None,
+            rules::Marks::default(),
             None,
             4096,
         )
@@ -268,7 +268,7 @@ mod tests {
             "Long one",
             "Still a line rule.",
             None,
-            None,
+            rules::Marks::default(),
             None,
             4096,
         )
@@ -285,7 +285,10 @@ mod tests {
             "Long one",
             "Carried whole now.",
             None,
-            Some(true),
+            rules::Marks {
+                always: Some(true),
+                ..Default::default()
+            },
             None,
             4096,
         )
@@ -302,7 +305,10 @@ mod tests {
             "Long one",
             "Back to a line.",
             None,
-            Some(false),
+            rules::Marks {
+                always: Some(false),
+                ..Default::default()
+            },
             None,
             4096,
         )

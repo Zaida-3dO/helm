@@ -6,8 +6,10 @@ import type { ChatOps } from './api/ops.ts';
 import { remoteChatOps } from './api/devices.ts';
 import type { MessageRow } from './api/types.ts';
 import { HOME_SEND_BEHAVIOR } from './api/types.ts';
+import { NO_DRAFT_REVISION } from './actions/send.ts';
 import { FlagNote } from './attention/index.ts';
 import { Composer, isBusy } from './composer/Composer.tsx';
+import { ContextGauge } from './composer/ContextGauge.tsx';
 import { useRemoteChat } from './devices/hooks.ts';
 import { RemoteChatBar } from './devices/RemoteChatBar.tsx';
 import { deviceOps } from './devices/api.ts';
@@ -22,7 +24,7 @@ import { useModelDisplayName } from './state/modelNames.ts';
 import type { Flushers } from './shell/quit.ts';
 import type { ChatStore } from './state/store.ts';
 import { ActivityDock } from './transcript/ActivityDock.tsx';
-import { InteractionCard } from './transcript/InteractionCard.tsx';
+import { useAsks } from './ask/Asks.tsx';
 import type { LinkTarget } from './transcript/Markdown.tsx';
 import type { RowContext } from './transcript/Rows.tsx';
 import { Transcript } from './transcript/Transcript.tsx';
@@ -34,11 +36,12 @@ import { ConfirmDialog, toast, useLayer, type ConfirmSpec } from './ui/index.ts'
 import { rollOverChat, rollOverConfirm } from './sidebar/actions.ts';
 import { patchCardOpen } from './sidebar/state.ts';
 import { ContextBar } from './transcript/ContextBar.tsx';
-import { isTooLargeRefusal, type ChatContextReading } from './transcript/rowMeta.ts';
+import { contextSize, isTooLargeRefusal, type ChatContextReading } from './transcript/rowMeta.ts';
 import { isSignInError } from './transcript/signin.ts';
 import { SignInAgain } from './transcript/SignInAgain.tsx';
 import { requestPane } from './settings/registry.ts';
 import { SETTINGS_DIALOG } from './settings/SettingsDialog.tsx';
+import { SettingsText } from './settings/SettingsText.tsx';
 import { IconFork } from './ui/icons.tsx';
 import { accessoriesAt, composerApi, onComposerSent } from './composer/slots.ts';
 import { recallPrompts } from './composer/recall.ts';
@@ -176,7 +179,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   useEffect(
     () =>
       registerMessageAction({
-        ...forkAction(ops, (id) => shell.select(id), (m) => setNotice(`Could not fork: ${m}`)),
+        ...forkAction(ops, (id) => shell.chooseChat(id), (m) => setNotice(`Could not fork: ${m}`)),
         icon: IconFork,
         order: 10,
       }),
@@ -186,10 +189,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const reload = useCallback(async () => {
     // The chat opens as one window across its roll-over stack: an older session's rows keep
     // loading as the reader scrolls up, with a divider where the sessions meet.
-    const [{ chat, thread }, page] = await Promise.all([ops.get(chatId), ops.page(chatId, { stack: true })]);
-    store.chat(chat);
-    store.thread(thread);
-    store.page(page, 'replace');
+    const page = await store.reread(chatId, async () => {
+      const [{ chat, thread }, fresh] = await Promise.all([ops.get(chatId), ops.page(chatId, { stack: true })]);
+      store.chat(chat);
+      store.thread(thread);
+      return fresh;
+    });
     const top = page.messages.reduce((m, r) => Math.max(m, r.id), 0);
     readUpTo.current = Number.isFinite(readUpTo.current) ? Math.max(readUpTo.current, top) : top;
   }, [ops, store, chatId]);
@@ -203,9 +208,11 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const jumpAround = useCallback(
     async (rowId: number) => {
       // The row may sit in any session of the stack; the host resolves it there.
-      const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
-      store.setKeep(chatId, 'oldest');
-      store.page(page, 'replace');
+      await store.reread(chatId, async () => {
+        const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
+        store.setKeep(chatId, 'oldest');
+        return page;
+      });
       // The jump is an effect on the target, so clear it first: the same link clicked again jumps again.
       flushSync(() => setJumpTo(null));
       setJumpTo(rowId);
@@ -259,21 +266,29 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const behavior = thread?.sendBehavior ?? HOME_SEND_BEHAVIOR;
   const busy = chat ? isBusy(chat.status) : false;
 
-  // The host's context reading for the context line: the chat's last measured call over the model's
-  // real window. Read when the chat opens or its model changes, and once each turn settles — a
-  // reading taken mid-turn is stale by half the turn, and the row's own usage covers the gap.
+  // The host's context reading for the gauge and the large-chat bar: the chat's last measured call,
+  // the model's real window and the size the chat rolls over at. Read again when a turn starts or
+  // settles (the rows' own usage covers the time between) and when one of its settings changes.
   const [ctxRead, setCtxRead] = useState<ChatContextReading | null>(null);
   useEffect(() => {
-    if (busy || remote) return;
     let live = true;
-    void shell
-      .api<ChatContextReading>('chat_context', { chatId })
-      .then((c) => live && setCtxRead(c))
-      .catch(() => live && setCtxRead(null));
+    const read = () =>
+      void shell
+        .api<ChatContextReading>('chat_context', { chatId })
+        .then((c) => live && setCtxRead(c))
+        .catch(() => live && setCtxRead(null));
+    read();
+    const off = shell.bus.on('preferences', (e) => {
+      const changed = (e as { changed?: Record<string, unknown> }).changed ?? {};
+      if ('rolloverTokens' in changed || 'rolloverTokensByModel' in changed) read();
+    });
     return () => {
       live = false;
+      off();
     };
-  }, [chatId, busy, chat?.model, shell, remote]);
+  }, [chatId, busy, chat?.model, chat?.rolloverTokens, shell]);
+
+  const rollover = !isPictureModelId(chat?.model) ? ctxRead?.rollover : null;
 
   // The names the too-big banner shows, as the model picker displays them (plain ids until the
   // labels arrive). A step-up is only ever the model the user named in Settings → Local models.
@@ -381,6 +396,9 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         setEditing(null);
       },
       onCancelEdit: () => setEditing(null),
+      onTryAgain: chat?.archived
+        ? undefined
+        : () => void ops.send(chatId, crypto.randomUUID(), 'Your last turn stopped on an error. Try again.', 'default', NO_DRAFT_REVISION, { origin: 'action' }).catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e))),
       onForward: remoteOn ? forwardHere : undefined,
       canStopTool: (row: MessageRow) =>
         behavior.toolStop && Boolean(thread?.capabilities.stopTool) && Boolean(row.details?.stoppable) && row.status === 'streaming',
@@ -395,7 +413,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, remoteOn, forwardHere, openCards, setCardOpen],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at
@@ -483,6 +501,18 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     });
   }, [ops, chatId, view.chat?.sideSourceId, remote]);
 
+  // Cards show on every device that has the chat open, the home PC included; on a mirrored chat the
+  // answer travels to the PC that runs it, and the first answer wins.
+  const asks = useAsks({
+    chat: chat ?? null,
+    chatId,
+    thread: thread ?? null,
+    rows: view.rows,
+    remote: !!remote,
+    lock: remote && !remote.state.live ? remote.state.text : null,
+    onAnswer: (id, a) => void ops.answer(chatId, id, a).catch(() => undefined),
+  });
+
   if (!chat) return <div className="chat-loading muted">{notice ?? 'Loading the chat…'}</div>;
 
   const lastUser = [...view.rows].reverse().find((r) => r.role === 'user');
@@ -505,12 +535,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       {remote && <RemoteChatBar state={remote.state} chatId={chatId} />}
       {mcpNotice && (
         <div className="notice" role="status" data-testid="chat-mcp-notice">
-          {mcpNotice}
+          <SettingsText text={mcpNotice} />
         </div>
       )}
       {notice && (
         <div className="notice" role="status">
-          {notice}
+          <SettingsText text={notice} />
           <button type="button" className="small" onClick={() => setNotice(null)}>
             Dismiss
           </button>
@@ -536,14 +566,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         onJumpLatest={async () => {
           setJumpTo(null);
           store.setKeep(chatId, 'newest');
-          if (view.hasNewer) store.page(await ops.page(chatId, { stack: true }), 'replace');
+          if (view.hasNewer) await store.reread(chatId, () => ops.page(chatId, { stack: true }));
         }}
         onFollowChange={(f) => store.setKeep(chatId, f ? 'newest' : 'oldest')}
       />
       </div>
-      {thread?.interactions.map((i) => (
-        <InteractionCard key={i.id} interaction={i} lock={remote && !remote.state.live ? remote.state.text : null} onAnswer={(id, a) => void ops.answer(chatId, id, a).catch(() => undefined)} />
-      ))}
+      {asks.card}
       {/* The composer dock: banners, then other areas' dock items (the
           review tray), then the in-flight list, in one capped, scrolling live region above the box. */}
       <div className="composer-dock" role="region" aria-label="Composer" aria-live="polite" data-testid="composer-dock">
@@ -635,13 +663,6 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         modelLabel={modelName}
         suggestLabel={stepUpName}
       />
-      {/* Allow cards show on every device that has the chat open, the home PC included; on a
-          mirrored chat the answer travels to the PC that runs it, and the first answer wins. */}
-      {accessoriesAt('consent').map((a) => (
-        <div key={a.id} className="composer-accessory" data-accessory={a.id}>
-          {a.render({ chat, thread, busy, draftEmpty: !chat.draft, remote: !!remote })}
-        </div>
-      ))}
       {accessoriesAt('dock').map((a) => (
         <div key={a.id} className="composer-accessory" data-accessory={a.id}>
           {a.render({ chat, thread, busy, draftEmpty: !chat.draft })}
@@ -651,7 +672,8 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       {/* A transcript that is not at its newest page cannot end with them, so they stack here. */}
       {view.hasNewer && <QueueList pending={view.pending} thread={thread} ops={ops} chatId={chatId} readOnly={remote ? !remote.state.live : false} devOps={remote ? devOps : undefined} reason={holdLine(chat?.state, Date.now()) ?? waitReason(view.rows, reader)} claudeHold={claudeHold(chat?.state)} rows={view.rows} reader={reader} held={held} />}
       </div>
-      {/* The activity line sits directly on the box, below the in-flight messages. */}
+      {/* What waits for the user, then the activity line, directly on the box. */}
+      {asks.waiting}
       {thread && <ActivityDock chat={chat} thread={thread} turnStartedAt={turnStartedAt} onStopTool={stopTool} rows={view.hasNewer ? undefined : view.rows} runEndedAt={view.lastRunEndedAt} />}
       <Composer
         recall={recallPrompts(view.rows)}
@@ -663,6 +685,13 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         flushers={flushers}
         sendShortcut={sendShortcut}
         remote={remote?.composer}
+        gauge={
+          rollover &&
+          !chat.archived &&
+          !chat.sideSourceId && (
+            <ContextGauge chatId={chatId} ops={ops} size={rollover} tokens={contextSize(view.hasNewer ? [] : view.rows, ctxRead, chatId)?.tokens ?? null} />
+          )
+        }
         registerSetText={(f) => {
           setTextRef.current = f;
         }}

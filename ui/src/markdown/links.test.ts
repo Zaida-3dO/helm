@@ -76,6 +76,7 @@ test('file, page and panel links are read in their strict forms; anything else u
     ['helm://panel/changes', { form: 'panel', view: 'changes' }],
     ['helm://panel/files', { form: 'panel', view: 'files' }],
     ['helm://panel/tasks', { form: 'panel', view: 'tasks' }],
+    ['helm://settings/websearch', { form: 'settings', pane: 'websearch' }],
   ];
   for (const [href, want] of ok) {
     assert.deepEqual(parseHelmLink(href), want, href);
@@ -118,9 +119,10 @@ test('file, page and panel links are read in their strict forms; anything else u
     'helm://panel/',
     'helm://panel/Changes',
     'helm://panel/files/x',
+    'helm://settings/',
+    'helm://settings/web/search',
     'helm://u@pages/abc',
     'helm://files:80/a.ts',
-    'helm://settings/x',
     'HELM://pages/abc',
   ]) {
     assert.equal(parseHelmLink(bad), null, bad);

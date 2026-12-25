@@ -83,6 +83,8 @@ struct Cand {
     completion: bool,
     muted: bool,
     stalled: bool,
+    /// Helpers it started are still running.
+    helpers: bool,
     /// Marked addressed or snoozed, with no activity since.
     quiet: bool,
     /// The idle check's reason, while its verdict is current and triage is on.
@@ -170,7 +172,8 @@ pub fn compute(
          EXISTS(SELECT 1 FROM unread_marks u WHERE u.chat_id = c.id), \
          EXISTS(SELECT 1 FROM chat_completions k WHERE k.chat_id = c.id AND k.read = 0), \
          EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id), \
-         COALESCE((SELECT a.stalled FROM chat_activity a WHERE a.chat_id = c.id), 0), ",
+         COALESCE((SELECT a.stalled FROM chat_activity a WHERE a.chat_id = c.id), 0), \
+         c.id IN (SELECT chat_id FROM chat_activity WHERE helpers > 0), ",
         crate::quiet_sql!(),
     );
     let current = format!(
@@ -196,20 +199,21 @@ pub fn compute(
             completion: r.get(6)?,
             muted: r.get(7)?,
             stalled: r.get(8)?,
-            quiet: r.get(9)?,
-            flagged: if triage_on { r.get(10)? } else { None },
+            helpers: r.get(9)?,
+            quiet: r.get(10)?,
+            flagged: if triage_on { r.get(11)? } else { None },
             asked: match (
-                r.get::<_, Option<String>>(11)?,
                 r.get::<_, Option<String>>(12)?,
+                r.get::<_, Option<String>>(13)?,
             ) {
                 (Some(q), Some(why)) => Some((q, why)),
                 _ => None,
             },
             flagged_kind: r
-                .get::<_, Option<String>>(13)?
+                .get::<_, Option<String>>(14)?
                 .as_deref()
                 .and_then(crate::triage::Kind::parse),
-            profile: r.get(14)?,
+            profile: r.get(15)?,
         })
     };
     let mut cands: Vec<Cand> = {
@@ -217,6 +221,7 @@ pub fn compute(
             "SELECT {cols} FROM chats c JOIN projects p ON p.id = c.project_id
              WHERE c.archived = 0 AND c.side_source_id IS NULL
                AND (c.status IN ('starting', 'running', 'stopping')
+                    OR c.id IN (SELECT chat_id FROM chat_activity WHERE helpers > 0)
                     OR EXISTS(SELECT 1 FROM unread_marks u WHERE u.chat_id = c.id)
                     OR EXISTS(SELECT 1 FROM chat_completions k WHERE k.chat_id = c.id AND k.read = 0)
                     OR EXISTS(SELECT 1 FROM chat_flags f WHERE f.chat_id = c.id)
@@ -267,8 +272,8 @@ pub fn compute(
     // profile's rows at a time, and one profile's overflow must not hide another's.
     let mut caps: HashMap<String, Caps> = HashMap::new();
     for c in &cands {
-        if c.status.is_busy() {
-            // Keep-awake counts every busy chat, muted or not.
+        if c.status.is_busy() || c.helpers {
+            // Keep-awake counts every working chat, muted or not.
             s.busy += 1;
             if !c.muted {
                 let cap = caps.entry(c.profile.clone()).or_default();

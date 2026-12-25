@@ -506,9 +506,9 @@ mod tests {
         let p = tmp.path();
         let root = layers::Layer::Everyone.root(p);
 
-        // Every agent a workflow stage defaults to is shipped, and each example is a valid file
+        // Every agent the orchestrate skill hands work to is shipped, and each example is a valid file
         // whose front matter name is its file name.
-        for stage in [
+        for agent in [
             "planner",
             "plan-reviewer",
             "coder",
@@ -516,7 +516,7 @@ mod tests {
             "pr-cleanup",
             "smoketester",
         ] {
-            assert!(examples::AGENTS.iter().any(|(n, _)| *n == stage), "{stage}");
+            assert!(examples::AGENTS.iter().any(|(n, _)| *n == agent), "{agent}");
         }
         for (name, text) in examples::AGENTS {
             let a =

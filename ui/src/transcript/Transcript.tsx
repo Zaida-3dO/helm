@@ -8,9 +8,9 @@ import type { ChatState, MessageRow, SessionMark, Submission, ThreadState } from
 import { claudeHold, holdLine, waitReason, type Reader } from '../composer/inFlight.ts';
 import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
-import { FoldRow, NotesTile, NudgeLine, ProgressLine, Row, type RowContext } from './Rows.tsx';
+import { FoldRow, NudgeLine, ProgressLine, Row, type RowContext } from './Rows.tsx';
 import { VirtualList } from './VirtualList.tsx';
-import { skillsByReply, turnTimes } from './rowMeta.ts';
+import { skillsByReply } from './rowMeta.ts';
 import { estimateItem, layout, opensTurn, revealKey, type Item } from './workBlocks.ts';
 import { AgentGroup } from './subagents/AgentGroup.tsx';
 
@@ -60,7 +60,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
     [sessionMarks],
   );
   const local = ctx.localModel === true;
-  const items = useMemo(() => layout(rows, live, expanded, dividers, !hasOlder, local), [rows, live, expanded, dividers, hasOlder, local]);
+  const items = useMemo(() => layout(rows, live, expanded, dividers, local), [rows, live, expanded, dividers, local]);
   // A row inside a subagent group, or on a shared nudge line, is found under that item's key.
   const byKey = useMemo(() => {
     const m = new Map<string, Item>();
@@ -81,7 +81,6 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
     [queue, rows, now],
   );
   const keys = useMemo(() => [...items.map(itemKey), ...queued.map((q) => `q:${q.submission.id}`)], [items, queued]);
-  const times = useMemo(() => turnTimes(items), [items]);
   const skills = useMemo(() => skillsByReply(rows), [rows]);
 
   // A jump into folded work (find in chat) opens that turn's groups first, once per target, so
@@ -161,20 +160,17 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         const item = byKey.get(k);
         if (!item) return null;
         if (item.kind === 'row') return (
-            <Row row={item.row} ctx={ctx} final={item.final} afterTool={item.afterTool} indent={item.indent} afterFold={item.afterFold} beforeTool={item.beforeTool} noticeLive={item.noticeLive} recap={item.recap} turnMs={times.get(item.row.id)} skills={skills.get(item.row.id)} />
+            <Row row={item.row} ctx={ctx} final={item.final} afterTool={item.afterTool} indent={item.indent} afterFold={item.afterFold} beforeTool={item.beforeTool} noticeLive={item.noticeLive} recap={item.recap} skills={skills.get(item.row.id)} />
           );
         if (item.kind === 'divider') return <SessionDivider title={item.title} rolledOverAt={item.rolledOverAt} />;
         if (item.kind === 'agents') return <AgentGroup rows={item.rows} flags={item.flags} ctx={ctx} />;
         if (item.kind === 'progress') return <ProgressLine text={item.text} pinned={item.pinned} />;
         if (item.kind === 'nudges') return <NudgeLine rows={item.rows} ctx={ctx} />;
-        if (item.kind === 'notes') return <NotesTile rows={item.rows} />;
         return (
           <FoldRow
             tools={item.tools}
-            thoughts={item.thoughts}
-            notes={item.notes}
-            messages={item.messages}
-            elapsedMs={item.elapsedMs}
+            elapsedMs={ctx.elements?.turnTime === 'hidden' ? 0 : item.elapsedMs}
+            rules={item.rules}
             failed={item.failed}
             open={item.open}
             live={item.live}

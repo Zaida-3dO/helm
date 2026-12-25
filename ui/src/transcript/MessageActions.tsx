@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { IconCheck, IconCopy, IconEdit } from '../ui/icons.tsx';
-import { formatTurnTime, messageTimeFull, messageTimeShort, tokenChip } from './rowMeta.ts';
+import { messageTimeFull, messageTimeShort, tokenChip } from './rowMeta.ts';
 import { messageActionsFor, type MessageAction, type SlotContext } from './slots.ts';
 
 /** Copy to the clipboard; the icon turns into a check for 1.3 s. */
@@ -62,24 +62,20 @@ function ordered(actions: MessageAction[]): MessageAction[] {
 export interface ReplyActionsProps {
   row: MessageRow;
   sctx: SlotContext;
-  /** The turn's time, on the reply that ends a turn with folded work. */
-  turnMs?: number;
   /** The skills this turn used, one per line. */
   skills?: string;
-  showTurnTime: boolean;
   showTokens: boolean;
 }
 
-export function ReplyActions({ row, sctx, turnMs, skills, showTurnTime, showTokens }: ReplyActionsProps) {
+export function ReplyActions({ row, sctx, skills, showTokens }: ReplyActionsProps) {
   if (row.status === 'streaming') return null;
   const actions = ordered(messageActionsFor(row, sctx));
   const usage = row.status === 'complete' && showTokens ? row.details?.usage : undefined;
   const chip = usage ? tokenChip(usage) : null;
-  const time = showTurnTime && turnMs !== undefined ? formatTurnTime(turnMs) : null;
   const copyable = row.text.trim() !== '';
   const skillNames = skills ? skills.split('\n') : [];
   const stamped = row.timestamp > 0;
-  if (!copyable && !actions.length && !chip && !time && skillNames.length === 0 && !stamped) return null;
+  if (!copyable && !actions.length && !chip && skillNames.length === 0 && !stamped) return null;
   return (
     <div className="row-actions" data-testid="message-actions">
       {copyable && <CopyButton text={row.text} label="Copy response" />}
@@ -91,11 +87,6 @@ export function ReplyActions({ row, sctx, turnMs, skills, showTurnTime, showToke
           {name}
         </span>
       ))}
-      {time && (
-        <span className="row-turn-time" title="Time spent on this turn">
-          {time}
-        </span>
-      )}
       {chip && (
         <span className="row-token-chip" title={chip.title} data-testid="token-chip">
           {chip.text}

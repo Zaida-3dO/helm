@@ -14,7 +14,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, FAKE_CLAUDE, launchApp, newChat, quitGracefully, scratchDir, shot, tid, typeMessage, type App } from "./harness.ts";
+import { api, dispose, FAKE_CLAUDE, launchApp, newChat, openSettings, quitGracefully, scratchDir, shot, tid, typeMessage, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -43,10 +43,7 @@ async function until<T>(what: string, f: () => T | undefined | Promise<T | undef
 
 async function openUsagePane(): Promise<void> {
   if ((await page().locator(tid("usage-pane")).count()) > 0) return;
-  await page().keyboard.press("Control+Comma");
-  // The tab bar is two rows: Usage lives under Machine & updates.
-  await page().click('.settings-group-tab[data-group="Machine & updates"]');
-  await page().getByRole("tab", { name: "Usage", exact: true }).click();
+  await openSettings(page(), "usage");
   await page().waitForSelector(tid("usage-pane"), { timeout: 20_000 });
 }
 
@@ -73,7 +70,6 @@ describe("the plan-usage meter, Settings → Usage and item links", { timeout: 1
       assert.equal((await page().textContent(tid("usage-pct-weekly")))?.trim(), "56%");
       const title = (await page().getAttribute(tid("usage-meter"), "title")) ?? "";
       assert.match(title, /5-hour window: 5% used/);
-      assert.match(title, /Claude Code usage report/);
       const snap = (await api(page(), "usage_get", {})) as { reading: { source: string; plan: string; perModel: { model: string }[] }; readiness: { state: string } };
       assert.equal(snap.reading.source, "control");
       assert.equal(snap.reading.plan, "max");

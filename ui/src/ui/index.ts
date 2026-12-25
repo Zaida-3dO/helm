@@ -15,6 +15,8 @@ export { ContextMenu } from './Menu.tsx';
 export type { ContextMenuProps, MenuItem } from './Menu.tsx';
 export { Picker, PickerPopover, filterOptions } from './Picker.tsx';
 export type { PickerOption, PickerPopoverProps, PickerProps } from './Picker.tsx';
+export { Badge, Card, EmptyState, Field, GroupHead, Item, ItemList, LoadFailed, LoadingItems, MoreButton, PlaceHeader, Progress, Switch, Tile, projectColour } from './parts.tsx';
+export type { ItemAction, ItemProps, PlaceHeaderProps, Tone, Toned } from './parts.tsx';
 export { PillTabs, Toast, Tooltip } from './misc.tsx';
 export type { Tab, ToastProps } from './misc.tsx';
 export { ToastSlotView } from './ToastSlot.tsx';

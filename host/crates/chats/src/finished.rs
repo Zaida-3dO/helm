@@ -309,10 +309,7 @@ fn background_chats(sh: &Shared) -> HashSet<String> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|(_, h)| {
-            let live = h.live.lock().unwrap();
-            live.thread.subagents_running > 0 || !live.thread.background_tasks.is_empty()
-        })
+        .filter(|(_, h)| h.live.lock().unwrap().thread.holds_work())
         .map(|(id, _)| id.clone())
         .collect()
 }

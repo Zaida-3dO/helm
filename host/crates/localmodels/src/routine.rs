@@ -6,7 +6,8 @@
 //! startable, else none (the caller then uses the new-chat model, as it did before the lists
 //! existed). Preferring what is loaded keeps a new chat from evicting the model the user is working
 //! with; the order says which model to load when none of them is. An entry may name a Claude model
-//! as well as a local one: a Claude entry is always usable as it stands and never counts as loaded.
+//! as well as a local one: a Claude entry never counts as loaded, and is usable while Claude's limits
+//! let the chat start. With nothing usable the first Claude entry is the pick, and its chat waits.
 //!
 //! **Asking which model is loaded never loads one.** Only the servers the list names are asked,
 //! side by side with the short timeout, and only through reads that change nothing: Ollama's
@@ -55,23 +56,27 @@ pub(crate) fn missing(kind: LocalServerKind, seen: &[String], model: &str) -> bo
 /// Helm starts a server that is down when a turn needs it; `read` asks the named servers what they
 /// hold now, and is called at most once, never while `locked`, and only with enabled servers the
 /// list names (never for a list whose every entry is a Claude model, which asks nothing).
+/// `claude_open` says whether Claude's limits let the chat start on a model now.
 pub(crate) fn resolve(
     locked: bool,
     list: &[SourceEntry],
     servers: &[Server],
     seen: &BTreeMap<String, Vec<String>>,
     startable: &dyn Fn(&Server) -> bool,
+    claude_open: &dyn Fn(&str) -> bool,
     read: &dyn Fn(&[&Server]) -> BTreeMap<String, Holds>,
 ) -> Option<(String, Option<String>)> {
+    let on_claude = |open: bool| {
+        list.iter()
+            .filter(|e| !e.model.starts_with(helm_chats::local::PREFIX))
+            .find(|e| !open || claude_open(&e.model))
+            .map(|e| (e.model.clone(), e.effort.clone()))
+    };
     if locked {
-        // A local model could not answer now: the first Claude entry, or none.
-        return list
-            .iter()
-            .find(|e| !e.model.starts_with(helm_chats::local::PREFIX))
-            .map(|e| (e.model.clone(), e.effort.clone()));
+        // A local model could not answer now: a Claude entry, or none.
+        return on_claude(true).or_else(|| on_claude(false));
     }
-    // Each entry and the server it names, when it is a local id. A Claude entry names no server:
-    // it is always usable as it stands.
+    // Each entry and the server it names, when it is a local id. A Claude entry names no server.
     let entries: Vec<(&SourceEntry, Option<(&Server, &str)>)> = list
         .iter()
         .map(|e| {
@@ -126,13 +131,13 @@ pub(crate) fn resolve(
             return Some((e.model.clone(), e.effort.clone()));
         }
     }
-    // The first entry installed or startable. A Claude entry is always usable; a local entry whose
-    // server is switched off or not set up is not.
+    // The first entry installed or startable, or that Claude's limits let start. A local entry
+    // whose server is switched off or not set up is not usable.
     for &(e, local) in &entries {
         let Some((s, model)) = local else {
             // No server resolved: usable only when the entry names a Claude model, never when it
             // is a local id whose server is off or missing.
-            if !e.model.starts_with(helm_chats::local::PREFIX) {
+            if !e.model.starts_with(helm_chats::local::PREFIX) && claude_open(&e.model) {
                 return Some((e.model.clone(), e.effort.clone()));
             }
             continue;
@@ -152,7 +157,21 @@ pub(crate) fn resolve(
             return Some((e.model.clone(), e.effort.clone()));
         }
     }
-    None
+    on_claude(false)
+}
+
+/// The model that can chat which a server has loaded, as the server names it: `seen` is its
+/// last-seen list of models that can chat.
+pub(crate) fn loaded(kind: LocalServerKind, holds: &Holds, seen: &[String]) -> Option<String> {
+    match holds {
+        Holds::Models(names) => names.iter().find_map(|n| match (n.as_str(), seen) {
+            // Something is loaded, without saying what: the one model it lists.
+            ("*", [only]) => Some(only.clone()),
+            _ => seen.iter().any(|m| same(kind, n, m)).then(|| n.clone()),
+        }),
+        Holds::Serving => seen.first().cloned(),
+        Holds::Down | Holds::Unknown => None,
+    }
 }
 
 /// Ask each server what it holds, side by side, with the short timeout. Each entry is the
@@ -365,7 +384,31 @@ mod tests {
                 Some(("local/strata/flash", None)),
             ),
             (
-                "a Claude entry is always usable as it stands",
+                "Claude's limits hold the first entry: the local one after it",
+                false,
+                vec![("opus", None), ("local/ollama/big", None)],
+                up(),
+                vec![],
+                Some(("local/ollama/big", None)),
+            ),
+            (
+                "unloaded, and the limits hold one Claude model: the next one",
+                true,
+                vec![("opus", None), ("sonnet", None)],
+                up(),
+                vec![],
+                Some(("sonnet", None)),
+            ),
+            (
+                "nothing can start: the Claude entry, whose chat waits",
+                false,
+                vec![("local/ollama/gone", None), ("opus", Some("high"))],
+                up(),
+                vec![],
+                Some(("opus", Some("high"))),
+            ),
+            (
+                "a Claude entry the limits let start is usable as it stands",
                 false,
                 vec![("sonnet", None)],
                 up(),
@@ -441,6 +484,8 @@ mod tests {
                 &servers,
                 &seen,
                 &|s| starts.contains(&s.id.as_str()),
+                // In this table Claude's limits hold one model.
+                &|model| model != "opus",
                 &|t| {
                     asked
                         .borrow_mut()
@@ -487,6 +532,7 @@ mod tests {
             &servers,
             &two,
             &|_| false,
+            &|_| true,
             &|_| BTreeMap::from([("strata".to_owned(), m(&["*"]))]),
         );
         assert_eq!(
@@ -507,6 +553,7 @@ mod tests {
             }],
             &servers,
             &unseen,
+            &|_| true,
             &|_| true,
             &|_| BTreeMap::from([("strata".to_owned(), Holds::Down)]),
         );

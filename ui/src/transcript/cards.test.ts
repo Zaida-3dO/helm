@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
+import { autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
@@ -39,15 +39,14 @@ test('a card exists only for a finished, well-formed call of its tool', () => {
   assert.deepEqual(plain.map(cardKind), plain.map(() => null));
 });
 
-test('the sender-side card names the target, kind and first line of a finished app_send_message; unfinished or odd calls are no card', () => {
+test('a finished app_send_message is the message it sent, naming its target; an unfinished or odd call is not', () => {
   const args = JSON.stringify({ chatId: 'aaaa1111', message: 'Board tidy-up done.\n\nThe rows match reality now.', mode: 'steer', kind: 'completed' });
   const local = tool('app_send_message', JSON.stringify({ delivered: true, mode: 'steer', kind: 'completed', chatId: 'aaaa1111', link: 'helm://chats/aaaa1111', title: 'Coordinator' }), { details: { toolArgs: args } });
-  assert.deepEqual(sentRef(local), { chatId: 'aaaa1111', title: 'Coordinator', kind: 'completed', line: 'Board tidy-up done.' });
+  assert.deepEqual(sentRef(local), { chatId: 'aaaa1111', title: 'Coordinator', text: 'Board tidy-up done.\n\nThe rows match reality now.' });
   assert.equal(isSentCardRow(local), true);
-  // A cross-PC answer carries no kind and sometimes no title: the call's own argument supplies
-  // the kind, and an unnamed target still gets a card.
+  // An answer from another PC sometimes carries no title.
   const mirror = tool('app_send_message', JSON.stringify({ delivered: true, mode: 'steer', chatId: 'aaaa1111', link: 'helm://chats/aaaa1111', title: '' }), { details: { toolArgs: args } });
-  assert.deepEqual(sentRef(mirror), { chatId: 'aaaa1111', title: 'another chat', kind: 'completed', line: 'Board tidy-up done.' });
+  assert.deepEqual(sentRef(mirror), { chatId: 'aaaa1111', title: 'Another chat', text: 'Board tidy-up done.\n\nThe rows match reality now.' });
   // A held send is still a sent message as far as this side wrote it.
   const held = tool('app_send_message', JSON.stringify({ delivered: false, mode: 'steer', kind: 'update', chatId: 'aaaa1111', link: 'l', title: 'T', held: 'a GPU hold runs' }), { details: { toolArgs: args } });
   assert.equal(sentRef(held) !== null, true);
@@ -76,8 +75,6 @@ test('a choice goes out as "<question>: <choice>", with a picked tile\'s detail,
   assert.equal(optionMessage(board, ['Red']), 'Which colour?: Red (warm)');
   assert.equal(optionMessage(board, ['Blue', 'Red']), 'Which colour?: Blue, Red (warm)');
   assert.equal(optionMessage(board, [], ' teal, please '), 'Which colour?: teal, please');
-  assert.equal(chosenText({ labels: ['Red', 'Blue'], other: null, answeredAt: 1 }), 'Red, Blue');
-  assert.equal(chosenText({ labels: [], other: 'teal', answeredAt: 1 }), 'Other: teal');
   assert.deepEqual(['1', '2', '3', '0', 'a', '10'].map((k) => optionForKey(k, 2)), [0, 1, null, null, null, null]);
 });
 

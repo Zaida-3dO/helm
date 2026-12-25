@@ -91,18 +91,6 @@
   color: var(--muted);
 }
 
-/* An answer card that cannot be answered from here right now. */
-.ia-lock {
-  margin: 4px 0 0;
-  padding: 6px 10px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.ia-card[data-locked='true'] .ia-option {
-  opacity: 0.55;
-  pointer-events: none;
-}
-
 /* The new-chat page aimed at another device. */
 .nc-device {
   display: flex;

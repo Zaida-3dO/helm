@@ -14,14 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-/// The one kind of chat each chat has. Decided by the caller: orchestrating if the Orchestrator
-/// is in effect for it, household if it came in through a channel or runs in the home folder,
-/// coding if its folder sits inside a git work tree, else household.
+/// What a chat is for. Household if it came in through a channel or runs in the home folder,
+/// coding if its folder sits inside a git work tree, else household. Whether it also runs chats of
+/// its own ([`Facts::orchestrating`]) comes on top: such a chat keeps the rules of its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKind {
     Coding,
-    Orchestrating,
     Household,
 }
 
@@ -29,16 +28,14 @@ impl ChatKind {
     pub fn as_str(self) -> &'static str {
         match self {
             ChatKind::Coding => "coding",
-            ChatKind::Orchestrating => "orchestrating",
             ChatKind::Household => "household",
         }
     }
 
-    /// Parse a `kinds:` value; None for anything else.
+    /// Parse the name of a kind; None for anything else.
     pub fn parse(name: &str) -> Option<ChatKind> {
         match name.to_ascii_lowercase().as_str() {
             "coding" => Some(ChatKind::Coding),
-            "orchestrating" => Some(ChatKind::Orchestrating),
             "household" => Some(ChatKind::Household),
             _ => None,
         }
@@ -59,6 +56,8 @@ pub struct Facts {
     /// The chat's folder; None for chats with none (a phone or speaker chat, say).
     pub cwd: Option<PathBuf>,
     pub kind: ChatKind,
+    /// The chat has started chats that are still open: rules for `orchestrating` chats reach it too.
+    pub orchestrating: bool,
     /// The profile name of the person whose chat it is.
     pub person: Option<String>,
     /// This machine's PC name.
@@ -67,11 +66,19 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// A `kinds:` list names this chat's kind, or `orchestrating` and the chat runs others.
+    pub fn in_kinds(&self, names: &[String]) -> bool {
+        self.kind.in_list(names)
+            || (self.orchestrating
+                && names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case("orchestrating")))
+    }
+
     /// The facts of one chat from what its lookup knows plus the launch folder. `cwd_override`
     /// wins over the recorded folder when given (the worker reports the real one). The kind is
-    /// derived: orchestrating when the Orchestrator is in effect for the chat, household when the
-    /// lookup says the chat came from a channel or runs on the home folder, coding when its
-    /// folder sits inside a git work tree, household otherwise. A house chat pointed at a git
+    /// derived: household when the lookup says the chat came from a channel or runs on the home
+    /// folder, coding when its folder sits inside a git work tree, household otherwise. A house chat pointed at a git
     /// folder keeps `household`: the override and the recorded folder never turn it into a
     /// coding chat, only the lookup's flags decide.
     pub fn of(who: &crate::launch::ChatKnowledge, cwd_override: Option<&Path>) -> Facts {
@@ -81,9 +88,7 @@ impl Facts {
                 .map(PathBuf::from)
                 .filter(|p| !p.as_os_str().is_empty())
         });
-        let kind = if who.orchestrating {
-            ChatKind::Orchestrating
-        } else if who.household {
+        let kind = if who.household {
             ChatKind::Household
         } else if cwd.as_deref().is_some_and(in_git_tree) {
             ChatKind::Coding
@@ -93,6 +98,7 @@ impl Facts {
         Facts {
             cwd,
             kind,
+            orchestrating: who.orchestrating,
             person: who.profile.as_ref().map(|p| p.name.clone()),
             pc: pc_name(),
             today: chrono::Local::now().date_naive(),
@@ -306,8 +312,8 @@ pub enum Decision {
 /// True when every chat-wide condition of the rule holds for this chat: kinds, people, PCs and
 /// the dates. These gate everything; a rule that fails them is hidden even where it otherwise
 /// would fire (`otherwise` does not rescue it).
-fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
-    if !when.kinds.is_empty() && !facts.kind.in_list(&when.kinds) {
+pub(crate) fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
+    if !when.kinds.is_empty() && !facts.in_kinds(&when.kinds) {
         return false;
     }
     if !when.people.is_empty()
@@ -369,31 +375,41 @@ pub fn at_launch(when: &RuleWhen, always: bool, len_chars: usize, facts: &Facts)
 /// launch; any matching moment dimension (a named tool, command, folder or machine) fires the
 /// rule — that is what lets one rule name both several commands and several tools.
 pub fn fires(when: &RuleWhen, facts: &Facts, m: &Moment) -> bool {
+    reason(when, facts, m).is_some()
+}
+
+/// What in this call a rule fires on, as the end of "because this chat ...": "ran git commit".
+/// None when it does not fire.
+fn reason(when: &RuleWhen, facts: &Facts, m: &Moment) -> Option<String> {
     if !chat_gate(when, facts) || !when.has_moment() {
-        return false;
+        return None;
     }
-    let tools = when
-        .tools
+    let used = [Some(&m.tool), m.inner.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|t| when.tools.iter().any(|p| glob_match(p, t)));
+    if let Some(tool) = used {
+        let short = tool.rsplit_once("__").map_or(tool.as_str(), |(_, t)| t);
+        return Some(format!("used {short}"));
+    }
+    if let Some(cmd) = m.command.as_deref() {
+        if let Some(c) = when.commands.iter().find(|c| command_match(c, cmd)) {
+            return Some(format!("ran {c}"));
+        }
+    }
+    let folder = when
+        .folders
         .iter()
-        .any(|p| glob_match(p, &m.tool) || m.inner.as_ref().is_some_and(|i| glob_match(p, i)));
-    if tools {
-        return true;
+        .find(|f| m.paths.iter().any(|p| inside(p, Path::new(f))));
+    if let Some(f) = folder {
+        return Some(format!("worked in {f}"));
     }
-    let commands = m
-        .command
-        .as_deref()
-        .is_some_and(|cmd| when.commands.iter().any(|c| command_match(c, cmd)));
-    if commands {
-        return true;
-    }
-    when.folders.iter().any(|f| {
-        let folder = Path::new(f);
-        m.paths.iter().any(|p| inside(p, folder))
-    }) || when.hosts.iter().any(|h| {
+    let host = when.hosts.iter().find(|h| {
         let want = h.to_lowercase();
         let hit = |t: &str| words(t).any(|w| w == want);
         m.command.as_deref().is_some_and(hit) || m.paths.iter().any(|p| hit(&p.to_string_lossy()))
-    })
+    });
+    host.map(|h| format!("worked on {h}"))
 }
 
 /// True when `inner` is `outer` or sits inside it, compared as text (lower case, forward
@@ -997,15 +1013,23 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
     if !req.epoch.is_empty() {
         with_sent(|s| s.set_epoch(chat_id, &req.epoch));
     }
+    let by = if agent == "root" {
+        "this chat"
+    } else {
+        "a helper"
+    };
+    // What the transcript says of each rule: its title, who it went to and why.
+    let mut rows: Vec<String> = Vec::new();
     let (stop, context, shown) = {
         let mut stop = None;
         let mut picked: Vec<(String, String, String)> = Vec::new(); // key, revision, whole text
         let launched = with_sent(|s| s.launch_map(chat_id).unwrap_or_default());
         for (_, rules) in crate::launch::rule_groups(profile_dir, &who) {
             for r in rules {
-                if !r.front.when.has_moment() || !fires(&r.front.when, &facts, &moment) {
+                let Some(why) = reason(&r.front.when, &facts, &moment) else {
                     continue;
-                }
+                };
+                let row = format!("{}, because {by} {why}", r.entry.title);
                 // Only a rule the prompt carried whole needs no note: a line shown at launch is
                 // just the topic, and when the call fires the chat must still get the full text,
                 // once.
@@ -1018,15 +1042,16 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
                 if r.front.when.before.as_deref() == Some("stop") {
                     // Only one refusal per call: spend a turn only while none is spent yet.
                     if stop.is_none() && with_sent(|s| s.take_stop_turn(chat_id, &agent, &r.key)) {
-                        stop = Some(format!(
-                            "Refused by the rule \"{}\": {}",
-                            r.entry.title, r.body
+                        stop = Some((
+                            format!("Refused by the rule \"{}\": {}", r.entry.title, r.body),
+                            row,
                         ));
                     }
                     continue;
                 }
                 let seen = with_sent(|s| s.is_sent(chat_id, &agent, &r.key, &r.entry.revision));
                 if !seen {
+                    rows.push(row);
                     picked.push((
                         r.key.clone(),
                         r.entry.revision.clone(),
@@ -1040,11 +1065,18 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
         (stop, context, shown)
     };
     let mut line = serde_json::json!({"type": "rule_verdict", "id": req.id});
-    if let Some(reason) = stop {
-        line["stop"] = serde_json::Value::String(reason);
+    if let Some((refusal, row)) = stop {
+        line["stop"] = refusal.into();
+        line["row"] = format!("A rule stopped a call: {row}").into();
         return line;
     }
     if !context.is_empty() {
+        line["row"] = format!(
+            "{} added: {}",
+            if rows.len() == 1 { "Rule" } else { "Rules" },
+            rows.join("; ")
+        )
+        .into();
         line["context"] = serde_json::Value::String(context);
         line["shown"] = serde_json::json!(shown);
     }
@@ -1150,6 +1182,7 @@ mod tests {
         Facts {
             cwd: cwd.map(PathBuf::from),
             kind,
+            orchestrating: false,
             person: person.map(str::to_owned),
             pc: pc.to_owned(),
             today: NaiveDate::from_ymd_opt(2026, 11, 26).unwrap(),
@@ -1178,6 +1211,10 @@ mod tests {
     fn a_rule_shows_whole_as_a_line_or_not_at_all_by_its_trigger() {
         let long = INLINE_RULE_CHARS + 1;
         let f = coding();
+        let running_others = Facts {
+            orchestrating: true,
+            ..coding()
+        };
         // (trigger pairs, always, body length in chars, chat facts, expected decision)
         type Case<'a> = (Vec<(&'a str, &'a str)>, bool, usize, Facts, Decision);
         let cases: Vec<Case> = vec![
@@ -1220,7 +1257,28 @@ mod tests {
                 vec![("kinds", "coding, orchestrating")],
                 false,
                 50,
-                facts(ChatKind::Orchestrating, None, None, "pc-a"),
+                f.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("kinds", "orchestrating")],
+                false,
+                50,
+                f.clone(),
+                Decision::Hidden,
+            ),
+            (
+                vec![("kinds", "orchestrating")],
+                false,
+                50,
+                running_others.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("kinds", "coding")],
+                false,
+                50,
+                running_others.clone(),
                 Decision::Full,
             ),
             (
@@ -1750,6 +1808,10 @@ mod tests {
         let v1 = verdict("n1");
         assert_eq!(v1["id"], "n1");
         assert!(v1["context"].is_string(), "the note rides back: {v1}");
+        assert_eq!(
+            v1["row"],
+            "Rule added: Read carefully, because this chat used Read"
+        );
 
         // The name-kill Bash call (hook n2): the one-time refusal travels through the same shape.
         let bash = serde_json::json!({
@@ -1768,6 +1830,10 @@ mod tests {
         let v2 = verdict("n2");
         assert_eq!(v2["id"], "n2");
         assert!(v2["stop"].is_string(), "the refusal travels: {v2}");
+        assert_eq!(
+            v2["row"],
+            "A rule stopped a call: Kill by pid only, because this chat ran taskkill"
+        );
 
         // The acknowledgement ride of the first note (shown keys, as the worker answers): a repeat
         // call then comes back empty, so nothing rides twice.
@@ -1916,21 +1982,15 @@ mod tests {
     }
 
     #[test]
-    fn the_kind_of_a_chat_comes_from_the_orchestrator_then_its_folder() {
+    fn the_kind_of_a_chat_comes_from_its_door_then_its_folder() {
         use crate::launch::ChatKnowledge;
         use std::fs;
         let base = tempfile::tempdir().unwrap();
-        // No folder, no orchestrator: household.
+        // No folder: household.
         assert_eq!(
             Facts::of(&ChatKnowledge::default(), None).kind,
             ChatKind::Household
         );
-        // The orchestrator flag wins over everything.
-        let who = ChatKnowledge {
-            orchestrating: true,
-            ..ChatKnowledge::default()
-        };
-        assert_eq!(Facts::of(&who, None).kind, ChatKind::Orchestrating);
         // A folder inside a git work tree (marked by `.git` in it or above it) is coding…
         let repo = base.path().join("wt/work");
         fs::create_dir_all(base.path().join(".git")).unwrap();
@@ -1948,12 +2008,15 @@ mod tests {
             ..ChatKnowledge::default()
         };
         assert_eq!(Facts::of(&house, None).kind, ChatKind::Household);
-        // Orchestrating still outranks the household flag.
-        let both = ChatKnowledge {
-            orchestrating: true,
-            ..house
-        };
-        assert_eq!(Facts::of(&both, Some(&repo)).kind, ChatKind::Orchestrating);
+        // Running other chats comes on top and leaves the kind alone.
+        let both = Facts::of(
+            &ChatKnowledge {
+                orchestrating: true,
+                ..ChatKnowledge::default()
+            },
+            Some(&repo),
+        );
+        assert_eq!((both.kind, both.orchestrating), (ChatKind::Coding, true));
         // …and a plain folder away from the git mark is household.
         let plain_base = tempfile::tempdir().unwrap();
         let plain = plain_base.path().join("plain");

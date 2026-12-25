@@ -85,6 +85,21 @@ pub enum ChatState {
         #[ts(optional)]
         #[ts(type = "number")]
         until: Option<i64>,
+        /// For a Claude hold, which rule holds it: `full`, `weekShare` or `pace`
+        /// ([`helm_core::plan_limits::Why`]).
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional)]
+        why: Option<String>,
+        /// For a hold at the work's share of the week: that share, and the one a person's yes would
+        /// give it next.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional)]
+        #[ts(type = "number")]
+        share: Option<u64>,
+        #[serde(rename = "nextShare", skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional, rename = "nextShare")]
+        #[ts(type = "number")]
+        next_share: Option<u64>,
     },
     /// The model is answering: `since` is the last output, Unix ms.
     Generating {
@@ -207,6 +222,11 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub summary_at: Option<i64>,
+    /// The chat's own roll-over size in tokens, 0 for never; left out while it follows the usual
+    /// one ([`crate::autoroll`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub rollover_tokens: Option<i64>,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a
@@ -269,6 +289,22 @@ pub struct QueueEntry {
     pub class: String,
     /// The local model server it waits on; nothing else has one.
     pub server_id: Option<String>,
+    /// For a wait on Claude's allowance: which rule holds it (`full`, `weekShare` or `pace`) and
+    /// when the wait ends, Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub until: Option<i64>,
+    /// For a wait at the work's share of the week: that share, and the one a person's yes would
+    /// give it next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub share: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub next_share: Option<u64>,
     /// When the wait began, Unix ms.
     #[ts(type = "number")]
     pub since: i64,
@@ -337,7 +373,7 @@ pub struct QueueSummary {
 pub struct QueueActionArgs {
     pub chat_id: String,
     /// `top`, `up`, `down`, `move`, `hold`, `release`, `cancel`, `pause`, `stop`,
-    /// `start_anyway` or `resend`. `pause` tells a working chat to halt at its next boundary (and
+    /// `start_anyway`, `more_week` or `resend`. `pause` tells a working chat to halt at its next boundary (and
     /// parks a waiting one); `stop` takes down a working chat's worker at once (and ends a
     /// waiting one's wait). Both stamp the acting profile on the target's transcript. `resend`
     /// hands over again what a chat holds that nothing is moving: a message left "Pending" with
@@ -347,6 +383,11 @@ pub struct QueueActionArgs {
     #[serde(default)]
     #[ts(optional)]
     pub before_chat_id: Option<String>,
+    /// For `more_week`: the percent of this Claude week the chat's whole piece of work may use
+    /// ([`crate::queue::MORE_WEEK_PCT`] when not given).
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub week_pct: Option<u64>,
 }
 
 /// One entry of the build queue: a feature to run, in the order the queue keeps them
@@ -828,14 +869,6 @@ pub enum SendMode {
     Interrupt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum LongCommands {
-    Off,
-    Warn,
-    Redirect,
-}
-
 /// The resolved send behaviour (settings-schema `sendBehavior`): always the full
 /// object, with the defaults ([`crate::send_behavior::HOME_DEFAULTS`]) filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -845,7 +878,6 @@ pub struct SendBehavior {
     pub show_choices: bool,
     pub wait_limit_seconds: Option<u32>,
     pub tool_stop: bool,
-    pub long_commands: LongCommands,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -877,6 +909,20 @@ pub struct ThreadState {
     pub send_behavior: SendBehavior,
     #[ts(type = "number")]
     pub revision: i64,
+}
+
+impl ThreadState {
+    /// The chat is working: a turn is open, or a helper it started is still running. This is the
+    /// one answer for everything that counts work (the queue, a server's load, keep-awake).
+    pub fn working(&self) -> bool {
+        self.status.is_busy() || self.subagents_running > 0
+    }
+
+    /// The worker holds something that closing it would kill: a helper or a background command.
+    /// A command alone is not work of the chat's (a dev server runs for days).
+    pub fn holds_work(&self) -> bool {
+        self.subagents_running > 0 || !self.background_tasks.is_empty()
+    }
 }
 
 /// A turn end being checked, with when the check began.
@@ -930,14 +976,18 @@ pub struct Usage {
     pub cost_usd: f64,
 }
 
-/// A tool call made by an assistant row. `args` is the call's JSON, cut to 4 KiB on a whole
-/// character, with `truncated` set when it was cut.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+/// A tool call made by an assistant row. What it was called with is on the call's own row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallSummary {
     pub id: String,
     pub name: String,
+    /// Always empty, like `truncated`: Helm 2 cannot read a row that lacks them.
+    #[serde(default)]
+    #[ts(skip)]
     pub args: String,
+    #[serde(default)]
+    #[ts(skip)]
     pub truncated: bool,
 }
 
@@ -971,7 +1021,8 @@ pub enum ContextKind {
     Fork,
     /// The marker an edit leaves where the new branch starts.
     Edit,
-    /// A change to the chat's Orchestrator state ("You turned Orchestrator on...").
+    /// A switch older versions had for chats that run others. Nothing writes it now; transcripts
+    /// from then still hold it.
     Orchestrator,
     /// Something that happened on Telegram outside this chat's turns: an alert another chat
     /// sent the user, or an approval answered from the phone.
@@ -1002,6 +1053,8 @@ pub enum ContextKind {
     /// Rules arrived with this message that the chat did not have at its start, or stopped
     /// applying; or a tool call went out with a rule note beside it.
     Rules,
+    /// A rule refused a tool call once.
+    RuleStop,
 }
 
 /// The `details` bag of a message row. Every field is optional and absent when unset.
@@ -1020,7 +1073,7 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tools: Option<Vec<ToolCallSummary>>,
-    /// For a `toolResult` row: the call's arguments, bounded like [`ToolCallSummary::args`].
+    /// For a `toolResult` row: the call's arguments as JSON, cut to 4 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tool_args: Option<String>,
@@ -2066,6 +2119,48 @@ pub struct ChatSetFastModeArgs {
     #[serde(default)]
     #[ts(optional)]
     pub on: Option<bool>,
+}
+
+/// How big new chats on one kind of model start ([`crate::startsize`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSize {
+    /// `Opus`, `Sonnet`, ... or `Local`.
+    pub kind: String,
+    /// The median start, without the first message.
+    #[ts(type = "number")]
+    pub tokens: i64,
+    /// How many chats that is worked out from.
+    #[ts(type = "number")]
+    pub chats: i64,
+    /// Against the two weeks before, in percent; null with too few chats to compare.
+    #[ts(type = "number | null")]
+    pub change_pct: Option<i64>,
+    /// What the start is made of; adds up to `tokens`. Estimates.
+    pub parts: Vec<StartPart>,
+    /// One sentence when the start has grown by a tenth or more.
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPart {
+    pub name: String,
+    #[ts(type = "number")]
+    pub tokens: i64,
+    #[ts(type = "number | null")]
+    pub before: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSetRolloverArgs {
+    pub chat_id: String,
+    /// The chat's own roll-over size in tokens (0 for never); `null` drops it so the chat follows
+    /// the usual size again.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub tokens: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

@@ -494,14 +494,16 @@ fn a_session_a_helm_chat_ran_is_left_to_the_chat_and_a_long_one_goes_in_parts() 
         json!({"nativeSessionId": "own-session", "cwd": "", "updatedAt": 1}).to_string(),
     )
     .unwrap();
-    // And a usage line in another chat's log names a second one.
-    std::fs::write(
-        r.root.join("sessions").join("chat2.jsonl"),
-        format!(
-            "{}\n",
-            json!({"type":"usage","id":"s:1","nativeSession":"other-session"})
-        ),
-    )
+    // And a turn of another chat ran in a second one.
+    r.db.write(|tx| {
+        let chat = helm_chats::store::create_chat(tx, "C:/w", None, None, 1)?;
+        tx.execute(
+            "INSERT INTO chat_turn_usage(chat_id, entry_id, timestamp, native_session, input_tokens,
+                 output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, running)
+             VALUES (?1, 's:1', 1, 'other-session', 0, 0, 0, 0, 0, '{}')",
+            [chat],
+        )
+    })
     .unwrap();
     r.add_source("code", Kind::ClaudeCode, Path::new(""), "", Scope::Me);
     r.ix.pass(None, false);

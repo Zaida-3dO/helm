@@ -112,6 +112,7 @@ test('file, page and panel links pass the gate only in their strict forms, and o
   assert.deepEqual(gateTarget(helm('helm://files/src%2Fa.ts:3:4')), { action: 'path', path: 'src/a.ts', line: 3, column: 4 });
   assert.deepEqual(gateTarget(helm('helm://pages/abc-123')), { action: 'page', pageId: 'abc-123' });
   assert.deepEqual(gateTarget(helm('helm://panel/tasks')), { action: 'panel', view: 'tasks' });
+  assert.deepEqual(gateTarget(helm('helm://settings/hub')), { action: 'settings', pane: 'hub' });
   const id = '0b8f6a52-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
   assert.deepEqual(gateTarget(helm(`helm://chats/${id}`)), { action: 'chat', chatId: id });
   // Decoded before it is checked: encoded control characters, shares and device paths never reach a route.
@@ -145,12 +146,14 @@ test('file, page and panel links pass the gate only in their strict forms, and o
   const offs = [
     registerLinkRoute('page', (req, ctx) => (seen.push(`page ${req.pageId} ${ctx.chatId}`), req.pageId === 'abc' ? true : 'That page is no longer pinned.')),
     registerLinkRoute('panel', (req) => (seen.push(`panel ${req.view}`), true)),
+    registerLinkRoute('settings', (req) => (seen.push(`settings ${req.pane}`), true)),
     registerLinkRoute('path', (req, ctx) => (seen.push(`path ${req.path}:${req.line} ${ctx.chatId}/${ctx.resolveIn ?? ''}`), true)),
   ];
   try {
     assert.deepEqual(await handleLink(helm('helm://pages/abc'), { chatId: 'c1' }), { ok: true, action: 'page' });
     assert.deepEqual(await handleLink(helm('helm://pages/gone'), { chatId: 'c1' }), { ok: false, reason: 'That page is no longer pinned.' });
     assert.deepEqual(await handleLink(helm('helm://panel/changes'), { chatId: 'c1' }), { ok: true, action: 'panel' });
+    assert.deepEqual(await handleLink(helm('helm://settings/hub'), { chatId: 'c1' }), { ok: true, action: 'settings' });
     assert.deepEqual(await handleLink(helm('helm://files/src%2Fa.ts:7'), { chatId: 'c2' }), { ok: true, action: 'path' });
     // A link written by an earlier session of a roll-over resolves there but belongs to the shown chat.
     assert.deepEqual(await handleLink(helm('helm://files/src%2Fa.ts:9'), { chatId: 'c2', resolveIn: 's9' }), { ok: true, action: 'path' });
@@ -158,7 +161,7 @@ test('file, page and panel links pass the gate only in their strict forms, and o
   } finally {
     offs.forEach((off) => off());
   }
-  assert.deepEqual(seen, ['page abc c1', 'page gone c1', 'panel changes', 'path src/a.ts:7 c2/', 'path src/a.ts:9 c2/s9']);
+  assert.deepEqual(seen, ['page abc c1', 'page gone c1', 'panel changes', 'settings hub', 'path src/a.ts:7 c2/', 'path src/a.ts:9 c2/s9']);
   assert.deepEqual(outside, [], 'no Helm link ever leaves the app');
 });
 

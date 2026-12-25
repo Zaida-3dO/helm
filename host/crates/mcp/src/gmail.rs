@@ -17,7 +17,7 @@
 //! | `app_gmail_trash` | bin or spam a message or conversation (past an Allow card), or undo that |
 //! | `app_gmail_send` | send — only at permission level `send`, and only past an Allow card |
 //!
-//! Sending gates like the workflow tools ([`helm_consent`]): without proof the call records the
+//! Sending needs the user's Allow ([`helm_consent`]): without proof the call records the
 //! ask and refuses with the Allow hint; with a `grant` it spends the user's Allow for exactly
 //! this message — the target binds account, every recipient, the subject, the whole body text
 //! and the thread, and the card shows them (the body by its first 200 characters), so a grant
@@ -1604,7 +1604,7 @@ fn trash_tool(ctx: &ToolCtx, args: Value) -> ToolResult {
     Ok(out)
 }
 
-/// The workflow-shaped gate: without proof, record the ask and refuse with the Allow hint; with a
+/// The Allow gate: without proof, record the ask and refuse with the Allow hint; with a
 /// claimed `grant`, spend the user's Allow for exactly this target. Typed words never approve,
 /// so a `userQuote` is refused before anything is asked or spent. Everything happens in one
 /// transaction; a refusal does nothing. `asking` starts the sentence that says what needs the

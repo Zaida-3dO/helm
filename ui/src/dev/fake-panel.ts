@@ -94,6 +94,7 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const pinnedInOrder = () =>
     [...pinned].sort((a, b) => Number(a.position ?? 1e9) - Number(b.position ?? 1e9) || b.pinnedAt - a.pinnedAt);
   let pageSeq = 0;
+  const pagePaths = new Map<string, string>();
   // A made-up working tree: one staged, one partly staged, one untracked file and a conflict.
   let records = [
     { path: 'src/app.ts', status: 'M', section: 'staged', partial: false, added: 2, removed: 1 },
@@ -247,13 +248,14 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         const path = String(args.path ?? '');
         const network = pinned.some((x) => x.path === path);
         pageSeq += 1;
+        pagePaths.set(`s${pageSeq}`, path);
         const name = path.split('\\').pop() ?? 'page.html';
         return { session: `s${pageSeq}`, channel: `c${pageSeq}`, url: 'about:blank', path, key: path.toLowerCase(), title: name, network, scripts: true, revision: 1, size: 0, state: null, stateRevision: 0, pins: pinned.filter((x) => x.path === path) };
       }
       case 'page_reload':
         return { session: args.session, channel: 'c', url: 'about:blank', path: '', key: '', title: 'page.html', network: false, scripts: true, revision: 1, size: 0 };
       case 'page_status':
-        return { revision: 1, changed: false, missing: false, error: null };
+        return { revision: 1, changed: false, missing: false, error: null, pins: pinned.filter((x) => x.path === pagePaths.get(String(args.session))) };
       case 'page_close':
         return { closed: true };
       case 'page_state_save':

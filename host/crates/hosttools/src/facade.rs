@@ -235,7 +235,6 @@ pub(crate) fn entry(
         mutating: members.iter().any(|(_, t)| t.spec.mutating),
         group: f.group.to_owned(),
         core: f.core,
-        core_with_orchestrator: false,
         alias_of: None,
         actions: infos,
     })

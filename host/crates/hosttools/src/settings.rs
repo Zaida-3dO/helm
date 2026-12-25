@@ -9,14 +9,11 @@
 //!   `external_settings {chatId, changes}`, which shows the 8 s toast with Undo and Open chat.
 //! - Ops `settings_changes_list` and `settings_undo {changeIds[1-16]}`: all or nothing, and only
 //!   if every value is still what the chat set.
-//! - Op `settings_access_list`: every setting's access (`direct` or `approval`) with the reason an
-//!   approval one carries, and the parts of a direct extension key that need approval. The
-//!   Settings pages read it to say which settings need the user's approval.
 
 use crate::registry::{HostToolRegistry, ToolCtx, ToolError, ToolResult};
 use crate::settings_allow::{
-    access, approval_pref_keys, direct_message, direct_pref_keys, not_a_setting, reason, route,
-    stage_message, Access, Route, CREDENTIALS, CREDENTIALS_KEY, NAMED, READ_ONLY,
+    access, approval_pref_keys, direct_message, direct_pref_keys, not_a_setting, route,
+    stage_message, Access, Route, CREDENTIALS, CREDENTIALS_KEY, READ_ONLY,
 };
 use crate::settings_ext::{PrefRules, SettingsExtension, SettingsExtensions, StagedPart};
 use crate::settings_options;
@@ -274,7 +271,7 @@ fn get_settings(ctx: &ToolCtx, a: Value) -> ToolResult {
             "settings": settings,
             "options": options,
             "unavailable": unavailable,
-            "note": "null means the default is in use: options.<key>.default says what that is, and sending null in app_update_settings restores it. options.<key> gives the type and the allowed values or limits. An option with hasEffect false is stored but nothing in Helm reads it yet, so changing it changes nothing. details.<key> holds read-only facts about a key. A key whose options say needsApproval (or a part of one listed under needsApprovalParts) is read here but changed only with app_stage_settings: the user sees one Approve card and Helm applies the change on their click. unavailable lists names that are not settings at all.",
+            "note": "null means the default is in use: options.<key>.default says what that is, and sending null in app_update_settings restores it. options.<key> gives the type and the allowed values or limits. details.<key> holds read-only facts about a key. A key whose options say needsApproval (or a part of one listed under needsApprovalParts) is read here but changed only with app_stage_settings: the user sees one Approve card and Helm applies the change on their click. unavailable lists names that are not settings at all.",
         });
         if !details.is_empty() {
             out["details"] = Value::Object(details);
@@ -336,13 +333,10 @@ fn update_settings(ctx: &ToolCtx, a: Value) -> ToolResult {
         });
         match r {
             Ok(Ok((id, before, after))) => {
-                let mut entry = match id {
+                let entry = match id {
                     Some(id) => json!({"before": before, "after": after, "changeId": id}),
                     None => json!({"before": before, "after": after, "unchanged": true}),
                 };
-                if settings_options::is_not_read(k) {
-                    entry["note"] = json!("Stored, but nothing in Helm reads this setting yet, so it has no visible effect.");
-                }
                 applied.insert(k.clone(), entry);
                 if let Some(id) = id {
                     recorded
@@ -871,41 +865,8 @@ pub(crate) fn all_settings_set(ctx: &OpCtx, args: Value) -> Result<Value, ApiErr
     Ok(Value::Null)
 }
 
-/// `settings_access_list`: every setting's access, for the pages that show which settings need
-/// approval, and the parts of a direct extension key that do.
-pub(crate) fn access_list(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
-    let name = |a: Access| match a {
-        Access::Direct => "direct",
-        Access::Approval(_) => "approval",
-    };
-    let ext = extensions(&ctx.services);
-    let settings: Vec<Value> = CLASSIFIED
-        .iter()
-        .map(|(k, _)| *k)
-        .chain(NAMED.iter().map(|(k, _)| *k))
-        .filter_map(|k| {
-            let a = access(k)?;
-            Some(json!({"key": k, "access": name(a), "why": reason(k)}))
-        })
-        .collect();
-    let parts: Vec<Value> = ext
-        .0
-        .iter()
-        .flat_map(|x| {
-            x.keys().into_iter().flat_map(|k| {
-                x.staged_parts(k)
-                    .iter()
-                    .map(|p| json!({"key": k, "part": p.path, "why": p.reason}))
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-    Ok(json!({ "settings": settings, "stagedParts": parts }))
-}
-
 pub fn register_ops(reg: &mut OpRegistry) {
-    reg.blocking("settings_access_list", OpClass::Blocking, access_list)
-        .blocking("settings_changes_list", OpClass::Blocking, changes_list)
+    reg.blocking("settings_changes_list", OpClass::Blocking, changes_list)
         .blocking("settings_undo", OpClass::Maintenance, undo)
         .blocking("settings_all_set", OpClass::Maintenance, all_settings_set);
 }
@@ -922,7 +883,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     .blocking(
         ToolSpec::write(
             "app_update_settings",
-            "Change 1-16 Helm settings live: changes is {key: value}. Keys are applied alphabetically and the call stops at the first failure; the answer has each applied key's before and after. The user sees a notice with Undo. Read app_get_settings first: its options say what each key accepts, and a value outside them is refused with the allowed values. A key's value replaces the stored one whole, except fontSizes, sounds and orchestrator, where you send only the fields to change and the others keep their values; null restores the default. An option with hasEffect false is read by nothing yet, so changing it does nothing visible. Send the orchestrator key's changes the same way: only the fields to change. A key whose options say needsApproval, or a part of one listed under needsApprovalParts, is not changed here and nothing is applied: the answer is the exact app_stage_settings call to make, and the user approves it on one card. Act only when the user explicitly asked for this change, and report what changed. If the reply is lost, check the current values before trying again and never retry automatically.",
+            "Change 1-16 Helm settings live: changes is {key: value}. Keys are applied alphabetically and the call stops at the first failure; the answer has each applied key's before and after. The user sees a notice with Undo. Read app_get_settings first: its options say what each key accepts, and a value outside them is refused with the allowed values. A key's value replaces the stored one whole, except a key whose options say merge, where you send only the fields to change and the others keep their values; null restores the default. A key whose options say needsApproval, or a part of one listed under needsApprovalParts, is not changed here and nothing is applied: the answer is the exact app_stage_settings call to make, and the user approves it on one card. Act only when the user explicitly asked for this change, and report what changed. If the reply is lost, check the current values before trying again and never retry automatically.",
             json!({"type": "object", "properties": {"changes": {"type": "object", "minProperties": 1, "maxProperties": 16}, "person": {"type": "string", "maxLength": 64, "description": "A profile name or id: change that person's own copy of the settings that belong to a person, instead of your own person's."}}, "required": ["changes"], "additionalProperties": false}),
         )
         .large(),
@@ -1035,10 +996,10 @@ mod tests {
         assert!(update_settings(&ctx(&e), json!({"changes": many})).is_err());
         let g = get_settings(
             &ctx(&e),
-            json!({"keys": ["theme", "agentSettingsAll", "selection"]}),
+            json!({"keys": ["appearance", "agentSettingsAll", "selection"]}),
         )
         .unwrap();
-        assert!(g["settings"].get("theme").is_some());
+        assert!(g["settings"].get("appearance").is_some());
         assert_eq!(g["options"]["agentSettingsAll"]["needsApproval"], true);
         assert!(g["options"]["agentSettingsAll"]["approvalReason"].is_string());
         // A name that is no setting is said so, not blamed on the user.
@@ -1168,21 +1129,6 @@ mod tests {
             e.db.snapshot(|tx| Ok::<_, rusqlite::Error>(prefs::read(tx, k)))
                 .unwrap()
         };
-        // The pages read the table: approval keys carry their reason.
-        let table = access_list(&op(&e), Value::Null).unwrap();
-        let row = |k: &str| {
-            table["settings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["key"] == k)
-                .cloned()
-                .unwrap()
-        };
-        assert_eq!(row("newChatPermissionMode")["access"], "approval");
-        assert!(row("newChatPermissionMode")["why"].is_string());
-        assert_eq!(row("fastMode")["access"], "direct");
-        assert_eq!(row("theme")["why"], Value::Null);
         // A chat reads it, flagged, and is told how to stage it.
         let g = get_settings(&c, json!({"keys": ["newChatPermissionMode"]})).unwrap();
         assert_eq!(g["options"]["newChatPermissionMode"]["needsApproval"], true);
@@ -1419,16 +1365,6 @@ mod tests {
         let r =
             update_settings(&ctx(&e), json!({"changes": {"hiddenSkills": ["review"]}})).unwrap();
         assert_eq!(r["applied"]["hiddenSkills"]["after"], json!(["review"]));
-        // A key something reads carries no warning; one nothing reads yet says so.
-        assert!(r["applied"]["hiddenSkills"].get("note").is_none());
-        let g = get_settings(&ctx(&e), json!({"keys": ["hiddenSkills", "cursorTrail"]})).unwrap();
-        assert!(g["options"]["hiddenSkills"].get("hasEffect").is_none());
-        assert_eq!(g["options"]["cursorTrail"]["hasEffect"], false);
-        let r = update_settings(&ctx(&e), json!({"changes": {"cursorTrail": true}})).unwrap();
-        assert!(r["applied"]["cursorTrail"]["note"]
-            .as_str()
-            .unwrap()
-            .contains("nothing in Helm reads"));
     }
 
     /// The part of the stand-in key a chat stages.
@@ -1543,7 +1479,9 @@ mod tests {
         );
         // Read-only facts ride along beside the value, only for keys that have them.
         assert_eq!(g["details"]["localGameLiftMinutes"], json!({"queue": []}));
-        assert!(get_settings(&ctx(&e), json!({"keys": ["theme"]})).unwrap()["details"].is_null());
+        assert!(
+            get_settings(&ctx(&e), json!({"keys": ["appearance"]})).unwrap()["details"].is_null()
+        );
         assert_eq!(
             g["options"].as_object().unwrap().len(),
             g["settings"].as_object().unwrap().len()

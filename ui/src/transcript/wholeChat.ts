@@ -3,7 +3,7 @@
 // Pure parts, so they are tested.
 
 import type { MessageRow, TranscriptPage } from '../api/types.ts';
-import { bubbleText } from './origin.ts';
+import { saidText } from './sender.ts';
 
 /** At most this many rows are gathered, so a huge chat cannot stall the copy. */
 export const MAX_ROWS = 20_000;
@@ -14,7 +14,7 @@ export function chatToMarkdown(rows: readonly MessageRow[]): string {
   let last: 'user' | 'assistant' | null = null;
   for (const r of rows) {
     if (r.role === 'user') {
-      const text = bubbleText(r).trim();
+      const text = saidText(r).trim();
       if (!text) continue;
       blocks.push(`### You\n\n${text}`);
       last = 'user';

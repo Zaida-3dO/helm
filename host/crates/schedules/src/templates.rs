@@ -47,7 +47,7 @@ mod tests {
         for t in &all {
             assert!(crate::timing::check(&t.timing).is_none(), "{} timing", t.id);
             assert!(
-                crate::store::check_text(&t.title, &t.message).is_none(),
+                crate::store::check_text(Default::default(), &t.title, &t.message).is_none(),
                 "{} text",
                 t.id
             );

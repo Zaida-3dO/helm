@@ -127,7 +127,8 @@ impl EventSink for TappedEvents {
 pub struct TauriShellHost {
     app: AppHandle,
     tray: Mutex<Option<TrayIcon>>,
-    hotkey: Mutex<Option<Shortcut>>,
+    /// Taken on the main thread only, where shortcuts are registered.
+    hotkey: Arc<Mutex<Option<Shortcut>>>,
     service: OnceLock<Arc<ShellService>>,
     toasts: Arc<dyn Toasts>,
     /// A check is driving this run: no toast is shown, not even the plain fallback.
@@ -154,12 +155,24 @@ impl TauriShellHost {
         Arc::new(Self {
             app,
             tray: Mutex::new(None),
-            hotkey: Mutex::new(None),
+            hotkey: Arc::new(Mutex::new(None)),
             service: OnceLock::new(),
             toasts,
             quiet,
             base_icon: Mutex::new(None),
         })
+    }
+
+    /// Change the tray icon on the main thread, without waiting for it and with no lock held:
+    /// every call into the icon runs there, so a caller that waited with the lock would freeze Helm
+    /// for good as soon as the main thread wanted the lock too.
+    fn on_tray(&self, change: impl FnOnce(&TrayIcon) + Send + 'static) {
+        let Some(tray) = self.tray.lock().unwrap().clone() else {
+            return;
+        };
+        if let Err(e) = self.app.run_on_main_thread(move || change(&tray)) {
+            log::warn!("tray: {e}");
+        }
     }
 
     /// Build the tray icon (once) and wire its events to the service.
@@ -450,9 +463,9 @@ impl ShellHost for TauriShellHost {
                 return;
             }
         };
-        if let Some(t) = self.tray.lock().unwrap().as_ref() {
+        self.on_tray(move |t| {
             let _ = t.set_menu(Some(built));
-        }
+        });
     }
 
     fn post_toast(&self, spec: &ToastSpec) {
@@ -487,46 +500,59 @@ impl ShellHost for TauriShellHost {
             return;
         };
         let px = trayicon::compose(&base, w, h, dot);
-        if let Some(t) = self.tray.lock().unwrap().as_ref() {
+        self.on_tray(move |t| {
             if let Err(e) = t.set_icon(Some(tauri::image::Image::new_owned(px, w, h))) {
                 log::warn!("tray icon: {e}");
             }
-        }
+        });
     }
 
     fn register_hotkey(&self, chord: Option<&str>) -> Result<(), String> {
-        let gs = self.app.global_shortcut();
-        let mut held = self.hotkey.lock().unwrap();
-        let Some(chord) = chord else {
-            if let Some(old) = held.take() {
-                let _ = gs.unregister(old);
-            }
-            return Ok(());
-        };
-        let sc: Shortcut = chord
-            .parse()
-            .map_err(|e| format!("{chord} is not a shortcut Windows accepts: {e}"))?;
-        if *held == Some(sc) {
-            return Ok(());
-        }
-        let old = held.take();
-        if let Some(o) = old {
-            let _ = gs.unregister(o);
-        }
-        if let Err(e) = gs.register(sc) {
-            // Keep the previous chord working rather than leaving no hotkey at all.
-            if let Some(o) = old {
-                if gs.register(o).is_ok() {
-                    *held = Some(o);
-                }
-            }
-            return Err(format!(
-                "{chord} could not be registered (another app may own it): {e}"
-            ));
-        }
-        *held = Some(sc);
-        Ok(())
+        let sc = chord
+            .map(|c| {
+                c.parse::<Shortcut>()
+                    .map(|sc| (c.to_owned(), sc))
+                    .map_err(|e| format!("{c} is not a shortcut Windows accepts: {e}"))
+            })
+            .transpose()?;
+        // One change at a time, on the thread that registers them; nobody waits with the lock.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (app, held) = (self.app.clone(), self.hotkey.clone());
+        self.app
+            .run_on_main_thread(move || {
+                let _ = tx.send(swap_hotkey(&app, &mut held.lock().unwrap(), sc));
+            })
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
     }
+}
+
+/// Register the chord `new` in place of the one `held`, which stays when Windows refuses the new one.
+fn swap_hotkey(
+    app: &AppHandle,
+    held: &mut Option<Shortcut>,
+    new: Option<(String, Shortcut)>,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    if new.as_ref().map(|(_, sc)| *sc) == *held {
+        return Ok(());
+    }
+    let old = held.take();
+    if let Some(o) = old {
+        let _ = gs.unregister(o);
+    }
+    let Some((chord, sc)) = new else {
+        return Ok(());
+    };
+    if let Err(e) = gs.register(sc) {
+        // Keep the previous chord working rather than leaving no hotkey at all.
+        *held = old.filter(|o| gs.register(*o).is_ok());
+        return Err(format!(
+            "{chord} could not be registered (another app may own it): {e}"
+        ));
+    }
+    *held = Some(sc);
+    Ok(())
 }
 
 /// The plugin's handler: a press of the registered chord toggles the window.

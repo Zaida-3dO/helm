@@ -131,6 +131,15 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Whether this database has the table of waits, which another crate makes.
+pub(crate) fn has_waits(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_waits')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// The chats waiting on helpers of their own, as one set of chat ids: a chat they parented or
 /// started that is working now, or a wait they declared that is still open. The waits table
 /// belongs to another crate, so where it has not been made (a database without it) there are none.
@@ -138,13 +147,9 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// The `IS NOT NULL` filters matter: one NULL in the set would make `NOT (c.id IN (...))`
 /// unknown for every chat.
 fn helpers_working_ids(tx: &Transaction<'_>) -> rusqlite::Result<String> {
-    let waits: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_waits')",
-        [],
-        |r| r.get(0),
-    )?;
+    let waits = has_waits(tx)?;
     let mut sql = String::from(
-        "SELECT k.parent_chat_id FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.parent_chat_id IS NOT NULL UNION ALL SELECT k.created_by_chat FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.created_by_chat IS NOT NULL",
+        "SELECT k.parent_chat_id FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.parent_chat_id IS NOT NULL UNION ALL SELECT k.created_by_chat FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.created_by_chat IS NOT NULL UNION ALL SELECT a.chat_id FROM chat_activity a WHERE a.helpers > 0",
     );
     if waits {
         sql.push_str(
@@ -500,6 +505,10 @@ pub(crate) fn pass(sh: &Arc<Shared>) {
             return;
         }
     }
+    // The check asks Claude: it waits for the reset, and the chats that are due wait with it.
+    if helm_core::plan_limits::claude_shut(&sh.db, now).is_some() {
+        return;
+    }
     let needs = live_needs(sh);
     let claimed = sh.db.write(|tx| {
         let s = settings(tx);
@@ -529,10 +538,9 @@ pub(crate) fn pass(sh: &Arc<Shared>) {
         }
         Ok::<_, rusqlite::Error>(Some((c.id, c.stamp, job)))
     });
-    let Ok(Some((chat, stamp, mut job))) = claimed else {
+    let Ok(Some((chat, stamp, job))) = claimed else {
         return;
     };
-    crate::background::decorate(sh, &chat, &mut job);
     {
         let mut g = sh.triage.lock().unwrap_or_else(|p| p.into_inner());
         g.running = true;

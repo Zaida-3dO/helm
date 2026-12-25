@@ -29,7 +29,8 @@ const CHAT_COLUMNS: &str = concat!(
     ", c.stack_id, c.prev_session_id, c.next_session_id",
     ", c.fast_mode",
     ", c.sidebar_state",
-    ", sm.summary, sm.summary_at"
+    ", sm.summary, sm.summary_at",
+    ", c.rollover_tokens"
 );
 
 /// The joins [`CHAT_COLUMNS`] needs, after `FROM chats c`.
@@ -90,6 +91,7 @@ fn chat_from_row(r: &Row<'_>, revision: i64) -> rusqlite::Result<ChatRecord> {
             .and_then(|j| serde_json::from_str::<crate::types::SidebarState>(&j).ok()),
         summary: r.get(34)?,
         summary_at: r.get(35)?,
+        rollover_tokens: r.get(36)?,
     })
 }
 
@@ -352,9 +354,18 @@ pub fn project_fit(
     })
 }
 
+/// The chat has started other chats that are not archived yet.
+pub fn has_open_children(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chats WHERE parent_chat_id = ?1 AND archived = 0)",
+        [chat_id],
+        |r| r.get(0),
+    )
+}
+
 /// An untouched new chat ("an untouched draft is discarded"): idle, nothing sent,
 /// typed, sent with attachments, run or titled, no child, fork or side chat, no panel review
-/// comment, board item link or workflow run, not pinned, archived or a side chat itself. `None` when the chat does not exist. Only such a chat may be discarded without asking.
+/// comment or board item link, not pinned, archived or a side chat itself. `None` when the chat does not exist. Only such a chat may be discarded without asking.
 pub fn untouched(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option<bool>> {
     let row: Option<(String, String, String, bool, bool, Option<String>)> = tx
         .query_row(
@@ -387,10 +398,10 @@ pub fn untouched(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option
              OR EXISTS(SELECT 1 FROM chats WHERE parent_chat_id = ?1 OR side_source_id = ?1)
              OR EXISTS(SELECT 1 FROM chat_forks WHERE chat_id = ?1 OR source_chat_id = ?1)",
     );
-    // Work other crates keep against a chat: review comments on its panel, the board items it is
-    // linked to and its workflow runs. Their tables belong to those crates, so one that has not
+    // Work other crates keep against a chat: review comments on its panel and the board items
+    // it is linked to. Their tables belong to those crates, so one that has not
     // been made yet (a database without them) holds nothing.
-    for table in ["review_comments", "item_chat_links", "workflow_runs"] {
+    for table in ["review_comments", "item_chat_links"] {
         let made: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
             [table],
@@ -1294,7 +1305,7 @@ pub fn pending(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<Subm
     let mut st = tx.prepare(&format!(
         "{SUBMISSION_SELECT} WHERE s.chat_id = ?1
            AND s.state IN ('saved', 'dispatching', 'accepted', 'uncertain', 'rejected')
-         ORDER BY s.created_at, s.id LIMIT 100"
+         ORDER BY s.created_at, s.rowid LIMIT 100"
     ))?;
     let mut rows = st
         .query_map([chat_id], submission_from_row)?
@@ -1405,12 +1416,11 @@ mod tests {
         db.write(|tx| {
             tx.execute_batch(
                 "CREATE TABLE review_comments(chat_id TEXT);
-                 CREATE TABLE item_chat_links(chat_id TEXT);
-                 CREATE TABLE workflow_runs(chat_id TEXT);",
+                 CREATE TABLE item_chat_links(chat_id TEXT);",
             )
         })
         .unwrap();
-        let touched: [&str; 16] = [
+        let touched: [&str; 15] = [
             "UPDATE chats SET draft = 'typed' WHERE id = ?1",
             "UPDATE chats SET title = 'Renamed' WHERE id = ?1",
             "UPDATE chats SET pinned = 1 WHERE id = ?1",
@@ -1426,7 +1436,6 @@ mod tests {
             "INSERT INTO chat_forks(fork_id, source_chat_id, chat_id, created_at) VALUES ('f-' || ?1, ?1, ?1, 1)",
             "INSERT INTO review_comments(chat_id) VALUES (?1)",
             "INSERT INTO item_chat_links(chat_id) VALUES (?1)",
-            "INSERT INTO workflow_runs(chat_id) VALUES (?1)",
         ];
         for sql in touched {
             let c = chat(&db);

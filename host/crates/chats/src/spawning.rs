@@ -16,8 +16,9 @@ use helm_workers::WorkerOutput;
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 /// Claude worker starts in the last [`BURST_WINDOW`], oldest first.
 static RECENT_STARTS: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());

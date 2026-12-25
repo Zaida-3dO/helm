@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { answerLabel, answerText, defaultOption, parseOptions, parseReplyQuestion } from './options.ts';
+import { answerText, parseOptions, parseReplyQuestion } from './options.ts';
 
 const labels = (t: string) => parseOptions(t)?.map((o) => o.label) ?? null;
 
@@ -40,7 +40,6 @@ test('a recommended or default marker is noticed and taken out of the text', () 
     const opts = parseOptions(text)!;
     assert.equal(opts.findIndex((o) => o.recommended), at ?? -1, text);
     assert.equal(opts[at ?? 1]!.text, shown, text);
-    assert.equal(defaultOption(opts), at === null ? null : opts[at]!);
   }
 });
 
@@ -171,5 +170,4 @@ test('what an answer sends names the option and writes it out; typed text is sen
     [answerText([{ label: 'B', text: '', short: '', recommended: false }]), 'Go with option B.'],
   ];
   for (const [got, want] of rows) assert.equal(got, want);
-  assert.deepEqual([1, 2, 5].map(answerLabel), ['Answer question', 'Answer 2 questions', 'Answer 5 questions']);
 });

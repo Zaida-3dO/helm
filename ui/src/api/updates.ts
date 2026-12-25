@@ -22,6 +22,8 @@ export interface UpdatePrepare {
   /** At most four lines, one per running chat, as "Title (folder)". */
   busy: string[];
   busyTotal: number;
+  /** This restart also gives disk space back, which takes about a minute; usually false. */
+  takesLonger: boolean;
 }
 
 export type UpdateInstallOutcome = 'restarting' | 'save_failed' | 'busy' | 'cancelled';

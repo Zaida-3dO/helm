@@ -50,8 +50,6 @@ After the fix list is written: `lgtm`, `lgtm_with_nits` (only medium and low fin
 `changes_required` (any critical or high). Do not give a verdict you have not earned by running
 the checks. There is one review and one fix pass: write the list so that one pass can finish it.
 
-Report with `app_workflow_report` kind `code_review`: the repo, branch, full tip sha and base, the
-verdict, a short summary and the findings. Put follow-up work that should not block the merge in
-`followUps`. If the tool refuses the report as correctable, fix it and send it again; if it refuses
-for good, put the verdict in your reply. Do not retry a write that may already have succeeded
-without checking first.
+Your reply is the report: the repo, branch, full tip sha and base, the verdict, a short summary and
+the findings. List follow-up work that should not block the merge on its own, apart from the
+findings.

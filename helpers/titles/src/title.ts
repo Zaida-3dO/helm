@@ -26,9 +26,7 @@
 //   its lock behind.
 
 import { spawn } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { helperFolder } from "../../folder.ts";
 import { buildClaudeEnv, localPinnedEnv, takeClaudeToken, takeLocalKey } from "../../../worker/src/drivers/claude/env.ts";
 import { resolveClaude } from "../../../worker/src/drivers/claude/resolve.ts";
 import type { LocalLaunch } from "../../../worker/src/protocol/types.ts";
@@ -249,7 +247,7 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
     }
     let cwd: string;
     try {
-      cwd = fs.mkdtempSync(path.join(os.tmpdir(), "helm-title-"));
+      cwd = helperFolder();
     } catch (e) {
       reject(e);
       return;
@@ -268,12 +266,8 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
       if (done) return;
       done = true;
       clearTimeout(timer);
-      // Best effort: the folder is empty unless claude left something; never fail the title on it.
-      // Removed once the child has gone, whether that already happened or is still to come.
-      const removeCwd = () => fs.rm(cwd, { recursive: true, force: true }, () => {});
       const gone = child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
       if (gone) {
-        removeCwd();
         f();
         return;
       }
@@ -290,10 +284,7 @@ export function askClaude(job: TitleJob, prompt: string, opts: { think?: boolean
         child.kill();
         answer();
       }, EXIT_GRACE_MS);
-      child.once("close", () => {
-        removeCwd();
-        answer();
-      });
+      child.once("close", answer);
     };
     const timer = setTimeout(() => finish(() => reject(new Error("timed out"))), job.timeoutMs ?? 45_000);
     child.on("error", (e) => finish(() => reject(e)));

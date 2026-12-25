@@ -46,6 +46,7 @@ interface FakeRequest {
 
 export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   const decided = new Map<string, FakeRequest>();
+  const started = Date.now();
   const card = (chatId: string) => ({
     id: `fake-allow-${chatId}`,
     chatId,
@@ -56,8 +57,8 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     evidence: '',
     state: 'pending',
     grantMinutes: 30,
-    createdAt: Date.now(),
-    expiresAt: Date.now() + 86_400_000,
+    createdAt: started,
+    expiresAt: started + 24 * 60_000,
     decidedAt: null,
     grantExpiresAt: null,
     note: null,
@@ -65,6 +66,7 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     outcome: null,
     decidedVia: null,
     picture: null,
+    page: null as string | null,
   });
   // A staged-settings card: Helm applies it on Approve, one row per change.
   const stagedCard = (chatId: string) => ({
@@ -73,13 +75,23 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     kind: 'staged_settings',
     label: 'Change settings',
     summary: [
-      'Change 3 settings',
-      'Update folder: none → \\\\server\\share\\helm\\dist',
-      'Let other devices use chats on this PC: on → off',
+      'Pair this PC with the hub?',
       'Pair with the hub at 192.168.1.10:8000 as Sam on Laptop, using the one-time code in \\\\server\\share\\pair.txt',
     ].join('\n'),
-    reason: 'The user asked me to set up the update folder and pair this PC.',
+    reason: 'You asked me to set this PC up.',
     appliesOnAllow: true,
+    createdAt: started + 1,
+    page: 'hub',
+  });
+  // One that ran out unanswered.
+  const expiredCard = (chatId: string) => ({
+    ...stagedCard(chatId),
+    id: `fake-expired-${chatId}`,
+    summary: 'Open Web search in Settings?\nWeb search opens in Settings, for you to type the web search key.',
+    state: 'expired',
+    createdAt: started - 86_400_000,
+    expiresAt: started - 600_000,
+    page: 'websearch',
   });
   const cardFor = (id: string) => {
     const chatId = id.replace(/^fake-(allow|staged)-/, '');
@@ -96,7 +108,7 @@ export function hosttoolsFakeOps(): { prefixes: string[]; handler: FakeOpHandler
       case 'consent_list': {
         const chatId = String(args.chatId ?? '');
         const open = [card(chatId), stagedCard(chatId)].filter((c) => !decided.has(c.id));
-        return { pending: open, decided: [] };
+        return { pending: open, decided: [expiredCard(chatId)] };
       }
       case 'consent_decide': {
         const id = String(args.requestId ?? '');

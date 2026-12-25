@@ -57,7 +57,6 @@ const MAX_PATH: usize = 200;
 const MAX_NAME: usize = 64;
 /// The most settings one request may change.
 const MAX_SETTINGS: usize = 16;
-const TITLE: &str = "Change settings on this PC";
 const PAIRING: &str = "hubPairing";
 
 /// Staged pairing, as the target holds it.
@@ -118,11 +117,82 @@ fn host_port(line_url: &str) -> &str {
     pair::authority(line_url).unwrap_or(line_url)
 }
 
+/// The settings a chat stages: (key, its name on a card, the page of Settings that holds it).
+const NAMES: &[(&str, &str, &str)] = &[
+    (
+        "agentSettingsAll",
+        "Repository tools without asking",
+        "general",
+    ),
+    ("boardAddress", "Board address", "projects"),
+    ("claudeExecutable", "Claude Code program", "runtime"),
+    ("deleteProfile", "Remove a profile", "profiles"),
+    ("localModelScripts", "Local model scripts", "localmodels"),
+    ("localServers", "Local model servers", "localmodels"),
+    (
+        "newChatPermissionMode",
+        "Permissions in new chats",
+        "runtime",
+    ),
+    (
+        "skipPermissions",
+        "Chats run without permission checks",
+        "runtime",
+    ),
+    ("telegram", "Telegram", "hub"),
+    ("updateSource", "Update folder", "general"),
+    (
+        "updateWithoutAsking",
+        "Update Helm without asking",
+        "general",
+    ),
+    ("workmode", "How chats work", "gatekeeper"),
+];
+
 /// The name a setting goes by on a card.
 fn label(key: &str) -> &str {
-    match key {
-        "updateSource" => "Update folder",
-        k => k,
+    NAMES
+        .iter()
+        .find(|(k, ..)| *k == key)
+        .map_or(key, |(_, name, _)| name)
+}
+
+/// The page of Settings a request is about, when all of it is on one page.
+fn page(target: &Value) -> Option<String> {
+    let s: Staged = serde_json::from_value(target.clone()).ok()?;
+    let mut pages: Vec<Option<String>> = Vec::new();
+    if let Some(p) = &s.credentials_page {
+        pages.push(Some(p.clone()));
+    }
+    if s.hub_pairing.is_some() {
+        pages.push(Some("hub".into()));
+    }
+    for key in s.settings.keys() {
+        let known = NAMES.iter().find(|(k, ..)| k == key);
+        pages.push(known.map(|(.., page)| (*page).to_owned()));
+    }
+    pages.dedup();
+    match pages.as_mut_slice() {
+        [one] => one.take(),
+        _ => None,
+    }
+}
+
+/// The question the card asks.
+fn title(s: &Staged) -> String {
+    let page = s.credentials_page.as_deref().and_then(credential_page);
+    let changes = s.settings.len() + usize::from(s.hub_pairing.is_some());
+    match (page, changes) {
+        (Some((title, _)), 0) => format!("Open {title} in Settings?"),
+        _ if s.hub_pairing.is_some() && s.settings.is_empty() => {
+            "Pair this PC with the hub?".into()
+        }
+        (_, 1) => match s.settings.keys().next().map(String::as_str) {
+            Some("deleteProfile") => "Remove a profile?".into(),
+            Some(key) => format!("Change \u{201c}{}\u{201d}?", label(key)),
+            None => "Change this setting?".into(),
+        },
+        _ => "Change these settings?".into(),
     }
 }
 
@@ -284,7 +354,7 @@ fn field_changes<'a>(from: &'a Value, to: &'a Value) -> Vec<(String, &'a Value, 
 /// long for its row. Every value is shown as one visible run, a long one cut in its row with a
 /// mark and given whole under the rows, so no change is ever refused for being long.
 fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
-    let mut lines = vec![TITLE.to_owned()];
+    let mut lines = vec![title(s)];
     let mut details: Vec<String> = Vec::new();
     let mut budget = DETAIL_BUDGET;
     if let Some((_, name)) = &s.person {
@@ -326,7 +396,7 @@ fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
     }
     if let Some((title, what)) = s.credentials_page.as_deref().and_then(credential_page) {
         lines.push(format!(
-            "Open Settings > {title} so you can type {what} yourself (no secret is staged)"
+            "{title} opens in Settings, for you to type {what}."
         ));
     }
     for (key, c) in &s.settings {
@@ -343,7 +413,7 @@ fn card_lines(s: &Staged) -> (Vec<String>, Vec<String>) {
         } else {
             parts
                 .into_iter()
-                .map(|(path, f, t)| (format!("{}.{path}", label(key)), f, t))
+                .map(|(path, f, t)| (format!("{} {path}", label(key)), f, t))
                 .collect()
         };
         for (name, f, t) in rows {
@@ -388,7 +458,8 @@ fn kind() -> AllowKind {
 
 /// This module's allow kind, applied by Helm on Approve.
 pub fn register_allow_kinds(k: &mut AllowKinds) {
-    k.register_applying(kind(), Arc::new(SettingsApplier));
+    k.register_applying(kind(), Arc::new(SettingsApplier))
+        .register_page(KIND, page);
 }
 
 // ---- staging ------------------------------------------------------------------------------

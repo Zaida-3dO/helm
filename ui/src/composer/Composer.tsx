@@ -1,7 +1,7 @@
 // The composer: editor, send and stop, send keys that follow the
 // send mode, draft saving, the model and effort picker and the permission-mode chip.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChatOps } from '../api/ops.ts';
 import { ApiError } from '../api/client.ts';
 import type { ChatRecord, SendAction, Submission, ThreadState } from '../api/types.ts';
@@ -49,6 +49,7 @@ import { useScrollOnSend } from './scrollOnSend.ts';
 import { MicButton } from './MicButton.tsx';
 import { unconfirmedText, type RemoteComposer } from '../devices/state.ts';
 import { useHiddenSkills } from '../settings/applied.ts';
+import { SettingsText } from '../settings/SettingsText.tsx';
 import { accessoriesAt, accessorySide, announceSent, collectSendContributions, mountComposer, pictureControlsShown, type AccessoryContext } from './slots.ts';
 import './composer.css';
 // The dock items and banners above the box share the dock sheet (ChatView mounts this composer).
@@ -119,6 +120,8 @@ export interface ComposerProps {
   /** The new-chat page's draft composer: the chat does not exist yet, so the fast-mode bolt is
    *  left out — the chat starts at the new-chat default and can pick its own once it exists. */
   newChatDraft?: boolean;
+  /** The chat's context gauge, where it has one. */
+  gauge?: ReactNode;
 }
 
 
@@ -135,7 +138,7 @@ export function isBusy(status: ChatRecord['status']): boolean {
   return status === 'running' || status === 'starting' || status === 'stopping';
 }
 
-export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, registerSetText, recall = [], autocomplete = false, remote = null, newChatDraft = false }: ComposerProps) {
+export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, registerSetText, recall = [], autocomplete = false, remote = null, newChatDraft = false, gauge }: ComposerProps) {
   const shell = useShell();
   // For a chat that runs on another PC, attachments are staged with the device op; the send
   // carries them across by itself.
@@ -592,7 +595,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         sendingRef.current = true;
         setSending(true);
         try {
-          if (cmd === 'fork') shell.select((await ops.fork(chat.id)).id);
+          if (cmd === 'fork') shell.chooseChat((await ops.fork(chat.id)).id);
           else if (cmd === 'pin') await shell.api('chat_organize', { chatId: chat.id, pinned: !chat.pinned });
           else if (chat.archived) await ops.restore(chat.id);
           else await side.archive({ chatId: chat.id, title: chat.title });
@@ -945,7 +948,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       {gpuHold.notice}
       {error && (
         <div className="composer-error error" data-testid="composer-error">
-          {error}
+          <SettingsText text={error} />
         </div>
       )}
       {unconfirmed && (
@@ -1123,7 +1126,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         <Editor
           key={chat.id}
           initialText={chat.draft}
-          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
+          placeholder={away ? `${remote?.deviceName ?? 'That PC'} is away — your message waits here and sends when it's back` : offBy ?? (picture ? (attached.length > 0 || pictureState?.reference ? 'Say what to change…' : busy ? 'Describe the next picture…' : 'Describe the picture…') : busy && chat.state?.kind !== 'queued' ? 'Steer the running task…' : isLocalModel(chat.model) ? 'Send a message…' : 'Message Claude…')}
           editable={!chat.archived}
           onChange={onChange}
           onKey={onKey}
@@ -1152,6 +1155,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
             {pictureControls && !(newChatDraft && remote) && <PictureCount chatId={newChatDraft ? null : chat.id} />}
             {permissionMenuVisible(showPermissionMenu, picture) && <PermissionChip chatId={chat.id} mode={thread?.permissionMode ?? null} busy={busy} ops={ops} />}
             {!picture && <FastModeBolt chat={chat} ops={ops} deviceUid={remote?.deviceUid} draft={newChatDraft} />}
+            {gauge}
             {toolbarStart.map((a) => (
               <span key={a.id} className="composer-accessory" data-accessory={a.id}>
                 {a.render(actx)}

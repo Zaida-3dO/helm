@@ -222,7 +222,7 @@ struct ChatIdsArgs {
     profile_id: String,
 }
 
-/// `chat_fields_snapshot`: a chat's mute, profile and sharing, as the change ring files them around
+/// `chat_fields_snapshot`: a chat's mute, roll-over size, profile and sharing, as the change ring files them around
 /// a chat's edit (see [`crate::chat_fields`]).
 fn chat_fields_snapshot(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     #[derive(Deserialize)]

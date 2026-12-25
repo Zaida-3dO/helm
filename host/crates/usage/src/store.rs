@@ -3,14 +3,11 @@
 
 use crate::types::*;
 use helm_core::db::Database;
+use helm_core::plan_limits::{Refusal, Window, UNKNOWN_RESET_MS};
 use rusqlite::{params, OptionalExtension, Transaction};
 
 /// A reading is stale after 15 minutes.
 pub const STALE_AFTER_MS: i64 = 15 * 60_000;
-
-/// A number the control read gave is not replaced by a chat's estimate for the same window while it
-/// is this young: the chat's line is a guess from its own traffic, the control read is the figure.
-pub const CONTROL_HOLD_MS: i64 = 15 * 60_000;
 
 /// Reset times of one window drift by milliseconds between reads; this is "the same window".
 const SAME_WINDOW_MS: i64 = 5 * 60_000;
@@ -95,16 +92,6 @@ pub fn merge_window(old: Option<&UsageWindow>, new: UsageWindow) -> UsageWindow 
     if new.pct.is_none() && o.pct.is_some() && same_window(o.resets_at, new.resets_at) {
         return o.clone();
     }
-    // A chat's estimate does not replace a control number that is still fresh. After that it may
-    // (the number then shows as an estimate), and a new window always does.
-    if new.source == UsageSource::RateLimitEvent
-        && o.source == UsageSource::Control
-        && o.pct.is_some()
-        && new.at - o.at < CONTROL_HOLD_MS
-        && same_window(o.resets_at, new.resets_at)
-    {
-        return o.clone();
-    }
     new
 }
 
@@ -162,6 +149,7 @@ pub fn apply_control(
             }
         })
         .collect();
+    figures_open(s, at);
 }
 
 /// One window from a chat's `rate_limit_event`.
@@ -169,12 +157,88 @@ pub struct Passive {
     pub kind: String,
     pub pct: Option<f64>,
     pub resets_at: Option<i64>,
+    /// Whether Claude took the request the event is about; `None` when it did not say.
+    pub answered: Option<bool>,
+}
+
+/// An answer this soon after a refusal may belong to a request sent before it.
+const IN_FLIGHT_MS: i64 = 60_000;
+/// The figures can stand still for up to about an hour, so one read sooner than this after a
+/// refusal may still be from before it.
+const FIGURE_LAG_MS: i64 = 60 * 60_000;
+/// A figure below this, once it can be trusted, says the window is open after all.
+const CLEARLY_OPEN_PCT: f64 = 90.0;
+
+/// Claude refused a turn: its window is shut until `until`, or, when that is not known, until the
+/// window's own reset as the figures have it.
+pub fn refuse(
+    s: &mut StoredUsage,
+    window: Window,
+    model: Option<String>,
+    until: Option<i64>,
+    at: i64,
+) {
+    let known = match window {
+        Window::FiveHour => &s.five_hour,
+        Window::Week => &s.weekly,
+    }
+    .as_ref()
+    .and_then(|w| w.resets_at);
+    let in_window = |t: &i64| *t > at && *t <= at + window.length_ms() + SAME_WINDOW_MS;
+    let until = until
+        .filter(in_window)
+        .or(known.filter(in_window))
+        .unwrap_or(at + UNKNOWN_RESET_MS);
+    s.refusals
+        .retain(|r| r.until > at && !(r.window == window && r.model == model));
+    s.refusals.push(Refusal {
+        window,
+        model,
+        until,
+        at,
+    });
+}
+
+/// Claude took a request (for `model`'s own limit when it has one): what shut it is over.
+fn answered(s: &mut StoredUsage, model: Option<&str>, at: i64) {
+    s.refusals.retain(|r| {
+        at - r.at < IN_FLIGHT_MS || r.model.as_deref().is_some_and(|m| Some(m) != model)
+    });
+}
+
+/// New figures: a refusal is over once its window has begun again, or reads clearly open. A limit
+/// on one model says nothing in the plan-wide figures, so it stands.
+fn figures_open(s: &mut StoredUsage, at: i64) {
+    let (five, week) = (s.five_hour.clone(), s.weekly.clone());
+    s.refusals.retain(|r| {
+        let w = match r.window {
+            Window::FiveHour => &five,
+            Window::Week => &week,
+        };
+        let Some(w) = w.as_ref().filter(|w| w.at == at && r.model.is_none()) else {
+            return true;
+        };
+        let begun_again = w.resets_at.is_some_and(|t| t > r.until + SAME_WINDOW_MS);
+        let trusted = begun_again || at - r.at >= FIGURE_LAG_MS;
+        !(trusted && w.pct.is_some_and(|p| p < CLEARLY_OPEN_PCT))
+    });
 }
 
 /// Merge a chat's rate-limit windows. Returns whether anything changed.
 pub fn apply_passive(s: &mut StoredUsage, windows: &[Passive], at: i64) -> bool {
     let before = s.clone();
     for w in windows {
+        let (window, model) = match w.kind.as_str() {
+            "five_hour" => (Window::FiveHour, None),
+            "seven_day_opus" => (Window::Week, Some("opus")),
+            "seven_day_sonnet" => (Window::Week, Some("sonnet")),
+            _ => (Window::Week, None),
+        };
+        match w.answered {
+            Some(true) => answered(s, model, at),
+            Some(false) => refuse(s, window, model.map(str::to_owned), w.resets_at, at),
+            None => {}
+        }
         let new = UsageWindow {
             pct: w.pct,
             resets_at: w.resets_at,
@@ -325,51 +389,28 @@ mod tests {
         assert_eq!(merge_window(Some(&old), fresh).pct, None);
     }
 
-    /// A chat's estimate does not replace a control number under 15 minutes old for the same
-    /// window, and does after; a new window and a control read always replace.
+    /// Every answer Claude gives a chat carries the plan's figures, so they replace the last read's.
     #[test]
-    fn a_chats_estimate_waits_out_a_fresh_control_number() {
-        let old = w(Some(10.0), Some(1_000_000), 100, UsageSource::Control);
-        let est = |pct, resets, at| w(Some(pct), Some(resets), at, UsageSource::RateLimitEvent);
-        let held = merge_window(Some(&old), est(30.0, 1_000_400, 100 + CONTROL_HOLD_MS - 1));
-        assert_eq!(
-            (held.pct, held.source, held.at),
-            (Some(10.0), UsageSource::Control, 100)
-        );
-        let after = merge_window(Some(&old), est(30.0, 1_000_400, 100 + CONTROL_HOLD_MS));
-        assert_eq!(
-            (after.pct, after.source),
-            (Some(30.0), UsageSource::RateLimitEvent)
-        );
-        let fresh_window = merge_window(Some(&old), est(2.0, 1_000_000 + 3_600_000, 200));
-        assert_eq!(fresh_window.pct, Some(2.0), "a new window replaces at once");
-        let control = w(Some(12.0), Some(1_000_000), 300, UsageSource::Control);
-        assert_eq!(merge_window(Some(&old), control).pct, Some(12.0));
-        // The same through the store: the pill and the summary both read these numbers.
+    fn a_chats_figures_replace_the_last_reads() {
         let mut s = StoredUsage::default();
-        apply_control(
-            &mut s,
-            None,
-            Some((Some(10.0), Some(1_000_000))),
-            None,
-            vec![],
-            100,
-        );
-        let line = || {
-            [Passive {
-                kind: "five_hour".into(),
-                pct: Some(30.0),
-                resets_at: Some(1_000_000),
-            }]
+        let (five, week) = ((Some(10.0), Some(1_000_000)), (Some(50.0), Some(9_000_000)));
+        apply_control(&mut s, None, Some(five), Some(week), vec![], 100);
+        let line = |kind: &str, pct, resets_at| Passive {
+            kind: kind.into(),
+            pct: Some(pct),
+            resets_at: Some(resets_at),
+            answered: None,
         };
-        assert!(
-            !apply_passive(&mut s, &line(), 200),
-            "nothing changed, so nothing is signalled"
+        let both = [
+            line("five_hour", 30.0, 1_000_400),
+            line("seven_day", 51.0, 9_000_000),
+        ];
+        assert!(apply_passive(&mut s, &both, 200));
+        let r = reading(&s, 300).unwrap();
+        assert_eq!(
+            (r.five_hour.unwrap().pct, r.weekly.unwrap().pct),
+            (Some(30.0), Some(51.0))
         );
-        assert_eq!(reading(&s, 300).unwrap().five_hour.unwrap().pct, Some(10.0));
-        let at = 100 + CONTROL_HOLD_MS;
-        assert!(apply_passive(&mut s, &line(), at));
-        assert_eq!(reading(&s, at).unwrap().five_hour.unwrap().pct, Some(30.0));
     }
 
     #[test]
@@ -424,6 +465,7 @@ mod tests {
                 kind: "seven_day_sonnet".into(),
                 pct: Some(30.0),
                 resets_at: Some(20),
+                answered: None,
             }],
             200,
         );
@@ -460,12 +502,112 @@ mod tests {
                 kind: "seven_day".into(),
                 pct: Some(2.0),
                 resets_at: None,
+                answered: None,
             }],
             1_000 + STALE_AFTER_MS,
         );
         let r = reading(&s, 1_001 + STALE_AFTER_MS).unwrap();
         assert!(!r.stale);
         assert_eq!(r.source, UsageSource::RateLimitEvent);
+    }
+
+    /// What Claude refused stays shut until something shows it open again.
+    #[test]
+    fn a_refusal_holds_until_its_window_shows_open() {
+        const MIN: i64 = 60_000;
+        const T: i64 = 1_800_000_000_000;
+        const FIVE: i64 = T + 120 * MIN;
+        fn line(answered: bool, kind: &str) -> Passive {
+            Passive {
+                kind: kind.into(),
+                pct: None,
+                resets_at: Some(FIVE),
+                answered: Some(answered),
+            }
+        }
+        type Step = Box<dyn Fn(&mut StoredUsage)>;
+        let took = |kind: &'static str, after: i64| -> Step {
+            Box::new(move |s| {
+                apply_passive(s, &[line(true, kind)], T + after);
+            })
+        };
+        let figure = |pct: f64, resets: i64, after: i64| -> Step {
+            Box::new(move |s| {
+                apply_control(
+                    s,
+                    None,
+                    Some((Some(pct), Some(resets))),
+                    None,
+                    vec![],
+                    T + after,
+                )
+            })
+        };
+        // (what happens after the refusal, whether it still stands)
+        let rows: Vec<(&str, Step, bool)> = vec![
+            (
+                "an answer already on its way",
+                took("five_hour", 30_000),
+                true,
+            ),
+            ("an answer a minute later", took("five_hour", MIN), false),
+            (
+                "an answer about the other window",
+                took("seven_day", MIN),
+                false,
+            ),
+            (
+                "a low figure that may be old",
+                figure(20.0, FIVE, 10 * MIN),
+                true,
+            ),
+            (
+                "a low figure an hour later",
+                figure(20.0, FIVE, 60 * MIN),
+                false,
+            ),
+            (
+                "a high figure an hour later",
+                figure(97.0, FIVE, 60 * MIN),
+                true,
+            ),
+            (
+                "a window that began again",
+                figure(3.0, FIVE + 300 * MIN, 5 * MIN),
+                false,
+            ),
+        ];
+        for (what, step, stands) in rows {
+            let mut s = StoredUsage::default();
+            apply_passive(&mut s, &[line(false, "five_hour")], T);
+            assert_eq!(s.refusals.len(), 1);
+            assert_eq!(s.refusals[0].until, FIVE);
+            step(&mut s);
+            assert_eq!(!s.refusals.is_empty(), stands, "{what}");
+        }
+
+        // One model's own limit: another model's answer leaves it, its own answer ends it.
+        let mut s = StoredUsage::default();
+        apply_passive(&mut s, &[line(false, "seven_day_opus")], T);
+        apply_passive(&mut s, &[line(true, "five_hour")], T + 5 * MIN);
+        assert_eq!(s.refusals[0].model.as_deref(), Some("opus"));
+        apply_passive(&mut s, &[line(true, "seven_day_opus")], T + 5 * MIN);
+        assert!(s.refusals.is_empty());
+
+        // Until when: the time it named, else the window's own reset, else a while.
+        for (named, known, until) in [
+            (Some(FIVE), Some(FIVE + MIN), FIVE),
+            (None, Some(FIVE + MIN), FIVE + MIN),
+            (Some(T - MIN), None, T + UNKNOWN_RESET_MS),
+            (Some(T + 48 * 60 * MIN), None, T + UNKNOWN_RESET_MS),
+        ] {
+            let mut s = StoredUsage {
+                five_hour: Some(w(Some(80.0), known, T - MIN, UsageSource::Control)),
+                ..Default::default()
+            };
+            refuse(&mut s, Window::FiveHour, None, named, T);
+            assert_eq!(s.refusals[0].until, until, "{named:?} {known:?}");
+        }
     }
 
     #[test]

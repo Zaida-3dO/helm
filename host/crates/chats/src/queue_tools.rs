@@ -20,7 +20,7 @@ pub fn register(r: &mut HostToolRegistry) {
             obj(json!({}), &[]),
         )
         .guidelines(
-            "entries is the whole line front to back; servers counts working and queued chats per local server; claudeFull/claudeUntil say whether the plan windows are holding Claude starts; signIn lists chats stopped by a failed Claude token refresh (gaveUp true: only a sign-in gets them going). Queued is never stalled: a waiting chat has a turn saved and will open on its own.",
+            "entries is the whole line front to back; servers counts working and queued chats per local server; claudeFull/claudeUntil say whether Claude answers nobody right now, and until when; on an entry that waits for Claude's allowance, until is when it starts by itself and why is the rule: full (the allowance is used up), weekShare (the work has used its share of the week) or pace (it started by itself and is ahead of the clock); signIn lists chats stopped by a failed Claude token refresh (gaveUp true: only a sign-in gets them going). Queued is never stalled: a waiting chat has a turn saved and will open on its own.",
         ),
         status,
     )
@@ -28,15 +28,16 @@ pub fn register(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_queue_action",
             format!(
-                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
+                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. more_week lets the whole piece of work the chat belongs to use weekPct of this Claude week (95 when not given, all of it when 95 would not let it go on), and only when the user said so. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
             ),
             obj(
                 json!({
                     "chatId": {"type": "string", "minLength": 36, "maxLength": 36},
                     "action": {
                         "type": "string",
-                        "enum": ["top", "up", "down", "hold", "release", "cancel", "resend"]
+                        "enum": ["top", "up", "down", "hold", "release", "cancel", "resend", "more_week"]
                     },
+                    "weekPct": {"type": "integer", "minimum": 50, "maximum": 100},
                 }),
                 &["chatId", "action"],
             ),
@@ -69,6 +70,24 @@ fn act(ctx: &ToolCtx, a: Value) -> ToolResult {
         .is_some();
     if !known {
         return Err(refuse("There is no chat with that id."));
+    }
+    if action == "more_week" {
+        let (summary, allowed) = queue::more_week(&rt, chat_id, a["weekPct"].as_u64())
+            .map_err(|e| ToolError::refused(format!("{}: {}", e.code, e.message)))?;
+        let mut out = serde_json::to_value(summary)
+            .map_err(|e| ToolError::maybe(format!("The queue could not be read: {e}")))?;
+        if allowed.before != allowed.after
+            && helm_hosttools::settings::record_external_change(
+                ctx,
+                crate::starter::KEY,
+                allowed.before,
+                allowed.after,
+            )
+            .is_ok()
+        {
+            out["undo"] = json!("The user was shown a notice with Undo for this change.");
+        }
+        return Ok(out);
     }
     // The drag form of `move` belongs to the panel; agents push, nudge and send back.
     let summary = queue::action(&rt, chat_id, action, None)
@@ -112,7 +131,7 @@ mod tests {
             .await
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_queue_tools_see_the_whole_line_and_act_on_any_chat_in_it() {
         let h = harness();
         crate::runtime_tests::attach_ops_host(&h);

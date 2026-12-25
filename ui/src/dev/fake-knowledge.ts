@@ -46,6 +46,7 @@ interface Rule {
   text: string;
   revision: number;
   always?: boolean;
+  helpers?: boolean;
   when?: RuleWhen;
 }
 
@@ -78,6 +79,7 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
             title: 'No kills by name',
             text: 'Kill a process by its id, never by its name. Name kills take down every process of that image on the machine.',
             revision: 1,
+            helpers: true,
             when: { ...emptyWhen(), tools: ['Bash'], commands: ['taskkill', 'pkill'], before: 'stop' },
           },
           {
@@ -146,7 +148,7 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
     }
     return parts.join(' · ');
   };
-  const ruleRow = (r: Rule): RuleRow => ({ path: r.path, title: r.title, size: r.text.length + r.title.length + 4, revision: String(r.revision), tooLarge: false, always: r.always === true, when: r.when ?? emptyWhen(), whenSummary: summaryOf(r.when) });
+  const ruleRow = (r: Rule): RuleRow => ({ path: r.path, title: r.title, size: r.text.length + r.title.length + 4, revision: String(r.revision), tooLarge: false, always: r.always === true, helpers: r.helpers === true, when: r.when ?? emptyWhen(), whenSummary: summaryOf(r.when) });
   const agentRow = (key: string, a: { name: string; description: string }): AgentRow => ({ ...a, path: `C:/Helm/knowledge/${key}/agents/${a.name}.md` });
 
   // Which rules a described chat would get at launch. Roughly the host's decision walk, small on
@@ -239,13 +241,14 @@ export function knowledgeFakeOps(): { prefixes: string[]; handler: FakeOpHandler
           if (a.revision !== undefined && String(a.revision) !== String(existing.revision)) throw new ApiError('conflict', 'That rule changed since it was read.');
           Object.assign(existing, { title, text, revision: existing.revision + 1 });
           if (a.always !== undefined) existing.always = Boolean(a.always);
+          if (a.helpers !== undefined) existing.helpers = Boolean(a.helpers);
           if (a.when !== undefined) existing.when = normWhen(a.when);
           changed(key);
           return { rule: ruleRow(existing) };
         }
         let path = `rules/${slug(title)}.md`;
         for (let n = 2; l.rules.some((x) => x.path === path); n++) path = `rules/${slug(title)}-${n}.md`;
-        const made: Rule = { path, title, text, revision: 1, always: Boolean(a.always), ...(a.when !== undefined ? { when: normWhen(a.when) } : {}) };
+        const made: Rule = { path, title, text, revision: 1, always: Boolean(a.always), helpers: Boolean(a.helpers), ...(a.when !== undefined ? { when: normWhen(a.when) } : {}) };
         l.rules.push(made);
         changed(key);
         return { rule: ruleRow(made) };

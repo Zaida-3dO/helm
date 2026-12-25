@@ -22,7 +22,9 @@ import {
   ArrowUp,
   ArrowUpRight,
   ArrowUpToLine,
+  AppWindow,
   Bookmark,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -64,16 +66,20 @@ import {
   Info,
   Keyboard,
   LayoutGrid,
+  Layers,
   Lightbulb,
   Link,
+  ListChecks,
   ListCollapse,
   Lock,
   LogOut,
   Maximize2,
   MessageSquare,
   MessageSquareDot,
+  Hourglass,
   Mic,
   Minimize2,
+  Minus,
   Monitor,
   Moon,
   NotebookPen,
@@ -111,11 +117,13 @@ import {
   Trash,
   TriangleAlert,
   Undo2,
+  Users,
+  Volume2,
   Wand,
-  Workflow,
   WrapText,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react';
 import { kitIcon } from './iconBase.ts';
 
@@ -138,6 +146,8 @@ export const IconInfo = kitIcon(Info, 'info');
 export const IconAlert = kitIcon(CircleAlert, 'circle-alert');
 export const IconWarning = kitIcon(TriangleAlert, 'triangle-alert');
 export const IconSuccess = kitIcon(CircleCheck, 'circle-check');
+export const IconMinus = kitIcon(Minus, 'minus');
+export const IconHourglass = kitIcon(Hourglass, 'hourglass');
 export const IconHelp = kitIcon(CircleHelp, 'circle-help');
 export const IconExternalLink = kitIcon(ExternalLink, 'external-link');
 export const IconArrowUpRight = kitIcon(ArrowUpRight, 'arrow-up-right');
@@ -145,6 +155,17 @@ export const IconLink = kitIcon(Link, 'link');
 export const IconTrash = kitIcon(Trash, 'trash');
 export const IconGrip = kitIcon(GripVertical, 'grip-vertical');
 export const IconSliders = kitIcon(SlidersHorizontal, 'sliders-horizontal');
+
+// Places.
+export const IconTasks = kitIcon(ListChecks, 'list-checks');
+export const IconQueue = kitIcon(Layers, 'layers');
+export const IconPage = kitIcon(AppWindow, 'app-window');
+export const IconSchedules = kitIcon(CalendarClock, 'calendar-clock');
+export const IconPeople = kitIcon(Users, 'users');
+/** Enlarge a picture. */
+export const IconZoomIn = kitIcon(ZoomIn, 'zoom-in');
+/** A message that came from a speaker. */
+export const IconSpeaker = kitIcon(Volume2, 'volume-2');
 
 // Sidebar.
 export const IconPanelLeft = kitIcon(PanelLeft, 'panel-left');
@@ -209,8 +230,6 @@ export const IconBolt = kitIcon(Zap, 'zap');
 export const IconStar = kitIcon(Star, 'star');
 /** AFK. */
 export const IconMoon = kitIcon(Moon, 'moon');
-/** The orchestrator switch. */
-export const IconWorkflow = kitIcon(Workflow, 'workflow');
 /** The permission chip. */
 export const IconShield = kitIcon(ShieldCheck, 'shield-check');
 /** The composer's permission chip: bypass (no prompts) and plan mode. */
@@ -262,6 +281,7 @@ export const IconBrowseFolder = kitIcon(FolderSearch, 'folder-search');
 
 // Sidebar rows and menus.
 /** The muted mark (bell-off 11) and "Mute chat". */
+export const IconBell = kitIcon(Bell, 'bell');
 export const IconMute = kitIcon(BellOff, 'bell-off');
 export const IconUnmute = kitIcon(Bell, 'bell');
 export const IconUnread = kitIcon(MessageSquareDot, 'message-square-dot');

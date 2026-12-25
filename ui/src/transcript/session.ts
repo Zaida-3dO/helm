@@ -45,14 +45,10 @@ export function slotContextFor(row: { id: number; chatId: string }, w: SlotInput
 }
 
 /**
- * Whether a message shows the pencil (edit and resend): a finished message of the session in the
- * window, with no turn running and no editor missing. Notes and page messages are not the user's
- * words to edit, and an earlier session is archived, which the host refuses to rewrite.
+ * Whether a message the person wrote shows the pencil (edit and resend): a finished one of the
+ * session in the window, with no turn running and an editor at hand. An earlier session is
+ * archived, which the host refuses to rewrite.
  */
-export function canEditRow(
-  row: { status: string; chatId: string },
-  w: { chatId: string; running: boolean },
-  has: { editor: boolean; note: boolean; page: boolean },
-): boolean {
-  return row.status === 'complete' && !w.running && !has.note && !has.page && has.editor && !isEarlierSession(row, w.chatId);
+export function canEditRow(row: { status: string; chatId: string }, w: { chatId: string; running: boolean }, editor: boolean): boolean {
+  return editor && row.status === 'complete' && !w.running && !isEarlierSession(row, w.chatId);
 }

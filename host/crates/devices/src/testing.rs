@@ -9,9 +9,9 @@ use crate::wire::{
     DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
     OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
     PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
-    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SetModelArgs,
-    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
-    ToolStopArgs, VerbositySetArgs, WireError,
+    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
+    RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
+    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -75,6 +75,7 @@ pub fn fake_record(id: &str, title: &str, revision: i64) -> ChatRecord {
         sidebar_state: None,
         summary: None,
         summary_at: None,
+        rollover_tokens: None,
     }
 }
 
@@ -166,6 +167,7 @@ pub struct FakeState {
     pub renamed: Vec<RenameArgs>,
     pub model_changes: Vec<SetModelArgs>,
     pub fast_mode_set: Vec<FastModeArgs>,
+    pub rollover_set: Vec<RolloverSizeArgs>,
     pub sidebar_state_set: Vec<SidebarStateArgs>,
     pub archived: Vec<ArchiveArgs>,
     pub shared: Vec<ShareArgs>,
@@ -671,6 +673,11 @@ impl ChatPort for FakePort {
         ready(Ok(()))
     }
 
+    fn set_rollover(&self, a: RolloverSizeArgs) -> BoxFut<'_, PortResult<()>> {
+        self.st().rollover_set.push(a);
+        ready(Ok(()))
+    }
+
     fn set_sidebar_state(&self, a: SidebarStateArgs) -> BoxFut<'_, PortResult<()>> {
         self.st().sidebar_state_set.push(a);
         ready(Ok(()))
@@ -715,6 +722,10 @@ impl ChatPort for FakePort {
     fn cost(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.st().cost_for.push(chat_id.clone());
         ready(Ok(json!({ "chatId": chat_id, "totalTokens": 1234 })))
+    }
+
+    fn context(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        ready(Ok(json!({ "chatId": chat_id, "contextTokens": 52_000 })))
     }
 
     fn export_markdown(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
@@ -794,7 +805,9 @@ impl ChatPort for FakePort {
     }
 
     fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
-        let answer = json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index });
+        // As the real op answers: a cleared pick names no gallery either.
+        let gallery = a.index.and(a.gallery_id);
+        let answer = json!({ "chatId": a.chat_id, "galleryId": gallery, "index": a.index });
         self.st()
             .pictures
             .push(("picture_pick".into(), answer.clone()));

@@ -100,8 +100,6 @@ pub struct ToolSpec {
     /// with `app_mcp_call`, so a chat pays for the few tools it uses all the time and for nothing
     /// else.
     pub core: bool,
-    /// In the chat's own tool list while Orchestrator is on for it, and on demand otherwise.
-    pub core_with_orchestrator: bool,
 }
 
 impl ToolSpec {
@@ -119,7 +117,6 @@ impl ToolSpec {
             self_locking: false,
             group: "",
             core: false,
-            core_with_orchestrator: false,
         }
     }
 
@@ -171,12 +168,6 @@ impl ToolSpec {
     /// List the tool in every chat's own tool list.
     pub fn core(mut self) -> Self {
         self.core = true;
-        self
-    }
-
-    /// List the tool in the chat's own tool list only while Orchestrator is on for it.
-    pub fn core_with_orchestrator(mut self) -> Self {
-        self.core_with_orchestrator = true;
         self
     }
 
@@ -237,9 +228,6 @@ pub struct CatalogueEntry {
     pub group: String,
     /// Listed in the chat's own tool list (see [`ToolSpec::core`]).
     pub core: bool,
-    /// Listed in the chat's own tool list while Orchestrator is on for it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub core_with_orchestrator: bool,
     /// Set on a tool that a merged tool took over: the old name still works, but it is neither
     /// listed nor searched, and a search for it names the merged tool and its action.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -269,23 +257,8 @@ impl From<&ToolSpec> for CatalogueEntry {
             mutating: s.mutating,
             group: s.group.to_owned(),
             core: s.core,
-            core_with_orchestrator: s.core_with_orchestrator,
             alias_of: None,
             actions: Vec::new(),
-        }
-    }
-}
-
-/// Make the tools that count as core only while Orchestrator is on core, in a launch's catalogue
-/// (`hostTools[]` as JSON). The catalogue is built before the launch knows whether Orchestrator
-/// is on, so the launch applies this once it does.
-pub fn promote_for_orchestrator(tools: &mut Value) {
-    let Some(list) = tools.as_array_mut() else {
-        return;
-    };
-    for t in list {
-        if t.get("coreWithOrchestrator").and_then(Value::as_bool) == Some(true) {
-            t["core"] = Value::Bool(true);
         }
     }
 }

@@ -16,11 +16,6 @@
   border-bottom: 1px solid var(--line);
 }
 
-/* Room for a title beside a waiting row's five controls. */
-.ui-dialog.wide.queue-dialog {
-  width: 760px;
-}
-
 /* One set of columns for a whole section, so its rows line up: the title takes the spare room,
    the others are as wide as their longest entry. */
 .queue-list {
@@ -43,6 +38,11 @@
   grid-template-areas:
     "open chips actions"
     "line chips actions";
+}
+
+/* The reason and its end are the point of the row: they wrap rather than being cut. */
+.queue-row.waiting-row .queue-line {
+  white-space: normal;
 }
 
 /* A build: title, what it works on, its state and the controls. */

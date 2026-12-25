@@ -2,10 +2,9 @@
 //!
 //! - **Off by default.** The `autocomplete` preference (`{enabled}`) turns it on; while off, a
 //!   request answers an empty completion and starts nothing.
-//! - **Local chats** are completed only by the model chosen for them under `backgroundModel`
-//!   (`local`), on the chat's own server. With none chosen, or when that server cannot be used, a
-//!   local chat's request answers an empty completion and starts nothing: its draft is never sent
-//!   to the Claude helper.
+//! - Claude's small model completes it; a loaded, idle local model does while Claude's limit is
+//!   reached, and always for a chat on a local model server, whose draft never goes to Claude
+//!   ([`crate::background`]). With neither, the answer is empty and nothing starts.
 //! - `autocomplete_suggest {chatId, requestId, draft}` answers `{completion, retryAfterMs?}`. The
 //!   draft is 4–8,000 characters after trimming; the request id is a UUID.
 //! - **Budget per chat**, persisted under `autocompleteBudget:<chat>` and updated in one
@@ -19,10 +18,12 @@
 //!
 //! The UI asks 350 ms after typing pauses (the 10-per-minute budget is the host's).
 
+use crate::background::{ask, Miss, Small};
 use crate::runtime::ChatRuntime;
 use crate::types::*;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 pub const MIN_GAP_MS: i64 = 2_500;
 pub const MAX_PER_MINUTE: usize = 10;
@@ -73,19 +74,13 @@ pub fn take_slot(
     Ok(Ok(()))
 }
 
-/// Whether this chat's draft may be completed, and whether the chat runs on a local model server
-/// (it keeps the server's id in `provider`): `None` when the chat is missing or put away.
-pub fn suggestable(
-    tx: &rusqlite::Transaction<'_>,
-    chat_id: &str,
-) -> rusqlite::Result<Option<bool>> {
-    use rusqlite::OptionalExtension;
+/// Whether this chat's draft may be completed: it is there and not put away.
+pub fn suggestable(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT provider IS NOT NULL AND provider != '' FROM chats WHERE id = ?1 AND archived = 0",
+        "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1 AND archived = 0)",
         [chat_id],
         |r| r.get(0),
     )
-    .optional()
 }
 
 /// The recent turns sent with the draft.
@@ -137,39 +132,20 @@ pub async fn suggest(
     let prep = rt
         .db()
         .write(|tx| {
-            let Some(local) = suggestable(tx, &a.chat_id)? else {
-                return Ok(Err(None));
-            };
-            if !enabled(tx) {
-                return Ok(Err(None));
-            }
-            // A local chat's draft goes only to the model chosen for local chats; with none
-            // chosen it goes nowhere.
-            if local && !crate::background::local_name_chosen(tx) {
+            if !suggestable(tx, &a.chat_id)? || !enabled(tx) {
                 return Ok(Err(None));
             }
             if let Err(wait) = take_slot(tx, &a.chat_id, now)? {
                 return Ok(Err(Some(wait)));
             }
-            Ok(Ok((context(tx, &a.chat_id)?, local)))
+            Ok(Ok(context(tx, &a.chat_id)?))
         })
         .map_err(crate::ops::sql)?;
-    let (ctx, local) = match prep {
+    let ctx = match prep {
         Ok(c) => c,
         Err(retry) => return Ok(empty(retry)),
     };
-    let mut job = json!({"draft": a.draft, "context": ctx});
-    if let Err(why) = crate::background::decorate_checked(&rt.sh, &a.chat_id, &mut job) {
-        if local {
-            // The chosen server cannot be used: say so, and do not hand the draft to Claude.
-            log::warn!("chat {}: autocomplete not run ({why})", a.chat_id);
-            return Ok(empty(Some(COOLDOWN.as_millis() as i64)));
-        }
-        log::warn!(
-            "chat {}: the background job stays on the default model ({why})",
-            a.chat_id
-        );
-    }
+    let job = json!({"draft": a.draft, "context": ctx});
     {
         let mut g = rt.sh.autocomplete.lock().unwrap();
         if g.cooldown_until.is_some_and(|t| t > Instant::now()) {
@@ -192,10 +168,14 @@ pub async fn suggest(
         }
     }
     let release = Release(&rt.sh.autocomplete);
-    let spawner = rt.sh.spawner.clone();
+    let (sh, chat) = (rt.sh.clone(), a.chat_id.clone());
     let out = tokio::time::timeout(
         DEADLINE,
-        tokio::task::spawn_blocking(move || spawner.run_autocomplete(&job)),
+        tokio::task::spawn_blocking(move || {
+            ask(&sh, &chat, Small::Draft, job, |j| {
+                sh.spawner.run_autocomplete(j)
+            })
+        }),
     )
     .await;
     drop(release);
@@ -205,6 +185,8 @@ pub async fn suggest(
             completion: c,
             retry_after_ms: None,
         }),
+        // Nothing was asked, so nothing is wrong: the other chats' requests go on.
+        Ok(Ok(Err(Miss::NoModel(_)))) => Ok(empty(Some(COOLDOWN.as_millis() as i64))),
         _ => {
             g.cooldown_until = Some(Instant::now() + COOLDOWN);
             Ok(empty(Some(COOLDOWN.as_millis() as i64)))
@@ -240,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn an_open_chat_is_suggestable_and_says_whether_it_is_local() {
+    fn an_open_chat_is_suggestable() {
         let (_d, db) = temp_db();
         db.write(|tx| {
             tx.execute(
@@ -259,31 +241,13 @@ mod tests {
             Ok::<(), rusqlite::Error>(())
         })
         .unwrap();
-        // A chat on a local server is suggestable too (the request then needs a model chosen for
-        // local chats); a put-away or missing chat is not.
         for (id, want) in [
-            ("claude", Some(false)),
-            ("local", Some(true)),
-            ("put_away", None),
-            ("missing", None),
+            ("claude", true),
+            ("local", true),
+            ("put_away", false),
+            ("missing", false),
         ] {
             assert_eq!(db.snapshot(|tx| suggestable(tx, id)).unwrap(), want, "{id}");
-        }
-        // Only a name under `local` counts as a model chosen for local chats.
-        for (pref, want) in [
-            (None, false),
-            (Some(json!({"claude": "haiku"})), false),
-            (Some(json!({"local": "qwen-helm-4k"})), true),
-        ] {
-            db.write(|tx| match &pref {
-                Some(v) => helm_core::prefs::set_raw(tx, crate::background::PREF_KEY, v),
-                None => Ok(()),
-            })
-            .unwrap();
-            let chosen = db
-                .snapshot(|tx| Ok::<_, rusqlite::Error>(crate::background::local_name_chosen(tx)))
-                .unwrap();
-            assert_eq!(chosen, want, "{pref:?}");
         }
     }
 

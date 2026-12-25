@@ -320,7 +320,7 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
             Hub::Down,
             "Pat",
             false,
-            "Nothing changed: agentSettingsAll is not what the card showed",
+            "Nothing changed: Repository tools without asking is not what the card showed",
             false,
             false,
         ),
@@ -357,7 +357,7 @@ fn staged_settings_apply_all_or_nothing_and_never_show_the_code() {
         assert!(lines
             .iter()
             .any(|l| l.contains(code_file.to_str().unwrap())));
-        assert!(lines.contains(&"agentSettingsAll: off → on".to_owned()));
+        assert!(lines.contains(&"Repository tools without asking: off → on".to_owned()));
         assert!(lines.contains(&format!(
             "Update folder: none → {}",
             folder.to_str().unwrap()
@@ -450,8 +450,8 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
         ("home", json!({}), "at least one change"),
         (
             "home",
-            json!({"theme": "dark"}),
-            "theme needs no approval: change it yourself with app_update_settings",
+            json!({"appearance": "dark"}),
+            "appearance needs no approval: change it yourself with app_update_settings",
         ),
         (
             "home",
@@ -511,7 +511,11 @@ fn staging_is_refused_when_it_would_be_wrong_or_change_nothing() {
                                   "person": "Pat", "machine": "Laptop"}}),
             "this PC itself",
         ),
-        ("home", pairing(&format!("{file}"), "Pat"), "absolute path"),
+        (
+            "home",
+            pairing(&format!("{file}\u{1b}"), "Pat"),
+            "absolute path",
+        ),
     ];
     for (chat, changes, part) in rows {
         let err = e.stage(chat, changes.clone()).unwrap_err();
@@ -552,13 +556,13 @@ fn any_approval_setting_is_staged_applied_and_left_for_the_users_undo() {
     assert_eq!(staged["state"], "pending");
     let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
     assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(lines.contains(&"newChatPermissionMode: default → acceptEdits".to_owned()));
-    assert!(lines.contains(&"agentSettingsAll: off → on".to_owned()));
+    assert!(lines.contains(&"Permissions in new chats: default → acceptEdits".to_owned()));
+    assert!(lines.contains(&"Repository tools without asking: off → on".to_owned()));
     assert_eq!(e.pref("newChatPermissionMode"), None);
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
     assert!(outcome.starts_with("Applied."), "{outcome}");
     assert!(
-        outcome.contains("newChatPermissionMode is now acceptEdits."),
+        outcome.contains("Permissions in new chats is now acceptEdits."),
         "{outcome}"
     );
     assert_eq!(e.pref("newChatPermissionMode"), Some(json!("acceptEdits")));
@@ -588,7 +592,9 @@ fn any_approval_setting_is_staged_applied_and_left_for_the_users_undo() {
     .unwrap();
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
     assert!(
-        outcome.starts_with("Nothing changed: agentSettingsAll is not what the card showed"),
+        outcome.starts_with(
+            "Nothing changed: Repository tools without asking is not what the card showed"
+        ),
         "{outcome}"
     );
 
@@ -627,6 +633,23 @@ fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
     };
     let long = "Ask me first. ".repeat(70);
     let huge = "x".repeat(9000);
+    // The card's question names the one setting it changes.
+    let staged = |keys: &[&str]| {
+        let settings: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|k| ((*k).to_owned(), json!({"from": 1, "to": 2, "value": 2})))
+            .collect();
+        title(&serde_json::from_value(json!({ "settings": settings })).unwrap())
+    };
+    assert_eq!(
+        staged(&["updateSource"]),
+        "Change \u{201c}Update folder\u{201d}?"
+    );
+    assert_eq!(staged(&["deleteProfile"]), "Remove a profile?");
+    assert_eq!(
+        staged(&["telegram", "updateSource"]),
+        "Change these settings?"
+    );
     // (the new policy, whether the row points to the full text, text the full text must hold)
     for (to, in_full, expect) in [
         ("Ask me first.", false, ""),
@@ -648,7 +671,7 @@ fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
         let rows: Vec<&str> = card.summary.lines().collect();
         assert_eq!(rows.len(), 2, "one title and one row: {rows:?}");
         assert!(
-            rows[1].starts_with("gatekeeper.policy: Old. \u{2192} "),
+            rows[1].starts_with("gatekeeper policy: Old. \u{2192} "),
             "{rows:?}"
         );
         assert!(
@@ -795,7 +818,7 @@ fn a_chat_asks_for_a_secret_by_opening_the_page_never_by_carrying_it() {
     let lines: Vec<String> = serde_json::from_value(staged["changes"].clone()).unwrap();
     assert_eq!(
         lines,
-        ["Open Settings > Local models so you can type a local model server's key yourself (no secret is staged)"]
+        ["Local models opens in Settings, for you to type a local model server's key."]
     );
     let before = e.sink.kinds().len();
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
@@ -850,7 +873,7 @@ fn each_person_changes_their_own_channel_policy_and_stages_the_same_switches() {
     let staged = e
         .stage("guest", json!({"telegram": {"approvals": true}}))
         .unwrap();
-    assert_eq!(staged["changes"][0], "telegram.approvals: off → on");
+    assert_eq!(staged["changes"][0], "Telegram approvals: off → on");
     let outcome = e.approve(staged["requestId"].as_str().unwrap());
     assert!(outcome.starts_with("Applied."), "{outcome}");
     assert!(e.telegram_policy("guest").approvals);

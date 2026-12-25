@@ -1,5 +1,5 @@
-//! Checked writes: a top-level comment, a single review comment, a reply, resolve or unresolve, and
-//! a review at the head the page showed. Each takes typed fields only, reads GitHub first, builds
+//! Checked writes: a top-level comment, a single review comment, a reply, resolve or unresolve, a
+//! review or a merge at the head the page showed, and the draft state. Each takes typed fields only, reads GitHub first, builds
 //! GitHub's input from that read, and sends its write once. A refusal before the write sends
 //! nothing; see `client` for how the write's own outcome is classed.
 //!
@@ -67,6 +67,25 @@ pub struct ReviewArgs {
     pub body: String,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MergeArgs {
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    pub head: String,
+    pub method: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftArgs {
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    pub draft: bool,
+}
+
 const MAX_LINE: u64 = 10_000_000;
 
 pub fn check_pr(owner: &str, repo: &str, number: u64) -> GhResult<()> {
@@ -103,7 +122,9 @@ fn check_node(id: &str) -> GhResult<()> {
 /// What a write needs to know about the pull request, read just before it.
 #[derive(Debug)]
 struct PrFacts {
+    id: String,
     open: bool,
+    draft: bool,
     head: String,
     pending: bool,
 }
@@ -134,7 +155,11 @@ fn read_pr(c: &Client, owner: &str, repo: &str, number: u64) -> GhResult<PrFacts
         return Err(not_sent(&a));
     }
     let pr = &a.data["repository"]["pullRequest"];
-    let (Some(state), Some(head)) = (pr["state"].as_str(), pr["headRefOid"].as_str()) else {
+    let (Some(id), Some(state), Some(head)) = (
+        pr["id"].as_str(),
+        pr["state"].as_str(),
+        pr["headRefOid"].as_str(),
+    ) else {
         return Err(GhError::new(
             Class::Refused,
             format!(
@@ -143,6 +168,8 @@ fn read_pr(c: &Client, owner: &str, repo: &str, number: u64) -> GhResult<PrFacts
         ));
     };
     Ok(PrFacts {
+        id: id.to_owned(),
+        draft: pr["isDraft"] == Value::Bool(true),
         open: state == "OPEN" && pr["merged"] != Value::Bool(true),
         head: head.to_owned(),
         pending: pr["pending"]["totalCount"].as_u64().unwrap_or(0) > 0,
@@ -153,6 +180,13 @@ fn review_pending() -> GhError {
     GhError::new(
         Class::ReviewPending,
         "You have a review in progress on GitHub. Finish or discard it there first; nothing was sent.",
+    )
+}
+
+fn closed() -> GhError {
+    GhError::new(
+        Class::Closed,
+        "The pull request is closed; nothing was sent.",
     )
 }
 
@@ -335,10 +369,7 @@ pub fn review(c: &Client, a: &ReviewArgs) -> GhResult<Answer> {
     check_body(&a.body, needs_text)?;
     let pr = read_pr(c, &a.owner, &a.repo, a.number)?;
     if !pr.open {
-        return Err(GhError::new(
-            Class::Closed,
-            "The pull request is closed; nothing was sent.",
-        ));
+        return Err(closed());
     }
     if pr.head != a.head {
         return Err(head_moved());
@@ -350,6 +381,65 @@ pub fn review(c: &Client, a: &ReviewArgs) -> GhResult<Answer> {
         format!("repos/{}/{}/pulls/{}/reviews", a.owner, a.repo, a.number),
         json!({"commit_id": a.head, "body": a.body, "event": a.event}),
     ))
+}
+
+// ---- merging, and the draft state ---------------------------------------------------------
+
+/// Merge at `head`, the commit the page showed. GitHub is given that commit too, so one pushed
+/// between the read and the merge refuses it.
+pub fn merge(c: &Client, a: &MergeArgs) -> GhResult<Answer> {
+    check_pr(&a.owner, &a.repo, a.number)?;
+    if !is_full_sha(&a.head) {
+        return Err(GhError::invalid("head must be a full commit sha."));
+    }
+    if !graphql::MERGE_METHODS.contains(&a.method.as_str()) {
+        return Err(GhError::invalid("method must be MERGE, SQUASH or REBASE."));
+    }
+    let pr = read_pr(c, &a.owner, &a.repo, a.number)?;
+    if !pr.open {
+        return Err(closed());
+    }
+    if pr.head != a.head {
+        return Err(head_moved());
+    }
+    if pr.draft {
+        return Err(GhError::new(
+            Class::Refused,
+            "It is still a draft: mark it ready for review first. Nothing was sent.",
+        ));
+    }
+    c.mutate(
+        &graphql_request(
+            "mergePullRequest",
+            json!({"pullRequestId": pr.id, "head": a.head, "method": a.method}),
+        )?,
+        "mergePullRequest",
+    )
+}
+
+/// Mark a draft ready for review, or an open pull request a draft. Already so: answered from the
+/// read, no write.
+pub fn draft(c: &Client, a: &DraftArgs) -> GhResult<Answer> {
+    check_pr(&a.owner, &a.repo, a.number)?;
+    let pr = read_pr(c, &a.owner, &a.repo, a.number)?;
+    if !pr.open {
+        return Err(closed());
+    }
+    if pr.draft == a.draft {
+        return Ok(Answer {
+            status: 200,
+            rate_limit: None,
+            next_page: None,
+            data: json!({"pullRequest": {"isDraft": pr.draft}}),
+            errors: None,
+        });
+    }
+    let id = if a.draft {
+        "convertPullRequestToDraft"
+    } else {
+        "markPullRequestReadyForReview"
+    };
+    c.mutate(&graphql_request(id, json!({"pullRequestId": pr.id}))?, id)
 }
 
 // ---- your own comments, and reactions -----------------------------------------------------

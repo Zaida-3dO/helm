@@ -17,9 +17,8 @@ use helm_core::db::Database;
 use helm_core::secrets::looks_like_secret;
 use helm_profiles::store as profiles;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The most chunks the hub takes in one put; a longer doc is sent as parts.
 pub const MAX_DOC_CHUNKS: usize = 200;
@@ -84,8 +83,6 @@ pub struct Env {
     pub sessions: PathBuf,
     /// The Claude desktop app's `claude-code-sessions` folder, when it can be found.
     pub desktop_sessions: Option<PathBuf>,
-    /// Chat folders' session ids by session file, keyed by the file's stamp.
-    pub(crate) native_cache: Mutex<HashMap<PathBuf, (String, Vec<String>)>>,
 }
 
 impl Env {
@@ -95,7 +92,6 @@ impl Env {
             claude_projects,
             sessions,
             desktop_sessions: None,
-            native_cache: Mutex::new(HashMap::new()),
         }
     }
 

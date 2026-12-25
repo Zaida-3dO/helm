@@ -63,6 +63,7 @@ use helm_chats::local::{LocalModels, LocalServer, LocalTurn, QueueInfo};
 use helm_chats::types::{ChatSource, LocalModelInfo, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_ipc::{AppEvent, EventSink};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -3132,29 +3133,84 @@ impl LocalModels for LocalService {
         srv::strata_queue(&self.http, &conn)
     }
 
+    fn answers(&self, server_id: &str) -> Option<bool> {
+        let st = self.settings();
+        let s = st.servers.iter().find(|s| s.id == server_id)?;
+        if self.locked() || self.hold_now().is_some() {
+            return None;
+        }
+        let conn = self.conn(s).ok()?;
+        srv::answers(&self.http, &conn, s.kind)
+    }
+
     fn unloaded(&self) -> bool {
         self.locked() || self.hold_now().is_some()
     }
 
-    fn source_pick(&self, source: ChatSource) -> Option<(String, Option<String>)> {
+    fn source_pick(&self, source: ChatSource, who: Who) -> Option<(String, Option<String>)> {
+        let st = self.settings();
+        self.pick(&st, st.source_models.get(source), who)
+    }
+
+    fn can_run(&self, model: &str) -> bool {
+        let one = settings::SourceEntry {
+            model: model.to_owned(),
+            effort: None,
+        };
+        self.pick(&self.settings(), &[one], Who::Person).is_some()
+    }
+
+    fn small_job_model(&self, may_load: bool) -> Option<(String, String)> {
+        if self.unloaded() {
+            return None;
+        }
         let st = self.settings();
         let seen = self.chat_models_seen(&st);
-        routine::resolve(
-            self.unloaded(),
-            st.source_models.get(source),
-            &st.servers,
-            &seen,
-            &|s| self.can_start(s),
-            &|targets| {
-                routine::read_holds(
-                    &self.http,
-                    targets
-                        .iter()
-                        .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
-                        .collect(),
-                )
-            },
-        )
+        let on: Vec<&Server> = st.servers.iter().filter(|s| s.enabled).collect();
+        let holds = routine::read_holds(
+            &self.http,
+            on.iter()
+                .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                .collect(),
+        );
+        let loaded = on.iter().find_map(|s| {
+            if !may_load && !self.busy_on(&s.id, "").is_empty() {
+                return None;
+            }
+            let model = routine::loaded(s.kind, holds.get(&s.id)?, seen.get(&s.id)?)?;
+            Some((s.id.clone(), model))
+        });
+        if loaded.is_some() || !may_load || self.picture_in_progress() {
+            return loaded;
+        }
+        // Nothing is loaded: the smallest one Helm starts itself that fits in what is free now.
+        let free = self
+            .gpu
+            .free_bytes()?
+            .saturating_sub(self.speech_reserve(&st));
+        let (_, server_id, model) = on
+            .iter()
+            .filter(|s| s.kind == LocalServerKind::Llamacpp && self.can_start(s))
+            .filter_map(|s| {
+                let need = llama::need_bytes(s, st.strata_need_gb);
+                Some((need, s.id.clone(), llama::expected_model(s)?))
+            })
+            .filter(|(need, _, _)| *need <= free)
+            .min_by_key(|(need, _, _)| *need)?;
+        let turn = LocalTurn {
+            chat_id: String::new(),
+            server_id: server_id.clone(),
+            model,
+            launched: None,
+            in_use: Vec::new(),
+        };
+        match self.prepare(&turn, &|_| {}) {
+            Ok(model) => Some((server_id, model)),
+            Err(e) => {
+                log::info!("no local model could be loaded for a small job: {e}");
+                None
+            }
+        }
     }
 
     fn source_list(&self, source: ChatSource) -> Vec<String> {
@@ -3221,6 +3277,34 @@ impl LocalModels for LocalService {
 }
 
 impl LocalService {
+    /// The entry of a model list a new chat opens on now (see [`routine::resolve`]).
+    fn pick(
+        &self,
+        st: &LocalSettings,
+        list: &[settings::SourceEntry],
+        who: Who,
+    ) -> Option<(String, Option<String>)> {
+        let now = helm_core::now_ms();
+        let plan = helm_core::plan_limits::read(&self.db, now);
+        routine::resolve(
+            self.unloaded(),
+            list,
+            &st.servers,
+            &self.chat_models_seen(st),
+            &|s| self.can_start(s),
+            &|model| plan.may_start(who, Some(model), now).is_none(),
+            &|targets| {
+                routine::read_holds(
+                    &self.http,
+                    targets
+                        .iter()
+                        .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                        .collect(),
+                )
+            },
+        )
+    }
+
     /// Unload every idle local text model on the graphics card before a picture with
     /// `image_model`, through the same path a model switch uses to make room, and say what
     /// happened in one sentence per model, naming the image model and saying plainly when

@@ -9,7 +9,7 @@ does; this file is what an agent working on the code needs.
 
 | Path | What |
 |---|---|
-| `host/` | Rust workspace crates under `host/crates/` (`core`, `ipc`, `platform`, `chats`, `workers`, `hosttools`, `consent`, `mcp`, `usage`, `workflow`, `schedules`, `relay` and more) and the Tauri app under `host/app/`. How to add ops, tables, services and preferences: `host/README.md` |
+| `host/` | Rust workspace crates under `host/crates/` (`core`, `ipc`, `platform`, `chats`, `workers`, `hosttools`, `consent`, `mcp`, `usage`, `schedules`, `relay` and more) and the Tauri app under `host/app/`. How to add ops, tables, services and preferences: `host/README.md` |
 | `ui/` | React + TypeScript renderer (Vite), loaded by Tauri 2. Stable e2e hooks: `ui/TESTIDS.md` |
 | `worker/` | Node chat worker: one process per active root chat, the Claude Code driver, guard hooks. Line shapes and observed CLI behaviour: `worker/PROTOCOL-NOTES.md` |
 | `helpers/` | Short-lived Node helpers the host starts per job (titles, autocomplete, usage) |
@@ -29,8 +29,8 @@ and `host/crates/usage/NOTES.md` (what the plan-usage meter reads).
   every Bash call that uses it.
 - Node 22.19+ (CI uses 24) and npm. **No pnpm**: use npm workspaces.
 - The Visual Studio 2022 C++ build tools and WebView2 are the Tauri 2 prerequisites.
-- Keep paths short (MAX_PATH). Put worktrees beside the checkout with short names
-  (`../helm-wt-<name>`).
+- Keep paths short (MAX_PATH). Git worktrees go in one place, `<root>\helm\<name>`, with a short
+  name: the root is `C:\w` unless Settings names another folder, and every chat is told it.
 - Run test builds with `HELM_PROFILE_DIR` set to a scratch folder, so an installed Helm's profile
   in `%LOCALAPPDATA%\Helm` is never touched.
 

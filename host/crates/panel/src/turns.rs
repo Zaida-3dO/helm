@@ -10,6 +10,7 @@
 //! `.git` entry (which also finds worktrees and nested repositories), cached per request.
 
 use crate::netchange::{self, Event, Net};
+use helm_chats::session_log::FILE_TOOLS;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde::Serialize;
 use serde_json::Value;
@@ -253,7 +254,7 @@ fn gather_turn(
             )?;
             continue;
         }
-        if !matches!(tool, "Edit" | "MultiEdit" | "Write") || r.status != "complete" {
+        if !FILE_TOOLS.contains(&tool) || r.status != "complete" {
             continue;
         }
         if count >= MAX_EVENTS_PER_TURN || *budget == 0 {

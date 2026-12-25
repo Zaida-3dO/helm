@@ -18,7 +18,7 @@ use helm_devices::serve::{ChatPort, ChatState, PortResult, SentFile};
 use helm_devices::wire::{
     AnswerArgs, ArchiveArgs, ConsentDecideArgs, CreateArgs, DeviceInfo, DevicePerson, FastModeArgs,
     ForkArgs, Frame, Hello, MoveProfileArgs, MuteArgs, OrganizeArgs, RemoteChat, RenameArgs,
-    RollOverArgs, SetModelArgs, ShareArgs, SidebarStateArgs,
+    RollOverArgs, RolloverSizeArgs, SetModelArgs, ShareArgs, SidebarStateArgs,
 };
 use helm_devices::{EventTap, Service};
 use serde_json::Value;
@@ -261,6 +261,9 @@ impl ChatPort for ChannelPort {
     fn set_fast_mode(&self, a: FastModeArgs) -> BoxFut<'_, PortResult<()>> {
         self.port.set_fast_mode(a)
     }
+    fn set_rollover(&self, a: RolloverSizeArgs) -> BoxFut<'_, PortResult<()>> {
+        self.port.set_rollover(a)
+    }
 
     fn set_sidebar_state(&self, a: SidebarStateArgs) -> BoxFut<'_, PortResult<()>> {
         self.port.set_sidebar_state(a)
@@ -285,6 +288,9 @@ impl ChatPort for ChannelPort {
     }
     fn cost(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.port.cost(chat_id)
+    }
+    fn context(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        self.port.context(chat_id)
     }
     fn export_markdown(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
         self.port.export_markdown(chat_id)

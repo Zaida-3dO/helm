@@ -74,10 +74,10 @@ async function sendMessage(text: string): Promise<void> {
   await page().locator(tid("send")).dispatchEvent("click");
 }
 
-/** Counts the compact schedule cards in the open chat (a prompt never shows as a full bubble). */
+/** Counts the messages a schedule sent in the open chat. */
 const scheduledCards = () =>
   page().evaluate(
-    () => [...document.querySelectorAll('[data-testid="note-card"][data-kind="schedule"]')].length,
+    () => [...document.querySelectorAll('[data-testid="sender-line"][data-from="schedule"]')].length,
   );
 
 let chatA = "";
@@ -235,12 +235,12 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
     // The turn ends (about 40 s in): one run, for the slot that was waiting.
     const runs = await until("the waiting run", async () => {
       const r = await runsOf(waiting!.id);
-      // Claimed first (dispatching), then recorded as sent.
-      return r.length > 0 && r[0]!.status !== "dispatching" ? r : undefined;
+      // Claimed, sent, and then followed until the chat has finished with it.
+      return r.length > 0 && !["dispatching", "started"].includes(r[0]!.status) ? r : undefined;
     }, 45_000);
     assert.equal(runs.length, 1);
     assert.equal(runs[0]!.scheduledAt, startAt);
-    assert.equal(runs[0]!.status, "started");
+    assert.equal(runs[0]!.status, "done");
     const now = (await list()).schedules.find((s) => s.id === waiting!.id)!;
     assert.ok(now.nextRunAt! > Date.now(), "the schedule moved on past now");
     await openChat(page(), chatB);
@@ -271,11 +271,11 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
     app = await launchApp(profile, { env });
     const runs = await until("the catch-up run", async () => {
       const r = await runsOf(checkIn!.id).catch(() => []);
-      return r.length > 0 && r[0]!.status !== "dispatching" ? r : undefined;
+      return r.length > 0 && !["dispatching", "started"].includes(r[0]!.status) ? r : undefined;
     }, 60_000);
     assert.equal(runs.length, 1, "six missed slots are one run");
     assert.equal(runs[0]!.scheduledAt, wound);
-    assert.equal(runs[0]!.status, "started");
+    assert.equal(runs[0]!.status, "done");
     const moved = (await list()).schedules.find((s) => s.id === checkIn!.id)!;
     assert.ok(moved.nextRunAt! > Date.now() && moved.nextRunAt! <= Date.now() + 30 * 60_000, "the next run is the first slot after now");
 
@@ -290,8 +290,8 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
       assert.equal(await scheduledCards(), 1);
       assert.equal((await runsOf(checkIn!.id)).length, 1);
     });
-    // The card's collapsed head names the schedule by its title.
-    assert.match((await page().textContent(tid("note-card", '[data-kind="schedule"]'))) ?? "", /30-minute check-in/);
+    // The line above the message names the schedule by its title.
+    assert.match((await page().textContent(tid("sender-line", '[data-from="schedule"]'))) ?? "", /30-minute check-in/);
     assert.deepEqual(await app.cspViolations(), []);
 
     // What was stored is a schedule-origin submission under the slot's own id, never the user's.

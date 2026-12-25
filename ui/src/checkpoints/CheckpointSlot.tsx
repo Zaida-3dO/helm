@@ -27,5 +27,5 @@ export function CheckpointSlot() {
     [],
   );
   if (!target) return null;
-  return <CheckpointDialog api={shell.api} chatId={target.chatId} row={target.row} onOpen={(id) => shell.select(id)} onClose={() => setTarget(null)} />;
+  return <CheckpointDialog api={shell.api} chatId={target.chatId} row={target.row} onOpen={(id) => shell.chooseChat(id)} onClose={() => setTarget(null)} />;
 }

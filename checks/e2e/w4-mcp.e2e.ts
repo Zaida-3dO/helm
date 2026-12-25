@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, launchApp, scratchDir, shot, tid, type App } from "./harness.ts";
+import { api, dispose, launchApp, openSettings, scratchDir, shot, tid, type App } from "./harness.ts";
 
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
 const profile = scratchDir("helm-e2e-profile-");
@@ -20,10 +20,7 @@ let app: App | undefined;
 const page = () => app!.page;
 
 async function openMcpPane(): Promise<void> {
-  await page().keyboard.press("Control+Comma");
-  // The tab bar is two rows: MCP lives under Tools & integrations.
-  await page().click('.settings-group-tab[data-group="Tools & integrations"]');
-  await page().getByRole("tab", { name: "MCP" }).or(page().getByRole("button", { name: "MCP", exact: true })).first().click();
+  await openSettings(page(), "mcp");
   await page().waitForSelector(tid("mcp-pane"), { timeout: 20_000 });
 }
 

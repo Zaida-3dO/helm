@@ -14,9 +14,11 @@ test('the restart dialog lists at most four busy chats, cuts long titles and say
     [['a', 'b', 'c', 'd', 'e'], 7, ['a', 'b', 'c', 'd', 'and 3 more']],
   ];
   for (const [busy, busyTotal, want] of rows) assert.deepEqual(busyLines({ busy, busyTotal }), want);
-  assert.ok(restartBody({ version: '0.3.1', busyTotal: 0 }).includes('0.3.1'));
-  assert.ok(!restartBody({ version: '0.3.1', busyTotal: 0 }).includes('stopped'));
-  assert.ok(restartBody({ version: '0.3.1', busyTotal: 2 }).includes('stopped'));
+  assert.ok(restartBody({ version: '0.3.1', busyTotal: 0, takesLonger: false }).includes('0.3.1'));
+  assert.ok(!restartBody({ version: '0.3.1', busyTotal: 0, takesLonger: false }).includes('stopped'));
+  assert.ok(restartBody({ version: '0.3.1', busyTotal: 2, takesLonger: false }).includes('stopped'));
+  assert.ok(!restartBody({ version: '0.3.1', busyTotal: 0, takesLonger: false }).includes('longer'));
+  assert.ok(restartBody({ version: '0.3.1', busyTotal: 0, takesLonger: true }).includes('a minute longer'));
   assert.equal(installProblem('restarting'), null);
   for (const o of ['save_failed', 'busy', 'cancelled'] as const) assert.ok(installProblem(o));
 });

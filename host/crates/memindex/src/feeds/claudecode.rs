@@ -3,17 +3,15 @@
 //! claim some project folders (its `include` patterns, matched on the folder's name) for another
 //! profile on this PC, so that person's sessions are filed under them; the first source leaves
 //! those folders to it. A session Helm ran itself is already indexed as a Helm chat, so it is left
-//! out: its id is in the chat's binding file or in a usage line of the chat's session log.
+//! out: its id is in the chat's binding file or on one of the chat's turns.
 
 use super::{file_stamp, glob_match, Audience, Built, Entry, Env, Feed, Listing};
 use crate::model::{Kind, Source};
 use crate::sources::claude_code::build_titled_session_doc;
 use crate::store;
 use helm_chats::session_log::ClaudeBinding;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// A record bigger than this is not read.
@@ -52,65 +50,43 @@ impl ClaudeCodeFeed {
 
     /// The folder patterns the other Claude Code sources claim, whether or not they are switched
     /// on: a person's sessions never fall back to the first source when theirs is paused.
-    fn claimed_elsewhere(&self) -> Vec<String> {
-        let all = self.env.db.snapshot(store::sources).unwrap_or_default();
-        all.into_iter()
+    fn claimed_elsewhere(&self) -> Result<Vec<String>, String> {
+        let all = self.env.db.snapshot(store::sources).map_err(unread)?;
+        Ok(all
+            .into_iter()
             .filter(|s| s.kind == Kind::ClaudeCode && s.id != self.src.id)
             .flat_map(|s| s.include)
-            .collect()
+            .collect())
     }
-}
-
-/// The native session ids named in one session log's usage lines.
-fn log_sessions(path: &Path) -> Vec<String> {
-    let Ok(f) = std::fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for line in BufReader::new(f).lines().map_while(Result::ok) {
-        if !line.contains("\"nativeSession\"") {
-            continue;
-        }
-        if let Some(id) = serde_json::from_str::<Value>(&line)
-            .ok()
-            .and_then(|v| v.get("nativeSession")?.as_str().map(str::to_owned))
-        {
-            out.push(id);
-        }
-    }
-    out
 }
 
 /// Every Claude Code session id a Helm chat has used.
-pub fn helm_sessions(env: &Env) -> HashSet<String> {
-    let mut ids = HashSet::new();
+pub fn helm_sessions(env: &Env) -> Result<HashSet<String>, String> {
+    // The sessions chats ran turns in, and the ones that are bound but have not finished a turn.
+    let mut ids: HashSet<String> = env
+        .db
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT DISTINCT native_session FROM chat_turn_usage WHERE native_session IS NOT NULL",
+            )?;
+            let ids = st.query_map([], |r| r.get(0))?;
+            ids.collect::<rusqlite::Result<_>>()
+        })
+        .map_err(unread)?;
     let Ok(rd) = std::fs::read_dir(&env.sessions) else {
-        return ids;
+        return Ok(ids);
     };
-    let mut cache = env.native_cache.lock().unwrap_or_else(|p| p.into_inner());
-    for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if let Some(chat) = name.strip_suffix(".claude.json") {
-            if let Some(id) =
-                ClaudeBinding::load(&env.sessions, chat).and_then(|b| b.native_session_id)
-            {
-                ids.insert(id);
-            }
-        } else if name.ends_with(".jsonl") {
-            let Ok(meta) = e.metadata() else { continue };
-            let stamp = file_stamp(&meta);
-            let path = e.path();
-            match cache.get(&path) {
-                Some((s, found)) if *s == stamp => ids.extend(found.iter().cloned()),
-                _ => {
-                    let found = log_sessions(&path);
-                    ids.extend(found.iter().cloned());
-                    cache.insert(path, (stamp, found));
-                }
-            }
-        }
-    }
-    ids
+    ids.extend(rd.flatten().filter_map(|e| {
+        let name = e.file_name().into_string().ok()?;
+        ClaudeBinding::load(&env.sessions, name.strip_suffix(".claude.json")?)?.native_session_id
+    }));
+    Ok(ids)
+}
+
+/// Without knowing whose sessions are whose there is no listing: taking them all for this source's
+/// would index Helm's own chats twice.
+fn unread(e: rusqlite::Error) -> String {
+    format!("Helm's own chats: {e}")
 }
 
 impl Feed for ClaudeCodeFeed {
@@ -122,8 +98,8 @@ impl Feed for ClaudeCodeFeed {
                 note: Some("Claude Code's records were not found on this PC.".into()),
             });
         };
-        let own = helm_sessions(&self.env);
-        let claimed = self.claimed_elsewhere();
+        let own = helm_sessions(&self.env)?;
+        let claimed = self.claimed_elsewhere()?;
         let titles = self
             .env
             .desktop_sessions

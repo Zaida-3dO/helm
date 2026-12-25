@@ -5,7 +5,7 @@
 //! | `page_open` | heavy | `{path, chatId?}` → the session (`session`, `channel`, `url`, `path`, `key`, `title`, `network`, `scripts`, `revision`, `size`) plus `state`, `stateRevision` and `pins`; `network` is the host's own decision — on when the page is pinned for the chat's profile, off otherwise |
 //! | `page_reload` | heavy | `{session}` → the session again, re-read |
 //! | `page_close` | blocking | `{session}` → `{closed}` |
-//! | `page_status` | blocking | `{session}` → `{revision, changed, missing, error?}`: the file watch, polled by the open frame |
+//! | `page_status` | blocking | `{session}` → `{revision, changed, missing, error?, pins}`: the file watch, polled by the open frame, with the page's pins as they are now |
 //! | `page_state_save` | blocking | `{session, state, revision}` → `{revision}`; a stale revision is a `conflict` |
 //! | `page_state_reset` | blocking | `{session}` → `{revision: 0}` |
 //! | `page_pin` | blocking | `{path, title?, chatId?, profileId?}` → `{page, created}` |
@@ -171,11 +171,18 @@ fn page_status(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: SessionArgs = parse(args)?;
     let server = ctx.services.need::<PageServer>()?;
     let s = server.status(&a.session).map_err(page_error)?;
+    let key = server.key_of(&a.session).unwrap_or_default();
+    let pins = ctx
+        .services
+        .need::<Database>()?
+        .snapshot(|tx| store::pins_for_key(tx, &key))
+        .map_err(internal)?;
     Ok(json!({
         "revision": s.revision,
         "changed": s.changed,
         "missing": s.missing,
         "error": s.error,
+        "pins": pins,
     }))
 }
 
@@ -509,6 +516,10 @@ mod tests {
         std::fs::write(files.path().join("notes.txt"), "no").unwrap();
         let mut reg = MigrationRegistry::new();
         reg.initializer("pages", store::init);
+        // The roll-over column belongs to the chats crate; a pin's reads follow it.
+        reg.initializer("stacks", |tx| {
+            tx.execute_batch("ALTER TABLE chats ADD COLUMN stack_id TEXT;")
+        });
         let dbdir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::open(&dbdir.path().join("t.sqlite3"), &reg).unwrap());
         let folder = files.path().to_string_lossy().into_owned();
@@ -662,6 +673,11 @@ mod tests {
         let pinned_open = page_open(&ctx, json!({"path": abs, "chatId": "c1"})).unwrap();
         assert_eq!(pinned_open["pins"][0]["id"], json!(id));
         assert_eq!(pinned_open["network"], true);
+        // The watch of an already open view hears about the pin too.
+        assert_eq!(
+            page_status(&ctx, json!({"session": session})).unwrap()["pins"],
+            pinned_open["pins"]
+        );
         assert_eq!(
             page_open(&ctx, json!({"path": abs})).unwrap()["network"],
             true

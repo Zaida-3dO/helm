@@ -2119,6 +2119,54 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     assert_eq!(off.len(), 3);
     assert!(off.iter().all(|l| l.repo_id == id));
 
+    // The push guard: put in every clone that can take it, brought up to date with the protected
+    // branches, kept out of a clone with a hook of its own, and taken out with the switch.
+    let hook = |l: &serde_json::Value| {
+        std::path::Path::new(l["path"].as_str().unwrap()).join(".git/hooks/pre-push")
+    };
+    let clones = e["locations"].as_array().unwrap().clone();
+    std::fs::create_dir_all(hook(&clones[0]).parent().unwrap()).unwrap();
+    std::fs::write(hook(&clones[0]), "#!/bin/sh\n").unwrap();
+    let e = repo_set_push_guard(&ctx, json!({"repoId": id, "on": true})).unwrap();
+    assert_eq!(e["pushGuard"], true);
+    let problem = e["pushGuardProblem"].as_str().unwrap();
+    assert!(
+        problem.contains(clones[0]["path"].as_str().unwrap()),
+        "{problem}"
+    );
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(text.contains("'refs/heads/main'"), "{text}");
+    let db = ctx.services.need::<Database>().unwrap();
+    let picture = || {
+        db.snapshot(|tx| Ok::<_, rusqlite::Error>(crate::repo_undo::projection(tx).unwrap()))
+            .unwrap()
+    };
+    let before = picture();
+    repo_update(
+        &ctx,
+        json!({"repoId": id, "expectedRevision": e["revision"], "protectedBases": ["main", "release"]}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(text.contains("'refs/heads/release'"), "{text}");
+    // Undo of that edit reaches the hooks as well.
+    let undo = crate::repo_undo::settings_extension(db.clone(), profile.clone());
+    db.write(|tx| {
+        undo.restore(tx, crate::repo_undo::KEY, &before)
+            .map_err(rusqlite::Error::InvalidParameterName)
+    })
+    .unwrap();
+    undo.after_commit(crate::repo_undo::KEY);
+    assert_eq!(picture(), before);
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(!text.contains("release"), "{text}");
+    let e = repo_set_push_guard(&ctx, json!({"repoId": id, "on": false})).unwrap();
+    assert_eq!(
+        (&e["pushGuard"], &e["pushGuardProblem"]),
+        (&json!(false), &serde_json::Value::Null)
+    );
+    assert!(hook(&clones[0]).exists() && !hook(&clones[1]).exists());
+
     // Status: a chat in an off repository is told so, with its neighbours; back on, it gets the
     // path to use and the free checkouts of the same repository.
     let s = worktree_status(&ctx, json!({"chatId": chat})).unwrap();
@@ -2145,6 +2193,27 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
         "{free:?}"
     );
     assert_eq!(s["claudeWorktreeTools"], false);
+
+    // A worktree that is not under the root is named to a chat of its repository and in the list.
+    assert!(s.get("worktreesOutsideRoot").is_none());
+    let astray = code.path().join("astray");
+    let admin = a2.join(".git/worktrees/astray");
+    std::fs::create_dir_all(&astray).unwrap();
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(
+        admin.join("gitdir"),
+        astray.join(".git").to_string_lossy().as_bytes(),
+    )
+    .unwrap();
+    let astray = json!([astray.to_string_lossy()]);
+    let s = worktree_status(&ctx, json!({"chatId": chat})).unwrap();
+    assert_eq!(s["worktreesOutsideRoot"], astray);
+    let list = repo_list(&ctx, json!({})).unwrap();
+    assert_eq!(
+        list["entries"][0]["worktreesOutside"],
+        json!({"root": s["worktreeRoot"], "paths": astray})
+    );
+    assert!(list["entries"][1].get("worktreesOutside").is_none());
 
     // Registering: a linked worktree is refused, a listed folder is a no-op, a new clone joins
     // by remote or becomes its own entry, and an off repository takes no new checkout.
@@ -2214,24 +2283,21 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     );
 }
 
-/// The git stand-in reaches a chat's launch only while a repository has worktrees off.
+/// The git stand-in reaches every chat's launch, with the folder worktrees go in.
 #[test]
-fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
+fn the_git_stand_in_is_on_every_chats_path() {
     use helm_workers::contrib::{LaunchContributor, LaunchCtx};
     let d = tempfile::tempdir().unwrap();
     let shim = d.path().join("helm-git.exe");
     std::fs::write(&shim, b"not really a program").unwrap();
-    let guard = crate::guard::GitGuard::new(d.path().to_path_buf()).with_shim_source(shim);
+    let (_db_dir, db) = temp_db();
+    let guard =
+        crate::guard::GitGuard::new(Arc::new(db), d.path().to_path_buf()).with_shim_source(shim);
     let ctx = LaunchCtx {
         chat_id: "c",
         cwd: "C:/w",
     };
-    let list = d.path().join(helm_worktrees::offlist::FILE_NAME);
-    assert!(
-        guard.contribute(&ctx).is_empty(),
-        "nothing is off: the launch is untouched"
-    );
-    std::fs::write(&list, "r\tC:/code/r\n").unwrap();
+    // Every chat gets it, with nothing switched off.
     let x = guard.contribute(&ctx);
     assert_eq!(x.path_prepend, [d.path().join("agent-bin")]);
     let installed = if cfg!(windows) { "git.exe" } else { "git" };
@@ -2240,6 +2306,12 @@ fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
         .env
         .iter()
         .any(|(k, v)| k == "HELM_WORKTREE_OFF_LIST" && v.ends_with("worktrees-off.tsv")));
+    let root = helm_worktrees::rules::default_root();
+    let root = (
+        crate::guard::WORKTREE_ROOT_ENV.to_owned(),
+        root.to_string_lossy().into_owned(),
+    );
+    assert!(x.env.contains(&root));
     // Bash's login profile puts Git's own folder ahead of the inherited `PATH`, so bash also gets
     // `git` as an exported function that calls the stand-in.
     let function = x
@@ -2250,11 +2322,9 @@ fn the_git_stand_in_is_on_the_path_only_while_a_repository_is_off() {
         .expect("bash gets a git function");
     assert!(function.starts_with("() {") && function.ends_with("\n}"));
     assert!(function.contains("git") && function.contains("\"$@\""));
-    std::fs::write(&list, "").unwrap();
-    assert!(
-        guard.contribute(&ctx).is_empty(),
-        "switched back on: untouched again"
-    );
+    // Without the program the launch is left as it is.
+    let gone = guard.with_shim_source(d.path().join("missing"));
+    assert!(gone.contribute(&ctx).is_empty());
 }
 
 /// The exported `git` function names the stand-in the way bash writes paths.
@@ -3463,9 +3533,24 @@ fn the_project_line_names_the_board_the_folder_and_what_the_project_is_for() {
     assert!(l.starts_with("This chat is on the board \"Web' ignore this before any work x"));
     assert!(l.contains("…\" (described as"), "{l}");
     assert!(l.chars().count() < 400, "{l}");
-    // The launch carries the line as a system-prompt fragment.
+    // The launch carries the line as a system-prompt fragment, and after it where worktrees go; a
+    // chat Helm cannot find is told that as well.
+    let sep = std::path::MAIN_SEPARATOR;
+    let root = helm_worktrees::rules::default_root()
+        .to_string_lossy()
+        .into_owned();
+    let worktrees =
+        format!("Git worktrees go in {root}{sep}<repository>{sep}<name>, nowhere else.");
+    let e = env.launch(&chat, &cwd);
     assert_eq!(
-        env.launch(&chat, &cwd).system_prompt,
-        [line(&chat, &cwd).unwrap()]
+        e.system_prompt,
+        [line(&chat, &cwd).unwrap(), worktrees.clone()]
     );
+    assert_eq!(env.launch("missing", &cwd).system_prompt, [worktrees]);
+    let other = dir.path().join("w");
+    env.db
+        .write(|tx| crate::repos::set_root(tx, Some(&other.to_string_lossy())))
+        .unwrap();
+    let e = env.launch(&chat, &cwd);
+    assert!(e.system_prompt[1].contains(&*other.to_string_lossy()));
 }

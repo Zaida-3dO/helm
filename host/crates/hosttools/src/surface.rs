@@ -33,9 +33,6 @@ pub const CORE: &[&str] = &[
     "app_web_search",
 ];
 
-/// Tools in the chat's own list only while Orchestrator is on for it.
-pub const CORE_WITH_ORCHESTRATOR: &[&str] = &["app_workflow", "app_workflow_report"];
-
 /// Group -> tools. A merged tool is listed under its own group too.
 const GROUPS: &[(&str, &[&str])] = &[
     (
@@ -75,6 +72,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_attention",
             "app_flag_attention",
             "app_list_attention",
+            "app_list_failures",
             "app_update_attention",
         ],
     ),
@@ -193,19 +191,8 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("updates", &["app_update"]),
     (
-        "workflow",
-        &[
-            "app_workflow",
-            "app_workflow_report",
-            "app_orchestrator_on",
-            "app_gather_mode",
-            "app_request_allow",
-            "app_workflow_gate",
-            "app_workflow_consent",
-            "app_workflow_take_over",
-            "app_workflow_turn_end",
-            "app_consent_check",
-        ],
+        "approvals",
+        &["app_gather_mode", "app_request_allow", "app_consent_check"],
     ),
     (
         "telegram",
@@ -246,7 +233,7 @@ pub const FACADES: &[FacadeSpec] = &[
         name: "app_chat",
         group: "chats",
         description: "Change a chat: fork it into a new idle chat (fork), archive or restore it (archive), or rename, pin, move, nest, mute or change the model or effort of one (update). Act only when the user explicitly asked.",
-        guidelines: "fork: chatId, optional messageId (copy up to it) and title; the copy is idle on the same board and folder.\narchive: chatId, archived (true or false). Archiving this chat itself is held: your turn ends after every other call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked. If one failed or had not finished, it stays open and a notice names the call, so you can fix it and archive again.\nupdate: chatId plus any of title, pinned, muted, model, effort, projectId (a board's id), parentChatId, reason. Say why in one sentence (reason). model can be a Claude model, local/<server>/<model>, or image/<modelId> (a picture chat: each of its messages is made into a picture).\nConfirm an ambiguous chat with app_list_chats first, and report what changed.",
+        guidelines: "fork: chatId, optional messageId (copy up to it) and title; the copy is idle on the same board and folder.\narchive: chatId; archived false restores. Archiving this chat itself is held: your turn ends after every other call of the same step has returned, and the chat is archived once the turn is over, if all of those calls worked and every message, new chat or board write of the turn went through. Otherwise it stays open and a notice names the call, so you can fix it and archive again.\nupdate: chatId plus any of title, pinned, muted, model, effort, projectId (a board's id), parentChatId, rolloverTokens (the context size this chat rolls over at; for work that is large by nature, rarely to lower), reason. Say why in one sentence (reason). model can be a Claude model, local/<server>/<model>, or image/<modelId> (a picture chat: each of its messages is made into a picture).\nConfirm an ambiguous chat with app_list_chats first, and report what changed.",
         core: false,
         actions: &[
             ("fork", "app_fork_chat"),
@@ -258,12 +245,13 @@ pub const FACADES: &[FacadeSpec] = &[
     FacadeSpec {
         name: "app_attention",
         group: "attention",
-        description: "The user's inbox of chats needing attention: flag this chat with one question you cannot go on without (flag), list the chats that need attention (list), or mark one addressed (address) or snooze it (snooze).",
-        guidelines: "flag: question and reason (why it blocks you), optional priority. One flag per chat; filing again replaces it. It clears when the user writes in the chat. At most 6 an hour. Use it only when you cannot go on without the user, never for progress; then end your turn.\nlist: no arguments.\naddress: chatId; marks the chat's attention addressed. snooze: chatId and minutes (1-10080). Only when the user asked.",
+        description: "The user's inbox of chats needing attention: flag this chat with one question you cannot go on without (flag), list the chats that need attention (list), or mark one addressed (address), snooze it (snooze), or list recent failures (failures).",
+        guidelines: "flag: question and reason (why it blocks you), optional priority. One flag per chat; filing again replaces it. It clears when the user writes in the chat. At most 6 an hour. Use it only when you cannot go on without the user, never for progress; then end your turn.\nlist: no arguments.\nfailures: no arguments; the latest turns and starts that failed in any chat, why, how often each was tried again and on which models, and how it ended (retrying, recovered, left to the user, known). Read it when a chat or a job stopped, or to find a fault that keeps coming back.\naddress: chatId; marks the chat's attention addressed. snooze: chatId and minutes (1-10080). Only when the user asked.",
         core: false,
         actions: &[
             ("flag", "app_flag_attention"),
             ("list", "app_list_attention"),
+            ("failures", "app_list_failures"),
             ("address", "app_update_attention"),
             ("snooze", "app_update_attention"),
         ],
@@ -292,8 +280,8 @@ pub const FACADES: &[FacadeSpec] = &[
     FacadeSpec {
         name: "app_schedule",
         group: "schedules",
-        description: "Schedules that send a saved message into a chat (or a fresh chat in a project), or show a reminder, once, every so often or on chosen weekdays: create, update (change, pause or resume), end, cancel or list. A schedule can finish by itself. Only while Helm is open.",
-        guidelines: "create: title, message, timing ({kind: once|interval|weekly|monthly, ...}; every N days at a fixed time is an interval of N * 86400 seconds with startAt the first run); optional chatId (defaults to this chat), projectId, destination, kind.\nupdate: scheduleId plus anything to change; paused true or false pauses or resumes.\ncancel: scheduleId; for good.\nA schedule can end itself: create or update with endAt (a time), maxRuns (runs that started), endWords (a condition in words each run judges at the end of its turn) or endScript (a program that exits 0 when done; it is staged, and the answer names the app_stage_settings call). When a run tells you to, call end with scheduleId and a short reason. The user sees a notice with Undo.\nlist: includeInactive to include finished ones.\nAct only when the user explicitly asked for a schedule, and report what changed.",
+        description: "Schedules that send a saved message into a chat (or a fresh chat in a project), show a reminder, or run a program that decides whether to, once, every so often, or on chosen weekdays or days of the month: create, update (change, pause or resume), end, cancel or list. A schedule can finish by itself. Only while Helm is open.",
+        guidelines: "create: title, message, timing ({kind: once|interval|weekly|monthly, ...}; every N days at a fixed time is an interval of N * 86400 seconds with startAt the first run); optional chatId (defaults to this chat), projectId, destination, kind, models (for newChat: first choice, then backups).\nTo watch for something without spending a model on it, use kind script with a program: exit code 0 is nothing to do, 10 sends the message with what the program printed, anything else means it is broken and sends the message once, saying so. One that opens new chats opens one an hour at most. Give it a new chat or a chat, and leave the message out when the program does the whole job. The program is staged: make the app_stage_settings call the answer names, and the schedule waits until the user approves.\nupdate: scheduleId plus anything to change; paused true or false pauses or resumes.\ncancel: scheduleId; for good.\nA schedule can end itself: create or update with endAt (a time), maxRuns (runs that started), endWords (a condition in words each run judges at the end of its turn) or endScript (a program that exits 0 when done; staged the same way). When a run tells you to, call end with scheduleId and a short reason. The user sees a notice with Undo.\nlist: includeInactive to include finished ones.\nAct only when the user explicitly asked for a schedule, and report what changed.",
         core: false,
         actions: &[
             ("create", "app_create_schedule"),
@@ -377,7 +365,7 @@ pub const FACADES: &[FacadeSpec] = &[
         name: "app_settings",
         group: "settings",
         description: "Helm settings: read them with options and current values (get), or change 1-16 live with Undo for the user (update). Every setting is either changed here or staged with app_stage_settings for one Approve click. Read first: a value outside a key's options is refused.",
-        guidelines: "get: optional keys. Each key's options give its type, allowed values, default and what it does; options that say needsApproval mark the few settings you stage instead of changing.\nupdate: changes {key: value}, keys applied alphabetically, stopping at the first failure. A value replaces the stored one whole, except fontSizes, sounds and orchestrator (send only the fields to change); null restores the default. A setting that needs approval (or a part of one) changes nothing here: the answer is the exact app_stage_settings call to make.\nTwo ways only: change it yourself with update (the user is told and can Undo), or stage it with app_stage_settings (the user approves on one card). Nothing is left for the user to do on their own.",
+        guidelines: "get: optional keys. Each key's options give its type, allowed values, default and what it does; options that say needsApproval mark the few settings you stage instead of changing.\nupdate: changes {key: value}, keys applied alphabetically, stopping at the first failure. A value replaces the stored one whole, except where options say merge (send only the fields to change); null restores the default. A setting that needs approval (or a part of one) changes nothing here: the answer is the exact app_stage_settings call to make.\nTwo ways only: change it yourself with update (the user is told and can Undo), or stage it with app_stage_settings (the user approves on one card). Nothing is left for the user to do on their own.",
         core: false,
         actions: &[("get", "app_get_settings"), ("update", "app_update_settings")],
         fixed: &[],
@@ -417,12 +405,7 @@ pub fn apply(reg: &mut HostToolRegistry) {
         let Some(group) = group_of(name) else {
             panic!("{name} has no group in host/crates/hosttools/src/surface.rs");
         };
-        reg.set_surface(
-            name,
-            group,
-            CORE.contains(&name),
-            CORE_WITH_ORCHESTRATOR.contains(&name),
-        );
+        reg.set_surface(name, group, CORE.contains(&name));
     }
     for f in FACADES {
         reg.facade(*f);
@@ -434,7 +417,7 @@ pub fn apply(reg: &mut HostToolRegistry) {
 }
 
 fn set_help_surface(reg: &mut HostToolRegistry) {
-    reg.set_surface("app_help", "help", true, false);
+    reg.set_surface("app_help", "help", true);
 }
 
 /// The longest description a listed tool keeps in its list entry; the rest is on demand.

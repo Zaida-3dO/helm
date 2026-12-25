@@ -11,6 +11,7 @@
 
 pub mod caps;
 pub mod registry;
+pub mod retired;
 pub mod schema;
 pub mod tables;
 
@@ -24,6 +25,9 @@ use std::time::Duration;
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(3);
 /// A snapshot reader's busy timeout, before it falls back to waiting on the writer.
 pub const READER_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+/// Empty pages amounting to less than this stay in the file: later writes fill them. A rewrite
+/// gives back more than these, as it also packs the pages that are half empty.
+const WORTH_REWRITING: u64 = 200 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -61,7 +65,7 @@ impl Database {
         configure_writer(&conn)?;
         migrate(&mut conn)?;
         run_feature_steps(&mut conn, registry)?;
-        if let Err(e) = caps::trim(&conn) {
+        if let Err(e) = timed("caps", || caps::trim(&conn)) {
             log::warn!("trimming the capped tables failed: {e}");
         }
         for suffix in ["-wal", "-shm"] {
@@ -163,6 +167,36 @@ impl Database {
         out
     }
 
+    /// Whether [`Self::rewrite`] is worth its time and the disk has room for the two copies it
+    /// takes on the way.
+    pub fn is_wasteful(&self) -> Result<bool, DbError> {
+        let (empty, all) = self.snapshot(|tx| {
+            let of = |name| tx.pragma_query_value(None, name, |r| r.get::<_, u64>(0));
+            let page = of("page_size")?;
+            Ok::<_, rusqlite::Error>((of("freelist_count")? * page, of("page_count")? * page))
+        })?;
+        if empty < WORTH_REWRITING {
+            return Ok(false);
+        }
+        for dir in [self.path.parent(), Some(&std::env::temp_dir())] {
+            if helm_platform::fs::free_space(dir.unwrap_or(&self.path))? < all * 3 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Write the whole file again without its empty pages, which gives their space back to the
+    /// disk. Every write waits until it is done, tens of seconds for a file of gigabytes, so it is
+    /// for a moment when nothing else runs. Cut short at any point, the file is as it was.
+    pub fn rewrite(&self) -> Result<(), DbError> {
+        {
+            let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+            conn.execute_batch("VACUUM")?;
+        }
+        self.checkpoint()
+    }
+
     /// Fold the WAL back into the main file (the last quit step).
     pub fn checkpoint(&self) -> Result<(), DbError> {
         let conn = self.writer.lock().unwrap_or_else(|p| p.into_inner());
@@ -201,6 +235,17 @@ fn configure_writer(conn: &Connection) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Every start waits for the steps run through here, so one that takes long is named in the log.
+pub(crate) fn timed<T>(step: &str, f: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let out = f();
+    let took = started.elapsed();
+    if took >= Duration::from_millis(250) {
+        log::warn!("start-up step {step} took {} ms", took.as_millis());
+    }
+    out
+}
+
 fn migrate(conn: &mut Connection) -> Result<(), DbError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found > schema::CURRENT_VERSION {
@@ -231,7 +276,7 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
 fn run_feature_steps(conn: &mut Connection, reg: &MigrationRegistry) -> Result<(), DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for step in &reg.initializers {
-        (step.run)(&tx).map_err(|e| {
+        timed(step.name, || (step.run)(&tx)).map_err(|e| {
             log::error!("initializer {} failed: {e}", step.name);
             e
         })?;
@@ -246,7 +291,7 @@ fn run_feature_steps(conn: &mut Connection, reg: &MigrationRegistry) -> Result<(
             |r| r.get(0),
         )?;
         if !done {
-            (step.run)(&tx)?;
+            timed(step.name, || (step.run)(&tx))?;
             tx.execute(
                 "INSERT INTO counters(key, value) VALUES (?1, ?2)",
                 (&key, crate::now_ms()),
@@ -420,6 +465,39 @@ pub(crate) mod tests {
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
         db.checkpoint().unwrap();
         assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    }
+
+    /// A rewrite gives the empty pages back and keeps every row.
+    #[test]
+    fn a_rewrite_gives_space_back_and_loses_nothing() {
+        let (_d, db) = temp_db(&MigrationRegistry::new());
+        db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE t(id INTEGER PRIMARY KEY, b BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 230000)
+                 INSERT INTO t SELECT i, randomblob(1000) FROM n;
+                 DELETE FROM t WHERE id % 40 <> 0;",
+            )
+        })
+        .unwrap();
+        db.checkpoint().unwrap();
+        let sum = || -> (i64, String) {
+            db.snapshot(|tx| {
+                tx.query_row(
+                    "SELECT count(*), group_concat(hex(substr(b, 1, 4))) FROM t",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap()
+        };
+        let size = || std::fs::metadata(db.path()).unwrap().len();
+        let (rows, full) = (sum(), size());
+        assert!(db.is_wasteful().unwrap());
+        db.rewrite().unwrap();
+        assert_eq!(sum(), rows);
+        assert!(size() < full / 10, "{} of {full}", size());
+        assert!(!db.is_wasteful().unwrap());
     }
 
     #[test]

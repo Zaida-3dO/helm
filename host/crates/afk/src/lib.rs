@@ -79,23 +79,18 @@ impl AskSource for AttentionAsks {
     }
 }
 
-/// How AFK reaches the working chats and the orchestrator: notes through the chats crate's
-/// host-send path (steered into a running turn), the interaction sweep, and the workflow's plan
-/// sign-off.
-struct RuntimeHooks {
-    rt: ChatRuntime,
-    db: Arc<Database>,
-    events: Arc<dyn EventSink>,
-}
+/// How AFK reaches the working chats: notes through the chats crate's host-send path (steered
+/// into a running turn) and the interaction sweep.
+struct RuntimeHooks(ChatRuntime);
 
 impl AfkHooks for RuntimeHooks {
     fn busy_chats(&self) -> Vec<String> {
-        self.rt.busy_chats()
+        self.0.busy_chats()
     }
 
     fn note(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), (String, String)> {
         helm_chats::submit::host_send_afk_note(
-            &self.rt,
+            &self.0,
             helm_chats::submit::HostSend {
                 chat_id,
                 submission_id,
@@ -111,11 +106,7 @@ impl AfkHooks for RuntimeHooks {
     }
 
     fn sweep(&self) {
-        self.rt.afk_sweep();
-    }
-
-    fn sign_off_plans(&self, now: i64) -> usize {
-        helm_workflow::afk_sign_off_waiting(&self.db, &*self.events, now).len()
+        self.0.afk_sweep();
     }
 }
 
@@ -126,21 +117,13 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     };
     let rt = (*rt).clone();
     let svc = Arc::new(AfkService::new(
-        db.clone(),
+        db,
         events.clone(),
         Arc::new(RuntimeSender(rt.clone())),
         Arc::new(AttentionAsks(rt.clone())),
     ));
-    svc.set_hooks(Arc::new(RuntimeHooks {
-        rt: rt.clone(),
-        db,
-        events: events.clone(),
-    }));
+    svc.set_hooks(Arc::new(RuntimeHooks(rt.clone())));
     rt.set_afk_policy(Arc::new(policy::ServicePolicy(svc.clone())));
-    let for_plans = svc.clone();
-    services.insert(Arc::new(helm_workflow::AfkPlanSignOff(Arc::new(
-        move || for_plans.approves_plans(),
-    ))));
     services.insert(svc);
 }
 

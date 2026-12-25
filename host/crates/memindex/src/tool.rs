@@ -185,10 +185,11 @@ pub fn register_allow_kinds(k: &mut AllowKinds) {
         label: "Change what memory search indexes",
         accepts_words: true,
         canonical,
-    });
+    })
+    .register_page(KIND, |_| Some("memory".into()));
 }
 
-/// The workflow-shaped gate: without a grant, record the ask and refuse with the Allow hint; with
+/// The Allow gate: without a grant, record the ask and refuse with the Allow hint; with
 /// one, spend the user's Allow for exactly this change.
 fn gate(ctx: &ToolCtx, args: &Value, target: &Value) -> Result<(), ToolError> {
     let db = ctx

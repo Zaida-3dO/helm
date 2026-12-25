@@ -30,6 +30,5 @@ The branch, its base, the repo, and the plan or intent in a few lines.
    last step.
 
 ## Report
-Report with `app_workflow_report` kind `cleanup`: the repo, branch, the full tip sha after
-clean-up and the pull request reference, with a short summary of what you squashed and removed.
-If the tool is not available, put the same facts in your reply.
+Your reply is the report: the repo, branch, the full tip sha after clean-up and the pull request
+reference, with a short summary of what you squashed and removed.

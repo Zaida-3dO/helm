@@ -33,6 +33,18 @@
       "emit": {
         "type": "system",
         "subtype": "api_retry",
+        "attempt": 1,
+        "max_retries": 2,
+        "retry_delay_ms": 5,
+        "error_status": 500,
+        "error": "server_error",
+        "session_id": "fake-session"
+      }
+    },
+    {
+      "emit": {
+        "type": "system",
+        "subtype": "api_retry",
         "attempt": 2,
         "max_retries": 2,
         "retry_delay_ms": 10,

@@ -43,6 +43,8 @@ export class ChatStore {
   private chats: ChatRecord[] = [];
   /** Where each chat's reader is; decides which end the row cap trims. */
   private readonly keep = new Map<string, Keep>();
+  /** Per chat, the rows that arrived during each fresh read still under way. */
+  private readonly reads = new Map<string, Set<MessageRow[]>>();
 
   subscribe = (l: Listener): (() => void) => {
     this.listeners.add(l);
@@ -115,8 +117,30 @@ export class ChatStore {
     }
   }
 
-  page(page: TranscriptPage, how: 'replace' | 'older' | 'newer'): void {
+  page(page: TranscriptPage, how: 'older' | 'newer'): void {
     this.update(page.chatId, (v) => applyPage(v, page, how));
+  }
+
+  /**
+   * Reads a chat's page afresh and shows it in place of what is held. A row that arrives while the
+   * read is under way may be missing from its answer, and no later event repeats it, so those rows
+   * are put back on top. A page that stops short of the newest row leaves them for paging.
+   */
+  async reread(chatId: string, read: () => Promise<TranscriptPage>): Promise<TranscriptPage> {
+    const arrived: MessageRow[] = [];
+    const open = this.reads.get(chatId) ?? new Set<MessageRow[]>();
+    this.reads.set(chatId, open.add(arrived));
+    try {
+      const page = await read();
+      this.update(chatId, (v) => {
+        const next = applyPage(v, page, 'replace');
+        return page.hasNewer ? next : applyRows(next, arrived, 'newest');
+      });
+      return page;
+    } finally {
+      open.delete(arrived);
+      if (open.size === 0) this.reads.delete(chatId);
+    }
   }
 
   chat(chat: ChatRecord): void {
@@ -137,6 +161,7 @@ export class ChatStore {
   }
 
   rows(chatId: string, rows: MessageRow[]): void {
+    for (const arrived of this.reads.get(chatId) ?? []) arrived.push(...rows);
     const before = this.views.get(chatId);
     this.update(chatId, (v) => applyRows(v, rows, this.keep.get(chatId) ?? 'newest'));
     timeRows(chatId, rows, before);

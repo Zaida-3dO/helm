@@ -17,7 +17,8 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Message body bounds for `app_send_message` and `app_create_chat` (bytes).
 pub const MAX_MESSAGE_BYTES: usize = 16_384;
@@ -113,7 +114,7 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                         c.side_source_id, EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id),
                         CASE WHEN c.status IN ('starting', 'running', 'stopping')
                              THEN a.state ELSE NULL END,
-                        c.stack_id, c.prev_session_id, c.next_session_id
+                        c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens
                  FROM chats c JOIN projects p ON p.id = c.project_id
                  LEFT JOIN chat_activity a ON a.chat_id = c.id WHERE c.id = ?1",
                 crate::local::MODEL_ID_SQL
@@ -148,13 +149,18 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                     r.get::<_, Option<String>>(16)?,
                     r.get::<_, Option<String>>(17)?,
                     r.get::<_, Option<String>>(18)?,
+                    r.get::<_, Option<i64>>(19)?,
                 ))
             },
         )
         .optional()?;
-    let Some((mut m, stack_id, prev, next)) = row else {
+    let Some((mut m, stack_id, prev, next, rollover)) = row else {
         return Ok(None);
     };
+    // Its own roll-over size; a chat without one follows the usual size.
+    if let Some(tokens) = rollover {
+        m["rolloverTokens"] = json!(tokens);
+    }
     // A session of a roll-over stack says which stack it is in, which session of it runs the
     // chat now, and what sits before and after it; an archived one also says where to follow.
     if let Some(stack) = stack_id {
@@ -631,10 +637,11 @@ fn list_chats(ctx: &ToolCtx, a: Value) -> ToolResult {
 }
 
 /// This chat's own details: its id (what a child chat should report back to), title, board,
-/// parent chat and model. Plus, when some of the chat's tool servers are not connected, the
+/// parent chat and model, and the context size it rolls over at. Plus, when some of the chat's tool servers are not connected, the
 /// reason words — so an agent missing a tool can tell the person why, instead of going silent.
 fn this_chat(ctx: &ToolCtx, _a: Value) -> ToolResult {
     let mut m = meta(ctx, &ctx.caller_chat_id)?;
+    m["rollover"] = json!(crate::autoroll::size_of(&rt(ctx)?.sh, &ctx.caller_chat_id));
     if let Some(g) = ctx.services.get::<helm_hosttools::McpChatProblemsGate>() {
         let servers: Vec<Value> =
             g.0.problems(&ctx.caller_chat_id)
@@ -1362,18 +1369,35 @@ async fn send_message(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRe
     if to == ctx.caller_chat_id {
         return Err(refuse("A chat cannot message itself."));
     }
+    // A report's commits are looked up first, so whoever reads it hears at once of one that
+    // does not exist.
+    let missing = match kind {
+        MessageKind::Update | MessageKind::Completed => {
+            crate::claimed::check(db(&ctx)?, &ctx.caller_chat_id, &body).await
+        }
+        _ => None,
+    };
+    let body = match &missing {
+        Some(m) => format!("{}\n\n{body}", m.for_reader()),
+        None => body,
+    };
     let remote = ctx
         .services
         .get::<crate::remote::RemoteSlot>()
         .and_then(|s| s.get())
         .filter(|r| r.owns(&to).is_some());
-    match remote {
-        Some(r) => send_to_mirror_chat(&ctx, r, &to, &body, kind, &limits, &a).await,
+    let mut sent = match remote {
+        Some(r) => send_to_mirror_chat(&ctx, r, &to, &body, kind, &limits, &a).await?,
         None => {
             restore_swept(&ctx, &to).await?;
-            send_local_message(&ctx, &to, &body, kind, &limits, &a)
+            send_local_message(&ctx, &to, &body, kind, &limits, &a)?
         }
+    };
+    if let Some(m) = missing {
+        sent["missingCommits"] = json!(m.commits);
+        sent["note"] = json!(m.for_writer());
     }
+    Ok(sent)
 }
 
 /// A chat the finished-chat sweep archived (and nobody has restored or archived since) is brought
@@ -2102,6 +2126,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     // The chat that makes a chat is the only one besides the user that may mute or unmute it.
     db.write(|tx| {
         crate::mute::set_created_by(tx, &id, &ctx.caller_chat_id)?;
+        crate::starter::made_by(tx, &ctx.caller_chat_id, &id, helm_core::now_ms())?;
         // The new chat belongs to the caller's profile, not to whichever the sidebar shows.
         tx.execute(
             "UPDATE chats SET profile_id =
@@ -2223,12 +2248,24 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
                 .ok_or_else(|| refuse("muted must be true or false."))?,
         ),
     };
+    // The chat's own roll-over size: a number, or null to follow the usual one again.
+    let rollover = match a.get("rolloverTokens") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(n) => Some(Some(n.as_u64().ok_or_else(|| {
+            refuse(
+                "rolloverTokens must be a size in tokens, 0 for never, or null for the usual size.",
+            )
+        })?)),
+    };
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
         return Err(refuse("That chat is archived."));
     }
-    // Mute, profile and sharing have no Undo of their own: the user is shown a notice with Undo.
+    // Mute, roll-over size, profile and sharing have no Undo of their own: the user is shown a
+    // notice with Undo.
     let fields_before = if muted.is_some()
+        || rollover.is_some()
         || ["profileId", "shareWith", "unshareFrom"]
             .iter()
             .any(|k| a.get(*k).is_some())
@@ -2327,6 +2364,10 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         ctx.op("chat_mute", json!({"chatId": id, "muted": muted}))
             .await?;
     }
+    if let Some(tokens) = rollover {
+        ctx.op("chat_set_rollover", json!({"chatId": id, "tokens": tokens}))
+            .await?;
+    }
     // Whose chat it is, and who else sees it: any person's, named by their profile id (see the
     // profiles key of app_get_settings).
     if let Some(p) = str_arg(&a, "profileId") {
@@ -2349,6 +2390,9 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
         }
     }
     let mut out = meta(&ctx, &id)?;
+    if rollover.is_some() {
+        out["rollover"] = json!(crate::autoroll::size_of(&rt(&ctx)?.sh, &id));
+    }
     if let (Some(before), Ok(after)) = (
         fields_before,
         ctx.op("chat_fields_snapshot", json!({"chatId": id})).await,
@@ -2368,7 +2412,7 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     Ok(out)
 }
 
-/// The change-ring key a chat's mute, profile and sharing are filed under.
+/// The change-ring key a chat's mute, roll-over size, profile and sharing are filed under.
 const CHAT_FIELDS_KEY: &str = "chatFields";
 
 async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, ToolError> {
@@ -2387,15 +2431,25 @@ async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, 
 }
 
 /// What a chat is told when it archives itself, and what the tool's own text says.
-const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked. If one fails or has not finished, the chat stays open and a notice names the call, so you can fix it and archive again.";
+const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked, and every message, new chat or board write of the turn went through. Otherwise the chat stays open and a notice names the call, so you can fix it and archive again.";
+/// What a chat that is rolling over is told when it archives itself.
+const ROLL_OVER_ARCHIVES_NOTE: &str = "This chat is rolling over, which archives it at the end. Write the hand-off as your last reply.";
 
 async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    let archived = a
-        .get("archived")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| refuse("archived is required."))?;
+    let archived = match a.get("archived") {
+        // Left out, it means what the tool is for: archive.
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(refuse(
+                "archived is true (archive) or false (restore), without quotes.",
+            ))
+        }
+    };
     if !archived {
+        // A chat that asked to be archived when its turn ends has changed its mind.
+        crate::selfarchive::forget(&id);
         // Only a chat of this PC: a chat that runs on another device is restored there.
         meta(&ctx, &id)?;
         ctx.op("chat_restore", json!({"chatId": id})).await?;
@@ -2405,15 +2459,25 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         // Self-archive: nothing is archived now. The worker ends the turn once the step's other
         // calls have returned, and the chat is archived when the turn is over if they all worked.
         let mut m = meta(&ctx, &id)?;
+        if crate::rollover::rolling_over(&id) {
+            m["note"] = json!(ROLL_OVER_ARCHIVES_NOTE);
+            return Ok(m);
+        }
         crate::selfarchive::request(&id, ctx.tool_call_id.as_deref());
         m["archivePending"] = json!(true);
         m["note"] = json!(SELF_ARCHIVE_NOTE);
         return Ok(m);
     }
-    // A working chat is archived at once; the host stops it in the background.
+    // A working chat is archived at once, and the host stops it in the background. One with
+    // helpers running is given time to bring them to a safe point first.
     meta(&ctx, &id)?;
-    ctx.op("chat_archive", json!({"chatId": id})).await?;
-    meta(&ctx, &id)
+    let chat = ctx.op("chat_archive", json!({"chatId": id})).await?;
+    let mut m = meta(&ctx, &id)?;
+    if chat["archived"] == json!(false) {
+        m["archivePending"] = json!(true);
+        m["note"] = json!(crate::windup::PENDING);
+    }
+    Ok(m)
 }
 
 /// What `app_roll_over` tells the agent to end its turn with.
@@ -2689,7 +2753,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2698,6 +2762,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "projectId": {"type": "string"},
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
+                    "rolloverTokens": {"type": ["integer", "null"], "minimum": 0, "description": "0: never by itself. null: the usual size again. Held between what the chat started with + 20000 and what its model holds; the answer's rollover block says the result."},
                     "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
                     "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
                     "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},
@@ -2719,10 +2784,10 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_set_chat_archived",
-            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself is held, not done at once: your turn ends after every other tool call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked. If one failed or had not finished, the chat is not archived and stays open, and a notice names the call and its error, so you can fix it and archive again.{EXPLICIT}"),
+            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself is held, not done at once: your turn ends after every other tool call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked and every message, new chat or board write of the turn went through. Otherwise the chat stays open, and a notice names the call and its error, so you can fix it and archive again.{EXPLICIT}"),
             obj(
-                json!({"chatId": id, "archived": {"type": "boolean"}, "stopFirst": {"type": "boolean"}}),
-                &["chatId", "archived"],
+                json!({"chatId": id, "archived": {"type": "boolean", "description": "false restores; left out, archives."}, "stopFirst": {"type": "boolean"}}),
+                &["chatId"],
             ),
         )
         .self_locking(),
@@ -2811,7 +2876,7 @@ mod tests {
     /// `app_roll_over` schedules the caller's own roll over for the turn's end and the turn's
     /// last reply becomes the hand-off: the successor starts from it and the old chat archives.
     /// A side chat and an archived chat are refused.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_roll_over_hands_off_at_the_turn_end_and_refuses_side_and_archived_chats() {
         let mut h = harness();
         crate::runtime_tests::attach_ops_host(&h);
@@ -2879,7 +2944,7 @@ mod tests {
     /// A report that names an archived chat reaches the chat that rolled over in its place
     /// (following the successor at most twice); with no successor, or a chain deeper than
     /// that, the send is refused as before.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_send_message_follows_a_rolled_over_chats_successor() {
         let h = harness();
         let tools = tools(&h);
@@ -3037,7 +3102,7 @@ mod tests {
     /// session that runs the chat now, the neighbours, and — for an archived session — where
     /// to follow. The list names each stack once, at that newest session, unless asked for
     /// every session.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn chat_answers_carry_the_stack_of_a_rolled_over_chat() {
         let h = harness();
         let t = tools(&h);
@@ -3128,7 +3193,7 @@ mod tests {
     /// `app_this_chat` carries the reason words for the chat's tool servers that are not
     /// connected, so an agent missing a tool can tell the person why instead of going silent.
     /// When nothing is broken it says nothing about tool servers at all.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_this_chat_names_the_tool_servers_that_are_not_connected() {
         #[derive(Clone, Default)]
         struct Problems(Vec<helm_hosttools::McpChatProblem>);
@@ -3221,7 +3286,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn send_message_frames_gates_and_never_counts_as_typed() {
         let mut h = harness();
         let t = tools(&h);
@@ -3323,9 +3388,37 @@ mod tests {
             "SELECT m.origin || '/' || COALESCE(m.kind, '-') FROM submissions s JOIN submission_meta m ON m.submission_id = s.id WHERE s.chat_id = '{b}'"
         ));
         assert_eq!(origins, ["other_chat/update"]);
+        // A report's commits are looked up: one that does not exist is told to both chats, and
+        // the message still goes. Another kind of message is not a report.
+        let real = crate::claimed::tests::make_repository(&h.work, "one");
+        for (kind, told) in [("completed", true), ("steer", false)] {
+            let words = format!("Commits {} and 0123456789abcdef.", &real[..8]);
+            let r = call(
+                &h,
+                &t,
+                &a,
+                "app_send_message",
+                json!({"chatId": b, "message": words, "kind": kind, "mode": "steer"}),
+            )
+            .await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(
+                r["result"]["missingCommits"],
+                if told {
+                    json!(["0123456789abcdef"])
+                } else {
+                    Value::Null
+                }
+            );
+            let warned = h.col(&format!(
+                "SELECT text LIKE '%commit 0123456789abcdef does not exist%' FROM submissions
+                 WHERE chat_id = '{b}' ORDER BY rowid DESC LIMIT 1"
+            ));
+            assert_eq!(warned, [if told { "1" } else { "0" }], "{kind}");
+        }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn list_and_read_exclude_the_caller_and_frame_data() {
         let h = harness();
         let t = tools(&h);
@@ -3705,7 +3798,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn chats_on_another_device_are_listed_read_and_messaged() {
         let remote = Arc::new(FakeRemote::default());
         let h = crate::runtime_tests::harness_with_services(crate::runtime_tests::limits(), {
@@ -3997,7 +4090,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn create_chat_can_start_a_chat_on_a_paired_pc() {
         let far = Arc::new(RemoteMaker::default());
         let boards = Arc::new(FakeBoards::default());
@@ -4316,7 +4409,7 @@ mod tests {
     /// While a GPU hold is on, no other chat wakes a local model: a message to a chat on one is
     /// saved and waits (the answer says why and the new chat's first message waits too), a chat
     /// on Claude sends through, and when the hold lifts the waiting messages go over.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_gpu_hold_parks_local_model_chats_until_it_lifts() {
         let (h, fake) = gated();
         let held = Arc::new(HeldCard(Mutex::new(Some(crate::local::GpuHold {
@@ -4410,17 +4503,20 @@ mod tests {
             crate::submit::flush_held(&h.rt) >= 2,
             "both waiting messages move"
         );
-        for _ in 0..50 {
-            if saved(&local) == "0" && saved(&fresh) == "0" {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        assert_eq!(saved(&local), "0", "the parked message reached its chat");
-        assert_eq!(saved(&fresh), "0", "and so did the new chat's");
+        // This server cannot load a model: that each chat has failed on it says each was tried.
+        h.until("both chats were tried", |h| {
+            [&local, &fresh].iter().all(|c| {
+                h.col(&format!(
+                    "SELECT kind FROM chat_failures WHERE chat_id = '{c}'"
+                ))
+                .len()
+                    == 1
+            })
+        })
+        .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn create_chat_puts_the_chat_on_a_board_nested_under_its_caller() {
         let (h, fake) = gated();
         let t = tools(&h);
@@ -4724,7 +4820,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn update_chat_regroups_and_nests_in_one_step_and_mutes_any_chat() {
         let (h, fake) = gated();
         let stub = Arc::new(Organize {
@@ -4815,6 +4911,21 @@ mod tests {
             h.col(&format!("SELECT title FROM chats WHERE id = '{a}'")),
             ["Renamed"]
         );
+        // Its own roll-over size: held within what the chat can have, 0 for never, null for the
+        // usual one again. (asked, stored, rolls over at)
+        for (asked, own, at) in [
+            (json!(400_000), json!(400_000), json!(400_000)),
+            (json!(1), json!(50_000), json!(50_000)),
+            (json!(0), json!(0), nil.clone()),
+            (nil.clone(), nil.clone(), json!(300_000)),
+        ] {
+            let args = json!({"chatId": a, "rolloverTokens": asked});
+            let res = call(&h, &t, &b, "app_update_chat", args).await;
+            assert_eq!(res["result"]["rolloverTokens"], own, "{asked}: {res}");
+            assert_eq!(res["result"]["rollover"]["at"], at, "{asked}: {res}");
+        }
+        let args = json!({"chatId": a, "rolloverTokens": "big"});
+        assert_eq!(call(&h, &t, &b, "app_update_chat", args).await["ok"], false);
         // Whose chat it is and who else sees it: any chat names any profile, and each goes to the
         // profile op as asked.
         let profiles = [
@@ -4918,7 +5029,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn flag_attention_lists_one_question_and_ends_when_the_user_answers() {
         let h = harness();
         let t = tools(&h);

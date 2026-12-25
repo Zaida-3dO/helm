@@ -404,7 +404,8 @@ const INJECT_TOASTS = () => {
     t.className = "ui-toast";
     t.setAttribute("role", "status");
     t.setAttribute("data-kind", kind);
-    t.innerHTML = `<span class="ui-toast-icon">${kind === "error" ? alert : info}</span><span class="ui-toast-text">${text}</span>${action ? `<button type="button" class="ui-btn ui-btn-text ui-toast-action">${action}<kbd>Ctrl+Z</kbd></button>` : ""}<button type="button" class="ui-btn ui-btn-icon ui-toast-x" aria-label="Dismiss notice">${x}</button>`;
+    t.setAttribute("data-tone", kind === "error" ? "danger" : kind === "restored" ? "ok" : "plain");
+    t.innerHTML = `<span class="ui-mark-tile">${kind === "error" ? alert : info}</span><div class="ui-toast-body"><div class="ui-toast-text">${text}</div></div>${action ? `<button type="button" class="ui-btn ui-btn-secondary ui-btn-sm ui-toast-action">${action}</button>` : ""}<button type="button" class="ui-btn ui-btn-icon ui-toast-x" aria-label="Dismiss">${x}</button>`;
     box.appendChild(t);
   }
   document.body.appendChild(box);
@@ -605,7 +606,7 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
       await injectToasts();
       const m = await page().evaluate(MEASURE_TOASTS, ".w5-toasts .ui-toast");
       measured[`toasts/${theme}`] = m;
-      assert.ok(m.length >= 20, `toast parts were measured (${m.length})`);
+      assert.ok(m.length >= 19, `toast parts were measured (${m.length})`);
       for (const part of m) {
         const need = part.part === "icon" ? 3 : 4.5;
         if (part.ratio < need) add({ surface: "toast", theme, media: "normal", kind: "contrast", what: `${part.kind} toast ${part.part} "${part.text}" ${part.ratio}:1 < ${need}` });

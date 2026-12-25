@@ -2,7 +2,7 @@
 //
 // Nothing shows while the chat is running or an interaction card is open. Continue shows only when
 // there is something to continue: the chat was stopped or interrupted, or its last row (not the
-// user's) ended early or in an error. Yes and No show only when the last row is a complete
+// user's) ended early. A reply that failed has Try again on its own row instead. Yes and No show only when the last row is a complete
 // assistant reply that ends in a question, so a normal finished reply shows no chip at all. What
 // they send is fixed lowercase words, sent as an action (the draft is left alone).
 
@@ -58,11 +58,13 @@ export function answerableReply<R extends Pick<MessageRow, 'role' | 'status' | '
 
 /**
  * True when the work was cut short and "continue" would pick it up: the chat settled as stopped or
- * interrupted, or its last row (other than the user's own message) is interrupted or errored.
+ * interrupted, or its last row (other than the user's own message) is interrupted or a failed step.
+ * A failed reply is not: its own row offers Try again.
  */
 export function stoppedEarly(ctx: Pick<QuickReplyContext, 'status' | 'rows'>): boolean {
-  if (ctx.status === 'stopped' || ctx.status === 'interrupted') return true;
   const last = ctx.rows[ctx.rows.length - 1];
+  if (last?.role === 'assistant' && last.status === 'error') return false;
+  if (ctx.status === 'stopped' || ctx.status === 'interrupted') return true;
   return !!last && last.role !== 'user' && (last.status === 'interrupted' || last.status === 'error');
 }
 

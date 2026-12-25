@@ -47,8 +47,8 @@ pub struct ChatKnowledge {
     /// The folder the chat runs in (its project's path); None for chats with none. Rule triggers
     /// and the kind of chat are read from it.
     pub cwd: Option<String>,
-    /// True when the Orchestrator is in effect for this chat; the app decides, since only it can
-    /// load that setting.
+    /// True when the chat has started chats that are still open; the app decides, since the chats
+    /// are not this crate's.
     pub orchestrating: bool,
     /// True when the chat came in through a channel (phone, speaker) or runs directly on the home
     /// folder: its kind is household whatever folder it works in, so a house chat pointed at a
@@ -158,6 +158,8 @@ pub struct Resolved {
     /// cares about, so its worker registers the PreToolUse hook at all. `None` when no rule needs
     /// one; it is fixed at worker start and only that chat's own layers feed it.
     pub rule_matcher: Option<String>,
+    /// The rules marked for helpers, as one text ([`helper_rules`]). Fixed at worker start too.
+    pub helper_rules: Option<String>,
 }
 
 /// The matcher for one chat's layers: every `tools:` glob of a rule with a moment trigger, plus
@@ -234,6 +236,7 @@ pub fn resolve(profile_dir: &Path, who: &ChatKnowledge) -> Resolved {
                 .map(|(r, k)| (r.as_path(), k.as_str()))
                 .collect::<Vec<_>>(),
         ),
+        helper_rules: helper_rules(profile_dir, who),
     }
 }
 
@@ -510,6 +513,40 @@ fn rule_fits(groups: &[(String, Vec<Loaded>)], cap: usize, facts: &Facts) -> Vec
         out.push(fits);
     }
     out
+}
+
+/// The most characters of rules a helper is given. Claude Code cuts what a hook adds at 10,000
+/// and leaves only the start of it.
+pub const HELPER_RULES_CAP: usize = 9_000;
+
+/// The rules a helper of this chat is told as it starts: the marked ones whose chat conditions
+/// (kind, person, PC, dates) hold. A rule that waits for a tool call is told at once, since a
+/// helper has nothing else to remind it. Rules past the cap are named by their file. `None` when
+/// no rule is marked.
+pub fn helper_rules(profile_dir: &Path, who: &ChatKnowledge) -> Option<String> {
+    const HEAD: &str = "Rules from the user that you follow too, whatever your task says:";
+    const MORE: &str = "\n\nMore of them did not fit. Read these files first:";
+    let facts = Facts::of(who, None);
+    let (mut text, mut over) = (HEAD.to_owned(), String::new());
+    let marked = rule_groups(profile_dir, who)
+        .into_iter()
+        .flat_map(|(_, rules)| rules)
+        .filter(|r| r.front.helpers && triggers::chat_gate(&r.front.when, &facts));
+    // Room for the list of files, should one be needed.
+    let room = HELPER_RULES_CAP - 1_500;
+    for r in marked {
+        let rule = format!("\n\n{}", whole_rule(&r));
+        if text.chars().count() + rule.chars().count() <= room {
+            text.push_str(&rule);
+        } else {
+            over.push_str(&format!("\n- {}", r.file.display()));
+        }
+    }
+    if !over.is_empty() {
+        text.push_str(MORE);
+        text.push_str(&over);
+    }
+    (text.len() > HEAD.len()).then(|| text.chars().take(HELPER_RULES_CAP).collect())
 }
 
 /// How much of the whole-rule cap one chat's rules use: (bytes used, cap). Settings reads this so
@@ -884,7 +921,7 @@ mod tests {
             (0, RULES_PROMPT_CAP)
         );
 
-        // Triggers. This chat has no folder and no orchestrator, so it is a household chat: a
+        // Triggers. This chat has no folder, so it is a household chat: a
         // coding-only rule is kept back, one with only moment conditions stays back until its
         // folder matches, and the prompt adds one line saying so.
         let plain = rules_text(&data, &home, RULES_PROMPT_CAP);
@@ -944,6 +981,43 @@ mod tests {
             resolve(&tmp.path().join("empty"), &ChatKnowledge::default()).rule_matcher,
             None
         );
+
+        // Helpers get the marked rules only, those waiting for a tool call included, as far as
+        // this chat's own conditions hold; what does not fit is named by its file.
+        assert_eq!(resolve(&data, &home).helper_rules, None);
+        for (file, header, body) in [
+            (
+                "everyone/h-kill",
+                "commands: taskkill",
+                "Stop programs by PID.",
+            ),
+            ("everyone/h-coding", "kinds: coding", "Only in code."),
+            ("alex/h-order", "summary: Orders", "Never place an order."),
+            ("alex/h-vast", "summary: Vast", "w ".repeat(4_000).as_str()),
+        ] {
+            let (layer, name) = file.split_once('/').unwrap();
+            let root = if layer == "alex" { &alex } else { &everyone };
+            write(
+                &root.join(format!("rules/{name}.md")),
+                &format!("---\n{header}\nhelpers: true\n---\n# {name}\n\n{body}\n"),
+            );
+        }
+        clear_rule_index();
+        let told = resolve(&data, &home).helper_rules.unwrap();
+        assert!(
+            told.contains("### h-kill\nStop programs by PID.")
+                && told.contains("Never place an order."),
+            "{told}"
+        );
+        assert!(
+            !told.contains("Only in code.") && !told.contains("Diff first"),
+            "{told}"
+        );
+        assert!(
+            !told.contains("w w w") && told.contains("h-vast.md"),
+            "{told}"
+        );
+        assert!(told.chars().count() <= HELPER_RULES_CAP);
 
         // What the launch records is one entry per rule with its decision and revision; a hidden
         // trigger lands as Hidden.

@@ -117,7 +117,8 @@ fn kind() -> AllowKind {
 
 /// This module's allow kind, applied by Helm on Approve.
 pub fn register_allow_kinds(k: &mut AllowKinds) {
-    k.register_applying(kind(), Arc::new(SignInApplier));
+    k.register_applying(kind(), Arc::new(SignInApplier))
+        .register_page(KIND, |_| Some("mcp".into()));
 }
 
 fn refuse(m: impl Into<String>) -> ToolError {

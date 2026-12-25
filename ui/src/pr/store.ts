@@ -22,7 +22,7 @@ import {
   parseViewed,
 } from './parse.ts';
 import { prKey } from './links.ts';
-import type { CheckRow, Commit, LandInfo, PrFile, PrRef, PrSummary, PrView, Revision, Thread, TimelineItem, ViewedState } from './types.ts';
+import type { CheckRow, Commit, PrFile, PrRef, PrSummary, PrView, Revision, Thread, TimelineItem, ViewedState } from './types.ts';
 
 export const POLL_MS = 30_000;
 const MAX_PAGES = 10;
@@ -78,8 +78,6 @@ export class PrEntry {
   filesError: string | null = null;
   filesLoading = false;
   newCommits = false;
-  land: LandInfo | null = null;
-  landError: string | null = null;
 
   /** Switches the tab to another view (set by the tab body). */
   goto: (view: PrView) => void = () => undefined;
@@ -216,7 +214,6 @@ export class PrEntry {
         this.convUpdatedAt = marker;
         this.convStale = false;
         this.convLoadedAt = Date.now();
-        void this.loadLandInfo();
       } catch (e) {
         if (!this.closed) this.convError = errorText(e);
       }
@@ -304,26 +301,6 @@ export class PrEntry {
       };
     }
     this.changed();
-  }
-
-  /** The head branch name, only when it lives in this repository (a fork's branch name means nothing here). */
-  private ownBranch(): string | undefined {
-    const s = this.summary;
-    if (!s || !s.headRef) return undefined;
-    return s.headRepo.toLowerCase() === `${this.ref.owner}/${this.ref.repo}`.toLowerCase() ? s.headRef : undefined;
-  }
-
-  loadLandInfo(): Promise<void> {
-    return this.once('land', async () => {
-      if (this.summary?.state !== 'OPEN') return;
-      try {
-        this.land = await this.client.landInfo(this.ref, this.ownBranch());
-        this.landError = null;
-      } catch (e) {
-        this.landError = errorText(e);
-      }
-      this.changed();
-    });
   }
 
   // ---- Commits ----

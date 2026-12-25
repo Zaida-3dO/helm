@@ -3,7 +3,7 @@
 // a model tier or an internal state back to the reader beyond what they can act on.
 
 import type { GateAsk, GateSettingsView } from './types.ts';
-import { splitRecommended } from '../transcript/interactionModel.ts';
+import { splitRecommended } from '../ask/model.ts';
 
 const MIN = 60_000;
 
@@ -20,14 +20,6 @@ export function agoText(now: number, then: number): string {
 export function tookText(tookMs: number | null | undefined): string | null {
   if (tookMs === null || tookMs === undefined || tookMs < 0) return null;
   return tookMs < 1000 ? `${Math.round(tookMs)} ms` : `${(tookMs / 1000).toFixed(1)} s`;
-}
-
-/** What the card shows while the gate holds it, or after a failed hold. Null for a
- *  decided or escalated card, where something else replaces the line. */
-export function gateLine(state: string, note?: string): string | null {
-  if (state === 'checking') return 'Checking whether this needs you…';
-  if (state === 'failed') return note?.trim() || "Helm couldn't check this one.";
-  return null;
 }
 
 /** The review chip's word for one verdict, as History and the review list say it. */

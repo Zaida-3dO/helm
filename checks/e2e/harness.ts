@@ -130,7 +130,9 @@ export async function launchApp(profileDir: string, opts: LaunchOptions = {}): P
     }
   }
   await page.waitForSelector('[data-testid="new-chat"]', { timeout: 30_000 }).catch(async (e) => {
-    const body = await page!.evaluate(() => document.body?.innerText?.slice(0, 2000) ?? "").catch(() => "?");
+    // A page that hangs never answers this either, so it gets a few seconds only.
+    const asked = page!.evaluate(() => document.body?.innerText?.slice(0, 2000) ?? "").catch(() => "?");
+    const body = await Promise.race([asked, new Promise((r) => setTimeout(() => r("(the page does not answer)"), 5_000))]);
     proc.kill();
     throw new Error(`app never showed the chat list (${(e as Error).message.split("\n")[0]}); page text: ${body}; log: ${out.slice(-2000)}`);
   });
@@ -253,6 +255,22 @@ export async function openChat(page: Page, chatId: string): Promise<void> {
   await page.waitForSelector(tid("chat-view", `[data-chat-id="${chatId}"]`), { timeout: 15_000 });
 }
 
+/**
+ * Opens Settings on one pane, by the pane's id (its tab's `data-tab`), whichever group holds it.
+ * A check names the pane only, so moving a pane to another group breaks none of them.
+ */
+export async function openSettings(page: Page, pane: string): Promise<void> {
+  // The shortcut closes Settings again, so it is pressed only while Settings is closed.
+  if ((await page.locator(tid("settings")).count()) === 0) await page.keyboard.press("Control+Comma");
+  await page.waitForSelector(tid("settings-group"), { timeout: 15_000 });
+  const tab = page.locator(`.settings-tab[data-tab="${pane}"]`);
+  for (const group of await page.locator(tid("settings-group")).all()) {
+    await group.click();
+    if ((await tab.count()) > 0) return tab.click();
+  }
+  throw new Error(`Settings has no pane "${pane}"`);
+}
+
 export async function typeMessage(page: Page, text: string): Promise<void> {
   const box = page.locator(tid("composer"));
   await box.click();
@@ -266,6 +284,11 @@ export async function send(page: Page, text: string): Promise<void> {
 
 export function rows(page: Page, role?: string): Locator {
   return page.locator(role ? tid("transcript-row", `[data-role="${role}"]`) : tid("transcript-row"));
+}
+
+/** Answers a card. Its buttons count only once the card has been in view for a moment. */
+export async function answer(page: Page, button: "approval" | "question" | "plan", option: string): Promise<void> {
+  await page.click(`[data-settled="true"] ${tid(`${button}-button`, `[data-option="${option}"]`)}`);
 }
 
 export async function waitText(page: Page, text: string, timeoutMs = 20_000): Promise<void> {
@@ -297,6 +320,15 @@ export async function api(page: Page, op: string, args: Record<string, unknown>)
   );
 }
 
+/**
+ * Away mode on, started and ended only by the check (`afk_settings`): with its automatic triggers a
+ * run on a PC nobody has touched for half an hour goes away by itself in the middle of a step.
+ */
+export const AWAY_BY_HAND = {
+  enabled: true,
+  auto: { screenLock: false, sleep: false, unansweredMinutes: null, idleMinutes: null, end: "manual" },
+};
+
 /** Opens every folded work block so the rows inside are in the DOM again. */
 export async function unfoldAll(page: Page): Promise<void> {
   for (let i = 0; i < 20; i++) {
@@ -304,6 +336,18 @@ export async function unfoldAll(page: Page): Promise<void> {
     if ((await fold.count()) === 0) return;
     await fold.click();
     await page.waitForTimeout(100);
+  }
+}
+
+/** Waits for a tool call's card. The turn's calls are folded into one line until it is opened. */
+export async function waitToolCard(page: Page, opts: { status?: string; text?: string; timeoutMs?: number } = {}): Promise<void> {
+  const cards = page.locator(tid("tool-card", opts.status ? `[data-status="${opts.status}"]` : ""));
+  const card = opts.text ? cards.filter({ hasText: opts.text }) : cards;
+  const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
+  while ((await card.count()) === 0) {
+    if (Date.now() > deadline) throw new Error(`no tool card ${JSON.stringify(opts)}`);
+    await unfoldAll(page);
+    await page.waitForTimeout(50);
   }
 }
 

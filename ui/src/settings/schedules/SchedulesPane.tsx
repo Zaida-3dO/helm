@@ -4,25 +4,17 @@
 // time zone they run in.
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import type { Run, RunStatus, Schedule, Template } from '../../schedules/api.ts';
-import { destinationText, endSummary, statusText, timingText } from '../../schedules/model.ts';
+import type { Run, Schedule, Template } from '../../schedules/api.ts';
+import { destinationText, endSummary, needsApproval, runText, statusText, timingText } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
-import { schedulesView } from '../../schedules/view.ts';
+import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, toast } from '../../ui/index.ts';
-import { IconCheck, IconClock, IconRemind } from '../../ui/icons.tsx';
+import { IconCheck, IconClock, IconRemind, IconTerminal } from '../../ui/icons.tsx';
 import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
 import '../../schedules/schedules.css';
 import './schedules-pane.css';
-
-const RUN_LABEL: Record<RunStatus, string> = {
-  dispatching: 'Sending',
-  started: 'Sent',
-  failed: 'Not sent',
-  blocked: 'Chat unavailable',
-  uncertain: 'Unknown (Helm closed while sending)',
-};
 
 /** The machine's time zone, e.g. "Europe/London (UTC+01:00)". */
 function timeZoneText(): string {
@@ -42,22 +34,18 @@ function requestId(): string {
   return globalThis.crypto.randomUUID();
 }
 
-/** Settings → Schedules: what schedules are, the time zone they use, and the way to the list. */
+/** Settings → Schedules: what schedules are, and the way to the list. */
 export function SchedulesSettings() {
   const shell = useShell();
   return (
     <div className="sched-pane" data-testid="schedules-settings">
-      <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, or just reminds you. Your schedules and the ready-made ones are in the
-        sidebar's Schedules view.
-      </p>
-      <p className="sched-fine">Times are in your computer's time zone ({timeZoneText()}).</p>
+      <p className="sched-intro">A schedule sends a message, runs a program or reminds you, at the times you choose. They are in the sidebar's Schedules view.</p>
       <div>
         <Button
           variant="secondary"
           onClick={() => {
             shell.closeDialog();
-            schedulesView.show();
+            panelStore.openPlace('schedules');
           }}
           data-testid="schedules-open-view"
         >
@@ -104,6 +92,9 @@ export function SchedulesPane() {
   const shown = showInactive ? all : live;
   const defaultChat = selected && chats.some((c) => c.id === selected) ? selected : (chats[0]?.id ?? null);
 
+  const openChat = (chatId: string | null) => {
+    if (chatId) shell.chooseChat(chatId);
+  };
   const save = async (patch: SavePatch) => {
     const target = editing;
     if (!target) return;
@@ -118,6 +109,9 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         projectId: patch.projectId,
+        models: patch.models,
+        muted: patch.muted,
+        script: patch.script,
         ...(patch.timingChanged ? { timing: patch.timing } : {}),
         ...patch.end,
       });
@@ -131,6 +125,9 @@ export function SchedulesPane() {
         destination: patch.destination,
         chatId: patch.chatId,
         ...(patch.projectId ? { projectId: patch.projectId } : {}),
+        ...(patch.models.length > 0 ? { models: patch.models } : {}),
+        ...(patch.muted ? { muted: true } : {}),
+        ...(patch.script !== null ? { script: patch.script } : {}),
         ...(target.template ? { template: target.template } : {}),
         ...(patch.end.endAt !== null ? { endAt: patch.end.endAt } : {}),
         ...(patch.end.maxRuns !== null ? { maxRuns: patch.end.maxRuns } : {}),
@@ -143,12 +140,8 @@ export function SchedulesPane() {
 
   return (
     <div className="sched-pane" data-testid="schedules-pane">
-      <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, or just reminds you. It only runs while Helm is open and your computer is awake.
-        If runs were missed, you get one, not one per missed time, and a chat that is busy gets its message when it is free.
-      </p>
-      <p className="sched-fine" data-testid="schedule-zone">
-        Times are in your computer's time zone ({timeZoneText()}).
+      <p className="sched-intro" data-testid="schedule-zone">
+        Schedules run while Helm is open and this computer is awake. Missed runs are made once. Times are {timeZoneText()}.
       </p>
       {reminders.length > 0 && (
         <section data-testid="reminder-list">
@@ -170,10 +163,7 @@ export function SchedulesPane() {
                   {r.chatId && (
                     <Button
                       variant="text"
-                      onClick={() => {
-                        schedulesView.close(); // even for the chat already selected, which would not close it by itself
-                        shell.select(r.chatId);
-                      }}
+                      onClick={() => openChat(r.chatId)}
                       data-testid={`reminder-${r.id}-open`}
                     >
                       Open {r.chatTitle || 'chat'}
@@ -229,7 +219,7 @@ export function SchedulesPane() {
         )}
         <ul className="sched-rows">
           {shown.map((s) => (
-            <ScheduleRow key={s.id} schedule={s} store={store} now={now} onEdit={() => setEditing({ schedule: s, title: s.definition.title, message: s.definition.message, chatId: s.definition.chatId, timing: s.definition.timing, kind: s.definition.kind, destination: s.definition.destination, projectId: s.definition.projectId ?? null })} />
+            <ScheduleRow key={s.id} schedule={s} store={store} now={now} maker={chats.find((c) => c.id === s.definition.createdByChat)?.id ?? null} onOpenChat={openChat} onEdit={() => setEditing({ schedule: s, title: s.definition.title, message: s.definition.message, chatId: s.definition.chatId, timing: s.definition.timing, kind: s.definition.kind, destination: s.definition.destination, projectId: s.definition.projectId ?? null })} />
           ))}
         </ul>
         {all.length > live.length && (
@@ -301,7 +291,22 @@ function TemplateCard({
   );
 }
 
-function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; store: ScheduleStore; now: number; onEdit: () => void }) {
+function ScheduleRow({
+  schedule: s,
+  store,
+  now,
+  maker,
+  onOpenChat,
+  onEdit,
+}: {
+  schedule: Schedule;
+  store: ScheduleStore;
+  now: number;
+  /** The chat that made it, while it is listed: the card that asks for its program's approval is there. */
+  maker: string | null;
+  onOpenChat: (chatId: string) => void;
+  onEdit: () => void;
+}) {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -340,13 +345,19 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
     <li className="sched-row" data-testid="schedule-row" data-schedule-id={s.id} data-state={s.state}>
       <div className="sched-row-main">
         <div className="sched-row-title">
-          {s.definition.kind === 'reminder' && <IconRemind size={13} />} {s.definition.title}
+          {s.definition.kind === 'reminder' && <IconRemind size={13} />}
+          {s.definition.kind === 'script' && <IconTerminal size={13} />} {s.definition.title}
         </div>
         <div className="sched-fine">
           {timingText(s.definition.timing)} · {destinationText(s)}
         </div>
         <div className="sched-fine" data-testid={`schedule-${s.id}-status`}>
           {statusText(s, now)}
+          {needsApproval(s) && (
+            <Button variant="text" className="sched-approve" onClick={() => (maker ? onOpenChat(maker) : onEdit())} data-testid={`schedule-${s.id}-approve`}>
+              {maker ? 'Open the chat that asks' : 'Type the program'}
+            </Button>
+          )}
         </div>
         {ends && (
           <div className="sched-fine" data-testid={`schedule-${s.id}-ends`}>
@@ -405,7 +416,7 @@ function ScheduleRow({ schedule: s, store, now, onEdit }: { schedule: Schedule; 
           {runs?.map((r) => (
             <li key={r.scheduledAt} className="sched-run" data-status={r.status}>
               <span>{new Date(r.scheduledAt).toLocaleString()}</span>
-              <span>{RUN_LABEL[r.status]}</span>
+              <span>{runText(r, s.definition)}</span>
               {r.error && <span className="sched-fine">{r.error}</span>}
             </li>
           ))}

@@ -36,8 +36,9 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await waitStatus(page(), "idle");
       await page().waitForSelector(tid("transcript-row", '[data-role="assistant"]'), { timeout: 20_000 });
       // The automatic title may replace the fallback a moment after the turn ends: the fork is
-      // named after whatever the source is called when the fork is made.
-      const before = ((await api(page(), "chat_list", {})) as Chat[]).find((c) => c.id === source)?.title;
+      // named after whatever the source is called when the fork is made, before or after that.
+      const title = async () => ((await api(page(), "chat_list", {})) as Chat[]).find((c) => c.id === source)?.title;
+      const before = await title();
       assert.ok(before, "the source has a title");
       await page().locator(tid("transcript-row", '[data-role="assistant"]')).last().locator('[data-action="fork-from-here"]').click();
       await page().waitForFunction(
@@ -51,7 +52,8 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await waitRowText(page(), "first question for the fork");
       await waitRowText(page(), "Forked from");
       const forks = (await api(page(), "chat_list", {})) as Chat[];
-      assert.ok(forks.some((c) => c.title === `Fork · ${before}`), `titled Fork · ${before}`);
+      const named = [before, await title()].map((t) => `Fork · ${t}`);
+      assert.ok(forks.some((c) => named.includes(c.title)), `titled ${named.join(" or ")}`);
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");
@@ -129,11 +131,22 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       // The window now shows the successor: its composer holds the draft and the staged picture ...
       await page().waitForFunction(() => (document.querySelector('[data-testid="composer"]')?.textContent ?? "").includes("half a thought"), undefined, { timeout: 20_000 });
       await page().waitForSelector(tid("attachment-thumb"), { timeout: 20_000 });
-      // ... and the first session's picture, scrolled back to, loads like any other.
+      // ... and the first session's picture, scrolled back to, loads like any other. While the new
+      // session's first reply comes in the chat follows it, away from the picture: wait for its end.
+      await page().locator(tid("transcript-row", '[data-role="assistant"]')).filter({ hasText: "You said: This chat continues" }).first().waitFor({ timeout: 30_000 });
+      await waitStatus(page(), "idle", 30_000);
+      await page().locator(tid("transcript")).hover();
+      for (let i = 0; i < 40 && !(await page().locator(tid("message-image")).count()); i++) {
+        await page().mouse.wheel(0, -400);
+        await page().waitForTimeout(100);
+      }
       await page().waitForSelector(tid("message-image", '[data-state="ready"]'), { timeout: 20_000 });
       assert.equal(await page().locator(tid("message-image", '[data-state="failed"]')).count(), 0, "no picture is unavailable");
       // The file menu on the picture in the image viewer opens above the viewer, not behind it, and
       // Escape closes the menu first, then the viewer.
+      // Scrolled to with the wheel, as a reader does: a scripted scroll is taken back to the newest message.
+      await page().locator(tid("transcript")).hover();
+      await page().mouse.wheel(0, -20_000);
       await page().locator(tid("message-image", '[data-state="ready"]')).first().click();
       await page().waitForSelector(tid("message-image-full"), { timeout: 20_000 });
       await page().locator(tid("message-image-full")).click({ button: "right" });

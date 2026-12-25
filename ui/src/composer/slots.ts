@@ -38,8 +38,7 @@ export function pictureControlsShown(picture: boolean, _remote: boolean): boolea
 export interface ComposerAccessory {
   id: string;
   /** `dock`: the composer dock's stack above the box (the review tray). */
-  /** `consent`: the Allow cards, first in the dock. */
-  placement: 'above' | 'toolbar' | 'dock' | 'consent';
+  placement: 'above' | 'toolbar' | 'dock';
   /** For `toolbar`: the left group (model, chips; the default) or the right one (actions). */
   side?: 'start' | 'end';
   render: (ctx: AccessoryContext) => ReactNode;

@@ -1,5 +1,6 @@
 //! Undo for what a chat changes about another chat that the chat's own row does not record:
-//! whether it is muted, which profile it belongs to and which profiles it is shared with.
+//! whether it is muted, the roll-over size it has of its own, which profile it belongs to and which
+//! profiles it is shared with.
 //!
 //! `app_update_chat` reads a snapshot of the chat before and after (the `chat_fields_snapshot`
 //! op) and files the pair in the change ring under [`KEY`], so the user sees the usual notice
@@ -18,22 +19,28 @@ pub const KEY: &str = "chatFields";
 
 const NONE: &[StagedPart] = &[];
 
-/// One chat as these edits see it: muted or not, its profile and the profiles it is shared with.
+/// One chat as these edits see it: muted or not, its profile, the profiles it is shared with, and
+/// its own roll-over size when it has one.
 pub fn snapshot(tx: &Transaction<'_>, chat: &str) -> rusqlite::Result<Value> {
-    let profile: String =
-        tx.query_row("SELECT profile_id FROM chats WHERE id = ?1", [chat], |r| {
-            r.get(0)
-        })?;
+    let (profile, rollover): (String, Option<i64>) = tx.query_row(
+        "SELECT profile_id, rollover_tokens FROM chats WHERE id = ?1",
+        [chat],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let mut shared: Vec<String> = tx
         .prepare("SELECT profile_id FROM chat_shares WHERE chat_id = ?1")?
         .query_map([chat], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     shared.sort();
-    Ok(json!({
+    let mut snap = json!({
         "muted": helm_chats::mute::is_muted(tx, chat)?,
         "profileId": profile,
         "sharedWith": shared,
-    }))
+    });
+    if let Some(tokens) = rollover {
+        snap["rolloverTokens"] = json!(tokens);
+    }
+    Ok(snap)
 }
 
 /// Put one chat back as `snap` says. A profile that is gone is left out.
@@ -47,6 +54,7 @@ fn put_back(tx: &Transaction<'_>, chat: &str, snap: &Value) -> Result<(), String
         helm_core::now_ms(),
     )
     .map_err(sql)?;
+    helm_chats::autoroll::set_own(tx, chat, snap["rolloverTokens"].as_u64()).map_err(sql)?;
     if let Some(p) = snap["profileId"].as_str().filter(|p| !p.is_empty()) {
         if store::get(tx, p).map_err(|e| e.to_string())?.is_some() {
             store::assign(tx, &ids, p).map_err(|e| e.message())?;
@@ -86,7 +94,7 @@ impl SettingsExtension for ChatFields {
 
     fn describe(&self, key: &str) -> Option<Value> {
         (key == KEY).then(|| {
-            json!({"type": "object", "about": "Carries Undo for a chat's mute, profile and sharing, which app_update_chat changes."})
+            json!({"type": "object", "about": "Carries Undo for a chat's mute, roll-over size, profile and sharing, which app_update_chat changes."})
         })
     }
 
@@ -129,10 +137,10 @@ mod tests {
     use super::*;
     use helm_core::db::{Database, MigrationRegistry};
 
-    /// A chat's mute, profile and sharing are read as they are, Undo is refused once the chat has
-    /// moved on, and putting the snapshot back restores all three.
+    /// A chat's mute, roll-over size, profile and sharing are read as they are, Undo is refused once
+    /// the chat has moved on, and putting the snapshot back restores them all.
     #[test]
-    fn undo_puts_a_chats_mute_profile_and_sharing_back() {
+    fn undo_puts_a_chats_mute_size_profile_and_sharing_back() {
         let mut reg = MigrationRegistry::new();
         helm_chats::register_migrations(&mut reg);
         crate::register_migrations(&mut reg);
@@ -157,10 +165,11 @@ mod tests {
         let snap = |db: &Database| db.snapshot(|tx| snapshot(tx, "c")).unwrap();
         let before = snap(&db);
         assert_eq!(before["muted"], false);
-        // What a chat's call does: mute, hand it to Bea and share it with Cato.
+        // What a chat's call does: mute, give it a roll-over size, hand it to Bea and share it with Cato.
         db.write(|tx| -> Result<(), store::ProfileError> {
             let ids = ["c".to_owned()];
             helm_chats::mute::set_muted(tx, "c", true, 5)?;
+            helm_chats::autoroll::set_own(tx, "c", Some(600_000))?;
             store::assign(tx, &ids, &bea)?;
             store::share(tx, &ids, &cato, true)?;
             Ok(())
@@ -168,6 +177,7 @@ mod tests {
         .unwrap();
         let after = snap(&db);
         assert_eq!(after["muted"], true);
+        assert_eq!(after["rolloverTokens"], 600_000);
         assert_eq!(after["profileId"], json!(bea));
         assert_eq!(after["sharedWith"], json!([cato]));
         let was = json!({ "c": after.clone() });

@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { estimateItem, foldLabel, formatElapsed, layout, nudgeText, revealKey, type Item } from './workBlocks.ts';
+import { estimateItem, foldLabel, formatElapsed, layout, plainElapsed, revealKey, workedMs, type Item } from './workBlocks.ts';
 import { ESTIMATE } from './virtual.ts';
 import { row } from '../dev/fixtures.ts';
 import { recapLine } from './recapText.ts';
@@ -31,8 +30,8 @@ test('a settled turn folds its whole run of work into ONE group sitting under it
   // The notes and the reply stand in the flow, in order; every tool call folds into the one group.
   assert.deepEqual(shape(items), [1, 2, 5, 'fold[3,4]']);
   const fold = items.find((i) => i.kind === 'fold');
-  // Timed over the group itself: the two calls at 2 s and 3 s.
-  assert.equal(fold?.kind === 'fold' && fold.elapsedMs, 1000);
+  // The turn's own time: from its first output to the reply.
+  assert.equal(fold?.kind === 'fold' && fold.elapsedMs, 64_000);
   assert.equal(fold?.kind === 'fold' && fold.failed, 1);
   assert.equal(fold?.kind === 'fold' && fold.tools, 2);
 });
@@ -61,7 +60,6 @@ test('thinking alone is work: the turn folds it, reachable, not hidden', () => {
   const items = layout(rows, false);
   assert.deepEqual(shape(items), [1, 3, 'fold[2]']);
   const fold = items.find((i) => i.kind === 'fold');
-  assert.equal(fold?.kind === 'fold' && fold.thoughts, 1);
   // Opened, the thinking row itself appears, under the group's rule.
   const opened = layout(rows, false, new Set([revealKey('k1')]));
   assert.deepEqual(shape(opened), [1, 3, 'fold[2]', 2]);
@@ -230,15 +228,20 @@ test('formatElapsed', () => {
   assert.equal(formatElapsed(4_400), '4s');
   assert.equal(formatElapsed(65_000), '1m 5s');
   assert.equal(formatElapsed(3_720_000), '1h 2m');
+  assert.deepEqual([400, 40_000, 134_000, 3_600_000, 3_900_000].map(plainElapsed), ['1 s', '40 s', '2 min', '1 h', '1 h 5 min']);
 });
 
-test('foldLabel says what the group holds, how long it took, and live what it is doing now', () => {
-  assert.equal(foldLabel({ tools: 12, thoughts: 0, messages: 0, elapsedMs: 40_000 }), '12 tool calls · worked for 40s');
-  assert.equal(foldLabel({ tools: 1, thoughts: 0, messages: 0, elapsedMs: 1000 }), '1 tool call · worked for 1s');
-  assert.equal(foldLabel({ tools: 0, thoughts: 2, messages: 1, elapsedMs: 0 }), '2 thoughts · 1 message');
-  assert.equal(foldLabel({ tools: 3, thoughts: 1, messages: 2, elapsedMs: 65_000 }), '3 tool calls · 1 thought · 2 messages · worked for 1m 5s');
-  assert.equal(foldLabel({ tools: 4, thoughts: 1, messages: 0, elapsedMs: 20_000, working: 'reading the config' }), 'reading the config · 4 tool calls · 1 thought · worked for 20s');
-  assert.equal(foldLabel({ tools: 4, thoughts: 1, notes: 2, messages: 0, elapsedMs: 0 }), '4 tool calls · 1 thought · 2 notes');
+test('foldLabel says how long the work took and in how many steps, and live what it is doing now', () => {
+  const cases: [Parameters<typeof foldLabel>[0], string][] = [
+    [{ tools: 12, elapsedMs: 130_000 }, 'Worked for 2 min · 12 steps'],
+    [{ tools: 1, elapsedMs: 0 }, '1 step'],
+    [{ tools: 0, elapsedMs: 12_000 }, 'Thought for 12 s'],
+    [{ tools: 0, elapsedMs: 0 }, 'Thought'],
+    [{ tools: 0, elapsedMs: 4000, rules: 1 }, 'Helm added a rule'],
+    [{ tools: 2, elapsedMs: 4000, rules: 1 }, 'Worked for 4 s · 2 steps'],
+    [{ tools: 4, elapsedMs: 20_000, working: 'Reading the config' }, 'Reading the config · 4 steps'],
+  ];
+  for (const [g, want] of cases) assert.equal(foldLabel(g), want);
 });
 
 test('a steer read mid-turn stays in the turn and is never folded, live or settled', () => {
@@ -255,76 +258,31 @@ test('a steer read mid-turn stays in the turn and is never folded, live or settl
   assert.deepEqual(shape(layout(rows, false)), [1, 3, 5, 'fold[2,4]']);
 });
 
-test('a message from another chat, a schedule or the app mid-turn neither opens a turn nor stays in the flow: it folds into the turn\'s group', () => {
-  const peer = (id: number) =>
-    row({
-      id,
-      role: 'user',
-      text: `[Message from another chat: "Coordinator" (chat-9)]\nSent by another Helm chat.\n\nSteer message body.`,
-      details: { origin: 'other_chat', mode: 'steer' },
-    });
-  const fromHelm = (id: number) => row({ id, role: 'user', text: 'Forward the port when the bridge is up.', details: { origin: 'app', mode: 'steer' } });
-  const rows = [
-    row({ id: 1, role: 'user', timestamp: 0 }),
-    row({ id: 2, role: 'toolResult', toolName: 'Bash', timestamp: 1000 }),
-    peer(3),
-    row({ id: 4, role: 'toolResult', toolName: 'Read', timestamp: 3000 }),
-    fromHelm(5),
-    row({ id: 6, role: 'assistant', text: 'reply', timestamp: 5000 }),
+const PEER = '[Message from another chat: "Coordinator" (chat-9)]\nSent by another Helm chat.\n\nPlease carry on.';
+const SCHEDULED = '[Scheduled prompt] "Nightly" (schedule s1)\nA saved schedule sent this.\n\nCheck the build.';
+
+test('every message stands in the flow: one read mid-turn stays in the turn, one that woke the chat opens its own', () => {
+  const user = row({ id: 1, role: 'user', timestamp: 0 });
+  const call = (id: number) => row({ id, role: 'toolResult', toolName: 'Read' });
+  const reply = (id: number) => row({ id, role: 'assistant', text: 'reply', details: { stopReason: 'end_turn' } });
+  const from = (id: number, origin: 'other_chat' | 'schedule' | 'app', mode: 'steer' | 'prompt', text: string) => row({ id, role: 'user', text, details: { origin, mode } });
+  const cases: [string, MessageRow[], (string | number)[]][] = [
+    ['read mid-turn', [user, call(2), from(3, 'other_chat', 'steer', PEER), call(4), from(5, 'app', 'steer', 'Forward the port.'), reply(6)], [1, 3, 5, 6, 'fold[2,4]']],
+    ['a chat, a schedule and Helm waking an idle chat', [user, call(2), reply(3), from(4, 'schedule', 'prompt', SCHEDULED), call(5), reply(6), from(7, 'other_chat', 'prompt', PEER), reply(8)], [1, 3, 'fold[2]', 4, 6, 'fold[5]', 7, 8]],
+    ['a chat another chat started', [from(1, 'other_chat', 'prompt', PEER), call(2), reply(3)], [1, 3, 'fold[2]']],
+    ['rules added to a call fold with it', [user, call(2), row({ id: 3, role: 'context', text: 'x', details: { contextKind: 'rules' } }), row({ id: 4, role: 'context', text: 'x', details: { contextKind: 'ruleStop' } }), reply(5)], [1, 4, 5, 'fold[2,3]']],
   ];
-  const items = layout(rows, false);
-  // Two calls and both cards make the one group: the message cards count as steps toward the label.
-  // A closed group holding them also gets the summary tile, just above its header.
-  assert.deepEqual(shape(items), [1, 6, 'notes[3,5]', 'fold[2,3,4,5]']);
-  const fold = items.find((i) => i.kind === 'fold');
-  assert.equal(fold?.kind === 'fold' && fold.tools, 2);
-  assert.equal(fold?.kind === 'fold' && fold.messages, 2);
-  // Opened, the cards appear among the calls, each one visible.
-  const opened = layout(rows, false, new Set([revealKey('k1')]));
-  assert.deepEqual(shape(opened), [1, 6, 'fold[2,3,4,5]', 2, 3, 4, 5]);
-  assert.deepEqual(
-    opened.flatMap((i) => (i.kind === 'row' && i.indent ? [i.row.id] : [])),
-    [2, 3, 4, 5],
-  );
+  for (const [name, rows, want] of cases) assert.deepEqual(shape(layout(rows, false)), want, name);
 });
 
-test('a prompt-mode message from another chat mid-turn keeps the current turn going', () => {
-  const rows = [
-    row({ id: 1, role: 'user', text: 'build it', timestamp: 0 }),
-    row({ id: 2, role: 'toolResult', timestamp: 1000 }),
-    row({
-      id: 3,
-      role: 'user',
-      text: '[Message from another chat: "Coordinator" (chat-9)]\nSent by another Helm chat.\n\nCarry on.',
-      details: { origin: 'other_chat' },
-      timestamp: 2000,
-    }),
-    row({ id: 4, role: 'toolResult', timestamp: 3000 }),
-    row({ id: 5, role: 'assistant', text: 'reply', timestamp: 4000 }),
-  ];
-  // The other chat's message is agent traffic, not the person speaking: one turn, one group.
-  // It is a delivered note, so the closed group gets its summary tile above the header.
-  assert.deepEqual(shape(layout(rows, false)), [1, 5, 'notes[3]', 'fold[2,3,4]']);
-  // Only the person's own send opens a new turn.
-  const typed = [...rows, row({ id: 6, role: 'user', text: 'and now this', timestamp: 5000 }), row({ id: 7, role: 'assistant', text: 'ok', timestamp: 6000 })];
-  assert.deepEqual(shape(layout(typed, false)), [1, 5, 'notes[3]', 'fold[2,3,4]', 6, 7]);
-});
-
-test('a relayed user action stays in the flow, not folded with the work', () => {
-  const rows = [
-    row({ id: 1, role: 'user', timestamp: 0 }),
-    row({ id: 2, role: 'toolResult', timestamp: 1000 }),
-    row({
-      id: 3,
-      role: 'user',
-      text: '[Message from another chat: "Gate" (chat-4)]\nRelayed.\n\nThe user clicked Continue.',
-      details: { origin: 'other_chat', kind: 'user-action' },
-      timestamp: 2000,
-    }),
-    row({ id: 4, role: 'toolResult', timestamp: 3000 }),
-    row({ id: 5, role: 'assistant', text: 'reply', timestamp: 4000 }),
-  ];
-  assert.deepEqual(shape(layout(rows, false)), [1, 3, 5, 'fold[2,4]']);
+test('the time worked leaves out the time a chat sat idle after its answer', () => {
+  const at = (role: MessageRow['role'], timestamp: number, more: Partial<MessageRow> = {}) => row({ role, timestamp, ...more });
+  const done = (timestamp: number) => at('assistant', timestamp, { text: 'Done.', details: { stopReason: 'end_turn' } });
+  const note = (timestamp: number) => at('assistant', timestamp, { text: 'Next:', details: { stopReason: 'tool_use' } });
+  assert.equal(workedMs([at('toolResult', 1000), note(5000), at('toolResult', 9000), done(11_000)]), 10_000);
+  // Woken 26 minutes after the answer: only the two stretches of work count.
+  assert.equal(workedMs([at('toolResult', 1000), done(11_000), at('toolResult', 1_571_000), done(1_576_000)]), 15_000);
+  assert.equal(workedMs([]), 0);
 });
 
 test('declared progress lines: the newest stands under the group, superseded ones fold, and a mid-turn message keeps the line current when it was sent above it', () => {
@@ -386,7 +344,6 @@ test('short aside notes fold into the group with their thinking; shape decides, 
   ];
   const items = layout(rows, false);
   assert.deepEqual(shape(items), [1, 2, 6, 'fold[3,4,5]']);
-  assert.equal(items.find((i) => i.kind === 'fold')?.kind === 'fold' && (items.find((i) => i.kind === 'fold') as { thoughts: number }).thoughts, 1, "the aside's thinking counts as a thought");
   // A note with no letters or digits at all folds too; and a wrapped note at the end is an aside,
   // not the final reply — the last real note keeps that role.
   const rows2 = [
@@ -400,7 +357,7 @@ test('short aside notes fold into the group with their thinking; shape decides, 
 test('in a local chat, working notes (text in the same response as the next tool calls) fold with the work; the last text and a question always show; a Claude chat keeps them', () => {
   // A note whose response stopped to run tool calls, as the host saves it.
   const working = (id: number, text: string, tools = ['Bash'], extra: Partial<MessageRow> = {}) =>
-    row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name, args: '{}', truncated: false })) }, ...extra });
+    row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name })) }, ...extra });
   const call = (id: number, status: 'complete' | 'streaming' = 'complete') => row({ id, role: 'toolResult', toolName: 'Bash', status, timestamp: id * 1000 });
   const ask = (id: number) => row({ id, role: 'user', text: 'go', timestamp: id * 1000 });
   const reply = (id: number, text = 'Done: the build is green.') => row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'end_turn' } });
@@ -456,11 +413,7 @@ test('in a local chat, working notes (text in the same response as the next tool
       want: [1, 2, 4, 6, 'fold[3,5]'],
     },
   ];
-  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), true, !c.claude)), c.want, c.name);
-  // A working note counts as a note in the group header (written text, not thinking), with or
-  // without thinking of its own.
-  const fold = layout(cases[0]!.rows, false, new Set(), new Map(), true, true).find((i) => i.kind === 'fold');
-  assert.deepEqual(fold?.kind === 'fold' && [fold.notes, fold.thoughts], [2, 0]);
+  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), !c.claude)), c.want, c.name);
 });
 
 test('the group counts failed tool calls and flags the final answer', () => {
@@ -567,18 +520,20 @@ test('a gallery or board never folds, and a settled turn with a checklist or thr
   assert.equal(recap?.files, 2);
   assert.deepEqual(recap?.galleries, [{ galleryId: 'g1', count: 3 }]);
   assert.equal(recap?.checklist?.filter((t) => t.state === 'completed').length, 2);
-  assert.equal(recap && recapLine(recap), 'Done in 2m 3s · 2 of 3 steps · 2 files edited · 3 pictures');
+  assert.equal(recap && recapLine(recap), '2 of 3 done · 2 files edited · 3 pictures');
   // Only the final reply carries it, and not while the turn is still running.
   assert.equal(items.filter((i) => i.kind === 'row' && i.recap).length, 1);
   assert.equal(layout(rows, true).some((i) => i.kind === 'row' && i.recap), false);
-  // Without a checklist it takes three tool steps.
-  const bare = (n: number) => [
+  const fold = items.find((i) => i.kind === 'fold');
+  assert.equal(fold?.kind === 'fold' && foldLabel(fold), 'Worked for 2 min · 6 steps', 'every call of the turn counts, the cards too');
+  // Without a checklist it takes three tool steps, and something to tell of them.
+  const bare = (n: number, toolName = 'Edit') => [
     row({ id: 1, role: 'user', timestamp: 0 }),
-    ...Array.from({ length: n }, (_, i) => row({ id: 2 + i, role: 'toolResult', toolName: 'Read', timestamp: 1000 * (i + 1) })),
+    ...Array.from({ length: n }, (_, i) => row({ id: 2 + i, role: 'toolResult', toolName, timestamp: 1000 * (i + 1) })),
     row({ id: 20, role: 'assistant', text: 'ok', timestamp: 9000 }),
   ];
   const hasRecap = (rs: MessageRow[]) => layout(rs, false).some((i) => i.kind === 'row' && i.recap !== undefined);
-  assert.deepEqual([hasRecap(bare(2)), hasRecap(bare(3))], [false, true]);
+  assert.deepEqual([hasRecap(bare(2)), hasRecap(bare(3)), hasRecap(bare(3, 'Read'))], [false, true, false]);
 });
 
 test('a page read across a roll-over stack gets one divider naming the older session', () => {
@@ -611,64 +566,18 @@ test('turns without a typed opener, helm notes, replaced progress lines and sett
   const blank = (id: number, ts: number) => row({ id, role: 'assistant', text: '', timestamp: ts });
   const note = (id: number, text: string, ts: number) => row({ id, role: 'assistant', text, timestamp: ts });
   const helmNote = (id: number) => row({ id, role: 'user', text: '[Attention] something finished', details: { origin: 'app' } });
-  const scheduled = (id: number) =>
-    row({ id, role: 'user', text: '[Scheduled prompt] "Nightly"\nA saved schedule sent this.\n\nCheck the build.', details: { origin: 'schedule' } });
-  const fromApp = (id: number) => row({ id, role: 'user', text: 'Forward the port when the bridge is up.', details: { origin: 'app' } });
   const pageSend = (id: number) => row({ id, role: 'user', text: 'Run it', details: { origin: 'page', pageTitle: 'Board' } });
-  const cases: { name: string; rows: MessageRow[]; live?: boolean; atStart?: boolean; want: (string | number)[] }[] = [
+  const cases: { name: string; rows: MessageRow[]; live?: boolean; want: (string | number)[] }[] = [
     {
-      name: "a chat started by another chat has no typed message: its first message stays in the flow, and the rest of the leading rows are one turn with one group",
+      name: 'blank rows between calls fold with them',
       rows: [peer(1), blank(2, 1000), call(3, 2000), blank(4, 3000), call(5, 4000), note(6, 'All done.', 5000)],
       want: [1, 6, 'fold[2,3,4,5]'],
-    },
-    {
-      name: 'a typed opener is the turn opener as ever; an agent message that comes later still folds',
-      rows: [row({ id: 1, role: 'user', timestamp: 0 }), call(2, 1000), peer(3), note(4, 'ok', 2000)],
-      want: [1, 4, 'notes[3]', 'fold[2,3]'],
-    },
-    {
-      name: 'an opener from a schedule or the app stays visible too',
-      rows: [scheduled(1), call(2, 1000), note(3, 'Ran it.', 2000)],
-      want: [1, 3, 'fold[2]'],
-    },
-    {
-      name: 'an app-written opener stays visible, and a second message of that kind folds',
-      rows: [fromApp(1), call(2, 1000), fromApp(3), note(4, 'Done.', 2000)],
-      want: [1, 4, 'notes[3]', 'fold[2,3]'],
-    },
-    {
-      name: 'a chat with only its opener shows it and nothing else',
-      rows: [peer(1)],
-      want: [1],
     },
     {
       name: 'an opener followed by tool work and no reply yet: the opener shows and the work is the one group',
       rows: [peer(1), call(2, 1000), call(3, 2000)],
       live: true,
       want: [1, 'fold[2,3]'],
-    },
-    {
-      name: 'a page that does not reach the chat start folds a leading agent message as before',
-      rows: [peer(1), call(2, 1000), note(3, 'Done.', 2000)],
-      atStart: false,
-      want: [3, 'notes[1]', 'fold[1,2]'],
-    },
-    {
-      name: 'rows that begin with work are no opener: a later agent message folds',
-      rows: [call(1, 0), peer(2), note(3, 'Done.', 2000)],
-      want: [3, 'notes[2]', 'fold[1,2]'],
-    },
-    {
-      name: 'a rolled-over chat: only the first session\'s first message is kept out of the group',
-      rows: [
-        { ...peer(1), chatId: 'c1' },
-        { ...call(2, 1000), chatId: 'c1' },
-        { ...note(3, 'Paused.', 2000), chatId: 'c1' },
-        { ...fromApp(4), chatId: 'c2' },
-        { ...call(5, 3000), chatId: 'c2' },
-        { ...note(6, 'Resumed.', 4000), chatId: 'c2' },
-      ],
-      want: [1, 3, 6, 'notes[4]', 'fold[2,4,5]'],
     },
     {
       name: 'a page that starts mid-turn folds that turn too, and the next typed message opens the next turn',
@@ -708,7 +617,7 @@ test('turns without a typed opener, helm notes, replaced progress lines and sett
       want: [1, 'fold[2]', 'progress'],
     },
   ];
-  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(), new Map(), c.atStart ?? true)), c.want, c.name);
+  for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false)), c.want, c.name);
 });
 
 test("Helm's nudges are one quiet line each where they fired, and neighbours with nothing visible between them share it", () => {
@@ -723,45 +632,9 @@ test("Helm's nudges are one quiet line each where they fired, and neighbours wit
     { name: 'a reply between two keeps them apart', rows: [user, note(2, 'Shall I?'), nudge(3), note(4, 'And now?'), nudge(5), note(6, 'done')], want: [1, 2, 'nudges[3]', 4, 'nudges[5]', 6] },
     { name: 'while the agent works on, the work stands under the line', rows: [user, note(2, 'Shall I?'), nudge(3), call(4)], live: true, want: [1, 2, 'nudges[3]', 'fold[4]'] },
     { name: 'opening the work leaves the line where it was', rows: [user, note(2, 'Shall I?'), nudge(3), call(4)], open: true, want: [1, 2, 'nudges[3]', 'fold[4]', 4] },
-    { name: 'a nudge from another chat is a message like any other', rows: [user, note(2, 'Shall I?'), nudge(3, 'other_chat'), note(4, 'done')], want: [1, 2, 4, 'notes[3]', 'fold[3]'] },
+    { name: 'a nudge from another chat is a message like any other', rows: [user, note(2, 'Shall I?'), nudge(3, 'other_chat'), note(4, 'done')], want: [1, 2, 3, 4] },
   ];
   for (const c of cases) assert.deepEqual(shape(layout(c.rows, c.live ?? false, new Set(c.open ? [revealKey(user.sourceKey)] : []))), c.want, c.name);
-  assert.equal(nudgeText(nudge(1)), 'Carry on without asking. Go ahead with: «phase two».', 'the line leaves out the marker meant for the agent');
-});
-
-test('the delivered notes a closed group hides get an always-visible summary tile above its header; opened, the cards show and no tile', () => {
-  const peer = (id: number) =>
-    row({ id, role: 'user', text: '[Message from another chat: "Coordinator" (chat-9)]\nSent by another Helm chat.\n\nSteer message body.', details: { origin: 'other_chat', kind: 'steer' } });
-  const scheduled = (id: number) =>
-    row({ id, role: 'user', text: '[Scheduled prompt] "Nightly"\nA saved schedule sent this.\n\nCheck the build.', details: { origin: 'schedule' } });
-  const action = (id: number) =>
-    row({ id, role: 'user', text: '[Message from another chat: "Gate" (chat-4)]\nRelayed.\n\nThe user clicked Continue.', details: { origin: 'other_chat', kind: 'user-action' } });
-  const running = (id: number, name: string) => row({ id, role: 'toolResult', toolName: name, status: 'streaming' });
-  // Live, mid-turn: the tile names both notes and sits directly above the group header.
-  const live = layout([row({ id: 1, role: 'user', text: 'do it', timestamp: 0 }), running(2, 'Bash'), peer(3), scheduled(4), running(5, 'Read')], true);
-  assert.deepEqual(shape(live), [1, 'notes[3,4]', 'fold[2,3,4,5]']);
-  const tile = live.find((i) => i.kind === 'notes');
-  assert.equal(tile?.kind === 'notes' && tile.rows.map((r) => r.id).join(',') === '3,4', true);
-  assert.equal(estimateItem(tile), 16 + 26 * 2, 'the tile has a small height guess: two quiet lines');
-  // A relayed user action is not a delivered note: it stands in the flow and adds no tile row.
-  assert.deepEqual(shape(layout([row({ id: 1, role: 'user', text: 'do it', timestamp: 0 }), running(2, 'Bash'), peer(3), action(4)], true)), [1, 4, 'notes[3]', 'fold[2,3]']);
-  // Opened, the full cards stand under the header and no tile duplicates them.
-  const opened = layout([row({ id: 1, role: 'user', text: 'do it', timestamp: 0 }), running(2, 'Bash'), peer(3), scheduled(4)], false, new Set([revealKey('k1')]));
-  assert.equal(opened.some((i) => i.kind === 'notes'), false, 'no tile while the group is open');
-  assert.deepEqual(opened.flatMap((i) => (i.kind === 'row' && i.indent ? [i.row.id] : [])), [2, 3, 4], 'the note cards themselves appear');
-  // A turn whose group holds no delivered notes gets no tile at all.
-  assert.equal(layout(turn(), true).some((i) => i.kind === 'notes'), false);
-  // The tile sits in the transcript column like the cards around it, and a long sender name ends
-  // in an ellipsis at any width rather than widening the tile past the pane.
-  const tsx = readFileSync(new URL('./Rows.tsx', import.meta.url), 'utf8');
-  assert.match(tsx, /className="row notes-tile"/, 'the tile is a row of the column');
-  const css = readFileSync(new URL('../chat.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  const body = (sel: string) => css.split('}').find((c) => c.split('{')[0]!.trim() === sel)?.split('{')[1] ?? '';
-  assert.doesNotMatch(body('.notes-tile'), /(^|[;\s])margin(-left)?:/, 'no margin of its own overrides the column offset');
-  assert.match(body('.notes-tile'), /grid-template-columns:\s*minmax\(0,\s*1fr\)/, 'its track can shrink below a long line');
-  const sender = body('.notes-tile-sender');
-  for (const want of [/min-width:\s*0/, /text-overflow:\s*ellipsis/, /white-space:\s*nowrap/, /overflow:\s*hidden/]) assert.match(sender, want);
-  assert.doesNotMatch(sender, /flex:\s*none/, 'the sender may shrink, so the ellipsis can show');
 });
 
 test("a finished app_send_message shows as a card in the sender's flow; a running call still folds", () => {

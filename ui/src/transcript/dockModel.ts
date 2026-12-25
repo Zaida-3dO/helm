@@ -3,7 +3,8 @@
 import type { MessageRow, ThreadState } from '../api/types.ts';
 import { isLocalModelId, isPictureModelId, localWaitLabel, localWorkingLabel, pictureWorkingLabel } from '../state/localModel.ts';
 import { toolKind, toolStatus, toolTarget } from './toolKinds.ts';
-import { formatElapsed } from './workBlocks.ts';
+import { filesEdited } from './recapText.ts';
+import { formatElapsed, plainElapsed } from './workBlocks.ts';
 
 /**
  * The dock's right-hand clock. It times the whole turn, while the step line beside the status has its
@@ -27,7 +28,7 @@ export function dockShown(live: boolean, thread: Pick<ThreadState, 'backgroundTa
 }
 
 export interface DockState {
-  key: 'loading' | 'starting' | 'stopping' | 'compacting' | 'waiting' | 'model-waiting' | 'working' | 'subagents' | 'background';
+  key: 'loading' | 'held' | 'starting' | 'stopping' | 'compacting' | 'waiting' | 'model-waiting' | 'working' | 'subagents' | 'background';
   /** Line 1's state. */
   label: string;
   /** What follows it, when there is something to say. */
@@ -41,6 +42,8 @@ export interface DockLocal {
   name?: string | null;
   /** Set by the host while the turn waits queued at the model server; null when it does not. */
   localAhead: number | null;
+  /** The turn may not start yet: the waiting message itself says why and offers the way on. */
+  hold?: boolean;
 }
 
 /** Line 1 of the dock: what the chat is doing now. `local` (the chat's model id and queue state)
@@ -54,13 +57,14 @@ export function dockState(
   if (thread.loading && (status === 'starting' || status === 'running')) return { key: 'loading', label: thread.loading.text, detail: null };
   const onLocal = local !== undefined && isLocalModelId(local.model);
   const picture = local !== undefined && isPictureModelId(local.model);
+  if (status === 'starting' && local?.hold) return { key: 'held', label: 'Waiting to start', detail: null };
   if (status === 'starting') return { key: 'starting', label: 'Starting agent', detail: 'Preparing your session' };
   if (status === 'stopping') return { key: 'stopping', label: 'Stopping safely', detail: null };
   if (status === 'running') {
     if (thread.compacting) return { key: 'compacting', label: 'Compacting conversation', detail: thread.compacting.retrying ? 'Retrying' : null };
     // A card the question gate is still checking is not waiting on the user yet: only count
     // cards the user can actually answer.
-    if (thread.interactions.some((i) => i.gate?.state !== 'checking')) return { key: 'waiting', label: 'Waiting for you', detail: 'Answer the card below to carry on' };
+    if (thread.interactions.some((i) => i.gate?.state !== 'checking')) return { key: 'waiting', label: 'Waiting for you', detail: 'Answer the card to carry on' };
     // The model server answers one request at a time: say when this chat is the one waiting.
     if (onLocal && local.localAhead != null) return { key: 'model-waiting', label: localWaitLabel(local.localAhead, local.name), detail: null };
     // A picture chat runs no agent: its turn is ComfyUI making the picture.
@@ -80,6 +84,8 @@ export interface FinishedTurn {
   tools: MessageRow[];
   /** How many different files they changed. */
   edits: number;
+  /** The turn has a work group in the transcript, whose line says how long it took. */
+  worked: boolean;
 }
 
 /**
@@ -102,14 +108,14 @@ export function finishedTurn(rows: readonly MessageRow[], runEndedAt: number | n
   return {
     elapsedMs: Math.max(0, (runEndedAt !== null && runEndedAt >= lastRow ? runEndedAt : lastRow) - start),
     tools,
-    edits: new Set(tools.filter((r) => toolKind(r.toolName) === 'edit').map((r) => toolTarget(r) ?? `row:${r.id}`)).size,
+    edits: new Set(tools.filter((r) => toolKind(r.toolName) === 'edit' && toolStatus(r) !== 'failed').map((r) => toolTarget(r) ?? `row:${r.id}`)).size,
+    worked: tools.length > 0 || work.some((r) => r.role === 'assistant' && !r.text.trim() && r.thinking.trim() !== ''),
   };
 }
 
-/** The settled line's count: "3 done", or "2 files edited" when the turn changed files. */
-export function finishedCount(t: Pick<FinishedTurn, 'tools' | 'edits'>): string | null {
-  if (t.edits > 0) return `${t.edits} ${t.edits === 1 ? 'file' : 'files'} edited`;
-  return t.tools.length > 0 ? `${t.tools.length} done` : null;
+/** What the settled line says after "Finished": the time, unless the work group says it, and the files edited. */
+export function finishedWords(t: Pick<FinishedTurn, 'elapsedMs' | 'edits' | 'worked'>): string {
+  return `${!t.worked && t.elapsedMs >= 1000 ? ` in ${plainElapsed(t.elapsedMs)}` : ''}${t.edits > 0 ? ` · ${filesEdited(t.edits)}` : ''}`;
 }
 
 export interface DockActivity {

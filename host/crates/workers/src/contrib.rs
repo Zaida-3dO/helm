@@ -41,9 +41,8 @@ pub struct LaunchExtras {
     pub env: Vec<(String, String)>,
     /// Fragments appended to Claude Code's system prompt, joined by blank lines.
     pub system_prompt: Vec<String>,
-    /// Orchestrator is on for this chat. Settings that apply only to such chats (the sub-agent
-    /// limits) read it; any contributor may say so.
-    pub orchestrator_on: bool,
+    /// How many characters each named section of those fragments holds.
+    pub section_chars: Vec<(&'static str, usize)>,
     /// This chat runs lean. The last contributor to say so wins.
     pub lean: Option<LeanLaunch>,
 }
@@ -53,7 +52,6 @@ impl LaunchExtras {
         self.path_prepend.is_empty()
             && self.env.is_empty()
             && self.system_prompt.is_empty()
-            && !self.orchestrator_on
             && self.lean.is_none()
     }
 }
@@ -93,7 +91,7 @@ impl LaunchContributors {
             let e = c.contribute(ctx);
             out.path_prepend.extend(e.path_prepend);
             out.env.extend(e.env);
-            out.orchestrator_on |= e.orchestrator_on;
+            out.section_chars.extend(e.section_chars);
             if e.lean.is_some() {
                 out.lean = e.lean;
             }
@@ -174,14 +172,13 @@ mod tests {
                 (WORKER_CHAT_ID.into(), "evil".into()),
             ],
             system_prompt: vec!["one".into()],
-            orchestrator_on: false,
-            lean: None,
+            ..Default::default()
         })))
         .add(Arc::new(Fixed(LaunchExtras {
             path_prepend: vec![PathBuf::from("C:/two")],
             env: vec![],
             system_prompt: vec!["  ".into(), "two".into()],
-            orchestrator_on: true,
+            section_chars: Vec::new(),
             lean: Some(LeanLaunch {
                 system_prompt: "Lean.".into(),
                 host_tools: vec!["app_telegram_send".into()],
@@ -200,11 +197,10 @@ mod tests {
         assert_eq!(env.get("GIT_X"), Some("1"));
         assert_eq!(env.get(WORKER_CHAT_ID), Some("c"));
         assert_eq!(system_prompt(&extras).as_deref(), Some("one\n\ntwo"));
-        assert!(extras.orchestrator_on, "any contributor may mark the chat");
         assert_eq!(
             extras.lean.map(|l| (l.host_tools, l.only_listed)),
             Some((vec!["app_telegram_send".to_owned()], true)),
-            "so may any say the chat runs lean, and only on its list"
+            "any contributor may say the chat runs lean, and only on its list"
         );
     }
 }

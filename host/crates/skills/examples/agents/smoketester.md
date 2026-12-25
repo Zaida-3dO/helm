@@ -22,7 +22,6 @@ What changed in the user's terms, how to start it, the branch, and what to look 
    over the user's screen if a background mode exists.
 
 ## Report
-Report with `app_workflow_report` kind `visual_review`: the repo and branch, a verdict of `pass`,
-`fail` or `pending` (when you could not run it), a short summary, and your evidence. Say what
-you tried and saw, including what looked odd but not wrong. If the tool is not available, put the
-same in your reply.
+Your reply is the report: the repo and branch, a verdict of `pass`, `fail` or `pending` (when you
+could not run it), a short summary, and your evidence. Say what you tried and saw, including what
+looked odd but not wrong.

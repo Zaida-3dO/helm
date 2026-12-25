@@ -4,13 +4,28 @@
   margin-top: 6px;
 }
 
-/* Colours: swatches, a hue slider, the tint choice, more contrast and reset. */
+/* A control this tall leaves its name at the top. */
+.setting-row:has(.colours-control) {
+  align-items: flex-start;
+}
+/* Colours: swatches and a hue slider for each of the two, the tint choice, more contrast and reset. */
 .colours-control {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: calc(10 * var(--ui-unit));
   max-width: calc(360 * var(--ui-unit));
+}
+
+.colour-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+.colour-row-name {
+  font-size: var(--type-sm);
+  font-weight: 600;
 }
 
 .colour-presets {
@@ -50,7 +65,7 @@
   display: flex;
   align-items: center;
   gap: calc(8 * var(--ui-unit));
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 .colour-hue {
@@ -70,7 +85,7 @@
   border: 2px solid var(--text);
 }
 .colour-hue-value {
-  min-width: calc(34 * var(--ui-unit));
+  min-width: calc(40 * var(--ui-unit));
   text-align: right;
 }
 
@@ -83,7 +98,7 @@
 }
 
 .colour-adjusted {
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 

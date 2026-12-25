@@ -89,7 +89,7 @@ function SavedPane() {
         }
         const chat = await shell.api<{ id: string }>('chat_create', { cwd });
         await shell.api('draft_save', { chatId: chat.id, text: draftFromItem(it), revision: Date.now() });
-        shell.select(chat.id);
+        shell.chooseChat(chat.id);
         load();
       } catch (e) {
         toast.show({ kind: 'error', text: `Could not start the task: ${errText(e)}` });

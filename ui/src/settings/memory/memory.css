@@ -185,5 +185,5 @@
   gap: 12px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  background: var(--surface-alt);
 }

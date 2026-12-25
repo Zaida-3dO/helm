@@ -16,8 +16,8 @@ use serde_json::json;
 
 /// The fixed restart-continuation prompt, in Helm's own words.
 pub const CONTINUATION_TEXT: &str = "Helm was restarted while you were working on this task, so \
-your last turn was cut short. Before you carry on, check the current state (files, branches, \
-running processes and any command you had started) and do not repeat an action that may already \
+your last turn was cut short, and any helper you had running has ended. Before you carry on, check \
+the current state (files, branches, running processes and any command or helper you had started) and do not repeat an action that may already \
 have completed. Then continue the task.";
 
 /// The continuation for a chat that was working when Helm updated itself: the generic guidance,
@@ -25,8 +25,8 @@ have completed. Then continue the task.";
 pub fn update_continuation_text(from: &str, now: &str) -> String {
     format!(
         "Helm was updated from {from} to {now} and restarted while you were working, so your last \
-         turn was cut short. Before you carry on, check the current state (files, branches, \
-         running processes and any command you had started) and do not repeat an action that may \
+         turn was cut short, and any helper you had running has ended. Before you carry on, check \
+         the current state (files, branches, running processes and any command or helper you had started) and do not repeat an action that may \
          already have completed. Then continue the task."
     )
 }
@@ -125,6 +125,7 @@ pub(crate) fn insert_submission(
         "INSERT INTO submission_meta(submission_id, origin, priority, kind) VALUES (?1, ?2, ?3, ?4)",
         params![id, origin.as_str(), priority, kind.map(MessageKind::as_str)],
     )?;
+    crate::starter::wrote(tx, chat_id, origin)?;
     // The user writing in the chat (here or on another of their devices) answers anything its
     // agent flagged for them.
     if matches!(
@@ -608,6 +609,35 @@ fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Op
     hold_for(rt, chat_id, Some(origin), helm_core::now_ms())
 }
 
+/// Whether an automatic send to `chat_id` would have to wait for the graphics card now.
+pub(crate) fn card_taken(rt: &ChatRuntime, chat_id: &str) -> bool {
+    hold_waiting(rt, chat_id, SubmissionOrigin::App).is_some()
+}
+
+/// What the person typed and nobody has read goes back to their draft, oldest first, its images
+/// and files with it.
+pub(crate) fn typed_to_draft(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
+    let typed: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT s.id, s.text FROM submissions s
+             LEFT JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 AND s.state = 'saved' AND COALESCE(m.origin, 'typed') = 'typed'
+             ORDER BY s.created_at, s.id",
+        )?;
+        let rows = st.query_map([chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, text) in typed {
+        tx.execute(
+            "UPDATE submissions SET state = 'rejected' WHERE id = ?1",
+            [&id],
+        )?;
+        crate::attachments::unlink(tx, &id)?;
+        text_to_draft(tx, chat_id, &text)?;
+    }
+    Ok(())
+}
+
 /// Whether a saved message of `chat_id` must stay where it is right now: the chat is a picture
 /// chat (its lane owns its saved messages), or it runs on a local model server while a GPU hold is
 /// on or a picture is being made (whoever sent it), or its oldest saved message is an automatic
@@ -630,7 +660,7 @@ pub(crate) fn kept_back(rt: &ChatRuntime, chat_id: &str) -> bool {
                 "SELECT COALESCE(m.origin, ''), s.created_at FROM submissions s
                  LEFT JOIN submission_meta m ON m.submission_id = s.id
                  WHERE s.chat_id = ?1 AND s.state = 'saved'
-                 ORDER BY s.created_at, s.id LIMIT 1",
+                 ORDER BY s.created_at, s.rowid LIMIT 1",
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -719,7 +749,7 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
                    AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
                    AND c.status NOT IN ('starting', 'running', 'stopping')
                    AND s.created_at < ?4 AND s.created_at >= ?5
-                 ORDER BY s.created_at, s.id",
+                 ORDER BY s.created_at, s.rowid",
             )?;
             let rows = st.query_map(
                 params![
@@ -767,7 +797,9 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
     let rows: Vec<Row> = match rt.db().write(|tx| {
         // Exactly what the host-send and start-up gates leave behind: saved messages of chats on
         // local servers. Any other saved row of such a chat (a send cut off by a shutdown) was
-        // waiting for a hand-over anyway, so it goes too.
+        // waiting for a hand-over anyway, so it goes too. Not what a chat that just failed has
+        // tried already: that keeps to its own waits, or two chats failing on one server would
+        // start each other again without end.
         let mut st = tx.prepare(
             "SELECT s.chat_id, s.id, COALESCE(m.origin, ''), s.created_at,
                     COALESCE(c.provider, ''), c.status
@@ -776,7 +808,11 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
              LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
                AND COALESCE(c.provider, '') <> ''
-             ORDER BY s.created_at, s.id",
+               AND NOT (c.status = 'interrupted' AND EXISTS(
+                   SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id
+                   AND (f.state = 'retrying'
+                        OR (f.state IN ('left', 'known') AND f.last_at >= s.created_at))))
+             ORDER BY s.created_at, s.rowid",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1055,13 +1091,27 @@ pub fn host_send_with_attachments(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, false)
+    host_send_inner(rt, s, images, files, None)
 }
 
 /// [`host_send`] for a note that itself says AFK is on: it is marked, so the AFK turn text is not
 /// added to it a second time.
 pub fn host_send_afk_note(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], true)
+    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote))
+}
+
+/// [`host_send`] for a message that comes again and again by itself (a repeating schedule's): the
+/// turn it opens counts as work that started by itself, whatever chat it lands in
+/// ([`crate::starter`]).
+pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
+    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats))
+}
+
+/// What a host send is marked as, beside its origin.
+#[derive(Clone, Copy)]
+enum Mark {
+    AfkNote,
+    Repeats,
 }
 
 /// An exchange that already happened elsewhere, written into a chat as a plain transcript: the
@@ -1186,7 +1236,7 @@ fn host_send_inner(
     s: HostSend<'_>,
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
-    afk_note: bool,
+    mark: Option<Mark>,
 ) -> Result<HostSent, ApiError> {
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1290,9 +1340,13 @@ fn host_send_inner(
             },
         )?;
         crate::titles::write_fallback(tx, s.chat_id, s.text)?;
-        if afk_note {
+        if let Some(mark) = mark {
+            let column = match mark {
+                Mark::AfkNote => "afk_note",
+                Mark::Repeats => "repeats",
+            };
             tx.execute(
-                "UPDATE submission_meta SET afk_note = 1 WHERE submission_id = ?1",
+                &format!("UPDATE submission_meta SET {column} = 1 WHERE submission_id = ?1"),
                 [s.submission_id],
             )?;
         }
@@ -1506,6 +1560,21 @@ fn rules_row(
     Ok(())
 }
 
+/// The time to save a continuation under so that it goes ahead of what still waits in the chat:
+/// that was sent into the turn it carries on.
+pub(crate) fn ahead_of_waiting(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    now: i64,
+) -> rusqlite::Result<i64> {
+    tx.query_row(
+        "SELECT COALESCE(min(created_at) - 1, ?2) FROM submissions
+         WHERE chat_id = ?1 AND state = 'saved'",
+        params![chat_id, now],
+        |r| r.get(0),
+    )
+}
+
 /// Send the restart continuation (origin `harness`, a plain prompt: it never interrupts and never
 /// follows the user's send mode) and drop the row, so it is sent once.
 pub fn continuation(rt: &ChatRuntime, chat_id: &str) -> Result<(), ApiError> {
@@ -1567,7 +1636,7 @@ pub fn continuation_with(
                     state,
                     origin: SubmissionOrigin::App,
                     priority: None,
-                    now,
+                    now: ahead_of_waiting(tx, chat_id, now)?,
                     kind: None,
                 },
             )?;
@@ -1617,18 +1686,40 @@ pub fn submission_action(
         .live_thread(&chat)
         .map(|t| t.capabilities)
         .unwrap_or_default();
-    let take_to_draft = |rt: &ChatRuntime| -> Result<(), ApiError> {
+    let taken_back = || {
         rt.db()
+            .snapshot(|t| store::get_submission(t, &sub.id))
+            .is_ok_and(|s| s.is_some_and(|s| s.state == SubmissionState::Withdrawn))
+    };
+    let take_to_draft = |rt: &ChatRuntime| -> Result<(), ApiError> {
+        let taken = rt
+            .db()
             .write(|tx| {
-                tx.execute(
-                    "UPDATE submissions SET state = 'withdrawn' WHERE id = ?1",
-                    [&sub.id],
+                // Claude may have read it, or it may have been handed over, since it was looked up.
+                let n = tx.execute(
+                    "UPDATE submissions SET state = 'withdrawn'
+                     WHERE id = ?1 AND state NOT IN ('delivered', 'complete', 'withdrawn')
+                       AND (state <> 'dispatching' OR ?2 <> 'saved')",
+                    params![&sub.id, store::state_str(sub.state)],
                 )?;
-                // Its images and files wait in the composer again with the text.
-                crate::attachments::unlink(tx, &sub.id)?;
-                text_to_draft(tx, &chat, &sub.text).map(|_| ())
+                if n > 0 {
+                    // Its images and files wait in the composer again with the text.
+                    crate::attachments::unlink(tx, &sub.id)?;
+                    text_to_draft(tx, &chat, &sub.text)?;
+                }
+                Ok(n > 0)
             })
             .map_err(sql)?;
+        if !taken {
+            return Err(ApiError::new(
+                "conflict",
+                if taken_back() {
+                    "That message was taken back already."
+                } else {
+                    "Claude has already read that message."
+                },
+            ));
+        }
         emit_chat(rt, &chat);
         Ok(())
     };
@@ -1653,12 +1744,18 @@ pub fn submission_action(
                 Ok(false) => {
                     return Err(ApiError::new(
                         "conflict",
-                        "Claude has already read that message.",
+                        if taken_back() {
+                            "That message was taken back already."
+                        } else {
+                            "Claude has already read that message."
+                        },
                     ))
                 }
                 Err(e) => return Err(ApiError::new("refused", e)),
             }
         }
+        // Still waiting in Helm: nobody has it yet.
+        (SubmissionActionKind::Withdraw, SubmissionState::Saved) => take_to_draft(rt)?,
         (SubmissionActionKind::Recover, SubmissionState::Uncertain | SubmissionState::Rejected) => {
             take_to_draft(rt)?
         }

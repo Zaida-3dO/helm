@@ -12,7 +12,8 @@ export interface OpenEvent {
 }
 
 export type OpenDecision =
-  | { kind: 'select'; chatId: string; messageId?: string }
+  /** `byPerson`: the person asked for this chat, so it may take the side panel's room. */
+  | { kind: 'select'; chatId: string; messageId?: string; byPerson: boolean }
   | { kind: 'notice'; chatId: string; title: string | null };
 
 /** Decide what to do with the event, given the chat currently on screen. */
@@ -27,7 +28,7 @@ export function decideOpen(event: OpenEvent, currentChatId: string | null): Open
         : typeof event.messageId === 'string' && event.messageId !== ''
           ? event.messageId
           : undefined;
-    return { kind: 'select', chatId, messageId };
+    return { kind: 'select', chatId, messageId, byPerson: ifViewing === null };
   }
   const title = typeof event.title === 'string' && event.title.trim() !== '' ? event.title : null;
   return { kind: 'notice', chatId, title };

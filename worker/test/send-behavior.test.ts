@@ -1,5 +1,5 @@
 // Worker behaviour against the fake claude: acknowledgement and delivery of steers,
-// the wait limit, the long-command rule, withdraw / stop_tool / compact / abort,
+// the wait limit, shell commands moved to the background, withdraw / stop_tool / compact / abort,
 // disallowed native tools, background tasks and stoppable calls.
 
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import path from "node:path";
 import { describe, test } from "node:test";
 import type { Json } from "../../fakes/host/fake-host.ts";
 import { DISALLOWED_TOOLS } from "../src/drivers/claude/args.ts";
-import { PROMPT_RULE } from "../src/drivers/claude/longcmd.ts";
+import { WAIT_NOTE } from "../src/drivers/claude/longcmd.ts";
 import { appendedPrompt, prompt, startWithFixture, uuid, waitReceived, type Started } from "./helpers.ts";
 
 const ctl = (subtype: string) => (r: Json) => r.type === "control_request" && (r.request as Json)?.subtype === subtype;
@@ -18,7 +18,6 @@ const hookAnswers = (s: Started) =>
     .received()
     .filter((r) => r.type === "control_response" && String((r.response as Json)?.request_id ?? "").startsWith("fake-hook-"))
     .map((r) => ((r.response as Json).response as Json) ?? {});
-const decision = (a: Json) => ((a.hookSpecificOutput as Json | undefined)?.permissionDecision as string | undefined) ?? (a.hookSpecificOutput ? "remind" : "allow");
 
 async function steerDuringTool(s: Started): Promise<string> {
   await s.host.waitForType("tool_execution_start", 5000, 0);
@@ -177,77 +176,36 @@ describe("wait limit holds off while the user is being asked", () => {
   });
 });
 
-describe("long-command rule", () => {
-  test("redirect: the hook is registered, the prompt rule appended, the call denied once and re-run in the background", async () => {
-    const s = startWithFixture("long-command", { claude: { appendSystemPrompt: "Base instructions." }, sendBehavior: { longCommands: "redirect", optIn: true } });
+describe("shell commands", () => {
+  test("a kill by name is refused; a sub-agent that ends its turn on a moved command is held, then finishes with the outcome", async () => {
+    const s = startWithFixture("moved-command");
     try {
       await s.host.ready();
       const init = s.received().find(ctl("initialize"))!;
-      assert.deepEqual((init.request as Json).hooks, { PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-long-commands"] }] });
-      const argv = s.fakeStart()?.argv as string[];
-      const append = appendedPrompt(argv);
-      assert.equal(append, `Base instructions.\n\n${PROMPT_RULE}`);
-      await prompt(s.host, "run the tests in the foreground");
+      assert.deepEqual((init.request as Json).hooks, {
+        PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-kill-by-name"] }],
+        PostToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-moved-command"] }],
+        SubagentStop: [{ hookCallbackIds: ["helm-helper-stop"], timeout: 10_800 }],
+      });
+      await prompt(s.host, "run the tests with a helper");
       const settled = await s.host.waitForType("agent_settled", 8000, 0);
       assert.equal(settled.outcome, "complete");
-      const lc = s.host.ofType("long_command");
-      assert.deepEqual(lc.map((e) => [e.toolCallId, e.action]), [["tu_1", "denied"]]);
-      assert.match(String(lc[0].reason), /npm test/);
-      assert.deepEqual(hookAnswers(s).map(decision), ["deny", "allow"], "the background re-run is allowed");
-      const counts = s.host.ofType("background_tasks").map((e) => (e.tasks as unknown[]).length);
-      assert.deepEqual(counts, [1, 0]);
-    } finally {
-      await s.done();
-    }
-  });
-
-  test("redirect rules: exact repeat escapes once, another root call clears it, subagents and background runs are exempt, a new turn clears it", async () => {
-    const s = startWithFixture("long-command-rules", { sendBehavior: { longCommands: "redirect" } });
-    try {
-      await s.host.ready();
-      await prompt(s.host, "go");
-      await s.host.waitForType("agent_settled", 8000, 0);
-      await prompt(s.host, "again");
-      await s.host.waitFor((e) => e.type === "agent_settled", 8000, s.host.events.indexOf(s.host.ofType("agent_settled")[0]) + 1);
-      // r1 npm test, r2 npm test (repeat), r3 cargo build, r4 git status, r5 cargo build,
-      // s1 subagent npm run build, r6 background npm run dev, then next turn r7 cargo build.
-      assert.deepEqual(hookAnswers(s).map(decision), ["deny", "allow", "deny", "allow", "deny", "allow", "allow", "deny"]);
-      assert.deepEqual(
-        s.host.ofType("long_command").map((e) => [e.toolCallId, e.action]),
-        [["r1", "denied"], ["r2", "escaped"], ["r3", "denied"], ["r5", "denied"], ["r7", "denied"]],
-      );
-    } finally {
-      await s.done();
-    }
-  });
-
-  test("warn: a reminder is added and nothing is denied", async () => {
-    const s = startWithFixture("long-command-rules", { sendBehavior: { longCommands: "warn" } });
-    try {
-      await s.host.ready();
-      await prompt(s.host, "go");
-      await s.host.waitForType("agent_settled", 8000, 0);
-      const answers = hookAnswers(s);
-      assert.equal(answers.some((a) => decision(a) === "deny"), false);
-      const reminded = answers.filter((a) => decision(a) === "remind");
-      assert.equal(reminded.length, 4, "r1, r2, r3, r5");
-      assert.match(String((reminded[0].hookSpecificOutput as Json).additionalContext), /long-running command/);
-      assert.ok(s.host.ofType("long_command").every((e) => e.action === "reminded"));
-    } finally {
-      await s.done();
-    }
-  });
-
-  test("off: no prompt rule and nothing redirected, but the hook stays for the kill-by-name check", async () => {
-    const s = startWithFixture("long-command", { sendBehavior: { longCommands: "off" } });
-    try {
-      await s.host.ready();
-      const init = s.received().find(ctl("initialize"))!;
-      assert.deepEqual((init.request as Json).hooks, { PreToolUse: [{ matcher: "Bash|PowerShell", hookCallbackIds: ["helm-long-commands"] }] });
-      assert.ok(!appendedPrompt(s.fakeStart()?.argv as string[]).includes(PROMPT_RULE), "no prompt rule");
-      await prompt(s.host, "run the tests");
-      await s.host.waitForType("agent_settled", 5000, 0);
-      assert.equal(s.host.ofType("long_command").length, 0);
+      const [kill, ...rest] = hookAnswers(s);
+      const noted = { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: WAIT_NOTE } };
+      assert.equal((kill.hookSpecificOutput as Json).permissionDecision, "deny");
+      assert.match(String((kill.hookSpecificOutput as Json).permissionDecisionReason), /ends every node process by name/);
+      assert.deepEqual(rest, [
+        {}, // its command is let through
+        noted,
+        { decision: "block", reason: 'Background command "npm test" completed (exit code 0). Carry on with its result, then give your final response in full.' },
+        {}, // nothing left to wait for: its next end goes through
+        noted,
+        noted,
+        // Of two commands that ended while the helper was still writing, it is told of the one no step has carried.
+        { decision: "block", reason: "Lint bg_4 completed (exit code 0). Carry on with its result, then give your final response in full." },
+        {},
+      ]);
+      assert.deepEqual(s.host.ofType("background_tasks").map((e) => (e.tasks as unknown[]).length), [1, 0, 1, 0, 1, 0]);
     } finally {
       await s.done();
     }
@@ -403,7 +361,7 @@ describe("native tools", () => {
       const argv = s.fakeStart()?.argv as string[];
       const i = argv.indexOf("--disallowedTools");
       assert.ok(i !== -1);
-      // A chat without Orchestrator also loses the three built-ins only the orchestrator and review work use.
+      // So are the three large built-ins no chat uses.
       assert.deepEqual(argv[i + 1].split(","), [...DISALLOWED_TOOLS, "Workflow", "ReportFindings", "ListAgents"]);
       for (const t of ["CronCreate", "ScheduleWakeup", "EnterWorktree", "ExitWorktree"]) assert.ok(DISALLOWED_TOOLS.includes(t as never), t);
     } finally {

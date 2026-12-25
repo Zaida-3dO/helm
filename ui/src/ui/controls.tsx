@@ -1,6 +1,7 @@
 // Basic controls. Styles in ui.css; tokens in styles.css.
 
 import { forwardRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import type { Tone } from './parts.tsx';
 import { WheelMark } from './status/WheelMark.tsx';
 import { IconAlert, IconCheck, IconChevronDown, IconChevronRight, IconInfo, IconSearch, IconSend, IconStop, IconX } from './icons.tsx';
 
@@ -13,8 +14,10 @@ export type ButtonVariant = 'primary' | 'secondary' | 'text' | 'icon' | 'row-act
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
-  /** Destructive: label and icon in the error colour (there is no red fill). */
+  /** Destructive: red text and border. With `primary`, filled red: the final confirm only. */
   danger?: boolean;
+  /** 28 high instead of 32, for a button inside an item, a row or a notice. */
+  small?: boolean;
   /** Icon buttons need a label for screen readers; it is also the native tooltip. */
   label?: string;
   pressed?: boolean;
@@ -23,10 +26,10 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'secondary', danger, label, pressed, busy, className, title, type, children, disabled, ...rest },
+  { variant = 'secondary', danger, small, label, pressed, busy, className, title, type, children, disabled, ...rest },
   ref,
 ) {
-  const cls = ['ui-btn', `ui-btn-${variant}`, danger ? 'ui-danger' : '', busy ? 'ui-btn-busy' : '', className ?? ''].filter(Boolean).join(' ');
+  const cls = ['ui-btn', `ui-btn-${variant}`, danger ? 'ui-danger' : '', small ? 'ui-btn-sm' : '', busy ? 'ui-btn-busy' : '', className ?? ''].filter(Boolean).join(' ');
   return (
     <button
       ref={ref}
@@ -199,13 +202,14 @@ export function ChoiceTiles<T extends string>({
   );
 }
 
-/** A chip: context tags, attachments, skills. */
+/** A chip: a state (with its `tone`) or a tag. Never a button that changes something. */
 export function Chip({
   children,
   icon,
   onClick,
   onRemove,
   title,
+  tone,
   testId,
 }: {
   children: ReactNode;
@@ -213,6 +217,7 @@ export function Chip({
   onClick?: () => void;
   onRemove?: () => void;
   title?: string;
+  tone?: Tone;
   testId?: string;
 }) {
   const body = (
@@ -222,7 +227,7 @@ export function Chip({
     </>
   );
   return (
-    <span className="ui-chip" title={title} data-testid={testId}>
+    <span className="ui-chip" data-tone={tone} title={title} data-testid={testId}>
       {onClick ? (
         <button type="button" className="ui-chip-main" onClick={onClick}>
           {body}

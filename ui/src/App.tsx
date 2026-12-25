@@ -12,14 +12,15 @@ import { chatOps, type ChatOps } from './api/ops.ts';
 import { Sidebar } from './sidebar/index.ts';
 import { ChatView } from './ChatView.tsx';
 import { applyPanelOpen, openInPanel, panelStore, SidePanel, registerLinkRoute } from './panel/index.ts';
-import { showSlot } from './panel/registry.ts';
+import { PANEL_COVERS, showSlot } from './panel/registry.ts';
 import { pageOps } from './pages/api.ts';
 import { openPageTab, openRemotePageTab } from './pages/open.ts';
-import { openTasks } from './tasks/index.ts';
+import { openTasks, TasksPlace } from './tasks/index.ts';
+import { LibraryPlace } from './library/LibraryPlace.tsx';
 import { devicesStoreFor } from './devices/store.ts';
 import { remoteHostOf } from './devices/state.ts';
 import type { SendShortcut } from './composer/keymap.ts';
-import { SETTINGS_DIALOG, SettingsDialog } from './settings/index.ts';
+import { requestPane, SETTINGS_DIALOG, SettingsDialog, settingsPanes } from './settings/index.ts';
 import './settings/general.tsx';
 import './settings/shell/ShellPane.tsx';
 import './settings/keyboard/index.tsx';
@@ -30,7 +31,6 @@ import './settings/devices/index.tsx';
 import './settings/usage/index.tsx';
 import './settings/schedules/index.tsx';
 import './settings/queue/index.tsx';
-import './settings/orchestrator/index.tsx';
 import { RuntimeNotices } from './settings/runtime/index.tsx';
 import './settings/github/index.tsx';
 import './settings/websearch/index.tsx';
@@ -42,7 +42,6 @@ import './settings/memory/index.tsx';
 import './settings/gatekeeper/index.tsx';
 import './settings/spanish/index.tsx';
 import './saved/SavedPane.tsx';
-import './orchestrator/index.ts'; // the composer's Orchestrator switch
 import './gather/index.ts'; // the composer's Gather only switch
 import { AfkPresence } from './afk/index.tsx'; // Settings → AFK and presence
 import { GLOBAL_HOTKEY_BINDING, shellOps } from './api/shell.ts';
@@ -60,13 +59,12 @@ import { decideOpen, followRollOver, openTarget, type OpenEvent } from './shell/
 import { SIDEBAR_VISIBLE_PREF, SIDEBAR_WIDTH_PREF, sidebarLayout } from './shell/layout.ts';
 import { TerminalDock } from './terminal/TerminalDock.tsx';
 import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
-import { SettingsToast } from './hosttools/SettingsToast.tsx';
+import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
-import './hosttools/index.ts'; // the Allow cards
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
-import { SchedulesViewHost } from './schedules/SchedulesView.tsx';
+import { SchedulesPlace } from './schedules/SchedulesPlace.tsx';
 import { FrameStats } from './perf/index.ts'; // the frame-stats overlay (Mod+Shift+P)
 import { ErrorBoundary } from './safety/ErrorBoundary.tsx';
 import { Delight } from './delight/index.tsx'; // celebrations, the first-run intro, the pet's settings
@@ -74,16 +72,17 @@ import { Delight } from './delight/index.tsx'; // celebrations, the first-run in
 /**
  * Open a chat window by id. A session that rolled over points at where the chat moved: the
  * stack's newest session opens instead — one window spans the whole stack — and a message to
- * land on is taken along, since a jump resolves to any session of the stack.
+ * land on is taken along, since a jump resolves to any session of the stack. `show` is the shell's
+ * `chooseChat` when a person opens it, and `select` when Helm moves there by itself.
  */
-async function openChatWindow(ops: ChatOps, shell: ShellController, chatId: string, messageId?: string): Promise<void> {
+async function openChatWindow(ops: ChatOps, show: ShellController['chooseChat'], chatId: string, messageId?: string): Promise<void> {
   let target = chatId;
   try {
     if ((await ops.get(chatId)).chat.stackId !== null) target = openTarget(chatId, (await ops.stack(chatId)).latestId);
   } catch {
     // The id we were given still opens; ChatView reports what it cannot load.
   }
-  shell.select(target, messageId ? { messageId } : {});
+  show(target, messageId ? { messageId } : {});
 }
 
 export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers: Flushers }) {
@@ -128,14 +127,13 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           saveDraft: (id, text, revision) => ops.saveDraft(id, text, revision),
         });
         if (d.kind === 'select') {
-          void carried.then(() => openChatWindow(ops, shell, d.chatId, d.messageId));
+          void carried.then(() => openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId));
           return;
         }
         toast.show({
           kind: 'info',
           text: d.title ? `New chat started: ${d.title}` : 'A new chat is ready',
-          action: { label: 'Open', run: () => void openChatWindow(ops, shell, d.chatId) },
-          ttlMs: 8000,
+          action: { label: 'Open', run: () => void openChatWindow(ops, shell.chooseChat, d.chatId) },
         });
       }),
     [bus, ops, shell, flushers],
@@ -161,7 +159,7 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           return 'That chat no longer exists.';
         }
         // A rolled-over session's link opens the window the chat lives in now, at the message it names.
-        await openChatWindow(ops, shell, req.chatId, req.messageId !== undefined ? String(req.messageId) : undefined);
+        await openChatWindow(ops, shell.chooseChat, req.chatId, req.messageId !== undefined ? String(req.messageId) : undefined);
         return true;
       }),
     [ops, shell],
@@ -197,17 +195,26 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
     const offPanel = registerLinkRoute('panel', async (req, ctx) => {
       if (req.view === 'tasks') {
         const host = await hostOf(resolveId(ctx));
-        return openTasks(api, undefined, host ? ctx.chatId : null) || noRoom;
+        openTasks(api, undefined, host ? ctx.chatId : null);
+        return true;
       }
       if (!ctx.chatId) return 'Open a chat first: that view belongs to a chat.';
       showSlot(req.view);
       return true;
     });
+    // Settings links (`helm://settings/<page>`) open Settings on that page.
+    const offSettings = registerLinkRoute('settings', (req) => {
+      if (!settingsPanes().some((p) => p.id === req.pane)) return 'Settings has no page by that name.';
+      requestPane(req.pane);
+      shell.openDialog(SETTINGS_DIALOG);
+      return true;
+    });
     return () => {
       offPage();
       offPanel();
+      offSettings();
     };
-  }, [api, bus, ops]);
+  }, [api, bus, ops, shell]);
   // A chat that shows the user a file or a page (app_open_panel) pushes it through a `panel_open`
   // event naming that chat: it lands in the chat's own panel, even while another chat is on screen.
   useEffect(
@@ -277,24 +284,29 @@ function Frame({ flushers }: { flushers: Flushers }) {
     void Promise.all([read(SIDEBAR_WIDTH_PREF), read(SIDEBAR_VISIBLE_PREF)]).then(([w, v]) => sidebarLayout.load(w, v));
     return () => sidebarLayout.connect(() => undefined);
   }, [shell]);
-  // The frame's width and the side panel beside the chat fit the sidebar (a maximised panel covers
-  // the chat, so it takes no room from the sidebar); the chat area's top places the toasts
+  // The frame's width and the side panel beside the chat fit the sidebar (a panel that covers the
+  // chat takes no room from the sidebar); the chat area's top places the toasts
   // under the top bar and whatever the tag strip takes (nothing with no chat, two lines when it wraps).
   const frame = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = frame.current;
     const main = el?.querySelector<HTMLElement>(':scope > .shell-main');
-    const chat = main?.querySelector<HTMLElement>(':scope > .shell-chat');
-    if (!el || !main || !chat) return;
+    const body = main?.querySelector<HTMLElement>(':scope > .shell-body');
+    if (!el || !main || !body) return;
     const measure = () => {
-      const panel = el.querySelector<HTMLElement>(':scope > .side-panel:not(.maximized)');
-      sidebarLayout.setRoom(el.getBoundingClientRect().width, panel?.getBoundingClientRect().width ?? 0);
-      main.style.setProperty('--toast-top', `${chat.offsetTop}px`);
+      const m = panelStore.model;
+      const beside = m.visible(panelStore.current) && !m.maximized && !matchMedia(PANEL_COVERS).matches;
+      sidebarLayout.setRoom(el.getBoundingClientRect().width, beside ? (panelStore.width ?? 'share') : 0);
+      main.style.setProperty('--toast-top', `${body.offsetTop}px`);
     };
     measure();
     const ro = new ResizeObserver(measure);
-    for (const x of [el, main, chat]) ro.observe(x);
-    return () => ro.disconnect();
+    for (const x of [el, main, body]) ro.observe(x);
+    const off = panelStore.subscribe(measure);
+    return () => {
+      ro.disconnect();
+      off();
+    };
   }, []);
 
   return (
@@ -307,28 +319,35 @@ function Frame({ flushers }: { flushers: Flushers }) {
       </aside>
       <main className="shell-main">
         <TopBar actionRow={<ActionRow chatId={chatId} />} />
-        <div className="shell-chat">
-          <ErrorBoundary name="chat" resetKey={chatId}>
-            {chatId ? (
-              <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
-            ) : (
-              <EmptyMain />
-            )}
+        <div className="shell-body">
+          <div className="shell-work">
+            <div className="shell-chat">
+              <ErrorBoundary name="chat" resetKey={chatId}>
+                {chatId ? (
+                  <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
+                ) : (
+                  <EmptyMain />
+                )}
+              </ErrorBoundary>
+              <NewChatHost flushers={flushers} sendShortcut={sendShortcut} /> {/* the new-chat page */}
+              <IconPickerHost /> {/* the project icon picker */}
+            </div>
+            <TerminalDock />
+          </div>
+          <ErrorBoundary name="side panel" resetKey={chatId}>
+            <SidePanel api={shell.api} chatId={chatId} />
           </ErrorBoundary>
-          <NewChatHost flushers={flushers} sendShortcut={sendShortcut} /> {/* the new-chat page */}
-          <IconPickerHost /> {/* the project icon picker */}
-          <SchedulesViewHost /> {/* the schedules view */}
         </div>
-        <TerminalDock />
+        {/* The places that need nothing from the sidebar; it renders the others. */}
+        <TasksPlace />
+        <LibraryPlace />
+        <SchedulesPlace />
         <SavedDueNotice /> {/* the one notice for saved items that came due */}
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
-        <SettingsToast api={shell.api} bus={shell.bus} onOpenChat={(id) => shell.select(id)} /> {/* settings-change toast */}
+        <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.chooseChat} /> {/* a chat changed settings */}
       </main>
-      <ErrorBoundary name="side panel" resetKey={chatId}>
-        <SidePanel api={shell.api} chatId={chatId} /> {/* side panel */}
-      </ErrorBoundary>
       <ShellShortcuts />
       <SettingsDialog />
       <SearchDialog /> {/* Mod+K search */}

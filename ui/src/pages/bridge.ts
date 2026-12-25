@@ -9,6 +9,8 @@
 
 import { MARK, MAX_PAYLOAD, MAX_PENDING, METHODS, parseMessage } from './protocol.ts';
 
+const NOT_SHOWN = 'This page is not on screen. Open its tab and try again.';
+
 export interface BridgeOptions {
   channel: string;
   /** The frame's window right now; null when the frame is not mounted. */
@@ -77,7 +79,7 @@ export class PageBridge {
       }
       case 'request': {
         const { id, method, payload } = m;
-        if (!this.o.visible()) return this.respond(id, null, 'This app cannot request that action right now.');
+        if (!this.o.visible()) return this.respond(id, null, NOT_SHOWN);
         if (this.outstanding >= MAX_PENDING) return this.respond(id, null, 'Too many pending app requests.');
         let size = 0;
         try {

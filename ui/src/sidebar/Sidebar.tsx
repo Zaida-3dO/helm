@@ -27,7 +27,7 @@ import { DeviceToggle } from '../devices/DeviceToggle.tsx';
 import { useDevices, useRemoteList } from '../devices/hooks.ts';
 import { remoteProfileChoices, remoteShareChoices, scopeNote, shownRemoteGroups } from '../devices/model.ts';
 import { useSelection, useShell } from '../shell/context.ts';
-import { ConfirmDialog, ContextMenu, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
+import { ConfirmDialog, ContextMenu, projectColour, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
@@ -44,6 +44,7 @@ import {
   IconArchive,
   IconChevronDown,
   IconChevronRight,
+  IconAlert,
   IconEdit,
   IconFlag,
   IconGrip,
@@ -59,7 +60,7 @@ import {
   IconX,
 } from '../ui/icons.tsx';
 import { withChatIcons, withProjectIcons } from './menuIcons.tsx';
-import { StarMark, WheelMark } from '../ui/status/index.ts';
+import { FLAG_TONE, Mark, Marks, StarMark, WheelMark } from '../ui/status/index.ts';
 import { openNewChat, openPrimaryFolder } from '../newchat/index.ts';
 import { ProjectIcon, openIconPicker } from '../projects/index.ts';
 import { getDefaultBoard } from '../newchat/boards.ts';
@@ -71,7 +72,7 @@ import { countsFor, useSubagentsRunning } from '../transcript/subagents/counts.t
 import { startSyncTriggers, syncOnOpen, type SyncHost } from './sync.ts';
 import { sidebarUndo } from './undo.ts';
 import { CostDialog, type CostTarget } from '../usage/CostDialog.tsx';
-import { schedulesView } from '../schedules/view.ts';
+import { usePlaceOpen } from '../panel/Place.tsx';
 import { layout, visibleRange } from './virtual.ts';
 import './sidebar.css';
 
@@ -109,14 +110,8 @@ export function Sidebar() {
       store={shell.store}
       ops={shell.ops}
       selected={chatId}
-      onSelect={(id) => {
-        schedulesView.close(); // opening a chat, even the one already selected, leaves the schedules view
-        shell.select(id);
-      }}
-      onChoose={(id) => {
-        schedulesView.close();
-        shell.chooseChat(id);
-      }}
+      onSelect={(id) => shell.select(id)}
+      onChoose={shell.chooseChat}
       openSettings={() => shell.openDialog(SETTINGS_DIALOG)}
       openSearch={() => shell.openDialog(SEARCH_DIALOG)}
     />
@@ -125,8 +120,7 @@ export function Sidebar() {
 
 /** A project colour as CSS: a named colour reads its design token, a custom one is the stored hex. */
 export function colourCss(c: string | null | undefined): string | null {
-  if (!c) return null;
-  return c.startsWith('#') ? c : `var(--project-${c})`;
+  return c ? projectColour(c) : null;
 }
 
 type Menu = { x: number; y: number; items: MenuItem[]; label: string };
@@ -261,8 +255,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const [cost, setCost] = useState<CostTarget | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [queueOpen, setQueueOpen] = useState(false);
+  const flaggedOpen = usePlaceOpen('flagged');
+  const queueOpen = usePlaceOpen('queue');
   const queueStore = useMemo(() => new QueueStore(queueOps(api)), [api]);
   const queueSnap = useSyncExternalStore(queueStore.subscribe, queueStore.getSnapshot);
   const undo = sidebarUndo;
@@ -354,6 +348,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const openItem = useOpenItem();
   const itemRefs = useItemRefs(useMemo(() => snap.rows.map((r) => r.chatId), [snap.rows]));
   const allItemRefs = useMemo(() => new Map([...itemRefs, ...remoteRefs]), [itemRefs, remoteRefs]);
+  const asksIds = useMemo(() => new Set([...snap.needsYou, ...remoteNeedsYouIds]), [snap.needsYou, remoteNeedsYouIds]);
   const flaggedIds = useMemo(() => new Set([...snap.needsYou, ...snap.flagged.keys(), ...remoteNeedsYouIds, ...remoteFlagReasons.keys()]), [snap.needsYou, snap.flagged, remoteNeedsYouIds, remoteFlagReasons]);
   // Each row carries its chat's own open state; the window's set adds the auto-expansions
   // that bring the open chat into view; a chat shut in this window stays shut until its
@@ -371,11 +366,12 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         selectedChatId: selected,
         keptShut: keptShut.chat === selected ? keptShut.ids : undefined,
         flagged: flaggedIds,
+        asks: asksIds,
         finished: finishedIds,
         closed: remote ? undefined : snap.closed,
         itemLinks: currentView === 'activity' ? undefined : { refs: allItemRefs, collapsed: collapsedItems },
       }),
-    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, finishedIds, snap.closed, allItemRefs, collapsedItems, remote],
+    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, asksIds, finishedIds, snap.closed, allItemRefs, collapsedItems, remote],
   );
   useEffect(() => setVisibleOrder(visibleChatOrder(items)), [items]);
   const projectsById = useMemo(() => new Map(shownProjects.map((p) => [p.id, p])), [shownProjects]);
@@ -615,7 +611,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     inInputs: false,
     run: () => {
       const id = nextAttention(inboxRows(scopedAttention), selected);
-      if (id) onSelect(id);
+      if (id) onChoose(id);
     },
   });
   useBinding({ id: 'chat.archive', title: 'Archive chat', defaultKeys: 'Mod+Shift+Backspace', enabled: () => !!selectedRow && !selectedRow.archived, run: () => selectedRow && archiveRow(selectedRow) });
@@ -838,14 +834,10 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         bus={bus}
         attention={scopedAttention}
         remoteCount={remoteCount}
-        inboxOpen={inboxOpen}
         queueCount={queueCount(queueSnap)}
-        queueOpen={queueOpen}
-        onQueue={() => setQueueOpen(true)}
         onNewChat={navNewChat}
         onSearch={openSearch}
-        onAttention={() => setInboxOpen(true)}
-        onOpenChat={onSelect}
+        onOpenChat={onChoose}
         remoteChatId={selected && (remote || other.hosts.has(selected)) ? selected : null}
         profileId={activeProfile}
       />
@@ -967,8 +959,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {cost && <CostDialog api={api} target={cost} onClose={() => setCost(null)} />}
-      {inboxOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onSelect} onClose={() => setInboxOpen(false)} />}
-      {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onSelect} onClose={() => setQueueOpen(false)} />}
+      {flaggedOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onChoose} />}
+      {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onChoose} />}
       <ItemPickerHost />
       {preview && !menu && !drag && (
         <PreviewCard
@@ -1102,19 +1094,25 @@ function projectIconNode(p: ProjectNode): ReactNode {
 }
 
 /** The glyph a folded status shows. One shape per status, shared by chat rows and collapsed
- *  headers; an interrupted row carries no glyph (the CSS slot dot says it). A finished chat —
+ *  headers; an interrupted row carries the alert. A finished chat —
  *  whether the attention summary calls it done or the person marked it unread — wears the old
  *  shimmering star: the animation is the mark, not a still shape. */
 function StatusGlyph({ kind, wheel }: { kind: RowStatus; wheel?: 'working' | 'stopping' }) {
-  return (
-    <>
-      {kind === 'running' && <WheelMark simple size={20} state={wheel ?? 'working'} className="sb-ind-wheel" />}
-      {kind === 'lingering' && <WheelMark simple size={20} state="calm" className="sb-ind-wheel" />}
-      {kind === 'draft' && <IconEdit size={11} />}
-      {(kind === 'done' || kind === 'unread') && <StarMark size={26} className="sb-ind-star ui-star-shimmer" />}
-      {kind === 'pinned' && <IconPin size={11} />}
-    </>
-  );
+  switch (kind) {
+    case 'running':
+      return <WheelMark simple size={18} state={wheel ?? 'working'} />;
+    case 'lingering':
+      return <WheelMark simple size={18} state="calm" />;
+    case 'draft':
+      return <IconEdit size={14} />;
+    case 'done':
+    case 'unread':
+      return <StarMark />;
+    case 'interrupted':
+      return <IconAlert size={15} />;
+    case 'pinned':
+      return <IconPin size={14} />;
+  }
 }
 
 /** What a collapsed project header says its single folded status means, with the counts inside. */
@@ -1162,6 +1160,7 @@ function GroupHeader({
   const colour = colourCss(p.colour);
   const gs = item.marks ? groupStatus(item.marks) : null;
   const gsLabel = item.marks && gs ? GROUP_MARK_LABEL[gs](item.marks) : '';
+  const groupAsks = (item.marks?.asks ?? 0) > 0;
   const flagLabel = item.marks && item.marks.flagged > 0 ? `${item.marks.flagged} may need you` : null;
   return (
     <div
@@ -1211,9 +1210,9 @@ function GroupHeader({
           </span>
           <span className="sb-title">{p.name}</span>
           {p.archived && (
-            <span className="sb-mark" role="img" aria-label="Archived project" title="Archived project">
-              <IconArchive size={12} />
-            </span>
+            <Mark label="Archived project">
+              <IconArchive size={14} />
+            </Mark>
           )}
           {p.board?.editedLocally && (
             <span className="sb-edited" role="img" title="Edited in Helm" aria-label="Edited in Helm">
@@ -1223,22 +1222,19 @@ function GroupHeader({
           <span className="sb-agg sb-count" title={`${p.chatCount} non-archived chats`}>
             {p.chatCount}
           </span>
-          {flagLabel && (
-            <span className="sb-mark" data-kind="flagged" data-testid="group-flag" role="img" aria-label={flagLabel} title={flagLabel}>
-              <IconFlag size={12} filled />
-            </span>
-          )}
-          {gs && (
-            <span
-              className="sb-mark"
-              data-kind={gs}
-              data-testid="group-marks"
-              role="img"
-              aria-label={gsLabel}
-              title={gsLabel}
-            >
-              <StatusGlyph kind={gs} />
-            </span>
+          {(flagLabel || gs) && (
+            <Marks>
+              {flagLabel && (
+                <Mark label={flagLabel} tone={groupAsks ? FLAG_TONE.asks : FLAG_TONE.stuck} data-testid="group-flag">
+                  <IconFlag size={14} filled={groupAsks} />
+                </Mark>
+              )}
+              {gs && (
+                <Mark label={gsLabel} data-kind={gs} data-testid="group-marks">
+                  <StatusGlyph kind={gs} />
+                </Mark>
+              )}
+            </Marks>
           )}
         </button>
         {item.needsFolder && (!readOnly || remoteActs) && (
@@ -1368,6 +1364,8 @@ function ChatRow({
   const counts = countsFor(useShell().bus);
   const subagentsUnder = useSyncExternalStore(counts.subscribe, () => folded && (item.under?.some((id) => counts.running(id) > 0) ?? false));
   const ownRunning = isBusy(r.status) || subagents > 0;
+  // Waiting for an answer, itself or a chat folded under it: filled in the accent. Stuck: an outline.
+  const asks = needsYou || (flagReason === undefined && folded && (item.childAsks ?? 0) > 0);
   const flagged = needsYou || flagReason !== undefined || (folded && (item.childFlagged ?? 0) > 0);
   const flagLabel = needsYou ? needsLabel : flagReason !== undefined ? `May still need you: ${flagReason}` : `${item.childFlagged ?? 0} underneath may need you`;
   const status = foldStatus({
@@ -1429,41 +1427,32 @@ function ChatRow({
     );
   }
   rightMarks.archive = <span className="sb-archive-slot" aria-hidden="true" />;
-  if (flagged)
-    rightMarks.flag = (
-      <span
-        className="sb-mark"
-        data-kind="flagged"
-        data-testid="chat-flag"
-        data-flag-kind={needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under'}
-        role="img"
-        aria-label={flagLabel}
-        title={flagLabel}
-      >
-        <IconFlag size={12} filled />
-      </span>
+  if (flagged || status)
+    rightMarks.marks = (
+      <Marks>
+        {flagged && (
+          <Mark label={flagLabel} tone={asks ? FLAG_TONE.asks : FLAG_TONE.stuck} data-testid="chat-flag" data-flag-kind={needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under'}>
+            <IconFlag size={14} filled={asks} />
+          </Mark>
+        )}
+        {status && (
+          <Mark
+            label={statusLabel}
+            tone={status === 'interrupted' ? 'danger' : undefined}
+            data-kind={status}
+            data-testid="row-status"
+            data-stalled={status === 'running' && ownRunning && r.stalled ? 'true' : undefined}
+            data-local={status === 'running' && ownRunning && r.local ? 'true' : undefined}
+            data-ahead={status === 'running' && ownRunning && r.local && r.localAhead !== null ? String(r.localAhead) : undefined}
+          >
+            <StatusGlyph kind={status} wheel={r.status === 'stopping' ? 'stopping' : undefined} />
+          </Mark>
+        )}
+      </Marks>
     );
-  if (status)
-    rightMarks.status = (
-      <span
-        className="sb-mark"
-        data-kind={status}
-        data-testid="row-status"
-        data-stalled={status === 'running' && ownRunning && r.stalled ? 'true' : undefined}
-        data-local={status === 'running' && ownRunning && r.local ? 'true' : undefined}
-        data-ahead={status === 'running' && ownRunning && r.local && r.localAhead !== null ? String(r.localAhead) : undefined}
-        role="img"
-        aria-label={statusLabel}
-        title={statusLabel}
-      >
-        <StatusGlyph kind={status} wheel={r.status === 'stopping' ? 'stopping' : undefined} />
-      </span>
-    );
-  // A flagged row keeps the status place when it has no status, so the flags stand in one column.
-  if (flagged && !status) rightMarks.status = <span className="sb-space" />;
   rightMarks.age = <span className="sb-age">{age(r.updatedAt, now)}</span>;
   const tOrder = titleCluster({ muted: r.muted, shared: sharedBy !== null, children: item.children, expanded: item.expanded });
-  const order = rightCluster({ chip: chip !== null, queue: queued !== null, flag: flagged, status: status !== null || flagged });
+  const order = rightCluster({ chip: chip !== null, queue: queued !== null, marks: flagged || status !== null });
   const wrap = useRef<HTMLDivElement>(null);
   return (
     <div
@@ -1530,20 +1519,18 @@ function ChatRow({
           ))}
         </span>
       </button>
-      {/* Over the row, not beside it, so the highlight keeps its width. The spaces leave the flag
-          and status icon showing between the two buttons. */}
-      <span className="sb-row-actions">
+      {/* Over the row, not beside it, so the highlight keeps its width. The archive button stands
+          clear of the marks, which show between the two buttons. */}
+      <span className="sb-row-actions" style={{ ['--marks' as string]: Number(flagged) + Number(status !== null) }}>
         <button
           type="button"
-          className="sb-act"
+          className="sb-act sb-act-archive"
           aria-label={r.archived ? `Restore ${r.title}` : `Archive ${r.title}`}
           title={r.archived ? 'Restore chat' : 'Archive chat'}
           onClick={onArchive}
         >
           {r.archived ? <IconRestore /> : <IconArchive />}
         </button>
-        {flagged && <span className="sb-space" data-kind="flagged" />}
-        {(status || flagged) && <span className="sb-space" data-kind={status ?? undefined} />}
         <button
           type="button"
           className="sb-act"

@@ -4,9 +4,8 @@
 //! `description`, optionally `tools` and `model`) and then the agent's instructions. Every chat
 //! launch merges the Everyone layer's agents with the chat's profile layer (the profile wins on a
 //! name clash) and hands them to the Claude Code CLI as one `--agents` file, so the agents are
-//! known by their plain names (`planner`, `reviewer`, …) in every chat, whatever its project. The
-//! plain names are what Settings > Orchestrator's stages point at. A plugin folder would give them
-//! a `helm:` prefix, which no stage names.
+//! known by their plain names (`planner`, `reviewer`, …) in every chat, whatever its project. A
+//! plugin folder would give them a `helm:` prefix, and skills and briefs name them without one.
 //!
 //! Agents are not part of the skills plugins, so the CLI never loads the same agent twice under
 //! two names. Every function here takes a layer's root folder.

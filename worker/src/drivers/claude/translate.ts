@@ -601,8 +601,10 @@ export class StreamTranslator {
         return true;
       }
       case "api_retry": {
-        if (this.retry) this.resolveRetry("retried");
         const attempt = Number(rec.attempt ?? 1);
+        // During a long wait Claude Code repeats the record of the same try as a countdown.
+        if (this.retry?.attempt === attempt) return true;
+        if (this.retry) this.resolveRetry("retried");
         this.retry = { attempt };
         this.h.emit({
           type: "auto_retry_start",
@@ -635,13 +637,22 @@ export class StreamTranslator {
     this.h.emit({ type: "auto_retry_end", state, attempt });
   }
 
-  /** Handles the `result` record; returns the settle outcome. */
-  onResult(rec: Json, stopping: boolean): SettleOutcome {
-    const isError = rec.is_error === true || (typeof rec.subtype === "string" && rec.subtype !== "success");
-    this.closeLive(stopping ? "interrupted" : isError ? "error" : "complete");
-    if (stopping) this.resolveRetry("cancelled");
+  /**
+   * Handles the `result` record; returns the settle outcome. `ending` says the worker interrupted
+   * the turn itself: `stopped` cut it short, `finishedBy` ended a turn whose work was done (the call
+   * that asked for it, which may still be open; unknown when that call never named itself). Claude
+   * Code reports both as `error_during_execution`; any other error is the turn's own.
+   */
+  onResult(rec: Json, ending?: "stopped" | { finishedBy: string | undefined }): SettleOutcome {
+    const stopping = ending === "stopped";
+    const finishedBy = typeof ending === "object" ? ending.finishedBy : undefined;
+    const finished = typeof ending === "object" && (rec.subtype === "error_during_execution" || rec.is_error !== true);
+    const isError = !finished && (rec.is_error === true || (typeof rec.subtype === "string" && rec.subtype !== "success"));
+    this.closeLive(stopping || finished ? "interrupted" : isError ? "error" : "complete");
+    if (stopping || finished) this.resolveRetry("cancelled");
     else this.resolveRetry(isError ? "failed" : "recovered");
     this.endForegroundSubagents(stopping ? "stopped" : "failed", stopping ? "Stopped by the user." : "The turn ended before this agent finished.");
+    if (finished) this.closeOpenTools("Done: the turn ends here.", false, finishedBy);
     this.closeOpenTools(stopping ? "Stopped by the user." : "The turn ended before this tool finished.");
     this.steps.clear();
     this.stepByMessage.clear();
@@ -666,10 +677,12 @@ export class StreamTranslator {
     return isError ? "error" : "complete";
   }
 
-  closeOpenTools(reason: string): void {
+  /** Close the calls still open, or only `call`. */
+  closeOpenTools(reason: string, isError = true, call?: string): void {
     for (const id of [...this.openTools]) {
+      if (call !== undefined && id !== call) continue;
       this.openTools.delete(id);
-      this.h.emit({ type: "tool_execution_end", toolCallId: id, toolName: this.toolNames.get(id) ?? "", result: { text: reason }, isError: true });
+      this.h.emit({ type: "tool_execution_end", toolCallId: id, toolName: this.toolNames.get(id) ?? "", result: { text: reason }, isError });
     }
   }
 

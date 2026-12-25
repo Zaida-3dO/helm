@@ -153,9 +153,10 @@ describe("launch and handshake", () => {
         CLAUDE_CODE_USE_GATEWAY: "1",
         ENABLE_TOOL_SEARCH: "false",
         NO_PROXY: "intranet,127.0.0.1,localhost,::1",
-        // The request clock must outlast a wait at a one-at-a-time server, not just the answer.
+        // A request outlasts a long wait for the graphics card.
         API_TIMEOUT_MS: "3600000",
-        API_MAX_RETRIES: "6",
+        CLAUDE_STREAM_IDLE_TIMEOUT_MS: "1800000",
+        CLAUDE_CODE_RETRY_WATCHDOG: "1",
       });
       const argv = start?.argv as string[];
       assert.equal(argv.includes("--effort"), false, "no effort flag for a local model");
@@ -354,13 +355,14 @@ describe("turns and transcript events", () => {
     }
   });
 
-  test("retry-failed: the first retry is 'retried', the run ends 'failed' and settles in error", async () => {
+  test("retry-failed: the first retry, told twice while it waits, is one 'retried'; the run ends 'failed' and settles in error", async () => {
     const s = startWithFixture("retry-failed");
     try {
       await s.host.ready();
       await prompt(s.host, "go");
       const settled = await s.host.waitForType("agent_settled", 5000, 0);
       assert.equal(settled.outcome, "error");
+      assert.deepEqual(s.host.ofType("auto_retry_start").map((e) => e.attempt), [1, 2]);
       assert.deepEqual(s.host.ofType("auto_retry_end").map((e) => e.state), ["retried", "failed"]);
       const err = s.host.ofType("message_end").map((e) => e.message as Record<string, unknown>).find((m) => m.status === "error");
       assert.match(String(err?.errorMessage), /500/);

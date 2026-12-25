@@ -14,6 +14,7 @@ import {
   PAGE_SANDBOX,
   pageSandbox,
   parseMessage,
+  sendTarget,
 } from './protocol.ts';
 import { buildTheme, plainValue, THEME_VARIABLES } from './theme.ts';
 import { remoteTabKey, validPagePath, validRemote } from './open.ts';
@@ -112,6 +113,26 @@ test('a page may not send faster than once in two seconds or ten in ten minutes'
         : r.kept.length === expected.length,
       `${why}: kept=${r.kept.length}`,
     );
+  }
+});
+
+test('a page writes to the newest open session of its chat, and a refusal says what to do', () => {
+  const stack = (...sessions: Array<[string, boolean]>) => ({
+    latestId: sessions.at(-1)![0],
+    sessions: sessions.map(([id, archived], i) => ({ id, title: `Chat ${id}`, archived, createdAt: i })),
+  });
+  // (why, the linked chat's stack, can the menu point it elsewhere?, the chat or the words, what Restore brings back)
+  const rows: Array<[string, ReturnType<typeof stack> | null, boolean, string, string?]> = [
+    ['a plain chat', stack(['a', false]), false, 'a'],
+    ['rolled over twice', stack(['a', true], ['b', true], ['c', false]), true, 'c'],
+    ['the newest is archived but an older one was restored', stack(['a', true], ['b', false], ['c', true]), true, 'b'],
+    ['archived with another chat in view', stack(['a', true]), true, 'The chat this page writes to, "Chat a", is archived. Restore it, or choose "Send its messages to this chat" in the page\'s menu.', 'a'],
+    ['every session archived, nothing else in view', stack(['a', true], ['b', true]), false, 'The chat this page writes to, "Chat b", is archived. Restore it and try again.', 'b'],
+    ['no chat at all', null, false, 'This page has no chat to write to. Open a chat and try again.'],
+  ];
+  for (const [why, s, relink, want, restore] of rows) {
+    const t = sendTarget(s, relink);
+    assert.deepEqual(t.ok ? [t.chatId, undefined] : [t.error, t.restore], [want, restore], why);
   }
 });
 
@@ -245,7 +266,7 @@ test('the bridge refuses requests while hidden, over the cap, or too large, and 
 
   visible = false;
   req(1);
-  assert.equal(answer(1)?.error, 'This app cannot request that action right now.');
+  assert.equal(answer(1)?.error, 'This page is not on screen. Open its tab and try again.');
   visible = true;
 
   req(2, 'openLink', { big: 'x'.repeat(301 * 1024) });

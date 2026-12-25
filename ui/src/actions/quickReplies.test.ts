@@ -49,10 +49,10 @@ test('a stopped or interrupted chat offers Continue', () => {
   assert.deepEqual(ids(ctx({ status: 'stopped', rows: [row('assistant', 'Ok?')] })), ['continue', 'yes', 'no']);
 });
 
-test('an interrupted or errored last row offers Continue even when the chat reads idle', () => {
+test('an interrupted last row offers Continue, a failed reply has its own Try again, even when the chat reads idle', () => {
   assert.deepEqual(ids(ctx({ rows: [row('user', 'go'), row('assistant', 'Partial', 'interrupted')] })), ['continue']);
-  assert.deepEqual(ids(ctx({ rows: [row('user', 'go'), row('assistant', 'Ok?', 'error')] })), ['continue'], 'errored: no Yes or No');
-  assert.deepEqual(ids(ctx({ rows: [row('assistant', '', 'error')] })), ['continue'], 'an error with no text');
+  assert.deepEqual(ids(ctx({ rows: [row('user', 'go'), row('assistant', 'Ok?', 'error')] })), [], 'errored: no Yes or No');
+  assert.deepEqual(ids(ctx({ rows: [row('assistant', '', 'error')], status: 'interrupted' })), [], 'an error with no text');
   assert.deepEqual(ids(ctx({ rows: [row('toolResult', 'out', 'interrupted')] })), ['continue']);
 });
 

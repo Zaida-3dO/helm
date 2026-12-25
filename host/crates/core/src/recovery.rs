@@ -4,12 +4,13 @@
 //!
 //! 0. registered capture steps run first, while running chats still read as running (
 //!    restart-continuation capture);
-//! 1. chats that were `running`, `starting`, `stopping` or `importing` become `interrupted`, with
+//! 1. streaming messages of the chats that had work in hand become `interrupted`;
+//! 2. chats that were `running`, `starting`, `stopping` or `importing` become `interrupted`, with
 //!    an explanatory error;
-//! 2. open runs (no `ended_at`) are interrupted;
-//! 3. in-flight submissions (`dispatching`, and `accepted` ones the harness may not have read)
-//!    become `uncertain`, never to be resent automatically;
-//! 4. streaming messages become `interrupted`;
+//! 3. open runs (no `ended_at`) are interrupted;
+//! 4. in-flight submissions (`dispatching`, and `accepted` ones the harness had not said it read)
+//!    become `saved`, so they go again; in a chat that was being stopped, or is archived, they
+//!    become `uncertain` and wait for the user;
 //! 5. retry markers are cleared;
 //! 6. every registered feature recovery step runs (finishing or rolling back its intents).
 //!
@@ -17,7 +18,15 @@
 //! count as in flight. `saved` submissions stay saved: a message that was never handed over is
 //! delivered at the next start.
 
-use crate::db::{Database, MigrationRegistry};
+use crate::db::{timed, Database, MigrationRegistry};
+
+/// SQL for the chats that had work in hand when Helm ended: the only ones that can hold a
+/// half-written message. True until recovery rewrites their status, so it serves capture steps and
+/// the first updates below. It keeps a start from reading every message ever stored.
+pub const WORKING_CHATS: &str =
+    "SELECT id FROM chats WHERE status IN ('running', 'starting', 'stopping', 'importing')
+     UNION SELECT chat_id FROM runs WHERE ended_at IS NULL
+     UNION SELECT chat_id FROM chat_retry_markers";
 
 pub const INTERRUPTED_ERROR: &str = "Helm closed while this chat was working.";
 
@@ -34,8 +43,23 @@ pub fn run(db: &Database, registry: &MigrationRegistry) -> rusqlite::Result<Reco
     let now = crate::now_ms();
     db.write(|tx| {
         for step in &registry.capture {
-            (step.run)(tx)?;
+            timed(step.name, || (step.run)(tx))?;
         }
+        let messages = tx.execute(
+            &format!(
+                "UPDATE messages SET status = 'interrupted'
+                 WHERE status = 'streaming' AND chat_id IN ({WORKING_CHATS})"
+            ),
+            [],
+        )?;
+        // Read before the chats lose the status that says they were being stopped.
+        let submissions = tx.execute(
+            "UPDATE submissions SET state = CASE WHEN EXISTS(
+                 SELECT 1 FROM chats c WHERE c.id = submissions.chat_id
+                   AND (c.archived <> 0 OR c.status = 'stopping')) THEN 'uncertain' ELSE 'saved' END
+             WHERE state IN ('dispatching', 'accepted')",
+            [],
+        )?;
         let chats = tx.execute(
             "UPDATE chats SET status = 'interrupted', error = ?1, updated_at = ?2 \
              WHERE status IN ('running', 'starting', 'stopping', 'importing')",
@@ -45,17 +69,9 @@ pub fn run(db: &Database, registry: &MigrationRegistry) -> rusqlite::Result<Reco
             "UPDATE runs SET status = 'interrupted', ended_at = ?1 WHERE ended_at IS NULL",
             [now],
         )?;
-        let submissions = tx.execute(
-            "UPDATE submissions SET state = 'uncertain' WHERE state IN ('dispatching', 'accepted')",
-            [],
-        )?;
-        let messages = tx.execute(
-            "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
-            [],
-        )?;
         let retry_markers = tx.execute("DELETE FROM chat_retry_markers", [])?;
         for step in &registry.recovery {
-            (step.run)(tx)?;
+            timed(step.name, || (step.run)(tx))?;
         }
         if chats + runs + submissions + messages > 0 {
             crate::revisions::bump_global(tx)?;
@@ -88,7 +104,7 @@ mod tests {
                    ('r-open', 'run', 'running', 0, NULL), ('r-done', 'idle', 'completed', 0, 5);
                  INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
                    ('s-fly', 'run', 't', 'dispatching', 0), ('s-q', 'idle', 't', 'saved', 0),
-                   ('s-ok', 'idle', 't', 'accepted', 0);
+                   ('s-ok', 'idle', 't', 'accepted', 0), ('s-stop', 'sto', 't', 'accepted', 0);
                  INSERT INTO messages(chat_id, source_key, role, status, timestamp) VALUES
                    ('run', 'm1', 'assistant', 'streaming', 0), ('idle', 'm2', 'assistant', 'complete', 0);
                  INSERT INTO chat_retry_markers(chat_id, attempt) VALUES ('run', 2);",
@@ -116,7 +132,7 @@ mod tests {
             RecoveryReport {
                 chats: 4,
                 runs: 1,
-                submissions: 2,
+                submissions: 3,
                 messages: 1,
                 retry_markers: 1
             }
@@ -136,7 +152,7 @@ mod tests {
                 &db,
                 "SELECT id || '=' || state FROM submissions ORDER BY id"
             ),
-            ["s-fly=uncertain", "s-ok=uncertain", "s-q=saved"]
+            ["s-fly=saved", "s-ok=saved", "s-q=saved", "s-stop=uncertain"]
         );
         assert_eq!(
             col(&db, "SELECT id || '=' || status FROM runs ORDER BY id"),

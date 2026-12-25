@@ -50,6 +50,7 @@
     "app_link_item",
     "app_list_attention",
     "app_list_chats",
+    "app_list_failures",
     "app_list_feedback",
     "app_list_forwards",
     "app_list_knowledge",
@@ -70,7 +71,6 @@
     "app_offer_options",
     "app_open_chat",
     "app_open_panel",
-    "app_orchestrator_on",
     "app_pages",
     "app_pin_page",
     "app_progress",
@@ -132,12 +132,6 @@
     "app_voice_show",
     "app_wait_for",
     "app_web_search",
-    "app_workflow",
-    "app_workflow_consent",
-    "app_workflow_gate",
-    "app_workflow_report",
-    "app_workflow_take_over",
-    "app_workflow_turn_end",
     "app_worktree_status"
   ],
   "dropped": [

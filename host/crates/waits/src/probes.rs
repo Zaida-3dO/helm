@@ -105,7 +105,7 @@ impl Probes for RealProbes {
                             .unwrap_or(false);
                     }
                     // A message that was sent and has not opened its turn yet (it is saved, or
-                    // waiting for capacity), and a roll over that has started its successor but
+                    // waiting for capacity), one that failed and is tried again shortly, and a roll over that has started its successor but
                     // not yet archived this session: in both the chat is about to work, so an
                     // idle read now would answer before the work began. Each is read apart, so a
                     // database without one of the tables still answers the rest.
@@ -128,6 +128,13 @@ impl Probes for RealProbes {
                         ) || exists(
                             "SELECT EXISTS(SELECT 1 FROM chat_dispatch_holds
                              WHERE chat_id = ?1 AND reason <> 'manual')",
+                            None,
+                        ) || exists(
+                            // It failed, and Helm is about to try it again by itself.
+                            &format!(
+                                "SELECT COALESCE((SELECT {} FROM chats c WHERE c.id = ?1), 0)",
+                                helm_chats::recovery::RETRY_PENDING_SQL
+                            ),
                             None,
                         ) || exists(
                             "SELECT EXISTS(SELECT 1 FROM chat_succession s

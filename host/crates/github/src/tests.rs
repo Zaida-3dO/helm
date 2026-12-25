@@ -541,6 +541,13 @@ fn pr_facts(state: &str, head: &str, pending: u64) -> Result<Response, Transport
     }}}}))
 }
 
+fn draft_facts() -> Result<Response, TransportError> {
+    ok(json!({"data": {"repository": {"pullRequest": {
+        "id": "PR_1", "state": "OPEN", "merged": false, "isDraft": true, "headRefOid": HEAD,
+        "pending": {"totalCount": 0}
+    }}}}))
+}
+
 fn thread(owner: &str, number: u64, resolved: bool) -> Result<Response, TransportError> {
     ok(json!({"data": {"node": {
         "__typename": "PullRequestReviewThread", "id": "T_1", "isResolved": resolved,
@@ -555,6 +562,8 @@ enum W {
     Reply,
     Resolve(bool),
     Review(&'static str),
+    Merge(&'static str),
+    Draft(bool),
 }
 
 fn run(w: W, c: &Client, body: &str, head: &str) -> GhResult<Answer> {
@@ -583,6 +592,14 @@ fn run(w: W, c: &Client, body: &str, head: &str) -> GhResult<Answer> {
             c,
             &serde_json::from_value(json!({"owner": "o", "repo": "r", "number": 7, "head": head, "event": event, "body": body})).unwrap(),
         ),
+        W::Merge(method) => writes::merge(
+            c,
+            &serde_json::from_value(json!({"owner": "o", "repo": "r", "number": 7, "head": head, "method": method})).unwrap(),
+        ),
+        W::Draft(on) => writes::draft(
+            c,
+            &serde_json::from_value(json!({"owner": "o", "repo": "r", "number": 7, "draft": on})).unwrap(),
+        ),
     }
 }
 
@@ -590,6 +607,10 @@ fn run(w: W, c: &Client, body: &str, head: &str) -> GhResult<Answer> {
 fn checked_writes_read_first_and_send_once() {
     use Class::*;
     let created = || res(201, &[], json!({"id": 99}));
+    let merged = || {
+        ok(json!({"data": {"mergePullRequest": {"pullRequest":
+            {"state": "MERGED", "merged": true, "mergeCommit": {"oid": OTHER}}}}}))
+    };
     // (write, body text, head, script, outcome, requests sent, last request is the write)
     type Case = (
         W,
@@ -896,6 +917,85 @@ fn checked_writes_read_first_and_send_once() {
             Some(ReviewPending),
             1,
         ),
+        // A merge: an open, ready pull request at the head the page showed, sent once.
+        (
+            W::Merge("SQUASH"),
+            "",
+            HEAD,
+            vec![pr_facts("OPEN", HEAD, 0), merged()],
+            None,
+            2,
+        ),
+        (W::Merge("squash"), "", HEAD, vec![], Some(Invalid), 0),
+        (W::Merge("MERGE"), "", "abc", vec![], Some(Invalid), 0),
+        (
+            W::Merge("MERGE"),
+            "",
+            HEAD,
+            vec![pr_facts("MERGED", HEAD, 0)],
+            Some(Closed),
+            1,
+        ),
+        (
+            W::Merge("MERGE"),
+            "",
+            HEAD,
+            vec![pr_facts("OPEN", OTHER, 0)],
+            Some(HeadMoved),
+            1,
+        ),
+        (
+            W::Merge("MERGE"),
+            "",
+            HEAD,
+            vec![draft_facts()],
+            Some(Refused),
+            1,
+        ),
+        (
+            W::Merge("REBASE"),
+            "",
+            HEAD,
+            vec![pr_facts("OPEN", HEAD, 0), Err(TransportError::Timeout)],
+            Some(Uncertain),
+            2,
+        ),
+        // The draft state: written only when it changes.
+        (
+            W::Draft(false),
+            "",
+            HEAD,
+            vec![
+                draft_facts(),
+                ok(
+                    json!({"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": false}}}}),
+                ),
+            ],
+            None,
+            2,
+        ),
+        (W::Draft(true), "", HEAD, vec![draft_facts()], None, 1),
+        (
+            W::Draft(true),
+            "",
+            HEAD,
+            vec![
+                pr_facts("OPEN", HEAD, 0),
+                ok(
+                    json!({"data": {"convertPullRequestToDraft": {"pullRequest": {"isDraft": true}}}}),
+                ),
+            ],
+            None,
+            2,
+        ),
+        (
+            W::Draft(true),
+            "",
+            HEAD,
+            vec![pr_facts("CLOSED", HEAD, 0)],
+            Some(Closed),
+            1,
+        ),
     ];
     for (n, (w, body, head, script, want, sent)) in cases.into_iter().enumerate() {
         let script = Script::new(script);
@@ -923,6 +1023,14 @@ fn checked_writes_read_first_and_send_once() {
     assert_eq!(
         w.body.unwrap(),
         json!({"body": "nit", "commit_id": HEAD, "path": "src/a.rs", "line": 12, "side": "RIGHT", "start_line": 10, "start_side": "RIGHT"})
+    );
+    // A merge names the head to GitHub too, so a push in between refuses it.
+    let script = Script::new(vec![pr_facts("OPEN", HEAD, 0), merged()]);
+    let a = run(W::Merge("SQUASH"), &gh(&script).client, "", HEAD).unwrap();
+    assert_eq!(a.data["pullRequest"]["mergeCommit"]["oid"], OTHER);
+    assert_eq!(
+        script.sent().pop().unwrap().body.unwrap()["variables"],
+        json!({"pullRequestId": "PR_1", "head": HEAD, "method": "SQUASH"})
     );
     // Typed fields only: a page-sent commit id or event is refused before anything is read.
     for extra in [json!({"commitId": HEAD}), json!({"pullRequestId": "PR_1"})] {
@@ -1051,6 +1159,11 @@ fn the_switch_is_compare_and_swap_and_gates_every_network_op() {
             with(json!({"commentId": "IC_1", "body": "b"})),
         ),
         ("github_comment_delete", with(json!({"commentId": "IC_1"}))),
+        (
+            "github_merge",
+            with(json!({"head": HEAD, "method": "MERGE"})),
+        ),
+        ("github_draft", with(json!({"draft": true}))),
         (
             "github_react",
             with(json!({"commentId": "IC_1", "content": "HEART"})),

@@ -45,8 +45,9 @@ import { localModelsFakeOps } from './fake-localmodels.ts';
 import { memindexFakeOps } from './fake-memindex.ts';
 import { gpuFakeOps } from './fake-gpu.ts';
 import { messageExcerpt } from '../composer/reply.ts';
+import type { ProjectNode } from '../api/projects.ts';
+import { schedulesFakeOps } from './fake-schedules.ts';
 import { spanishFakeOps } from './fake-spanish.ts';
-import { orchestratorFakeOps } from './fake-orchestrator.ts';
 import { newChatFakeOps } from '../newchat/fake.ts';
 import { runFakeSubagents } from '../transcript/subagents/fake.ts';
 
@@ -85,7 +86,6 @@ export function registerFakeOps(prefixes: string[], handler: FakeOpHandler): voi
 { const up = updatesFakeOps(); registerFakeOps(up.prefixes, up.handler); }
 { const cu = claudeUpdateFakeOps(); registerFakeOps(cu.prefixes, cu.handler); }
 { const il = itemLinksFakeOps(); registerFakeOps(il.prefixes, il.handler); }
-{ const oc = orchestratorFakeOps(); registerFakeOps(oc.prefixes, oc.handler); }
 { const nc = newChatFakeOps(); registerFakeOps(nc.prefixes, nc.handler); }
 { const hub = hubFakeOps(); registerFakeOps(hub.prefixes, hub.handler); }
 { const pf = profilesFakeOps(); registerFakeOps(pf.prefixes, pf.handler); }
@@ -100,6 +100,7 @@ const localModels = localModelsFakeOps();
 registerFakeOps(localModels.prefixes, localModels.handler);
 { const gpu = gpuFakeOps(localModels.gpu); registerFakeOps(gpu.prefixes, gpu.handler); }
 { const mi = memindexFakeOps(); registerFakeOps(mi.prefixes, mi.handler); }
+{ const sc = schedulesFakeOps((ctx) => fakeOpFor('project_list')?.('project_list', {}, ctx) as ProjectNode[]); registerFakeOps(sc.prefixes, sc.handler); }
 { const es = spanishFakeOps(); registerFakeOps(es.prefixes, es.handler); }
 
 export function fakeOpFor(op: string): FakeOpHandler | undefined {
@@ -134,27 +135,26 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
 
   // A small capacity queue for the dev host: held starts so the Queue panel has rows to show,
   // reorder and drag alike.
-  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean };
+  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean; why?: string; share?: number; nextShare?: number };
   let fakeHolds: FakeHold[] = [
     { chatId: 'dev-queue-chat', title: 'Waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-2', title: 'Another waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-3', title: 'A parked chat', reason: 'manual', class: 'normal', serverId: null, since: 0, top: false },
-    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false },
+    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false, why: 'weekShare', share: 90, nextShare: 95 },
   ];
   const fakeQueueList = () => ({
     active: [
       { chatId: 'dev-working-chat', title: 'A working chat', serverId: 'strata', since: Date.now() - 90_000 },
       { chatId: 'dev-working-chat-2', title: 'Another working chat with a much longer title than the first', serverId: null, since: Date.now() - 30_000 },
     ],
-    entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000 })),
+    entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000, ...(h.why ? { until: Date.now() + 3 * 24 * 60 * 60_000 } : {}) })),
     servers: [{ serverId: 'strata', working: 3, queued: fakeHolds.filter((h) => h.serverId === 'strata').length }],
     claudeQueued: fakeHolds.filter((h) => h.reason === 'claude_capacity').length,
-    claudeFull: true,
-    claudeUntil: Date.now() + 40 * 60_000,
+    claudeFull: false,
   });
   const fakeQueueAct = (chatId: string, action: string, beforeChatId?: string) => {
     if (action === 'cancel' || action === 'release') fakeHolds = fakeHolds.filter((h) => h.chatId !== chatId);
-    else if (action === 'start_anyway') {
+    else if (action === 'start_anyway' || action === 'more_week') {
       fakeHolds = fakeHolds.filter((h) => !(h.chatId === chatId && h.reason === 'claude_capacity'));
       // The chat's own hold lifts with its queue row, and one waiting send opens the turn.
       const c = chats.get(chatId);
@@ -885,11 +885,12 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     program: 'C:\\ComfyUI\\python_embeded\\python.exe',
     args: '-s ComfyUI\\main.py',
   };
-  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'orchestrator', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
+  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
-  const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; locations: { id: string; path: string }[] }[] = [
-    { repoId: 'github.com/me/demo', remoteUrl: 'https://github.com/me/demo', worktreesAllowed: true, locations: [{ id: 'l1', path: 'C:/Users/me/Documents/Coding/demo' }] },
+  const leaving = new Set<string>();
+  const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; pushGuard?: boolean; worktreesOutside?: { root: string; paths: string[] }; locations: { id: string; path: string }[] }[] = [
+    { repoId: 'github.com/me/demo', remoteUrl: 'https://github.com/me/demo', worktreesAllowed: true, worktreesOutside: { root: 'C:\\w', paths: ['C:\\demo-fix', 'C:\\Users\\me\\Documents\\Coding\\demo-login'] }, locations: [{ id: 'l1', path: 'C:/Users/me/Documents/Coding/demo' }] },
   ];
 
   function find(chatId: unknown): FakeChat {
@@ -982,7 +983,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/demo');
     c.chat.title = 'Seeded chat';
     seed(c, opts.seedRows);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', pct: 96, until: Date.now() + 40 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, share: 90, nextShare: 95, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) {
       held.chatId = c.chat.id;
@@ -992,23 +993,14 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/plan-limit');
     c.chat.title = 'Held by the plan limit';
     seed(c, 3);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', pct: 96, until: Date.now() + 40 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, share: 90, nextShare: 95, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) held.chatId = c.chat.id; // the same title already names it
   }
 
-  // Settings → Usage governor: a calm stand-in. Save updates the settings and echoes them back.
-  let governor = { enabled: true, selectivePct: 70, windDownPct: 85, stopPct: 95, atStop: 'stop' as 'stop' | 'wrapUp' };
-  const governorView = () => ({ settings: governor, defaults: governor, band: 'surplus', usedPct: 20, since: null, told: 0, stopped: 0 });
-
   const ops: Record<string, (a: Record<string, unknown>) => unknown> = {
     app_info: () => ({ name: 'Helm', edition: 'desktop', version: 'dev', schemaVersion: 1, profileDir: '(fake host)' }),
     quit_request: () => null,
-    governor_state: () => governorView(),
-    governor_settings: (a) => {
-      governor = { ...governor, ...(a.settings as object) } as typeof governor;
-      return governorView();
-    },
     chat_create: (a) => {
       const chat = newChat(String(a.cwd), typeof a.model === 'string' ? a.model : undefined, typeof a.effort === 'string' ? a.effort : undefined).chat;
       // The board it asked for: the projects fake shows it there (without one it picks the board itself).
@@ -1252,6 +1244,62 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       return c.chat;
     },
 
+    chat_set_rollover: (a) => {
+      const c = find(a.chatId);
+      c.chat = { ...c.chat, rolloverTokens: (a.tokens as number | null) ?? undefined, revision: rev() };
+      emitChat(c);
+      return c.chat;
+    },
+    // What the chat holds and where it rolls over (`?context=290000` fills every chat that far).
+    chat_context: (a) => {
+      const c = find(a.chatId);
+      const tokens = Number(new URLSearchParams(globalThis.location?.search ?? '').get('context')) || (c.rows.length ? 52_000 : null);
+      const byModel = (prefs.get('rolloverTokensByModel') ?? {}) as Record<string, number>;
+      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 300_000;
+      const own = c.chat.rolloverTokens ?? null;
+      return {
+        contextTokens: tokens,
+        windowTokens: 1_000_000,
+        windowPct: tokens && tokens / 10_000,
+        rollover: { at: (own ?? usual) || null, own, usual, min: tokens ? 60_412 : 50_000, max: 967_000 },
+      };
+    },
+
+    chat_start_sizes: () => [
+      {
+        kind: 'Opus',
+        tokens: 41_200,
+        chats: 14,
+        changePct: 14,
+        parts: [
+          { name: 'Rules', tokens: 8_900, before: 5_100 },
+          { name: 'Skills', tokens: 6_600, before: 6_500 },
+          { name: 'Tools', tokens: 700, before: 700 },
+          { name: 'Memories', tokens: 300, before: 200 },
+          { name: 'Project notes', tokens: 6_800, before: 5_600 },
+          { name: "Helm's instructions", tokens: 1_900, before: 1_900 },
+          { name: 'Claude Code itself', tokens: 16_000, before: 16_100 },
+        ],
+        warning: 'New Opus chats start 14% larger than in the two weeks before, at 41k tokens. Rules grew most, by about 3.8k.',
+      },
+      {
+        kind: 'Local',
+        tokens: 22_400,
+        chats: 2,
+        changePct: null,
+        parts: [
+          { name: 'Rules', tokens: 5_200, before: null },
+          { name: 'Skills', tokens: 6_500, before: null },
+          { name: 'Tools', tokens: 3_900, before: null },
+          { name: 'Memories', tokens: 200, before: null },
+          { name: 'Project notes', tokens: 0, before: null },
+          { name: "Helm's instructions", tokens: 1_900, before: null },
+          { name: 'Claude Code itself', tokens: 4_700, before: null },
+        ],
+        warning: null,
+      },
+    ],
+
     // The chat's open-item state (opened cards, row expanded): merged field by field and
     // emitted back as the fresh record, as the host's chat_set_sidebar_state does.
     chat_set_sidebar_state: (a) => {
@@ -1370,9 +1418,20 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       r.worktreesAllowed = a.allowed !== false;
       return { ...r };
     },
+    repo_set_push_guard: (a) => {
+      const r = repos.find((x) => x.repoId === a.repoId);
+      if (!r) throw { code: 'not_found', message: 'There is no repository with that id.' };
+      r.pushGuard = a.on === true;
+      return { ...r };
+    },
     attention_get: () => attention(),
     chat_archive: (a) => {
       const c = find(a.chatId);
+      // Helpers still running: the first archive waits for them, the second goes ahead.
+      if (c.thread.subagentsRunning > 0 && !leaving.has(c.chat.id)) {
+        leaving.add(c.chat.id);
+        return c.chat;
+      }
       // A working chat is archived at once; the host stops its turn behind the scenes.
       c.chat = { ...c.chat, archived: true, ...(['starting', 'running', 'stopping'].includes(c.chat.status) ? { status: 'stopped' as const } : {}) };
       emitChat(c);

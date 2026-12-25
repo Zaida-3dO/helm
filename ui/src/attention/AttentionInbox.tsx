@@ -1,13 +1,14 @@
-// The Needs attention inbox: a modal with three tabs — the chats that need you, the questions
+// The Flagged place, with three tabs — the chats that need you, the questions
 // answered for you, and the quiet-chat check's settings. The first is a view over the
 // host's attention summary. Each card has Open (opens the chat; the card stays until you act on
 // it), Snooze (a menu of times) and Mark addressed. Both actions hide the chat until something new
-// happens in it; the host publishes a fresh summary, which this dialog re-renders from.
+// happens in it; the host publishes a fresh summary, which this re-renders from.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { AttentionSummary } from '../api/types.ts';
+import { Place } from '../panel/Place.tsx';
 import { useShell } from '../shell/context.ts';
-import { Button, Checkbox, ContextMenu, Dialog, PillTabs, TextArea, TextInput, toast, type MenuItem } from '../ui/index.ts';
+import { Button, Checkbox, ContextMenu, PillTabs, TextArea, TextInput, toast, type MenuItem } from '../ui/index.ts';
 import { IconCheck, IconChevronDown, IconClock, IconEdit, IconExternalLink, IconFlag, IconHand, IconMute, IconPlay } from '../ui/icons.tsx';
 import { failedChecks, groupLabel, inboxRows, mutedKindLabel, mutedRows, parseDelayMinutes, priorityFor, RESUME_TEXT, snoozeChoices, triageKindFor, type InboxRow, type TriageSettings } from './model.ts';
 import { gateOps } from '../gatekeeper/api.ts';
@@ -15,8 +16,6 @@ import { agoText, reviewParts } from '../gatekeeper/model.ts';
 import type { GateAsk } from '../gatekeeper/types.ts';
 import '../gatekeeper/gatekeeper.css';
 import './attention.css';
-
-export const ATTENTION_DIALOG = 'attention';
 
 export interface AttentionActions {
   markAddressed: (chatId: string) => Promise<unknown>;
@@ -48,12 +47,11 @@ export interface AttentionInboxProps {
   remoteName?: string;
   ops: AttentionActions;
   onOpen: (chatId: string) => void;
-  onClose: () => void;
 }
 
 type InboxTab = 'needs' | 'decided' | 'settings';
 
-export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, onClose }: AttentionInboxProps) {
+export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }: AttentionInboxProps) {
   const [tab, setTab] = useState<InboxTab>('needs');
   // Null until the setting is read; the host's rows stand until then.
   const [triageOn, setTriageOn] = useState<boolean | null>(null);
@@ -162,7 +160,6 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
       label="Open this chat"
       onClick={() => {
         onOpen(chatId);
-        onClose();
       }}
     >
       <IconExternalLink size={14} />
@@ -175,12 +172,12 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
   const hasCards = rows.length + failed.length + remote.length > 0;
 
   return (
-    <Dialog
-      title="Needs attention"
-      onClose={onClose}
-      wide
+    <Place
+      id="flagged"
+      icon={<IconFlag size={15} />}
       testId="attention-inbox"
-      intro={
+      bare
+      tools={
         <PillTabs<InboxTab>
           label="Needs attention views"
           value={tab}
@@ -335,7 +332,6 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
                         variant="secondary"
                         onClick={() => {
                           onOpen(r.chatId);
-                          onClose();
                         }}
                       >
                         <IconExternalLink size={13} />
@@ -361,7 +357,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
                     <span className="att-decided-title" title={parts.question}>{parts.question}</span>
                     <span className="att-decided-answer" title={parts.answer}>{parts.answer}</span>
                     <div className="att-decided-meta">
-                      <button type="button" className="att-decided-where" title="Open this chat" onClick={() => { onOpen(r.chatId); onClose(); }}>
+                      <button type="button" className="att-decided-where" title="Open this chat" onClick={() => { onOpen(r.chatId); }}>
                         <span>{r.chatTitle || 'Untitled'}</span>
                       </button>
                       <span>· {agoText(Date.now(), r.askedAt)}</span>
@@ -470,6 +466,6 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen, 
       {menu && (
         <ContextMenu x={menu.x} y={menu.y} items={snoozeItems(menu.row)} label={`Snooze ${menu.row.title}`} onClose={() => setMenu(null)} testId="attention-snooze-menu" />
       )}
-    </Dialog>
+    </Place>
   );
 }

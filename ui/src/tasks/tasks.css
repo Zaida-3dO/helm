@@ -169,16 +169,9 @@
   background: var(--bg);
 }
 
-.tk-drawer-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tk-drawer-head h3 {
+.tk-drawer-title {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--type-lg);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -259,24 +252,16 @@
   color: var(--secondary);
 }
 
-@media (max-width: 1000px) {
-  .tk-rail {
-    width: 150px;
-  }
-  .tk-drawer {
-    width: 310px;
-  }
-}
-
-@media (max-width: 760px) {
+/* Beside the chat an open task takes the whole place; Back returns to the board. */
+@container (max-width: 760px) {
   .tk-rail {
     width: 125px;
   }
+  .tk-body[data-item] > :not(.tk-drawer) {
+    display: none;
+  }
   .tk-drawer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    background: var(--surface);
+    width: 100%;
+    border-left: 0;
   }
 }

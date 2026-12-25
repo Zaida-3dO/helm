@@ -10,6 +10,9 @@ export type ErrorKind = 'error' | 'rejection' | 'pane';
 export const MAX_PER_PAGE = 50;
 export const REPEAT_MS = 5_000;
 
+/** The browser saying a size watcher will be called again in the next frame. Nothing went wrong. */
+const HARMLESS = /^ResizeObserver loop /;
+
 /** The message and stack of anything that was thrown. */
 export function describe(e: unknown): { message: string; stack: string } {
   if (e instanceof Error) return { message: `${e.name}: ${e.message}`, stack: e.stack ?? '' };
@@ -36,6 +39,7 @@ export class ErrorReporter {
   /** True when the report was sent on. */
   report(kind: ErrorKind, error: unknown, source = ''): boolean {
     const { message, stack } = describe(error);
+    if (HARMLESS.test(message)) return false;
     const key = `${kind} ${message}`;
     const at = this.now();
     if (this.sent >= MAX_PER_PAGE || (this.last && this.last.key === key && at - this.last.at < REPEAT_MS)) return false;

@@ -1,6 +1,5 @@
 // The dev fake host's GitHub ops: the pull request tab in a plain browser. It follows the host's
-// op contracts (a generic read, persisted documents by id, one typed op per write, and the
-// workflow crate's merge ops) over a few made-up pull requests: 42 is open with files, threads,
+// op contracts (a generic read, persisted documents by id, and one typed op per write) over a few made-up pull requests: 42 is open with files, threads,
 // commits and checks; 43 is a draft; 44 is merged; anything else behaves like 42. Writes change
 // the in-memory data so a click can be seen to work. Dev builds only.
 
@@ -172,7 +171,7 @@ export function githubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } 
     };
   };
 
-  const WRITES = ['github_comment', 'github_comment_edit', 'github_comment_delete', 'github_react', 'github_review_comment', 'github_review_reply', 'github_review', 'pr_merge', 'pr_ready', 'pr_draft'];
+  const WRITES = ['github_comment', 'github_comment_edit', 'github_comment_delete', 'github_react', 'github_review_comment', 'github_review_reply', 'github_review', 'github_merge', 'github_draft'];
   const handler: FakeOpHandler = (op, a) => {
     if (WRITES.includes(op)) st(number(a)).updated = iso(0);
     switch (op) {
@@ -208,6 +207,7 @@ export function githubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } 
               rateLimit: { remaining: 4800 },
               data: {
                 repository: {
+                  viewerDefaultMergeMethod: 'SQUASH',
                   pullRequest: {
                     id: 'PR_node_42',
                     reviewDecision: s.merged ? 'APPROVED' : 'REVIEW_REQUIRED',
@@ -328,35 +328,21 @@ export function githubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } 
         // The host's search document: data.search.nodes.
         return answer({ search: { issueCount: rows.length, nodes: rows.map((r) => ({ __typename: 'PullRequest', number: r.number, title: r.title, state: r.state.toUpperCase(), repository: { nameWithOwner: r.repo } })) } });
       }
-      case 'pr_land_info': {
-        // 45: a task awaits the merge and takes it; 46: a task blocks it (needs the override).
-        const n = number(a);
-        const tracked =
-          n === 45 || n === 46
-            ? { runId: 'run1', chatId: 'c1', title: 'Usage meter task', status: 'active', repo: 'demo/helm', branch: 'usage-meter', state: n === 45 ? 'awaiting_merge' : 'reviewing', approvedTip: SHA, blocking: n === 46, busy: false, routes: n === 45 ? 'merge' : null }
-            : null;
-        return { repo: 'demo/helm', workflowOn: true, rule: { mode: 'merge', method: 'squash', explicit: true }, tracked };
-      }
-      case 'pr_merge': {
+      case 'github_merge': {
         const s = st(number(a));
-        if (a.sha !== SHA) throw new ApiError('conflict', '[HeadMoved] New commits since you looked; refresh first.');
-        if (s.draft) throw new ApiError('conflict', '[Draft] This pull request is a draft.');
-        if (number(a) === 46 && a.anyway !== true) throw new ApiError('conflict', '[Tracked] The task “Usage meter task” is still reviewing this change. Merging anyway records it on the task.');
+        if (a.head !== SHA) throw new ApiError('github', '[HeadMoved] The pull request has new commits since this view was loaded.');
+        if (s.draft) throw new ApiError('github', '[Refused] It is still a draft: mark it ready for review first.');
         s.merged = true;
-        return { outcome: number(a) === 45 ? 'routed' : 'merged', method: 'squash', overridden: a.anyway === true };
+        return answer({ pullRequest: { state: 'MERGED', merged: true } });
       }
-      case 'pr_ready': {
-        st(number(a)).draft = false;
-        return { outcome: 'ready', overridden: false };
-      }
-      case 'pr_draft': {
-        st(number(a)).draft = true;
-        return { outcome: 'converted', overridden: false };
+      case 'github_draft': {
+        st(number(a)).draft = a.draft === true;
+        return answer({ pullRequest: { isDraft: a.draft === true } });
       }
       default:
         throw new ApiError('not_implemented', `The fake GitHub has no ${op}.`);
     }
   };
 
-  return { prefixes: ['github_', 'pr_land_info', 'pr_merge', 'pr_ready', 'pr_draft'], handler };
+  return { prefixes: ['github_'], handler };
 }

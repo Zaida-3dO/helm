@@ -257,7 +257,7 @@ fn tree_working(db: &Database, chat_id: &str, now: i64) -> bool {
                 ""
             }
         );
-        let since = now - crate::outage::RECENT_MS;
+        let since = now - crate::recovery::RECENT_MS;
         tx.query_row(&sql, params![chat_id, since], |r| r.get::<_, bool>(0))
     })
     // A read that cannot be answered keeps the entry running: settling it on a database hiccup
@@ -583,7 +583,7 @@ mod tests {
         h
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_entry_joins_the_back_and_a_drag_reorders_the_line() {
         let h = harness_seeded();
         let db = h.db.clone();
@@ -717,14 +717,14 @@ mod tests {
             "a chat interrupted a moment ago may be carried on, so the entry waits"
         );
         assert!(
-            !tree_working(&db, "c3", crate::outage::RECENT_MS + 1_000),
+            !tree_working(&db, "c3", crate::recovery::RECENT_MS + 1_000),
             "one interrupted long ago will not be, so it counts as quiet"
         );
     }
 
     /// The whole tick on hand-written rows: the two-minute window from a restart, and one start
     /// per look, front of the line only.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_tick_settles_and_starts_exactly_one_at_a_time() {
         let h = harness_seeded();
         let rt = &h.rt;
@@ -784,7 +784,7 @@ mod tests {
         assert_eq!(entry_by_id(&db, &e2.id).unwrap().state, RUNNING);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_paused_entry_holds_its_slot_while_its_chat_works() {
         let h = harness_seeded();
         let rt = &h.rt;
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(resume(rt, &e3.id).unwrap(), Some(WAITING.to_owned()));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_entry_that_cannot_start_holds_the_line_and_a_lost_chat_settles() {
         let h = harness_seeded();
         let rt = &h.rt;

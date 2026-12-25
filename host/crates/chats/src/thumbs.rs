@@ -301,11 +301,11 @@ mod tests {
     /// A JPEG with an EXIF block that says the picture must be turned by `orientation`.
     fn jpeg_with_orientation(w: u32, h: u32, orientation: u8) -> Vec<u8> {
         let plain = jpeg(w, h);
-        let mut tiff = b"MM *   ".to_vec();
+        let mut tiff = b"MM\0*\0\0\0\x08".to_vec();
         tiff.extend([0, 1]); // one entry
         tiff.extend([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0]);
         tiff.extend([0, 0, 0, 0]); // no next directory
-        let mut app1 = b"Exif  ".to_vec();
+        let mut app1 = b"Exif\0\0".to_vec();
         app1.extend(tiff);
         let mut out = plain[..2].to_vec(); // start of image
         out.extend([0xff, 0xe1]);

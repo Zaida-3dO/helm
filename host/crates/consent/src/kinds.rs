@@ -45,6 +45,9 @@ pub struct Canonical {
 /// refusal text (the target names nothing the host knows, or is malformed).
 pub type CanonicalFn = fn(&Transaction<'_>, &str, &Value) -> Result<Canonical, String>;
 
+/// The page of Settings (its id) a stored target is about, so its card can link there.
+pub type PageFn = fn(&Value) -> Option<String>;
+
 #[derive(Clone, Copy)]
 pub struct AllowKind {
     /// 1–32 ASCII letters, digits or `_`: the `action` an agent names.
@@ -62,6 +65,7 @@ pub struct AllowKind {
 pub struct AllowKinds {
     kinds: Vec<AllowKind>,
     appliers: Vec<(&'static str, Arc<dyn Applier>)>,
+    pages: Vec<(&'static str, PageFn)>,
 }
 
 impl AllowKinds {
@@ -95,6 +99,18 @@ impl AllowKinds {
         self.register(k);
         self.appliers.push((k.id, applier));
         self
+    }
+
+    /// Say which page of Settings a kind's requests are about.
+    pub fn register_page(&mut self, id: &'static str, page: PageFn) -> &mut Self {
+        self.pages.push((id, page));
+        self
+    }
+
+    /// The page of Settings a request's card links to, if its kind has one.
+    pub fn page(&self, id: &str, target: &str) -> Option<String> {
+        let (_, page) = self.pages.iter().find(|(k, _)| *k == id)?;
+        page(&serde_json::from_str(target).ok()?)
     }
 
     /// The applier of an applying kind.

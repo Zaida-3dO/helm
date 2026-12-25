@@ -7,7 +7,7 @@ import type { FakeOpHandler } from '../dev/fakeHost.ts';
 import { githubFakeOps } from '../dev/fake-github.ts';
 import { parsePrSearch } from '../search/prSource.ts';
 import { appendToDraft, clean, excerpt, fenceFor, fileBlock, linesBlock, prBlock } from './addToChat.ts';
-import { PrError, attempt, clickFrom, parseLandInfo, prClient, toPrError } from './client.ts';
+import { PrError, attempt, clickFrom, prClient, toPrError } from './client.ts';
 import { NO_FILTER, expandWhole, filterFiles, groupByDir, isTestFile, pairSplit, sortFiles, statBlocks, textLines, visibleRange, withoutTests } from './files.ts';
 import { findMentions, mergeOpen, parsePrUrl, prKey, repoFromRemote } from './links.ts';
 import { buildTimeline, formatDuration, parseTimelineEvents, groupChecks, parseChecks, parseCommits, parseFiles, parseSummary, parseThreads } from './parse.ts';
@@ -229,17 +229,15 @@ test('errors keep their class; only an uncertain write may have gone through; ev
     () => client.resolve(null, 't', true),
     () => client.review(null, ref, 'h', 'APPROVE', ''),
     () => client.markViewed(null, 'n', 'p', 'VIEWED'),
-    () => client.merge(null, ref, 'h'),
-    () => client.ready(null, ref),
-    () => client.draft(null, ref),
+    () => client.merge(null, ref, 'h', 'MERGE'),
+    () => client.draft(null, ref, false),
+    () => client.draft(null, ref, true),
   ];
   for (const w of writes) await assert.rejects(w(), (e: PrError) => e.cls === 'Refused');
   assert.deepEqual(calls, [], 'a write without a click sends nothing');
   assert.equal(clickFrom({ isTrusted: false }) !== null, Boolean(import.meta.env?.DEV));
   assert.ok(clickFrom({ isTrusted: true }));
   assert.equal(clickFrom(null), null);
-  const info = parseLandInfo({ rule: { mode: 'draft', method: 'squash' }, tracked: { title: 'T', state: 'awaiting_merge', blocking: false, busy: false, routes: 'merge' } });
-  assert.deepEqual([info.rule, info.method, info.tracked?.routes, parseLandInfo(null).tracked], ['draft', 'squash', 'merge', null]);
   assert.deepEqual(parsePrSearch({ search: { issueCount: 3, nodes: [{ number: 3, title: 'T', state: 'OPEN', repository: { nameWithOwner: 'o/r' } }, { number: 0, title: 'bad' }, { number: 4, repository: { nameWithOwner: 'a/b' } }, {}] } }).map((r) => `${r.ref.owner}/${r.ref.repo}#${r.ref.number}`), ['o/r#3', 'a/b#4']);
   // timeline keys stay unique across pages
   const k = (off: number) => parseTimelineEvents({ nodes: [{ __typename: 'ClosedEvent', createdAt: 'x' }, { __typename: 'PullRequestCommit', commit: { oid: 'a' } }] }, off).map((i) => i.key);
@@ -267,6 +265,7 @@ test('a PR entry polls, loads each view through the fake, pages only while shown
   assert.equal(e.summary?.title, 'Add the usage meter to the status bar');
   assert.equal(e.summary?.nodeId, 'PR_node_42');
   assert.equal(e.summary?.viewer, 'sam');
+  assert.equal(e.summary?.mergeMethod, 'SQUASH');
   assert.equal(await e.pollIfStale().then(() => calls.filter((c) => c === 'github_rest').length), 1, 'a second poll within the interval is skipped');
 
   await e.loadConversation();
@@ -275,7 +274,6 @@ test('a PR entry polls, loads each view through the fake, pages only while shown
   const review = e.conv!.data.find((i) => i.type === 'review');
   assert.equal(review?.type === 'review' && review.threads.length, 2, 'both threads of the review sit under it');
   assert.ok(e.conv!.data.some((i) => i.type === 'thread'), 'the thread of no review stands alone');
-  assert.equal(e.land?.method, 'squash');
 
   await e.loadCommits();
   assert.deepEqual(e.commits!.data.map((c) => c.verification), ['Verified', 'Unsigned', 'Unverified']);
@@ -341,12 +339,10 @@ test('the fake host answers merge, ready, draft and comments as the host does; a
   const ref = { owner: 'd', repo: 'h', number: 46 };
   const click = clickFrom({ isTrusted: true });
   const sha = (await c.pull(ref)).data as { head: { sha: string } };
-  assert.equal((await attempt(() => c.merge(click, ref, 'stale'))).ok, false);
-  const tracked = await attempt(() => c.merge(click, ref, sha.head.sha));
-  assert.ok(!tracked.ok && tracked.cls === 'Tracked' && tracked.kind === 'refused', 'a blocking task refuses an unforced merge');
-  const forced = await attempt(() => c.merge(click, ref, sha.head.sha, true));
-  assert.ok(forced.ok && forced.value.outcome === 'merged' && forced.value.overridden);
-  assert.ok((await attempt(() => c.draft(click, { ...ref, number: 60 }))).ok);
+  assert.equal((await attempt(() => c.merge(click, ref, 'stale', 'MERGE'))).ok, false);
+  const merged = await attempt(() => c.merge(click, ref, sha.head.sha, 'SQUASH'));
+  assert.ok(merged.ok && merged.value === true);
+  assert.ok((await attempt(() => c.draft(click, { ...ref, number: 60 }, true))).ok);
   const blank = await attempt(() => c.comment(click, ref, '  '));
   assert.ok(!blank.ok && blank.kind === 'refused');
 });
@@ -371,7 +367,7 @@ test('a chat belongs to the registered github.com repository holding its folder;
 
 test('only the client module names a PR-view write; every other module goes through it', () => {
   const dir = new URL('.', import.meta.url);
-  const write = /github_(comment|review|review_comment|review_reply|review_resolve|graphql)|pr_(merge|ready|draft)|markFileAsViewed/;
+  const write = /github_(comment|review|review_comment|review_reply|review_resolve|graphql|merge|draft)|markFileAsViewed/;
   for (const name of readdirSync(dir)) {
     if (!/\.(ts|tsx)$/.test(name) || name === 'client.ts' || name === 'pr.test.ts') continue;
     const text = readFileSync(new URL(name, dir), 'utf8');

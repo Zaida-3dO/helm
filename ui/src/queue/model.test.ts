@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLine, activeWait, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, waitLine } from './model.ts';
+import { activeLine, activeWait, aheadOf, actionsFor, buildActionsFor, buildLine, buildStateLabel, claudeLine, queueCount, reasonLabel, sameLine, serverLine, showsProfile, moreWeekLabel, waitLine } from './model.ts';
 import type { BuildQueueEntry, QueueEntry, QueueSummary } from '../api/generated/index.ts';
 import { dropBefore } from '../ui/useDragReorder.ts';
 
@@ -30,24 +30,28 @@ const s = (over: Partial<QueueSummary>): QueueSummary => ({
 
 test('reasons read in plain words, unknown ones show as stored', () => {
   assert.equal(reasonLabel('local_cap'), 'Waiting for the local model');
-  assert.equal(reasonLabel('claude_capacity'), 'Claude allowance used up');
   assert.equal(reasonLabel('at_limit'), 'Too many chats running');
   assert.equal(reasonLabel('manual'), 'Parked by you');
   assert.equal(reasonLabel('something_new'), 'something_new');
 });
 
-test('the wait line names the reason, the place it waits on, the reset time, or the count ahead', () => {
-  for (const [entry, ahead, until, server, want] of [
-    [e({ reason: 'local_cap', serverId: 'strata' }), 0, null, 'Strata', 'Waiting for the local model on Strata'],
-    [e({ reason: 'local_cap', serverId: 'strata' }), 2, null, 'Strata', 'Waiting for the local model on Strata · 2 waiting ahead'],
-    [e({ reason: 'local_cap', serverId: null }), 0, null, null, 'Waiting for the local model'],
-    [e({ reason: 'claude_capacity' }), 1, 'in 40 min', null, 'Claude allowance used up · opens again in 40 min'],
-    [e({ reason: 'claude_capacity' }), 1, null, null, 'Claude allowance used up · 1 waiting ahead'],
-    [e({ reason: 'manual' }), 3, null, null, 'Parked by you'],
-    [e({ reason: 'at_limit' }), 0, null, 'Strata', 'Too many chats running'],
+test('the wait line names the reason, the place it waits on, when it ends, or the count ahead', () => {
+  const now = new Date(2026, 0, 5, 10, 0).getTime();
+  const MIN = 60_000;
+  for (const [entry, ahead, server, want] of [
+    [e({ reason: 'local_cap', serverId: 'strata' }), 0, 'Strata', 'Waiting for the local model on Strata'],
+    [e({ reason: 'local_cap', serverId: 'strata' }), 2, 'Strata', 'Waiting for the local model on Strata · 2 waiting ahead'],
+    [e({ reason: 'local_cap', serverId: null }), 0, null, 'Waiting for the local model'],
+    [e({ reason: 'claude_capacity', why: 'full', until: now + 40 * MIN }), 1, null, "Claude's limit is reached · goes on in 40 min"],
+    [e({ reason: 'claude_capacity', why: 'pace', until: now + 120 * MIN }), 1, null, "Automatic work, waiting to save Claude for you · goes on at 12:00"],
+    [e({ reason: 'claude_capacity', why: 'weekShare', share: 90, until: now + 26 * 60 * MIN }), 1, null, "This work has used its 90% of Claude's week · goes on Tue at 12:00"],
+    [e({ reason: 'claude_capacity' }), 1, null, "Claude's limit is reached"],
+    [e({ reason: 'manual' }), 3, null, 'Parked by you'],
+    [e({ reason: 'at_limit' }), 0, 'Strata', 'Too many chats running'],
   ] as const) {
-    assert.equal(waitLine(entry, ahead, until, server), want);
+    assert.equal(waitLine(entry, ahead, now, server), want);
   }
+  assert.deepEqual([95, 100].map(moreWeekLabel), ['Let it use 95%', 'Let it use all of it']);
 });
 
 test('the working line says where the turn is running, and a profile tag stands for other people', () => {
@@ -106,10 +110,10 @@ test('the summary lines read in plain words', () => {
   assert.equal(serverLine(3, 1), '3 working, 1 waiting');
   assert.equal(serverLine(0, 4), '0 working, 4 waiting');
   const now = 1_000_000_000_000;
-  assert.match(claudeLine(s({ claudeFull: true, claudeUntil: now + 30 * 60_000 }), now), /used up — new chats start again in 30 min/);
-  assert.match(claudeLine(s({ claudeFull: true, claudeUntil: now + 120 * 60_000 }), now), /used up — new chats start again at \d\d:\d\d/);
-  assert.equal(claudeLine(s({ claudeFull: true }), now), "Claude's allowance is used up — new chats start again when the window reopens.");
-  assert.match(claudeLine(s({ claudeQueued: 2 }), now), /2 waiting for a place to open/);
+  assert.match(claudeLine(s({ claudeFull: true, claudeUntil: now + 30 * 60_000 }), now), /limit is reached\. Everything goes on by itself in 30 min/);
+  assert.match(claudeLine(s({ claudeFull: true, claudeUntil: now + 120 * 60_000 }), now), /goes on by itself at (\w+ )?\d\d:\d\d/);
+  assert.equal(claudeLine(s({ claudeFull: true }), now), "Claude's limit is reached. Everything goes on by itself after the reset.");
+  assert.match(claudeLine(s({ claudeQueued: 2 }), now), /2 waiting on Claude's limits/);
   assert.equal(claudeLine(s({}), now), 'Nothing is waiting on Claude.');
   assert.equal(queueCount(null), 0);
   assert.equal(queueCount(s({ entries: [e({}), e({ chatId: 'x' })] })), 2);

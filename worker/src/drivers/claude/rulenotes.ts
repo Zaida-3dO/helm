@@ -49,12 +49,6 @@ function shrinkInput(input: Json): Json {
   return Object.keys(kept).length > 0 ? kept : {};
 }
 
-/** The rule name for a row from its key (`<layer>/<file>.md`); mirrors the host's own stem. */
-function keyStem(key: string): string {
-  const file = key.split("/").pop() ?? key;
-  return file.endsWith(".md") ? file.slice(0, -3) : file;
-}
-
 export class RuleNotes {
   private readonly o: Required<RuleNoteOptions>;
   private readonly pending = new Map<string, (verdict: Json | undefined) => void>();
@@ -103,7 +97,10 @@ export class RuleNotes {
       this.o.diag(`rule notes: no answer from Helm within ${this.o.timeoutMs} ms; the ${call.tool} call was let through`);
       return {};
     }
+    // The transcript's line about it, in the host's words.
+    const row = typeof verdict.row === "string" ? verdict.row : "";
     if (typeof verdict.stop === "string" && verdict.stop) {
+      if (row) this.o.emit({ type: "rule_stopped", text: row });
       // A one-time refusal, already spent on the host side for this context.
       return deny(verdict.stop);
     }
@@ -113,10 +110,9 @@ export class RuleNotes {
     // The note reaches the model through the hook answer; confirm it so the host marks those
     // rules sent for this context. Unacknowledged is safe the other way too: a lost answer may
     // come again, while marking without showing would leave the rule never shown at all.
-    const names = shown.map((s) => keyStem(String(s.key ?? ""))).filter(Boolean);
     this.o.emit({
       type: "rules_shown",
-      text: names.length > 0 ? `Rules noted on this call: ${names.join(", ")}` : "A rule note went with this call.",
+      ...(row ? { text: row } : {}),
       keys: shown.map((s) => ({ key: String(s.key ?? ""), revision: String(s.revision ?? "") })),
       agentId: call.agentId ?? "root",
     });

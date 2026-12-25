@@ -68,7 +68,7 @@ function ChangedList({ changes, onReload }: { changes: SettingChange[]; onReload
             description={`${changeText(c)} · by ${by.text} · ${new Date(c.at).toLocaleString()}`}
           >
             {by.known && (
-              <Button variant="text" onClick={() => (shell.select(c.chatId), shell.closeDialog())} data-testid={`changed-open-${c.changeId}`}>
+              <Button variant="text" onClick={() => (shell.chooseChat(c.chatId), shell.closeDialog())} data-testid={`changed-open-${c.changeId}`}>
                 Open chat
               </Button>
             )}

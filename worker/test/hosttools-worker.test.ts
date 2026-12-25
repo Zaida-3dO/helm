@@ -70,6 +70,41 @@ test("Claude Code reaches host tools through the helm MCP server, attributed per
   }
 });
 
+test("a chat that archives itself ends its turn as complete, unless the turn fails on its own or a message is read first", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-ht-w-"));
+  const archive = { name: "app_set_chat_archived", description: "Archive a chat.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: true };
+  const s = startWithFixture("self-archive", { launch: { hostTools: [archive], chatToolsDirectory: dir } });
+  try {
+    await s.host.ready();
+    const answered: Json[] = [];
+    for (const want of [["complete", undefined], ["error", "API Error: 500"]]) {
+      const from = s.host.events.length;
+      assert.equal((await prompt(s.host, "finish and archive yourself")).success, true);
+      const r = await s.host.waitFor((e) => e.type === "chat_request" && !answered.includes(e), 10_000, 0);
+      answered.push(r);
+      fs.writeFileSync(path.join(dir, String(r.id), "response.json"), JSON.stringify({ id: r.id, ok: true, result: { archivePending: true } }));
+      const settled = await s.host.waitForType("agent_settled", 10_000, from);
+      assert.deepEqual([settled.outcome, settled.error], want);
+    }
+    const call = s.host.ofType("tool_execution_end").find((e) => e.toolCallId === "tu_1");
+    assert.equal(call?.isError, false, "the archive call is not shown as failed");
+    // A message is read while the step's other call still runs: the turn is not ended under it.
+    const interrupts = () => s.received().filter((r) => r.type === "control_request" && (r.request as Json).subtype === "interrupt").length;
+    const before = interrupts();
+    const from = s.host.events.length;
+    assert.equal((await prompt(s.host, "finish and archive yourself")).success, true);
+    const r = await s.host.waitFor((e) => e.type === "chat_request" && !answered.includes(e), 10_000, 0);
+    fs.writeFileSync(path.join(dir, String(r.id), "response.json"), JSON.stringify({ id: r.id, ok: true, result: { archivePending: true } }));
+    await s.host.waitFor((e) => e.type === "tool_execution_end" && e.toolCallId === "tu_4", 10_000, from);
+    assert.equal((await prompt(s.host, "wait", { streamingBehavior: "steer" })).success, true);
+    const settled = await s.host.waitForType("agent_settled", 10_000, from);
+    assert.deepEqual([settled.outcome, settled.error, interrupts()], ["complete", undefined, before]);
+  } finally {
+    await s.done();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the duplicate-server hook keeps the redirect for the chat's own agent and lets a sub-agent's native call through", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-dup-mcp-"));
   const s = startWithFixture("duplicate-mcp", { launch: { hostTools: [], chatToolsDirectory: dir } });
@@ -307,110 +342,8 @@ test("sub-agent limits register one hook and add a rule to the chat's instructio
   }
 });
 
-test("the landing guard asks the host before Bash and MCP calls, and fails closed only where it is in force", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-guard-w-"));
-  const s = startWithFixture("landing-guard", { launch: { hostTools: [LIST_CHATS], chatToolsDirectory: dir }, limits: { guardTimeoutMs: 300 } });
-  try {
-    await s.host.ready();
-    const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
-    assert.ok(((init.hooks as Json).PreToolUse as Json[]).some((m) => m.matcher === "Bash|PowerShell|Monitor|mcp__.*" && (m.hookCallbackIds as string[])[0] === "helm-landing-guard"));
-    await prompt(s.host, "land it");
-    // Play the host: the first three checks get answers, the fourth none (the guard was in force),
-    // the fifth says the guard is off for this chat, the sixth again none.
-    const answers: (Json | undefined)[] = [
-      { allow: false, reason: "Helm refused: landing on main.", active: true },
-      { allow: true, context: "Helm recorded this override.", active: true },
-      { allow: true, active: true },
-      undefined,
-      { allow: true, active: false },
-      undefined,
-    ];
-    const checks: Json[] = [];
-    for (const a of answers) {
-      const c = await s.host.waitFor((e) => e.type === "guard_check" && !checks.includes(e), 5000, 0);
-      checks.push(c);
-      if (a) s.host.send({ type: "guard_verdict", id: c.id, ...a });
-    }
-    await s.host.waitForType("agent_settled", 8000, 0);
-    assert.deepEqual(
-      checks.map((c) => [c.kind, c.root, c.command ?? c.tool]),
-      [
-        ["bash", true, "git push origin HEAD:main"],
-        ["bash", false, "git push origin HEAD:main"],
-        ["mcp", true, "mcp__github__merge_pull_request"],
-        ["bash", true, "git status"],
-        ["bash", true, "git status"],
-        ["bash", true, "git status"],
-      ],
-    );
-    assert.equal(checks[0].cwd, "C:/w");
-    assert.deepEqual(checks[2].input, { owner: "o", repo: "r", pullNumber: 7 });
-    assert.ok(checks.every((c) => c.turn === checks[0].turn), "one turn");
-    const replies = s
-      .received()
-      .filter((r) => r.type === "control_response" && String((r.response as Json)?.request_id ?? "").startsWith("fake-hook-"))
-      .map((r) => (((r.response as Json).response as Json).hookSpecificOutput as Json | undefined) ?? {});
-    assert.deepEqual(
-      replies.map((h) => h.permissionDecision ?? (h.additionalContext ? "note" : "allow")),
-      ["deny", "note", "allow", "deny", "allow", "allow"],
-    );
-    assert.equal(replies[0].permissionDecisionReason, "Helm refused: landing on main.");
-    assert.match(String(replies[3].permissionDecisionReason), /did not answer the landing guard in time/);
-  } finally {
-    await s.done();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the guard logs the dangerous commands a Bash call names, and blocks none of them", async () => {
-  // The guard rides a launch with host tools: without them the worker builds no guard and no hook.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-danger-w-"));
-  const s = startWithFixture("guard-danger", { launch: { chatId: "guard-log-chat", hostTools: [], chatToolsDirectory: dir } });
-  try {
-    await s.host.ready();
-    await prompt(s.host, "clean up");
-    // Play the host: every check is let through, so anything stopped below was stopped by the guard.
-    const checks: Json[] = [];
-    while (checks.length < 5) {
-      const c = await s.host.waitFor((e) => e.type === "guard_check" && !checks.includes(e), 5000, 0);
-      checks.push(c);
-      s.host.send({ type: "guard_verdict", id: c.id, allow: true, active: false });
-    }
-    await s.host.waitForType("agent_settled", 8000, 0);
-    assert.deepEqual(
-      checks.map((c) => c.command),
-      ["taskkill /F /IM node.exe", "powershell -Command \"Stop-Process -Name helm -Force\"", "pkill -f worker", "helm.exe --version", "git status"],
-    );
-    // The worker's stderr reaches the fake a moment after it writes, so give the pipe a beat.
-    const lines = () =>
-      s.host.stderr
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("[helm-worker] guard log:"))
-        .map((l) => l.slice("[helm-worker] ".length));
-    for (let i = 0; i < 40 && lines().length < 4; i++) await sleep(25);
-    const logged = lines();
-    assert.equal(logged.length, 4, s.host.stderr);
-    assert.deepEqual(logged.map((l) => l.match(/names (.+) at /)?.[1]), ["taskkill /IM, node.exe", "Stop-Process -Name", "pkill", "helm.exe"]);
-    assert.ok(
-      logged.every((l) => l.includes("chat guard-log-chat's Bash command names") && / at \d{4}-\d{2}-\d{2}T[\d:.]+Z; logged for the trail, and the guard never blocks$/.test(l)),
-      JSON.stringify(logged),
-    );
-    // Only the matched names ride the line, never the command: a command can hold a secret.
-    assert.ok(!logged[0].includes("/F") && !logged[1].includes("-Force") && !logged[1].includes("helm ") && !logged[2].includes("worker") && !logged[3].includes("--version"), JSON.stringify(logged));
-    const hookReplies = s
-      .received()
-      .filter((r) => r.type === "control_response" && String((r.response as Json)?.request_id ?? "").startsWith("fake-hook-"))
-      .map((r) => (((r.response as Json).response as Json).hookSpecificOutput as Json | undefined) ?? {});
-    assert.equal(hookReplies.length, 5);
-    assert.ok(hookReplies.every((h) => h.permissionDecision === undefined), "the guard denied nothing: it only logs");
-  } finally {
-    await s.done();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("rule notes ride matching tool calls only when the launch asks: note, stop once, no answer passes, and a compaction opens a fresh epoch", async () => {
-  const s = startWithFixture("rule-notes", { claude: { ruleMatcher: "Bash|Read" }, limits: { ruleNoteTimeoutMs: 300 } });
+test("rule notes ride matching tool calls only when the launch asks: note, stop once, no answer passes, a compaction opens a fresh epoch, and a starting sub-agent gets the helper rules", async () => {
+  const s = startWithFixture("rule-notes", { claude: { ruleMatcher: "Bash|Read", helperRules: "### Kill by PID\nNever by name." }, limits: { ruleNoteTimeoutMs: 300 } });
   try {
     await s.host.ready();
     const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
@@ -427,14 +360,15 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
     assert.deepEqual(c1.input, { file_path: "C:/work/repo/src/a.rs" }, "the input rides whole");
     assert.equal(c1.cwd, "C:/work/repo");
     assert.ok(c1.agentId === undefined, "a root call names no agent");
-    s.host.send({ type: "rule_verdict", id: String(c1.id), context: "[Helm rule]\n### Keep notes\nAlways end with the folder.", shown: [{ key: "everyone/keep-notes.md", revision: "rev1" }] });
+    s.host.send({ type: "rule_verdict", id: String(c1.id), context: "[Helm rule]\n### Keep notes\nAlways end with the folder.", row: "Rule added: Keep notes, because this chat used Read", shown: [{ key: "everyone/keep-notes.md", revision: "rev1" }] });
     const shown = await s.host.waitFor((e) => e.type === "rules_shown", 5000, 0);
     assert.deepEqual(shown.keys, [{ key: "everyone/keep-notes.md", revision: "rev1" }], "the note is confirmed, which spends it");
     assert.equal(shown.agentId, "root");
-    assert.match(String(shown.text), /keep-notes/, "the transcript line names the rule");
+    assert.equal(shown.text, "Rule added: Keep notes, because this chat used Read", "the transcript line is the host's");
     const c2 = await check();
     assert.equal(c2.tool, "Bash");
-    s.host.send({ type: "rule_verdict", id: String(c2.id), stop: "Refused by the rule \"Kill by PID\": name the process id." });
+    s.host.send({ type: "rule_verdict", id: String(c2.id), stop: "Refused by the rule \"Kill by PID\": name the process id.", row: "A rule stopped a call: Kill by PID, because this chat ran taskkill" });
+    assert.match(String((await s.host.waitForType("rule_stopped", 5000, 0)).text), /^A rule stopped a call: Kill by PID/);
     await check(); // The third identical call gets no answer: past the short timeout it goes through.
     await s.host.waitForType("agent_settled", 8000, 0);
     await prompt(s.host, "more");
@@ -449,8 +383,9 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
       .map((r) => (((r.response as Json).response as Json).hookSpecificOutput as Json | undefined) ?? {});
     assert.deepEqual(
       replies.map((h) => h.permissionDecision ?? (h.additionalContext ? "note" : "allow")),
-      ["note", "deny", "allow", "note"],
+      ["note", "deny", "allow", "note", "note"],
     );
+    assert.deepEqual(replies[3], { hookEventName: "SubagentStart", additionalContext: "### Kill by PID\nNever by name." });
     assert.equal(replies[1].permissionDecisionReason, "Refused by the rule \"Kill by PID\": name the process id.");
   } finally {
     await s.done();
@@ -462,7 +397,7 @@ test("with no matcher in the launch the worker registers no rule hook and never 
   try {
     await s.host.ready();
     const init = s.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
-    assert.ok(!JSON.stringify(init.hooks ?? {}).includes("helm-rule-notes"), "no matcher: no hook");
+    assert.ok(!/helm-(rule-notes|helper-rules)/.test(JSON.stringify(init.hooks ?? {})), "nothing in the launch: no hook");
     await prompt(s.host, "start");
     await s.host.waitForType("agent_settled", 8000, 0);
     await prompt(s.host, "more");
@@ -573,61 +508,5 @@ test("every chat is told where the rest of Helm's tools are, and a local chat wh
     assert.ok(!(await append({})).includes(OTHER_TOOLS_RULE), "a chat with no host tools has none to point at");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the workflow gate hook asks the host only when the launch says so, and lets an unanswered call through", async () => {
-  const hookAnswers = (got: Json[]) =>
-    got
-      .filter((r) => r.type === "control_response" && String((r.response as Json)?.request_id ?? "").startsWith("fake-hook-"))
-      .map((r) => ((r.response as Json).response as Json) ?? {});
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-ht-g-"));
-  const s = startWithFixture("workflow-gates", { env: { HELM_WORKFLOW_GATES: "1" }, launch: { hostTools: [LIST_CHATS], chatToolsDirectory: dir } });
-  try {
-    await s.host.ready();
-    // Play the host: refuse the spawn, fail the edit question (a failure lets the call through).
-    const asked: Json[] = [];
-    const serve = async () => {
-      for (let n = 0; n < 2; n++) {
-        const r = await s.host.waitFor((e) => e.type === "chat_request" && !asked.includes(e), 10_000, 0);
-        asked.push(r);
-        const body = n === 0 ? { id: r.id, ok: true, result: { allow: false, reason: "the build gate needs the plan first" } } : { id: r.id, ok: false, error: "no", changed: "no" };
-        fs.writeFileSync(path.join(dir, String(r.id), "response.json"), JSON.stringify(body));
-      }
-    };
-    const served = serve();
-    const resp = await prompt(s.host, "go");
-    assert.equal(resp.success, true);
-    await served;
-    await s.host.waitForType("agent_settled");
-    assert.deepEqual(
-      asked.map((r) => [r.operation, r.args]),
-      [
-        ["app_workflow_gate", { tool: "Agent", input: { subagent_type: "coder" }, child: false }],
-        ["app_workflow_gate", { tool: "Write", input: { file_path: "C:/w/a.rs" }, child: false }],
-      ],
-      "only what the host decides on is sent: no prompt, no file content; a sub-agent's edit is not asked",
-    );
-    const answers = hookAnswers(s.received());
-    assert.equal(answers.length, 3);
-    assert.deepEqual(answers[0], { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "the build gate needs the plan first" } });
-    assert.deepEqual(answers.slice(1), [{}, {}]);
-  } finally {
-    await s.done();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-  // Without the launch variable (Orchestrator off), nothing is registered and nothing is asked.
-  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "helm-ht-g-"));
-  const off = startWithFixture("workflow-gates", { launch: { hostTools: [LIST_CHATS], chatToolsDirectory: dir2 } });
-  try {
-    await off.host.ready();
-    assert.equal((await prompt(off.host, "go")).success, true);
-    await off.host.waitForType("agent_settled");
-    const init = off.received().find((r) => r.type === "control_request" && (r.request as Json).subtype === "initialize")?.request as Json;
-    assert.ok(!JSON.stringify(init.hooks).includes("helm-workflow-gates"));
-    assert.equal(off.host.ofType("chat_request").length, 0);
-  } finally {
-    await off.done();
-    fs.rmSync(dir2, { recursive: true, force: true });
   }
 });

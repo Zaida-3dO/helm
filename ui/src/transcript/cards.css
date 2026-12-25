@@ -200,55 +200,55 @@ button.gc-thumb:hover {
 .ob-question {
   font-weight: 600;
   line-height: 1.45;
-  margin-bottom: 10px;
+  margin-bottom: var(--space-4);
 }
 
 .ob-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(calc(180 * var(--ui-unit)), 1fr));
+  gap: var(--space-5);
 }
 
 .ob-tile {
-  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  padding: 6px;
-  text-align: left;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-card);
   background: var(--surface-alt);
-  color: var(--text);
-  cursor: var(--cursor-pointer);
 }
-
-.ob-tile:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-.ob-tile.on {
+.ob-tile[data-on] {
   border-color: var(--accent);
   background: var(--accent-bg);
 }
-
-.ob-tile:disabled {
-  cursor: default;
-}
-
-.option-board.answered .ob-tile:not(.on) {
+.option-board.answered .ob-tile:not([data-on]) {
   opacity: 0.55;
+}
+.ob-tile > .ui-btn,
+.ob-tile-chosen {
+  margin-top: auto;
+}
+.ob-tile-chosen {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--accent);
+  font-size: var(--type-sm);
+  font-weight: 600;
 }
 
 .ob-tile-image {
-  display: block;
+  width: 100%;
   aspect-ratio: 4 / 3;
+  padding: 0;
   overflow: hidden;
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--radius);
   background: var(--surface);
+  cursor: zoom-in;
 }
-
 .ob-tile-image img {
   display: block;
   width: 100%;
@@ -256,95 +256,32 @@ button.gc-thumb:hover {
   object-fit: cover;
 }
 
-.ob-tile-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0 2px 2px;
-  min-width: 0;
-}
-
 .ob-tile-label {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-weight: 550;
-  line-height: 1.35;
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
-
-.ob-key {
-  flex: none;
-  min-width: 1.4em;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--secondary);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
-
 .ob-tile-detail {
-  line-height: 1.4;
+  color: var(--secondary);
+  font-size: var(--type-sm);
 }
 
-.ob-tile-check {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  color: var(--accent);
+.option-board .ask-other {
+  margin-top: var(--space-4);
 }
-
-.ob-other-form {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-.ob-other-input {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-}
-
 .ob-actions {
   display: flex;
   justify-content: flex-end;
-  margin-top: 10px;
+  margin-top: var(--space-4);
 }
-
-.ob-send {
-  padding: 6px 14px;
-  border: 0;
-  border-radius: 8px;
-  background: var(--accent-fill);
-  color: var(--on-accent-fill);
-  font: inherit;
-  font-weight: 550;
-  cursor: var(--cursor-pointer);
-}
-
-.ob-send:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.ob-chosen {
+.ob-own {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  color: var(--secondary);
-  font-weight: 550;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-weight: 600;
 }
-
 .ob-error {
-  margin-top: 8px;
+  margin-top: var(--space-4);
   color: var(--error);
 }
 

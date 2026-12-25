@@ -634,7 +634,7 @@
                                   "then": [
                                     {
                                       "tool": {
-                                        "id": "tu_e5a_{{p.uuid}}",
+                                        "id": "tu_e5_{{p.uuid}}",
                                         "name": "Bash",
                                         "input": {
                                           "command": "npm test"
@@ -643,7 +643,7 @@
                                     },
                                     {
                                       "hook": {
-                                        "toolUseId": "tu_e5a_{{p.uuid}}",
+                                        "toolUseId": "tu_e5_{{p.uuid}}",
                                         "input": {
                                           "command": "npm test"
                                         }
@@ -666,35 +666,20 @@
                                       "then": [
                                         {
                                           "toolResult": {
-                                            "id": "tu_e5a_{{p.uuid}}",
+                                            "id": "tu_e5_{{p.uuid}}",
                                             "text": "PreToolUse:Bash hook error: denied",
                                             "isError": true
                                           }
                                         },
                                         {
-                                          "tool": {
-                                            "id": "tu_e5b_{{p.uuid}}",
-                                            "name": "Bash",
-                                            "input": {
-                                              "command": "npm test",
-                                              "run_in_background": true
-                                            }
-                                          }
-                                        },
-                                        {
-                                          "hook": {
-                                            "toolUseId": "tu_e5b_{{p.uuid}}",
-                                            "input": {
-                                              "command": "npm test",
-                                              "run_in_background": true
-                                            }
-                                          },
-                                          "as": "h5b"
-                                        },
+                                          "text": "E5: the command was refused."
+                                        }
+                                      ],
+                                      "else": [
                                         {
                                           "taskStarted": {
                                             "taskId": "bg_e5_{{p.uuid}}",
-                                            "toolUseId": "tu_e5b_{{p.uuid}}",
+                                            "toolUseId": "tu_e5_{{p.uuid}}",
                                             "background": true,
                                             "description": "npm test"
                                           }
@@ -709,23 +694,12 @@
                                         },
                                         {
                                           "toolResult": {
-                                            "id": "tu_e5b_{{p.uuid}}",
-                                            "text": "Command running in background with ID: bg_e5"
+                                            "id": "tu_e5_{{p.uuid}}",
+                                            "text": "Command did not complete within its 10s timeout and was moved to the background with ID: bg_e5."
                                           }
                                         },
                                         {
                                           "text": "E5: the tests are running in the background."
-                                        }
-                                      ],
-                                      "else": [
-                                        {
-                                          "toolResult": {
-                                            "id": "tu_e5a_{{p.uuid}}",
-                                            "text": "tests passed"
-                                          }
-                                        },
-                                        {
-                                          "text": "E5: ran in the foreground (not redirected)."
                                         }
                                       ]
                                     },

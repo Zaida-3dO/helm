@@ -1,30 +1,14 @@
-// The `library` panel kind: the household Library as one app-wide tab that opens maximised and stays
-// mounted (it keeps its scroll place and selection), and Settings → Library: what happens when new
-// items arrive, whether new arrivals are fetched at once, and the hub's own numbers, read-only.
+// Settings → Library: what happens when new items arrive, whether new arrivals are fetched at once, and the hub's own numbers, read-only.
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { registerPanelKind } from '../panel/registry.ts';
 import { usePref } from '../settings/appearance/usePref.ts';
 import { registerSettingsPane } from '../settings/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { Checkbox, Picker, Segmented, SettingRow } from '../ui/index.ts';
-import { IconImage } from '../ui/icons.tsx';
 import { LIBRARY_PREFS, type ArrivalAction } from './api.ts';
-import { LibraryView } from './LibraryView.tsx';
 import { blockedText, formatBytes, inboxRule, quotaLine } from './model.ts';
-import { LIBRARY_KIND, libraryStoreFor } from './store.ts';
+import { libraryStoreFor } from './store.ts';
 import './library.css';
-
-registerPanelKind({
-  kind: LIBRARY_KIND,
-  title: 'Library',
-  icon: () => <IconImage size={14} />,
-  scope: 'app',
-  maxTabs: 1,
-  defaultMaximized: true,
-  keepMounted: true,
-  render: (_tab, ctx) => <LibraryView visible={ctx.visible} />,
-});
 
 const parseArrival = (v: unknown): ArrivalAction => (v === 'notify' || v === 'chat' ? v : 'off');
 const parseChat = (v: unknown): string => (typeof v === 'string' ? v : '');

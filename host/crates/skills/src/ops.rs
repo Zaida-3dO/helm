@@ -103,6 +103,9 @@ struct RuleWriteArgs {
     /// Set or clear the header's "always include in full" flag; absent keeps it as it is.
     #[serde(default)]
     always: Option<bool>,
+    /// Set or clear the header's mark for the helpers a chat starts; absent keeps it as it is.
+    #[serde(default)]
+    helpers: Option<bool>,
     /// Rewrite every trigger key to this: `Some` replaces them (an all-empty `RuleWhen` clears
     /// the trigger keys), `None` leaves them alone. Unknown header lines survive either way.
     #[serde(default)]
@@ -411,7 +414,10 @@ fn knowledge_rule_write(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
         &a.title,
         &a.text,
         a.revision.as_deref(),
-        a.always,
+        rules::Marks {
+            always: a.always,
+            helpers: a.helpers,
+        },
         when.as_ref(),
         rules::MAX_RULE_FILE as usize,
     )
@@ -427,7 +433,8 @@ struct RulesPreviewArgs {
     /// The folder the imagined chat runs in.
     #[serde(default)]
     folder: Option<String>,
-    /// `coding`, `orchestrating` or `household`; derived from the folder when absent.
+    /// `coding`, `orchestrating` or `household`; `orchestrating` and an absent one take the kind
+    /// from the folder.
     #[serde(default)]
     kind: Option<String>,
     /// The profile name of the imagined chat's person.
@@ -446,12 +453,7 @@ fn preview_why(w: &rules::RuleWhen, facts: &triggers::Facts) -> String {
         return "no When: every chat gets it".to_owned();
     }
     let lower = |list: &[String]| list.join(", ");
-    if !w.kinds.is_empty()
-        && !w
-            .kinds
-            .iter()
-            .any(|k| k.eq_ignore_ascii_case(facts.kind.as_str()))
-    {
+    if !w.kinds.is_empty() && !facts.in_kinds(&w.kinds) {
         return format!(
             "kinds says {} — this chat is {}",
             lower(&w.kinds),

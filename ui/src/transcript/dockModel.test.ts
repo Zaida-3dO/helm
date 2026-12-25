@@ -21,6 +21,10 @@ test("line 1 names what the chat is doing", async () => {
   const { dockState } = await import('./dockModel.ts');
   const t = { compacting: null, interactions: [], liveTools: [], subagentsRunning: 0 };
   assert.equal(dockState('starting', t).label, 'Starting agent');
+  // A turn held back says so, however long that takes (the waiting message says why); once it runs that is history.
+  const held = { model: 'opus', localAhead: null, hold: true };
+  assert.deepEqual(dockState('starting', t, held), { key: 'held', label: 'Waiting to start', detail: null });
+  assert.equal(dockState('running', t, held).label, 'Working');
   assert.equal(dockState('stopping', t).label, 'Stopping safely');
   assert.equal(dockState('running', t).label, 'Working');
   assert.equal(dockState('running', { ...t, subagentsRunning: 2 }).detail, '2 subagents working');
@@ -58,27 +62,28 @@ test("line 1 names what the chat is doing", async () => {
 });
 
 test('the settled line comes from the last turn when it ended with a reply', async () => {
-  const { finishedTurn, finishedCount } = await import('./dockModel.ts');
+  const { finishedTurn, finishedWords } = await import('./dockModel.ts');
   const { row } = await import('../dev/fixtures.ts');
   const user = row({ id: 1, role: 'user', timestamp: 0 });
   const note = row({ id: 2, role: 'assistant', text: 'looking', timestamp: 1000 });
   const read = row({ id: 3, role: 'toolResult', toolName: 'Read', timestamp: 2000 });
   const edit = row({ id: 4, role: 'toolResult', toolName: 'Edit', timestamp: 3000 });
   const reply = row({ id: 5, role: 'assistant', text: 'done', timestamp: 48_000 });
-  const cases: [string, ReturnType<typeof row>[], string | null, number | null][] = [
-    ['tools and a reply', [user, note, read, reply], '1 done', 47_000],
-    ['edits are counted as files', [user, note, read, edit, reply], '1 file edited', 47_000],
-    ['a quick reply is timed from the message', [user, row({ id: 2, role: 'assistant', text: 'Hi', timestamp: 500 })], null, 500],
-    ['one file edited twice is one file', [user, note, { ...edit, details: { toolArgs: JSON.stringify({ file_path: 'a.ts' }) } }, { ...edit, id: 6, details: { toolArgs: JSON.stringify({ file_path: 'a.ts' }) } }, reply], '1 file edited', 47_000],
+  const cases: [string, ReturnType<typeof row>[], string, number | null][] = [
+    ['tools and a reply', [user, note, read, reply], '', 47_000],
+    ['edits are counted as files', [user, note, read, edit, reply], ' · 1 file edited', 47_000],
+    ['a quick reply is timed from the message', [user, row({ id: 2, role: 'assistant', text: 'Hi', timestamp: 1500 })], ' in 2 s', 1500],
+    ['time spent thinking is on the work line', [user, row({ id: 2, role: 'assistant', thinking: 'hm', timestamp: 500 }), row({ id: 3, role: 'assistant', text: 'Hi', timestamp: 9000 })], '', 8500],
+    ['one file edited twice is one file', [user, note, { ...edit, details: { toolArgs: JSON.stringify({ file_path: 'a.ts' }) } }, { ...edit, id: 6, details: { toolArgs: JSON.stringify({ file_path: 'a.ts' }) } }, reply], ' · 1 file edited', 47_000],
     ['no reply yet', [user, read], 'none', null],
     ['a tool still running', [user, row({ id: 3, role: 'toolResult', toolName: 'Bash', status: 'streaming', timestamp: 2000 }), reply], 'none', null],
     ['a failed turn', [user, { ...reply, status: 'error' as const }], 'none', null],
     ['a stopped turn', [user, note, { ...read, status: 'interrupted' as const }], 'none', null],
     ['no turn at all', [], 'none', null],
   ];
-  for (const [name, rows, count, elapsed] of cases) {
+  for (const [name, rows, words, elapsed] of cases) {
     const t = finishedTurn(rows);
-    assert.equal(t === null ? 'none' : finishedCount(t), count ?? null, name);
+    assert.equal(t === null ? 'none' : finishedWords(t), words, name);
     assert.equal(t?.elapsedMs ?? null, elapsed, name);
   }
   // The settled time ends at the run's end when that is after the last row (the reply streams after its stamp).

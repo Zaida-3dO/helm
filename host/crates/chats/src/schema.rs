@@ -16,6 +16,7 @@
 //! | `chat_shares` | the profiles besides its own that a chat is shown to; the chat row itself carries its `profile_id` and `host_device_id` |
 //! | `chat_finished_sweep` | per chat: the hand-over the finished-chat sweep last archived it for ([`crate::finished`]) |
 //! | `chat_flags` | per chat: the question its agent flagged for the user ([`crate::flags`]) |
+//! | `chat_failures` | each run of failures of a chat: what went wrong, how often and on which models it was tried again, and how it ended ([`crate::recovery`]) |
 //! | trigger `restart_cancel_changed_chat` | drops a pending continuation on archive or a project, harness, model or effort change |
 //! | `chat_forks` | fork ids and what they were asked for, for idempotent forks |
 //! | `pending_edits` | an edit staged with its submission, applied once the worker closes ([`crate::edit`]) |
@@ -23,7 +24,7 @@
 //! | `shown_galleries`, `shown_images`, `option_boards` | pictures an agent showed in the chat and the option boards it offered, with the user's answers ([`crate::shown_images`]) |
 //! | `picture_counts` | per picture chat: how many pictures each message makes ([`crate::pictures`]) |
 //! | `picture_picks`, `picture_variations` | the picture a picture chat's next round starts from, and "More like this" rounds not yet started ([`crate::pictures`]) |
-//! | `fork_carry` | a message fork's carried history, sent once with its first prompt ([`crate::fork`]) |
+//! | `fork_carry` | what a new chat carries with its first prompt, once: a message fork's history ([`crate::fork`]), or a successor's word that its roll-over size can rise ([`crate::autoroll`]) |
 //! | `chat_file_cleanup` | files a hard delete left behind, removed after commit and retried at startup ([`crate::delete`]) |
 //! | `submission_context` | the panel-context block a composer send carried |
 //! | `chat_succession` | a roll-over successor's predecessor, read when the successor's first message is sent ([`crate::rollover`]) |
@@ -32,6 +33,7 @@
 //! | `chat_dispatch_holds` | the turn starts waiting for capacity, with their class, line and reason ([`crate::queue`]) |
 //! | `build_queue` | the features to run one after another: their order, state, and the chat that runs each one ([`crate::buildqueue`]) |
 //! | `chat_card_answers` | per chat: when the person last answered one of its worker's own cards (a tool permission, a plan or a question), which leaves no other row behind |
+//! | `chat_start_sizes`, `chat_start_warned` | how big each new chat started, by part, and the growth already told of ([`crate::startsize`]) |
 //! | view `chat_search_source` | the searchable message text the search crate indexes ([`crate::search_source`]) |
 //!
 //! Recovery, inside the one startup transaction:
@@ -52,6 +54,7 @@ pub fn register(reg: &mut MigrationRegistry) {
     reg.initializer("chats-side-tables", init)
         .initializer("chats-attachment-refs", crate::attachments::init)
         .initializer("chats-flags", crate::flags::init)
+        .initializer("chats-failures", crate::recovery::init)
         .initializer("chats-finished-sweep", crate::finished::init)
         .initializer("chats-shown-images", crate::shown_images::init)
         .initializer("chats-picture-counts", crate::pictures::init)
@@ -61,15 +64,17 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-triage-priority", crate::triage::init)
         .initializer("chats-created-by", crate::mute::init)
         .initializer("chats-late-columns", late_columns)
+        .initializer("chats-started-by", crate::starter::init)
         .initializer("chats-activity-state", activity_state)
         .initializer("chats-dispatch-holds", dispatch_holds)
         .initializer("chats-rollover-stack", rollover_stack)
         .initializer("chats-build-queue", build_queue)
         .initializer("chats-card-answers", card_answers)
+        .initializer("chats-start-sizes", crate::startsize::init)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
-        .recovery_step("chats-retry-leftovers", cancel_retry_leftovers)
+        .recovery_capture("chats-retry-leftovers", cancel_retry_leftovers)
         .recovery_step("chats-stall-reset", reset_stalls)
         .recovery_step("chats-stop-holds-clear", clear_stop_holds)
         .recovery_step("chats-auto-holds-clear", clear_auto_holds)
@@ -273,11 +278,14 @@ pub fn record_continuation(tx: &Transaction<'_>, chat_id: &str, now: i64) -> rus
     Ok(())
 }
 
-/// The chats a restart owes a continuation: those busy when Helm closed. A picture chat is left
+/// The chats a restart owes a continuation: those busy when Helm closed, and idle ones whose
+/// helpers were still working (they ended with it, so nothing would wake the chat). A picture chat is left
 /// out: no worker runs it, so a continuation prompt would be drawn as a picture (or refused); at
 /// start it is settled instead, with a plain line ([`crate::pictures::settle_after_restart`]).
 pub(crate) const OWED_CONTINUATIONS: &str = "SELECT id FROM chats
-     WHERE status IN ('starting', 'running') AND archived = 0 AND COALESCE(provider, '') <> 'image'";
+     WHERE (status IN ('starting', 'running')
+            OR (status = 'idle' AND id IN (SELECT chat_id FROM chat_activity WHERE helpers > 0)))
+       AND archived = 0 AND COALESCE(provider, '') <> 'image'";
 
 fn capture_continuations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let now = helm_core::now_ms();
@@ -297,8 +305,8 @@ fn capture_continuations(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// be cleared.
 fn reset_stalls(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE chat_activity SET stalled = 0, local_ahead = NULL, queue_reason = NULL, state = NULL
-         WHERE stalled <> 0 OR local_ahead IS NOT NULL OR queue_reason IS NOT NULL OR state IS NOT NULL",
+        "UPDATE chat_activity SET stalled = 0, local_ahead = NULL, queue_reason = NULL, state = NULL, helpers = 0
+         WHERE stalled <> 0 OR helpers <> 0 OR local_ahead IS NOT NULL OR queue_reason IS NOT NULL OR state IS NOT NULL",
         [],
     )?;
     Ok(())
@@ -337,7 +345,7 @@ fn repair_label_titles(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare(
             "SELECT c.id, c.title,
                     (SELECT s.text FROM submissions s WHERE s.chat_id = c.id
-                      ORDER BY s.created_at, s.id LIMIT 1)
+                      ORDER BY s.created_at, s.rowid LIMIT 1)
              FROM chats c JOIN chat_titles t ON t.chat_id = c.id
              WHERE t.state = 'generated'",
         )?;
@@ -586,6 +594,10 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // Why this chat's turn start waits, while it does (a queue reason code; see
         // [`crate::queue`]). `chat_activity.local_ahead` already says how many stand ahead.
         ("chat_activity", "queue_reason", "TEXT"),
+        // How many helpers (agents inside its worker) the chat has running.
+        ("chat_activity", "helpers", "INTEGER NOT NULL DEFAULT 0"),
+        // When the chat was asked to wind its helpers up before it is archived.
+        ("chat_activity", "leaving_since", "INTEGER"),
         // A message written by a page (origin `page`) carries the page's name and its short
         // summary beside its origin, so the transcript's card can name the page again after a
         // reload. Both stay null for every other send.
@@ -603,6 +615,9 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // sidebar row is expanded), so every PC viewing the chat shows the same. JSON as
         // written by `chat_set_sidebar_state`; null means all folded.
         ("chats", "sidebar_state", "TEXT"),
+        // The size in tokens the chat rolls over at: 0 never, null follows its model's size or
+        // the general setting (see [`crate::autoroll`]).
+        ("chats", "rollover_tokens", "INTEGER"),
         // How many naming runs a chat has spent: the automatic title keeps retrying on the chat's
         // later sends until a real one lands, and this counts the tries (see [`crate::titles`]).
         ("chat_titles", "attempts", "INTEGER NOT NULL DEFAULT 0"),
@@ -682,11 +697,15 @@ fn triage_tries(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// A retry that was going on when Helm closed is over. Runs while its marker still names the chat.
 fn cancel_retry_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
-         WHERE details IS NOT NULL AND json_valid(details)
-           AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+        &format!(
+            "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
+             WHERE chat_id IN ({}) AND details IS NOT NULL AND json_valid(details)
+               AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+            helm_core::recovery::WORKING_CHATS
+        ),
         [],
     )?;
     Ok(())
@@ -771,6 +790,7 @@ pub(crate) mod tests {
                    VALUES ('pic', 'p', 'running', 'image', 'ming', 0, 0);
                  INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES
                    ('q-run', 'run', 't', 'queued', 0), ('q-stop', 'stop', 't', 'queued', 0);
+                 INSERT INTO chat_retry_markers(chat_id, attempt) VALUES ('run', 1);
                  INSERT INTO messages(chat_id, source_key, role, status, timestamp, details) VALUES
                    ('run', 'm1', 'assistant', 'error', 0, '{\"retry\":{\"state\":\"retrying\",\"attempt\":1}}'),
                    ('run', 'm2', 'assistant', 'error', 0, '{\"retry\":{\"state\":\"failed\",\"attempt\":2}}');",

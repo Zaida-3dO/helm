@@ -19,11 +19,10 @@ export interface RuntimeStatus {
   problems: string[];
 }
 
-export type SubagentScope = 'off' | 'orchestrator' | 'all';
+export type SubagentScope = 'off' | 'all';
 
 export const SUBAGENT_SCOPE_OPTIONS = [
   { value: 'off', title: 'Off', subtitle: 'Sub-agents are never limited' },
-  { value: 'orchestrator', title: 'Orchestrator chats', subtitle: 'Only chats with Orchestrator on' },
   { value: 'all', title: 'All chats', subtitle: 'Every chat with Claude Code sub-agents' },
 ];
 
@@ -63,6 +62,12 @@ export interface RepoRow {
   repoId: string;
   remoteUrl?: string;
   worktreesAllowed: boolean;
+  /** Agents are kept from pushing to the default branch and the protected ones. */
+  pushGuard?: boolean;
+  /** Why the guard is not in place in every clone, while it is on. */
+  pushGuardProblem?: string;
+  /** Its worktrees that are not under the folder worktrees go in; absent when there are none. */
+  worktreesOutside?: { root: string; paths: string[] };
   locations: { id: string; path: string; label?: string }[];
 }
 
@@ -72,6 +77,12 @@ export function repoSummary(r: RepoRow): string {
   const first = r.locations[0]?.path;
   if (n === 0) return 'No checkout listed';
   return n === 1 ? first! : `${first} and ${n - 1} more`;
+}
+
+/** The line about worktrees that are not where they go; empty when there are none. */
+export function outsideLine(r: RepoRow): string {
+  const n = r.worktreesOutside?.paths.length ?? 0;
+  return n === 0 ? '' : `${n} ${n === 1 ? 'worktree' : 'worktrees'} outside ${r.worktreesOutside!.root}`;
 }
 
 export type SettingsPatch = Partial<Omit<RuntimeSettings, 'problem' | 'model'>> & { model?: string };

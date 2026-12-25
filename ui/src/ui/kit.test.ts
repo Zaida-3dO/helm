@@ -138,27 +138,36 @@ test('the user map loads leniently', () => {
   assert.equal(r.chordFor('a'), 'Ctrl+K');
 });
 
-test('toast slot: one at a time by priority; a hidden lower toast returns if still live', () => {
+test('notices stack newest first, three at most; a failure stays, the rest leave on time and wait under the pointer', () => {
   let now = 0;
   const t = new ToastSlot(() => now);
-  t.show({ kind: 'undo', text: 'Archived "A"' });
-  const err = t.show({ kind: 'error', text: 'Boom' });
-  assert.equal(t.current()?.kind, 'error');
-  now = 1000;
-  t.dismiss(err);
-  assert.equal(t.current()?.kind, 'undo', 'still live, so it shows again');
-  now = 3001;
+  const texts = () => t.view().shown.map((x) => x.text);
+  t.show({ kind: 'undo', text: 'Archived A', action: { label: 'Undo', run: () => undefined } });
+  t.show({ kind: 'undo', text: 'Archived B', action: { label: 'Undo', run: () => undefined } });
+  const boom = t.show({ kind: 'error', text: 'Boom' });
+  assert.deepEqual(texts(), ['Boom', 'Archived B'], 'a newer undo takes the older one\'s place');
+  t.show({ kind: 'info', text: 'Zoom 110%', key: 'zoom' });
+  t.show({ kind: 'info', text: 'Zoom 120%', key: 'zoom' });
+  assert.deepEqual([texts(), t.view().more], [['Zoom 120%', 'Boom', 'Archived B'], 0]);
+  t.show({ kind: 'info', text: 'Saved' });
+  t.show({ kind: 'info', text: 'Saved' });
+  assert.deepEqual([texts(), t.view().more], [['Saved', 'Zoom 120%', 'Boom'], 1], 'the same words are one notice');
+  now = 6_001;
   t.tick();
-  assert.equal(t.current(), null, 'undo lives 3 s');
-  t.show({ kind: 'info', text: 'a' });
-  t.show({ kind: 'error', text: 'b' });
-  assert.equal(t.current()?.text, 'b', 'error and info share the top slot; the newer replaces');
-  now += 4999;
+  assert.deepEqual(texts(), ['Boom', 'Archived B'], 'plain ones are gone, the one with a button is not');
+  t.hold(true);
+  now = 60_000;
   t.tick();
-  assert.equal(t.current()?.text, 'b');
+  assert.deepEqual(texts(), ['Boom', 'Archived B'], 'nothing leaves under the pointer');
+  t.hold(false);
+  now += 5_998;
+  t.tick();
+  assert.deepEqual(texts(), ['Boom', 'Archived B'], 'the time it waited is given back');
   now += 2;
   t.tick();
-  assert.equal(t.current(), null, 'errors live 5 s');
+  assert.deepEqual(texts(), ['Boom'], 'a failure stays until it is closed');
+  t.dismiss(boom);
+  assert.equal(t.current(), null);
 });
 
 test('anchored placement flips above and clamps to the window', () => {

@@ -30,12 +30,8 @@ pub enum PrefError {
 }
 
 pub const SIDEBAR_VISIBLE: PrefKey = PrefKey::classified("sidebarVisible");
-pub const INSPECTOR_VISIBLE: PrefKey = PrefKey::classified("inspectorVisible");
 pub const SIDEBAR_WIDTH: PrefKey = PrefKey::classified("sidebarWidth");
-pub const INSPECTOR_WIDTH: PrefKey = PrefKey::classified("inspectorWidth");
-pub const SIDEBAR_VIEW: PrefKey = PrefKey::classified("sidebarView");
 pub const TERMINAL_HEIGHT: PrefKey = PrefKey::classified("terminalHeight");
-pub const THEME: PrefKey = PrefKey::classified("theme");
 pub const COMPACT_SIDEBAR: PrefKey = PrefKey::classified("compactSidebar");
 /// Settings > General text sizes (`{interface, response, review}`) and zoom (50 to 200, steps of 10).
 pub const FONT_SIZES: PrefKey = PrefKey::classified("fontSizes");
@@ -78,13 +74,9 @@ pub const INTERFACE_THEME: PrefKey = PrefKey::classified("interfaceTheme");
 pub const SOUNDS: PrefKey = PrefKey::classified("sounds");
 /// Settings > Appearance motion level: "zen", "standard" or "brainrot", or `{version, mode, custom}`.
 pub const DOPAMINE: PrefKey = PrefKey::classified("dopamine");
-/// Per-effect animation overrides (an object); null follows the motion level.
-pub const ANIMATION_CONTROLS: PrefKey = PrefKey::classified("animationControls");
-/// Single theme effects switched on or off by id (see [`THEME_EFFECT_IDS`]).
-pub const THEME_EFFECTS: PrefKey = PrefKey::classified("themeEffects");
 /// Settings > Appearance: pause animations while the page scrolls (off when missing).
 pub const PAUSE_ANIMATIONS_ON_SCROLL: PrefKey = PrefKey::classified("pauseAnimationsOnScroll");
-/// Settings > Appearance > Colours: `{profileId | "default": {accentHue, tint, contrast}}`.
+/// Settings > Appearance > Colours: `{profileId | "default": {accentHue, secondHue, tint, contrast}}`.
 pub const CUSTOM_COLOURS: PrefKey = PrefKey::classified("customColours");
 /// Settings > Appearance > Desktop pet: `{enabled, kind, size, bubble, position}`; null leaves it off.
 pub const DESKTOP_PET: PrefKey = PrefKey::classified("desktopPet");
@@ -95,12 +87,15 @@ pub const STALL_MINUTES: PrefKey = PrefKey::classified("stallMinutes");
 /// Context size at which an idle chat is asked to roll over into a fresh one (0 to 2 000 000;
 /// 0 switches it off). The default lives in `helm-chats` with the roll-over flow.
 pub const ROLLOVER_TOKENS: PrefKey = PrefKey::classified("rolloverTokens");
+/// The same size for single models: `{modelId: tokens}`. A model left out follows
+/// [`ROLLOVER_TOKENS`]; a chat with a size of its own follows neither.
+pub const ROLLOVER_TOKENS_BY_MODEL: PrefKey = PrefKey::classified("rolloverTokensByModel");
 /// How many of our chats one local model server may carry at once (0 to 12, default 3;
 /// 0 switches the cap off). A new local chat waits at its start while the cap is carried.
 pub const LOCAL_CHAT_CAP: PrefKey = PrefKey::classified("localChatCap");
-/// The percent of the Claude plan windows at which a new Claude chat waits for the window to
-/// reset (0 to 100, default 95; 0 switches it off). The default lives in `helm-chats`.
-pub const CLAUDE_HOLD_PCT: PrefKey = PrefKey::classified("claudeHoldPct");
+/// The share of the Claude week that work a person started may use (50 to 100, default 90; see
+/// [`crate::plan_limits`]).
+pub const CLAUDE_WEEK_PCT: PrefKey = PrefKey::classified("claudeWeekPct");
 /// Transcript element toggles: `{tokens, turnTime, fileChanges, timeline}` each
 /// `shown` or `hidden`; strict on write, a missing key reads as shown.
 pub const CHAT_ELEMENTS: PrefKey = PrefKey::classified("chatElements");
@@ -108,11 +103,6 @@ pub const CHAT_ELEMENTS: PrefKey = PrefKey::classified("chatElements");
 pub const AUTOCOMPLETE: PrefKey = PrefKey::classified("autocomplete");
 /// The idle-chat check: `{enabled, delayMinutes, prompt}`, on with a 15 minute delay when missing.
 pub const TASK_TRIAGE: PrefKey = PrefKey::classified("taskTriage");
-/// The model background jobs ask: `{claude, local}` each a name or null; the small default when missing.
-pub const BACKGROUND_MODEL: PrefKey = PrefKey::classified("backgroundModel");
-/// Settings > Chat: whether the title of a chat on a local model server may be made by Claude's
-/// small model from that chat's first message alone (on when missing).
-pub const TITLES_LOCAL_VIA_CLAUDE: PrefKey = PrefKey::classified("titlesLocalViaClaude");
 /// Settings > General: the sidebar entries the user hides, by id.
 pub const HIDDEN_SIDEBAR_ITEMS: PrefKey = PrefKey::classified("hiddenSidebarItems");
 /// Settings > Chat: skill names hidden from the `/` menu, without a leading `$`.
@@ -129,12 +119,8 @@ pub const LIBRARY_PREFETCH: PrefKey = PrefKey::classified("libraryPrefetch");
 /// as features land.
 pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     SIDEBAR_VISIBLE,
-    INSPECTOR_VISIBLE,
     SIDEBAR_WIDTH,
-    INSPECTOR_WIDTH,
-    SIDEBAR_VIEW,
     TERMINAL_HEIGHT,
-    THEME,
     COMPACT_SIDEBAR,
     FONT_SIZES,
     ZOOM_LEVEL,
@@ -146,7 +132,6 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     IDE_CONTEXT,
     SHOW_PERMISSION_MENU,
     MODEL_EFFORTS,
-    TITLES_LOCAL_VIA_CLAUDE,
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
     ARCHIVE_FINISHED_CHATS,
@@ -158,19 +143,17 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     KEYBINDINGS,
     STALL_MINUTES,
     ROLLOVER_TOKENS,
+    ROLLOVER_TOKENS_BY_MODEL,
     LOCAL_CHAT_CAP,
     CHAT_ELEMENTS,
     AUTOCOMPLETE,
     TASK_TRIAGE,
-    BACKGROUND_MODEL,
     HIDDEN_SIDEBAR_ITEMS,
     HIDDEN_SKILLS,
     LIBRARY_ON_ARRIVAL,
     LIBRARY_ARRIVAL_CHAT,
     LIBRARY_PREFETCH,
     DOPAMINE,
-    ANIMATION_CONTROLS,
-    THEME_EFFECTS,
     PAUSE_ANIMATIONS_ON_SCROLL,
     CUSTOM_COLOURS,
     DESKTOP_PET,
@@ -193,6 +176,17 @@ pub const NO_PROFILE: &str = "default";
 
 /// A chat model that names a picture model; one can never be the default for new chats.
 const PICTURE_MODEL_PREFIX: &str = "image/";
+
+/// A size a chat may roll over at: 0 for never, and nothing below the context a fresh chat starts
+/// with, where it would roll over every other turn.
+fn rollover_tokens(value: &Value) -> bool {
+    matches!(value.as_i64(), Some(0 | 50_000..=2_000_000))
+}
+
+/// Whether `id` can name a model in a map keyed by model.
+fn model_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 200 && !id.chars().any(char::is_control)
+}
 
 /// The most models one profile keeps a last effort for.
 const MODEL_EFFORTS_EACH: usize = 128;
@@ -255,19 +249,6 @@ pub fn set_profile_defaults(
     set(tx, PROFILE_DEFAULTS, &Value::Object(all))
 }
 
-/// The theme effects `themeEffects` can switch, by id.
-pub const THEME_EFFECT_IDS: &[&str] = &[
-    "trail",
-    "cursors",
-    "cursorGlow",
-    "edgeLights",
-    "particles",
-    "gloss",
-    "frames",
-    "typing",
-    "results",
-];
-
 /// The stored value, or `None` when the row is missing or its JSON does not parse.
 pub fn read(conn: &Connection, key: &str) -> Option<Value> {
     let raw: Option<String> = conn
@@ -292,15 +273,21 @@ const LEGACY_SKINS: [(&str, &str); 7] = [
     ("wikipedia", "encyclopedia"),
 ];
 
-/// A stored value written before a rename, moved to its current form; anything else passes
-/// through. Applied when a value is read and when one is written, so a chosen skin never resets.
-fn migrate_legacy(key: &str, value: Value) -> Value {
+/// A stored value written before a rename, moved to its current form, or without a part Helm no
+/// longer has; anything else passes through. Applied when a value is read and when one is written,
+/// so a chosen skin never resets.
+fn migrate_legacy(key: &str, mut value: Value) -> Value {
     if key == "interfaceTheme" {
         if let Some(new) = value
             .as_str()
             .and_then(|s| LEGACY_SKINS.iter().find(|(old, _)| *old == s))
         {
             return Value::String(new.1.to_string());
+        }
+    }
+    if key == "sendBehavior" {
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("longCommands");
         }
     }
     value
@@ -321,14 +308,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         _ => Err(PrefError::Invalid { key: k, why }),
     };
     match k {
-        "sidebarView" => match value.as_str() {
-            Some("projects" | "activity") => Ok(()),
-            _ => Err(PrefError::Invalid {
-                key: k,
-                why: "must be projects or activity",
-            }),
-        },
-        "sidebarVisible" | "inspectorVisible" | "compactSidebar" => {
+        "sidebarVisible" | "compactSidebar" => {
             if value.is_boolean() {
                 Ok(())
             } else {
@@ -338,7 +318,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 })
             }
         }
-        "nativeMcp" | "mcpEnabled" | "ideContext" | "titlesLocalViaClaude" | "scrollOnSend"
+        "nativeMcp" | "mcpEnabled" | "ideContext" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
         | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
         | "showPermissionMenu" => {
@@ -410,20 +390,24 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }
         }
         "sidebarWidth" => int_in(200, 4096, "must be 200 to 4096"),
-        "inspectorWidth" => int_in(280, 4096, "must be 280 to 4096"),
         "terminalHeight" => int_in(80, 4096, "must be 80 to 4096"),
         "stallMinutes" => int_in(1, 1440, "must be 1 to 1440"),
-        // Below the context a fresh chat starts with, a chat would roll over every other turn.
-        "rolloverTokens" => match value.as_i64() {
-            Some(0) => Ok(()),
-            _ => int_in(
-                50_000,
-                2_000_000,
-                "must be 0 (switched off) or 50000 to 2000000",
-            ),
+        "rolloverTokens" if rollover_tokens(value) => Ok(()),
+        "rolloverTokens" => Err(PrefError::Invalid {
+            key: k,
+            why: "must be 0 (switched off) or 50000 to 2000000",
+        }),
+        "rolloverTokensByModel" => match value.as_object() {
+            Some(m) if m.len() <= 128 && m.iter().all(|(id, n)| model_id(id) && rollover_tokens(n)) => {
+                Ok(())
+            }
+            _ => Err(PrefError::Invalid {
+                key: k,
+                why: "must be {model id: 0 (never) or 50000 to 2000000}, at most 128 models",
+            }),
         },
         "localChatCap" => int_in(0, 12, "must be 0 to 12"),
-        "claudeHoldPct" => int_in(0, 100, "must be 0 to 100 (0 switches it off)"),
+        "claudeWeekPct" => int_in(50, 100, "must be 50 to 100"),
         "autocomplete" => match value.as_object() {
             Some(m) if m.len() == 1 && m.get("enabled").is_some_and(Value::is_boolean) => Ok(()),
             _ => Err(PrefError::Invalid {
@@ -445,24 +429,6 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             _ => Err(PrefError::Invalid {
                 key: k,
                 why: "is {enabled, delayMinutes (0 to 1440), prompt (text or null)}",
-            }),
-        },
-        "backgroundModel" => match value.as_object() {
-            Some(m)
-                if m.iter().all(|(k, v)| match k.as_str() {
-                    "claude" | "local" => {
-                        v.is_null()
-                            || v.as_str()
-                                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 200)
-                    }
-                    _ => false,
-                }) =>
-            {
-                Ok(())
-            }
-            _ => Err(PrefError::Invalid {
-                key: k,
-                why: "is {claude (a name or null), local (a name or null)}",
             }),
         },
         "chatElements" => match value.as_object() {
@@ -555,17 +521,6 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }),
         },
         "dopamine" => validate_dopamine(value),
-        "themeEffects" => validate_theme_effects(value),
-        "animationControls" => {
-            if value.is_object() {
-                Ok(())
-            } else {
-                Err(PrefError::Invalid {
-                    key: k,
-                    why: "must be an object",
-                })
-            }
-        }
         "customColours" => validate_custom_colours(value),
         "profileDefaults" => validate_profile_defaults(value),
         "newChat" => match value.get("model").and_then(Value::as_str) {
@@ -610,24 +565,8 @@ fn validate_dopamine(value: &Value) -> Result<(), PrefError> {
     Ok(())
 }
 
-/// `themeEffects` maps known effect ids to true or false.
-fn validate_theme_effects(value: &Value) -> Result<(), PrefError> {
-    let fine = value.as_object().is_some_and(|m| {
-        m.iter()
-            .all(|(id, v)| THEME_EFFECT_IDS.contains(&id.as_str()) && v.is_boolean())
-    });
-    if fine {
-        Ok(())
-    } else {
-        Err(PrefError::Invalid {
-            key: "themeEffects",
-            why: "maps known effect ids to true or false",
-        })
-    }
-}
-
 /// `customColours`: at most 16 entries keyed by a profile id (or "default") of 1 to 64 bytes; each
-/// entry holds only `accentHue` (0 to 359 or null), `tint` and `contrast`.
+/// entry holds only `accentHue` and `secondHue` (0 to 359 or null), `tint` and `contrast`.
 fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
     let bad = |why: &'static str| PrefError::Invalid {
         key: "customColours",
@@ -644,18 +583,26 @@ fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
             return Err(bad("profile keys must be 1 to 64 visible bytes"));
         }
         let Some(fields) = entry.as_object() else {
-            return Err(bad("each entry must be {accentHue, tint, contrast}"));
+            return Err(bad(
+                "each entry must be {accentHue, secondHue, tint, contrast}",
+            ));
         };
         for (name, v) in fields {
             let ok = match name.as_str() {
-                "accentHue" => v.is_null() || v.as_i64().is_some_and(|n| (0..=359).contains(&n)),
+                "accentHue" | "secondHue" => {
+                    v.is_null() || v.as_i64().is_some_and(|n| (0..=359).contains(&n))
+                }
                 "tint" => matches!(v.as_str(), Some("none" | "soft" | "strong")),
                 "contrast" => matches!(v.as_str(), Some("standard" | "more")),
-                _ => return Err(bad("an entry has only accentHue, tint and contrast")),
+                _ => {
+                    return Err(bad(
+                        "an entry has only accentHue, secondHue, tint and contrast",
+                    ))
+                }
             };
             if !ok {
                 return Err(bad(
-                    "accentHue is 0 to 359 or null, tint is none, soft or strong, contrast is standard or more",
+                    "accentHue and secondHue are 0 to 359 or null, tint is none, soft or strong, contrast is standard or more",
                 ));
             }
         }
@@ -785,12 +732,10 @@ fn validate_model_efforts(value: &Value) -> Result<(), PrefError> {
             return Err(bad("an entry has more than 128 models"));
         }
         for (model, effort) in models {
-            let model_ok =
-                !model.is_empty() && model.len() <= 200 && !model.chars().any(char::is_control);
             let effort_ok = effort.as_str().is_some_and(|e| {
                 !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_lowercase())
             });
-            if !model_ok || !effort_ok {
+            if !model_id(model) || !effort_ok {
                 return Err(bad(
                     "models are names of at most 200 bytes, efforts are short lowercase words",
                 ));
@@ -923,7 +868,7 @@ fn validate_name_list(
     }
 }
 
-/// `sendBehavior` holds a subset of its five keys; unknown keys are refused.
+/// `sendBehavior` holds a subset of its four keys; unknown keys are refused.
 fn validate_send_behavior(value: &Value) -> Result<(), PrefError> {
     let bad = |why: &'static str| PrefError::Invalid {
         key: "sendBehavior",
@@ -941,7 +886,6 @@ fn validate_send_behavior(value: &Value) -> Result<(), PrefError> {
             "waitLimitSeconds" => {
                 v.is_null() || v.as_u64().is_some_and(|n| (5..=3600).contains(&n))
             }
-            "longCommands" => matches!(v.as_str(), Some("off" | "warn" | "redirect")),
             _ => return Err(bad("has an unknown key")),
         };
         if !ok {
@@ -1033,10 +977,8 @@ mod tests {
         assert!(matches!(r, Err(PrefError::UnknownPreference)));
         let r = db.write(|tx| set_generic(tx, "sidebarWidth", &json!(10)));
         assert!(matches!(r, Err(PrefError::Invalid { .. })));
-        let r = db.write(|tx| set_generic(tx, "sidebarView", &json!("tree")));
-        assert!(matches!(r, Err(PrefError::Invalid { .. })));
         assert!(db
-            .write(|tx| set_generic(tx, "sidebarView", &json!("activity")))
+            .write(|tx| set_generic(tx, "sidebarWidth", &json!(300)))
             .is_ok());
     }
 
@@ -1059,7 +1001,6 @@ mod tests {
             ),
             ("modelEfforts", json!({"p-1": {}}), json!({"": {}})),
             ("modelEfforts", json!({}), json!({"p-1": "high"})),
-            ("titlesLocalViaClaude", json!(false), json!("no")),
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),
             ("archiveFinishedChats", json!(false), json!("no")),
@@ -1067,6 +1008,13 @@ mod tests {
             ("rolloverTokens", json!(0), json!(2_000_001)),
             ("rolloverTokens", json!(50_000), json!(49_999)),
             ("rolloverTokens", json!(0), json!(1)),
+            (
+                "rolloverTokensByModel",
+                json!({"opus": 600_000, "local/s/m": 0}),
+                json!({"opus": 1}),
+            ),
+            ("rolloverTokensByModel", json!({}), json!({"": 300_000})),
+            ("rolloverTokensByModel", json!({}), json!(300_000)),
             (
                 "fontSizes",
                 json!({"interface": 14, "response": 16}),
@@ -1091,18 +1039,11 @@ mod tests {
                 json!({"mode": "loud"}),
             ),
             ("dopamine", json!({}), json!(5)),
-            (
-                "themeEffects",
-                json!({"trail": true, "gloss": false}),
-                json!({"sparkle": true}),
-            ),
-            ("themeEffects", json!({}), json!({"trail": "yes"})),
-            ("animationControls", json!({"typing": "off"}), json!([1])),
             ("pauseAnimationsOnScroll", json!(true), json!("yes")),
             (
                 "customColours",
                 json!({
-                    "default": {"accentHue": 4, "tint": "soft", "contrast": "more"},
+                    "default": {"accentHue": 4, "secondHue": 194, "tint": "soft", "contrast": "more"},
                     "p-1": {"accentHue": null}
                 }),
                 json!({"default": {"accentHue": 360}}),
@@ -1332,7 +1273,6 @@ mod tests {
             json!({"mode": "sideways"}),
             json!({"waitLimitSeconds": 4}),
             json!({"waitLimitSeconds": 3601}),
-            json!({"longCommands": "loud"}),
             json!({"toolStop": "yes"}),
             json!({"colour": "red"}),
             json!([1]),
@@ -1340,9 +1280,15 @@ mod tests {
             let r = db.write(|tx| set_generic(tx, "sendBehavior", &bad));
             assert!(matches!(r, Err(PrefError::Invalid { .. })), "{bad}");
         }
-        assert!(db
-            .write(|tx| set_generic(tx, "sendBehavior", &json!({"waitLimitSeconds": 5})))
-            .is_ok());
+        // A field Helm no longer has is left out, not an error, so an older profile can still save.
+        let older = json!({"waitLimitSeconds": 5, "longCommands": "warn"});
+        db.write(|tx| set_generic(tx, "sendBehavior", &older))
+            .unwrap();
+        assert_eq!(
+            db.snapshot(|tx| Ok::<_, rusqlite::Error>(read(tx, "sendBehavior")))
+                .unwrap(),
+            Some(json!({"waitLimitSeconds": 5}))
+        );
     }
 
     #[test]

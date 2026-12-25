@@ -9,6 +9,7 @@ import type {
   Commit,
   FileStatus,
   Label,
+  MergeMethod,
   PrFile,
   PrState,
   PrSummary,
@@ -22,6 +23,8 @@ import type {
 } from './types.ts';
 
 type Obj = Record<string, unknown>;
+
+const MERGE_METHODS: ReadonlySet<string> = new Set<MergeMethod>(['MERGE', 'SQUASH', 'REBASE']);
 
 export const obj = (x: unknown): Obj => (x && typeof x === 'object' && !Array.isArray(x) ? (x as Obj) : {});
 export const arr = (x: unknown): unknown[] => (Array.isArray(x) ? x : []);
@@ -67,6 +70,7 @@ export function parseSummary(rest: unknown, summary: unknown): PrSummary {
   const rollup = obj(obj(lastNode.commit).statusCheckRollup ?? gp.statusCheckRollup);
   const decision = str(gp.reviewDecision);
   const cs = str(rollup.state);
+  const method = str(obj(obj(obj(summary).data).repository ?? obj(summary).repository).viewerDefaultMergeMethod);
   const head = obj(r.head);
   const base = obj(r.base);
   return {
@@ -91,6 +95,7 @@ export function parseSummary(rest: unknown, summary: unknown): PrSummary {
     updatedAt: str(r.updated_at),
     mergedAt: str(r.merged_at) || null,
     mergedBy: r.merged_by ? login(r.merged_by) || null : null,
+    mergeMethod: MERGE_METHODS.has(method) ? (method as MergeMethod) : 'MERGE',
     mergeableState: str(r.mergeable_state) || 'unknown',
     labels: arr(r.labels).map((l): Label => ({ name: str(obj(l).name), color: labelColor(obj(l).color) })),
     reviewers: arr(r.requested_reviewers).map(login).filter(Boolean),

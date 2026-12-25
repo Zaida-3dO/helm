@@ -14,7 +14,7 @@ export function ShellShortcuts() {
   const shell = useShell();
   const step = (dir: 1 | -1) => {
     const id = stepVisibleChat(shell.selection.chatId, dir);
-    if (id && id !== shell.selection.chatId) shell.select(id);
+    if (id && id !== shell.selection.chatId) shell.chooseChat(id);
   };
   useBinding({ id: 'chat.next', title: 'Next chat', defaultKeys: 'Ctrl+Tab', enabled: noDialog, run: () => step(1) });
   useBinding({ id: 'chat.previous', title: 'Previous chat', defaultKeys: 'Ctrl+Shift+Tab', enabled: noDialog, run: () => step(-1) });

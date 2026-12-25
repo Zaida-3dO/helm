@@ -1,17 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agoText, compactCount, contextSize, contextVerdict, messageTimeFull, messageTimeLabel, messageTimeShort, contextTokens, formatTurnTime, isTooLargeRefusal, newTokens, parseRolloverTokens, tokenChip, turnTimes, skillsByReply, chatRefOpens, chatChipTarget, ROLL_OVER_TOKENS, type ChatContextReading } from './rowMeta.ts';
+import { agoText, compactCount, contextSize, contextVerdict, messageTimeFull, messageTimeLabel, messageTimeShort, contextTokens, isTooLargeRefusal, newTokens, parseRolloverSize, rollFill, rollSlider, tokenChip, skillsByReply, chatRefOpens, chatChipTarget, type ChatContextReading, type RollSize } from './rowMeta.ts';
 
 const usage = { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 40_000, cacheWriteTokens: 500, costUsd: 0 };
-
-test('turn time reads in seconds, minutes and hours', () => {
-  assert.equal(formatTurnTime(400), 'less than a second');
-  assert.equal(formatTurnTime(12_400), '12s');
-  // Rounded like formatElapsed, so a 3.6 s turn reads "4s" in both places.
-  assert.equal(formatTurnTime(3_600), '4s');
-  assert.equal(formatTurnTime(134_000), '2m 14s');
-  assert.equal(formatTurnTime(3_780_000), '1h 3m');
-});
 
 test('the token chip leaves out input read from the cache', () => {
   assert.equal(newTokens(usage), 2000);
@@ -25,25 +16,6 @@ test('compact counts', () => {
   assert.equal(compactCount(1250), '1.3k');
   assert.equal(compactCount(12_400), '12k');
   assert.equal(compactCount(3_400_000), '3.4M');
-});
-
-test('the turn time sits on the last reply of a turn whose work folded', async () => {
-  const { layout } = await import('./workBlocks.ts');
-  const { row } = await import('../dev/fixtures.ts');
-  const rows = [
-    row({ id: 1, role: 'user', timestamp: 0 }),
-    row({ id: 2, role: 'assistant', text: 'let me look', timestamp: 5_000 }),
-    row({ id: 3, role: 'toolResult', toolName: 'Read', timestamp: 6_000 }),
-    row({ id: 4, role: 'assistant', text: 'done', timestamp: 20_000 }),
-    row({ id: 5, role: 'user', text: 'Hello', timestamp: 30_000 }),
-    row({ id: 6, role: 'assistant', text: 'Hi', timestamp: 60_000 }),
-  ];
-  const times = turnTimes(layout(rows, false));
-  assert.deepEqual([...times], [[4, 15_000]]);
-  // A message from another chat in the middle of a turn does not end it: the span runs to the reply.
-  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat' }, timestamp: 8_000 });
-  const mid = [rows[0]!, rows[1]!, peer, row({ id: 4, role: 'toolResult', toolName: 'Read', timestamp: 9_000 }), row({ id: 5, role: 'assistant', text: 'done', timestamp: 40_000 })];
-  assert.deepEqual([...turnTimes(layout(mid, false))], [[5, 35_000]]);
 });
 
 test('the context size is the newest reply that reports usage: input plus cache reads and writes', async () => {
@@ -100,57 +72,52 @@ test('the shown context size follows the last measured call and the model\'s rea
   assert.equal(contextSize([], host(null, null)), null);
 });
 
-test('the verdict: quiet under the window, large near it, and outgrown only past a size the user set with a model to suggest', () => {
-  const reading = (contextTokens: number | null, windowTokens: number | null, comfortTokens?: number | null, suggestModel?: string | null): ChatContextReading => ({
-    contextTokens,
-    windowTokens,
-    ...(comfortTokens !== undefined ? { comfortTokens } : {}),
-    ...(suggestModel !== undefined ? { suggestModel } : {}),
-  });
-  // (label, size tokens/window, reading, isLocal, rollOverAt, expected kind and fields)
-  const cases: [string, number, number | null, ChatContextReading | null, boolean, number, { kind: string; comfort?: number; suggest?: string }][] = [
-    // A Claude chat never gets a comfort size or a suggestion.
-    ['claude at 60% of its window says nothing', 120_000, 200_000, reading(120_000, 200_000), false, 300_000, { kind: 'small' }],
-    ['claude at 95% earns the Roll over bar', 190_000, 200_000, reading(190_000, 200_000), false, 300_000, { kind: 'large' }],
-    // A local chat follows the same rules when nobody set a comfort size or suggested anything.
-    ['local at 75% of the window is large', 75_000, 100_000, reading(75_000, 100_000), true, 300_000, { kind: 'large' }],
-    // Past its comfort a local chat reads as large even with no step-up model named — the
-    // percent rule alone would miss it when the comfort sits lower than that share.
-    ['a comfort size past without a suggestion is still large', 80_000, 200_000, reading(80_000, 200_000, 60_000), true, 300_000, { kind: 'large' }],
-    // Out of the comfort with a suggestion named: Switch first, and the banner carries both.
-    ['past its comfort it names the step-up', 80_000, 200_000, reading(80_000, 200_000, 60_000, 'local/ollama/big'), true, 300_000, { kind: 'tooBig', comfort: 60_000, suggest: 'local/ollama/big' }],
-    // At the size itself it has outgrown what works well.
-    ['right at the comfort counts as outgrown', 60_000, 200_000, reading(60_000, 200_000, 60_000, 'local/ollama/big'), true, 300_000, { kind: 'tooBig', comfort: 60_000, suggest: 'local/ollama/big' }],
-    // No size set but a suggestion: the fallback is 70% of the window (the host answers the same).
-    ['unset falls back to 70% of the window', 71_000, 100_000, reading(71_000, 100_000, null, 'local/ollama/big'), true, 300_000, { kind: 'tooBig', comfort: 70_000, suggest: 'local/ollama/big' }],
-    ['under that fallback stays quiet', 69_000, 100_000, reading(69_000, 100_000, null, 'local/ollama/big'), true, 300_000, { kind: 'small' }],
-    // With no window stated the old token threshold still answers.
-    ['no window, over the roll-over size', 320_000, null, reading(320_000, null), false, 300_000, { kind: 'large' }],
-    ['no window, under it', 100_000, null, reading(100_000, null), false, 300_000, { kind: 'small' }],
+const roll = (over: Partial<RollSize> = {}): RollSize => ({ at: 300_000, own: null, usual: 300_000, min: 60_000, max: 967_000, ...over });
+
+test('the large-chat bar speaks at the size the chat rolls over at, and sooner for an outgrown local model', () => {
+  const big = 'local/ollama/big';
+  const read = (rollover: RollSize | null, comfortTokens: number | null = null, suggestModel: string | null = null): ChatContextReading => ({ contextTokens: null, windowTokens: null, rollover, comfortTokens, suggestModel });
+  // (label, tokens, percent of the window, reading, expected)
+  const cases: [string, number, number | null, ChatContextReading | null, { kind: string; comfort?: number; suggest?: string }][] = [
+    ['under the usual size', 299_000, 30, read(roll()), { kind: 'small' }],
+    ['at the usual size', 300_000, 30, read(roll()), { kind: 'large' }],
+    ['under a larger size of its own', 500_000, 50, read(roll({ at: 700_000, own: 700_000 })), { kind: 'small' }],
+    ['never rolls over: quiet until the window is nearly full', 800_000, 80, read(roll({ at: null, own: 0 })), { kind: 'small' }],
+    ['never rolls over, and nearly full', 900_000, 90, read(roll({ at: null, own: 0 })), { kind: 'large' }],
+    ['not read yet: the default size', 300_000, null, null, { kind: 'large' }],
+    ['a local chat past its comfort', 70_000, 70, read(roll({ at: 75_000 }), 70_000), { kind: 'large' }],
+    ['the same with a size of its own', 70_000, 70, read(roll({ at: 75_000, own: 75_000 }), 70_000), { kind: 'small' }],
+    ['past its comfort with a model to move to', 70_000, 70, read(roll({ at: 75_000, own: 75_000 }), 70_000, big), { kind: 'tooBig', comfort: 70_000, suggest: big }],
+    ['under its comfort', 69_000, 69, read(roll({ at: 75_000 }), 70_000, big), { kind: 'small' }],
   ];
-  for (const [label, tokens, window, host, isLocal, rollOverAt, want] of cases) {
-    const size = { tokens, window, pct: window === null ? null : Math.round((tokens / window) * 10000) / 100 };
-    assert.deepEqual(contextVerdict(size, host, isLocal, rollOverAt), want, label);
+  for (const [label, tokens, pct, host, want] of cases) {
+    assert.deepEqual(contextVerdict({ tokens, pct }, host), want, label);
   }
 });
 
-test('the roll-over threshold: the default constant, and the setting read through parse', () => {
-  assert.equal(ROLL_OVER_TOKENS, 300_000);
-  for (const [v, want] of [
-    [null, 300_000],
-    [undefined, 300_000],
-    [0, 300_000],
-    [-5, 300_000],
-    [1, 1],
-    [250_000, 250_000],
-    [2_000_000, 2_000_000],
-    [2_000_001, 300_000],
-    [1.5, 300_000],
-    ['100000', 300_000],
-    [{}, 300_000],
+test('a roll-over size: read as typed, and drawn as a gauge and a slider', () => {
+  for (const [text, want] of [
+    ['400k', 400_000],
+    [' 1.2M ', 1_200_000],
+    ['300,000', 300_000],
+    ['0', 0],
+    ['49999', null],
+    ['3M', null],
+    ['', null],
+    ['soon', null],
   ] as const) {
-    assert.equal(parseRolloverTokens(v), want, String(v));
+    assert.equal(parseRolloverSize(text), want, text);
   }
+  for (const [tokens, size, want] of [
+    [null, roll(), 0],
+    [150_000, roll(), 0.5],
+    [400_000, roll(), 1],
+    [967_000 / 2, roll({ at: null, own: 0 }), 0.5],
+  ] as const) {
+    assert.equal(rollFill(tokens, size), want);
+  }
+  const s = rollSlider(roll({ min: 63_412 }));
+  assert.deepEqual([s.from, s.to, s.tokens(s.from), s.tokens(s.to), s.tokens(400_000)], [60_000, 970_000, 63_412, 967_000, 400_000]);
 });
 
 test('a too-large-for-the-window refusal is recognised; other faults and no error are not', () => {
@@ -218,7 +185,7 @@ test('the skills of a turn sit on its last reply, once each; chat chips open onl
   ];
   assert.deepEqual([...skillsByReply(rows)], [[6, 'personal:spanish-trainer\nhelm:review']]);
   // A message from another chat mid-turn keeps the turn's skills together on its reply.
-  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat' } });
+  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat', mode: 'steer' } });
   assert.deepEqual([...skillsByReply([rows[0]!, rows[1]!, peer, skill(4, 'helm:review'), row({ id: 5, role: 'assistant', text: 'ok' })])], [[5, 'personal:spanish-trainer\nhelm:review']]);
   assert.equal(chatRefOpens([], 'x'), true, 'a list that has not loaded says nothing');
   assert.equal(chatRefOpens([{ id: 'a' }], 'a'), true);

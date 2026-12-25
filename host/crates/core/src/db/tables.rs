@@ -66,9 +66,13 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_attention", Data),
     ("chat_triage", Data),
     ("chat_flags", Data),
+    // What went wrong in a chat, how it was tried again and how that ended.
+    ("chat_failures", Data),
     // A turn end the stop judge is holding while it decides (cleared on every exit and at start-up).
     ("chat_stop_holds", Data),
     ("chat_turn_usage", Data),
+    ("chat_start_sizes", Data),
+    ("chat_start_warned", Data),
     // What a roll-over successor continues, and what a chat was told and reported of its project's
     // startup instructions (the instructions themselves are a column of project_local).
     ("chat_succession", Data),
@@ -106,6 +110,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("repositories", Tool),
     ("repo_checkouts", Tool),
     ("repo_ignored", Data),
+    ("repo_push_guard", Tool),
     ("repo_worktree_settings", Tool),
     ("worktree_config", Tool),
     ("project_notes", Tool),
@@ -144,26 +149,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("schedule_runs", Data),
     ("schedule_progress", Data),
     ("schedule_reminders", Data),
-    // Workflow: Settings > Orchestrator and the per-chat Orchestrator state.
-    ("workflow_settings", Tool),
-    // An Auto chat's own root agent may turn that chat on (app_orchestrator_on); nothing else.
-    ("chat_workflow_modes", Tool),
-    // Tasks, changes and their record: written through app_workflow / app_workflow_report.
-    ("workflow_runs", Tool),
-    ("workflow_changes", Tool),
-    ("workflow_events", Data),
-    // Stage records queued for Agent Standup (the app writes them; agents never do).
-    ("workflow_standup_outbox", Data),
-    // The land step's readiness waits.
-    ("workflow_land_waits", Data),
-    // Follow-ups queued from reviews and post-land reports (read and dropped through app_workflow).
-    ("workflow_followups", Tool),
-    // AFK and the usage governor.
+    // AFK.
     ("afk_settings", Tool),
     ("afk_spans", Data),
     ("afk_digests", Data),
     ("afk_events", Data),
-    ("governor_settings", Tool),
     // The question gatekeeper: its settings and its audit trail of the asks it looked at.
     ("gate_settings", Tool),
     ("gate_asks", Data),

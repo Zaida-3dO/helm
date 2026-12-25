@@ -1,7 +1,7 @@
 // Settings → Agents: the agents Helm offers every chat. An agent is one Markdown file: a front
 // matter block with a name, a description and optionally the tools and model it uses, then its
-// instructions. Chats get the whole folder at their next start, by plain name (the names the
-// Orchestrator's stages point at). Adding copies files in; removing deletes Helm's copy only.
+// instructions. Chats get the whole folder at their next start, by plain
+// name. Adding copies files in; removing deletes Helm's copy only.
 // Like skills and rules, agents come in layers: Everyone's, and one list per profile (a profile's
 // agent wins over Everyone's when both have the same name).
 
@@ -72,7 +72,7 @@ export function AgentsPane() {
   const askRemove = (name: string) =>
     setConfirm({
       title: 'Remove the agent?',
-      body: `Helm deletes its copy of ${name}. The file you added it from is left alone. A stage in Settings → Orchestrator that names it will have no agent to start.`,
+      body: `Helm deletes its copy of ${name}. The file you added it from is left alone. Chats that ask for it by name will not find it.`,
       confirm: 'Remove',
       danger: true,
       onConfirm: async () => {
@@ -94,7 +94,7 @@ export function AgentsPane() {
       <SettingRow
         testId="agents-folder"
         title="Helm's agents folder"
-        description="An agent is a Markdown file: front matter with a name and a description (and optionally tools and model), then its instructions. Helm hands this folder to every chat start, so the agents are known by their plain names, which is how the Orchestrator's stages find them. The examples are yours to edit or remove; a removed example does not come back."
+        description="An agent is a Markdown file: front matter with a name and a description (and optionally tools and model), then its instructions. Helm hands this folder to every chat start, so the agents are known by their plain names. The examples are yours to edit or remove; a removed example does not come back."
       >
         <div className="skills-actions">
           <Button variant="primary" data-testid="agents-add" disabled={busy} onClick={() => void addFromFolder()}>

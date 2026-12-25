@@ -24,16 +24,17 @@ unless noted.
 
 ## `rate_limit_event`
 
-- A chat's worker turns each `rate_limit_event` into a `plan_usage` line. Its `rateLimitType` is the
-  window (`five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`; `overage` is ignored),
-  `resetsAt` is epoch **seconds**, and `utilization` is read as a fraction when it is 1 or less, else
-  as a percent.
-- **Unknown:** `utilization` appears only near a threshold, so most events carry a reset time and no
-  number. The host never lets such a line wipe a number it holds for the same window.
-- **Unknown:** whether a 1% reading arrives as `0.01` or `1`. The worker treats 1 or less as a
-  fraction, so a true 1% would show as 100% until the next control read (at most 10 minutes later).
-  The live check compares the meter with a second, direct run of the usage
-  helper to catch it.
+- Observed with Claude Code 2.1.358, on an ordinary answer: `rate_limit_info` holds `status`,
+  `rateLimitType` (the window that limits most), `utilization`, `resetsAt`, `overageStatus`,
+  `isUsingOverage` and `unifiedWindows`, with the figures of `five_hour` and `seven_day`. So a chat
+  that is working keeps the meter current, and the host's own read drops to once an hour.
+- `utilization` is a fraction and can pass 1; reset times are epoch **seconds**.
+- `status` says whether Claude took the request: `allowed` and `allowed_warning` do, `rejected` does
+  not, unless `overageStatus` is allowed (paid extra usage carries on). `isUsingOverage` is no proof:
+  it stays true after extra usage has run out. The `status` inside a window is about that window's
+  figure, not about the request.
+- **Not observed:** an event for a refused request. The error text of the turn that ended at a limit
+  is the second source, and a status word Helm does not know says nothing.
 
 ## Which sign-in the meter uses
 
@@ -44,8 +45,22 @@ only the meter says to sign in; chats go on with their token.
 
 ## Cadence
 
-On launch, every 10 minutes while the window is visible, and on Refresh; never more often than once
-per 60 s, enforced by the host. A reading is stale after 15 minutes.
+The host reads by itself: on launch and every 10 minutes, or once an hour while chats bring both windows' figures. A failed read is tried again after 10
+minutes, then 20, 40 and 60, because failures come in unbroken spells of half an hour to a few hours
+and asking more often did not end one. Refresh reads at once, at most once per 60 s. A running Claude
+worker is asked first (`read_usage`), and the helper is started only when none answers.
+
+The figure itself can stand still for up to about an hour and then jump, so it never says that a
+limit was just reached. The refusal does.
+
+## Refusals
+
+- A refused turn shuts its window, for every chat it is about, until the reset time it names, else the
+  window's own reset, else for 30 minutes (`helm_core::plan_limits`). Nothing is sent to Claude then.
+- It opens early when Claude takes a request a minute or more after the refusal, when a figure carries
+  a new reset time, or when a figure read an hour or more after the refusal is under 90%.
+- `clock.rs` answers when a chat the limit stopped may go on, and has those chats looked at when a
+  window opens.
 
 ## Release builds
 

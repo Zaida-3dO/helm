@@ -106,9 +106,9 @@ export function mergeEntries(old: readonly BoardEntry[], page: readonly BoardEnt
 export function readError(code: string, message: string): string {
   switch (code) {
     case 'not_configured':
-      return 'Add the board address and token in Settings, Projects to see tasks.';
+      return 'Add the board address and token in Settings → Projects to see tasks.';
     case 'token_rejected':
-      return 'Agent Standup refused the token; check it in Settings, Projects.';
+      return 'Agent Standup refused the token; check it in Settings → Projects.';
     case 'timed_out':
       return "The task board didn't answer in time.";
     case 'unreachable':

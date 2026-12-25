@@ -23,10 +23,8 @@ pub fn ops(reg: &mut OpRegistry) {
     helm_usage::register_ops(reg);
     helm_itemlinks::register_ops(reg);
     helm_schedules::register_ops(reg);
-    helm_workflow::register_ops(reg);
     helm_afk::register_ops(reg);
     helm_gatekeeper::register_ops(reg);
-    helm_governor::register_ops(reg);
     helm_localmodels::register_ops(reg);
     helm_spanish::register_ops(reg);
     helm_relay::register_ops(reg);
@@ -63,10 +61,9 @@ pub fn migrations(reg: &mut MigrationRegistry) {
     helm_usage::register_migrations(reg);
     helm_itemlinks::register_migrations(reg);
     helm_schedules::register_migrations(reg);
-    helm_workflow::register_migrations(reg);
+    reg.initializer("retired-tables", helm_core::db::retired::drop_tables);
     helm_afk::register_migrations(reg);
     helm_gatekeeper::register_migrations(reg);
-    helm_governor::register_migrations(reg);
     helm_localmodels::register_migrations(reg);
     helm_spanish::register_migrations(reg);
     helm_waits::register_migrations(reg);
@@ -100,11 +97,9 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // Saved for later: the reminder sweep's service.
     helm_saved::register_services(services, events);
 
-    // After usage, which the governor reads.
     helm_afk::register_services(services, events);
     // The question gate, installed on the chat runtime before any chat can raise a card.
     helm_gatekeeper::register_services(services, events);
-    helm_governor::register_services(services, events);
     helm_localmodels::register_services(services, events);
     // The Spanish layer: the learner and its timer. After the local models, before the relay.
     helm_spanish::register_services(services, events);
@@ -153,7 +148,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         ))));
     }
     services.insert(Arc::new(host_tools()));
-    // The topics other crates add to app_help (rules, skills, the orchestrator's steps).
+    // The topics other crates add to app_help (rules, skills).
     let help = Arc::new(helm_hosttools::help::HelpProviders::default());
     services.insert(help.clone());
     if let (Some(db), Some(profile)) = (
@@ -168,14 +163,10 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
                 profile_dir: profile.dir.clone(),
             }),
         );
-        helm_workflow::register_help(&help, db.clone());
         helm_projects::startup::register_help(&help, db);
     }
     // Settings that live outside the preference table but that chats read and change.
-    let mut extensions = vec![
-        helm_workflow::settings_extension(),
-        helm_localmodels::settings_extension(),
-    ];
+    let mut extensions = vec![helm_localmodels::settings_extension()];
     if let Some(web) = services.get::<helm_webtools::WebSearch>() {
         extensions.push(helm_webtools::settings_extension(web));
     }
@@ -184,12 +175,8 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
             img.private_roots().to_vec(),
         ));
     }
-    // What a chat may only stage for the user to approve: where the voice goes for dictation, and
-    // the governor that can stop chats.
+    // What a chat may only stage for the user to approve: where the voice goes for dictation.
     extensions.push(helm_dictation::ext::settings_extension());
-    if let Some(governor) = services.get::<helm_governor::Governor>() {
-        extensions.push(helm_governor::ext::settings_extension(governor));
-    }
     // Servers a chat has opted in to plain http on the private network, with Undo.
     if let Some(store) = services.get::<helm_mcp::McpStore>() {
         extensions.push(helm_mcp::unencrypted::settings_extension(store));
@@ -222,8 +209,6 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         extensions.push(helm_chats::runtime_ext::settings_extension(
             profile.dir.clone(),
         ));
-        // A chat's edits to the repository list, which Undo puts back.
-        extensions.push(helm_projects::repo_undo::settings_extension(&profile.dir));
         // A chat's edits to the rules and skills, which Undo puts back.
         extensions.push(helm_skills::undo::settings_extension(&profile.dir));
     }
@@ -246,6 +231,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     extensions.extend(helm_profiles::settings_keys::settings_extensions(services));
     extensions.extend(helm_spanish::settings_extensions(services));
     extensions.push(helm_profiles::chat_fields::settings_extension());
+    extensions.push(helm_chats::starter::settings_extension());
     extensions.push(helm_projects::fields::settings_extension());
     extensions.push(helm_mcp::settings_key::settings_extension());
     if let Some(profile) = services.get::<helm_core::profile::Profile>() {
@@ -372,7 +358,6 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_consent::register_host_tools(&mut reg);
     helm_mcp::register_host_tools(&mut reg);
     helm_itemlinks::register_host_tools(&mut reg);
-    helm_workflow::register_host_tools(&mut reg);
     helm_gatekeeper::register_host_tools(&mut reg);
     helm_relay::register_host_tools(&mut reg);
     helm_library::register_host_tools(&mut reg);
@@ -397,7 +382,6 @@ pub fn worker_lines(profile_dir: Option<&std::path::Path>) -> helm_hosttools::Wo
     helm_mcp::register_worker_lines(&mut l);
     helm_usage::register_worker_lines(&mut l);
     helm_chats::submit::register_worker_lines(&mut l);
-    helm_workflow::register_worker_lines(&mut l);
     // Rule notes: answer each worker's tool-call check and remember what it acknowledged.
     if let Some(dir) = profile_dir {
         helm_skills::triggers::register_worker_lines(&mut l, dir.to_path_buf());
@@ -417,10 +401,10 @@ fn norm_folder(s: &str) -> String {
 }
 
 /// Who a chat is, as rule triggers see it: the plain lookup (profile, project, folder) plus what
-/// only the app can answer — whether Orchestrator is in effect for this chat, and whether the
-/// chat came in through a relay channel or runs right on the profile folder. Those two decide the
-/// kind of chat (orchestrating / household), so a home chat pointed at a git folder keeps its
-/// household rules instead of reading as a coding chat.
+/// only the app can answer: whether it runs chats of its own, and whether it came in through a
+/// relay channel or runs right on the profile folder. A home chat pointed at a git folder keeps its
+/// household rules instead of reading as a coding chat, and the rules for orchestrating chats on
+/// top when it has started some.
 struct RuleFacts {
     inner: helm_skills::launch::DbLookup,
     profile_dir: std::path::PathBuf,
@@ -432,26 +416,16 @@ impl helm_skills::launch::ChatLookup for RuleFacts {
         who.orchestrating = self
             .inner
             .db
-            .snapshot(|tx| {
-                let s = helm_workflow::settings::load(tx)?;
-                helm_workflow::mode::in_effect(tx, chat_id, &s)
-            })
+            .snapshot(|tx| helm_chats::store::has_open_children(tx, chat_id))
             .unwrap_or(false);
-        if !who.orchestrating {
-            let home_folder = who.cwd.as_deref().is_some_and(|c| {
-                norm_folder(c) == norm_folder(&self.profile_dir.to_string_lossy())
-            });
-            let channel = who.cwd.as_deref().is_some_and(|c| {
-                helm_relay::channel::channel_of_folder(&self.profile_dir, c).is_some()
-            });
-            if home_folder || channel {
-                // Say what the chat *is*, not that it has no folder: a tool call carries its own
-                // cwd and the launch prefers what the worker reports, so clearing the folder here
-                // would be undone at both places. The flag decides the kind wherever the folder
-                // goes; the folder stays for path triggers to read.
-                who.household = true;
-            }
-        }
+        // Say what the chat *is*, not that it has no folder: a tool call carries its own cwd and
+        // the launch prefers what the worker reports, so clearing the folder here would be undone
+        // at both places. The flag decides the kind wherever the folder goes; the folder stays for
+        // path triggers to read.
+        who.household = who.cwd.as_deref().is_some_and(|c| {
+            norm_folder(c) == norm_folder(&self.profile_dir.to_string_lossy())
+                || helm_relay::channel::channel_of_folder(&self.profile_dir, c).is_some()
+        });
         who
     }
 }
@@ -476,13 +450,10 @@ pub fn attach_host_tools(
             .handle()
             .spawn_blocking(move || helm_chats::message_images::sweep_view_copies(&db));
     }
-    // Send the workflow's Agent Standup stage records every minute.
-    helm_workflow::start_standup_upkeep(runtime.handle(), dispatcher.ctx());
-    // The land step (merges and draft lands of handed-off changes).
-    helm_workflow::land::start_driver(runtime.handle(), dispatcher.ctx());
     // Auto-AFK signals and the 30 s AFK tick.
     helm_afk::start(runtime, &dispatcher.ctx().services);
-    helm_governor::start(runtime, dispatcher);
+    // The plan-usage meter's own reads, and when a chat the plan's limits stopped may go on.
+    helm_usage::start(runtime, &dispatcher.ctx().services);
     helm_localmodels::start(runtime, dispatcher);
     // The outbound line to the hub (off until a connection is saved).
     helm_relay::start(
@@ -615,38 +586,12 @@ pub fn host_seam(dispatcher: &Arc<helm_ipc::Dispatcher>) -> helm_chats::HostSeam
 pub fn allow_kinds() -> helm_consent::AllowKinds {
     let mut k = helm_consent::AllowKinds::new();
     helm_consent::register_allow_kinds(&mut k);
-    helm_workflow::register_allow_kinds(&mut k);
     helm_relay::register_allow_kinds(&mut k);
     helm_mcp::gmail::register_allow_kinds(&mut k);
     helm_mcp::owner_step::register_allow_kinds(&mut k);
     helm_mcp::server_change::register_allow_kinds(&mut k);
     helm_memindex::register_allow_kinds(&mut k);
     k
-}
-
-/// Tells the launch whether Orchestrator is on for the chat, so settings that apply only to such
-/// chats (the sub-agent limits) leave every other chat exactly as it was.
-struct OrchestratorScope {
-    db: Arc<helm_core::db::Database>,
-}
-
-impl helm_workers::contrib::LaunchContributor for OrchestratorScope {
-    fn contribute(
-        &self,
-        ctx: &helm_workers::contrib::LaunchCtx<'_>,
-    ) -> helm_workers::contrib::LaunchExtras {
-        let on = self
-            .db
-            .snapshot(|tx| {
-                let s = helm_workflow::settings::load(tx)?;
-                helm_workflow::mode::in_effect(tx, ctx.chat_id, &s)
-            })
-            .unwrap_or(false);
-        helm_workers::contrib::LaunchExtras {
-            orchestrator_on: on,
-            ..Default::default()
-        }
-    }
 }
 
 /// Launch contributors: what each crate adds to every worker launch (`PATH`
@@ -695,7 +640,6 @@ pub fn launch_contributors(
     }))
     .register_section(Arc::new(knowledge_section(db)))
     .register_section(Arc::new(helm_itemlinks::ItemLinksSection))
-    .register_section(Arc::new(helm_workflow::WorkflowSection { db: db.clone() }))
     // How the user wants chats to work (run to completion, or check in), first in the addendum.
     .register_section(Arc::new(helm_gatekeeper::workmode::WorkmodeSection {
         db: db.clone(),
@@ -708,6 +652,11 @@ pub fn launch_contributors(
             profile_dir: profile_dir.to_path_buf(),
         });
         helm_skills::launch::set_lookup(lookup.clone());
+        // What one version of a model has to be told, in the chats on that version only.
+        a.register_section(Arc::new(helm_chats::advice::AdviceSection {
+            db: db.clone(),
+            profile_dir: profile_dir.to_path_buf(),
+        }));
         a.register_section(Arc::new(helm_relay::channel::ChannelSection {
             db: db.clone(),
             profile_dir: profile_dir.to_path_buf(),
@@ -739,15 +688,13 @@ pub fn launch_contributors(
             profile_dir.to_path_buf(),
         )));
     }
-    // The workflow's dispatch and edit gates: a launch variable, only for chats they may act in.
-    c.add(Arc::new(helm_workflow::GateLaunch { db: db.clone() }));
-    // The git stand-in goes on a chat's PATH only while some repository has worktrees off.
+    // The git stand-in goes first on every chat's PATH.
     if let Some(profile_dir) = db.path().parent() {
         c.add(Arc::new(helm_projects::guard::GitGuard::new(
+            db.clone(),
             profile_dir.to_path_buf(),
         )));
     }
-    c.add(Arc::new(OrchestratorScope { db: db.clone() }));
     c
 }
 
@@ -792,6 +739,7 @@ mod host_tool_tests {
             "app_get_settings",
             "app_update_settings",
             "app_list_attention",
+            "app_list_failures",
             "app_update_attention",
             "app_list_saved_items",
             "app_save_item",
@@ -829,9 +777,6 @@ mod host_tool_tests {
             "app_set_mcp_level",
             "app_google_sign_in",
             "app_link_item",
-            "app_orchestrator_on",
-            "app_workflow",
-            "app_workflow_report",
             "app_gather_mode",
             "app_telegram_ask",
             "app_telegram_send",
@@ -976,34 +921,28 @@ mod host_tool_tests {
 
 #[cfg(test)]
 mod launch_tests {
+    /// A new folder for `test`, with a database in it.
+    fn profile(test: &str) -> (std::path::PathBuf, std::sync::Arc<helm_core::db::Database>) {
+        let now = helm_core::now_ms();
+        let dir = std::env::temp_dir().join(format!("helm-{test}-{}-{now}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        super::migrations(&mut reg);
+        let db = helm_core::db::Database::open(&dir.join("t.sqlite3"), &reg).unwrap();
+        (dir, std::sync::Arc::new(db))
+    }
+
     /// The link-hint fragment reaches every launch: the list is not empty and adds a
     /// system-prompt fragment teaching the clickable link forms.
     #[test]
     fn launch_contributors_add_the_vault_instructions() {
-        let dir = std::env::temp_dir().join(format!(
-            "helm-launch-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut reg = helm_core::db::MigrationRegistry::new();
-        super::migrations(&mut reg);
-        let db = std::sync::Arc::new(
-            helm_core::db::Database::open(&dir.join("t.sqlite3"), &reg).unwrap(),
-        );
+        let (dir, db) = profile("launch");
         let list = super::launch_contributors(&db);
         assert!(!list.is_empty());
         let extras = list.collect(&helm_workers::contrib::LaunchCtx {
             chat_id: "c",
             cwd: "C:/w",
         });
-        assert!(
-            !extras.orchestrator_on,
-            "a chat with no Orchestrator is not marked, so its launch is unchanged"
-        );
         let prompt = helm_workers::contrib::system_prompt(&extras).unwrap_or_default();
         // The file-link part is always there; the vault part needs a known vault on the machine.
         assert!(
@@ -1026,6 +965,43 @@ mod launch_tests {
             lean.host_tools,
             ["app_telegram_group_send", "app_telegram_group_react"]
         );
+    }
+
+    /// A chat on the home folder is a house chat, and stays one once it has chats of its own.
+    #[test]
+    fn what_kind_of_chat_it_is_does_not_change_when_it_starts_others() {
+        use helm_skills::launch::ChatLookup;
+        let (dir, db) = profile("kind-of-chat");
+        let facts = super::RuleFacts {
+            inner: helm_skills::launch::DbLookup { db: db.clone() },
+            profile_dir: dir.clone(),
+        };
+        for (cwd, household) in [(dir.clone(), true), (dir.join("work"), false)] {
+            let cwd = cwd.to_string_lossy().into_owned();
+            let chat = |parent: Option<&str>| {
+                db.write(|tx| {
+                    let id = helm_chats::store::create_chat(tx, &cwd, None, None, 1)?;
+                    tx.execute(
+                        "UPDATE chats SET parent_chat_id = ?2 WHERE id = ?1",
+                        [Some(id.as_str()), parent],
+                    )?;
+                    Ok::<_, rusqlite::Error>(id)
+                })
+                .unwrap()
+            };
+            let id = chat(None);
+            for with_children in [false, true] {
+                if with_children {
+                    chat(Some(&id));
+                }
+                let who = facts.of_chat(&id);
+                assert_eq!(
+                    (who.household, who.orchestrating),
+                    (household, with_children),
+                    "{cwd}"
+                );
+            }
+        }
     }
 }
 
@@ -1096,11 +1072,6 @@ mod surface_tests {
                 visible.len()
             );
             for e in &visible {
-                // The orchestrator's two tools keep their whole action list: they are listed only
-                // while Orchestrator is on.
-                if e.core_with_orchestrator {
-                    continue;
-                }
                 assert!(
                     e.description.chars().count() <= 520,
                     "{} has a {}-character description; the rest belongs in its guidelines",

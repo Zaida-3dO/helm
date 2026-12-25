@@ -686,6 +686,11 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
             json!({"chatId": "c1", "totalTokens": 1234}),
         ),
         (
+            "context",
+            json!({"chatId": "c1"}),
+            json!({"chatId": "c1", "contextTokens": 52_000}),
+        ),
+        (
             "export_markdown",
             json!({"chatId": "c1"}),
             json!({"messages": 3, "path": "c1.md"}),
@@ -727,12 +732,12 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         assert!(st.muted[0].muted);
         assert_eq!(st.profiles_moved.len(), 1);
     }
-    // The run switch gates the menu actions like it gates a send — but cost is a read, so it
-    // answers with the switch off too.
+    // The run switch gates the menu actions like it gates a send — but cost and context are
+    // reads, so they answer with the switch off too.
     port.set_run(false);
     for (op, args, _) in &menu {
         let got = b.rpc.call("dev-a", op, args.clone()).await;
-        if *op == "cost" {
+        if matches!(*op, "cost" | "context") {
             assert!(got.is_ok(), "{op} is a read");
         } else {
             assert_eq!(got.unwrap_err().code, code::NOT_ALLOWED, "{op}");
@@ -1494,7 +1499,19 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         json!({"id": "r1", "kind": "test-step", "state": "pending", "grantMinutes": 30}),
     );
     host.observe(&AppEvent::new("consent").with("chatId", "c1"));
-    until(|| b.sink.kinds().iter().any(|k| k == "consent")).await;
+    // The first copy already told the window once, so wait for the card itself, then its event.
+    until(|| {
+        b.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT consent LIKE '%\"r1\"%' FROM mirror_chats WHERE chat_id = 'c1'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap()
+    })
+    .await;
+    until(|| b.sink.kinds().iter().filter(|k| *k == "consent").count() > 1).await;
     let cards = api
         .call_host("devices_consent_list", json!({"chatId": "c1"}))
         .await
@@ -1749,6 +1766,24 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             "chat_verbosity_set",
             json!({"chatId": "c1", "level": "high"}),
             Ok(json!({"level": "high", "own": true, "default": "low"})),
+        ),
+        // "Edit this" on a picture, pressed again to let it go, and the count and pick the
+        // composer reads: all kept on the PC that makes the pictures. A pick of a picture is
+        // answered with that picture, a cleared one with nulls.
+        (
+            "picture_pick_reference",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 1}),
+            Ok(json!({"chatId": "c1", "galleryId": "g-1", "index": 1})),
+        ),
+        (
+            "picture_pick_reference",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": null}),
+            Ok(json!({"chatId": "c1", "galleryId": null, "index": null})),
+        ),
+        (
+            "picture_count_get",
+            json!({"chatId": "c1"}),
+            Ok(json!({"chatId": "c1", "count": 4, "min": 1, "max": 6, "reference": null})),
         ),
         // A picture chat's "More like this" starts its round there.
         (
@@ -2115,6 +2150,19 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             },
         ]
     );
+    // So does the chat's own roll-over size.
+    api.call_host(
+        "chat_set_rollover",
+        json!({"chatId": "c1", "tokens": 400_000}),
+    )
+    .await
+    .unwrap();
+    let got = api
+        .call_host("chat_get", json!({"chatId": "c1"}))
+        .await
+        .unwrap();
+    assert_eq!(got["chat"]["rolloverTokens"], json!(400_000));
+    assert_eq!(port.st().rollover_set[0].tokens, Some(400_000));
     // The Rename dialog's ask reached the PC that runs the chat.
     assert_eq!(port.st().titles_asked, ["c1"]);
     // The pages pinned on the other PC list here, and one opens from a copy brought across: the
@@ -3016,6 +3064,42 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
     };
     assert_eq!(seen("panel-1", None).await.unwrap()["mime"], "image/png");
     assert_eq!(seen("c-other", None).await.unwrap_err().code, "not_found");
+
+    // "Edit this" from another PC lands in this PC's own store: the pick is the one the chat's
+    // next round reads, a picture that is not in the chat is refused, and letting go clears it.
+    let made = dir.path().join("made.png");
+    std::fs::write(&made, &png).unwrap();
+    let round = json!({ "picture": { "prompt": "a red fox", "count": 1, "files": [made] } });
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO messages (chat_id, source_key, role, text, details, timestamp)
+             VALUES ('panel-1', 'round-1', 'toolResult', '{\"galleryId\":\"g-1\"}', ?1, 1)",
+            [round.to_string()],
+        )
+    })
+    .unwrap();
+    for (gallery, index, want) in [
+        ("g-1", Some(0), Ok(json!({"galleryId": "g-1", "index": 0}))),
+        ("g-1", Some(7), Err("not_found")),
+        ("g-other", Some(0), Err("not_found")),
+        ("g-1", None, Ok(json!(null))),
+    ] {
+        let got = port
+            .picture_pick(helm_devices::wire::PictureRefArgs {
+                chat_id: "panel-1".to_owned(),
+                gallery_id: Some(gallery.to_owned()),
+                index,
+            })
+            .await;
+        match want {
+            Ok(reference) => {
+                got.unwrap();
+                let now = port.picture_count_get("panel-1".to_owned()).await.unwrap();
+                assert_eq!(now["reference"], reference, "{gallery} {index:?}");
+            }
+            Err(code) => assert_eq!(got.unwrap_err().code, code, "{gallery} {index:?}"),
+        }
+    }
 
     // Anything bigger than a frame is read in chunks from where the last one ended: a picture
     // of two megabytes in the chat's project folder arrives whole and in order, and the same

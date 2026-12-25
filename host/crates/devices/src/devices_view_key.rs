@@ -57,7 +57,6 @@ impl SettingsExtension for DevicesView {
             "readOnly": true,
             "default": {"self": "", "devices": []},
             "about": "Read only: the household's devices as this PC knows them, this computer first. self: this computer's device id. devices: one entry per device, the others by name — uid, name, person (who the hub says uses it), online, lastSeenAt (when it was last up), run (whether it lets other devices use its chats), isSelf and state (live, readonly, offline or reconnecting). The list reports; nothing here changes it. This computer's name is the deviceName key, and connecting this PC to a hub is staged as hubPairing.",
-            "hasEffect": true,
         }))
     }
 

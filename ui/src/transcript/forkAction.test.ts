@@ -72,15 +72,12 @@ test('message actions on a row of an earlier session address that session, not t
 // the host refuses to rewrite an archived session.
 test('the pencil is offered on the window session only, and only when nothing else forbids it', () => {
   const win = { chatId: 'new', running: false };
-  const open = { editor: true, note: false, page: false };
   const cases: [string, Parameters<typeof canEditRow>, boolean][] = [
-    ['own finished message', [{ status: 'complete', chatId: 'new' }, win, open], true],
-    ['earlier session', [{ status: 'complete', chatId: 'old' }, win, open], false],
-    ['turn running', [{ status: 'complete', chatId: 'new' }, { ...win, running: true }, open], false],
-    ['unfinished', [{ status: 'streaming', chatId: 'new' }, win, open], false],
-    ['a note', [{ status: 'complete', chatId: 'new' }, win, { ...open, note: true }], false],
-    ['a page message', [{ status: 'complete', chatId: 'new' }, win, { ...open, page: true }], false],
-    ['no editor', [{ status: 'complete', chatId: 'new' }, win, { ...open, editor: false }], false],
+    ['own finished message', [{ status: 'complete', chatId: 'new' }, win, true], true],
+    ['earlier session', [{ status: 'complete', chatId: 'old' }, win, true], false],
+    ['turn running', [{ status: 'complete', chatId: 'new' }, { ...win, running: true }, true], false],
+    ['unfinished', [{ status: 'streaming', chatId: 'new' }, win, true], false],
+    ['no editor', [{ status: 'complete', chatId: 'new' }, win, false], false],
   ];
   for (const [name, args, want] of cases) assert.equal(canEditRow(...args), want, name);
 });

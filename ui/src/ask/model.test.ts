@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { ConsentRequest } from '../api/consent.ts';
+import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, splitRecommended, type Ask } from './model.ts';
+
+test('1-9 pick an option that exists; other keys pick nothing', () => {
+  assert.equal(pickIndex('1', 3), 0);
+  assert.equal(pickIndex('3', 3), 2);
+  assert.equal(pickIndex('4', 3), null, 'past the options');
+  assert.equal(pickIndex('0', 3), null);
+  assert.equal(pickIndex('a', 3), null);
+  assert.equal(pickIndex('Enter', 3), null);
+});
+
+test('a plan answer confirms only Approve plan; other kinds send the value', () => {
+  assert.deepEqual(optionAnswer('plan', 'Approve plan'), { value: 'Approve plan', confirmed: true });
+  assert.deepEqual(optionAnswer('plan', 'Keep planning'), { value: 'Keep planning', confirmed: false });
+  assert.deepEqual(optionAnswer('approve', 'Allow once'), { value: 'Allow once' });
+  assert.deepEqual(optionAnswer('question', 'Red'), { value: 'Red' });
+});
+
+test('a recommended tag is split off the label, and only a question focuses a default option', () => {
+  assert.deepEqual(splitRecommended('Blue (Recommended)'), { label: 'Blue', recommended: true });
+  assert.deepEqual(splitRecommended('Blue - default'), { label: 'Blue', recommended: true });
+  assert.deepEqual(splitRecommended('Keep the default settings'), { label: 'Keep the default settings', recommended: false });
+  assert.equal(defaultIndex('question', ['Red', 'Blue (Recommended)']), 1);
+  assert.equal(defaultIndex('question', ['Red', 'Blue']), 0, "the question tool's first option is its default");
+  // A permission or a plan never takes focus, so a stray Enter cannot allow or approve.
+  assert.equal(defaultIndex('approve', ['Allow once (Recommended)', 'Deny']), null);
+  assert.equal(defaultIndex('plan', ['Approve plan', 'Keep planning']), null);
+  assert.equal(defaultIndex('question', []), null);
+});
+
+test('arrow keys, Home and End walk the options and wrap; other keys move nothing', () => {
+  for (const [key, from, count, to] of [
+    ['ArrowDown', -1, 3, 0], ['ArrowDown', 0, 3, 1], ['ArrowDown', 2, 3, 0], ['ArrowRight', 1, 3, 2],
+    ['ArrowUp', -1, 3, 2], ['ArrowUp', 0, 3, 2], ['ArrowUp', 2, 3, 1], ['ArrowLeft', 1, 3, 0],
+    ['Home', 2, 3, 0], ['End', 0, 3, 2], ['Enter', 0, 3, null], ['a', 0, 3, null], ['ArrowDown', 0, 0, null],
+  ] as const) {
+    assert.equal(moveIndex(key, from, count), to, `${key} from ${from} of ${count}`);
+  }
+});
+
+test('one card is open: the one the user opened, the one already there, else the newest that was not put away', () => {
+  const ask = (id: string, kind: Ask['kind'], at: number, more: Partial<Ask> = {}) => ({ id, kind, at, ...more }) as Ask;
+  const asks = [ask('q1', 'question', 1), ask('ok1', 'approve', 2), ask('plan', 'plan', 3), ask('ok2', 'approve', 4), ask('reply', 'question', 5, { quiet: true })];
+  const later = [...asks, ask('q2', 'question', 6)];
+  const over = [ask('ok1', 'approve', 2, { quiet: true, expired: true }), ask('ok2', 'approve', 4)];
+  const checked = [ask('q1', 'question', 1, { quiet: true, checking: true }), ask('ok1', 'approve', 2)];
+  for (const [list, away, held, last, want] of [
+    [asks, [], null, null, 'ok2'],
+    [asks, ['ok2'], null, null, 'plan'],
+    [asks, ['ok2', 'plan', 'ok1', 'q1'], null, null, null],
+    [asks, [], 'q1', null, 'q1'],
+    [asks, ['reply'], 'reply', null, 'reply'],
+    [asks, [], 'gone', null, 'ok2'],
+    // An open approval or plan stays, whatever arrives.
+    [later, [], null, 'ok1', 'ok1'],
+    [later, [], null, 'plan', 'plan'],
+    [over, [], null, 'ok1', 'ok1'],
+    // An open question gives way to a newer question only.
+    [asks, [], null, 'q1', 'q1'],
+    [later, [], null, 'q1', 'q2'],
+    [asks, [], null, 'reply', 'reply'],
+    // Put away, answered or being checked: the next one opens.
+    [asks, ['ok1'], null, 'ok1', 'ok2'],
+    [asks, [], null, 'gone', 'ok2'],
+    [checked, [], null, 'q1', 'ok1'],
+  ] as [Ask[], string[], string | null, string | null, string | null][]) {
+    assert.equal(openAsk(list, new Set(away), held, last)?.id ?? null, want, JSON.stringify([list.length, away, held, last]));
+  }
+});
+
+test('a request that ran out stays until it is cleared, asked again or a day old', () => {
+  const now = 100 * 3_600_000;
+  const req = (id: string, o: Partial<ConsentRequest>) => ({ id, kind: 'k', summary: 's', state: 'expired', decidedAt: null, createdAt: 10, expiresAt: now - 1000, ...o }) as ConsentRequest;
+  const ran = req('a', {});
+  assert.equal(expiredRequest([], [ran, req('b', { expiresAt: now - 5000 })], new Set(), now)?.id, 'a', 'the newest');
+  assert.equal(expiredRequest([], [ran], new Set(['a']), now), null, 'cleared');
+  assert.equal(expiredRequest([req('c', { state: 'pending', createdAt: 20 })], [ran], new Set(), now), null, 'asked again');
+  assert.equal(expiredRequest([], [req('d', { decidedAt: 5 })], new Set(), now), null, 'approved, then not used in time');
+  assert.equal(expiredRequest([], [ran], new Set(), now + 25 * 3_600_000), null, 'a day old');
+  assert.deepEqual([24, 0.2, 121].map((min) => expiresIn(now + min * 60_000, now)), ['expires in 24 min', 'expires in 1 min', null]);
+});
+
+test("one option is recommended: the agent's own, and Helm's pick only where it marked none", () => {
+  assert.equal(recommendedIndex(['Red (Recommended)', 'Blue'], 'Blue'), 0);
+  assert.equal(recommendedIndex(['Red', 'Blue'], 'Blue'), 1);
+  assert.equal(recommendedIndex(['Red', 'Blue'], 'Green'), null);
+  assert.equal(recommendedIndex(['Red', 'Blue']), null);
+});

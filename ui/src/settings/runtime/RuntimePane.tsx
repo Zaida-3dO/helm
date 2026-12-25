@@ -11,6 +11,7 @@ import { Button, Checkbox, Picker, SettingRow, TextInput, toast } from '../../ui
 import {
   DEFAULT_MODEL,
   newChatMode,
+  outsideLine,
   PERMISSION_OPTIONS,
   replyLength,
   statusLine,
@@ -48,6 +49,26 @@ function Component({ name, found, testId }: { name: string; found: Found | null;
         {found?.upgradeCommand && !line?.ready && <UpgradeCommand command={found.upgradeCommand} />}
       </div>
     </div>
+  );
+}
+
+/** What stands under a repository's name: its folder, then what is out of the ordinary. */
+function RepoLines({ repo }: { repo: RepoRow }) {
+  const outside = outsideLine(repo);
+  return (
+    <>
+      {repo.pushGuardProblem ? `${repoSummary(repo)}. ${repo.pushGuardProblem}` : repoSummary(repo)}
+      {outside && (
+        <details className="rt-outside" data-testid={`runtime-repo-outside-${repo.repoId}`}>
+          <summary>{outside}</summary>
+          {repo.worktreesOutside!.paths.map((p) => (
+            <div key={p} className="rt-component-path">
+              {p}
+            </div>
+          ))}
+        </details>
+      )}
+    </>
   );
 }
 
@@ -151,6 +172,15 @@ export function RuntimePane() {
     setRepos((list) => list && list.map((r) => (r.repoId === repo.repoId ? { ...r, worktreesAllowed: allowed } : r)));
     void shell.api<RepoRow>('repo_set_worktrees', { repoId: repo.repoId, allowed }).catch((e: unknown) => {
       setRepos((list) => list && list.map((r) => (r.repoId === repo.repoId ? { ...r, worktreesAllowed: !allowed } : r)));
+      toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
+    });
+  };
+
+  const setPushGuard = (repo: RepoRow, on: boolean) => {
+    const put = (row: RepoRow) => setRepos((list) => list && list.map((r) => (r.repoId === repo.repoId ? row : r)));
+    put({ ...repo, pushGuard: on, pushGuardProblem: undefined });
+    void shell.api<RepoRow>('repo_set_push_guard', { repoId: repo.repoId, on }).then(put, (e: unknown) => {
+      put(repo);
       toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
     });
   };
@@ -311,16 +341,26 @@ export function RuntimePane() {
         <section className="rt-section" data-testid="runtime-repos">
           <h3>Repositories</h3>
           <p className="rt-help">
-            Helm lists the git clones of your projects. Switch worktrees off for a repository and chats are stopped from running git worktree add there. This is a guard against accidents, not a lock: a program that does not use git.exe, or git called by its full path, is not stopped. Chats pick it up when they next start.
+            The git clones of your projects. With worktrees off, chats are stopped from making one there; they pick it up when they next start. With the main branch guarded, agents push branches and open pull requests, and your own pushes go through as always; leave it off for a repository that uses Git LFS, which needs the same git hook. Both guard against accidents; neither is a lock.
           </p>
           {repos.map((r) => (
-            <SettingRow key={r.repoId} title={r.repoId} description={repoSummary(r)}>
-              <Checkbox
-                checked={r.worktreesAllowed}
-                onChange={(on) => setWorktrees(r, on)}
-                data-testid={`runtime-repo-worktrees-${r.repoId}`}
-                aria-label={`Agents may create worktrees in ${r.repoId}`}
-              />
+            <SettingRow key={r.repoId} title={r.repoId} description={<RepoLines repo={r} />}>
+              <div className="rt-repo-switches">
+                <Checkbox
+                  label="Worktrees"
+                  checked={r.worktreesAllowed}
+                  onChange={(on) => setWorktrees(r, on)}
+                  data-testid={`runtime-repo-worktrees-${r.repoId}`}
+                  aria-label={`Agents may create worktrees in ${r.repoId}`}
+                />
+                <Checkbox
+                  label="Guard main branch"
+                  checked={r.pushGuard ?? false}
+                  onChange={(on) => setPushGuard(r, on)}
+                  data-testid={`runtime-repo-guard-${r.repoId}`}
+                  aria-label={`Keep agents from pushing to the main branch of ${r.repoId}`}
+                />
+              </div>
             </SettingRow>
           ))}
         </section>

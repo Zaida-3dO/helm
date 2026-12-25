@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod leftovers;
 mod pet;
 mod petworld;
 mod pref_rules;
@@ -108,6 +109,8 @@ fn describe_unclean(u: &helm_core::trail::Unclean) -> String {
 const FOCUS_WAIT: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
+    // Before anything else: the setup that starts Helm after an update ends right after.
+    let parent = helm_platform::process::keep_parent_number();
     init_logging();
     let platform = Platform::native();
     let profile = match profile::resolve_profile_dir().and_then(|d| Profile::open(&d)) {
@@ -115,6 +118,7 @@ fn main() -> ExitCode {
         Err(e) => return fatal(&platform, &format!("Helm could not open its profile: {e}")),
     };
     init_host_log(&profile);
+    log::info!("parent process number held: {parent:?}");
     install_panic_hook();
     helm_platform::crashdumps::install(&profile.path("diagnostics"));
     let lock = match profile.lock() {
@@ -193,7 +197,8 @@ fn main() -> ExitCode {
         })
         .unwrap_or(0);
     let clock = Arc::new(helm_chats::clock::Clock::new(seed));
-    helm_chats::reconcile_all(&db, &profile, &clock);
+    helm_chats::catchup::before_window(&db, &profile, &clock);
+    helm_chats::tidy::set_launches_aside(&profile);
 
     let mut ops = OpRegistry::new();
     registrations::ops(&mut ops);
@@ -420,7 +425,8 @@ fn run_app(
                     worker_source,
                 )
                 .with_contributors(registrations::launch_contributors(&db))
-                .with_chat_token(chat_token),
+                .with_chat_token(chat_token)
+                .with_db(db.clone()),
             );
             let tauri::async_runtime::RuntimeHandle::Tokio(tokio_handle) =
                 tauri::async_runtime::handle();
@@ -552,6 +558,11 @@ fn run_app(
             }
             // Chats that were working when Helm last closed get their one continuation.
             runtime.start_continuations();
+            {
+                let (runtime, profile) = (runtime.clone(), profile.clone());
+                std::thread::spawn(move || helm_chats::tidy::run(&runtime, &profile));
+            }
+            std::thread::spawn(leftovers::clear);
             // The always-on launcher: its files, its copy, its logon entry, started or stopped
             // to match the switch in Settings -> Hub.
             helm_launcher::start_at_launch(profile.clone(), platform.keychain.clone());
@@ -664,12 +675,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("helm-risk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exts = [
-            helm_workflow::settings_extension(),
             helm_localmodels::settings_extension(),
             helm_relay::settings_extension(&dir),
             helm_chats::runtime_ext::settings_extension(dir.clone()),
             helm_dictation::ext::settings_extension(),
-            helm_projects::repo_undo::settings_extension(&dir),
             helm_skills::undo::settings_extension(&dir),
             helm_afk::settings_key::settings_extension_with(|| {}),
             helm_gatekeeper::settings_key::settings_extension(),
@@ -680,14 +689,15 @@ mod tests {
         // The extensions that need a live service to build: their keys by name.
         ext_keys.extend([
             helm_mcp::unencrypted::KEY,
-            helm_governor::ext::KEY,
             helm_relay::hub_view::KEY,
             helm_devices::devices_view_key::KEY,
             helm_gatekeeper::wmode_ext::KEY,
             "webSearchInClaudeChats",
             helm_mcp::settings_key::KEY,
             helm_projects::fields::KEY,
+            helm_projects::repo_undo::KEY,
             helm_profiles::chat_fields::KEY,
+            helm_chats::starter::KEY,
             helm_actions::settings_extension().keys()[0],
             helm_devices::settings_key::settings_extension().keys()[0],
             helm_panel::settings_key::CONTEXT_KEY,
@@ -778,7 +788,6 @@ mod tests {
             Ok::<_, helm_profiles::store::ProfileError>(helm_profiles::store::ensure_home(tx, 1)?.id)
         })
         .unwrap();
-        let workflow = helm_workflow::settings_extension();
         let relay = helm_relay::settings_extension(&dir);
         let dictation = helm_dictation::ext::settings_extension();
         let afk = helm_afk::settings_key::settings_extension_with(|| {});
@@ -835,49 +844,6 @@ mod tests {
             (&relay, "telegram", json!({"remoteAnswers": true}), None),
             // A bare null empties the list, taking any log note with it: that only tightens.
             (&relay, "telegramGroups", noted_setup, None),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"planSignOff": "me"}),
-                Some("planSignOff"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"stages": {"smoketest": {"use": "required"}}}),
-                Some("stages.*.use"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"stages": {"review": {"maxRounds": 1}}}),
-                Some("stages.*.maxRounds"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landing": {"protectedBranches": ["main"]}}),
-                Some("landing.protectedBranches"),
-            ),
-            // The defaults of these are the stricter side: a reset only tightens.
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landing": {"default": "merge"}}),
-                None,
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landingGuard": false}),
-                None,
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"dispatchGate": false}),
-                None,
-            ),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (x, key, setup, staged) in rows {
@@ -908,7 +874,7 @@ mod tests {
             covered.insert(key);
         }
         // Every key that has staged parts is in the table.
-        for x in [&workflow, &relay, &dictation, &afk, &gate] {
+        for x in [&relay, &dictation, &afk, &gate] {
             for k in x.keys() {
                 if !x.staged_parts(k).is_empty() {
                     assert!(

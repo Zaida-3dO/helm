@@ -6,7 +6,7 @@ export type ChatElements = Partial<Record<ElementId, 'shown' | 'hidden'>>;
 
 export const ELEMENTS: { id: ElementId; title: string; description: string }[] = [
   { id: 'tokens', title: 'Token counts', description: 'The token count under each reply.' },
-  { id: 'turnTime', title: 'Turn time', description: 'How long each reply took.' },
+  { id: 'turnTime', title: 'Turn time', description: 'How long the work behind each reply took.' },
   { id: 'fileChanges', title: 'File changes', description: 'The cards listing the files a turn changed.' },
   { id: 'timeline', title: 'Work timeline', description: 'The rail showing what the agent worked on.' },
 ];

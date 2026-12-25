@@ -1,4 +1,4 @@
-// The answer popup: find the choices an assistant reply offers, so they can be answered with one click.
+// Find the choices an assistant reply offers, so they can be answered with one click.
 //
 // A list counts as choices only when it is the reply's last list, has 2 to 9 sequential markers
 // (`1.`, `1)`, `Option 1`, `A)`, `**A.**`, `Option A:`) and either uses the explicit word "Option"
@@ -16,7 +16,7 @@ export interface ParsedOption {
   recommended: boolean;
 }
 
-/** A reply's question and the options it offers, as the answer popup shows them. */
+/** A reply's question and the options it offers, as the ask card shows them. */
 export interface ReplyQuestion {
   /** The prose around the list, as Markdown: what is being asked. */
   question: string;
@@ -30,7 +30,7 @@ export const MAX_OPTIONS = 9;
 /** How much text may follow the list before it stops being "the last list". */
 const MAX_TRAILING_CHARS = 500;
 
-/** The question shown in the popup: the prose just before the list plus a short closing line. */
+/** The question shown on the card: the prose just before the list plus a short closing line. */
 const MAX_QUESTION_CHARS = 700;
 
 /** Longest chip text before it is cut. */
@@ -229,7 +229,7 @@ function introOf(lines: string[], first: number): string {
 }
 
 /**
- * The question a reply asks and the options it offers: what the answer popup shows. The question
+ * The question a reply asks and the options it offers: what the ask card shows. The question
  * is the paragraph before the list plus a short closing line after it ("Which do you prefer?").
  */
 export function parseReplyQuestion(text: string): ReplyQuestion | null {
@@ -240,16 +240,6 @@ export function parseReplyQuestion(text: string): ReplyQuestion | null {
   let question = [intro, outro].filter((s) => s !== '').join('\n\n');
   if (question.length > MAX_QUESTION_CHARS) question = `…${question.slice(-MAX_QUESTION_CHARS).trimStart()}`;
   return { question, options: found.options, multi: MULTI_SIGNAL.test(question) };
-}
-
-/** The option the popup starts with chosen: the one the reply marks as recommended or default. */
-export function defaultOption(options: readonly ParsedOption[]): ParsedOption | null {
-  return options.find((o) => o.recommended) ?? null;
-}
-
-/** The button's label: "Answer question", or "Answer 3 questions". */
-export function answerLabel(count: number): string {
-  return count > 1 ? `Answer ${count} questions` : 'Answer question';
 }
 
 function sentence(text: string): string {

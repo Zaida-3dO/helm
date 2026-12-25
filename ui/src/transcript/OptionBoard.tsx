@@ -1,60 +1,59 @@
-// An option board the agent put in the chat (app_offer_options): a grid of tiles, each with an
-// optional picture, a label and a line of detail. A tap (or a number key) chooses; a board that
-// allows several shows a Send button; "Other" opens a text field. The choice goes out as the user's
-// own message (sendActionText), then the host records it, so the card shows what was chosen and
-// stops taking taps. It never blocks the agent: a tap while a turn runs steers in like any message.
+// An option board the agent put in the chat (app_offer_options). An option with a picture is a tile:
+// its picture enlarges and "Choose this" chooses; one without is a row that chooses. Number keys
+// choose too, a board that allows several has a Send button, and the user may answer in their own
+// words. The choice goes out as the user's own message (sendActionText), then the host records it, so
+// the card shows what was chosen. It never blocks the agent: an answer while a turn runs steers in
+// like any message.
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError } from '../api/client.ts';
 import { cardOps, type OptionBoard as Board } from '../api/ops.ts';
 import { sendActionText } from '../actions/send.ts';
+import { AskOption, AskOther } from '../ask/AskFrame.tsx';
 import { useShell } from '../shell/context.ts';
+import { Button } from '../ui/index.ts';
 import { IconCheck } from '../ui/icons.tsx';
-import { chosenText, optionForKey, optionMessage } from './cards.ts';
+import { optionForKey, optionMessage } from './cards.ts';
+import { ShownViewer } from './ShownViewer.tsx';
 import { useShownImage } from './shownImages.ts';
 import './cards.css';
 
 type Fetched = { state: 'loading' } | { state: 'ready'; board: Board } | { state: 'failed' };
 
-const OTHER = -1;
-
-function Tile({ chatId, board, index, selected, disabled, onPick }: { chatId: string; board: Board; index: number; selected: boolean; disabled: boolean; onPick: () => void }) {
+/** An option with a picture. The picture only ever enlarges; choosing is the button under it. */
+function PictureTile({ chatId, board, index, selected, disabled, onPick, onOpen }: { chatId: string; board: Board; index: number; selected: boolean; disabled: boolean; onPick: () => void; onOpen: () => void }) {
   const option = board.options[index]!;
   const image = useShownImage(chatId, board.boardId, option.index, true);
   return (
-    <button
-      type="button"
-      className={`ob-tile${selected ? ' on' : ''}`}
-      role={board.multiSelect ? 'checkbox' : 'radio'}
-      aria-checked={selected}
-      disabled={disabled}
-      data-testid="option-tile"
-      data-label={option.label}
-      onClick={onPick}
-    >
-      {option.hasImage && (
-        <span className="ob-tile-image" aria-hidden="true">
-          {image.state === 'ready' ? <img src={image.url} alt="" draggable={false} /> : null}
-        </span>
-      )}
-      <span className="ob-tile-text">
-        <span className="ob-tile-label">
-          {index < 9 && <span className="ob-key">{index + 1}</span>}
-          {option.label}
-        </span>
-        {option.detail && <span className="ob-tile-detail muted">{option.detail}</span>}
-      </span>
-      {selected && <IconCheck size={14} className="ob-tile-check" />}
-    </button>
+    <div className="ob-tile" data-on={selected ? '' : undefined} data-testid="option-tile" data-label={option.label}>
+      <button type="button" className="ob-tile-image" aria-label={`Enlarge ${option.label}`} title="Enlarge" data-testid="option-picture" onClick={onOpen}>
+        {image.state === 'ready' && <img src={image.url} alt="" draggable={false} />}
+      </button>
+      <span className="ob-tile-label">{option.label}</span>
+      {option.detail && <span className="ob-tile-detail">{option.detail}</span>}
+      {board.answer
+        ? selected && (
+            <span className="ob-tile-chosen" data-testid="option-choose">
+              <IconCheck size={14} /> Chosen
+            </span>
+          )
+        : (
+          <Button small variant={selected ? 'primary' : 'secondary'} aria-pressed={selected} disabled={disabled} data-testid="option-choose" onClick={onPick}>
+            {selected && <IconCheck size={14} />}
+            {selected ? 'Chosen' : 'Choose this'}
+          </Button>
+        )}
+    </div>
   );
 }
 
-export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: string }) {
+export function OptionBoardCard({ chatId, boardId, remote = false }: { chatId: string; boardId: string; remote?: boolean }) {
   const { api } = useShell();
   const ops = useMemo(() => cardOps(api), [api]);
   const [fetched, setFetched] = useState<Fetched>({ state: 'loading' });
   const [picked, setPicked] = useState<number[]>([]);
-  const [other, setOther] = useState<string | null>(null);
+  const [other, setOther] = useState('');
+  const [viewing, setViewing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
@@ -123,10 +122,6 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
   const labelOf = (i: number) => board.options[i]!.label;
   const pick = (i: number) => {
     if (answered || busy) return;
-    if (i === OTHER) {
-      setOther((o) => (o === null ? '' : null));
-      return;
-    }
     if (board.multiSelect) setPicked((p) => (p.includes(i) ? p.filter((x) => x !== i) : [...p, i]));
     else {
       setPicked([i]);
@@ -137,9 +132,6 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
     const labels = [...picked].sort((a, b) => a - b).map(labelOf);
     if (labels.length > 0) void send(labels);
   };
-  const submitOther = () => {
-    if (other?.trim()) void send([], other.trim());
-  };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (answered || e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLInputElement) return;
     const i = optionForKey(e.key, board.options.length);
@@ -147,7 +139,7 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
     e.preventDefault();
     pick(i);
   };
-  const chosen = board.answer ? chosenText(board.answer) : null;
+  const pictures = board.options.filter((o) => o.hasImage).map((o) => ({ name: o.label, index: o.index }));
   const selected = (i: number) => (board.answer ? board.answer.labels.includes(labelOf(i)) : picked.includes(i));
 
   return (
@@ -162,43 +154,39 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
       onKeyDown={onKeyDown}
     >
       <div className="ob-question">{board.question}</div>
-      <div className="ob-grid" role={board.multiSelect ? 'group' : 'radiogroup'} aria-label={board.question}>
-        {board.options.map((o, i) => (
-          <Tile key={o.index} chatId={chatId} board={board} index={i} selected={selected(i)} disabled={answered || busy} onPick={() => pick(i)} />
-        ))}
-        {board.allowOther && !answered && (
-          <button type="button" className={`ob-tile ob-other${other !== null ? ' on' : ''}`} aria-pressed={other !== null} disabled={busy} data-testid="option-other" onClick={() => pick(OTHER)}>
-            <span className="ob-tile-text">
-              <span className="ob-tile-label">Other…</span>
-              <span className="ob-tile-detail muted">Say it in your own words</span>
-            </span>
-          </button>
+      <div className={pictures.length > 0 ? 'ob-grid' : 'ask-options'} role="group" aria-label={board.question}>
+        {board.options.map((o, i) =>
+          o.hasImage ? (
+            <PictureTile key={o.index} chatId={chatId} board={board} index={i} selected={selected(i)} disabled={answered || busy} onPick={() => pick(i)} onOpen={() => setViewing(pictures.findIndex((p) => p.index === o.index))} />
+          ) : (
+            <AskOption
+              key={o.index}
+              n={i}
+              label={o.label}
+              desc={o.detail ?? undefined}
+              chip={answered && selected(i) ? 'Chosen' : null}
+              role={board.multiSelect ? 'checkbox' : undefined}
+              aria-checked={board.multiSelect ? selected(i) : undefined}
+              data-on={selected(i) ? '' : undefined}
+              data-testid="option-tile"
+              data-label={o.label}
+              disabled={answered || busy}
+              onClick={() => pick(i)}
+            />
+          ),
         )}
       </div>
-      {other !== null && !answered && (
-        <form
-          className="ob-other-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitOther();
-          }}
-        >
-          <input className="ob-other-input" autoFocus value={other} onChange={(e) => setOther(e.target.value)} placeholder="Type your answer" aria-label="Your own answer" data-testid="option-other-input" disabled={busy} />
-          <button type="submit" className="ob-send" disabled={busy || !other.trim()} data-testid="option-other-send">
-            Send
-          </button>
-        </form>
-      )}
+      {board.allowOther && !answered && <AskOther value={other} onChange={setOther} onSend={() => void send([], other)} disabled={busy} inputId="option-other-input" sendId="option-other-send" />}
       {board.multiSelect && !answered && (
         <div className="ob-actions">
-          <button type="button" className="ob-send" disabled={busy || picked.length === 0} data-testid="option-send" onClick={submitMulti}>
+          <Button variant="primary" disabled={picked.length === 0} busy={busy} data-testid="option-send" onClick={submitMulti}>
             Send{picked.length > 0 ? ` (${picked.length})` : ''}
-          </button>
+          </Button>
         </div>
       )}
-      {chosen !== null && (
-        <div className="ob-chosen" data-testid="option-chosen">
-          <IconCheck size={13} /> Chosen: {chosen}
+      {board.answer?.other && (
+        <div className="ob-own" data-testid="option-chosen">
+          <IconCheck size={14} /> You said: {board.answer.other}
         </div>
       )}
       {error && (
@@ -206,6 +194,7 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
           {error}
         </div>
       )}
+      {viewing !== null && <ShownViewer chatId={chatId} galleryId={boardId} pictures={pictures} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} remote={remote} />}
     </div>
   );
 }

@@ -361,7 +361,7 @@ export function HubPane() {
               variant="secondary"
               onClick={() => {
                 if (!tg.chat) return;
-                shell.select(tg.chat.id);
+                shell.chooseChat(tg.chat.id);
                 shell.closeDialog(SETTINGS_DIALOG);
               }}
             >

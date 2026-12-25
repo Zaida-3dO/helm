@@ -71,46 +71,30 @@ const fn approval(reason: &'static str) -> PrefClass {
 
 /// Every fixed preference key and its class. Later features add their keys here.
 pub const CLASSIFIED: &[(&str, PrefClass)] = &[
-    ("theme", DIRECT),
     ("interfaceTheme", DIRECT),
     ("appearance", DIRECT),
-    ("codeThemes", DIRECT),
     ("fontSizes", DIRECT),
-    ("fontFamilies", DIRECT),
     ("dopamine", DIRECT),
-    ("animationControls", DIRECT),
-    ("themeEffects", DIRECT),
-    ("cursorTrail", DIRECT),
-    ("customCursors", DIRECT),
     // Settings > Appearance > Colours: an accent hue, a tint and a contrast choice, per profile.
     ("customColours", DIRECT),
     ("pauseAnimationsOnScroll", DIRECT),
     ("compactSidebar", DIRECT),
     ("hiddenSidebarItems", DIRECT),
-    ("moveCompletedTasksToTop", DIRECT),
-    ("reviewWrap", DIRECT),
     ("zoomLevel", DIRECT),
     ("sounds", DIRECT),
     ("keepAwake", DIRECT),
     ("hiddenSkills", DIRECT),
     ("sidebarVisible", DIRECT),
-    ("inspectorVisible", DIRECT),
     ("sidebarWidth", DIRECT),
-    ("inspectorWidth", DIRECT),
-    ("collapsedProjects", DIRECT),
-    ("expandedChats", DIRECT),
     ("sendShortcut", DIRECT),
-    ("defaultHarness", DIRECT),
     ("newChat", DIRECT),
     ("autocomplete", DIRECT),
     ("taskTriage", DIRECT),
     ("chatElements", DIRECT),
     ("desktopPet", DIRECT),
     ("projectsMode", DIRECT),
-    ("tasks", DIRECT),
     ("keybindings", DIRECT),
     // Layout and chat-behaviour keys.
-    ("sidebarView", DIRECT),
     ("terminalHeight", DIRECT),
     // Minutes without output before a running chat is stalled.
     ("stallMinutes", DIRECT),
@@ -148,13 +132,10 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // this device.
     ("selectedDevice", Internal),
     // Tuning that a chat changes itself.
-    // The percent of the Claude plan windows at which a new Claude chat waits for the reset
-    // (0 switches it off). The default lives in `helm-chats` with the queue.
-    ("claudeHoldPct", DIRECT),
+    // The share of the Claude week that work a person started may use.
+    ("claudeWeekPct", DIRECT),
     ("globalHotkey", DIRECT),
     ("terminalShell", DIRECT),
-    ("backgroundModel", DIRECT),
-    ("titlesLocalViaClaude", DIRECT),
     ("ideContext", DIRECT),
     // Whether the composer shows the permission-mode menu (off by default).
     ("showPermissionMenu", DIRECT),
@@ -170,6 +151,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("householdSharing", DIRECT),
     // Context size at which an idle chat is asked to roll over into a fresh one (0 = never).
     ("rolloverTokens", DIRECT),
+    // The same size for single models, by model id.
+    ("rolloverTokensByModel", DIRECT),
     // The few settings a chat stages for the user to approve. Each reason names a concrete
     // danger; the list is kept short on purpose (a test caps it).
     (

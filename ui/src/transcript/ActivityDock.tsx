@@ -11,7 +11,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatRecord, MessageRow, ThreadState } from '../api/types.ts';
 import { IconBrowser, IconCheck, IconChevronRight, IconFileText, IconSearch, IconStop, IconTerminal, IconWand } from '../ui/icons.tsx';
 import { WheelMark } from '../ui/status/index.ts';
+import { Button } from '../ui/controls.tsx';
 import { useLayer } from '../ui/hooks.ts';
+import { holdLine } from '../composer/inFlight.ts';
 import { toolKind, toolLabel, toolStatus, toolTarget, toolVerb } from './toolKinds.ts';
 import { formatElapsed } from './workBlocks.ts';
 import { SubagentRosterChip } from './subagents/SubagentRoster.tsx';
@@ -20,7 +22,8 @@ import { LiveChecklist } from './LiveChecklist.tsx';
 import { useShell } from '../shell/context.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { isPictureModelId } from '../state/localModel.ts';
-import { backgroundShells, dockActivity, dockShown, dockState, finishedCount, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
+import { backgroundShells, dockActivity, dockShown, dockState, finishedWords, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
+import '../ask/ask.css';
 import '../composer/dock.css';
 import './activityDock.css';
 
@@ -105,10 +108,11 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
     return done ? <FinishedLine turn={done} /> : null;
   }
   const canStop = Boolean(onStopTool && latest && thread.sendBehavior.toolStop && thread.capabilities.stopTool && latest.stoppable);
-  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead });
+  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead, hold: holdLine(chat.state, now) !== null });
+  const held = state.key === 'held';
   const loading = state.key === 'loading' ? thread.loading : undefined;
   const working = live || (thread.subagentsRunning ?? 0) > 0;
-  const narration = state.key === 'working' ? (activity?.narration ?? state.detail) : state.detail;
+  const narration = state.key === 'working' ? (activity?.narration ?? state.detail) : held ? null : state.detail;
 
   return (
     <>
@@ -117,7 +121,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
         <div className="ad-surface">
           <span className="ad-glyph" aria-hidden="true">
             {working ? (
-              <WheelMark size={40} state={chat.status === 'stopping' ? 'stopping' : live ? 'working' : 'calm'} />
+              <WheelMark size={40} state={chat.status === 'stopping' ? 'stopping' : live && !held ? 'working' : 'calm'} />
             ) : (
               <IconCheck size={20} />
             )}
@@ -162,7 +166,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
                   <span className="ad-tool-time">{formatElapsed(Math.max(0, now - (phaseSince ?? activity.since)))}</span>
                 </span>
               ) : (
-                <span className="ad-idle">{live ? 'Working' : 'Nothing running in this turn'}</span>
+                <span className="ad-idle">{held ? state.detail : live ? 'Working' : 'Nothing running in this turn'}</span>
               )}
             </div>
           </div>
@@ -208,7 +212,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
                 </span>
               )}
               <SubagentRosterChip thread={thread} />
-              {live && turnStartedAt !== null && (
+              {live && !held && turnStartedAt !== null && (
                 <span className="ad-clock" title="How long this turn has been running" data-testid="dock-turn-clock">
                   {turnClockText(now - turnStartedAt)}
                 </span>
@@ -256,7 +260,7 @@ function firstLine(s: string | null): string {
 }
 
 /**
- * What stays after a turn ends: a check, "Finished", how long it worked, a count, and Details,
+ * What stays after a turn ends: a check, "Finished", its time or the files it edited, and Details,
  * which lists the tool calls the turn made. It stays for the chat, so a reopened chat shows it too.
  */
 function FinishedLine({ turn }: { turn: FinishedTurn }) {
@@ -275,36 +279,22 @@ function FinishedLine({ turn }: { turn: FinishedTurn }) {
     document.addEventListener('mousedown', away);
     return () => document.removeEventListener('mousedown', away);
   }, [details]);
-  const count = finishedCount(turn);
+  const words = finishedWords(turn);
   return (
     <div className="activity-dock settled" data-testid="activity-dock" data-state="finished" ref={root}>
-      <div className="ad-surface">
-        <span className="ad-glyph" aria-hidden="true">
-          <IconCheck size={20} />
-        </span>
-        <div className="ad-lines">
-          <div className="ad-line1">
-            <span className="ad-state">Finished</span>
-            {turn.elapsedMs >= 1000 && <span className="ad-preview">Worked for {formatElapsed(turn.elapsedMs)}</span>}
-          </div>
-        </div>
-        <div className="ad-side">
-          <button
-            ref={toggle}
-            type="button"
-            className={`ad-details${details ? ' open' : ''}`}
-            aria-expanded={details}
-            data-testid="dock-details"
-            onClick={() => setDetails((d) => !d)}
-          >
-            Details <IconChevronRight size={12} />
-          </button>
-          {count && (
-            <div className="ad-counts">
-              <span data-testid="finished-count">{count}</span>
-            </div>
+      <div className="dock-row">
+        <IconCheck size={15} />
+        <span className="dock-row-text">
+          <b>Finished</b>
+          {words && (
+            <span className="muted" data-testid="finished-count">
+              {words}
+            </span>
           )}
-        </div>
+        </span>
+        <Button ref={toggle} small variant="text" aria-expanded={details} data-testid="dock-details" onClick={() => setDetails((d) => !d)}>
+          Details
+        </Button>
       </div>
       {details && (
         <div className="ad-details-pop" role="region" aria-label="Activity" data-testid="dock-details-pop">

@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, countRowsWith, dispose, FAKE_CLAUDE, launchApp, newChat, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
+import { answer, api, countRowsWith, dispose, FAKE_CLAUDE, launchApp, newChat, openSettings, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -131,21 +131,19 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       const chat = await newChat(page(), work);
       await sendText("gate flow two");
       await page().waitForSelector(tid("gate-brief"), { timeout: 60_000 });
-      await page().waitForSelector(tid("gate-brief-option", '[data-label="Keep them"]'), { timeout: 5_000 });
+      await page().waitForSelector(tid("question-button", '[data-option="Keep them"]'), { timeout: 5_000 });
       assert.equal(await questionCard().count(), 1, "the card stays");
       await until("the escalated card counted in attention", () => needsYou(chat), 20_000);
       const asked = await until("an escalated record", async () => (await gateRows("asked")).find((r) => r.chatId === chat));
       assert.equal(asked.verdict, "escalated");
 
-      await page().click(tid("question-button", '[data-option="Keep them"]'));
+      await answer(page(), "question", "Keep them");
       await waitText(page(), "Kept the backups.", 30_000);
       await until("attention cleared", async () => !(await needsYou(chat)), 20_000);
 
       // Settings → Chat & agents → Gatekeeper → History lists the decided one and the escalated one.
-      await page().keyboard.press("Control+Comma");
       settingsOpen = true;
-      await page().click('.settings-group-tab[data-group="Chat & agents"]');
-      await page().getByRole("tab", { name: "Gatekeeper", exact: true }).click();
+      await openSettings(page(), "gatekeeper");
       await page().waitForSelector(tid("settings-gatekeeper"), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", '[data-verdict="decided"]'), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", `[data-ask-id="${asked.id}"][data-verdict="escalated"]`), { timeout: 20_000 });
@@ -160,19 +158,20 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
     try {
       const chat = await newChat(page(), work);
       await sendText("gate flow three");
-      // While the gate holds it, the card says so quietly and is not counted.
+      // While the gate holds it, a quiet row says so: no card opens and nothing is counted.
       await page().waitForSelector(tid("gate-line", '[data-state="checking"]'), { timeout: 30_000 });
-      assert.equal(await needsYou(chat), false, "a held card is not counted");
+      assert.equal(await questionCard().count(), 0, "no card opens while Helm is checking");
+      assert.equal(await needsYou(chat), false, "a held question is not counted");
       // The helper's own time runs out well inside the shortened hold; the card is then a
       // normal one.
-      await page().waitForSelector(tid("gate-line", '[data-state="failed"]'), { timeout: 20_000 });
+      await questionCard().waitFor({ timeout: 20_000 });
       await until("the released card counted in attention", () => needsYou(chat), 20_000);
       // The helper gets the shortened hold less a second; on a slow machine the hold can run out
       // first, and the record then reads as closed before Helm answered. Either way the card went
       // through as a normal one, so the record is looked for among all of them.
       const failed = await until("a failed record", async () => (await gateRows("all")).find((r) => r.chatId === chat && r.verdict === "failed"));
       assert.equal(failed.verdict, "failed");
-      await page().click(tid("question-button", '[data-option="Reports"]'));
+      await answer(page(), "question", "Reports");
       await waitText(page(), "Exported.", 30_000);
     } finally {
       await shot(page(), OUT, "gatekeeper-hang");
@@ -254,17 +253,8 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
       await waitText(page2(), "Shall I go ahead with the next step?", 60_000);
       assert.ok(await lineSeen, "the checking line shows while the stop is judged");
 
-      // The answer is a nudge from Helm, and the chat carries on with the default. The nudge is a
-      // note from Helm: a card of its own while the turn runs, a line in the notes tile once the
-      // turn's work is folded, so it is looked for in either.
-      await page2().waitForFunction(
-        (t) =>
-          [...document.querySelectorAll('[data-testid="note-card"], [data-testid="notes-tile-row"], [data-testid="transcript-row"]')].some((r) =>
-            (r.textContent ?? "").includes(t),
-          ),
-        "Carry on without asking",
-        { timeout: 60_000 },
-      );
+      // The answer is a nudge from Helm, one quiet line, and the chat carries on with the default.
+      await page2().locator(tid("helm-line")).filter({ hasText: "Carry on without asking" }).first().waitFor({ timeout: 60_000 });
       await waitText(page2(), "All finished. Done.", 60_000);
       assert.equal(await needsYou2(chat), false, "a nudged stop is not counted against the chat");
       assert.equal(await page2().locator(tid("stop-row")).count(), 0, "a nudge writes no stop row");

@@ -158,7 +158,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
               variant="secondary"
               onClick={() => {
                 if (!voice.chat) return;
-                shell.select(voice.chat.id);
+                shell.chooseChat(voice.chat.id);
                 shell.closeDialog(SETTINGS_DIALOG);
               }}
             >

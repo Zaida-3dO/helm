@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dragWidth, fitSidebar, MAIN_MIN, parseSidebarVisible, parseSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarLayout } from './layout.ts';
+import { CHAT_MIN, dragWidth, fitSidebar, type FitState, parseSidebarVisible, parseSidebarWidth, SIDEBAR_DEFAULT, SIDEBAR_MIN, sidebarLayout } from './layout.ts';
 
 test('a stored width is used when it is a number the host allows; anything else is the default', () => {
   assert.equal(parseSidebarWidth(300), 300);
@@ -19,18 +19,18 @@ test('the sidebar is visible unless stored as exactly false', () => {
   assert.equal(parseSidebarVisible(0), true);
 });
 
-test('a drag clamps at the minimum and leaves the main pane at least 320 px', () => {
-  // 480 wide with a 700 px main pane: the sidebar can grow by 380 at most.
+test('a drag clamps at the minimum and leaves the chat its minimum', () => {
+  // 480 wide with a 700 px chat: the sidebar can grow by 379 at most.
   assert.equal(dragWidth(480, 100, 700), 580);
-  assert.equal(dragWidth(480, 1000, 700), 480 + 700 - MAIN_MIN);
+  assert.equal(dragWidth(480, 1000, 700), 480 + 700 - CHAT_MIN);
   assert.equal(dragWidth(480, -1000, 700), SIDEBAR_MIN);
-  // A main pane already under the minimum never lets the sidebar grow, and never shrinks it by itself.
+  // A chat already under the minimum never lets the sidebar grow, and never shrinks it by itself.
   assert.equal(dragWidth(480, 50, 300), 480);
   assert.equal(dragWidth(480, -30, 300), 450);
 });
 
 test('the sidebar gives way to the chat beside the side panel, and hides only in a window under 900 px', () => {
-  const rows: [frame: number | null, panel: number, stored: number, peek: boolean, squeeze: boolean, width: number | 'hidden', fitted: string | null][] = [
+  const rows: [frame: number | null, panel: FitState['panel'], stored: number, peek: boolean, squeeze: boolean, width: number | 'hidden', fitted: string | null][] = [
     [null, 0, 480, false, false, 480, null], // not measured yet: as stored
     [1440, 0, 480, false, false, 480, null],
     [1040, 0, 480, false, false, 480, null], // exactly leaves the chat 560
@@ -39,16 +39,21 @@ test('the sidebar gives way to the chat beside the side panel, and hides only in
     [899, 0, 480, false, false, 'hidden', 'hidden'],
     [760, 0, 480, true, false, SIDEBAR_MIN, 'shrunk'], // shown by its toggle: at least the minimum
     [1000, 0, 300, false, false, 300, null], // a narrow stored width needs no fitting
-    [1000, 0, 600, false, true, 600, null], // dragged wider: the chat may drop to 320
+    [1000, 0, 600, false, true, 600, null], // dragged wider: the chat may drop to its minimum
     [800, 0, 600, false, true, 'hidden', 'hidden'], // but a narrow window still hides it
-    [900, 0, 700, false, true, 900 - MAIN_MIN, 'shrunk'],
+    [900, 0, 700, false, true, 900 - CHAT_MIN, 'shrunk'],
     // The side panel narrows the sidebar but never hides it: a wide window keeps it at any panel width.
     [1440, 370, 480, false, false, 480, null],
-    [1440, 600, 480, false, false, 280, 'shrunk'],
-    [1200, 370, 480, false, false, 270, 'shrunk'],
+    [1440, 600, 480, false, false, 360, 'shrunk'],
+    [1200, 370, 480, false, false, 350, 'shrunk'],
+    // At its usual share the panel takes more as the sidebar gives way: the chat still gets 480.
+    [1920, 'share', 480, false, false, 480, null],
+    [1366, 'share', 480, false, false, 366, 'shrunk'],
+    [1366, 'share', 300, false, false, 300, null],
+    [1000, 'share', 480, false, false, SIDEBAR_MIN, 'shrunk'],
     [1000, 800, 480, false, false, SIDEBAR_MIN, 'shrunk'],
     [899, 370, 480, false, false, 'hidden', 'hidden'],
-    // A maximised panel covers the chat and is passed as taking no room: the sidebar stays as it was.
+    // A panel that covers the chat is passed as taking no room: the sidebar stays as it was.
     [1440, 0, 480, false, false, 480, null],
   ];
   for (const [frame, panel, stored, peek, squeeze, width, fitted] of rows) {
@@ -105,7 +110,7 @@ test('the store fits what shows but saves only what the user chose', () => {
   assert.deepEqual(sidebarLayout.get(), { width: 600, visible: true, fitted: null });
   // The side panel opening beside it narrows it (the chat keeps its 320), and a wide window keeps it shown.
   sidebarLayout.setRoom(1440, 600);
-  assert.deepEqual(sidebarLayout.get(), { width: 1440 - 600 - MAIN_MIN, visible: true, fitted: 'shrunk' });
+  assert.deepEqual(sidebarLayout.get(), { width: 1440 - 600 - CHAT_MIN, visible: true, fitted: 'shrunk' });
   sidebarLayout.setRoom(1440, 0); // maximised, or shut
   assert.deepEqual(sidebarLayout.get(), { width: 600, visible: true, fitted: null });
   sidebarLayout.setRoom(4096);

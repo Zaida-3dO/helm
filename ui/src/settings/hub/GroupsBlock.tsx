@@ -140,7 +140,7 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
                   variant="secondary"
                   data-testid="hub-group-open"
                   onClick={() => {
-                    shell.select(chat.chatId);
+                    shell.chooseChat(chat.chatId);
                     shell.closeDialog(SETTINGS_DIALOG);
                   }}
                 >
