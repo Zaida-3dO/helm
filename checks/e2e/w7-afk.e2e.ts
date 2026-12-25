@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, FAKE_CLAUDE, launchApp, newChat, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
+import { api, AWAY_BY_HAND, dispose, FAKE_CLAUDE, launchApp, newChat, openSettings, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -29,13 +29,6 @@ async function until<T>(what: string, f: () => T | undefined | Promise<T | undef
     if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 250));
   }
-}
-
-async function openPane(title: string, testId: string): Promise<void> {
-  if ((await page().locator(tid(testId)).count()) > 0) return;
-  if ((await page().locator('[role="tab"]').count()) === 0) await page().keyboard.press("Control+Comma");
-  await page().getByRole("tab", { name: title, exact: true }).click();
-  await page().waitForSelector(tid(testId), { timeout: 20_000 });
 }
 
 /** The host's refusal of an op, as text (the invoke rejects with an object). */
@@ -73,7 +66,8 @@ describe("AFK spans, the digest and the usage governor", { timeout: 10 * 60_000 
       const first = await afk();
       assert.equal(first.settings.enabled, false, "off by default");
       assert.equal(first.open, null);
-      await openPane("AFK", "afk-pane");
+      await openSettings(page(), "afk");
+      await page().waitForSelector(tid("afk-pane"), { timeout: 20_000 });
       await page().locator(`${tid("afk-enabled-box")}`).check();
       await page().click(tid("afk-save"));
       await until("AFK enabled", async () => ((await afk()).settings.enabled ? true : undefined));
@@ -88,6 +82,7 @@ describe("AFK spans, the digest and the usage governor", { timeout: 10 * 60_000 
   test("A2: a chat that worked while away gets one While-you-were-out digest from Helm", async () => {
     try {
       await page().keyboard.press("Escape");
+      await api(page(), "afk_settings", { settings: AWAY_BY_HAND });
       const on = (await api(page(), "afk_set", { on: true })) as Json;
       assert.equal(on.open.source, "manual");
       const chat = await newChat(page(), work);
@@ -134,8 +129,8 @@ describe("AFK spans, the digest and the usage governor", { timeout: 10 * 60_000 
       })) as Json;
       assert.equal(v.usedPct, 56, "the higher of the 5-hour and weekly windows");
       assert.equal(v.band, "selective");
-      await page().keyboard.press("Control+Comma");
-      await openPane("Usage governor", "governor-pane");
+      await openSettings(page(), "governor");
+      await page().waitForSelector(tid("governor-pane"), { timeout: 20_000 });
       await page().waitForSelector(tid("governor-band", '[data-band="selective"]'), { timeout: 10_000 });
       // Off again, so nothing else in the run is governed.
       await api(page(), "governor_settings", { settings: { enabled: false } });

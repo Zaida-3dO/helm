@@ -30,12 +30,8 @@ pub enum PrefError {
 }
 
 pub const SIDEBAR_VISIBLE: PrefKey = PrefKey::classified("sidebarVisible");
-pub const INSPECTOR_VISIBLE: PrefKey = PrefKey::classified("inspectorVisible");
 pub const SIDEBAR_WIDTH: PrefKey = PrefKey::classified("sidebarWidth");
-pub const INSPECTOR_WIDTH: PrefKey = PrefKey::classified("inspectorWidth");
-pub const SIDEBAR_VIEW: PrefKey = PrefKey::classified("sidebarView");
 pub const TERMINAL_HEIGHT: PrefKey = PrefKey::classified("terminalHeight");
-pub const THEME: PrefKey = PrefKey::classified("theme");
 pub const COMPACT_SIDEBAR: PrefKey = PrefKey::classified("compactSidebar");
 /// Settings > General text sizes (`{interface, response, review}`) and zoom (50 to 200, steps of 10).
 pub const FONT_SIZES: PrefKey = PrefKey::classified("fontSizes");
@@ -78,10 +74,6 @@ pub const INTERFACE_THEME: PrefKey = PrefKey::classified("interfaceTheme");
 pub const SOUNDS: PrefKey = PrefKey::classified("sounds");
 /// Settings > Appearance motion level: "zen", "standard" or "brainrot", or `{version, mode, custom}`.
 pub const DOPAMINE: PrefKey = PrefKey::classified("dopamine");
-/// Per-effect animation overrides (an object); null follows the motion level.
-pub const ANIMATION_CONTROLS: PrefKey = PrefKey::classified("animationControls");
-/// Single theme effects switched on or off by id (see [`THEME_EFFECT_IDS`]).
-pub const THEME_EFFECTS: PrefKey = PrefKey::classified("themeEffects");
 /// Settings > Appearance: pause animations while the page scrolls (off when missing).
 pub const PAUSE_ANIMATIONS_ON_SCROLL: PrefKey = PrefKey::classified("pauseAnimationsOnScroll");
 /// Settings > Appearance > Colours: `{profileId | "default": {accentHue, tint, contrast}}`.
@@ -129,12 +121,8 @@ pub const LIBRARY_PREFETCH: PrefKey = PrefKey::classified("libraryPrefetch");
 /// as features land.
 pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     SIDEBAR_VISIBLE,
-    INSPECTOR_VISIBLE,
     SIDEBAR_WIDTH,
-    INSPECTOR_WIDTH,
-    SIDEBAR_VIEW,
     TERMINAL_HEIGHT,
-    THEME,
     COMPACT_SIDEBAR,
     FONT_SIZES,
     ZOOM_LEVEL,
@@ -169,8 +157,6 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     LIBRARY_ARRIVAL_CHAT,
     LIBRARY_PREFETCH,
     DOPAMINE,
-    ANIMATION_CONTROLS,
-    THEME_EFFECTS,
     PAUSE_ANIMATIONS_ON_SCROLL,
     CUSTOM_COLOURS,
     DESKTOP_PET,
@@ -255,19 +241,6 @@ pub fn set_profile_defaults(
     set(tx, PROFILE_DEFAULTS, &Value::Object(all))
 }
 
-/// The theme effects `themeEffects` can switch, by id.
-pub const THEME_EFFECT_IDS: &[&str] = &[
-    "trail",
-    "cursors",
-    "cursorGlow",
-    "edgeLights",
-    "particles",
-    "gloss",
-    "frames",
-    "typing",
-    "results",
-];
-
 /// The stored value, or `None` when the row is missing or its JSON does not parse.
 pub fn read(conn: &Connection, key: &str) -> Option<Value> {
     let raw: Option<String> = conn
@@ -327,14 +300,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
         _ => Err(PrefError::Invalid { key: k, why }),
     };
     match k {
-        "sidebarView" => match value.as_str() {
-            Some("projects" | "activity") => Ok(()),
-            _ => Err(PrefError::Invalid {
-                key: k,
-                why: "must be projects or activity",
-            }),
-        },
-        "sidebarVisible" | "inspectorVisible" | "compactSidebar" => {
+        "sidebarVisible" | "compactSidebar" => {
             if value.is_boolean() {
                 Ok(())
             } else {
@@ -416,7 +382,6 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }
         }
         "sidebarWidth" => int_in(200, 4096, "must be 200 to 4096"),
-        "inspectorWidth" => int_in(280, 4096, "must be 280 to 4096"),
         "terminalHeight" => int_in(80, 4096, "must be 80 to 4096"),
         "stallMinutes" => int_in(1, 1440, "must be 1 to 1440"),
         // Below the context a fresh chat starts with, a chat would roll over every other turn.
@@ -561,17 +526,6 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             }),
         },
         "dopamine" => validate_dopamine(value),
-        "themeEffects" => validate_theme_effects(value),
-        "animationControls" => {
-            if value.is_object() {
-                Ok(())
-            } else {
-                Err(PrefError::Invalid {
-                    key: k,
-                    why: "must be an object",
-                })
-            }
-        }
         "customColours" => validate_custom_colours(value),
         "profileDefaults" => validate_profile_defaults(value),
         "newChat" => match value.get("model").and_then(Value::as_str) {
@@ -614,22 +568,6 @@ fn validate_dopamine(value: &Value) -> Result<(), PrefError> {
         }
     }
     Ok(())
-}
-
-/// `themeEffects` maps known effect ids to true or false.
-fn validate_theme_effects(value: &Value) -> Result<(), PrefError> {
-    let fine = value.as_object().is_some_and(|m| {
-        m.iter()
-            .all(|(id, v)| THEME_EFFECT_IDS.contains(&id.as_str()) && v.is_boolean())
-    });
-    if fine {
-        Ok(())
-    } else {
-        Err(PrefError::Invalid {
-            key: "themeEffects",
-            why: "maps known effect ids to true or false",
-        })
-    }
 }
 
 /// `customColours`: at most 16 entries keyed by a profile id (or "default") of 1 to 64 bytes; each
@@ -1038,10 +976,8 @@ mod tests {
         assert!(matches!(r, Err(PrefError::UnknownPreference)));
         let r = db.write(|tx| set_generic(tx, "sidebarWidth", &json!(10)));
         assert!(matches!(r, Err(PrefError::Invalid { .. })));
-        let r = db.write(|tx| set_generic(tx, "sidebarView", &json!("tree")));
-        assert!(matches!(r, Err(PrefError::Invalid { .. })));
         assert!(db
-            .write(|tx| set_generic(tx, "sidebarView", &json!("activity")))
+            .write(|tx| set_generic(tx, "sidebarWidth", &json!(300)))
             .is_ok());
     }
 
@@ -1096,13 +1032,6 @@ mod tests {
                 json!({"mode": "loud"}),
             ),
             ("dopamine", json!({}), json!(5)),
-            (
-                "themeEffects",
-                json!({"trail": true, "gloss": false}),
-                json!({"sparkle": true}),
-            ),
-            ("themeEffects", json!({}), json!({"trail": "yes"})),
-            ("animationControls", json!({"typing": "off"}), json!([1])),
             ("pauseAnimationsOnScroll", json!(true), json!("yes")),
             (
                 "customColours",

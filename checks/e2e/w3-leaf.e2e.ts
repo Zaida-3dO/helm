@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { dispose, launchApp, newChat, scratchDir, send, shot, tid, typeMessage, unfoldAll, waitRowText, waitStatus, type App } from "./harness.ts";
+import { dispose, launchApp, newChat, openSettings, scratchDir, send, shot, tid, typeMessage, unfoldAll, waitRowText, waitStatus, type App } from "./harness.ts";
 
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
 const profile = scratchDir("helm-e2e-profile-");
@@ -30,10 +30,7 @@ describe("top-bar buttons, chips and search", { timeout: 10 * 60_000 }, () => {
       assert.equal(await page().locator(tid("action-overflow")).count(), 0, "and no overflow trigger");
 
       // A button made in Settings still lands in the bar: add one and read it back.
-      await page().keyboard.press("Control+Comma");
-      await page().waitForSelector(tid("settings"), { timeout: 10_000 });
-      await page().click('.settings-group-tab[data-group="Chat & agents"]');
-      await page().click('.settings-tab[data-tab="actions"]');
+      await openSettings(page(), "actions");
       await page().waitForSelector(tid("action-add"), { timeout: 10_000 });
       await page().click(tid("action-add"));
       const btnId = (await page().locator(tid("action-edit")).last().getAttribute("data-action"))!;

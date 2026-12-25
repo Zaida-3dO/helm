@@ -26,7 +26,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, countRowsWith, dispose, FAKE_CLAUDE, launchApp, newChat, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
+import { api, countRowsWith, dispose, FAKE_CLAUDE, launchApp, newChat, openSettings, scratchDir, shot, tid, typeMessage, waitText, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -142,10 +142,8 @@ describe("The question gate: decided, escalated and timed-out cards", { timeout:
       await until("attention cleared", async () => !(await needsYou(chat)), 20_000);
 
       // Settings → Chat & agents → Gatekeeper → History lists the decided one and the escalated one.
-      await page().keyboard.press("Control+Comma");
       settingsOpen = true;
-      await page().click('.settings-group-tab[data-group="Chat & agents"]');
-      await page().getByRole("tab", { name: "Gatekeeper", exact: true }).click();
+      await openSettings(page(), "gatekeeper");
       await page().waitForSelector(tid("settings-gatekeeper"), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", '[data-verdict="decided"]'), { timeout: 20_000 });
       await page().waitForSelector(tid("gate-history-row", `[data-ask-id="${asked.id}"][data-verdict="escalated"]`), { timeout: 20_000 });
