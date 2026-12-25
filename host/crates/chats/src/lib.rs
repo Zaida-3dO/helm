@@ -67,6 +67,7 @@ pub mod buildqueue;
 pub mod catalogue;
 pub mod checkpoint;
 pub mod childnote;
+pub mod claimed;
 pub mod clock;
 pub mod delete;
 pub mod edit;
