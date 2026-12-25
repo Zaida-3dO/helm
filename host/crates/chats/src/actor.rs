@@ -1520,7 +1520,10 @@ impl Actor {
                 Timer::StartReady => Some(self.sh.cfg.limits.start_ready),
                 _ => None,
             };
-            if let Some(left) = starting.and_then(crate::model_refusal::left_after_update) {
+            let left = starting.and_then(|limit| {
+                crate::model_refusal::left_after_update(self.sh.spawner.last_held(), limit)
+            });
+            if let Some(left) = left {
                 self.add_timer(left, t);
                 continue;
             }

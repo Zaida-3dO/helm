@@ -16,6 +16,9 @@ fn loading_text(h: &H) -> Option<String> {
 #[tokio::test(start_paused = true)]
 async fn a_local_chat_is_prepared_launched_and_costs_nothing() {
     let mut h = harness();
+    // Chats of the earlier cases are left in mid-turn: they hold nobody up.
+    h.db.write(|tx| helm_core::prefs::set_generic(tx, "localChatCap", &json!(0)))
+        .unwrap();
     let (open, gate) = std::sync::mpsc::channel();
     let local = Arc::new(FakeLocal {
         turns: Mutex::new(Vec::new()),

@@ -288,6 +288,12 @@ pub trait Spawner: Send + Sync {
     /// The app is quitting: end any gatekeeper helper still running, so none outlives it.
     fn close_helpers(&self) {}
 
+    /// When an update of Claude Code last held up this spawner's starts: now while one runs, else
+    /// the moment the last one let go. A limit on how long a start may take counts from there.
+    fn last_held(&self) -> Option<std::time::Instant> {
+        None
+    }
+
     /// The only host tools a chat may call, when its worker's launch kept it to a list
     /// ([`RestrictedChats`]); `None` leaves it unrestricted. A spawner that runs no launch
     /// contributors restricts nobody.
@@ -478,6 +484,10 @@ impl ProcessSpawner {
 }
 
 impl Spawner for ProcessSpawner {
+    fn last_held(&self) -> Option<std::time::Instant> {
+        helm_workers::claude_gate::gate().last_held()
+    }
+
     fn spawn(&self, req: &SpawnRequest) -> Result<Spawned, String> {
         let main = self.staged_main()?;
         let mut env = helm_workers::env::worker_environment(&req.chat_id, &self.data_root);

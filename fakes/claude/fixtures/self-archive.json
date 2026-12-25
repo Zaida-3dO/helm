@@ -1,5 +1,5 @@
 {
-  "description": "Two turns in which the chat archives itself and the worker ends the turn. The first settles the way Claude Code settles an interrupted turn, with the archive call still open; the second fails on its own just as it is being ended.",
+  "description": "Three turns in which the chat archives itself. The worker ends the first, which settles the way Claude Code settles an interrupted turn, with the archive call still open; the second fails on its own just as it is being ended; in the third the chat reads a message before its step is over, so the turn goes on.",
   "steps": [
     { "await": { "type": "user" }, "as": "p1" },
     { "init": {} },
@@ -12,6 +12,17 @@
     { "tool": { "id": "tu_2", "name": "mcp__helm__app_set_chat_archived", "input": { "chatId": "c1" } } },
     { "mcp": { "hook": { "toolUseId": "tu_2" }, "message": { "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "app_set_chat_archived", "arguments": { "chatId": "c1" } } } }, "as": "a2" },
     { "await": { "type": "control_request", "request": { "subtype": "interrupt" } }, "timeoutMs": 20000 },
-    { "result": "API Error: 500", "isError": true, "subtype": "success" }
+    { "result": "API Error: 500", "isError": true, "subtype": "success" },
+    { "await": { "type": "user" }, "as": "p3" },
+    { "tool": { "id": "tu_3", "name": "Bash", "input": { "command": "ls" } } },
+    { "tool": { "id": "tu_4", "name": "mcp__helm__app_set_chat_archived", "input": { "chatId": "c1" } } },
+    { "mcp": { "hook": { "toolUseId": "tu_4" }, "message": { "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "app_set_chat_archived", "arguments": { "chatId": "c1" } } } }, "as": "a3" },
+    { "toolResult": { "id": "tu_4", "text": "{}" } },
+    { "await": { "type": "user" }, "as": "s", "timeoutMs": 15000 },
+    { "toolResult": { "id": "tu_3", "text": "a.txt" } },
+    { "read": true },
+    { "sleep": 400 },
+    { "text": "Noted: {{s.message.content.0.text}}" },
+    { "result": "done" }
   ]
 }

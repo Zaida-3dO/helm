@@ -17,7 +17,6 @@ use helm_hosttools::{JsonKey, SettingsExtension, StagedPart};
 use helm_ipc::Services;
 use helm_platform::Platform;
 use helm_standup::BoardLink;
-use helm_worktrees::offlist;
 use rusqlite::Transaction;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -61,15 +60,15 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
             .into_owned()
     };
 
-    let off_db = db.clone();
-    let off_file = profile.dir.join(offlist::FILE_NAME);
+    let list = crate::repo_undo::settings_extension(db.clone(), profile.dir.clone());
+    let (files_db, files_dir) = (db.clone(), profile.dir.clone());
     let worktrees = JsonKey::new(
         WORKTREES_KEY,
         "repositories",
         json!({
             "type": "object",
             "merge": true,
-            "about": "Settings > Projects > Worktrees: root is the folder agents' worktrees go in (an empty string restores the default), repos is {repoId: true or false}, whether agents may make worktrees in that repository (read the ids from the repositories key). guardPushes is {repoId: true or false}: on, git refuses a push an agent makes to the repository's default branch or its protected bases, from any of its clones and worktrees; the user's own pushes pass. Send only what changes.",
+            "about": "Settings > Projects > Worktrees: root is the folder agents' worktrees go in (an empty string restores the default), repos is {repoId: true or false}, whether agents may make worktrees in that repository (read the ids from the repositories key). guardPushes is {repoId: true or false}: on, git refuses a push an agent makes to the repository's default branch or its protected bases, from any of its clones and worktrees; the user's own pushes pass. Leave it off for a repository that uses Git LFS, which needs the same git hook. Send only what changes.",
             "default": {"root": default_root(), "repos": {}, "guardPushes": {}},
         }),
         move || json!({"root": default_root(), "repos": {}, "guardPushes": {}}),
@@ -105,13 +104,7 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
         },
     )
     .staged(NONE)
-    .after_commit(move || {
-        crate::repo_ops::refresh_push_guards(&off_db);
-        let lines = off_db.snapshot(repos::off_lines).unwrap_or_default();
-        if let Err(e) = offlist::write(&off_file, &lines) {
-            log::warn!("the worktree off list was not written: {e}");
-        }
-    })
+    .after_commit(move || crate::repo_ops::refresh_files(&files_db, &files_dir))
     .extension();
 
     let (read_db, link_db, link) = (db.clone(), db.clone(), services.get::<BoardLink>());
@@ -149,5 +142,5 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
         }
     })
     .extension();
-    vec![worktrees, board]
+    vec![worktrees, board, list]
 }

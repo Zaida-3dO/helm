@@ -117,9 +117,7 @@ async fn a_start_that_waits_for_an_update_keeps_its_whole_time() {
             },
             ..limits()
         });
-        let hold = helm_workers::claude_gate::gate()
-            .try_update()
-            .expect("nothing here starts Claude Code");
+        let hold = h.spawner.gate.try_update().unwrap();
         let chat = h.create().await;
         h.send(&chat, "start", "default").await;
         let _w = h.worker().await;
