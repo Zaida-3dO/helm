@@ -11,7 +11,8 @@
 use rusqlite::{params, OptionalExtension, Transaction};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 pub const PER_HOUR: usize = 6;
 const WINDOW: Duration = Duration::from_secs(3600);

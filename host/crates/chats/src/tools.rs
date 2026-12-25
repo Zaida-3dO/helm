@@ -17,7 +17,8 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Message body bounds for `app_send_message` and `app_create_chat` (bytes).
 pub const MAX_MESSAGE_BYTES: usize = 16_384;
@@ -2809,7 +2810,7 @@ mod tests {
     /// `app_roll_over` schedules the caller's own roll over for the turn's end and the turn's
     /// last reply becomes the hand-off: the successor starts from it and the old chat archives.
     /// A side chat and an archived chat are refused.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_roll_over_hands_off_at_the_turn_end_and_refuses_side_and_archived_chats() {
         let mut h = harness();
         crate::runtime_tests::attach_ops_host(&h);
@@ -2877,7 +2878,7 @@ mod tests {
     /// A report that names an archived chat reaches the chat that rolled over in its place
     /// (following the successor at most twice); with no successor, or a chain deeper than
     /// that, the send is refused as before.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_send_message_follows_a_rolled_over_chats_successor() {
         let h = harness();
         let tools = tools(&h);
@@ -3035,7 +3036,7 @@ mod tests {
     /// session that runs the chat now, the neighbours, and — for an archived session — where
     /// to follow. The list names each stack once, at that newest session, unless asked for
     /// every session.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn chat_answers_carry_the_stack_of_a_rolled_over_chat() {
         let h = harness();
         let t = tools(&h);
@@ -3126,7 +3127,7 @@ mod tests {
     /// `app_this_chat` carries the reason words for the chat's tool servers that are not
     /// connected, so an agent missing a tool can tell the person why instead of going silent.
     /// When nothing is broken it says nothing about tool servers at all.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn app_this_chat_names_the_tool_servers_that_are_not_connected() {
         #[derive(Clone, Default)]
         struct Problems(Vec<helm_hosttools::McpChatProblem>);
@@ -3219,7 +3220,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn send_message_frames_gates_and_never_counts_as_typed() {
         let mut h = harness();
         let t = tools(&h);
@@ -3323,7 +3324,7 @@ mod tests {
         assert_eq!(origins, ["other_chat/update"]);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn list_and_read_exclude_the_caller_and_frame_data() {
         let h = harness();
         let t = tools(&h);
@@ -3703,7 +3704,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn chats_on_another_device_are_listed_read_and_messaged() {
         let remote = Arc::new(FakeRemote::default());
         let h = crate::runtime_tests::harness_with_services(crate::runtime_tests::limits(), {
@@ -3995,7 +3996,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn create_chat_can_start_a_chat_on_a_paired_pc() {
         let far = Arc::new(RemoteMaker::default());
         let boards = Arc::new(FakeBoards::default());
@@ -4314,7 +4315,7 @@ mod tests {
     /// While a GPU hold is on, no other chat wakes a local model: a message to a chat on one is
     /// saved and waits (the answer says why and the new chat's first message waits too), a chat
     /// on Claude sends through, and when the hold lifts the waiting messages go over.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_gpu_hold_parks_local_model_chats_until_it_lifts() {
         let (h, fake) = gated();
         let held = Arc::new(HeldCard(Mutex::new(Some(crate::local::GpuHold {
@@ -4418,7 +4419,7 @@ mod tests {
         assert_eq!(saved(&fresh), "0", "and so did the new chat's");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn create_chat_puts_the_chat_on_a_board_nested_under_its_caller() {
         let (h, fake) = gated();
         let t = tools(&h);
@@ -4722,7 +4723,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn update_chat_regroups_and_nests_in_one_step_and_mutes_any_chat() {
         let (h, fake) = gated();
         let stub = Arc::new(Organize {
@@ -4916,7 +4917,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn flag_attention_lists_one_question_and_ends_when_the_user_answers() {
         let h = harness();
         let t = tools(&h);
