@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ConsentRequest } from '../api/consent.ts';
-import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, splitRecommended, type Ask } from './model.ts';
+import { defaultIndex, expiredRequest, expiresIn, moveIndex, openAsk, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended, type Ask } from './model.ts';
 
 test('1-9 pick an option that exists; other keys pick nothing', () => {
   assert.equal(pickIndex('1', 3), 0);
@@ -95,4 +95,6 @@ test("one option is recommended: Helm's pick where it sends one, else the agent'
   ] as const) {
     assert.equal(recommendedIndex(options, pick), want, `${options.join()} ${pick}`);
   }
+  assert.ok(sameChoice('Add it (Recommended)', 'Add it') && sameChoice(' JSON ', 'JSON (Recommended)'));
+  assert.ok(!sameChoice('Merge and release (Recommended)', 'Merge'));
 });

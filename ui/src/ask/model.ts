@@ -106,13 +106,17 @@ export function splitRecommended(option: string): { label: string; recommended: 
   return { label: label || option, recommended: label !== option.trim() };
 }
 
+/** Whether two spellings are the same choice, with or without the Recommended tag. */
+export function sameChoice(a: string, b: string): boolean {
+  return splitRecommended(a.trim()).label === splitRecommended(b.trim()).label;
+}
+
 /**
  * The one option marked Recommended. Helm sends a pick of its own only where the agent marked
  * none, or where it is very sure of a different one, so its pick stands whenever it names an option.
  */
 export function recommendedIndex(options: readonly string[], helmPick?: string): number | null {
-  const pick = helmPick?.trim() ? splitRecommended(helmPick.trim()).label : '';
-  const picked = pick ? options.findIndex((o) => splitRecommended(o).label === pick) : -1;
+  const picked = helmPick?.trim() ? options.findIndex((o) => sameChoice(o, helmPick)) : -1;
   const at = picked >= 0 ? picked : options.findIndex((o) => splitRecommended(o).recommended);
   return at >= 0 ? at : null;
 }

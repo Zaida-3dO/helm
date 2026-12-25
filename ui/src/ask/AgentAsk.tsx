@@ -12,7 +12,7 @@ import { Markdown } from '../transcript/Markdown.tsx';
 import { Button } from '../ui/index.ts';
 import { AskFrame, AskOption, AskOther } from './AskFrame.tsx';
 import { inertLines } from './inert.ts';
-import { agentKind, defaultIndex, KEY_GUARD_MS, moveIndex, optionAnswer, pickIndex, recommendedIndex, splitRecommended } from './model.ts';
+import { agentKind, defaultIndex, KEY_GUARD_MS, moveIndex, optionAnswer, pickIndex, recommendedIndex, sameChoice, splitRecommended } from './model.ts';
 import type { AskBodyProps } from './Asks.tsx';
 import { useSettle } from './useSettle.ts';
 
@@ -70,7 +70,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
   const other = typed ?? (i.prefill && !options.includes(i.prefill) ? i.prefill : '');
   const brief = i.gate?.state === 'escalated' ? i.gate.brief : undefined;
   const recommended = kind === 'question' ? recommendedIndex(options, brief?.recommendation) : null;
-  const helmPick = brief && recommended !== null && options[recommended]!.trim() === brief.recommendation.trim();
+  const helmPick = brief && recommended !== null && sameChoice(options[recommended]!, brief.recommendation);
   const problem = brief?.problem.trim();
   const message = problem && problem !== i.title?.trim() ? problem : i.message;
   const focusAt = byUser ? defaultIndex(kind, options, recommended) : null;
@@ -163,7 +163,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
       {kind === 'question' && options.length > 0 && (
         <div className="ask-options" role="group" aria-label="Choices">
           {options.map((o, n) => {
-            const about = brief?.options.find((b) => b.label.trim() === o.trim());
+            const about = brief?.options.find((b) => sameChoice(b.label, o));
             const yours = !brief && i.prefill === o;
             return (
               <AskOption
