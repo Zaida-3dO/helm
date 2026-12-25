@@ -34,6 +34,10 @@ createdByChat?: string,
  */
 models?: Array<ModelChoice>, 
 /**
+ * The chats a new-chat destination opens start muted: they notify nobody.
+ */
+muted?: boolean, 
+/**
  * The program of a [`ScheduleKind::Script`] schedule. Without one it waits: a program a chat
  * asked for is here only once the user approved it.
  */

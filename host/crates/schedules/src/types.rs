@@ -125,6 +125,10 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ModelChoice>>", optional)]
     pub models: Vec<ModelChoice>,
+    /// The chats a new-chat destination opens start muted: they notify nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub muted: bool,
     /// The program of a [`ScheduleKind::Script`] schedule. Without one it waits: a program a chat
     /// asked for is here only once the user approved it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

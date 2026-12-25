@@ -59,6 +59,7 @@ fn new(request: &str, chat: &str, timing: Timing) -> NewSchedule {
             project_id: None,
             created_by_chat: None,
             models: vec![],
+            muted: false,
             script: None,
             template: None,
             end_at: None,
@@ -2289,14 +2290,21 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
         );
         n.definition.timing = timing.clone();
         n.definition.created_by_chat = maker.cloned();
+        n.definition.muted = maker.is_some();
         n.definition.models = list();
         let id = program_schedule(&db, n);
         let send = Scripted::new(check::Outcome::NotMet);
         scheduler::tick(&svc, &send, T0 + HR);
         let new = send.send.0.lock().unwrap()[0].0.clone();
-        let after = db
-            .snapshot(|tx| helm_chats::starter::who(tx, &new, None))
+        let (after, muted) = db
+            .snapshot(|tx| {
+                Ok::<_, rusqlite::Error>((
+                    helm_chats::starter::who(tx, &new, None)?,
+                    helm_chats::mute::is_muted(tx, &new)?,
+                ))
+            })
             .unwrap();
+        assert_eq!(muted, maker.is_some(), "muted when the schedule says so");
         assert_eq!(
             (*asked.lock().unwrap(), after),
             (Some(want), want),

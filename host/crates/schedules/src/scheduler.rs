@@ -282,6 +282,7 @@ fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<
                 Some(&effort),
                 now,
             )?;
+            helm_chats::mute::set_muted(tx, &id, claim.muted, now)?;
             if claim.once {
                 match &claim.created_by {
                     Some((_, maker)) => starter::inherit(tx, maker, &id)?,

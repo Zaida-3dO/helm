@@ -56,6 +56,7 @@ export interface SavePatch {
   projectId: string;
   /** The models new chats open on, first choice first; empty for any other destination. */
   models: ModelChoice[];
+  muted: boolean;
   /** The program a `script` schedule runs; null for the other kinds. */
   script: string | null;
   timing: Timing;
@@ -89,6 +90,7 @@ export function ScheduleEditor({
   const [draft, setDraft] = useState<Draft>(() => (start.timing ? timingToDraft(start.timing, now) : defaultDraft(now)));
   const [end, setEnd] = useState<EndDraft>(() => endToDraft(start.schedule?.definition ?? null));
   const [models, setModels] = useState<ModelChoice[]>(start.schedule?.definition.models ?? []);
+  const [muted, setMuted] = useState(start.schedule?.definition.muted ?? false);
   const [script, setScript] = useState(start.schedule?.definition.script ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -134,6 +136,7 @@ export function ScheduleEditor({
         chatId: newChat ? '' : (chatId ?? ''),
         projectId: newChat ? (projectId ?? '') : '',
         models: newChat ? models : [],
+        muted: newChat && muted,
         script: program ? script.trim() : null,
         timing: t.value,
         timingChanged: !start.schedule || !sameTiming(t.value, start.schedule.definition.timing),
@@ -239,6 +242,7 @@ export function ScheduleEditor({
           </div>
         )}
         {newChat && <ModelList value={models} onChange={setModels} />}
+        {newChat && <Checkbox label="Mute its chats" checked={muted} onChange={setMuted} data-testid="schedule-muted" />}
         <label className="sched-field">
           <span>{reminder ? 'Note' : program ? 'Message (optional)' : 'Message'}</span>
           <TextArea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} data-testid="schedule-message" />

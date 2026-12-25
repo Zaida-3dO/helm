@@ -19,6 +19,8 @@ export interface CreateArgs {
   projectId?: string;
   /** The models a new-chat destination opens on, first choice first. */
   models?: ModelChoice[];
+  /** Its new chats start muted. */
+  muted?: boolean;
   /** The program of a `script` schedule. */
   script?: string;
   template?: string;
@@ -41,6 +43,8 @@ export interface UpdateArgs {
   projectId?: string;
   /** The whole list; an empty one goes back to the models listed for schedules in Settings. */
   models?: ModelChoice[];
+  /** Its new chats start muted. */
+  muted?: boolean;
   paused?: boolean;
   /** For each: a value sets it, null removes it, absent leaves it. */
   endAt?: number | null;

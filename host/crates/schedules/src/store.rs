@@ -345,6 +345,7 @@ fn settle_destination(tx: &Transaction<'_>, def: &mut Definition) -> Result<(), 
     }
     if def.kind == ScheduleKind::Reminder || def.destination == Destination::Chat {
         def.models.clear();
+        def.muted = false;
     }
     match (def.kind, def.destination) {
         (ScheduleKind::Script, Destination::Chat) if def.chat_id.is_empty() && !sends(def) => {
@@ -539,6 +540,7 @@ pub struct Update {
     pub paused: Option<bool>,
     /// The whole list; an empty one goes back to the models listed for schedules in Settings.
     pub models: Option<Vec<ModelChoice>>,
+    pub muted: Option<bool>,
     /// `Some(None)` takes the program away, and the schedule then waits for one.
     pub script: Option<Option<String>>,
     /// For each end field: `None` leaves it, `Some(None)` clears it, `Some(Some(v))` sets it.
@@ -603,6 +605,14 @@ pub fn update(
     if let Some(m) = u.models {
         refuse_models(&r.def, &m)?;
         r.def.models = m;
+    }
+    if let Some(muted) = u.muted {
+        if muted && r.def.destination == Destination::Chat {
+            return Err(bad(
+                "Only a schedule that starts a new chat each time can mute them: mute an existing chat itself.",
+            ));
+        }
+        r.def.muted = muted;
     }
     if let Some(s) = u.script {
         r.def.script = s.filter(|_| r.def.kind == ScheduleKind::Script);
@@ -767,6 +777,8 @@ pub struct Claim {
     pub project_id: Option<String>,
     /// The models a new chat may open on, first choice first.
     pub models: Vec<ModelChoice>,
+    /// A new chat starts muted.
+    pub muted: bool,
     /// The program to run first and the folder to run it in; its answer decides whether the
     /// message is sent.
     pub script: Option<(String, Option<String>)>,
@@ -837,6 +849,7 @@ fn claim_of(tx: &Transaction<'_>, r: &Row, slot: i64, submission_id: String) -> 
         chat_id: r.def.chat_id.clone(),
         project_id: r.def.project_id.clone(),
         models: r.def.models.clone(),
+        muted: r.def.muted,
         script: r.def.script.clone().map(|command| {
             let folder = check_folder(tx, &r.def.chat_id, r.def.project_id.as_deref());
             (command, folder)

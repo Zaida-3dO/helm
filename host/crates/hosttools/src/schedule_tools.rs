@@ -247,6 +247,7 @@ fn summary(s: &Value) -> Value {
     }
     for (k, from) in [
         ("models", &d["models"]),
+        ("muted", &d["muted"]),
         ("script", &d["script"]),
         ("endAt", &d["endAt"]),
         ("maxRuns", &d["maxRuns"]),
@@ -354,6 +355,9 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(m) = models(&a)? {
         args["models"] = m;
     }
+    if let Some(m) = a.get("muted").filter(|v| v.is_boolean()) {
+        args["muted"] = m.clone();
+    }
     // A prompt that lands somewhere other than this chat says which chat made it.
     if kind != "reminder" && (new_chat || chat != ctx.caller_chat_id) {
         args["createdByChat"] = json!(ctx.caller_chat_id);
@@ -403,6 +407,9 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(m) = models(&a)? {
         args.insert("models".into(), m);
     }
+    if let Some(m) = a.get("muted").filter(|v| v.is_boolean()) {
+        args.insert("muted".into(), m.clone());
+    }
     let programs = wanted_programs(&a)?;
     if args.len() == 2 {
         // Only a program: nothing to save here, the answer is the call that asks for it.
@@ -412,7 +419,7 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
             );
         }
         return Err(refuse(
-            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, models, script, paused, endAt, maxRuns, endWords or endScript.",
+            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, models, muted, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
@@ -474,6 +481,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "chatId": {"type": "string", "description": "The chat to send into; defaults to this chat. For a reminder, the chat to open from the note."},
                     "projectId": {"type": "string", "description": "The folder project a newChat destination starts its chats in."},
                     "models": models_schema("The models a newChat destination opens on, first choice first (at most 4): each run takes the first that can run then. Default: the user's list for schedules."),
+                    "muted": {"type": "boolean", "description": "newChat only: its chats start muted, so they notify nobody."},
                     "endAt": {"type": ["string", "integer"], "description": "When the schedule finishes by itself: an ISO 8601 time with an offset, or Unix milliseconds. A run due after it does not happen."},
                     "maxRuns": {"type": "integer", "minimum": 1, "description": "Finish after this many runs have started."},
                     "endWords": {"type": "string", "description": "A condition in plain words. Each run's chat is told to judge it at the end of its turn and to call the end action when it is met. Not for reminders."},
@@ -503,6 +511,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "kind": {"type": "string", "enum": ["prompt", "reminder", "script"]},
                     "script": {"type": ["string", "null"], "description": "The program of a script schedule. A new one is staged for the user to approve (the answer names the call); null removes it, and the schedule waits for one."},
                     "models": models_schema("The models a newChat destination opens on, first choice first; [] goes back to the user's list for schedules."),
+                    "muted": {"type": "boolean", "description": "newChat only: its chats start muted, so they notify nobody."},
                     "destination": {"type": "string", "enum": ["chat", "newChat"]},
                     "chatId": {"type": "string"},
                     "projectId": {"type": "string"},
@@ -770,7 +779,7 @@ mod tests {
                 "title": "T", "timing": {"kind": "monthly", "hour": 9, "minute": 0, "days": [1]},
                 "kind": "script", "script": " python new_mail.py ", "endScript": "node check.js",
                 "destination": "newChat", "projectId": "p",
-                "models": ["opus", {"model": "local/box/small", "effort": "low"}]
+                "models": ["opus", {"model": "local/box/small", "effort": "low"}], "muted": true
             }),
         )
         .await
@@ -781,6 +790,7 @@ mod tests {
             (a["kind"].as_str(), a["message"].as_str()),
             (Some("script"), Some(""))
         );
+        assert_eq!(a["muted"], json!(true));
         assert_eq!(
             a["models"],
             json!([{"model": "opus"}, {"model": "local/box/small", "effort": "low"}])

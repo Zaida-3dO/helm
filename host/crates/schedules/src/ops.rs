@@ -13,7 +13,7 @@
 //! `schedule_create` and `schedule_update` also take the ways a schedule ends by itself: `endAt`,
 //! `maxRuns`, `endScript` (a check program) and `endWords` (a condition in words); on update, null clears one.
 //! Both also take `models` (`[{model, effort?}]`, the models a new-chat schedule opens on; an empty
-//! list on update clears it) and `script` (the program of a `script` schedule; null clears it).
+//! list on update clears it), `muted` (its new chats start muted) and `script` (the program of a `script` schedule; null clears it).
 //!
 //! | `reminder_list` | blocking | `{}` to [`ReminderList`] (reminders that came due and are not dismissed) |
 //! | `reminder_dismiss` | maintenance | `{reminderId?}` (all of them when absent) to `{dismissed}` |
@@ -60,6 +60,8 @@ struct CreateArgs {
     created_by_chat: Option<String>,
     #[serde(default)]
     models: Vec<ModelChoice>,
+    #[serde(default)]
+    muted: bool,
     #[serde(default)]
     script: Option<String>,
     #[serde(default)]
@@ -108,6 +110,8 @@ struct UpdateArgs {
     paused: Option<bool>,
     #[serde(default)]
     models: Option<Vec<ModelChoice>>,
+    #[serde(default)]
+    muted: Option<bool>,
     #[serde(default, deserialize_with = "set_or_clear")]
     script: Option<Option<String>>,
     #[serde(default, deserialize_with = "set_or_clear")]
@@ -227,6 +231,7 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                     project_id: a.project_id,
                     created_by_chat: a.created_by_chat,
                     models: a.models,
+                    muted: a.muted,
                     script: a.script,
                     template: a.template,
                     end_at: a.end_at,
@@ -264,6 +269,7 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 created_by_chat: a.created_by_chat,
                 paused: a.paused,
                 models: a.models,
+                muted: a.muted,
                 script: a.script,
                 end_at: a.end_at,
                 max_runs: a.max_runs,
