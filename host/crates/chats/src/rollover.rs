@@ -1813,7 +1813,7 @@ pub fn chain_successor(
 mod tests {
     use super::*;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_roll_over_cascades_to_a_working_child_and_hands_both_over() {
         use crate::runtime_tests::{ack, echo, harness, reply};
         use crate::seams::{StopJudge, StopOffer, TurnEnd};
@@ -1988,7 +1988,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_straggler_child_never_stops_the_roll_over_past_the_wait_cap() {
         use crate::runtime_tests::{ack, attach_ops_host, harness, reply};
         let mut h = harness();
@@ -2134,7 +2134,7 @@ mod tests {
 
     /// The user writes while the hand-off is being written: the successor gets the hand-off, not
     /// the answer to that message, and the message itself.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_message_sent_during_the_hand_off_reaches_the_successor() {
         use crate::runtime_tests::{ack, echo, harness, reply};
         let mut h = harness();
@@ -2191,7 +2191,7 @@ mod tests {
 
     /// Archiving the chat cancels its roll over at each point where nothing has moved yet, and
     /// changes nothing once the successor has its first message.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn archiving_a_chat_cancels_its_roll_over_until_the_successor_has_started() {
         use crate::runtime_tests::{ack, attach_ops_host, echo, harness, reply};
         let mut h = harness();
@@ -2324,7 +2324,7 @@ mod tests {
         assert!(h.events("chat_roll_over_failed").is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_hand_off_request_taken_back_leaves_the_users_park_in_place() {
         use crate::submit::{host_send, HostSend};
         let h = crate::runtime_tests::harness();
@@ -2678,7 +2678,7 @@ mod tests {
         assert!(db.snapshot(|tx| stack_of(tx, "nope")).unwrap().is_none());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn chaining_an_automation_chat_links_both_rows_archives_the_old_and_merges_stacks() {
         let mut h = crate::runtime_tests::harness();
         // Shared clones, so the helpers below never keep `h` borrowed while it runs live actors.
