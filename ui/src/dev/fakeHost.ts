@@ -886,6 +886,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
   const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
+  const leaving = new Set<string>();
   const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; pushGuard?: boolean; locations: { id: string; path: string }[] }[] = [
     { repoId: 'github.com/me/demo', remoteUrl: 'https://github.com/me/demo', worktreesAllowed: true, locations: [{ id: 'l1', path: 'C:/Users/me/Documents/Coding/demo' }] },
   ];
@@ -1377,6 +1378,11 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     attention_get: () => attention(),
     chat_archive: (a) => {
       const c = find(a.chatId);
+      // Helpers still at work: asked for once it waits for them, asked for again it goes now.
+      if (c.thread.subagentsRunning > 0 && !leaving.has(c.chat.id)) {
+        leaving.add(c.chat.id);
+        return c.chat;
+      }
       // A working chat is archived at once; the host stops its turn behind the scenes.
       c.chat = { ...c.chat, archived: true, ...(['starting', 'running', 'stopping'].includes(c.chat.status) ? { status: 'stopped' as const } : {}) };
       emitChat(c);

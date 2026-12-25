@@ -554,7 +554,7 @@ test('archiving a chat or a project shows an Undo toast whose button undoes it',
   const act = new SidebarActions({
     undo: new UndoStack(),
     onError: (m: string) => log.push(`error ${m}`),
-    ops: { stop: async (id: string) => void log.push(`stop ${id}`), archive: async (id: string) => void log.push(`archive ${id}`), restore: async (id: string) => void log.push(`restore ${id}`) },
+    ops: { stop: async (id: string) => void log.push(`stop ${id}`), archive: async (id: string) => { log.push(`archive ${id}`); return { archived: id !== 'busy' }; }, restore: async (id: string) => void log.push(`restore ${id}`) },
     pops: { archive: async (id: string) => void log.push(`archive-project ${id}`), restore: async (id: string) => void log.push(`restore-project ${id}`) },
     data: { refetch: async () => undefined, loadProjects: async () => undefined, invalidatePaging: () => undefined },
   } as unknown as ActionDeps);
@@ -572,6 +572,11 @@ test('archiving a chat or a project shows an Undo toast whose button undoes it',
   assert.deepEqual(log.slice(3), ['restore c2']);
   await act.archiveProject(project('p1', { name: 'Atlas' }));
   assert.equal(toast.current()?.text, 'Archived “Atlas”');
+  toast.dismiss(toast.current()!.id);
+  // A chat whose helpers still work is archived later: the toast says when, and there is nothing to undo.
+  await act.archive({ chatId: 'busy', title: 'Build' } as SidebarRow);
+  assert.equal(toast.current()?.kind, 'info');
+  assert.match(toast.current()!.text, /helpers to finish, then archiving “Build”/);
   toast.dismiss(toast.current()!.id);
 });
 

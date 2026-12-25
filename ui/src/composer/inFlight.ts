@@ -154,14 +154,16 @@ export function inFlightView(pending: Submission[], ctx: InFlightContext): InFli
   return orderInFlight(pending).filter((s) => !shown.has(s.id)).map((s) => {
     const state = itemState(s);
     const actions: InFlightAction[] = [];
-    // Withdraw only while Claude holds it unread; Recover only once it is known unsent.
-    if (state === 'pending' && s.state === 'accepted' && ctx.capabilities.withdraw) actions.push('withdraw');
+    // Saved but never handed over, on a chat with no turn coming.
+    const kept = s.state === 'saved' && !!ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS;
+    // Withdraw while Claude holds it unread, or while Helm keeps it for a chat that is not running
+    // (its last try failed, say); Recover only once it is known unsent.
+    if (state === 'pending' && ((s.state === 'accepted' && ctx.capabilities.withdraw) || kept)) actions.push('withdraw');
     if (state === 'uncertain' || state === 'failed') actions.push('recover');
     // A start the plan windows hold: the user may force this one send through.
     if (state === 'pending' && ctx.claudeHold) actions.push('startAnyway');
-    // A message that was saved but never handed over, on a chat with no turn coming and no wait
-    // in the queue: the way out is to hand it over again.
-    if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold && !ctx.held) actions.push('resend');
+    // With no wait in the queue either, it can be handed over again now.
+    if (kept && !ctx.claudeHold && !ctx.held) actions.push('resend');
     return { submission: s, state, label: LABELS[state], reason: state === 'pending' ? (ctx.reason ?? nextStepLine(ctx.reader)) : null, tone: toneOf(state), actions };
   });
 }

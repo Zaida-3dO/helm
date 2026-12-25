@@ -18,10 +18,12 @@ import './schedules-pane.css';
 
 const RUN_LABEL: Record<RunStatus, string> = {
   dispatching: 'Sending',
-  started: 'Sent',
-  failed: 'Not sent',
+  started: 'Working',
+  retrying: 'Trying again',
+  done: 'Finished',
+  failed: 'Failed',
   blocked: 'Chat unavailable',
-  uncertain: 'Unknown (Helm closed while sending)',
+  uncertain: 'Unknown',
 };
 
 /** The machine's time zone, e.g. "Europe/London (UTC+01:00)". */
