@@ -1,7 +1,9 @@
 //! Two project settings as keys of `app_get_settings` and `app_update_settings`.
 //!
 //! - `worktrees`: where agents' worktrees go and which repositories allow them,
-//!   `{root, repos: {repoId: true or false}}`. A chat changes both itself, with the Undo notice.
+//!   and which keep agents
+//!   off their protected branches, `{root, repos: {repoId: true or false}, guardPushes: {repoId: true
+//!   or false}}`. A chat changes both itself, with the Undo notice.
 //! - `boardAddress`: the Agent Standup address, as text (empty for none). Helm sends the board's
 //!   work records to it, so a chat stages a change and the user approves. The board's token is a
 //!   secret: a chat stages `credentials` for the Projects page instead.
@@ -35,12 +37,13 @@ fn why(r: Refusal) -> String {
 }
 
 fn worktrees_value(tx: &Transaction<'_>) -> Result<Value, String> {
-    let mut map = Map::new();
+    let (mut map, mut guards) = (Map::new(), Map::new());
     for e in repos::all(tx).map_err(why)? {
         map.insert(e.repo_id.clone(), json!(e.worktrees_allowed));
+        guards.insert(e.repo_id, json!(e.push_guard));
     }
     let root = repos::root(tx).map_err(|e| e.to_string())?;
-    Ok(json!({"root": root.to_string_lossy(), "repos": map}))
+    Ok(json!({"root": root.to_string_lossy(), "repos": map, "guardPushes": guards}))
 }
 
 /// The extensions to register.
@@ -66,30 +69,35 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
         json!({
             "type": "object",
             "merge": true,
-            "about": "Settings > Projects > Worktrees: root is the folder agents' worktrees go in (an empty string restores the default), repos is {repoId: true or false}, whether agents may make worktrees in that repository (read the ids from the repositories key). Send only what changes.",
-            "default": {"root": default_root(), "repos": {}},
+            "about": "Settings > Projects > Worktrees: root is the folder agents' worktrees go in (an empty string restores the default), repos is {repoId: true or false}, whether agents may make worktrees in that repository (read the ids from the repositories key). guardPushes is {repoId: true or false}: on, git refuses a push an agent makes to the repository's default branch or its protected bases, from any of its clones and worktrees; the user's own pushes pass. Send only what changes.",
+            "default": {"root": default_root(), "repos": {}, "guardPushes": {}},
         }),
-        move || json!({"root": default_root(), "repos": {}}),
+        move || json!({"root": default_root(), "repos": {}, "guardPushes": {}}),
         |tx, _| worktrees_value(tx),
         |tx, _, v| {
-            let o = v.as_object().ok_or("worktrees is {root, repos}.")?;
+            let o = v.as_object().ok_or("worktrees is {root, repos, guardPushes}.")?;
             let now = helm_core::now_ms();
             if let Some(root) = o.get("root") {
                 let r = root.as_str().ok_or("worktrees.root is a folder path, or \"\".")?.trim();
                 repos::set_root(tx, (!r.is_empty()).then_some(r)).map_err(why)?;
             }
-            if let Some(m) = o.get("repos") {
-                let m = m.as_object().ok_or("worktrees.repos is {repoId: true or false}.")?;
-                let current = repos::all(tx).map_err(why)?;
-                for (id, allowed) in m {
-                    let allowed = allowed
+            let current = repos::all(tx).map_err(why)?;
+            for part in ["repos", "guardPushes"] {
+                let Some(m) = o.get(part) else { continue };
+                let m = m
+                    .as_object()
+                    .ok_or_else(|| format!("worktrees.{part} is {{repoId: true or false}}."))?;
+                for (id, on) in m {
+                    let on = on
                         .as_bool()
-                        .ok_or_else(|| format!("worktrees.repos.{id} is true or false."))?;
+                        .ok_or_else(|| format!("worktrees.{part}.{id} is true or false."))?;
                     let Some(have) = current.iter().find(|e| &e.repo_id == id) else {
-                        return Err(format!("worktrees.repos.{id}: there is no such repository."));
+                        return Err(format!("worktrees.{part}.{id}: there is no such repository."));
                     };
-                    if have.worktrees_allowed != allowed {
-                        repos::set_worktrees(tx, id, allowed, now).map_err(why)?;
+                    if part == "repos" && have.worktrees_allowed != on {
+                        repos::set_worktrees(tx, id, on, now).map_err(why)?;
+                    } else if part == "guardPushes" && have.push_guard != on {
+                        repos::set_push_guard(tx, id, on, now).map_err(why)?;
                     }
                 }
             }
@@ -98,6 +106,7 @@ pub fn settings_extensions(services: &Services) -> Vec<Arc<dyn SettingsExtension
     )
     .staged(NONE)
     .after_commit(move || {
+        crate::repo_ops::refresh_push_guards(&off_db);
         let lines = off_db.snapshot(repos::off_lines).unwrap_or_default();
         if let Err(e) = offlist::write(&off_file, &lines) {
             log::warn!("the worktree off list was not written: {e}");

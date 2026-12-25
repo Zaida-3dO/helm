@@ -52,6 +52,11 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              allowed   INTEGER NOT NULL,
              saved_at  INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS repo_push_guard (
+             repo_id   TEXT PRIMARY KEY,
+             guarded   INTEGER NOT NULL,
+             saved_at  INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS worktree_config (
              id    INTEGER PRIMARY KEY CHECK (id = 1),
              root  TEXT
@@ -78,6 +83,8 @@ pub struct Entry {
     pub default_branch: Option<String>,
     pub protected_bases: Vec<String>,
     pub worktrees_allowed: bool,
+    /// Agents are kept from pushing to the protected branches ([`helm_worktrees::pushhook`]).
+    pub push_guard: bool,
     pub revision: i64,
     pub locations: Vec<Location>,
 }
@@ -132,6 +139,17 @@ pub fn worktrees_allowed(tx: &Transaction<'_>, repo_id: &str) -> rusqlite::Resul
     Ok(v.is_none_or(|v| v != 0))
 }
 
+/// Whether the repository's push guard was switched on or off here; `None` when nobody chose, so
+/// a guard found in its clones is another profile's and stays.
+pub fn push_guard_choice(tx: &Transaction<'_>, repo_id: &str) -> rusqlite::Result<Option<bool>> {
+    tx.query_row(
+        "SELECT guarded FROM repo_push_guard WHERE repo_id = ?1",
+        [repo_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 pub fn get(tx: &Transaction<'_>, repo_id: &str) -> Result<Entry, Refusal> {
     let row = tx
         .query_row(
@@ -158,6 +176,7 @@ pub fn get(tx: &Transaction<'_>, repo_id: &str) -> Result<Entry, Refusal> {
         default_branch: row.3,
         protected_bases: bases,
         worktrees_allowed: worktrees_allowed(tx, repo_id)?,
+        push_guard: push_guard_choice(tx, repo_id)?.unwrap_or(false),
         revision: row.5,
         locations: load_locations(tx, repo_id)?,
     })
@@ -564,6 +583,39 @@ pub fn set_worktrees(
     )?;
     bump(tx, repo_id)?;
     get(tx, repo_id)
+}
+
+/// Keep agents from pushing to the repository's protected branches, or stop doing so. Kept apart
+/// from the entry like the worktree switch; [`crate::repo_ops::refresh_files`] puts it on disk.
+pub fn set_push_guard(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    on: bool,
+    now: i64,
+) -> Result<Entry, Refusal> {
+    get(tx, repo_id)?;
+    tx.execute(
+        "INSERT INTO repo_push_guard(repo_id, guarded, saved_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(repo_id) DO UPDATE SET guarded = ?2, saved_at = ?3",
+        params![repo_id, on, now],
+    )?;
+    bump(tx, repo_id)?;
+    get(tx, repo_id)
+}
+
+impl Entry {
+    /// The branches the push guard protects: the default branch and the protected bases. A clone
+    /// that never recorded its default branch is guarded on the two usual names.
+    pub fn guarded_branches(&self) -> Vec<String> {
+        let mut out: Vec<String> = match &self.default_branch {
+            Some(b) => vec![b.clone()],
+            None => vec!["main".into(), "master".into()],
+        };
+        out.extend(self.protected_bases.iter().cloned());
+        out.sort();
+        out.dedup();
+        out
+    }
 }
 
 /// The result of an agent registering the folder it works in.

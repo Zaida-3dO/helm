@@ -6,13 +6,14 @@
 //! | `repo_update` | maintenance | `{repoId, expectedRevision, remoteUrl?, addLocations?, removeLocationIds?, remove?, protectedBases?}` → the entry |
 //! | `repo_snapshot` | blocking | `{}` → `{repositories}`: the list as a change to it is filed for Undo |
 //! | `repo_set_worktrees` | maintenance | `{repoId, allowed}` → the entry (the user's switch; no tool calls it) |
+//! | `repo_set_push_guard` | maintenance | `{repoId, on}` → the entry; an entry whose clones cannot all take the hook says why in `pushGuardProblem` |
 //! | `repo_register` | maintenance | `{chatId, repoId?}` → `{result, repoId, checkout, remoteUrl}` |
 //! | `worktree_status` | maintenance | `{chatId}` → where the chat is, what the repository allows, who else is there |
 //! | `worktree_remove` | heavy | `{path}` → `{removed, reason?}`: only merged, clean, unused worktrees |
 //! | `worktree_config` | maintenance | `{root?}` → `{root}` (`root: ""` goes back to the default) |
 //!
-//! After any change that can move the list of repositories with worktrees off, the list file is
-//! rewritten (it is what the git stand-in reads). Running workers are left alone; a chat gets the
+//! After any change to the list, the file of repositories with worktrees off is rewritten (it is
+//! what the git stand-in reads) and the push guard is put in, or taken out of, each clone. Running workers are left alone; a chat gets the
 //! stand-in on its `PATH` (or loses it) when its worker next starts.
 
 use crate::ops::{parse_args, refuse_inside_profile, to_value};
@@ -22,7 +23,7 @@ use helm_chats::types::ChatStatus;
 use helm_core::db::Database;
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
-use helm_worktrees::{config, git::Git, offlist, remove, rules};
+use helm_worktrees::{config, git::Git, offlist, pushhook, remove, rules};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -36,16 +37,22 @@ pub fn register_ops(reg: &mut OpRegistry) {
             OpClass::Maintenance,
             repo_set_worktrees,
         )
+        .blocking(
+            "repo_set_push_guard",
+            OpClass::Maintenance,
+            repo_set_push_guard,
+        )
         .blocking("repo_register", OpClass::Maintenance, repo_register)
         .blocking("worktree_status", OpClass::Maintenance, worktree_status)
         .blocking("worktree_remove", OpClass::Heavy, worktree_remove)
         .blocking("worktree_config", OpClass::Maintenance, worktree_config);
 }
 
-/// Rewrite the off list. Chats that are already running keep the `PATH` they started with; a
-/// chat picks up the change when its worker next starts (workers are not retired here, since an
+/// Bring what the list says onto the disk: the off list and the push guards. Chats that are
+/// already running keep the `PATH` they started with; a chat picks up a change of the off list when its worker next starts (workers are not retired here, since an
 /// idle chat may still have sub-agents working in the background).
-fn refresh_off_list(ctx: &OpCtx, db: &Database) {
+fn refresh_files(ctx: &OpCtx, db: &Database) {
+    refresh_push_guards(db);
     let Ok(profile) = ctx.services.need::<Profile>() else {
         return;
     };
@@ -54,6 +61,67 @@ fn refresh_off_list(ctx: &OpCtx, db: &Database) {
     if let Err(e) = offlist::write(&file, &lines) {
         log::warn!("the worktree off list was not written: {e}");
     }
+}
+
+/// Put the push guard in every clone of a repository that has it on, brought up to date with the
+/// protected branches, and take it out where it was switched off. A repository nobody chose for is
+/// not touched: another profile on this PC may guard it.
+pub(crate) fn refresh_push_guards(db: &Database) {
+    let chosen = db.snapshot(|tx| {
+        let mut out: Vec<(bool, Entry)> = Vec::new();
+        for id in repos::all_ids(tx)? {
+            if let (Some(on), Ok(e)) = (repos::push_guard_choice(tx, &id)?, repos::get(tx, &id)) {
+                out.push((on, e));
+            }
+        }
+        Ok::<_, rusqlite::Error>(out)
+    });
+    let chosen = chosen.unwrap_or_else(|e| {
+        log::warn!("the push guards were not read: {e}");
+        Vec::new()
+    });
+    let Some(git) = (!chosen.is_empty()).then(Git::locate).flatten() else {
+        return; // nothing to do, or no git on this PC and so nothing to guard
+    };
+    for (on, e) in &chosen {
+        for l in &e.locations {
+            let clone = Path::new(&l.path);
+            let done = if *on {
+                pushhook::install(&git, clone, &e.guarded_branches()).map(|_| ())
+            } else {
+                pushhook::remove(clone).map(|_| ())
+            };
+            if let Err(err) = done {
+                log::warn!(
+                    "the push guard in {} was not brought up to date: {err}",
+                    l.path
+                );
+            }
+        }
+    }
+}
+
+/// Why a repository's push guard is not in place in all of its clones, if it is on and it is not.
+fn push_guard_problem(e: &Entry) -> Option<String> {
+    if !e.push_guard {
+        return None;
+    }
+    e.locations.iter().find_map(|l| {
+        let why = match pushhook::guard(Path::new(&l.path)) {
+            pushhook::Guard::On => return None,
+            pushhook::Guard::Theirs(why) => why,
+            pushhook::Guard::Off => "Its hooks folder could not take the hook, or its git hooks are kept in another folder (core.hooksPath).",
+        };
+        Some(format!("Not guarded in {}. {why}", l.path))
+    })
+}
+
+fn entry_value(e: &Entry) -> Result<Value, ApiError> {
+    let mut v = to_value(e)?;
+    if let Some(p) = push_guard_problem(e) {
+        v["pushGuardProblem"] = json!(p);
+    }
+    Ok(v)
 }
 
 fn chat_folder(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<String, Refusal> {
@@ -75,7 +143,7 @@ struct ListArgs {
 pub(crate) fn repo_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ListArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
-    let out = db.write(|tx| {
+    let (mut out, page) = db.write(|tx| {
         if let Err(e) = repos::sync_from_projects(tx, helm_core::now_ms()) {
             log::warn!("filling the repository list failed: {e:?}");
         }
@@ -104,9 +172,14 @@ pub(crate) fn repo_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             .as_deref()
             .and_then(|c| c.parse().ok())
             .unwrap_or(0);
-        let page: Vec<&Entry> = entries.iter().skip(start).take(repos::MAX_LISTED).collect();
+        let page: Vec<Entry> = entries
+            .iter()
+            .skip(start)
+            .take(repos::MAX_LISTED)
+            .cloned()
+            .collect();
         let next = (start + page.len() < entries.len()).then(|| (start + page.len()).to_string());
-        let mut out = json!({"entries": page});
+        let mut out = json!({});
         if let Some(n) = next {
             out["nextCursor"] = json!(n);
         }
@@ -118,9 +191,11 @@ pub(crate) fn repo_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 }
             }
         }
-        Ok::<_, Refusal>(out)
+        Ok::<_, Refusal>((out, page))
     })?;
-    refresh_off_list(ctx, &db);
+    refresh_files(ctx, &db);
+    let page: Vec<Value> = page.iter().map(entry_value).collect::<Result<_, _>>()?;
+    out["entries"] = json!(page);
     Ok(out)
 }
 
@@ -165,9 +240,26 @@ pub(crate) fn repo_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         remove: a.remove,
         protected_bases: a.protected_bases,
     };
-    let entry = db.write(|tx| repos::update(tx, &patch))?;
-    refresh_off_list(ctx, &db);
-    to_value(&entry)
+    let (gone, entry) = db.write(|tx| {
+        let before = repos::get(tx, &patch.repo_id)?;
+        let entry = repos::update(tx, &patch)?;
+        let gone: Vec<String> = before
+            .locations
+            .into_iter()
+            .filter(|_| before.push_guard)
+            .filter(|l| patch.remove || patch.remove_location_ids.contains(&l.id))
+            .map(|l| l.path)
+            .collect();
+        Ok::<_, Refusal>((gone, entry))
+    })?;
+    // A clone that left the list takes no guard with it.
+    for path in &gone {
+        if let Err(e) = pushhook::remove(Path::new(path)) {
+            log::warn!("the push guard was not taken out of {path}: {e}");
+        }
+    }
+    refresh_files(ctx, &db);
+    entry_value(&entry)
 }
 
 /// The whole repository list as a picture, for the host tools to read before and after a chat's
@@ -194,8 +286,23 @@ pub(crate) fn repo_set_worktrees(ctx: &OpCtx, args: Value) -> Result<Value, ApiE
     let db = ctx.services.need::<Database>()?;
     let entry =
         db.write(|tx| repos::set_worktrees(tx, &a.repo_id, a.allowed, helm_core::now_ms()))?;
-    refresh_off_list(ctx, &db);
-    to_value(&entry)
+    refresh_files(ctx, &db);
+    entry_value(&entry)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetPushGuardArgs {
+    repo_id: String,
+    on: bool,
+}
+
+pub(crate) fn repo_set_push_guard(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: SetPushGuardArgs = parse_args(args)?;
+    let db = ctx.services.need::<Database>()?;
+    let entry = db.write(|tx| repos::set_push_guard(tx, &a.repo_id, a.on, helm_core::now_ms()))?;
+    refresh_files(ctx, &db);
+    entry_value(&entry)
 }
 
 #[derive(Debug, Deserialize)]
@@ -239,7 +346,7 @@ pub(crate) fn repo_register(ctx: &OpCtx, args: Value) -> Result<Value, ApiError>
             "remoteUrl": entry.remote_url,
         }))
     })?;
-    refresh_off_list(ctx, &db);
+    refresh_files(ctx, &db);
     Ok(out)
 }
 
@@ -302,6 +409,7 @@ pub(crate) fn worktree_status(ctx: &OpCtx, args: Value) -> Result<Value, ApiErro
             "checkoutPath": loc.path,
             "defaultBranch": entry.default_branch,
             "protectedBases": entry.protected_bases,
+            "pushGuard": entry.push_guard,
         });
         out["worktrees"] = json!(if entry.worktrees_allowed { "allowed" } else { "off" });
         if !entry.worktrees_allowed {

@@ -106,6 +106,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("repositories", Tool),
     ("repo_checkouts", Tool),
     ("repo_ignored", Data),
+    ("repo_push_guard", Tool),
     ("repo_worktree_settings", Tool),
     ("worktree_config", Tool),
     ("project_notes", Tool),

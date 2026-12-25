@@ -62,6 +62,10 @@ export interface RepoRow {
   repoId: string;
   remoteUrl?: string;
   worktreesAllowed: boolean;
+  /** Agents are kept from pushing to the default branch and the protected ones. */
+  pushGuard?: boolean;
+  /** Why the guard is not in place in every clone, while it is on. */
+  pushGuardProblem?: string;
   locations: { id: string; path: string; label?: string }[];
 }
 

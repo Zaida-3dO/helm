@@ -2119,6 +2119,37 @@ fn repositories_fill_from_clones_and_edits_are_checked_and_status_reports_the_ne
     assert_eq!(off.len(), 3);
     assert!(off.iter().all(|l| l.repo_id == id));
 
+    // The push guard: put in every clone that can take it, brought up to date with the protected
+    // branches, kept out of a clone with a hook of its own, and taken out with the switch.
+    let hook = |l: &serde_json::Value| {
+        std::path::Path::new(l["path"].as_str().unwrap()).join(".git/hooks/pre-push")
+    };
+    let clones = e["locations"].as_array().unwrap().clone();
+    std::fs::create_dir_all(hook(&clones[0]).parent().unwrap()).unwrap();
+    std::fs::write(hook(&clones[0]), "#!/bin/sh\n").unwrap();
+    let e = repo_set_push_guard(&ctx, json!({"repoId": id, "on": true})).unwrap();
+    assert_eq!(e["pushGuard"], true);
+    let problem = e["pushGuardProblem"].as_str().unwrap();
+    assert!(
+        problem.contains(clones[0]["path"].as_str().unwrap()),
+        "{problem}"
+    );
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(text.contains("'refs/heads/main'"), "{text}");
+    repo_update(
+        &ctx,
+        json!({"repoId": id, "expectedRevision": e["revision"], "protectedBases": ["main", "release"]}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(hook(&clones[1])).unwrap();
+    assert!(text.contains("'refs/heads/release'"), "{text}");
+    let e = repo_set_push_guard(&ctx, json!({"repoId": id, "on": false})).unwrap();
+    assert_eq!(
+        (&e["pushGuard"], &e["pushGuardProblem"]),
+        (&json!(false), &serde_json::Value::Null)
+    );
+    assert!(hook(&clones[0]).exists() && !hook(&clones[1]).exists());
+
     // Status: a chat in an off repository is told so, with its neighbours; back on, it gets the
     // path to use and the free checkouts of the same repository.
     let s = worktree_status(&ctx, json!({"chatId": chat})).unwrap();
