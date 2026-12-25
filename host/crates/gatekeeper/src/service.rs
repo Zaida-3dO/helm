@@ -544,11 +544,13 @@ fn judge(
         None => Decision::Failed,
     };
     // The model's own write-up, scrubbed, or a plain one from the card.
-    let brief = answer
+    let mut brief = answer
         .as_ref()
         .and_then(|a| a.brief.as_ref())
         .and_then(scrub::clean_brief)
         .unwrap_or_else(|| scrub::fallback_brief(&card));
+    let confidence = answer.as_ref().map_or(0.0, |a| a.confidence);
+    scrub::defer_to_agent(&mut brief, &facts.options, confidence);
     // The helper is done: the next waiting judgement may start while this one settles.
     gate.release(held);
     let applied = settle(

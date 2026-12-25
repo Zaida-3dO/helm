@@ -10,7 +10,7 @@ import type { InteractionAnswer } from '../api/ops.ts';
 import type { Interaction } from '../api/types.ts';
 import { Markdown } from '../transcript/Markdown.tsx';
 import { Button } from '../ui/index.ts';
-import { AskFrame, AskOption, AskOther, AskWhy } from './AskFrame.tsx';
+import { AskFrame, AskOption, AskOther } from './AskFrame.tsx';
 import { inertLines } from './inert.ts';
 import { agentKind, defaultIndex, KEY_GUARD_MS, moveIndex, optionAnswer, pickIndex, recommendedIndex, splitRecommended } from './model.ts';
 import type { AskBodyProps } from './Asks.tsx';
@@ -43,6 +43,13 @@ function Context({ i, plain }: { i: Interaction; plain: boolean }) {
   );
 }
 
+/** What speaks for and against a choice, as one line with no full stops to run into its dots. */
+function points(about: { pros: string; cons: string; cost: string } | undefined): string {
+  const bare = (s: string | undefined) => (s ?? '').trim().replace(/[.;]+$/, '');
+  const parts = [['Good', bare(about?.pros)], ['Bad', bare(about?.cons)], ['Cost', bare(about?.cost)]] as const;
+  return parts.filter(([, s]) => s && s.toLowerCase() !== 'none').map(([k, s]) => `${k}: ${s}`).join(' · ');
+}
+
 /** An answer that lets something happen: never given by Enter or a number key. */
 const allows = (option: string) => option !== 'Deny' && option !== 'Stop turn' && option !== 'Keep planning';
 
@@ -66,7 +73,7 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
   const helmPick = brief && recommended !== null && options[recommended]!.trim() === brief.recommendation.trim();
   const problem = brief?.problem.trim();
   const message = problem && problem !== i.title?.trim() ? problem : i.message;
-  const focusAt = byUser ? defaultIndex(kind, options) : null;
+  const focusAt = byUser ? defaultIndex(kind, options, recommended) : null;
   const testId = kind === 'plan' ? 'plan-button' : kind === 'question' ? 'question-button' : 'approval-button';
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -147,7 +154,6 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
           {kind === 'approve' ? <Inert text={message} /> : <Markdown text={message.replace(/\n/g, '  \n')} />}
         </div>
       )}
-      {helmPick && brief?.why && <AskWhy>{brief.why}</AskWhy>}
       <Context i={i} plain={kind === 'approve'} />
       {lock && (
         <div className="ask-message" role="status" data-testid="interaction-locked">
@@ -165,7 +171,8 @@ export function AgentAsk({ card: i, onAnswer, lock, draft, setDraft, onPutAway, 
                 n={n}
                 label={splitRecommended(o).label}
                 desc={i.optionDescriptions?.[n] || about?.means}
-                points={[about?.pros && `Good: ${about.pros}`, about?.cons && `Bad: ${about.cons}`, about?.cost && !/^none\.?$/i.test(about.cost.trim()) && `Cost: ${about.cost}`].filter(Boolean).join(' · ')}
+                points={points(about)}
+                why={helmPick && n === recommended ? brief?.why : undefined}
                 chip={yours ? 'Your answer' : n === recommended ? 'Recommended' : null}
                 slotRef={settle.slot(o)}
                 data-testid={testId}
