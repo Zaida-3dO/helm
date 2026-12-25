@@ -603,6 +603,14 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
 struct SaveReader(Arc<helm_chats::ChatRuntime>);
 
 impl helm_skills::judge::Reader for SaveReader {
+    fn may_read(&self, chat_id: &str) -> bool {
+        // A chat that cannot be looked up is not read either.
+        self.0
+            .db()
+            .snapshot(|tx| helm_chats::on_local_model(tx, chat_id))
+            .is_ok_and(|local| local == Some(false))
+    }
+
     fn ask(&self, job: &serde_json::Value) -> Result<serde_json::Value, String> {
         // While the plan's limit is reached no helper can answer, so none is started.
         if helm_core::plan_limits::claude_shut(self.0.db(), helm_core::now_ms()).is_some() {

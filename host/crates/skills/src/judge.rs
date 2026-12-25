@@ -38,6 +38,9 @@ const GUIDE_CONTEXT: usize = 12_000;
 
 /// The helper that reads an entry, and what the person said in the chat. The app connects both.
 pub trait Reader: Send + Sync {
+    /// Whether this chat's words may be read by a model at Claude. Those of a chat on a local model
+    /// never are, so for such a chat the plain checks alone decide.
+    fn may_read(&self, chat_id: &str) -> bool;
     fn ask(&self, job: &Value) -> Result<Value, String>;
     /// The person's own last messages in the chat, oldest first.
     fn said(&self, chat_id: &str) -> Vec<String>;
@@ -310,7 +313,8 @@ pub fn review(
     let found = findings(entry, &titles, &|t| {
         registry.as_ref().is_none_or(|r| r.get(t).is_some())
     });
-    let answer = services.get::<ReaderHandle>().map(|r| {
+    let reader = services.get::<ReaderHandle>();
+    let answer = reader.filter(|r| r.0.may_read(chat_id)).map(|r| {
         r.0.ask(&json!({
             "kind": "knowledge",
             "entry": {
@@ -590,6 +594,9 @@ mod tests {
 
     struct Fixed(Mutex<Vec<Value>>, Result<Value, String>);
     impl Reader for Fixed {
+        fn may_read(&self, chat_id: &str) -> bool {
+            chat_id != "local"
+        }
         fn ask(&self, job: &Value) -> Result<Value, String> {
             self.0.lock().unwrap().push(job.clone());
             self.1.clone()
@@ -649,6 +656,13 @@ mod tests {
             assert_eq!((again, asked.len()), (None, 0), "{chat}");
             assert!(run(chat, answer, args).0.is_some(), "{chat}");
         }
+        // A chat on a local model: nothing it says is sent on, and the plain checks decide.
+        let (held, asked) = run("local", verdict("drop", "", ""), &bad);
+        assert!(held.unwrap().reason.contains("for now"));
+        assert_eq!(asked.len(), 0);
+        let (held, asked) = run("local", verdict("drop", "", ""), &good);
+        assert_eq!((held, asked.len()), (None, 0));
+
         // No answer and nothing found: it is saved.
         assert_eq!(run("g", down(), &good).0, None);
     }

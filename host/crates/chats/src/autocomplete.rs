@@ -249,6 +249,14 @@ mod tests {
         ] {
             assert_eq!(db.snapshot(|tx| suggestable(tx, id)).unwrap(), want, "{id}");
         }
+        for (id, want) in [
+            ("claude", Some(false)),
+            ("local", Some(true)),
+            ("missing", None),
+        ] {
+            let got = db.snapshot(|tx| crate::on_local_model(tx, id)).unwrap();
+            assert_eq!(got, want, "{id}");
+        }
     }
 
     #[test]
