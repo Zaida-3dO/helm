@@ -165,6 +165,19 @@ pub fn replace_file_with(
     Err(last.unwrap_or_else(|| io::Error::other("replace failed")))
 }
 
+/// Have the file system keep what is in `folder` compressed: its files now, and every file made
+/// there later. Programs read and write them as before. Files in folders below it are not
+/// touched. The folder is marked last, so one that is marked is done and costs nothing to pass
+/// again. Does nothing outside Windows; fails on a drive that cannot compress.
+pub fn compress_folder(folder: &Path) -> io::Result<()> {
+    imp::compress_folder(folder)
+}
+
+/// The bytes a program may still write on the drive that holds `folder`.
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    imp::free_space(folder)
+}
+
 /// Errors worth retrying: another process holds the file for a moment.
 pub fn is_transient(e: &io::Error) -> bool {
     imp::is_transient(e)
@@ -174,6 +187,8 @@ pub fn is_transient(e: &io::Error) -> bool {
 mod imp {
     use super::wide;
     use std::io;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::GENERIC_ALL;
@@ -195,10 +210,14 @@ mod imp {
         SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, FILE_ALL_ACCESS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        GetDiskFreeSpaceExW, MoveFileExW, COMPRESSION_FORMAT_DEFAULT, FILE_ALL_ACCESS,
+        FILE_ATTRIBUTE_COMPRESSED, FILE_FLAG_BACKUP_SEMANTICS, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH,
     };
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_COMPRESSION;
     use windows_sys::Win32::System::SystemServices::SECURITY_DESCRIPTOR_REVISION;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
 
     /// The current user's SID, copied out of the process token.
     struct UserSid {
@@ -462,6 +481,64 @@ mod imp {
         }
     }
 
+    pub fn compress_folder(folder: &Path) -> io::Result<()> {
+        let done = |m: std::fs::Metadata| m.file_attributes() & FILE_ATTRIBUTE_COMPRESSED != 0;
+        if done(std::fs::metadata(folder)?) {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() || entry.metadata().is_ok_and(done) {
+                continue;
+            }
+            match compress(&entry.path()) {
+                // Gone since it was listed, or held by another program: it stays as it is.
+                Err(e) if e.kind() == io::ErrorKind::NotFound || is_transient(&e) => {}
+                r => r?,
+            }
+        }
+        compress(folder)
+    }
+
+    fn compress(path: &Path) -> io::Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            // What it takes to open a folder.
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for reading and writing, the input is a u16 as the call
+        // asks, and there is no output buffer.
+        let ok = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_COMPRESSION,
+                std::ptr::from_ref(&COMPRESSION_FORMAT_DEFAULT).cast(),
+                size_of::<u16>() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn free_space(folder: &Path) -> io::Result<u64> {
+        let folder = wide(folder);
+        let mut free = 0u64;
+        // SAFETY: a NUL-terminated wide string and one valid out-pointer; the others may be null.
+        let ok = unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &mut free, null_mut(), null_mut()) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(free)
+    }
+
     pub fn is_transient(e: &io::Error) -> bool {
         matches!(
             e.raw_os_error().map(|c| c as u32),
@@ -492,6 +569,21 @@ mod imp {
             std::fs::File::open(parent)?.sync_all()?;
         }
         Ok(())
+    }
+
+    pub fn compress_folder(_folder: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn free_space(folder: &Path) -> io::Result<u64> {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = std::ffi::CString::new(folder.as_os_str().as_bytes())?;
+        // SAFETY: a NUL-terminated string and a zeroed struct the call fills in.
+        let mut vfs: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(folder.as_ptr(), &mut vfs) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(vfs.f_bavail as u64 * vfs.f_frsize as u64)
     }
 
     pub fn is_transient(_e: &io::Error) -> bool {
@@ -526,6 +618,38 @@ mod tests {
         std::fs::set_permissions(&sub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
         assert!(!is_owner_only(&sub).unwrap());
+    }
+
+    /// Files read back the same, keep their times, can be appended to while another handle is
+    /// open, and a new one is compressed from the start.
+    #[cfg(windows)]
+    #[test]
+    fn a_compressed_folder_reads_and_appends_as_before() {
+        use std::io::Write;
+        use std::os::windows::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("logs");
+        std::fs::create_dir(&folder).unwrap();
+        let (a, b) = (folder.join("a.jsonl"), folder.join("b.jsonl"));
+        let line = "{\"text\":\"the same words again and again\"}\n".repeat(4000);
+        std::fs::write(&a, &line).unwrap();
+        let was = std::fs::metadata(&a).unwrap();
+        let mut held = File::options().append(true).open(&a).unwrap();
+        if let Err(e) = compress_folder(&folder) {
+            // A temporary folder on a drive that cannot compress has nothing to show.
+            assert_eq!(std::fs::read_to_string(&a).unwrap(), line, "{e}");
+            return;
+        }
+        let compressed = |p: &Path| std::fs::metadata(p).unwrap().file_attributes() & 0x800 != 0;
+        assert!(compressed(&a) && compressed(&folder));
+        let now = std::fs::metadata(&a).unwrap();
+        assert_eq!(now.modified().unwrap(), was.modified().unwrap());
+        assert_eq!(now.len(), was.len());
+        held.write_all(b"end").unwrap();
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), format!("{line}end"));
+        std::fs::write(&b, "x").unwrap();
+        assert!(compressed(&b), "a file made later");
+        compress_folder(&folder).unwrap();
     }
 
     #[test]

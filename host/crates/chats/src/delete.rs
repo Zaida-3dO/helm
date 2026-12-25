@@ -5,7 +5,7 @@
 //! submissions, runs, entries, marks, completions, titles). After it commits,
 //! [`run_cleanup`] removes the queued files in batches of [`BATCH`], deleting each batch's rows in
 //! one transaction once its files are gone; whatever fails stays queued and is retried at the next
-//! startup ([`crate::reconcile_all`]).
+//! start ([`crate::tidy`]).
 //!
 //! Cleanup only ever touches strictly patterned names inside the profile's own `sessions/`,
 //! `workers/`, `attachments/`, `thumbs/` and `artifacts/` folders ([`allowed`]); anything else in

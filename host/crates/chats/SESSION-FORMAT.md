@@ -11,6 +11,9 @@ Helm keeps each chat's history in its own append-only log, in a format of its ow
 | `<chat>.jsonl.torn` | quarantine for torn fragments | one line per fragment: `{offset, hash, bytes}`; de-duplicated by offset and SHA-256 |
 | `<chat>.claude.json` | the Claude Code binding | at most 16 KiB; written atomically |
 
+The file system keeps the folder compressed where it can (`src/tidy.rs`); the files read and
+append as plain text.
+
 ## Lines
 
 Line 1 is the **header**:
@@ -37,12 +40,17 @@ until its `message_end`, and then the logged entry replaces it under the same ke
 
 ## Projection
 
-The host appends an entry, then projects it in one database transaction:
-- into `entries` (`chat_id, entry_id, parent_id, kind, raw`), insert-or-ignore;
+The log is the whole record; the database holds what is shown and searched. The host appends an
+entry, then projects it in one database transaction:
+- into `entries` (`chat_id, entry_id, parent_id, kind, raw`), insert-or-ignore. `raw` holds the entry
+  itself only for `shellChanges` and for the calls of a file-editing tool, which the change card under
+  a turn is worked out from; otherwise it is empty;
 - into `messages`, upserted by `(chat_id, source_key)` (a `usage` entry goes into `chat_turn_usage` instead, insert-or-ignore).
 
-If the app dies between the two, startup `reconcile` projects every log entry missing from
-`entries`. Running it again changes nothing.
+If the app dies between the two, the entries missing from `entries` are projected at the next start
+(`src/catchup.rs`): before the window opens for the logs written in the last moments of the previous
+run, and once it is open for every log written since the last full check. Running it again changes
+nothing.
 
 A row whose text plus thinking passes 64 KiB keeps 64 KiB of text, 16 KiB of thinking and the
 last 2,400 characters of thinking. The full content is written to

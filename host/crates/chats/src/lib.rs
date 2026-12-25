@@ -9,6 +9,8 @@
 //! | [`schema`] | side tables and recovery steps |
 //! | [`store`] | chat rows, drafts, submissions and transcript pages |
 //! | [`session_log`] | the session log, its projection and repair (`SESSION-FORMAT.md`) |
+//! | [`catchup`] | bringing the database level with the logs, before and after the window opens |
+//! | [`tidy`] | giving disk space back, behind the window |
 //! | [`catalogue`] | the Claude model catalogue |
 //! | `model_refusal` | a model Claude no longer runs: what the refusal names and what replaces it |
 //! | [`clock`] | the revision clock for UI events |
@@ -66,6 +68,7 @@ mod background;
 pub mod bindings;
 pub mod buildqueue;
 pub mod catalogue;
+pub mod catchup;
 pub mod checkpoint;
 pub mod childnote;
 pub mod claimed;
@@ -114,6 +117,7 @@ pub mod store;
 pub mod submit;
 pub mod summary;
 pub mod thumbs;
+pub mod tidy;
 mod timeline;
 pub mod titles;
 pub mod tools;
@@ -133,40 +137,4 @@ pub use tools::register_host_tools;
 
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     schema::register(reg);
-}
-
-/// Startup, after recovery: project any session-log entries the database is missing (a crash
-/// between an append and its projection), chat by chat. A chat whose log cannot be read is logged
-/// and skipped; its rows stay as they were.
-pub fn reconcile_all(
-    db: &helm_core::db::Database,
-    profile: &helm_core::profile::Profile,
-    clock: &clock::Clock,
-) {
-    let sessions = profile.path("sessions");
-    let artifacts = profile.path("artifacts");
-    let ids: Vec<String> = db
-        .snapshot(|tx| {
-            let mut st = tx.prepare("SELECT id FROM chats")?;
-            let rows = st.query_map([], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()
-        })
-        .unwrap_or_default();
-    // Edits a crash left staged.
-    edit::recover_all(db, &profile.path(""), clock.next());
-    // Files a hard delete could not remove last time.
-    let n = delete::run_cleanup(db, &profile.path(""));
-    if n > 0 {
-        log::info!("file cleanup: {n} leftover paths settled");
-    }
-    for id in ids {
-        if !session_log::log_path(&sessions, &id).exists() {
-            continue;
-        }
-        match session_log::reconcile(db, &sessions, &artifacts, &id, clock.next()) {
-            Ok(0) => {}
-            Ok(n) => log::info!("chat {id}: projected {n} entries missing from the database"),
-            Err(e) => log::error!("chat {id}: session log not readable: {e}"),
-        }
-    }
 }

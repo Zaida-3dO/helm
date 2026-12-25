@@ -18,7 +18,7 @@ import type { WatchedChat } from "./WatchedChat";
  */
 export type MessageDetails = { usage?: Usage, stopReason?: string, errorMessage?: string, tools?: Array<ToolCallSummary>, 
 /**
- * For a `toolResult` row: the call's arguments, bounded like [`ToolCallSummary::args`].
+ * For a `toolResult` row: the call's arguments as JSON, cut to 4 KiB.
  */
 toolArgs?: string, isError?: boolean, submissionId?: string, mode?: SubmissionMode, 
 /**

@@ -245,13 +245,10 @@ impl Actor {
                     thinking.push_str(b.get("thinking").and_then(Value::as_str).unwrap_or(""))
                 }
                 Some("toolCall") => {
-                    let args = b.get("arguments").map(Value::to_string).unwrap_or_default();
-                    let cut = session_log::cut(&args, 4096);
                     tools.push(ToolCallSummary {
                         id: str_of(b, "id").unwrap_or_default(),
                         name: str_of(b, "name").unwrap_or_default(),
-                        truncated: cut.len() < args.len(),
-                        args: cut.to_owned(),
+                        ..Default::default()
                     });
                 }
                 _ => {}

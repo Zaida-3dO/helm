@@ -24,7 +24,7 @@ use crate::runtime::{ChatRuntime, Shared};
 use crate::session_log::{self, RowWrite};
 use crate::submit::{insert_submission, NewSubmission};
 use crate::types::{
-    ChatSetModelArgs, ChatStatus, SubmissionMode, SubmissionOrigin, SubmissionState,
+    ChatEvent, ChatSetModelArgs, ChatStatus, SubmissionMode, SubmissionOrigin, SubmissionState,
 };
 use chrono::TimeZone;
 use helm_ipc::ApiError;
@@ -476,16 +476,17 @@ fn say_when(rt: &ChatRuntime, f: &Open, at: i64, now: i64) -> rusqlite::Result<(
         "{}. This chat goes on by itself when it opens again, {when}.",
         f.fault.says()
     );
-    rt.db().write(|tx| {
-        let first = tx.execute(
+    rt.db()
+        .write(|tx| {
+            let first = tx.execute(
             "UPDATE chat_failures SET told = 1 WHERE id = ?1 AND told = 0 AND state = 'retrying'",
             [f.id],
         )?;
-        if first == 1 {
-            context_row(rt, tx, &f.chat_id, &line, now)?;
-        }
-        Ok(())
-    })
+            (first == 1)
+                .then(|| context_row(rt, tx, &f.chat_id, &line, now))
+                .transpose()
+        })
+        .map(|line| show(rt, &f.chat_id, line))
 }
 
 fn close(rt: &ChatRuntime, f: &Open, how: &str, now: i64) -> rusqlite::Result<()> {
@@ -521,7 +522,7 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
                 && s.status == ChatStatus::Interrupted
                 && !s.archived
         }) {
-            return Ok::<_, rusqlite::Error>(false);
+            return Ok::<_, rusqlite::Error>(None);
         }
         let text = continuation_text(f.fault);
         let (waiting, noted): (bool, bool) = tx.query_row(
@@ -537,7 +538,7 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
             };
         if !carry && !waiting {
             end(tx, f.id, "closed", "nothing was left to send", now)?;
-            return Ok(false);
+            return Ok(None);
         }
         if carry {
             insert_submission(
@@ -569,15 +570,16 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         } else {
             format!("{says}. Helm is trying again.")
         };
-        context_row(rt, tx, &f.chat_id, &line, now)?;
+        let line = context_row(rt, tx, &f.chat_id, &line, now)?;
         tx.execute(
             "UPDATE chat_failures SET tries = tries + 1, total = total + 1, asked = 0, next_at = ?2
              WHERE id = ?1",
             params![f.id, now + AFTER_SEND_MS],
         )?;
-        Ok(true)
+        Ok(Some(line))
     })?;
-    if sent {
+    if sent.is_some() {
+        show(rt, &f.chat_id, sent);
         log::info!(
             "chat {}: trying again after a failure ({})",
             f.chat_id,
@@ -643,10 +645,10 @@ fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         f.fault.says().to_owned()
     };
     let line = format!("{what}. {}", plan.advice);
-    let filed = rt.db().write(|tx| {
+    let (line, filed) = rt.db().write(|tx| {
         end(tx, f.id, "left", "waits for the person", now)?;
         crate::submit::typed_to_draft(tx, &f.chat_id)?;
-        context_row(rt, tx, &f.chat_id, &line, now)?;
+        let shown = context_row(rt, tx, &f.chat_id, &line, now)?;
         // The agent's own question stands, and one flag is enough for what stops every chat.
         let taken: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM chat_flags WHERE chat_id = ?1
@@ -655,7 +657,7 @@ fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
             |r| r.get(0),
         )?;
         if taken {
-            return Ok(false);
+            return Ok((shown, false));
         }
         let reason: String = f
             .error
@@ -670,8 +672,9 @@ fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
         } else {
             "normal"
         };
-        crate::flags::file(tx, &f.chat_id, &line, &reason, priority, now).map(|_| true)
+        crate::flags::file(tx, &f.chat_id, &line, &reason, priority, now).map(|_| (shown, true))
     })?;
+    show(rt, &f.chat_id, Some(line));
     crate::submit::emit_chat(rt, &f.chat_id);
     crate::submit::emit_pending(rt, &f.chat_id);
     if filed {
@@ -680,13 +683,33 @@ fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// An open window draws the line [`context_row`] wrote.
+fn show(rt: &ChatRuntime, chat_id: &str, line: Option<String>) {
+    let row = line.and_then(|key| {
+        rt.db()
+            .snapshot(|tx| crate::store::message_by_key(tx, chat_id, &key))
+            .unwrap_or(None)
+    });
+    if let Some(row) = row {
+        rt.sh.events.emit(
+            ChatEvent::Message {
+                chat_id: chat_id.to_owned(),
+                revision: rt.clock().next(),
+                rows: vec![row],
+            }
+            .to_app_event(),
+        );
+    }
+}
+
+/// A line in the chat; its key.
 fn context_row(
     rt: &ChatRuntime,
     tx: &Transaction<'_>,
     chat_id: &str,
     text: &str,
     now: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<String> {
     let row = RowWrite {
         source_key: format!("c:failure:{}", uuid::Uuid::new_v4()),
         role: "context",
@@ -701,7 +724,7 @@ fn context_row(
         parent_id: None,
     };
     session_log::upsert_row(tx, &rt.sh.cfg.artifacts(), chat_id, &row, rt.clock().next())?;
-    Ok(())
+    Ok(row.source_key)
 }
 
 /// `failures_list {}`: the latest failures of any chat, newest first, for an agent looking for a

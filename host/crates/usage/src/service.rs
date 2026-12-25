@@ -170,6 +170,18 @@ struct State {
     /// A reading held back until its confirming re-read answers.
     pending_low: Option<Held>,
     version: Option<String>,
+    /// The last line written to the log about a read.
+    logged: String,
+}
+
+impl State {
+    /// Log what a read answered, once: a read every minute mostly answers what the last one did.
+    fn log_once(&mut self, level: log::Level, line: String) {
+        if self.logged != line {
+            log::log!(level, "{line}");
+            self.logged = line;
+        }
+    }
 }
 
 pub struct UsageService {
@@ -308,12 +320,15 @@ impl UsageService {
                     version,
                     binary_path,
                 } => {
-                    log::info!(
-                        "plan usage read ({}; Claude Code {}): five_hour {}, weekly {}",
-                        binary_path.as_deref().unwrap_or("claude"),
-                        version.as_deref().unwrap_or("version unknown"),
-                        log_window(&five_hour),
-                        log_window(&weekly),
+                    st.log_once(
+                        log::Level::Info,
+                        format!(
+                            "plan usage read ({}; Claude Code {}): five_hour {}, weekly {}",
+                            binary_path.as_deref().unwrap_or("claude"),
+                            version.as_deref().unwrap_or("version unknown"),
+                            log_window(&five_hour),
+                            log_window(&weekly),
+                        ),
                     );
                     st.failure = None;
                     st.no_figures_since = None;
@@ -363,7 +378,10 @@ impl UsageService {
                     version,
                 } => {
                     st.failures = st.failures.saturating_add(1);
-                    log::warn!("plan usage read failed: {reason}: {message}");
+                    st.log_once(
+                        log::Level::Warn,
+                        format!("plan usage read failed: {reason}: {message}"),
+                    );
                     if version.is_some() {
                         st.version = version;
                     }

@@ -261,11 +261,18 @@ async fn a_chat_the_plan_stopped_goes_on_when_the_plan_opens() {
     ));
     assert_eq!(lines.len(), 1, "said once: {lines:?}");
     assert!(lines[0].contains("goes on by itself when it opens again, "));
+    let drawn = |h: &H, words: &str| {
+        h.events("message")
+            .iter()
+            .any(|e| Value::Object(e.clone()).to_string().contains(words))
+    };
+    assert!(drawn(&h, "goes on by itself"), "an open window draws it");
     watch.look_at(opens).await;
     assert_eq!(
         w.expect("prompt").await["text"],
         crate::recovery::LIMIT_CONTINUATION_TEXT
     );
+    assert!(drawn(&h, "Helm is carrying this chat on"));
 }
 
 /// A chat owed a continuation gets one prompt, of harness origin, resuming the native session;

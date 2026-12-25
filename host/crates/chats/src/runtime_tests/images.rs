@@ -270,7 +270,7 @@ async fn a_chat_rebuilt_from_its_log_still_has_its_images() {
     })
     .unwrap();
     assert!(user_image_ids(&h, &chat).await.is_empty());
-    crate::session_log::reconcile(
+    crate::session_log::catch_up(
         &h.db,
         &h.profile.path("sessions"),
         &h.profile.path("artifacts"),

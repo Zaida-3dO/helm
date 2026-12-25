@@ -700,10 +700,12 @@ fn triage_tries(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// A retry that was going on when Helm closed is over. Runs while its marker still names the chat.
 fn cancel_retry_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
-         WHERE chat_id IN (SELECT chat_id FROM chat_retry_markers)
-           AND details IS NOT NULL AND json_valid(details)
-           AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+        &format!(
+            "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
+             WHERE chat_id IN ({}) AND details IS NOT NULL AND json_valid(details)
+               AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+            helm_core::recovery::WORKING_CHATS
+        ),
         [],
     )?;
     Ok(())

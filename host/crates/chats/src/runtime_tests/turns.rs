@@ -932,7 +932,7 @@ async fn references_ride_the_prompt_as_a_data_section() {
         tx.execute("DELETE FROM entries WHERE chat_id = ?1", [&chat])
     })
     .unwrap();
-    crate::session_log::reconcile(
+    crate::session_log::catch_up(
         &h.db,
         &h.profile.path("sessions"),
         &h.profile.path("artifacts"),

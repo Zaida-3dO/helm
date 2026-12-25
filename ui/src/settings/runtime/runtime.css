@@ -38,6 +38,11 @@
   gap: 4px 16px;
 }
 
+.rt-outside > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
 .rt-components {
   display: flex;
   flex-direction: column;

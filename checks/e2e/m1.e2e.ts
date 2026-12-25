@@ -29,6 +29,7 @@ import {
   waitRowText,
   waitStatus,
   waitText,
+  waitToolCard,
   type App,
 } from "./harness.ts";
 
@@ -77,15 +78,9 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await send(page(), "[E2] tidy the folder");
       const card = page().locator(tid("interaction-card", '[data-attention="approval"]'));
       await card.waitFor({ timeout: 20_000 });
-      assert.ok((await page().locator(tid("tool-card")).count()) >= 1, "tool card shown");
+      await waitToolCard(page());
       await page().click(tid("approval-button", '[data-option="Allow once"]'));
-      // The second call's card is shown. (A live turn folds its earlier work as it goes, so the first
-      // call may already be behind "Worked for": wait for the second by its command, not a count.)
-      await page().waitForFunction(
-        () => [...document.querySelectorAll('[data-testid="tool-card"]')].some((c) => (c.textContent ?? "").includes("rm b.txt")),
-        null,
-        { timeout: 20_000 },
-      );
+      await waitToolCard(page(), { text: "rm b.txt" });
       await card.waitFor({ timeout: 20_000 });
       await page().click(tid("approval-button", '[data-option="Deny"]'));
       await waitText(page(), "second call denied");
@@ -116,7 +111,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     await failShot("E4", async () => {
       await newChat(page(), folder());
       await send(page(), "[E4] look around");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       // asap is the home default: Send while busy steers.
       await send(page(), "also mention bananas");
       await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });
@@ -167,7 +162,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       // row written as saved, a good while before Claude reads it.
       await newChat(page(), folder());
       await send(page(), texts[0]!);
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       // A message sent while the turn runs waits unread, then is read at the tool boundary.
       await send(page(), texts[1]!);
       await waitText(page(), "E4 reply after reading: also mention bananas", 30_000);
@@ -203,7 +198,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     await failShot("E7", async () => {
       await newChat(page(), folder());
       await send(page(), "[E7] wait a while");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       // Sent mid-turn it goes to Claude at once and sits there unread.
       await send(page(), "unread after stop");
       await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });
@@ -215,7 +210,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
 
       // Esc stops the same way and hands it over the same way.
       await send(page(), "[E7] wait again");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       await send(page(), "after esc");
       await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });
       await page().locator(tid("composer")).click();
@@ -229,7 +224,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     await failShot("failed-turn", async () => {
       await newChat(page(), folder());
       await send(page(), "[ERR] fail this turn");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       await waitStatus(page(), "interrupted", 30_000);
       assert.equal(await page().locator(tid("queue-resume")).count(), 0, "there is no pause to release");
       await send(page(), "after the error");
@@ -243,7 +238,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await api(page(), "preference", { key: "sendBehavior", value: { waitLimitSeconds: 5 } });
       await newChat(page(), folder());
       await send(page(), "[E6] start the server");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       const t0 = Date.now();
       await send(page(), "steer six");
       await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });
@@ -398,7 +393,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await page().click(tid("approval-button", '[data-option="Deny"]'));
       await waitStatus(page(), "idle");
       await send(page(), "[E4] look around");
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       report.toolCard = await assertShown(page(), tid("tool-card", '[data-status="running"]'));
       await send(page(), "mid-turn for layout");
       await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });
@@ -416,10 +411,10 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     // Run 1: one running chat, one user-stopped chat with a draft.
     const running = await newChat(page(), folder());
     await send(page(), "[E8-run] keep working");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+    await waitToolCard(page(), { status: "running" });
     const stopped = await newChat(page(), folder());
     await send(page(), "[E8-stop] work then stop");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+    await waitToolCard(page(), { status: "running" });
     await page().click(tid("stop"));
     await waitStatus(page(), "stopped", 30_000);
     await typeMessage(page(), "draft that survives");
@@ -457,7 +452,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     // Make the chat run again, then crash the app.
     await openChat(page(), running);
     await send(page(), "[E8-run] keep working again");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+    await waitToolCard(page(), { status: "running" });
     await killHard(app!);
 
     // Run 3: after the hard kill.

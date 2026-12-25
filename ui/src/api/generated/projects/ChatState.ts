@@ -5,4 +5,14 @@
  * the chat list and the agent tools, and the base of the silent check. `null` while no turn is
  * open. Only `silent` raises a flag; a queue wait is never one.
  */
-export type ChatState = { "kind": "queued", ahead?: number, reason?: string, pct?: number, until?: number, } | { "kind": "generating", since: number, } | { "kind": "tool", name: string, since: number, summary?: string, } | { "kind": "waitingUser" } | { "kind": "silent", since: number, };
+export type ChatState = { "kind": "queued", ahead?: number, reason?: string, pct?: number, until?: number, 
+/**
+ * For a Claude hold, which rule holds it: `full`, `weekShare` or `pace`
+ * ([`helm_core::plan_limits::Why`]).
+ */
+why?: string, 
+/**
+ * For a hold at the work's share of the week: that share, and the one a person's yes would
+ * give it next.
+ */
+share?: number, nextShare?: number, } | { "kind": "generating", since: number, } | { "kind": "tool", name: string, since: number, summary?: string, } | { "kind": "waitingUser" } | { "kind": "silent", since: number, };

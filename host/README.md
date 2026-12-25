@@ -157,7 +157,7 @@ them leaves the machine.
 
 | File | What it says |
 |---|---|
-| `host.log` | the host's own log (rolling, one older file kept) |
+| `host.log` | the host's own log (rolling, twelve older files kept) |
 | `run.json` | this run: when it started, its pid, the version. An orderly end adds an `exit` line with the time and the reason (user quit, update restart, sign-out or shutdown). A record without that line when the next run starts means the run before was cut short |
 | `heartbeat.json` | rewritten every 45 s while the app runs: the time, pid, uptime and how many chats were working — it pins the moment of a silent death to about a minute |
 | `unclean.json` | written at a start that follows a cut-short run: the previous run's record and its last heartbeat, kept together |

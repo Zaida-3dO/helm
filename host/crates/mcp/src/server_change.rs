@@ -732,7 +732,7 @@ fn set_profile_value(
 }
 
 /// Claude Code's own config folder: `CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`.
-fn claude_config_dir() -> Option<PathBuf> {
+pub fn claude_config_dir() -> Option<PathBuf> {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)

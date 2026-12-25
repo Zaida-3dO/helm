@@ -41,6 +41,7 @@ test('error reports: described, capped per page, repeats skipped, window errors 
   let t = 0;
   const sent: Record<string, string>[] = [];
   const r = new ErrorReporter((a) => (sent.push(a), Promise.reject(new Error('host gone'))), () => t);
+  assert.equal(r.report('error', 'ResizeObserver loop completed with undelivered notifications.'), false, 'not an error');
   assert.equal(r.report('error', err, 'a.js:1:1'), true);
   assert.equal(r.report('error', err), false, 'the same message right away');
   t += REPEAT_MS;

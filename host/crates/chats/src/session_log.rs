@@ -3,7 +3,7 @@
 //!
 //! The host writes the log from worker events, then projects each entry into `messages` and
 //! `entries` by `source_key` (the entry id). Projection is idempotent, so a crash between the
-//! append and the projection is repaired by [`reconcile`] at startup. Torn lines are
+//! append and the projection is repaired by [`catch_up`] ([`crate::catchup`] says when). Torn lines are
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
 use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, Usage};
@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const FORMAT_VERSION: &str = "helm-session 1";
@@ -267,11 +267,39 @@ fn parse_object(bytes: &[u8]) -> Option<Map<String, Value>> {
 
 /// Read a session log. A missing file reads as empty.
 pub fn read(path: &Path) -> Result<LogRead, LogError> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LogRead::default()),
-        Err(e) => return Err(e.into()),
-    };
+    match std::fs::read(path) {
+        Ok(bytes) => parse(&bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LogRead::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The id of a log's last entry, read from the end of the file. `None` when the last line is
+/// not a whole entry (a torn one, the header, or a log with nothing in it).
+pub fn last_entry_id(path: &Path) -> io::Result<Option<String>> {
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut tail = Vec::new();
+    let mut take = 64 * 1024;
+    loop {
+        let from = len.saturating_sub(take);
+        f.seek(SeekFrom::Start(from))?;
+        tail.clear();
+        (&mut f).take(len - from).read_to_end(&mut tail)?;
+        let Some(body) = tail.strip_suffix(b"\n") else {
+            return Ok(None);
+        };
+        let start = body.iter().rposition(|&b| b == b'\n').map(|p| p + 1);
+        if start.is_none() && from > 0 {
+            take *= 8;
+            continue;
+        }
+        return Ok(parse_object(&body[start.unwrap_or(0)..])
+            .and_then(|m| Some(m.get("id")?.as_str()?.to_owned())));
+    }
+}
+
+fn parse(bytes: &[u8]) -> Result<LogRead, LogError> {
     let mut out = LogRead::default();
     let mut ids: HashSet<String> = HashSet::new();
     let mut offset = 0usize;
@@ -425,10 +453,9 @@ impl SessionLog {
             f.write_all(format!("{line}\n").as_bytes())?;
             f.sync_data()?;
         }
-        let read = read(&path)?;
-        let needs_newline = std::fs::read(&path)
-            .map(|b| b.last().is_some_and(|&c| c != b'\n'))
-            .unwrap_or(false);
+        let bytes = std::fs::read(&path)?;
+        let needs_newline = bytes.last().is_some_and(|&c| c != b'\n');
+        let read = parse(&bytes)?;
         let ids = read
             .entries
             .iter()
@@ -740,6 +767,20 @@ pub fn upsert_row(
     )
 }
 
+/// The tools whose calls name the file they changed.
+pub const FILE_TOOLS: [&str; 3] = ["Edit", "MultiEdit", "Write"];
+
+/// Whether `entries.raw` holds the entry itself: only for what the change card under a turn is
+/// worked out from. Everything else is read from its row, and whole from the log.
+pub(crate) fn keeps_raw(raw: &Map<String, Value>) -> bool {
+    let text = |key| raw.get(key).and_then(Value::as_str);
+    match text("type") {
+        Some("shellChanges") => true,
+        Some("tool") => text("toolName").is_some_and(|t| FILE_TOOLS.contains(&t)),
+        _ => false,
+    }
+}
+
 /// Project one log entry into `entries` and `messages`. Idempotent.
 pub fn project(
     tx: &Transaction<'_>,
@@ -753,9 +794,14 @@ pub fn project(
     };
     let kind = raw.get("type").and_then(Value::as_str).unwrap_or("unknown");
     let parent = raw.get("parentId").and_then(Value::as_str);
+    let kept = if keeps_raw(raw) {
+        Value::Object(raw.clone()).to_string()
+    } else {
+        String::new()
+    };
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO entries(chat_id, entry_id, parent_id, kind, raw) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (chat_id, id, parent, kind, Value::Object(raw.clone()).to_string()),
+        (chat_id, id, parent, kind, kept),
     )? > 0;
     match serde_json::from_value::<Entry>(Value::Object(raw.clone())) {
         Ok(Entry::Usage(u)) => {
@@ -792,32 +838,40 @@ pub fn project(
     Ok(inserted)
 }
 
-/// Startup repair: project every log entry the database does not have yet, and post one
-/// inert notice row per newly quarantined torn fragment. Returns how many entries were projected.
-pub fn reconcile(
+/// Project every log entry the database does not have yet, and post one inert notice row per
+/// newly quarantined torn fragment. Returns the ids of the entries projected. A chat with an edit
+/// waiting to be applied is left alone: applying the edit writes the log and the rows together.
+pub fn catch_up(
     db: &Database,
     sessions: &Path,
     artifacts: &Path,
     chat_id: &str,
     revision: i64,
-) -> Result<usize, LogError> {
+) -> Result<Vec<String>, LogError> {
     let path = log_path(sessions, chat_id);
     let read = read(&path)?;
     let fresh_torn = quarantine(&path, &read.torn)?;
-    let n = db
+    let level = fresh_torn.is_empty()
+        && db
+            .snapshot(|tx| missing(tx, chat_id, &read.entries).map(|m| m.is_empty()))
+            .map_err(|e| LogError::Io(io::Error::other(e)))?;
+    if level {
+        return Ok(Vec::new());
+    }
+    let keys = db
         .write(|tx| {
-            let mut n = 0;
-            for raw in &read.entries {
-                let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
-                let known: Option<i64> = tx
-                    .query_row(
-                        "SELECT 1 FROM entries WHERE chat_id = ?1 AND entry_id = ?2",
-                        (chat_id, id),
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if known.is_none() && project(tx, artifacts, chat_id, raw, revision)? {
-                    n += 1;
+            let editing: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_edits WHERE chat_id = ?1)",
+                [chat_id],
+                |r| r.get(0),
+            )?;
+            if editing {
+                return Ok(Vec::new());
+            }
+            let mut keys = Vec::new();
+            for raw in missing(tx, chat_id, &read.entries)? {
+                if project(tx, artifacts, chat_id, raw, revision)? {
+                    keys.extend(raw.get("id").and_then(Value::as_str).map(str::to_owned));
                 }
             }
             for t in &fresh_torn {
@@ -836,10 +890,29 @@ pub fn reconcile(
                 };
                 upsert_row(tx, artifacts, chat_id, &row, revision)?;
             }
-            Ok::<_, rusqlite::Error>(n)
+            Ok::<_, rusqlite::Error>(keys)
         })
         .map_err(|e| LogError::Io(io::Error::other(e)))?;
-    Ok(n)
+    Ok(keys)
+}
+
+/// The entries of a log the database has no record of.
+fn missing<'a>(
+    conn: &rusqlite::Connection,
+    chat_id: &str,
+    entries: &'a [Map<String, Value>],
+) -> rusqlite::Result<Vec<&'a Map<String, Value>>> {
+    let mut st = conn.prepare("SELECT entry_id FROM entries WHERE chat_id = ?1")?;
+    let known: HashSet<String> = st
+        .query_map([chat_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(entries
+        .iter()
+        .filter(|raw| {
+            let id = raw.get("id").and_then(Value::as_str).unwrap_or_default();
+            !known.contains(id)
+        })
+        .collect())
 }
 
 /// `sessions/<chat>.claude.json`: what the host needs to resume the native session.
@@ -951,7 +1024,7 @@ mod tests {
         assert_eq!(r.entries[0]["parentId"], Value::Null);
     }
 
-    /// The writer dies between the log append and the projection; reconcile repairs it, and
+    /// The writer dies between the log append and the projection; [`catch_up`] repairs it, and
     /// running it again adds nothing.
     #[test]
     fn a_crash_between_append_and_projection_is_repaired_without_duplicates() {
@@ -969,9 +1042,14 @@ mod tests {
         // Appended, then "killed" before projecting.
         log.append(&mut msg("m:2", "lost in the crash")).unwrap();
         assert_eq!(count(&db, "c"), 1);
-        assert_eq!(reconcile(&db, &sessions, &artifacts, "c", 2).unwrap(), 1);
+        assert_eq!(
+            catch_up(&db, &sessions, &artifacts, "c", 2).unwrap(),
+            ["m:2"]
+        );
         assert_eq!(count(&db, "c"), 2);
-        assert_eq!(reconcile(&db, &sessions, &artifacts, "c", 3).unwrap(), 0);
+        assert!(catch_up(&db, &sessions, &artifacts, "c", 3)
+            .unwrap()
+            .is_empty());
         assert_eq!(count(&db, "c"), 2, "no duplicate rows");
         // A re-run leaves projected rows alone (it does not rewrite them from the log).
         let revs: Vec<i64> = db
@@ -1014,8 +1092,8 @@ mod tests {
             "the record after the damage is recovered"
         );
         assert_eq!(r.torn.len(), 1);
-        reconcile(&db, &sessions, &artifacts, "c", 1).unwrap();
-        reconcile(&db, &sessions, &artifacts, "c", 2).unwrap();
+        catch_up(&db, &sessions, &artifacts, "c", 1).unwrap();
+        catch_up(&db, &sessions, &artifacts, "c", 2).unwrap();
         let q = std::fs::read_to_string(torn_path(&path)).unwrap();
         assert_eq!(q.lines().count(), 1, "quarantined once");
         let notices: i64 = db
