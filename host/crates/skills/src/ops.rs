@@ -103,6 +103,9 @@ struct RuleWriteArgs {
     /// Set or clear the header's "always include in full" flag; absent keeps it as it is.
     #[serde(default)]
     always: Option<bool>,
+    /// Set or clear the header's mark for the helpers a chat starts; absent keeps it as it is.
+    #[serde(default)]
+    helpers: Option<bool>,
     /// Rewrite every trigger key to this: `Some` replaces them (an all-empty `RuleWhen` clears
     /// the trigger keys), `None` leaves them alone. Unknown header lines survive either way.
     #[serde(default)]
@@ -411,7 +414,10 @@ fn knowledge_rule_write(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
         &a.title,
         &a.text,
         a.revision.as_deref(),
-        a.always,
+        rules::Marks {
+            always: a.always,
+            helpers: a.helpers,
+        },
         when.as_ref(),
         rules::MAX_RULE_FILE as usize,
     )

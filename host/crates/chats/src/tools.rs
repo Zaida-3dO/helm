@@ -1363,18 +1363,35 @@ async fn send_message(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRe
     if to == ctx.caller_chat_id {
         return Err(refuse("A chat cannot message itself."));
     }
+    // A report's commits are looked up first, so whoever reads it hears at once of one that
+    // does not exist.
+    let missing = match kind {
+        MessageKind::Update | MessageKind::Completed => {
+            crate::claimed::check(db(&ctx)?, &ctx.caller_chat_id, &body).await
+        }
+        _ => None,
+    };
+    let body = match &missing {
+        Some(m) => format!("{}\n\n{body}", m.for_reader()),
+        None => body,
+    };
     let remote = ctx
         .services
         .get::<crate::remote::RemoteSlot>()
         .and_then(|s| s.get())
         .filter(|r| r.owns(&to).is_some());
-    match remote {
-        Some(r) => send_to_mirror_chat(&ctx, r, &to, &body, kind, &limits, &a).await,
+    let mut sent = match remote {
+        Some(r) => send_to_mirror_chat(&ctx, r, &to, &body, kind, &limits, &a).await?,
         None => {
             restore_swept(&ctx, &to).await?;
-            send_local_message(&ctx, &to, &body, kind, &limits, &a)
+            send_local_message(&ctx, &to, &body, kind, &limits, &a)?
         }
+    };
+    if let Some(m) = missing {
+        sent["missingCommits"] = json!(m.commits);
+        sent["note"] = json!(m.for_writer());
     }
+    Ok(sent)
 }
 
 /// A chat the finished-chat sweep archived (and nobody has restored or archived since) is brought
@@ -3328,6 +3345,34 @@ mod tests {
             "SELECT m.origin || '/' || COALESCE(m.kind, '-') FROM submissions s JOIN submission_meta m ON m.submission_id = s.id WHERE s.chat_id = '{b}'"
         ));
         assert_eq!(origins, ["other_chat/update"]);
+        // A report's commits are looked up: one that does not exist is told to both chats, and
+        // the message still goes. Another kind of message is not a report.
+        let real = crate::claimed::tests::make_repository(&h.work, "one");
+        for (kind, told) in [("completed", true), ("steer", false)] {
+            let words = format!("Commits {} and 0123456789abcdef.", &real[..8]);
+            let r = call(
+                &h,
+                &t,
+                &a,
+                "app_send_message",
+                json!({"chatId": b, "message": words, "kind": kind, "mode": "steer"}),
+            )
+            .await;
+            assert_eq!(r["ok"], true, "{r}");
+            assert_eq!(
+                r["result"]["missingCommits"],
+                if told {
+                    json!(["0123456789abcdef"])
+                } else {
+                    Value::Null
+                }
+            );
+            let warned = h.col(&format!(
+                "SELECT text LIKE '%commit 0123456789abcdef does not exist%' FROM submissions
+                 WHERE chat_id = '{b}' ORDER BY rowid DESC LIMIT 1"
+            ));
+            assert_eq!(warned, [if told { "1" } else { "0" }], "{kind}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

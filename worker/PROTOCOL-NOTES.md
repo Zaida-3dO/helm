@@ -558,6 +558,19 @@ No answer within `limits.ruleNoteTimeoutMs` (1.5 s): the call is let through and
 logged; rule notes only inform, they never hold work up. A `stop` refuses that one call; the same
 call sent again goes through (the refusal is spent for the context).
 
+## Rules for sub-agents
+
+A sub-agent gets none of the chat's appended prompt, so none of its rules. When rules are marked
+`helpers: true` the launch carries them as one text, `claude.helperRules`, and `initialize` takes
+`hooks.SubagentStart = [{hookCallbackIds:["helm-helper-rules"]}]`. As each sub-agent starts, the CLI
+sends `hook_callback` with `input.hook_event_name: "SubagentStart"`, `agent_id` and `agent_type`; the
+worker answers `{hookSpecificOutput:{hookEventName:"SubagentStart", additionalContext}}`.
+
+Observed on claude 2.1.358 against a local fake server: the text is in the sub-agent's first request
+(as `SubagentStart hook additional context: ...`), for a foreground and a background sub-agent, and
+never in the chat's own requests. Past 10,000 characters the CLI saves the text to a file and shows
+only its first 2 KB, so the host keeps it under 9,000.
+
 ## Turn-end (Stop) hook
 
 Registered only when the launch carries `HELM_STARTUP_GATE=1`, which the host sets while a chat was

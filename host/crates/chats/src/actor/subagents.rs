@@ -147,6 +147,7 @@ impl Actor {
                     Some(s)
                 });
                 if let Some(mut full) = ended {
+                    crate::claimed::check_helper(&self.sh, &self.chat_id, &full, report.as_deref());
                     set_report(&mut full, report.as_deref(), ROW_REPORT_BYTES);
                     self.persist_subagent(&full);
                     self.emit_thread();
@@ -313,6 +314,14 @@ mod tests {
         .await;
         assert_eq!(subagent_col(&h, "sa_0", ".report"), ["done early"]);
         assert_eq!(subagent_col(&h, "sa_0", ".name"), ["Echo alpha"]);
+        // A report naming a commit that was never made: the chat that started the agent is told.
+        crate::claimed::tests::make_repository(&h.work, "one");
+        w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "Done in commit 0123456789abcdef."}))
+            .await;
+        patiently(&h, "the missing commit was told", |h| {
+            h.col("SELECT COUNT(*) FROM submissions WHERE text LIKE '%\"agent 1\": commit 0123456789abcdef does not exist%'") == ["1"]
+        })
+        .await;
     }
 
     /// `H::until` allows two seconds; this test sends 30 events and is run under heavy load too.
