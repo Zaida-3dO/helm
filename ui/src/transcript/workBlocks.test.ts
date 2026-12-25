@@ -282,6 +282,11 @@ test('the time worked leaves out the time a chat sat idle after its answer', () 
   assert.equal(workedMs([at('toolResult', 1000), note(5000), at('toolResult', 9000), done(11_000)]), 10_000);
   // Woken 26 minutes after the answer: only the two stretches of work count.
   assert.equal(workedMs([at('toolResult', 1000), done(11_000), at('toolResult', 1_571_000), done(1_576_000)]), 15_000);
+  // The same after a reply that failed or was stopped, and before a schedule's message.
+  for (const status of ['error', 'interrupted'] as const) {
+    assert.equal(workedMs([at('toolResult', 1000), at('assistant', 2000, { status }), at('toolResult', 900_000)]), 1000, status);
+  }
+  assert.equal(workedMs([at('toolResult', 1000), at('user', 900_000, { details: { origin: 'schedule' } }), at('toolResult', 901_000)]), 1000);
   assert.equal(workedMs([]), 0);
 });
 
