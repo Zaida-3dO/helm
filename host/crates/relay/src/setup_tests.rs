@@ -633,6 +633,23 @@ fn a_value_is_one_row_of_the_card_however_odd_or_long_it_is() {
     };
     let long = "Ask me first. ".repeat(70);
     let huge = "x".repeat(9000);
+    // The card's question names the one setting it changes.
+    let staged = |keys: &[&str]| {
+        let settings: serde_json::Map<String, Value> = keys
+            .iter()
+            .map(|k| ((*k).to_owned(), json!({"from": 1, "to": 2, "value": 2})))
+            .collect();
+        title(&serde_json::from_value(json!({ "settings": settings })).unwrap())
+    };
+    assert_eq!(
+        staged(&["updateSource"]),
+        "Change \u{201c}Update folder\u{201d}?"
+    );
+    assert_eq!(staged(&["deleteProfile"]), "Remove a profile?");
+    assert_eq!(
+        staged(&["telegram", "updateSource"]),
+        "Change these settings?"
+    );
     // (the new policy, whether the row points to the full text, text the full text must hold)
     for (to, in_full, expect) in [
         ("Ask me first.", false, ""),

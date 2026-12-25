@@ -582,7 +582,9 @@ fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
             return Err(bad("profile keys must be 1 to 64 visible bytes"));
         }
         let Some(fields) = entry.as_object() else {
-            return Err(bad("each entry must be {accentHue, secondHue, tint, contrast}"));
+            return Err(bad(
+                "each entry must be {accentHue, secondHue, tint, contrast}",
+            ));
         };
         for (name, v) in fields {
             let ok = match name.as_str() {
@@ -591,7 +593,11 @@ fn validate_custom_colours(value: &Value) -> Result<(), PrefError> {
                 }
                 "tint" => matches!(v.as_str(), Some("none" | "soft" | "strong")),
                 "contrast" => matches!(v.as_str(), Some("standard" | "more")),
-                _ => return Err(bad("an entry has only accentHue, secondHue, tint and contrast")),
+                _ => {
+                    return Err(bad(
+                        "an entry has only accentHue, secondHue, tint and contrast",
+                    ))
+                }
             };
             if !ok {
                 return Err(bad(

@@ -3,7 +3,7 @@ summary: What the user sees in Helm's window, so you can point them at the right
 ---
 Helm's window has a sidebar on the left, the chat in the middle and a side panel on the right.
 
-Sidebar: New and Search, then tiles for Flagged, Pages, Library, Queue, Tasks and Schedules, which open beside the chat. Those that do not fit go under More: name a tile, never its place in the row. Below: groups, boards and folders with their chats; chats on another PC are listed under its name.
+Sidebar: New and Search, then tiles for Flagged, Pages, Library, Queue, Tasks and Schedules, which open beside the chat. Some may sit under More: name a tile, never its place. Below: groups, boards and folders with their chats; chats on another PC are listed under its name.
 
 Side panel: files, changes and pages. To show one, call app_open_panel {path, line?} or {pageId}: it opens wherever they are viewing this chat.
 
@@ -14,5 +14,5 @@ Links that open inside Helm, in these exact forms:
 - helm://files/<percent-encoded absolute path>, optionally :<line>
 - helm://pages/<page id>
 - helm://panel/changes, helm://panel/files, helm://panel/tasks
-- helm://settings/<page>: agents, appearance, chat, data, devices, gatekeeper, general, github, hub, imagegen, keyboard, library, localmodels, mcp, memory, profiles, projects, queue, runtime, saved, schedules, shell, skills, spanish, usage, vaults, websearch. Link there instead of writing directions.
+- helm://settings/<page>: actions, afk, agents, appearance, chat, data, devices, gatekeeper, general, github, governor, hub, imagegen, keyboard, library, localmodels, mcp, memory, profiles, projects, queue, runtime, saved, schedules, shell, skills, spanish, usage, vaults, websearch. Link there instead of writing directions.
 Copy links that tools return exactly.

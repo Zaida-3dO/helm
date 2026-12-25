@@ -187,7 +187,11 @@ fn title(s: &Staged) -> String {
         _ if s.hub_pairing.is_some() && s.settings.is_empty() => {
             "Pair this PC with the hub?".into()
         }
-        (_, 1) => "Change this setting?".into(),
+        (_, 1) => match s.settings.keys().next().map(String::as_str) {
+            Some("deleteProfile") => "Remove a profile?".into(),
+            Some(key) => format!("Change \u{201c}{}\u{201d}?", label(key)),
+            None => "Change this setting?".into(),
+        },
         _ => "Change these settings?".into(),
     }
 }
