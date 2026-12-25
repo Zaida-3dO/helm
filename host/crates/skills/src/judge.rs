@@ -425,18 +425,26 @@ fn settle(entry: &Entry, found: &[String], answer: Option<&Value>) -> Option<Hel
                 "rewrite" if !text.is_empty() => {
                     format!("Send it again with this text instead:\n\n{text}")
                 }
+                // The reader saw a line of that entry at most, so it can say what is missing there
+                // and never what the entry should say in full.
                 "merge" if !into.is_empty() => {
-                    let how = match entry.kind {
-                        Kind::Rule => "app_save_rule with replace",
-                        Kind::Memory => "memory_update",
-                        Kind::Guide => "an edit",
+                    let (read, change) = match entry.kind {
+                        Kind::Rule => (
+                            format!("app_knowledge, action list, read \"{into}\""),
+                            format!("Send the whole of it with app_save_rule and replace \"{into}\"."),
+                        ),
+                        Kind::Memory => (
+                            "memory_read".into(),
+                            format!("Send the whole of it with memory_update if that tool is listed. If it is not, save this one and name {into} in it."),
+                        ),
+                        Kind::Guide => ("Read".into(), "Edit that part of the guide.".to_owned()),
                     };
-                    let so = if text.is_empty() {
-                        ".".into()
+                    let add = if text.is_empty() {
+                        "what this one says that it does not".into()
                     } else {
-                        format!(", so that it says:\n\n{text}")
+                        format!("what is missing:\n\n{text}\n")
                     };
-                    format!("Change {into} instead ({how}){so}")
+                    format!("Change {into} instead. Read all of it first ({read}), keep everything it says and add only {add}\n{change}")
                 }
                 "move" => match into {
                     "memory" => "Save it with memory_write instead.".into(),
@@ -458,9 +466,13 @@ fn settle(entry: &Entry, found: &[String], answer: Option<&Value>) -> Option<Hel
         ),
     };
     let what = entry.kind.word();
+    let read = match entry.kind {
+        Kind::Memory => "Later chats find this memory and rely on it",
+        _ => "Later chats follow this word for word",
+    };
     Some(Held {
         reason: format!(
-            "Not saved yet. Later chats follow this {what} word for word, so it is checked first. {why}\n\n{then}\n\nIf it should stand as it is, or the user asked for it in these words, send the same call again: the second time it is saved."
+            "Not saved yet. {read}, so it is checked first. {why}\n\n{then}\n\nIf it should stand as it is, or the user asked for it in these words, send the same call again: the second time it is saved."
         ),
         row: format!("Checked before saving the {what} \"{}\": {why}", entry.title),
     })
@@ -641,9 +653,9 @@ mod tests {
             ),
             (
                 "c",
-                verdict("merge", "rules/tests.md", "Both."),
+                verdict("merge", "rules/tests.md", "Also on a Monday."),
                 &good,
-                "Change rules/tests.md instead",
+                "Read all of it first (app_knowledge, action list, read \"rules/tests.md\"), keep everything it says and add only what is missing:\n\nAlso on a Monday.",
             ),
             ("d", verdict("move", "memory", ""), &good, "memory_write"),
             ("e", verdict("drop", "", ""), &good, "Leave it out."),

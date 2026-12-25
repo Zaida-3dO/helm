@@ -31,7 +31,7 @@ export interface EntryAnswer {
   why: string;
   /** The entry to change, or the kind of place it belongs in; "" when neither. */
   into: string;
-  /** The full new text, ready to save; "" when there is none. */
+  /** A rewrite's full new text, or what a merge should add; "" when there is none. */
   text: string;
 }
 
@@ -60,7 +60,7 @@ What the person said outranks you. If they plainly asked for this as a standing 
 When you are unsure, answer "save". A needless hold costs more than a slightly imperfect entry.
 
 Answer with one JSON object and nothing else:
-{"verdict":"save"|"rewrite"|"merge"|"move"|"drop","failed":"place"|"new"|"general"|"lasting"|"audience"|"short"|null,"why":"one plain sentence, at most 160 characters","into":"merge: the path of the entry to change; move: memory, rule, guide, skill, task or plan; else null","text":"rewrite or merge: the full new text, ready to save; else null"}`;
+{"verdict":"save"|"rewrite"|"merge"|"move"|"drop","failed":"place"|"new"|"general"|"lasting"|"audience"|"short"|null,"why":"one plain sentence, at most 160 characters","into":"merge: the path of the entry to change; move: memory, rule, guide, skill, task or plan; else null","text":"rewrite: the full new text, ready to save; merge: only what the saved entry is missing, in one or two sentences (you see a line of it at most, so never its new text); else null"}`;
 
 function defang(t: string): string {
   return t.replace(/<(\/?)(entry|person_said|already_saved|plain_checks)\b/gi, "‹$1$2");
