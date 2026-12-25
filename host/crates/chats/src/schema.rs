@@ -593,6 +593,8 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         ("chat_activity", "queue_reason", "TEXT"),
         // How many helpers (agents inside its worker) the chat has running.
         ("chat_activity", "helpers", "INTEGER NOT NULL DEFAULT 0"),
+        // When the chat was asked to wind its helpers up before it is archived.
+        ("chat_activity", "leaving_since", "INTEGER"),
         // A message written by a page (origin `page`) carries the page's name and its short
         // summary beside its origin, so the transcript's card can name the page again after a
         // reload. Both stay null for every other send.

@@ -191,15 +191,21 @@ describe("shell commands", () => {
       const settled = await s.host.waitForType("agent_settled", 8000, 0);
       assert.equal(settled.outcome, "complete");
       const [kill, ...rest] = hookAnswers(s);
+      const noted = { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: WAIT_NOTE } };
       assert.equal((kill.hookSpecificOutput as Json).permissionDecision, "deny");
       assert.match(String((kill.hookSpecificOutput as Json).permissionDecisionReason), /ends every node process by name/);
       assert.deepEqual(rest, [
         {}, // its command is let through
-        { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: WAIT_NOTE } },
-        { decision: "block", reason: 'Background command "npm test" completed (exit code 0). Carry on with its result, then give your final response.' },
+        noted,
+        { decision: "block", reason: 'Background command "npm test" completed (exit code 0). Carry on with its result, then give your final response in full.' },
         {}, // nothing left to wait for: its next end goes through
+        noted,
+        noted,
+        // Of two commands that ended while the helper was still writing, it is told of the one no step has carried.
+        { decision: "block", reason: "Lint bg_4 completed (exit code 0). Carry on with its result, then give your final response in full." },
+        {},
       ]);
-      assert.deepEqual(s.host.ofType("background_tasks").map((e) => (e.tasks as unknown[]).length), [1, 0]);
+      assert.deepEqual(s.host.ofType("background_tasks").map((e) => (e.tasks as unknown[]).length), [1, 0, 1, 0, 1, 0]);
     } finally {
       await s.done();
     }

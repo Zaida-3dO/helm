@@ -25,7 +25,8 @@ const QUIET_LOOKS: u32 = 5;
 /// What a chat that archives another is told when that one is still winding up.
 pub(crate) const PENDING: &str = "That chat has helpers still working. It was asked to stop them at a safe point, and it is archived when they have, or after 10 minutes at most. Archive it again to do it now.";
 
-/// Chats that are archived once their helpers have wound up.
+/// Chats that are archived once their helpers have wound up. Kept beside the chat as well
+/// (`chat_activity.leaving_since`), so a restart in between finishes the archive ([`finish`]).
 static LEAVING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// The chat's running helpers, by what each was asked to do.
@@ -101,6 +102,7 @@ pub(crate) fn archive_after(ctx: &OpCtx, rt: &ChatRuntime, chat: &str) -> bool {
     let (ctx, rt, chat) = (ctx.clone(), rt.clone(), chat.to_owned());
     // From the request on: what was there before it does not keep the chat open.
     let since = helm_core::now_ms() + 1;
+    note(&rt, &chat, Some(since));
     rt.handle().clone().spawn(async move {
         let keep = wait(&rt, &chat, WAIT, since).await;
         // Still marked while it archives, so that archive does not start another wait.
@@ -114,9 +116,53 @@ pub(crate) fn archive_after(ctx: &OpCtx, rt: &ChatRuntime, chat: &str) -> bool {
                 log::warn!("archive of {chat} after its helpers: {}", e.message);
             }
         }
+        note(&rt, &chat, None);
         LEAVING.lock().unwrap().remove(&chat);
     });
     true
+}
+
+fn note(rt: &ChatRuntime, chat: &str, since: Option<i64>) {
+    let noted = rt.db().write(|tx| {
+        tx.execute(
+            "INSERT INTO chat_activity(chat_id, last_activity_at, leaving_since) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chat_id) DO UPDATE SET leaving_since = excluded.leaving_since",
+            rusqlite::params![chat, helm_core::now_ms(), since],
+        )
+    });
+    if let Err(e) = noted {
+        log::warn!("chat {chat}: its archive is not kept over a restart: {e}");
+    }
+}
+
+/// At start: Helm closed while these chats were winding up, which ended their helpers, so they are
+/// archived now instead of being asked to carry on. One the user has written to since stays.
+pub(crate) fn finish(rt: &ChatRuntime) {
+    let leaving: Vec<(String, i64)> = rt
+        .db()
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT chat_id, leaving_since FROM chat_activity WHERE leaving_since IS NOT NULL",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()
+        })
+        .unwrap_or_default();
+    for (chat, since) in leaving {
+        if !crate::rollover::user_wrote_since(rt, &chat, since) {
+            let done = rt
+                .db()
+                .write(|tx| crate::archive::archive_in_tx(tx, &chat, helm_core::now_ms()));
+            match done {
+                Ok(Ok(_)) => {
+                    crate::submit::emit_chat(rt, &chat);
+                }
+                Ok(Err(e)) => log::warn!("chat {chat}: not archived after the restart: {e:?}"),
+                Err(e) => log::warn!("chat {chat}: not archived after the restart: {e}"),
+            }
+        }
+        note(rt, &chat, None);
+    }
 }
 
 /// Wait until the chat and its helpers are quiet, or for `cap`. True when it stays: the user wrote

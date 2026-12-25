@@ -12,8 +12,8 @@
 //!    names one.
 //! 3. **The person**: one line in the chat and one flag, saying what happened and what to do.
 //!
-//! A chat that was stopped on purpose or archived is never carried on, and neither is one the
-//! person has started writing in since. A used-up plan allowance waits for its
+//! A chat that was stopped on purpose or archived is never carried on, and one the person has started
+//! writing in since is left alone until they have sent that or cleared it. A used-up plan allowance waits for its
 //! [`crate::seams::LimitClock`], never for a timer. The rows stay behind, so a cause that keeps
 //! coming back can be found and fixed.
 
@@ -52,25 +52,25 @@ const ERROR_KEEP: usize = 4 * 1024;
 /// The fixed prompt for a chat whose turn the connection or the service cut short.
 pub const OUTAGE_CONTINUATION_TEXT: &str = "Your last turn was cut short because the connection \
 or the service failed, not because of anything you did. Before you carry on, check the current \
-state (files, branches, running processes and any command you had started) and do not repeat an \
+state (files, branches, running processes and any command or helper you had started) and do not repeat an \
 action that may already have completed. Then continue the task.";
 
 /// The fixed prompt for a chat whose turn ended because its worker stopped unexpectedly.
 pub const WORKER_EXIT_CONTINUATION_TEXT: &str = "Your last turn was cut short because Helm's \
 worker process stopped unexpectedly, not because of anything you did. Before you carry on, check \
-the current state (files, branches, running processes and any command you had started) and do \
+the current state (files, branches, running processes and any command or helper you had started) and do \
 not repeat an action that may already have completed. Then continue the task.";
 
 /// The fixed prompt for a chat whose turn the plan's allowance cut short, once it is open again.
 pub const LIMIT_CONTINUATION_TEXT: &str = "Your last turn was cut short because the plan's usage \
 allowance ran out. It is open again. Before you carry on, check the current state (files, \
-branches, running processes and any command you had started) and do not repeat an action that \
+branches, running processes and any command or helper you had started) and do not repeat an action that \
 may already have completed. Then continue the task.";
 
 /// The fixed prompt for a chat whose turn ended with any other error.
 pub const ERROR_CONTINUATION_TEXT: &str = "Your last turn ended with an error before it was \
 finished. Before you carry on, check the current state (files, branches, running processes and \
-any command you had started) and do not repeat an action that may already have completed. Then \
+any command or helper you had started) and do not repeat an action that may already have completed. Then \
 continue the task.";
 
 fn continuation_text(fault: Fault) -> &'static str {
@@ -116,7 +116,8 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 /// for anyone who waits on it. A wait for the plan's allowance can last hours and does not count.
 pub const RETRY_PENDING_SQL: &str =
     "EXISTS(SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id AND f.state = 'retrying'
-            AND f.next_at IS NOT NULL AND f.kind <> 'limit')";
+            AND f.next_at IS NOT NULL AND f.kind <> 'limit'
+            AND NOT (trim(COALESCE(c.draft, '')) <> '' AND c.draft_revision > f.last_at))";
 
 // ------------------------------------------------------------------ what the actor records
 
@@ -374,7 +375,7 @@ fn decide(f: &Open, now: i64, online: bool, opens_at: Option<i64>) -> Step {
         return Step::Wait;
     }
     if f.writing {
-        return Step::Close;
+        return Step::Wait;
     }
     if f.asked {
         return Step::TryAgain;
@@ -503,16 +504,18 @@ fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
             )?;
         }
         let max = f.fault.plan().waits.len() as u32;
+        // What Helm itself said when it ended the turn is said again, not said differently.
+        let says = f
+            .error
+            .strip_suffix('.')
+            .filter(|e| e.starts_with(failure::SERVER_KEPT_FAILING))
+            .unwrap_or(f.fault.says());
         let line = if f.fault == Fault::Limit {
             "Claude's plan allowance is open again, so Helm is carrying this chat on.".to_owned()
         } else if f.tries < max && max > 1 {
-            format!(
-                "{}. Helm is trying again ({} of {max}).",
-                f.fault.says(),
-                f.tries + 1
-            )
+            format!("{says}. Helm is trying again ({} of {max}).", f.tries + 1)
         } else {
-            format!("{}. Helm is trying again.", f.fault.says())
+            format!("{says}. Helm is trying again.")
         };
         context_row(rt, tx, &f.chat_id, &line, now)?;
         tx.execute(
@@ -760,7 +763,8 @@ mod tests {
             (f(Fault::Limit, Some(0)), true, Some(NOW), Step::TryAgain),
             (f(Fault::Limit, Some(1)), true, Some(NOW), Step::Wait),
             // The person has the last word, and a chat that moved on is let go.
-            (off(|o| o.writing = true), true, None, Step::Close),
+            (off(|o| o.writing = true), true, None, Step::Wait),
+            (off(|o| { o.writing = true; o.last_at = 0 }), true, None, Step::Wait),
             (off(|o| o.archived = true), true, None, Step::Close),
             (off(|o| o.status = Idle), true, None, Step::Close),
             (off(|o| o.status = Running), true, None, Step::Wait),

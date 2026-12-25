@@ -1048,6 +1048,17 @@ impl ChatRuntime {
                 for h in busy {
                     let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
                 }
+                let local: Vec<ActorHandle> = sh
+                    .actors
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|h| h.live.lock().unwrap().local_model.is_some())
+                    .cloned()
+                    .collect();
+                for h in local {
+                    let _ = enqueue(&h.tx, Cmd::HelpersCheck);
+                }
                 // A chat that is doing nothing has no business holding a saved send: one that
                 // has sat there for two ticks was never handed over, so it is handed over now.
                 // Never while a GPU hold is on or a picture is being made: those keep messages
@@ -1709,6 +1720,7 @@ impl ChatRuntime {
     /// told too, even when it had no continuation of its own: its turn ended with the app, so this
     /// note is how it learns whether the update took. The update's record is taken once.
     pub fn start_continuations(&self) {
+        crate::windup::finish(self);
         // A picture chat left working is settled first, with a plain line; it gets no
         // continuation.
         crate::pictures::settle_after_restart(self);

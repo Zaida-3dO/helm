@@ -439,6 +439,33 @@ impl Actor {
         self.emit_pending();
     }
 
+    /// The worker was closing when the message that opens a turn reached it (a Stop it did not
+    /// answer, say): nothing went wrong, so a new worker takes the message now. Once for each
+    /// message; false when the refusal is some other one.
+    pub(super) fn goes_to_a_new_worker(
+        &mut self,
+        sid: &str,
+        answer: &serde_json::Map<String, Value>,
+    ) -> bool {
+        let closing = answer
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.starts_with(crate::failure::WORKER_CLOSING));
+        if !closing
+            || self.status() != ChatStatus::Starting
+            || self.stopping.is_some()
+            || self.archived
+            || self.refused_closing.as_deref() == Some(sid)
+        {
+            return false;
+        }
+        self.refused_closing = Some(sid.to_owned());
+        self.link_closing = true;
+        self.opening = Some(sid.to_owned());
+        self.dispatch(sid);
+        true
+    }
+
     /// Whether messages sent before `sid` still wait in this chat, which is doing nothing: they go
     /// first. Not what is kept back on purpose (for the graphics card, say).
     pub(super) fn others_wait(&self, sid: &str) -> bool {

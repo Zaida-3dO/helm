@@ -227,11 +227,14 @@ export class ClaudeDriver implements Driver {
   private readonly selfArchive: SelfArchiveHold;
   /** task id → tool call id, from task_started. */
   private readonly taskTools = new Map<string, string>();
-  /** Tool call ids that belong to subagents. */
-  private readonly subagentTools = new Set<string>();
+  /** Tool call ids that belong to subagents → the Agent call their records name. */
+  private readonly subagentTools = new Map<string, string>();
   private readonly backgroundTasks = new Map<string, BackgroundTask>();
   /** Sub-agents that wait for a command of theirs that was moved to the background. */
-  private readonly helperWaits = new HelperWaits((id) => this.backgroundTasks.has(id));
+  private readonly helperWaits = new HelperWaits(
+    (id) => this.backgroundTasks.has(id),
+    (id) => this.subagentTools.get(id),
+  );
   /** When the model last had no tool running (the turn opened or a tool returned). */
   private quietSince = 0;
   /** A send-now interrupt is in flight: the turn ends superseded, not stopped by the user. */
@@ -671,6 +674,7 @@ export class ClaudeDriver implements Driver {
         return this.interactions.cancel(String(rec.request_id ?? ""));
       case "user":
         if (this.onUserEcho(rec)) return;
+        if (rec.parent_tool_use_id) this.helperWaits.stepTaken(String(rec.parent_tool_use_id));
         this.openTurnIfNeeded();
         this.translator.handle(rec);
         return;
@@ -868,7 +872,7 @@ export class ClaudeDriver implements Driver {
     const content = obj(rec.message).content;
     for (const b of Array.isArray(content) ? content : []) {
       const block = obj(b);
-      if (block.type === "tool_use" && typeof block.id === "string") this.subagentTools.add(block.id);
+      if (block.type === "tool_use" && typeof block.id === "string") this.subagentTools.set(block.id, String(rec.parent_tool_use_id));
     }
   }
 

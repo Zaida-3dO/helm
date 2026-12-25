@@ -162,17 +162,23 @@ test("live: a command over ten seconds is moved to the background, and whoever r
     return JSON.stringify(msgs.slice(msgs.findLastIndex((m) => m.role === "assistant") + 1));
   };
   const step = (body: Json) => ((body.messages as Json[] | undefined) ?? []).filter((m) => m.role === "assistant").length;
-  const isHelper = (body: Json) => JSON.stringify((body.messages as Json[] | undefined)?.[0] ?? "").includes("HELPER JOB");
+  const job = (body: Json) => /HELPER JOB (\w+)/.exec(JSON.stringify((body.messages as Json[] | undefined)?.[0] ?? ""))?.[1];
   const command = (text: string) => ({ toolUse: { name: "Bash", input: { command: `sleep 14; echo ${text}`, timeout: 600_000, description: "A slow command" } } });
-  // The chat starts a helper it waits for, then runs a slow command itself and ends its turn. Both
-  // ends of a turn on a running command are followed by a step that has the outcome.
+  const helper = (name: string) => ({ toolUse: { name: "Agent", input: { description: name, prompt: `HELPER JOB ${name}`, subagent_type: "general-purpose", run_in_background: false } } });
+  // The chat starts three helpers it waits for, one after the other, then runs a slow command itself
+  // and ends its turn. Every end of a turn on a moved command is followed by a step that has the
+  // outcome, also when the command ended while the last words were being written, and unless an
+  // earlier step had it.
+  const jobs: Record<string, (string | Json)[]> = {
+    waits: [command("HELPER-OUTPUT"), "I will wait.", "WAITS REPORT"],
+    slowly: [command("HELPER-OUTPUT"), { text: "I will wait.", delayMs: 8_000 }, "SLOWLY REPORT"],
+    works: [command("HELPER-OUTPUT"), { toolUse: { name: "Bash", input: { command: "echo quick", description: "A quick command" } }, delayMs: 8_000 }, "WORKS REPORT"],
+  };
+  const chat = [helper("waits"), helper("slowly"), helper("works"), command("OWN-OUTPUT"), "I will wait too.", "All done."];
   const fake = await startFakeLocalModel({
     key: KEY,
     models: [{ name: "fake-flash", loaded: true }],
-    reply: (body) =>
-      isHelper(body)
-        ? [command("HELPER-OUTPUT"), "I will wait.", "HELPER REPORT"][step(body)] ?? "extra"
-        : [{ toolUse: { name: "Agent", input: { description: "helper", prompt: "HELPER JOB", subagent_type: "general-purpose", run_in_background: false } } }, command("OWN-OUTPUT"), "I will wait too.", "All done."][step(body)] ?? "extra",
+    reply: (body) => (job(body) ? jobs[job(body)!]! : chat)[step(body)] ?? "extra",
   });
   const { env, scratch, close } = await offline();
   // A user's own limits do not bring long waits back.
@@ -181,15 +187,18 @@ test("live: a command over ten seconds is moved to the background, and whoever r
   try {
     assert.equal((await host.ready(60_000)).success, true);
     assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Go." }, 60_000)).success, true);
-    await host.waitFor(() => assistants(host).some((m) => m.content.some((c) => c.text === "All done.")), 90_000, 0);
+    await host.waitFor(() => assistants(host).some((m) => m.content.some((c) => c.text === "All done.")), 150_000, 0);
     const asked = fake.messages().map((m) => m.body ?? {}).filter((b) => Array.isArray(b.tools) && b.tools.length > 0);
-    const [helper, own] = [asked.filter(isHelper).map(added), asked.filter((b) => !isHelper(b)).map(added)];
-    for (const moved of [helper[1], own[2]]) assert.match(moved ?? "", /moved to the background[^]*do not start a second copy/);
-    assert.match(helper[1] ?? "", /Helm: to wait for this command, end your turn/);
-    assert.match(helper[2] ?? "", /completed[^]*Carry on with its result/);
-    assert.match(own[1] ?? "", /HELPER REPORT/);
-    assert.match(own[3] ?? "", /completed/);
-    assert.deepEqual([helper.length, own.length], [3, 4]);
+    const of = (name?: string) => asked.filter((b) => job(b) === name).map(added);
+    const [waits, slowly, works, own] = [of("waits"), of("slowly"), of("works"), of()];
+    for (const moved of [waits[1], slowly[1], works[1], own[4]]) assert.match(moved ?? "", /moved to the background[^]*do not start a second copy/);
+    assert.match(waits[1] ?? "", /Helm: to wait for this command, end your turn/);
+    for (const told of [waits[2], slowly[2]]) assert.match(told ?? "", /completed[^]*Carry on with its result/);
+    assert.match(works[2] ?? "", /quick[^]*completed/, "a step taken after the end has the outcome from Claude Code");
+    assert.doesNotMatch(works[2] ?? "", /Carry on with its result/);
+    for (const [i, report] of ["WAITS REPORT", "SLOWLY REPORT", "WORKS REPORT"].entries()) assert.match(own[i + 1] ?? "", new RegExp(report));
+    assert.match(own[5] ?? "", /completed/);
+    assert.deepEqual([waits.length, slowly.length, works.length, own.length], [3, 3, 3, 6]);
     assert.deepEqual(host.violations, []);
   } finally {
     await done();

@@ -3132,6 +3132,16 @@ impl LocalModels for LocalService {
         srv::strata_queue(&self.http, &conn)
     }
 
+    fn answers(&self, server_id: &str) -> Option<bool> {
+        let st = self.settings();
+        let s = st.servers.iter().find(|s| s.id == server_id)?;
+        if self.locked() || self.hold_now().is_some() {
+            return None;
+        }
+        let conn = self.conn(s).ok()?;
+        srv::answers(&self.http, &conn, s.kind)
+    }
+
     fn unloaded(&self) -> bool {
         self.locked() || self.hold_now().is_some()
     }

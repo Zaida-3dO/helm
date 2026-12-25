@@ -113,6 +113,8 @@ pub(crate) enum Cmd {
     Unstick {
         auto: bool,
     },
+    /// The maintenance tick for a local chat: whether its helpers' server still answers.
+    HelpersCheck,
     /// Hand over everything saved and unsent, in order, if the chat is doing nothing: the next
     /// try after a failure ([`crate::recovery`]).
     HandOver,
@@ -239,6 +241,14 @@ enum Timer {
     GateDeadline(String),
     /// A held turn end's check ends: the chat finishes as it would have with no judge.
     StopCheck,
+}
+
+/// Whether the server a chat's helpers run on answers.
+#[derive(Default)]
+struct HelpersServer {
+    asking: bool,
+    /// When it was first asked without an answer, and not answered since.
+    down_since: Option<Instant>,
 }
 
 /// A turn end the stop judge is holding: the turn's finish is not announced until the judge
@@ -415,6 +425,8 @@ struct Actor {
     /// handed over once it has exited (an edit's new turn takes them), or left saved for the
     /// next start when the app is quitting.
     held_for_exit: Vec<String>,
+    /// The message a closing worker did not take, which went to a new one.
+    refused_closing: Option<String>,
     /// Whether Helm's web search was offered to the running worker's launch: the tool list is
     /// fixed when a worker starts, so when the user enters or forgets the search key or flips
     /// "Offer in Claude chats", this no longer matches and the worker is restarted (a changed
@@ -460,6 +472,8 @@ struct Actor {
     prepared: Option<String>,
     /// The server and model name the running worker was launched for; `None` for a Claude chat.
     launched_local: Option<(String, String)>,
+    /// What the local server last said while helpers needed it.
+    helpers_server: Arc<Mutex<HelpersServer>>,
     /// The chat's own model id (`local/<server>/<model>`) the running worker was launched for,
     /// before preparation renamed it; `None` for a Claude chat.
     launched_as: Option<String>,
@@ -631,6 +645,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         activity_written: None,
         edit_waiting: false,
         held_for_exit: Vec::new(),
+        refused_closing: None,
         launched_web_tools: None,
         launched_window: None,
         relaunch_on_idle: false,
@@ -648,6 +663,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         opening: None,
         prepared: None,
         launched_local: None,
+        helpers_server: Default::default(),
         launched_as: None,
         pictures_warned: false,
         carry_in_flight: None,
@@ -1110,6 +1126,7 @@ impl Actor {
             c,
             Cmd::Retire
                 | Cmd::StallCheck { .. }
+                | Cmd::HelpersCheck
                 | Cmd::SendBehavior(_)
                 | Cmd::AfkSweep
                 | Cmd::Unstick { auto: true }
@@ -1473,6 +1490,7 @@ impl Actor {
                 }
             }
             Cmd::Unstick { auto } => self.unstick(auto),
+            Cmd::HelpersCheck => self.check_helpers_server(),
             Cmd::Retire => {
                 if self.link.is_none() {
                     // No worker to shut down: the actor itself goes (archive, delete).
@@ -1572,17 +1590,8 @@ impl Actor {
                     }
                 }
                 Timer::ServerDown => {
-                    if self.status() == ChatStatus::Running && self.stopping.is_none() {
-                        let error = format!(
-                            "The local model server did not answer for {} minutes.",
-                            SERVER_DOWN.as_secs() / 60
-                        );
-                        log::error!("chat {}: {error}", self.chat_id);
-                        self.worker_error = Some(error.clone());
-                        self.keep_all_unread();
-                        self.end_run(Ended::failed(error));
-                        self.emit_pending();
-                        self.close_worker_now();
+                    if self.status() == ChatStatus::Running {
+                        self.server_failed();
                     }
                 }
                 Timer::StopDeadline => {

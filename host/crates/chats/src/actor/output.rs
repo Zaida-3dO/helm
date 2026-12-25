@@ -475,6 +475,8 @@ impl Actor {
                 }
                 if ok {
                     self.arm_wait_limit(&submission_id);
+                } else if self.goes_to_a_new_worker(&submission_id, &r) {
+                    return;
                 } else if self.status() == ChatStatus::Starting && !ok {
                     let err = str_of(&Value::Object(r.clone()), "error")
                         .unwrap_or_else(|| "Claude Code did not take the message.".into());

@@ -59,6 +59,11 @@ pub struct Plan {
     pub advice: &'static str,
 }
 
+/// How the end of a turn whose local model server kept failing begins.
+pub(crate) const SERVER_KEPT_FAILING: &str = "The local model server kept failing for";
+/// The worker's answer to a message that reached it while it was closing.
+pub(crate) const WORKER_CLOSING: &str = "task is finishing";
+
 const SEC: i64 = 1_000;
 const MIN: i64 = 60 * SEC;
 const SEND: &str = "Send a message when you want it to go on.";
@@ -193,6 +198,7 @@ pub fn read(error: &str, local: bool) -> Fault {
         }
         if any(&[
             "did not answer",
+            "kept failing",
             "could not be started",
             "was not ready within",
             "can't load",
@@ -216,6 +222,7 @@ pub fn read(error: &str, local: bool) -> Fault {
         "the worker stopped",
         "the worker process",
         "the worker sent a broken record",
+        "ended by a kill or timeout command",
     ]) {
         return Fault::WorkerExit;
     }
@@ -226,7 +233,7 @@ pub fn read(error: &str, local: bool) -> Fault {
         "did not confirm the message",
         "did not confirm the model",
         "did not take the message",
-        "task is finishing",
+        WORKER_CLOSING,
         "spawn e",
     ]) {
         return Fault::Start;
@@ -343,11 +350,13 @@ mod tests {
             ("Model 'claude-nova-1' not found", F::ModelGone, F::ModelGone),
             ("claude exited unexpectedly (code 143)", F::WorkerExit, F::WorkerExit),
             ("The worker process was ended from outside Helm (exit code 1).", F::WorkerExit, F::WorkerExit),
+            ("Claude Code was ended by a kill or timeout command in a Git Bash shell (exit code 143).", F::WorkerExit, F::WorkerExit),
             ("Helm could not start the worker: The directory name is invalid.", F::Start, F::Start),
             ("spawn ENAMETOOLONG", F::Start, F::Start),
             (crate::actor::ACK_TIMEOUT_ERROR, F::Start, F::Start),
             (crate::actor::MODEL_ACK_ERROR, F::Start, F::Start),
             ("Desk server did not answer at http://127.0.0.1:8080. Is it running?", F::Unknown, F::LocalServer),
+            ("The local model server kept failing for 3 minutes.", F::Unknown, F::LocalServer),
             ("Nova can't load while Orion is answering in Notes. Send again when it finishes.", F::Unknown, F::LocalServer),
             ("Desk server is switched off in Settings > Local models.", F::Unknown, F::ModelGone),
             // A bare number is a status code only when the text says it came from the API.

@@ -8,7 +8,8 @@
 // One agent is not woken: a sub-agent its parent waits for. Its commands are ended with its final
 // answer, so ending the turn to wait would lose the result. `HelperWaits` closes that gap: it tells
 // such a sub-agent that it may end its turn to wait, holds that end back until the command is over,
-// and hands it the outcome to finish its work with (worker/PROTOCOL-NOTES.md, "Long commands").
+// and hands it the outcome to finish its work with. So it does when the command ended while the
+// sub-agent was still writing its last words (worker/PROTOCOL-NOTES.md, "Long commands").
 
 import type { Json } from "../../protocol/types.ts";
 
@@ -38,14 +39,20 @@ export const WAIT_NOTE =
 export class HelperWaits {
   /** Sub-agent id → its moved commands (task ids) that have not ended. */
   private readonly moved = new Map<string, Set<string>>();
+  /** Sub-agent id → how its moved commands ended, until a step of it has carried that. */
+  private readonly unheard = new Map<string, string[]>();
   /** Sub-agents held at the end of their turn. */
-  private readonly held = new Map<string, (outcome: string) => void>();
+  private readonly held = new Map<string, () => void>();
+  /** The Agent call a sub-agent's records name → the sub-agent's id. */
+  private readonly agents = new Map<string, string>();
 
   private readonly running: (taskId: string) => boolean;
+  private readonly callOf: (toolUseId: string) => string | undefined;
 
-  /** `running`: whether Claude Code lists this background task now. */
-  constructor(running: (taskId: string) => boolean) {
+  /** `running`: whether Claude Code lists this background task now. `callOf`: the Agent call of the sub-agent that made a tool call. */
+  constructor(running: (taskId: string) => boolean, callOf: (toolUseId: string) => string | undefined) {
     this.running = running;
+    this.callOf = callOf;
   }
 
   /** The PostToolUse answer for a shell call: the note, when its command was moved and ends with the sub-agent. */
@@ -56,14 +63,20 @@ export class HelperWaits {
     const asked = ((input.tool_input ?? {}) as Json).run_in_background === true;
     if (!agent || asked || result.backgroundEndsWithFinalResponse !== true || !this.running(task)) return {};
     this.moved.set(agent, (this.moved.get(agent) ?? new Set()).add(task));
+    const call = this.callOf(String(input.tool_use_id ?? ""));
+    if (call) this.agents.set(call, agent);
     return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: WAIT_NOTE } };
   }
 
-  /** The SubagentStop answer: at once when nothing of the sub-agent's is running, else when a command has ended. */
+  /** The SubagentStop answer: at once when nothing of the sub-agent's is running or unheard, else when a command has ended. */
   async beforeStop(agent: string): Promise<Json> {
-    if (!this.moved.has(agent)) return {};
-    const outcome = await new Promise<string>((resolve) => this.held.set(agent, resolve));
-    return { decision: "block", reason: `${outcome} Carry on with its result, then give your final response.` };
+    if (!this.unheard.has(agent)) {
+      if (!this.moved.has(agent)) return {};
+      await new Promise<void>((resolve) => this.held.set(agent, resolve));
+    }
+    const outcome = (this.unheard.get(agent) ?? []).join(" ");
+    this.unheard.delete(agent);
+    return { decision: "block", reason: `${outcome} Carry on with its result, then give your final response in full.` };
   }
 
   /** A command ended (or was stopped): lets go of the sub-agent that is held for it. */
@@ -72,12 +85,18 @@ export class HelperWaits {
     for (const [agent, ids] of this.moved) {
       if (!ids.delete(id)) continue;
       if (ids.size === 0) this.moved.delete(agent);
-      const release = this.held.get(agent);
-      this.held.delete(agent);
       const output = typeof task.output_file === "string" && task.output_file ? ` Its output is in ${task.output_file}.` : "";
       // Claude Code's summary of a stopped command is only its description.
       const how = task.status === "stopped" ? "The command you were waiting for was stopped before it finished" : String(task.summary || "The command you were waiting for has ended");
-      release?.(`${how}.${output}`);
+      this.unheard.set(agent, [...(this.unheard.get(agent) ?? []), `${how}.${output}`]);
+      this.held.get(agent)?.();
+      this.held.delete(agent);
     }
+  }
+
+  /** A tool of the sub-agent behind `call` returned: Claude Code tells it of what ended until now with that result. */
+  stepTaken(call: string): void {
+    const agent = this.agents.get(call);
+    if (agent) this.unheard.delete(agent);
   }
 }

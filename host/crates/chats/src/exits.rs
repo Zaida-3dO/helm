@@ -154,8 +154,17 @@ impl ExitFacts {
 
 /// What the chat should say about an exit, from what is known.
 pub fn exit_reason(f: &ExitFacts) -> String {
+    let killed = |what: &str, code: &str| {
+        format!("{what} was ended by a kill or timeout command in a Git Bash shell ({code}). It may have been another chat's command.")
+    };
     if let Some(e) = &f.worker_error {
-        return e.clone();
+        // The worker lived to say that Claude Code was ended the same way.
+        let by_kill = format!("claude exited unexpectedly (code {GIT_BASH_KILL})");
+        return if *e == by_kill {
+            killed("Claude Code", &format!("exit code {GIT_BASH_KILL}"))
+        } else {
+            e.clone()
+        };
     }
     let code = f
         .code
@@ -166,7 +175,7 @@ pub fn exit_reason(f: &ExitFacts) -> String {
         return format!("The worker stopped ({code}): {line}");
     }
     if f.code == Some(GIT_BASH_KILL) && !said_goodbye(&f.stderr) {
-        format!("The worker process was ended by a kill or timeout command in a Git Bash shell ({code}). It may have been another chat's command.")
+        killed("The worker process", &code)
     } else if said_goodbye(&f.stderr) {
         // It ended itself; what is left of its tree may still be closing.
         format!("The worker process ended without saying why ({code}).")

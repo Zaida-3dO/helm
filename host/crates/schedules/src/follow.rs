@@ -16,8 +16,17 @@ struct Seen {
     message: Option<String>,
     /// How the turn that read it ended; `None` while there is none, or it goes on.
     turn: Option<TurnOutcome>,
+    /// A restart cut that turn off, and this is how the one that carries it on ended.
+    carried: Option<Carried>,
     /// The newest failure of the chat since the run began: its state and error.
     failure: Option<(String, String)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Carried {
+    /// It is still owed, or goes on.
+    Open,
+    Ended(TurnOutcome),
 }
 
 /// Where a run stands, and why it failed.
@@ -35,13 +44,20 @@ fn judge(seen: &Seen) -> (RunStatus, Option<String>) {
     match (seen.message.as_deref(), seen.turn, failure) {
         (None, _, _) => (
             RunStatus::Uncertain,
-            Some("Its chat was deleted.".to_owned()),
+            Some("Its message was deleted.".to_owned()),
         ),
         (_, Some(TurnOutcome::Complete), _) => (RunStatus::Done, None),
         (_, _, Some(("retrying", why))) => (RunStatus::Retrying, Some(first_line(why))),
         (_, Some(_), Some(("recovered", _))) => (RunStatus::Done, None),
         (Some("uncertain" | "rejected" | "withdrawn"), ..) => failed("The message was not sent."),
         (_, _, Some(("left" | "known", why))) => failed(&first_line(why)),
+        (_, Some(_), _) if seen.carried == Some(Carried::Open) => (RunStatus::Started, None),
+        (_, Some(_), _) if seen.carried == Some(Carried::Ended(TurnOutcome::Complete)) => {
+            (RunStatus::Done, None)
+        }
+        (_, Some(TurnOutcome::Failed | TurnOutcome::Error), _) => {
+            failed("It failed before it finished.")
+        }
         (_, Some(_), _) => failed("It was stopped before it finished."),
         (_, None, _) => (RunStatus::Started, None),
     }
@@ -52,15 +68,23 @@ pub fn runs(tx: &Transaction<'_>) -> Result<usize, SErr> {
     type Row = (String, i64, String, Option<String>, Seen);
     let open: Vec<Row> = {
         let mut st = tx.prepare(
-            "SELECT r.schedule_id, r.scheduled_at, r.status, r.error, s.state, u.status, f.state, f.error
+            "SELECT r.schedule_id, r.scheduled_at, r.status, r.error, s.state, u.status, f.state, f.error,
+                    CASE WHEN u.status <> 'interrupted' THEN NULL
+                         WHEN EXISTS(SELECT 1 FROM restart_continuations o WHERE o.chat_id = r.chat_id)
+                           OR EXISTS(SELECT 1 FROM submissions w WHERE w.chat_id = r.chat_id
+                                     AND w.state IN ('saved', 'queued', 'dispatching', 'accepted'))
+                         THEN 'open'
+                         ELSE (SELECT CASE WHEN n.ended_at IS NULL THEN 'open' ELSE n.status END
+                               FROM runs n WHERE n.chat_id = r.chat_id AND n.id <> u.id
+                                 AND n.started_at >= u.ended_at AND n.status <> 'interrupted'
+                               ORDER BY n.started_at LIMIT 1) END
              FROM schedule_runs r
              LEFT JOIN submissions s ON s.id = r.submission_id
              LEFT JOIN submission_meta m ON m.submission_id = r.submission_id
              LEFT JOIN runs u ON u.id = m.run_id AND u.ended_at IS NOT NULL
              LEFT JOIN chat_failures f ON f.id =
                  (SELECT max(id) FROM chat_failures WHERE chat_id = r.chat_id AND last_at >= r.started_at)
-             WHERE r.status IN ('started', 'retrying')
-               AND (s.id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM chats c WHERE c.id = r.chat_id))",
+             WHERE r.status IN ('started', 'retrying')",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -74,6 +98,12 @@ pub fn runs(tx: &Transaction<'_>) -> Result<usize, SErr> {
                         .get::<_, Option<String>>(5)?
                         .and_then(|w| TurnOutcome::parse(&w)),
                     failure: r.get::<_, Option<String>>(6)?.zip(r.get(7)?),
+                    carried: r.get::<_, Option<String>>(8)?.and_then(|w| {
+                        if w == "open" {
+                            return Some(Carried::Open);
+                        }
+                        TurnOutcome::parse(&w).map(Carried::Ended)
+                    }),
                 },
             ))
         })?;
@@ -136,6 +166,7 @@ mod tests {
             let seen = Seen {
                 message: message.map(str::to_owned),
                 turn,
+                carried: None,
                 failure: failure.map(|s| (s.to_owned(), "boom\ndetail".to_owned())),
             };
             let (status, why) = judge(&seen);

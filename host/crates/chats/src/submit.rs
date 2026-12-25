@@ -17,7 +17,7 @@ use serde_json::json;
 /// The fixed restart-continuation prompt, in Helm's own words.
 pub const CONTINUATION_TEXT: &str = "Helm was restarted while you were working on this task, so \
 your last turn was cut short, and any helper you had running has ended. Before you carry on, check \
-the current state (files, branches, running processes and any command you had started) and do not repeat an action that may already \
+the current state (files, branches, running processes and any command or helper you had started) and do not repeat an action that may already \
 have completed. Then continue the task.";
 
 /// The continuation for a chat that was working when Helm updated itself: the generic guidance,
@@ -26,7 +26,7 @@ pub fn update_continuation_text(from: &str, now: &str) -> String {
     format!(
         "Helm was updated from {from} to {now} and restarted while you were working, so your last \
          turn was cut short, and any helper you had running has ended. Before you carry on, check \
-         the current state (files, branches, running processes and any command you had started) and do not repeat an action that may \
+         the current state (files, branches, running processes and any command or helper you had started) and do not repeat an action that may \
          already have completed. Then continue the task."
     )
 }
@@ -1667,6 +1667,11 @@ pub fn submission_action(
         .live_thread(&chat)
         .map(|t| t.capabilities)
         .unwrap_or_default();
+    let taken_back = || {
+        rt.db()
+            .snapshot(|t| store::get_submission(t, &sub.id))
+            .is_ok_and(|s| s.is_some_and(|s| s.state == SubmissionState::Withdrawn))
+    };
     let take_to_draft = |rt: &ChatRuntime| -> Result<(), ApiError> {
         let taken = rt
             .db()
@@ -1689,7 +1694,11 @@ pub fn submission_action(
         if !taken {
             return Err(ApiError::new(
                 "conflict",
-                "Claude has already read that message.",
+                if taken_back() {
+                    "That message was taken back already."
+                } else {
+                    "Claude has already read that message."
+                },
             ));
         }
         emit_chat(rt, &chat);
@@ -1716,7 +1725,11 @@ pub fn submission_action(
                 Ok(false) => {
                     return Err(ApiError::new(
                         "conflict",
-                        "Claude has already read that message.",
+                        if taken_back() {
+                            "That message was taken back already."
+                        } else {
+                            "Claude has already read that message."
+                        },
                     ))
                 }
                 Err(e) => return Err(ApiError::new("refused", e)),

@@ -1515,7 +1515,7 @@ fn carry_unread(
     let mut st = tx.prepare(
         "SELECT s.id, COALESCE(m.origin, 'typed'), m.kind IS NOT NULL
          FROM submissions s LEFT JOIN submission_meta m ON m.submission_id = s.id
-         WHERE s.chat_id = ?1 AND s.state IN ('saved', 'queued') AND m.run_id IS NULL
+         WHERE s.chat_id = ?1 AND s.state IN ('saved', 'queued')
          ORDER BY s.created_at, s.rowid",
     )?;
     let rows = st
@@ -1536,6 +1536,11 @@ fn carry_unread(
         tx.execute(
             "UPDATE submissions SET chat_id = ?1 WHERE id = ?2",
             [new, &id],
+        )?;
+        // It may have been handed over once and come back unread; the turn it was for is the old chat's.
+        tx.execute(
+            "UPDATE submission_meta SET run_id = NULL WHERE submission_id = ?1",
+            [&id],
         )?;
         for table in ["chat_attachments", "chat_attachment_refs"] {
             tx.execute(

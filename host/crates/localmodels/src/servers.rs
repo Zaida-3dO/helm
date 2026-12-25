@@ -507,6 +507,21 @@ pub enum Health {
     Loading,
 }
 
+/// Whether a server answers at all, loading or not. `None` when servers are switched off for a check.
+pub fn answers(h: &Http, c: &Conn, kind: LocalServerKind) -> Option<bool> {
+    if c.base == net::OFF {
+        return None;
+    }
+    let path = match kind {
+        LocalServerKind::Ollama => "/api/version",
+        LocalServerKind::Strata | LocalServerKind::Llamacpp => "/health",
+    };
+    Some(
+        h.get(c, path, net::QUICK)
+            .is_ok_and(|r| r.status < 500 || r.status == 503),
+    )
+}
+
 pub fn llama_health(h: &Http, c: &Conn) -> Result<Health, CallError> {
     let r = h.get(c, "/health", net::QUICK)?;
     if r.status == 503 {
