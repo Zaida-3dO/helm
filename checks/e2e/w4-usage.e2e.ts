@@ -14,7 +14,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { api, dispose, FAKE_CLAUDE, launchApp, newChat, quitGracefully, scratchDir, shot, tid, typeMessage, type App } from "./harness.ts";
+import { api, dispose, FAKE_CLAUDE, launchApp, newChat, openSettings, quitGracefully, scratchDir, shot, tid, typeMessage, type App } from "./harness.ts";
 
 const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
@@ -43,10 +43,7 @@ async function until<T>(what: string, f: () => T | undefined | Promise<T | undef
 
 async function openUsagePane(): Promise<void> {
   if ((await page().locator(tid("usage-pane")).count()) > 0) return;
-  await page().keyboard.press("Control+Comma");
-  // The tab bar is two rows: Usage lives under Machine & updates.
-  await page().click('.settings-group-tab[data-group="Machine & updates"]');
-  await page().getByRole("tab", { name: "Usage", exact: true }).click();
+  await openSettings(page(), "usage");
   await page().waitForSelector(tid("usage-pane"), { timeout: 20_000 });
 }
 

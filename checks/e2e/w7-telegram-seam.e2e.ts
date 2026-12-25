@@ -38,7 +38,7 @@ import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { FAKE_TRANSCRIPT, startFakeStt, startFakeTelegram, type FakeStt, type FakeTelegram } from "../../fakes/telegram/server.ts";
-import { api, dispose, launchApp, REPO, rows, scratchDir, tid, type App } from "./harness.ts";
+import { api, AWAY_BY_HAND, dispose, launchApp, openSettings, REPO, rows, scratchDir, tid, type App } from "./harness.ts";
 
 const HUB_EXE =
   process.env.HELM_E2E_HUB_EXE ?? path.join(REPO, "hub", "target", "debug", process.platform === "win32" ? "helm-hub.exe" : "helm-hub");
@@ -204,10 +204,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
 
   test("T4: Settings → Hub, a fresh chat, a forwarded message and the Telegram badge", async () => {
     const page = app!.page;
-    await page.keyboard.press("Control+Comma");
-    // The tab bar is two rows: Hub lives under Machine & updates.
-    await page.click('.settings-group-tab[data-group="Machine & updates"]');
-    await page.click('.settings-tab[data-tab="hub"]');
+    await openSettings(page, "hub");
     await page.waitForSelector(tid("hub-state", '[data-state="online"]'), { timeout: 15_000 });
     await page.waitForSelector(tid("hub-telegram-reset"), { timeout: 10_000 });
     await page.click(tid("hub-telegram-reset"));
@@ -227,9 +224,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     assert.equal(chats.length, 2, "a new Telegram chat after the reset");
     const fresh = chats.find((c) => c.id !== chatId)!;
     // Settings → Hub now names the new chat, and Open goes to it.
-    await page.keyboard.press("Control+Comma");
-    await page.click('.settings-group-tab[data-group="Machine & updates"]');
-    await page.click('.settings-tab[data-tab="hub"]');
+    await openSettings(page, "hub");
     await page.locator(tid("hub-telegram-chat")).getByRole("button", { name: /^Open / }).click();
     await page.waitForSelector(tid("chat-view", `[data-chat-id="${fresh.id}"]`), { timeout: 15_000 });
     const user = rows(page, "user").first();
@@ -246,7 +241,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     const saved = await telegramSettings();
     await saveTelegram({ ...saved, gate: false });
     try {
-      await api(page, "afk_settings", { settings: { enabled: true } });
+      await api(page, "afk_settings", { settings: AWAY_BY_HAND });
       await api(page, "afk_set", { on: true });
       // The first look of an away span only records what already waits (it runs every 5 s).
       await new Promise((r) => setTimeout(r, 25_000));
@@ -308,7 +303,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     try {
       const tagged = (await telegramSettings()).chat?.id as string | undefined;
       assert.ok(tagged, "the person already has a Telegram chat to screen through");
-      await api(page, "afk_settings", { settings: { enabled: true } });
+      await api(page, "afk_settings", { settings: AWAY_BY_HAND });
       await api(page, "afk_set", { on: true });
       // The first look of an away span only records what already waits (it runs every 5 s).
       await new Promise((r) => setTimeout(r, 25_000));
