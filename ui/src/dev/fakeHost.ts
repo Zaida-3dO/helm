@@ -1378,7 +1378,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     attention_get: () => attention(),
     chat_archive: (a) => {
       const c = find(a.chatId);
-      // Helpers still at work: asked for once it waits for them, asked for again it goes now.
+      // Helpers still running: the first archive waits for them, the second goes ahead.
       if (c.thread.subagentsRunning > 0 && !leaving.has(c.chat.id)) {
         leaving.add(c.chat.id);
         return c.chat;
