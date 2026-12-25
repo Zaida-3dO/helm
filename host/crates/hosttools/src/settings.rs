@@ -637,10 +637,12 @@ fn announce(
                     "before": a.before, "after": a.after})
             })
             .collect();
+        // Marked as approved: the lists of changes reload, and no notice repeats the click.
         events.emit(
             AppEvent::new("external_settings")
                 .with("chatId", chat.to_owned())
-                .with("changes", Value::Array(list)),
+                .with("changes", Value::Array(list))
+                .with("approved", true),
         );
     }
 }
@@ -726,10 +728,12 @@ pub(crate) fn changes_list(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError>
         )?;
         let rows = st
             .query_map([], |r| {
+                let key = r.get::<_, String>(2)?;
                 Ok(json!({
                     "changeId": r.get::<_, i64>(0)?,
                     "chatId": r.get::<_, String>(1)?,
-                    "key": r.get::<_, String>(2)?,
+                    "name": crate::settings_allow::name(&key),
+                    "key": key,
                     "before": parse_json(r.get(3)?),
                     "after": parse_json(r.get(4)?),
                     "at": r.get::<_, i64>(5)?,
@@ -1179,6 +1183,12 @@ mod tests {
         assert_eq!(read("updateSource"), Some(json!("D:/DIST")));
         assert_eq!(SHOUTS.load(std::sync::atomic::Ordering::SeqCst), shouts + 1);
         assert_eq!(e.sink.kinds(), ["preferences", "external_settings"]);
+        let said = serde_json::to_value(&e.sink.events.lock().unwrap()[1]).unwrap();
+        assert_eq!(
+            said["approved"],
+            json!(true),
+            "no notice for an approved card"
+        );
         let mut o = op(&e);
         o.services = services.clone();
         let listed = changes_list(&o, Value::Null).unwrap();

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { Button, Dialog, SettingRow, toast } from '../../ui/index.ts';
-import { changedBy, changeText, keyTitle, parseChanges, type SettingChange } from './model.ts';
+import { changedBy, changeText, parseChanges, type SettingChange } from './model.ts';
 
 export function ChangedByChats() {
   const shell = useShell();
@@ -64,7 +64,7 @@ function ChangedList({ changes, onReload }: { changes: SettingChange[]; onReload
           <SettingRow
             key={c.changeId}
             testId={`changed-${c.changeId}`}
-            title={keyTitle(c.key)}
+            title={c.name}
             description={`${changeText(c)} · by ${by.text} · ${new Date(c.at).toLocaleString()}`}
           >
             {by.known && (
