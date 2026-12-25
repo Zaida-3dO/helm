@@ -1,4 +1,5 @@
 use helm_hub::admin;
+use helm_hub::alerts::AlertStore;
 use helm_hub::auth::Tokens;
 use helm_hub::embed::{self, QueryEmbedder};
 use helm_hub::heal;
@@ -48,8 +49,8 @@ ENVIRONMENT:
   HUB_BIND          listen address for serve (default 0.0.0.0:8000)
   HUB_TOKENS        client:token[:scope],... Optional now that machines are paired with
                     `helm-hub pair`; the entries here are clients of HUB_LEGACY_PERSON.
-                    scope: ro|rw|relay|app|peer|telegram|voice|speaker|remote, several joined
-                    with + (rw+app); telegram, voice, speaker and remote stand alone
+                    scope: ro|rw|relay|app|peer|telegram|voice|speaker|remote|alert, several
+                    joined with + (rw+app); the last five stand alone, as does telegram
   HUB_LEGACY_PERSON the person who owns the HUB_TOKENS clients, the memories stored before
                     people existed, and Telegram users with no person (default owner); set
                     it to the name your own PC is paired under before the first start
@@ -543,7 +544,13 @@ fn serve() -> ExitCode {
                 &mut resolve,
                 &decorate,
             ) {
-                Ok(t) => Some(Arc::new(t)),
+                Ok(t) => match AlertStore::open(&db_path()) {
+                    Ok(alerts) => Some(Arc::new(t.with_alerts(Arc::new(alerts)))),
+                    Err(e) => {
+                        eprintln!("cannot open the alerts: {e}; refusing to start");
+                        return ExitCode::FAILURE;
+                    }
+                },
                 Err(e) => {
                     eprintln!("HUB_TELEGRAM_ALLOWED_USERS: {e}; refusing to start");
                     return ExitCode::FAILURE;

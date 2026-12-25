@@ -3,6 +3,7 @@
 //! `hub/README.md`.
 
 pub mod admin;
+pub mod alerts;
 pub mod apptools;
 pub mod auth;
 pub mod devices;
@@ -30,6 +31,7 @@ pub mod speaker_http;
 pub mod store;
 pub mod stt;
 pub mod telegram;
+pub mod tgapi;
 pub mod tgformat;
 pub mod tggroups;
 pub mod voice;

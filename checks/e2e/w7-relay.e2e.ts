@@ -388,8 +388,8 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
     // Helm next time.
     const before = tg!.chat(ALLOWED_USER).length;
     tg!.message(ALLOWED_USER, "are you there after the restart");
-    const queued = await until("the queued reply", () => tg!.chat(ALLOWED_USER).slice(before).find((m) => m.text.includes("queued")));
-    assert.match(queued.text, /Helm is offline and the hub can.t start it/);
+    const queued = await until("the queued reply", () => tg!.chat(ALLOWED_USER).slice(before).find((m) => m.text.includes("is kept")));
+    assert.match(queued.text, /Helm isn.t open on your PC, and I can.t open it/);
     assert.match(queued.text, /Start Helm when a message arrives/);
     assert.match(queued.text, /\/cancel/);
   });

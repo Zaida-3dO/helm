@@ -756,7 +756,7 @@ async fn expired_messages_are_dropped_and_the_user_is_told() {
     assert_eq!(frames(&mut rx)[0]["text"], "new");
     assert_eq!(
         e.api.sent_texts(),
-        vec!["1 queued message expired before Helm reconnected and was dropped. Send it again if it still matters."]
+        vec!["A message waited too long for Helm to open and was dropped. Send it again if it still matters."]
     );
 }
 
@@ -772,7 +772,7 @@ async fn cancel_clears_the_queue_and_a_full_queue_refuses() {
     e.bridge
         .on_update(&update(OWNER, "m3", T0 / 1000), T0)
         .await;
-    assert!(e.api.sent_texts()[0].contains("queue is full"));
+    assert!(e.api.sent_texts()[0].contains("Too many messages"));
     assert_eq!(e.bridge.queued_len(), 3);
     e.api.clear();
     assert_eq!(
@@ -781,7 +781,10 @@ async fn cancel_clears_the_queue_and_a_full_queue_refuses() {
             .await,
         Handled::Command
     );
-    assert_eq!(e.api.sent_texts(), vec!["Dropped 3 queued messages."]);
+    assert_eq!(
+        e.api.sent_texts(),
+        vec!["Dropped the 3 messages that were waiting."]
+    );
     let mut rx = line_up(&e);
     assert_eq!(e.bridge.flush(T0).await, 0);
     assert!(frames(&mut rx).is_empty(), "nothing cancelled is delivered");
@@ -1080,11 +1083,7 @@ async fn the_helm_prefix_is_read_as_the_text_after_it() {
         ("/helm status?", Some("status?"), None),
         ("/helm@helm_test_bot  two\nlines", Some("two\nlines"), None),
         ("/helmet on", Some("/helmet on"), None),
-        (
-            "/helm /stop",
-            Some("telegram_stop"),
-            Some("Stopping the running turn."),
-        ),
+        ("/helm /stop", Some("telegram_stop"), Some("Stopping.")),
         ("/helm", None, Some(HELLO)),
         ("/helm@helm_test_bot", None, Some(HELLO)),
     ] {
@@ -1126,7 +1125,7 @@ async fn an_unacknowledged_message_is_resent_on_the_same_line_until_it_expires()
     assert_eq!(e.bridge.queued_len(), 0);
     assert_eq!(
         e.api.sent_texts(),
-        vec!["1 message could not be delivered to Helm in time and was dropped."]
+        vec!["Helm was open but never took a message of yours, so it was dropped. Send it again if it still matters."]
     );
     // An acknowledged message is never sent again.
     e.bridge
@@ -1236,6 +1235,7 @@ async fn recordings_go_with_their_transcript_and_the_recording_attached() {
     }
     // Transcribed or not, the recording goes as a file beside its text; a server that is down or
     // errs gets a plain reply. (fields, what the server hears, the text, the reply)
+    const UNHEARD: &str = "the part of me that listens isn't answering";
     const HTTP_500: &str = "the speech-to-text server answered HTTP 500: model not loaded";
     const DOWN: &str = "the speech-to-text server could not be reached: Connection refused";
     let unheard = "[Voice note] (not transcribed: transcription was unavailable)";
@@ -1270,14 +1270,14 @@ async fn recordings_go_with_their_transcript_and_the_recording_attached() {
             json!({ "voice": note }),
             Err(DOWN),
             Some(unheard.to_owned()),
-            Some(down_reply(DOWN)),
+            Some(down_reply(UNHEARD)),
             Some(ogg.clone()),
         ),
         (
             json!({ "voice": note }),
             Err(HTTP_500),
             Some(unheard.to_owned()),
-            Some(down_reply(HTTP_500)),
+            Some(down_reply(UNHEARD)),
             Some(ogg.clone()),
         ),
         (
@@ -1392,7 +1392,7 @@ async fn recordings_go_with_their_transcript_and_the_recording_attached() {
     voice.gate.add_permits(1);
     settle().await;
     assert_eq!(down(&mut rx), [unheard, "after"]);
-    assert_eq!(e.api.sent_texts(), [down_reply(DOWN)]);
+    assert_eq!(e.api.sent_texts(), [down_reply(UNHEARD)]);
 
     // A long transcription does not hold up the downloads behind it: all three notes are
     // downloaded while the first is still being transcribed, and transcription is one at a time.
@@ -1412,7 +1412,7 @@ async fn recordings_go_with_their_transcript_and_the_recording_attached() {
 
     // A transcription that runs past the slow mark tells the chat once, and the note is removed
     // when it ends, whether it worked or not.
-    for (heard, reply) in [(Ok("done"), vec![]), (Err(DOWN), vec![down_reply(DOWN)])] {
+    for (heard, reply) in [(Ok("done"), vec![]), (Err(DOWN), vec![down_reply(UNHEARD)])] {
         let voice = FakeVoice::held(heard);
         let api = Arc::new(FakeApi::default());
         let (line, _up) = Line::new();
@@ -1477,7 +1477,10 @@ async fn passing_stt_trouble_is_retried_once_and_a_standing_outage_names_its_sta
         );
         let sent = api.sent_texts();
         assert_eq!(sent.len(), 1, "{kind:?}: {sent:?}");
-        let why = "the speech-to-text server could not be reached";
+        let why = match kind {
+            SttFailure::ReadTimeout => "it took too long",
+            _ => "the part of me that listens has a fault",
+        };
         if kind.is_transient() {
             // Trouble that should pass: the recording is held and the chat is promised a later
             // transcript, instead of the note that says it went without one.
@@ -1618,7 +1621,7 @@ async fn a_held_voice_note_goes_without_its_text_once_its_hour_is_up() {
     assert!(
         api.sent_texts()
             .iter()
-            .any(|t| t.contains("The recording went to Helm without its text.")),
+            .any(|t| t.contains("Helm got the recording without its words.")),
         "{:?}",
         api.sent_texts()
     );
@@ -1827,7 +1830,7 @@ async fn pictures_reach_helm_as_images_and_the_ones_it_cannot_show_as_plain_file
     assert_eq!(e.bridge.flush(now + 76 * MIN).await, 0);
     assert_eq!(
         e.api.sent_texts(),
-        ["1 message with files was dropped: its files did not finish arriving in time."]
+        ["A message with files was dropped: its files never finished arriving. Send it again if it still matters."]
     );
     assert_eq!(e.bridge.queued_len(), 0);
 }
@@ -2884,7 +2887,11 @@ async fn offline_messages_start_wake_or_explain_by_what_the_pc_allows() {
     assert_eq!(last(), QUEUED);
     assert_eq!(buttons(), Value::Null);
     say("/starthelm").await;
-    assert!(last().starts_with("The hub can't start Helm"), "{}", last());
+    assert!(
+        last().starts_with("I can't open Helm from here"),
+        "{}",
+        last()
+    );
     say("/wake").await;
     assert_eq!(last(), helm_hub::telegram::WAKE_OFF);
 
@@ -2906,7 +2913,7 @@ async fn offline_messages_start_wake_or_explain_by_what_the_pc_allows() {
     assert_eq!(say("two").await, Handled::Queued);
     assert_eq!(
         last(),
-        "desk looks off or asleep. Your message is queued. /cancel drops the queue."
+        "desk looks off or asleep. Your message is kept and goes through once Helm is up. /cancel drops it."
     );
     assert_eq!(
         buttons(),
@@ -2920,7 +2927,7 @@ async fn offline_messages_start_wake_or_explain_by_what_the_pc_allows() {
         .unwrap();
     assert_eq!(n, 102);
     assert!(
-        answered().starts_with("Sent a wake signal to desk"),
+        answered().starts_with("I sent desk a wake signal"),
         "{}",
         answered()
     );

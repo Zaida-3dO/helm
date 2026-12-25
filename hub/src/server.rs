@@ -171,6 +171,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(voice_http::routes())
         .merge(speaker_http::routes())
         .merge(library_http::routes())
+        .merge(crate::alerts::routes())
         .with_state(state)
 }
 
@@ -240,6 +241,8 @@ async fn post_mcp(State(state): State<Arc<AppState>>, headers: HeaderMap, body: 
             "a remote token"
         } else if client.has(Scope::Speaker) {
             "a speaker token"
+        } else if client.has(Scope::Alert) {
+            "an alert token"
         } else {
             "this token"
         };
