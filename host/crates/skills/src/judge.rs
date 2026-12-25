@@ -11,7 +11,8 @@
 //!    what the person said, with the findings as hints.
 //!
 //! An entry that does not pass is held **once**: the call is refused with the reason, the better
-//! text and what to do, and the same save sent again goes through whatever the judge thinks. With no
+//! text and what to do. The same save sent again goes through whatever the judge thinks, and so
+//! does the one the answer asked for: the better text, the other entry changed, the other place. With no
 //! answer from the reader the findings alone decide, so nothing waits on a model. What a person
 //! writes in Settings never comes here.
 
@@ -19,8 +20,9 @@ use crate::launch::{self, ChatKnowledge};
 use crate::memories::{HubMemory, MemoryHub, MemoryHubHandle};
 use helm_ipc::Services;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -272,12 +274,73 @@ pub fn findings(
     out
 }
 
-/// Saves held and not sent again yet, by chat and entry.
-static HELD: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+/// A save that was held, kept until the chat sends what follows it: the same save, or the one the
+/// answer asked for.
+struct Hold {
+    id: u64,
+    at: Instant,
+    chat: String,
+    entry: Entry,
+    /// The better text it was given.
+    offered: String,
+    /// The entry it was told to change.
+    into: String,
+    /// What it was told to save it as.
+    moved: Option<Kind>,
+}
+
+static HELD: Mutex<Vec<Hold>> = Mutex::new(Vec::new());
+static NEXT_HOLD: AtomicU64 = AtomicU64::new(1);
+
+/// The words of two texts, and how many they share.
+fn shared_words(a: &str, b: &str) -> (usize, usize, usize) {
+    let words = |t: &str| tokens(t).map(str::to_lowercase).collect::<BTreeSet<_>>();
+    let (a, b) = (words(a), words(b));
+    (a.intersection(&b).count(), a.len(), b.len())
+}
+
+/// One text reworded, or sent again: at least two thirds of the longer one's words are shared.
+fn alike(a: &str, b: &str) -> bool {
+    let (shared, a, b) = shared_words(a, b);
+    shared > 0 && shared * 3 >= a.max(b) * 2
+}
+
+impl Hold {
+    /// Whether `e` is the save this one was held for.
+    fn is_followed_by(&self, chat: &str, e: &Entry) -> bool {
+        if self.chat != chat {
+            return false;
+        }
+        let same_text = alike(&e.text, &self.entry.text) || alike(&e.text, &self.offered);
+        let same_name = e.title.eq_ignore_ascii_case(&self.entry.title);
+        if self.moved == Some(e.kind) {
+            return same_text || same_name;
+        }
+        if e.kind != self.entry.kind {
+            return false;
+        }
+        let same_place = e.place.is_some() && e.place == self.entry.place;
+        if e.kind == Kind::Guide {
+            // One guide takes many lines, so the file alone does not say that this is the same one.
+            // Told to change a line that is there, the chat sends that line with a part of its own.
+            let (shared, _, own) = shared_words(&e.text, &self.entry.text);
+            return same_text || (same_place && !self.into.is_empty() && shared * 2 >= own);
+        }
+        let named = |p: &String| self.into.to_lowercase().contains(&p.to_lowercase());
+        same_text || same_name || same_place || e.place.as_ref().is_some_and(named)
+    }
+}
+
+/// The answer to a hold reached nobody, so the save it was about was not held after all.
+pub fn forget(held: &Held) {
+    let mut all = HELD.lock().unwrap_or_else(|p| p.into_inner());
+    all.retain(|h| h.id != held.id);
+}
 
 /// What a chat is told when its save is held.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
+    id: u64,
     /// For the agent: why, the better text, what to call.
     pub reason: String,
     /// For the transcript.
@@ -292,19 +355,11 @@ pub fn review(
     who: &ChatKnowledge,
     entry: &Entry,
 ) -> Option<Held> {
-    let key = format!(
-        "{chat_id}\n{}\n{}",
-        entry.kind.word(),
-        entry
-            .place
-            .clone()
-            .unwrap_or_else(|| entry.title.to_lowercase())
-    );
     {
         let mut held = HELD.lock().unwrap_or_else(|p| p.into_inner());
-        let held = held.get_or_insert_with(HashMap::new);
-        held.retain(|_, at| at.elapsed() < HOLD_FOR);
-        if held.remove(&key).is_some() {
+        held.retain(|h| h.at.elapsed() < HOLD_FOR);
+        if let Some(i) = held.iter().position(|h| h.is_followed_by(chat_id, entry)) {
+            held.remove(i);
             return None;
         }
     }
@@ -330,11 +385,28 @@ pub fn review(
             "timeoutMs": READER_BUDGET.as_millis() as u64,
         }))
     });
-    let held = settle(entry, &found, answer.and_then(|a| a.ok()).as_ref())?;
-    HELD.lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .insert(key, Instant::now());
+    let answer = answer.and_then(|a| a.ok()).unwrap_or_default();
+    let held = settle(entry, &found, &answer)?;
+    let given = |verdict: &str, key: &str| match text_at(&answer, "verdict") == verdict {
+        true => text_at(&answer, key).to_owned(),
+        false => String::new(),
+    };
+    let moved = match given("move", "into").as_str() {
+        "memory" => Some(Kind::Memory),
+        "rule" => Some(Kind::Rule),
+        "guide" => Some(Kind::Guide),
+        _ => None,
+    };
+    let hold = Hold {
+        id: held.id,
+        at: Instant::now(),
+        chat: chat_id.to_owned(),
+        entry: entry.clone(),
+        offered: given("rewrite", "text"),
+        into: given("merge", "into"),
+        moved,
+    };
+    HELD.lock().unwrap_or_else(|p| p.into_inner()).push(hold);
     Some(held)
 }
 
@@ -413,12 +485,11 @@ fn saved_beside(
 }
 
 /// The verdict: the reader's when it gave one, else what the plain checks found.
-fn settle(entry: &Entry, found: &[String], answer: Option<&Value>) -> Option<Held> {
-    let verdict = answer.map(|a| text_at(a, "verdict")).unwrap_or_default();
+fn settle(entry: &Entry, found: &[String], a: &Value) -> Option<Held> {
+    let verdict = text_at(a, "verdict");
     let (why, then) = match verdict {
         "save" => return None,
         "rewrite" | "merge" | "move" | "drop" => {
-            let a = answer?;
             let text = text_at(a, "text");
             let into = text_at(a, "into");
             let then = match verdict {
@@ -471,6 +542,7 @@ fn settle(entry: &Entry, found: &[String], answer: Option<&Value>) -> Option<Hel
         _ => "Later chats follow this word for word",
     };
     Some(Held {
+        id: NEXT_HOLD.fetch_add(1, Ordering::Relaxed),
         reason: format!(
             "Not saved yet. {read}, so it is checked first. {why}\n\n{then}\n\nIf it should stand as it is, or the user asked for it in these words, send the same call again: the second time it is saved."
         ),
@@ -668,6 +740,78 @@ mod tests {
             assert_eq!((again, asked.len()), (None, 0), "{chat}");
             assert!(run(chat, answer, args).0.is_some(), "{chat}");
         }
+        // What the answer asked for goes through unread too, and nothing else does.
+        let guide = tmp.path().join("CLAUDE.md");
+        std::fs::write(&guide, "# Guide\n").unwrap();
+        let line = |text: &str| {
+            let args =
+                json!({"file_path": guide.to_string_lossy(), "old_string": "", "new_string": text});
+            entry_of("Edit", &args).unwrap()
+        };
+        let rule_of = |args: Value| entry_of("app_save_rule", &args).unwrap();
+        let memory = |title: &str, body: &str| {
+            entry_of("memory_write", &json!({"title": title, "body": body})).unwrap()
+        };
+        let first = rule_of(good.clone());
+        let a = line("- Build the panel from its own folder, never from the root.");
+        let b = line("- Name every test after the behaviour it checks, in plain words.");
+        let better = "Open with the result, then the reason, and stop there.";
+        for (case, answer, held, next, passes) in [
+            ("same line", verdict("drop", "", ""), &a, a.clone(), true),
+            ("another line", verdict("drop", "", ""), &a, b, false),
+            (
+                "better text, better title",
+                verdict("rewrite", "", better),
+                &first,
+                rule_of(rule("Lead with the result", better)),
+                true,
+            ),
+            (
+                "the entry it named",
+                verdict("merge", "rules/tests.md", "Also on a Monday."),
+                &first,
+                rule_of(
+                    json!({"title": "Tests", "text": "Old words. Also on a Monday.", "replace": "rules/tests.md"}),
+                ),
+                true,
+            ),
+            (
+                "a rule it did not name",
+                verdict("merge", "rules/tests.md", "Also on a Monday."),
+                &first,
+                rule_of(
+                    json!({"title": "Commits", "text": "Push small ones.", "replace": "rules/push.md"}),
+                ),
+                false,
+            ),
+            (
+                "the other place",
+                verdict("move", "memory", ""),
+                &first,
+                memory("How to answer", "Say each thing once."),
+                true,
+            ),
+            (
+                "a memory about something else",
+                verdict("move", "task", ""),
+                &first,
+                memory("Backup", "The nightly backup goes to the second disk."),
+                false,
+            ),
+        ] {
+            let reader = Arc::new(Fixed(Mutex::default(), answer));
+            let mut s = Services::new();
+            s.insert(Arc::new(ReaderHandle(reader)));
+            let look = |e: &Entry| review(&s, tmp.path(), case, &who, e);
+            assert!(look(held).is_some(), "{case}");
+            assert_eq!(look(&next).is_none(), passes, "{case}");
+        }
+
+        // An answer that came too late held nothing: the next save is read again.
+        let late = run("late", verdict("drop", "", ""), &good).0.unwrap();
+        forget(&late);
+        assert_eq!(run("late", verdict("drop", "", ""), &good).1.len(), 1);
+
         // A chat on a local model: nothing it says is sent on, and the plain checks decide.
         let (held, asked) = run("local", verdict("drop", "", ""), &bad);
         assert!(held.unwrap().reason.contains("for now"));
