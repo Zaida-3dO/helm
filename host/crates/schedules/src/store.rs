@@ -723,7 +723,7 @@ pub fn runs(tx: &Transaction<'_>, id: &str) -> Result<Vec<Run>, SErr> {
 
 /// The chats this schedule's runs started that are still open and not side chats, oldest first
 /// (`exclude` — the fresh chat of the run being chained — is never listed). Read through the
-/// run receipts: a receipt **marked** `started_chat` (set by [`finish_in`] when the run created
+/// run receipts: a receipt **marked** `started_chat` (set by [`finish`] when the run created
 /// its chat) lists unconditionally; an unmarked one — written before the mark existed — keeps
 /// the clock rule it was written under, `created_at >= started_at`. That keeps out a chat the
 /// schedule only ever **sent into**: an old Chat-destination receipt names a chat the person
@@ -1076,16 +1076,6 @@ fn prune(tx: &Transaction<'_>, id: &str) -> Result<(), SErr> {
     Ok(())
 }
 
-/// Record how a claimed send ended. The error is cut to 240 characters.
-pub fn finish(
-    tx: &Transaction<'_>,
-    claim: &Claim,
-    status: RunStatus,
-    error: Option<&str>,
-) -> Result<(), SErr> {
-    finish_in(tx, claim, status, error, None)
-}
-
 /// Give a claimed slot back after a send that was refused for now (the chat is stopping, or too
 /// many chats are working): the receipt goes and the schedule returns to the slot, so the next
 /// tick claims it again. A schedule the user paused or cancelled meanwhile stays as it is.
@@ -1165,7 +1155,7 @@ pub fn fail_script(tx: &Transaction<'_>, claim: &Claim, why: &str, now: i64) -> 
         let message = format!("{why} You will not be told again until it has worked once.");
         post_note(tx, &claim.schedule_id, &title, &message, None, now)?;
     }
-    finish(tx, claim, RunStatus::Failed, Some(why))
+    finish(tx, claim, RunStatus::Failed, Some(why), None)
 }
 
 /// At startup: a program Helm closed on gave no answer and nothing was sent, so its slot goes back
@@ -1186,11 +1176,11 @@ pub fn recover_scripts(tx: &Transaction<'_>, zone: &dyn Zone) -> Result<usize, S
     Ok(stuck.len())
 }
 
-/// [`finish`], also recording the chat a new-chat run started. Naming a chat this way is also
-/// the receipt's mark that **the run created that chat** (`started_chat`) — the one fact
-/// [`run_chats`] needs, stated instead of inferred from wall clocks. An update that names no
-/// new chat leaves the existing mark alone.
-pub fn finish_in(
+/// Record how a claimed send ended (the error is cut to 240 characters) and the chat a new-chat
+/// run started. Naming a chat this way is also the receipt's mark that **the run created that
+/// chat** (`started_chat`), the one fact [`run_chats`] needs. An update that names no new chat
+/// leaves the existing mark alone.
+pub fn finish(
     tx: &Transaction<'_>,
     claim: &Claim,
     status: RunStatus,

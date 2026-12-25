@@ -219,7 +219,7 @@ fn pick_model(svc: &SchedulesService, models: &[ModelChoice]) -> Option<(String,
 /// on the board over that folder (else the default board), announced to the sidebar like any new
 /// chat. `now` is the tick frame the claim stamped the receipt with, so the chat it creates also
 /// reads as created at or after its own run began — a belt behind the receipt's mark
-/// ([`store::finish_in`] sets it), one that pre-mark receipts from older versions still lean on.
+/// ([`store::finish`] sets it), one that pre-mark receipts from older versions still lean on.
 fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<String, String> {
     let project = claim
         .project_id
@@ -500,7 +500,7 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         };
         if let Err(e) = svc
             .db
-            .write(|tx| store::finish_in(tx, c, status, error.as_deref(), chat.as_deref()))
+            .write(|tx| store::finish(tx, c, status, error.as_deref(), chat.as_deref()))
         {
             log::warn!("schedules: could not record a run: {e:?}");
         }

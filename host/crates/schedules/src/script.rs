@@ -168,7 +168,7 @@ fn record(
 ) {
     if let Err(e) = svc
         .db
-        .write(|tx| store::finish_in(tx, claim, status, error, chat))
+        .write(|tx| store::finish(tx, claim, status, error, chat))
     {
         log::warn!("schedules: could not record a run: {e:?}");
     }
