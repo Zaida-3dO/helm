@@ -32,7 +32,7 @@ interface DocData {
 
 function ops() {
   const api = panelStore.api;
-  if (!api) throw new Error('The side panel is not connected to the host yet.');
+  if (!api) throw new Error('Helm is still starting. Try again in a moment.');
   return vaultOps(api);
 }
 

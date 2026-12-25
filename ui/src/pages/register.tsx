@@ -17,7 +17,7 @@ function PageTab({ tab, ctx }: { tab: PanelTab; ctx: TabContext }) {
   // Messages from an unlinked page go to the chat in view.
   const current = useSyncExternalStore(panelStore.subscribe, () => panelStore.current);
   const api = panelStore.api;
-  if (!api) return <div className="sp-empty">The side panel is not connected to the host yet.</div>;
+  if (!api) return <div className="sp-empty">Helm is still starting. Try again in a moment.</div>;
   return <PageFrame api={api} path={data.path} remote={data.remote} chatId={current} visible={ctx.visible} onTitle={ctx.setTitle} />;
 }
 
