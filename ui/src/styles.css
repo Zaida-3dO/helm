@@ -759,7 +759,6 @@
   --z-resizer: 4;
   --z-terminal-max: 6;
   --z-find: 8;
-  --z-inspector-resizer: 10;
   --z-timeline-card: 14;
   --z-hover-preview: 15;
   --z-notice: 19;
@@ -802,7 +801,6 @@
   --sidebar-width: 480px;
   --sidebar-min: 283px;
   --main-min: 320px;
-  --inspector-width: 370px;
   --topbar-height: 49px;
   /* The tags strip under the bar is gone (one-row top bar); the variable stays at 0 so the toast
      and popover offsets that were measured from it keep working. */
