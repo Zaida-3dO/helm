@@ -1081,6 +1081,13 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     );
     r.svc().save(&servers(&s.base, &o.base)).unwrap();
     r.svc().set_key("strata", KEY).unwrap();
+    // A loading line calls a model what the picker does: here, the name the user gave it.
+    r.svc()
+        .save(&Changes {
+            aliases: Some([("local/ollama/qwen3:8b".to_owned(), "My coder".to_owned())].into()),
+            ..Default::default()
+        })
+        .unwrap();
     let lines = Mutex::new(Vec::<String>::new());
     let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
     let ledger = || -> Vec<(String, String, String, i64)> {
@@ -1112,7 +1119,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     t.in_use = vec!["somebody-else:1b-helm-8k".into()];
     let name = r.svc().prepare(&t, &progress).unwrap();
     assert_eq!(name, "qwen3:8b-helm-64k");
-    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading qwen3:8b…"]);
+    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading My coder…"]);
     assert_eq!(s.calls("POST", "/unload").len(), 1);
     let made = o.calls("POST", "/api/create");
     assert_eq!(
@@ -1176,7 +1183,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         .unwrap_err();
     assert_eq!(
         why,
-        "qwen3:8b can't load while Strata is answering in Refactor parser. Send again when it finishes."
+        "My coder can't load while Strata is answering in Refactor parser. Send again when it finishes."
     );
     assert_eq!(
         s.calls("POST", "/unload").len(),
@@ -1256,7 +1263,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     assert!(lines.lock().unwrap().is_empty(), "already loaded");
     strata.lock().unwrap().loaded = None;
     assert_eq!(r.svc().prepare(&mine, &progress).unwrap(), "qwen-flash");
-    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading qwen-flash…"]);
+    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading Qwen…"]);
 
     // 4a. A model Strata does not list is never named: the turn is refused before any request
     //     names it (naming it would make Strata fetch it), whether something is loaded or not.
@@ -1267,7 +1274,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
             r.svc()
                 .prepare(&turn("strata", "qwen-gone"), &progress)
                 .unwrap_err(),
-            "qwen-gone is not on Strata's list (it serves qwen-flash, qwen-small). Pick one of those, or check the server in Settings > Local models."
+            "Qwen Gone is not on Strata's list (it serves Qwen Flash, Qwen Small). Pick one of those, or check the server in Settings > Local models."
         );
         assert!(lines.lock().unwrap().is_empty(), "nothing started loading");
     }
@@ -1318,7 +1325,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         .any(|q| q.path == "/health"));
     assert_eq!(
         lines.lock().unwrap().as_slice(),
-        ["Starting Strata…", "Loading qwen-flash…"],
+        ["Starting Strata…", "Loading Qwen Flash…"],
         "the turn was told a start was happening, then proceeded as an ordinary Strata turn"
     );
     r.svc().save(&servers(&s.base, &o.base)).unwrap();
@@ -2452,9 +2459,9 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     assert_eq!(
         lines.lock().unwrap().as_slice(),
         [
-            "Loading qwen3:8b…",
-            "Running the script for qwen3.5:4b…",
-            "Loading qwen3.5:4b…"
+            "Loading Qwen 3…",
+            "Running the script for Qwen 3.5…",
+            "Loading Qwen 3.5…"
         ]
     );
     assert!(r
@@ -2482,7 +2489,7 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     assert_eq!(name, "qwen3.5:4b-helm-64k");
     let said = lines.lock().unwrap().join(" | ");
     assert!(
-        said.contains("The script that runs before qwen3.5:4b loads did not finish (exit code 3: boom). Helm checks memory on its own instead."),
+        said.contains("The script that runs before Qwen 3.5 loads did not finish (exit code 3: boom). Helm checks memory on its own instead."),
         "{said}"
     );
     assert!(
@@ -2660,7 +2667,7 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         r.svc()
             .prepare(&turn("llama", "other-model"), &progress)
             .unwrap_err(),
-        format!("other-model is not what Llama is serving (it serves {LLAMA_MODEL}). Pick {LLAMA_MODEL}, or change the server's model file in Settings > Local models.")
+        "Other is not what Llama is serving (it serves Example 30B). Pick Example 30B, or change the server's model file in Settings > Local models."
     );
     assert!(r.starter.calls().is_empty() && lines.lock().unwrap().is_empty());
 
@@ -2697,7 +2704,7 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         lines.lock().unwrap().as_slice(),
         [
             "Starting Llama…".to_owned(),
-            format!("Loading {LLAMA_MODEL}…")
+            "Loading Example 30B…".to_owned()
         ]
     );
     assert_eq!(
@@ -2934,7 +2941,7 @@ fn one_local_text_model_holds_the_card_at_a_time() {
         r.svc()
             .prepare(&turn("llama", LLAMA_MODEL), &|_| {})
             .unwrap_err(),
-        format!("{LLAMA_MODEL} can't load while Strata is answering in Refactor parser. Send again when it finishes.")
+        "Example 30B can't load while Strata is answering in Refactor parser. Send again when it finishes."
     );
     assert!(began.elapsed() >= Duration::from_millis(500), "it waited");
     assert!(r.starter.calls().is_empty(), "nothing was started");
@@ -2970,7 +2977,7 @@ fn one_local_text_model_holds_the_card_at_a_time() {
         r.svc()
             .prepare(&turn("strata", "qwen-flash"), &|_| {})
             .unwrap_err(),
-        "qwen-flash can't load while Llama is answering in Plan trip. Send again when it finishes."
+        "Qwen can't load while Llama is answering in Plan trip. Send again when it finishes."
     );
     assert!(r.starter.stops.lock().unwrap().is_empty());
     assert!(record().is_some(), "the server keeps its record");

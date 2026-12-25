@@ -194,20 +194,33 @@ pub struct GpuHold {
 }
 
 impl GpuHold {
+    fn until_words(&self) -> String {
+        use chrono::TimeZone;
+        chrono::Local
+            .timestamp_millis_opt(self.until)
+            .single()
+            .map_or_else(|| "it ends".to_owned(), |t| t.format("%H:%M").to_string())
+    }
+
+    /// What the person is told, on their phone or aloud, when their message waits for the hold.
+    pub fn person_words(&self) -> String {
+        format!(
+            "The graphics card is busy until {} ({}). Your message goes by itself then.",
+            self.until_words(),
+            self.reason
+        )
+    }
+
     /// The note an agent gets when its send was saved instead of waking a local model while the
     /// hold is on. The message will go over by itself when the hold ends, so the wording must
     /// rule out sending it again — an agent that "retries after it ends" would put it through
     /// twice.
     pub fn held_note(&self) -> String {
-        use chrono::TimeZone;
-        let until = chrono::Local
-            .timestamp_millis_opt(self.until)
-            .single()
-            .map_or_else(|| "it ends".to_owned(), |t| t.format("%H:%M").to_string());
         format!(
-            "a GPU hold is on: {}, until {until}; the message is saved and goes over by itself \
+            "a GPU hold is on: {}, until {}; the message is saved and goes over by itself \
              when the hold ends, do not send it again",
-            self.reason
+            self.reason,
+            self.until_words()
         )
     }
 }
@@ -225,6 +238,12 @@ pub struct CardBusy {
 /// The local model servers, as the chats crate uses them. Calls marked blocking are made off the
 /// chat's task, on the blocking pool.
 pub trait LocalModels: Send + Sync {
+    /// What `model` of `server_id` is called in a sentence a person reads: the name they gave
+    /// it, else its short one, never the server's file or tag name. Quick: no server is asked.
+    fn label(&self, _server_id: &str, model: &str) -> String {
+        model.to_owned()
+    }
+
     /// Whether a server with this id is set up (a chat may be created on it).
     fn knows(&self, server_id: &str) -> bool;
 
@@ -380,6 +399,15 @@ pub trait LocalModels: Send + Sync {
     /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
         false
+    }
+}
+
+/// A chat's model as a sentence says it: a local model by its name in the app, any other by
+/// its id.
+pub fn words(local: Option<SharedLocal>, model: &str) -> String {
+    match split(model) {
+        Some((server, name)) => local.map_or_else(|| name.to_owned(), |l| l.label(server, name)),
+        None => model.to_owned(),
     }
 }
 
