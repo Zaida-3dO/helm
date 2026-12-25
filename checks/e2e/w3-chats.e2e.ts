@@ -135,6 +135,9 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       assert.equal(await page().locator(tid("message-image", '[data-state="failed"]')).count(), 0, "no picture is unavailable");
       // The file menu on the picture in the image viewer opens above the viewer, not behind it, and
       // Escape closes the menu first, then the viewer.
+      // Scrolled to with the wheel, as a reader does: a scripted scroll is taken back to the newest message.
+      await page().locator(tid("transcript")).hover();
+      await page().mouse.wheel(0, -20_000);
       await page().locator(tid("message-image", '[data-state="ready"]')).first().click();
       await page().waitForSelector(tid("message-image-full"), { timeout: 20_000 });
       await page().locator(tid("message-image-full")).click({ button: "right" });
