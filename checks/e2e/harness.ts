@@ -307,6 +307,18 @@ export async function unfoldAll(page: Page): Promise<void> {
   }
 }
 
+/** Waits for a tool call's card. The turn's calls are folded into one line until it is opened. */
+export async function waitToolCard(page: Page, opts: { status?: string; text?: string; timeoutMs?: number } = {}): Promise<void> {
+  const cards = page.locator(tid("tool-card", opts.status ? `[data-status="${opts.status}"]` : ""));
+  const card = opts.text ? cards.filter({ hasText: opts.text }) : cards;
+  const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
+  while ((await card.count()) === 0) {
+    if (Date.now() > deadline) throw new Error(`no tool card ${JSON.stringify(opts)}`);
+    await unfoldAll(page);
+    await page.waitForTimeout(50);
+  }
+}
+
 /** Waits for a row containing `text` and returns that row's text at that moment. */
 export async function waitRowText(page: Page, text: string, timeoutMs = 20_000): Promise<string> {
   const h = await page.waitForFunction(

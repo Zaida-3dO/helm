@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { dispose, launchApp, newChat, scratchDir, send, shot, tid, typeMessage, unfoldAll, waitRowText, waitStatus, type App } from "./harness.ts";
+import { dispose, launchApp, newChat, scratchDir, send, shot, tid, typeMessage, waitRowText, waitStatus, waitToolCard, type App } from "./harness.ts";
 
 const OUT = process.env.HELM_E2E_OUT ?? scratchDir("helm-e2e-out-");
 const profile = scratchDir("helm-e2e-profile-");
@@ -101,10 +101,7 @@ describe("top-bar buttons, chips and search", { timeout: 10 * 60_000 }, () => {
     try {
       await newChat(page(), scratchDir("helm-e2e-chat-"));
       await send(page(), "[E7] wait a while");
-      // The running turn's tool calls are folded into one line until it is opened.
-      await page().waitForSelector(tid("work-fold"), { timeout: 20_000 });
-      await unfoldAll(page());
-      await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+      await waitToolCard(page(), { status: "running" });
       await page().click(tid("stop"));
       await waitStatus(page(), "stopped", 30_000);
       await page().waitForSelector(tid("quick-reply", '[data-reply="continue"]'), { timeout: 20_000 });
