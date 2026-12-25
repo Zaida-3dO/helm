@@ -739,6 +739,7 @@ mod host_tool_tests {
             "app_get_settings",
             "app_update_settings",
             "app_list_attention",
+            "app_list_failures",
             "app_update_attention",
             "app_list_saved_items",
             "app_save_item",
