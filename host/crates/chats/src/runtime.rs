@@ -500,8 +500,7 @@ impl Spawner for ProcessSpawner {
         claude.append_system_prompt = contrib::system_prompt(&extras);
         // The knowledge layers load in every chat (Claude and local-model alike: both run the
         // same CLI): skills as one plugin folder per layer for this chat's person and project,
-        // and the merged agents under their plain names (the names the orchestrator's stages
-        // use). Both stay absent while the layers have nothing to load. A chat for someone other
+        // and the merged agents under their plain names. Both stay absent while the layers have nothing to load. A chat for someone other
         // than this PC's own person leaves the owner's personal Claude Code settings out.
         let knowledge = helm_skills::launch::for_chat(&self.profile_dir, &req.chat_id);
         claude.plugin_dirs = knowledge.plugin_dirs;
@@ -514,10 +513,6 @@ impl Spawner for ProcessSpawner {
             apply_local_launch(&mut claude, &mut env, l)?;
         }
         apply_chat_token(&mut env, self.chat_token.as_ref(), req.local.is_some());
-        if extras.orchestrator_on {
-            claude.subagent_soft_turns = runtime.subagent_turns(true);
-            claude.orchestrator = true;
-        }
         claude.fork_session = req.fork_session;
         let worker_dir = PathBuf::from(&self.data_root)
             .join("workers")
@@ -530,11 +525,7 @@ impl Spawner for ProcessSpawner {
                 crate::hostcalls::sweep_tools_dir(&dir);
                 helm_core::privfs::create_private_dir_all(&dir)
                     .map_err(|e| format!("Helm could not make the host-tool folder: {e}"))?;
-                // The workflow tools are in the chat's own list while Orchestrator is on for it.
                 let mut tools = h.tools.clone();
-                if extras.orchestrator_on {
-                    helm_hosttools::spec::promote_for_orchestrator(&mut tools);
-                }
                 // A lean chat is shown only the host tools named for it; the rest stay in the
                 // catalogue, hidden from its list but reachable on demand through app_list_tools
                 // and app_mcp_call.

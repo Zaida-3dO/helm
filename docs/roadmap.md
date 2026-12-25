@@ -14,7 +14,6 @@ is **v1.0**.
   terminal dock, action buttons and quick replies, and Mod+K search.
 - Host tools with consent, the MCP client and the plan-usage meter.
 - Schedules, away mode and the usage governor.
-- The orchestrator's workflow panel and its per-chat switch.
 - The hub: shared memory, the relay line and a Telegram bot (its own, or a bot another service
   already runs), connected in Settings → Hub. Messages from Telegram carry a badge in the chat.
 - A per-user Windows installer.

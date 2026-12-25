@@ -6,7 +6,8 @@ import { test } from "node:test";
 import { appendText, buildClaudeArgs, disallowedTools } from "../src/drivers/claude/args.ts";
 import { agentsArg, agentsMode, appendMode, cliVersion, parseCliVersion } from "../src/drivers/claude/cliversion.ts";
 import { appendFileFor } from "../src/drivers/claude/driver.ts";
-import { decideGate, decideStop, gateHook, imageReadRefusal, startupWanted, stopHook } from "../src/drivers/claude/gates.ts";
+import { imageReadRefusal } from "../src/drivers/claude/imageread.ts";
+import { decideStop, startupWanted, stopHook } from "../src/drivers/claude/startupstop.ts";
 import { cronTiming, NATIVE_SCHEDULE_TOOLS, scheduleRedirect } from "../src/drivers/claude/schedulecalls.ts";
 import { assertLoopbackHttp, buildClaudeEnv, contextRefusalNote, localExtraBody, STRIPPED_UNLESS_API_KEY_MODE, takeClaudeToken, takeLocalKey } from "../src/drivers/claude/env.ts";
 
@@ -257,20 +258,10 @@ test("a local chat also loses the built-ins it will not use, and no name is list
   // A chat the user put in Plan mode from the composer still needs the way out.
   assert.equal(on.includes("ExitPlanMode"), false, "a local chat keeps ExitPlanMode");
   assert.equal(new Set(on).size, on.length, "no name listed twice");
-  // A local chat the gates act in has already lost Workflow: it is still listed once.
-  const gated = disallowedTools({ local }, { HELM_WORKFLOW_GATES: "1" });
-  assert.equal(gated.filter((t) => t === "Workflow").length, 1, "deduped with the gate list");
-  assert.ok(gated.includes("REPL"), "the gate list still applies beside the local one");
-  // A Claude chat keeps the rest of them, but not the three only the orchestrator and review work use.
-  const orchestratorOnly = ["Workflow", "ReportFindings", "ListAgents"];
+  // A Claude chat keeps the rest of them, but not the three large ones no chat uses.
+  const unused = ["Workflow", "ReportFindings", "ListAgents"];
   const plain = disallowedTools({}, {});
-  for (const t of localOnly) assert.equal(plain.includes(t), orchestratorOnly.includes(t), `${t} for a plain Claude chat`);
-  // With Orchestrator on, ReportFindings and ListAgents come back; its workflow runner stays off.
-  const orch = disallowedTools({ orchestrator: true }, {});
-  assert.deepEqual(orchestratorOnly.filter((t) => orch.includes(t)), ["Workflow"]);
-  const claudeGated = disallowedTools({ orchestrator: true }, { HELM_WORKFLOW_GATES: "1" });
-  assert.ok(["Workflow", "REPL"].every((t) => claudeGated.includes(t)));
-  assert.ok(localOnly.filter((t) => t !== "Workflow").every((t) => !claudeGated.includes(t)), "the rest stay for a gated Claude chat");
+  for (const t of localOnly) assert.equal(plain.includes(t), unused.includes(t), `${t} for a Claude chat`);
   // The flag carries the whole local set.
   const flagValue = (flag(buildClaudeArgs({ local }), "--disallowedTools") ?? "").split(",");
   assert.ok(localOnly.every((t) => flagValue.includes(t)), "the --disallowedTools list holds them");
@@ -311,62 +302,24 @@ test("a too-long refusal names the window and the roll over; other faults and an
   assert.equal(contextRefusalNote("Prompt is too long", undefined), null, "an unknown window has nothing to name");
 });
 
-test("a chat the workflow gates may act in loses the workflow runner and the REPL, and its messages to agents are asked of the host", async () => {
-  const gated = { HELM_WORKFLOW_GATES: "1" };
-  assert.ok(["Workflow", "REPL"].every((t) => disallowedTools({}, gated).includes(t)));
-  assert.ok(!disallowedTools({}, {}).includes("REPL"), "other chats keep the REPL");
-  assert.ok((gateHook().matcher as string).split("|").includes("SendMessage"));
-  const asked: Array<[string, unknown]> = [];
-  const channel = {
-    call: async (op: string, args: unknown) => {
-      asked.push([op, args]);
-      return { ok: true, result: { allow: false, reason: "only the orchestrator messages agents" } };
-    },
-  } as unknown as Parameters<typeof decideGate>[0];
-  // A sub-agent's message is asked too (unlike its edit); only the target goes to the host, never the text.
-  const out = await decideGate(channel, { tool_name: "SendMessage", tool_input: { to: "reviewer", message: "secret words" } }, true);
-  assert.deepEqual(asked, [["app_workflow_gate", { tool: "SendMessage", input: { to: "reviewer" }, child: true }]]);
-  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "only the orchestrator messages agents" } });
-  // The Stop hook: a block from the host stops the turn from ending once; a stop that already
-  // follows a block, a plain answer and a failed question all let it end.
-  assert.deepEqual(stopHook(), { hookCallbackIds: ["helm-workflow-stop"] });
-  const stopAsked: unknown[][] = [];
-  const stopWith = (answer: () => unknown) =>
-    ({ call: async (op: string, args: unknown) => (stopAsked.push([op, args]), answer()) }) as unknown as Parameters<typeof decideStop>[0];
-  const blocking = stopWith(() => ({ ok: true, result: { block: true, reason: "Built but not handed off: feat-x." } }));
-  assert.deepEqual(await decideStop(blocking, {}), { decision: "block", reason: "Built but not handed off: feat-x." });
-  assert.deepEqual(stopAsked, [["app_workflow_turn_end", {}]]);
-  assert.deepEqual(await decideStop(blocking, { stop_hook_active: true }), {});
-  assert.equal(stopAsked.length, 1, "a continuation is not asked");
-  assert.deepEqual(await decideStop(stopWith(() => ({ ok: true, result: { block: false } })), {}), {});
-  assert.deepEqual(await decideStop(stopWith(() => ({ ok: false, error: "no" })), {}), {});
-  assert.deepEqual(await decideStop(stopWith(() => { throw new Error("timeout"); }), {}), {});
-  // The project's startup question comes first when the launch switched it on, then the workflow's;
-  // the first block wins, a failed question is skipped, and each question is asked only when its switch is on.
+test("a chat that owes its project's startup report is asked for it once before its turn ends", async () => {
   assert.ok(startupWanted({ HELM_STARTUP_GATE: "1" }) && !startupWanted({}) && !startupWanted({ HELM_STARTUP_GATE: "0" }));
-  stopAsked.length = 0;
-  const byOperation = (blocks: Record<string, boolean>) =>
-    ({
-      call: async (op: string) => {
-        stopAsked.push([op]);
-        if (op === "app_startup_turn_end" && blocks.throws) throw new Error("timeout");
-        return { ok: true, result: blocks[op] ? { block: true, reason: `${op} says wait` } : { block: false } };
-      },
-    }) as unknown as Parameters<typeof decideStop>[0];
-  const both = { startup: true, workflow: true };
-  assert.deepEqual(await decideStop(byOperation({ app_startup_turn_end: true, app_workflow_turn_end: true }), {}, both), { decision: "block", reason: "app_startup_turn_end says wait" });
-  assert.deepEqual(stopAsked, [["app_startup_turn_end"]], "the first block ends the asking");
-  stopAsked.length = 0;
-  assert.deepEqual(await decideStop(byOperation({ app_workflow_turn_end: true }), {}, both), { decision: "block", reason: "app_workflow_turn_end says wait" });
-  assert.deepEqual(stopAsked, [["app_startup_turn_end"], ["app_workflow_turn_end"]]);
-  stopAsked.length = 0;
-  assert.deepEqual(await decideStop(byOperation({ throws: true, app_workflow_turn_end: true }), {}, both), { decision: "block", reason: "app_workflow_turn_end says wait" }, "a failed startup question does not hide the workflow's");
-  stopAsked.length = 0;
-  assert.deepEqual(await decideStop(byOperation({ app_startup_turn_end: true, app_workflow_turn_end: true }), {}, { startup: true }), { decision: "block", reason: "app_startup_turn_end says wait" });
-  assert.deepEqual(await decideStop(byOperation({ app_startup_turn_end: true }), {}, { workflow: true }), {}, "a switch that is off is not asked");
-  assert.deepEqual(await decideStop(byOperation({ app_startup_turn_end: true }), { stop_hook_active: true }, both), {}, "a continuation is never blocked again");
-  // The startup switch alone leaves the workflow's tool restrictions and edit gate off.
-  assert.ok(!disallowedTools({}, { HELM_STARTUP_GATE: "1" }).includes("REPL"));
+  assert.deepEqual(stopHook(), { hookCallbackIds: ["helm-startup-stop"] });
+  const asked: unknown[][] = [];
+  const answering = (answer: () => unknown) =>
+    ({ call: async (op: string, args: unknown) => (asked.push([op, args]), answer()) }) as unknown as Parameters<typeof decideStop>[0];
+  const blocking = answering(() => ({ ok: true, result: { block: true, reason: "Report the startup first." } }));
+  assert.deepEqual(await decideStop(blocking, {}), { decision: "block", reason: "Report the startup first." });
+  assert.deepEqual(asked, [["app_startup_turn_end", {}]]);
+  assert.deepEqual(await decideStop(blocking, { stop_hook_active: true }), {});
+  assert.equal(asked.length, 1, "a stop that follows a block is not asked again");
+  // A plain answer and a question that fails either way let the turn end.
+  const letGo: [string, () => unknown][] = [
+    ["no block", () => ({ ok: true, result: { block: false } })],
+    ["refused", () => ({ ok: false, error: "no" })],
+    ["no answer", () => { throw new Error("timeout"); }],
+  ];
+  for (const [what, answer] of letGo) assert.deepEqual(await decideStop(answering(answer), {}), {}, what);
 });
 
 test("the appended prompt rides a file, not the command line; an older CLI stays inline up to a cap", () => {

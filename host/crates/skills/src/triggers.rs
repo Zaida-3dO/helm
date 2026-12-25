@@ -14,14 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-/// The one kind of chat each chat has. Decided by the caller: orchestrating if the Orchestrator
-/// is in effect for it, household if it came in through a channel or runs in the home folder,
-/// coding if its folder sits inside a git work tree, else household.
+/// What a chat is for. Household if it came in through a channel or runs in the home folder,
+/// coding if its folder sits inside a git work tree, else household. Whether it also runs chats of
+/// its own ([`Facts::orchestrating`]) comes on top: such a chat keeps the rules of its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKind {
     Coding,
-    Orchestrating,
     Household,
 }
 
@@ -29,16 +28,14 @@ impl ChatKind {
     pub fn as_str(self) -> &'static str {
         match self {
             ChatKind::Coding => "coding",
-            ChatKind::Orchestrating => "orchestrating",
             ChatKind::Household => "household",
         }
     }
 
-    /// Parse a `kinds:` value; None for anything else.
+    /// Parse the name of a kind; None for anything else.
     pub fn parse(name: &str) -> Option<ChatKind> {
         match name.to_ascii_lowercase().as_str() {
             "coding" => Some(ChatKind::Coding),
-            "orchestrating" => Some(ChatKind::Orchestrating),
             "household" => Some(ChatKind::Household),
             _ => None,
         }
@@ -59,6 +56,8 @@ pub struct Facts {
     /// The chat's folder; None for chats with none (a phone or speaker chat, say).
     pub cwd: Option<PathBuf>,
     pub kind: ChatKind,
+    /// The chat has started chats that are still open: rules for `orchestrating` chats reach it too.
+    pub orchestrating: bool,
     /// The profile name of the person whose chat it is.
     pub person: Option<String>,
     /// This machine's PC name.
@@ -67,11 +66,19 @@ pub struct Facts {
 }
 
 impl Facts {
+    /// A `kinds:` list names this chat's kind, or `orchestrating` and the chat runs others.
+    pub fn in_kinds(&self, names: &[String]) -> bool {
+        self.kind.in_list(names)
+            || (self.orchestrating
+                && names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case("orchestrating")))
+    }
+
     /// The facts of one chat from what its lookup knows plus the launch folder. `cwd_override`
     /// wins over the recorded folder when given (the worker reports the real one). The kind is
-    /// derived: orchestrating when the Orchestrator is in effect for the chat, household when the
-    /// lookup says the chat came from a channel or runs on the home folder, coding when its
-    /// folder sits inside a git work tree, household otherwise. A house chat pointed at a git
+    /// derived: household when the lookup says the chat came from a channel or runs on the home
+    /// folder, coding when its folder sits inside a git work tree, household otherwise. A house chat pointed at a git
     /// folder keeps `household`: the override and the recorded folder never turn it into a
     /// coding chat, only the lookup's flags decide.
     pub fn of(who: &crate::launch::ChatKnowledge, cwd_override: Option<&Path>) -> Facts {
@@ -81,9 +88,7 @@ impl Facts {
                 .map(PathBuf::from)
                 .filter(|p| !p.as_os_str().is_empty())
         });
-        let kind = if who.orchestrating {
-            ChatKind::Orchestrating
-        } else if who.household {
+        let kind = if who.household {
             ChatKind::Household
         } else if cwd.as_deref().is_some_and(in_git_tree) {
             ChatKind::Coding
@@ -93,6 +98,7 @@ impl Facts {
         Facts {
             cwd,
             kind,
+            orchestrating: who.orchestrating,
             person: who.profile.as_ref().map(|p| p.name.clone()),
             pc: pc_name(),
             today: chrono::Local::now().date_naive(),
@@ -307,7 +313,7 @@ pub enum Decision {
 /// the dates. These gate everything; a rule that fails them is hidden even where it otherwise
 /// would fire (`otherwise` does not rescue it).
 fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
-    if !when.kinds.is_empty() && !facts.kind.in_list(&when.kinds) {
+    if !when.kinds.is_empty() && !facts.in_kinds(&when.kinds) {
         return false;
     }
     if !when.people.is_empty()
@@ -1150,6 +1156,7 @@ mod tests {
         Facts {
             cwd: cwd.map(PathBuf::from),
             kind,
+            orchestrating: false,
             person: person.map(str::to_owned),
             pc: pc.to_owned(),
             today: NaiveDate::from_ymd_opt(2026, 11, 26).unwrap(),
@@ -1178,6 +1185,10 @@ mod tests {
     fn a_rule_shows_whole_as_a_line_or_not_at_all_by_its_trigger() {
         let long = INLINE_RULE_CHARS + 1;
         let f = coding();
+        let running_others = Facts {
+            orchestrating: true,
+            ..coding()
+        };
         // (trigger pairs, always, body length in chars, chat facts, expected decision)
         type Case<'a> = (Vec<(&'a str, &'a str)>, bool, usize, Facts, Decision);
         let cases: Vec<Case> = vec![
@@ -1220,7 +1231,28 @@ mod tests {
                 vec![("kinds", "coding, orchestrating")],
                 false,
                 50,
-                facts(ChatKind::Orchestrating, None, None, "pc-a"),
+                f.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("kinds", "orchestrating")],
+                false,
+                50,
+                f.clone(),
+                Decision::Hidden,
+            ),
+            (
+                vec![("kinds", "orchestrating")],
+                false,
+                50,
+                running_others.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("kinds", "coding")],
+                false,
+                50,
+                running_others.clone(),
                 Decision::Full,
             ),
             (
@@ -1916,21 +1948,15 @@ mod tests {
     }
 
     #[test]
-    fn the_kind_of_a_chat_comes_from_the_orchestrator_then_its_folder() {
+    fn the_kind_of_a_chat_comes_from_its_door_then_its_folder() {
         use crate::launch::ChatKnowledge;
         use std::fs;
         let base = tempfile::tempdir().unwrap();
-        // No folder, no orchestrator: household.
+        // No folder: household.
         assert_eq!(
             Facts::of(&ChatKnowledge::default(), None).kind,
             ChatKind::Household
         );
-        // The orchestrator flag wins over everything.
-        let who = ChatKnowledge {
-            orchestrating: true,
-            ..ChatKnowledge::default()
-        };
-        assert_eq!(Facts::of(&who, None).kind, ChatKind::Orchestrating);
         // A folder inside a git work tree (marked by `.git` in it or above it) is coding…
         let repo = base.path().join("wt/work");
         fs::create_dir_all(base.path().join(".git")).unwrap();
@@ -1948,12 +1974,15 @@ mod tests {
             ..ChatKnowledge::default()
         };
         assert_eq!(Facts::of(&house, None).kind, ChatKind::Household);
-        // Orchestrating still outranks the household flag.
-        let both = ChatKnowledge {
-            orchestrating: true,
-            ..house
-        };
-        assert_eq!(Facts::of(&both, Some(&repo)).kind, ChatKind::Orchestrating);
+        // Running other chats comes on top and leaves the kind alone.
+        let both = Facts::of(
+            &ChatKnowledge {
+                orchestrating: true,
+                ..ChatKnowledge::default()
+            },
+            Some(&repo),
+        );
+        assert_eq!((both.kind, both.orchestrating), (ChatKind::Coding, true));
         // …and a plain folder away from the git mark is household.
         let plain_base = tempfile::tempdir().unwrap();
         let plain = plain_base.path().join("plain");

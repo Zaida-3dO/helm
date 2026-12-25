@@ -971,7 +971,8 @@ pub enum ContextKind {
     Fork,
     /// The marker an edit leaves where the new branch starts.
     Edit,
-    /// A change to the chat's Orchestrator state ("You turned Orchestrator on...").
+    /// A switch older versions had for chats that run others. Nothing writes it now; transcripts
+    /// from then still hold it.
     Orchestrator,
     /// Something that happened on Telegram outside this chat's turns: an alert another chat
     /// sent the user, or an approval answered from the phone.

@@ -4,7 +4,7 @@
 //!
 //! The cap is applied when the database opens. A table that does not exist yet (its feature did
 //! not register) is skipped. Tables that hold records someone may need to look back on (chats,
-//! messages, consent records, workflow events) are not listed.
+//! messages, consent records) are not listed.
 
 use rusqlite::Connection;
 

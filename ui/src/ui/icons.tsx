@@ -112,7 +112,6 @@ import {
   TriangleAlert,
   Undo2,
   Wand,
-  Workflow,
   WrapText,
   X,
   Zap,
@@ -209,8 +208,6 @@ export const IconBolt = kitIcon(Zap, 'zap');
 export const IconStar = kitIcon(Star, 'star');
 /** AFK. */
 export const IconMoon = kitIcon(Moon, 'moon');
-/** The orchestrator switch. */
-export const IconWorkflow = kitIcon(Workflow, 'workflow');
 /** The permission chip. */
 export const IconShield = kitIcon(ShieldCheck, 'shield-check');
 /** The composer's permission chip: bypass (no prompts) and plan mode. */

@@ -2294,7 +2294,7 @@ async fn an_unacknowledged_model_change_fails_the_run() {
     assert_eq!(ctx, ["modelChange"]);
 }
 
-/// A line added from another crate (the Orchestrator switch) lands in the transcript as a context
+/// A line added from another crate lands in the transcript as a context
 /// row, in order with the chat's own rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_line_from_another_crate_becomes_a_context_row() {
@@ -2302,17 +2302,17 @@ async fn a_line_from_another_crate_becomes_a_context_row() {
     let chat = h.create().await;
     h.rt.add_context_row(
         &chat,
-        crate::types::ContextKind::Orchestrator,
-        "You turned Orchestrator on for this chat.",
+        crate::types::ContextKind::Notice,
+        "The desk lamp is on.",
     );
     h.until("row", |h| {
         h.col("SELECT json_extract(details, '$.contextKind') FROM messages WHERE role = 'context'")
-            == ["orchestrator"]
+            == ["notice"]
     })
     .await;
     assert_eq!(
         h.col("SELECT text FROM messages WHERE role = 'context'"),
-        ["You turned Orchestrator on for this chat."]
+        ["The desk lamp is on."]
     );
 }
 
@@ -7957,7 +7957,7 @@ async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
         |_, _| Ok(json!({"sent": true})),
     )
     .blocking(
-        helm_hosttools::ToolSpec::read("app_workflow_gate", "Hook.", obj)
+        helm_hosttools::ToolSpec::read("app_startup_turn_end", "Hook.", obj)
             .when(helm_hosttools::Condition::Worker),
         |_, _| Ok(json!({"block": false})),
     );
@@ -8010,7 +8010,7 @@ async fn a_chat_kept_to_its_listed_tools_is_refused_the_rest_by_the_host() {
     let w = first_turn(&mut h, &kept).await;
     for (op, passes) in [
         ("app_telegram_group_send", true),
-        ("app_workflow_gate", true),
+        ("app_startup_turn_end", true),
         ("app_read_chat", false),
         ("app_mcp_call", false),
     ] {

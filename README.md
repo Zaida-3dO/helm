@@ -21,8 +21,7 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 - **Your own sign-in, your own machine.** Helm drives the unmodified `claude` binary under your own
   Claude Code login. Nothing is proxied; your chats live in a profile folder on your PC.
 - **Agents that can run the show.** Agents can start chats, hand work to each other, wait on builds
-  and pull requests, and report back, with a workflow that takes a plan through build, review and
-  merge.
+  and pull requests, and report back.
 - **Local models when you want them.** Run a chat on a model server on your own machine (Ollama,
   Strata, llama.cpp) and switch between it and Claude mid-conversation.
 - **Away from your desk, still in charge.** Reply from Telegram, talk to your agents by voice, and
@@ -73,8 +72,6 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 - A terminal dock under the transcript.
 
 ### Agents that coordinate
-- An orchestrator workflow: plan, build, review and land, with review rounds capped and lessons
-  recorded when a run goes badly.
 - Ready-made agents (planner, coder, reviewer, plan reviewer, PR clean-up, smoke tester) and skills,
   editable in Settings.
 - Agents can start and message other chats, declare waits (a build, a pull request, another chat)

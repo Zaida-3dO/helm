@@ -144,20 +144,6 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("schedule_runs", Data),
     ("schedule_progress", Data),
     ("schedule_reminders", Data),
-    // Workflow: Settings > Orchestrator and the per-chat Orchestrator state.
-    ("workflow_settings", Tool),
-    // An Auto chat's own root agent may turn that chat on (app_orchestrator_on); nothing else.
-    ("chat_workflow_modes", Tool),
-    // Tasks, changes and their record: written through app_workflow / app_workflow_report.
-    ("workflow_runs", Tool),
-    ("workflow_changes", Tool),
-    ("workflow_events", Data),
-    // Stage records queued for Agent Standup (the app writes them; agents never do).
-    ("workflow_standup_outbox", Data),
-    // The land step's readiness waits.
-    ("workflow_land_waits", Data),
-    // Follow-ups queued from reviews and post-land reports (read and dropped through app_workflow).
-    ("workflow_followups", Tool),
     // AFK and the usage governor.
     ("afk_settings", Tool),
     ("afk_spans", Data),

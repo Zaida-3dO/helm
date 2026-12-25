@@ -1,7 +1,6 @@
 //! `app_help`: how to use Helm, one small topic at a time.
 //!
-//! Instead of putting every tool's usage notes, the orchestrator's workflow steps and a long list
-//! of rules into the prompt of every chat, the prompt carries one line and a chat asks for what it
+//! Instead of putting every tool's usage notes and a long list of rules into the prompt of every chat, the prompt carries one line and a chat asks for what it
 //! needs:
 //!
 //! - no topic: the namespaces, one line each;
@@ -11,7 +10,7 @@
 //!
 //! Namespaces: `tool` (every tool, from its own description and guidelines, and for a merged tool
 //! one topic per action), `helm` (files shipped in `help/`), and any namespace a crate adds through
-//! [`HelpProviders`] (`rule`, `skill`, `project`, `workflow`: read live, never copied).
+//! [`HelpProviders`] (`rule`, `skill`, `project`: read live, never copied).
 
 use crate::lines::LaunchRecords;
 use crate::registry::{HostToolRegistry, ToolCtx, ToolError, ToolResult};
@@ -450,7 +449,7 @@ mod tests {
             ok,
         )
         .blocking(
-            ToolSpec::read("app_workflow_gate", "Agents never see it.", obj.clone())
+            ToolSpec::read("app_startup_turn_end", "Agents never see it.", obj.clone())
                 .when(Condition::Worker),
             ok,
         )
@@ -521,7 +520,7 @@ mod tests {
             .contains("is now app_schedule"));
         // A worker-only tool and a switched-off integration's tool are neither indexed nor read;
         // the integration's tool appears once the launch lists it.
-        for hidden in ["tool/app_workflow_gate", "tool/app_gmail_search"] {
+        for hidden in ["tool/app_startup_turn_end", "tool/app_gmail_search"] {
             assert!(!topics.contains_key(hidden), "{hidden}");
             assert!(ask(Some(hidden)).is_err(), "{hidden}");
         }
@@ -530,7 +529,15 @@ mod tests {
             ..Default::default()
         };
         assert!(answer(&r, Some(&p), "c", &gmail, Some("tool/app_gmail_search"), 0).is_ok());
-        assert!(answer(&r, Some(&p), "c", &gmail, Some("tool/app_workflow_gate"), 0).is_err());
+        assert!(answer(
+            &r,
+            Some(&p),
+            "c",
+            &gmail,
+            Some("tool/app_startup_turn_end"),
+            0
+        )
+        .is_err());
         assert_eq!(
             ask(Some("rule")).unwrap()["topics"][0]["topic"],
             "rule/search"

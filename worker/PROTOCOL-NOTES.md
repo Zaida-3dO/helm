@@ -108,7 +108,7 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   another retry ends the earlier one `retried`; an error result ends it `failed`; a stop ends it
   `cancelled`. A failed request shows up as a synthetic assistant message, projected as an
   `error` row.
-- **Other CLI control requests:** `hook_callback` goes to the landing guard (see "Landing guard"),
+- **Other CLI control requests:** `hook_callback` goes to the hooks below,
   the rule-notes hook (see "Rule notes") or the long-command guard when its
   callback id is the one registered in `initialize` (see "Delivery, steering and tool control"),
   and is answered empty otherwise; `elicitation` declined; anything else answered with an error.
@@ -487,9 +487,8 @@ after `default`, `acceptEdits` or `plan` the CLI's requests become approval card
 Launch fields (`claude`): `subagentSoftTurns` (0 or absent: no limits), `subagentHardStop` (true:
 refuse past the hard limit; otherwise only remind) and `toolOutputCap` (true: cut long tool
 results). They come from Settings → Runtime through `claude-runtime.json`, read when a worker
-starts. The limits default to chats with Orchestrator on (the host sets `subagentSoftTurns` to 0
-for any other chat unless the setting is "all chats"), with notes only; a chat with Orchestrator
-off launches exactly as before.
+starts. The limits are off unless the setting is "all chats" (the host sets `subagentSoftTurns` to 0),
+and then with notes only by default.
 
 **Sub-agent limits** (`worker/src/drivers/claude/limits.ts`). With a non-zero `subagentSoftTurns`
 the worker registers one more `PreToolUse` hook, matcher `.*`, callback `helm-subagent-budget`.
@@ -540,22 +539,6 @@ output inside the CLI. A `PostToolUse` hook may add context but, per the hook do
 only replace the output of MCP tools (`updatedMCPToolOutput`), not of built-in ones. So built-in
 tool output is not capped by Helm; the CLI's own limits apply.
 
-## Landing guard
-
-Registered in every chat with host tools: one `PreToolUse` entry, matcher `Bash|PowerShell|Monitor|mcp__.*`,
-callback `helm-landing-guard`, after the other entries (Claude Code runs every matching hook; any
-deny wins).
-
-| Line | Direction | Fields and behaviour |
-|---|---|---|
-| `guard_check` | worker → host | `id`, `kind` (`bash`, `powershell`, `monitor`, `mcp`; a Monitor call carries the command it runs, or an empty one the host refuses), `root` (false when the hook input has an `agent_id` or the call came in a subagent's message), `turn` (changes when a turn ends), `cwd` (the hook input's), and `command` (cut just past 1 MiB) or `tool` and `input` (an input over 256 KiB is sent as `{}`). |
-| `guard_verdict` | host → worker, no response | `id`, `allow`, `reason?` (the deny reason the agent reads), `context?` (added to an allowed call as `additionalContext`), `active` (the guard is in force for this chat). |
-
-The host answers at once with `allow:true, active:false` in any chat without Orchestrator on and
-an active task, or with the guard switched off. No answer within `limits.guardTimeoutMs` (10 s):
-the call is refused with a try-again note if the last answer said `active`, and let through with a
-logged warning otherwise.
-
 ## Rule notes
 
 Registered only when the launch carries `claude.ruleMatcher` (a rule with a moment trigger named
@@ -575,22 +558,14 @@ call sent again goes through (the refusal is spent for the context).
 
 ## Turn-end (Stop) hook
 
-Registered only when the launch carries `HELM_WORKFLOW_GATES=1` (the chat may be under the
-orchestrator workflow): `initialize` takes `hooks.Stop = [{hookCallbackIds:["helm-workflow-stop"]}]`
-beside the `PreToolUse` entries. When the main agent is about to stop, the CLI sends
-`hook_callback` with `input.stop_hook_active` (true when this stop already follows a block).
+Registered only when the launch carries `HELM_STARTUP_GATE=1`, which the host sets while a chat was
+told its project's startup instructions and has not reported them done: `initialize` takes
+`hooks.Stop = [{hookCallbackIds:["helm-startup-stop"]}]` beside the `PreToolUse` entries. When the
+main agent is about to stop, the CLI sends `hook_callback` with `input.stop_hook_active` (true when
+this stop already follows a block).
 
 - `stop_hook_active: true`: answered `{}` at once, so a stop is blocked at most once in a row.
-- Otherwise the worker asks the host on the gate channel (the `app_workflow_turn_end` operation,
-  no arguments, 5 s, soft). The host answers `{block, reason?}`: `block` is true once per set of
-  tips, when the turn would end with approved changes nobody handed off (or every change handed
-  off with the task open), and no sub-agent or background task is running. The worker answers
-  `{decision:"block", reason}`; the agent reads the reason and carries on.
-- Any other answer, a failure or no answer in time: `{}`. The host also writes the "Needs you"
-  row when it blocks, and that row is the fallback after the one block.
-
-The same Stop registration is also made when the launch carries `HELM_STARTUP_GATE=1` (the host
-sets it while a chat was told its project's startup instructions and has not reported them
-done), without the gates or their tool restrictions. The worker then asks `app_startup_turn_end`
-first, then `app_workflow_turn_end` when the gates are on; the first `{block: true, reason}`
-wins, and a question that fails is skipped.
+- Otherwise the worker asks the host (`app_startup_turn_end`, no arguments, 5 s, soft). On
+  `{block: true, reason}` the worker answers `{decision:"block", reason}`; the agent reads the
+  reason and carries on.
+- Any other answer, a failure or no answer in time: `{}`.

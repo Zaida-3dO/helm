@@ -190,8 +190,7 @@ pub struct RuntimeSettings {
     pub fast_mode: bool,
     /// Claude Code's own worktree tools (EnterWorktree, ExitWorktree) may be offered to chats.
     pub worktree_tools: bool,
-    /// Which chats get turn and context limits on their sub-agents: `off`, `orchestrator`
-    /// (chats with Orchestrator on, the default) or `all`.
+    /// Which chats get turn and context limits on their sub-agents: `off` (the default) or `all`.
     pub subagent_limits: SubagentScope,
     /// Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).
     pub subagent_hard_stop: bool,
@@ -549,13 +548,8 @@ mod tests {
                 &s["subagentSoftTurns"],
                 &s["toolOutputCap"]
             ),
-            (
-                &json!("orchestrator"),
-                &json!(false),
-                &json!(100),
-                &json!(true)
-            ),
-            "the limits default to Orchestrator chats, notes only"
+            (&json!("off"), &json!(false), &json!(100), &json!(true)),
+            "the limits default to off, notes only"
         );
         let bad = api("runtime_settings_save", json!({"subagentLimits": "some"}))
             .await

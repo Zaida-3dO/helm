@@ -189,7 +189,7 @@ mod tests {
                 "Body text goes on. ".repeat(60)
             ),
         );
-        // A chat with no folder and no orchestrator is a household chat, so this coding-only
+        // A chat with no folder is a household chat, so this coding-only
         // rule is kept back: out of the prompt and the index, still readable by topic.
         write(
             &root.join("rules/work-only.md"),

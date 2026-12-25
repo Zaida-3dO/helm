@@ -30,7 +30,6 @@ import './settings/devices/index.tsx';
 import './settings/usage/index.tsx';
 import './settings/schedules/index.tsx';
 import './settings/queue/index.tsx';
-import './settings/orchestrator/index.tsx';
 import { RuntimeNotices } from './settings/runtime/index.tsx';
 import './settings/github/index.tsx';
 import './settings/websearch/index.tsx';
@@ -42,7 +41,6 @@ import './settings/memory/index.tsx';
 import './settings/gatekeeper/index.tsx';
 import './settings/spanish/index.tsx';
 import './saved/SavedPane.tsx';
-import './orchestrator/index.ts'; // the composer's Orchestrator switch
 import './gather/index.ts'; // the composer's Gather only switch
 import { AfkPresence } from './afk/index.tsx'; // Settings → AFK and presence
 import { GLOBAL_HOTKEY_BINDING, shellOps } from './api/shell.ts';

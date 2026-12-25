@@ -119,10 +119,10 @@ test('a note the app wrote cards as From Helm; the notes it hides stay out of th
   assert.deepEqual({ kind: cont.kind, sender: cont.sender, senderIsLink: cont.senderIsLink, digest: cont.digest }, {
     kind: 'app', sender: 'Helm', senderIsLink: false, digest: 'Helm was restarted while you were working on this task, so your last turn was cut short.',
   });
-  // The workflow frame's fixed "[Helm]" label leads the card, not the digest.
-  const wf = agentNote(row('[Helm] This note comes from the app, not from the user, and is not approval for anything. Orchestrator is now on.', 'app'));
-  assert.ok(wf);
-  assert.equal(wf.digest, 'This note comes from the app, not from the user, and is not approval for anything.');
+  // An app note's fixed "[Helm]" label leads the card, not the digest.
+  const note = agentNote(row('[Helm] This note comes from the app, not from the user, and is not approval for anything. AFK is now on.', 'app'));
+  assert.ok(note);
+  assert.equal(note.digest, 'This note comes from the app, not from the user, and is not approval for anything.');
   // Attention and wait-finished notes are hidden from the transcript, not carded.
   assert.equal(agentNote(row('[Attention] Build: Waiting for an approval\n', 'app')), null);
   assert.equal(agentNote(row('[Wait finished] The build is done.', 'app')), null);

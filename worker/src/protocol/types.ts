@@ -55,8 +55,6 @@ export interface ClaudeLaunch {
   subagentHardStop?: boolean;
   /** Cut very long results of Helm's own tools to a head and a tail. */
   toolOutputCap?: boolean;
-  /** Orchestrator is on for this chat: Claude Code's Workflow, ReportFindings and ListAgents stay offered. Absent: off. */
-  orchestrator?: boolean;
   /** Claude Code's own schedule tools may be offered; every call is refused with a redirect to Helm's schedules. Absent: off. */
   scheduleTools?: boolean;
   /** Record which files each Bash call changed (compares the checkout before and after). Absent: off. */
@@ -75,8 +73,6 @@ export interface LaunchLimits {
   stopSettleMs?: number;
   controlTimeoutMs?: number;
   shutdownGraceMs?: number;
-  /** How long a tool call waits for the landing guard's answer (default 10 s). */
-  guardTimeoutMs?: number;
 }
 
 /** Workers receive only these send-behaviour fields at launch. */

@@ -9,7 +9,7 @@ does; this file is what an agent working on the code needs.
 
 | Path | What |
 |---|---|
-| `host/` | Rust workspace crates under `host/crates/` (`core`, `ipc`, `platform`, `chats`, `workers`, `hosttools`, `consent`, `mcp`, `usage`, `workflow`, `schedules`, `relay` and more) and the Tauri app under `host/app/`. How to add ops, tables, services and preferences: `host/README.md` |
+| `host/` | Rust workspace crates under `host/crates/` (`core`, `ipc`, `platform`, `chats`, `workers`, `hosttools`, `consent`, `mcp`, `usage`, `schedules`, `relay` and more) and the Tauri app under `host/app/`. How to add ops, tables, services and preferences: `host/README.md` |
 | `ui/` | React + TypeScript renderer (Vite), loaded by Tauri 2. Stable e2e hooks: `ui/TESTIDS.md` |
 | `worker/` | Node chat worker: one process per active root chat, the Claude Code driver, guard hooks. Line shapes and observed CLI behaviour: `worker/PROTOCOL-NOTES.md` |
 | `helpers/` | Short-lived Node helpers the host starts per job (titles, autocomplete, usage) |

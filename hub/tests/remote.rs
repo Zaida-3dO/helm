@@ -231,11 +231,7 @@ async fn only_the_vetted_tools_are_called_and_bad_requests_send_nothing() {
             StatusCode::FORBIDDEN,
         ),
         (
-            call_body("app_workflow_gate", json!({})),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            call_body("app_orchestrator_on", json!({})),
+            call_body("app_startup_turn_end", json!({})),
             StatusCode::FORBIDDEN,
         ),
         (call_body("app_mcp_call", json!({})), StatusCode::FORBIDDEN),

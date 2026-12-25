@@ -664,7 +664,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("helm-risk-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exts = [
-            helm_workflow::settings_extension(),
             helm_localmodels::settings_extension(),
             helm_relay::settings_extension(&dir),
             helm_chats::runtime_ext::settings_extension(dir.clone()),
@@ -778,7 +777,6 @@ mod tests {
             Ok::<_, helm_profiles::store::ProfileError>(helm_profiles::store::ensure_home(tx, 1)?.id)
         })
         .unwrap();
-        let workflow = helm_workflow::settings_extension();
         let relay = helm_relay::settings_extension(&dir);
         let dictation = helm_dictation::ext::settings_extension();
         let afk = helm_afk::settings_key::settings_extension_with(|| {});
@@ -835,49 +833,6 @@ mod tests {
             (&relay, "telegram", json!({"remoteAnswers": true}), None),
             // A bare null empties the list, taking any log note with it: that only tightens.
             (&relay, "telegramGroups", noted_setup, None),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"planSignOff": "me"}),
-                Some("planSignOff"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"stages": {"smoketest": {"use": "required"}}}),
-                Some("stages.*.use"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"stages": {"review": {"maxRounds": 1}}}),
-                Some("stages.*.maxRounds"),
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landing": {"protectedBranches": ["main"]}}),
-                Some("landing.protectedBranches"),
-            ),
-            // The defaults of these are the stricter side: a reset only tightens.
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landing": {"default": "merge"}}),
-                None,
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"landingGuard": false}),
-                None,
-            ),
-            (
-                &workflow,
-                "orchestrator",
-                json!({"dispatchGate": false}),
-                None,
-            ),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (x, key, setup, staged) in rows {
@@ -908,7 +863,7 @@ mod tests {
             covered.insert(key);
         }
         // Every key that has staged parts is in the table.
-        for x in [&workflow, &relay, &dictation, &afk, &gate] {
+        for x in [&relay, &dictation, &afk, &gate] {
             for k in x.keys() {
                 if !x.staged_parts(k).is_empty() {
                     assert!(

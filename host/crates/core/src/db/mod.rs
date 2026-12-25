@@ -11,6 +11,7 @@
 
 pub mod caps;
 pub mod registry;
+pub mod retired;
 pub mod schema;
 pub mod tables;
 

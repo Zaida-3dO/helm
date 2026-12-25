@@ -17,7 +17,7 @@ import { buildClaudeEnv, contextRefusalNote, localExtraBody, localThinkingTokens
 import { Interactions } from "./interactions.ts";
 import { BUDGET_HOOK_ID, SubagentBudget, subagentRule } from "./limits.ts";
 import { isLongCommandLevel, LongCommandPolicy, PROMPT_RULE, SHELL_TOOLS_MATCHER } from "./longcmd.ts";
-import { LANDING_GUARD_HOOK_ID, LANDING_GUARD_MATCHER, LandingGuard } from "./guard.ts";
+import { dangerLine } from "./dangerlog.ts";
 import { RULE_NOTES_HOOK_ID, RuleNotes } from "./rulenotes.ts";
 import { SelfArchiveHold } from "./selfarchive.ts";
 import { agentsArg, appendMode, cliVersion } from "./cliversion.ts";
@@ -28,7 +28,8 @@ import { SHELL_CHANGES_HOOK_ID, ShellChangeCapture } from "./shellchanges.ts";
 import { StreamTranslator } from "./translate.ts";
 import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
-import { decideGate, decideStop, gateHook, gatesWanted, IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal, startupWanted, stopHook, WORKFLOW_GATE_HOOK_ID, WORKFLOW_STOP_HOOK_ID } from "./gates.ts";
+import { IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal } from "./imageread.ts";
+import { decideStop, STARTUP_STOP_HOOK_ID, startupWanted, stopHook } from "./startupstop.ts";
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
@@ -43,8 +44,6 @@ const DEFAULTS = {
   controlTimeoutMs: 60_000,
   modelAckMs: 10_000,
   shutdownGraceMs: 3_000,
-  /** How long a tool call waits for the landing guard's answer from the host. */
-  guardTimeoutMs: 10_000,
   /** How long a tool call waits for a rule note; it only informs, so this is short. */
   ruleNoteTimeoutMs: 1_500,
 };
@@ -66,7 +65,7 @@ export const DUPLICATE_MCP_HOOK_ID = "helm-duplicate-mcp";
 /** Told to every chat: its tool list holds only the common Helm tools, and the rest stay one
  * group search and one call away. */
 export const OTHER_TOOLS_RULE =
-  "Helm's other tools (settings, MCP servers, schedules, feedback, saved items, pages, projects, workflow, usage, attention…) are not in your list: find them with app_list_tools (no argument lists the groups), call them with app_mcp_call, and read how with app_help.";
+  "Helm's other tools (settings, MCP servers, schedules, feedback, saved items, pages, projects, usage, attention…) are not in your list: find them with app_list_tools (no argument lists the groups), call them with app_mcp_call, and read how with app_help.";
 
 /** Told to a chat on a local model, last in its instructions where a smaller model weighs it most:
  * local models tend to narrate each step in the message body, and what a response says before its
@@ -246,17 +245,12 @@ export class ClaudeDriver implements Driver {
   private readonly attribution = new Attribution(toolPrefix);
   /** Sub-agent turn and context limits (off when the launch sets none). */
   private readonly budget: SubagentBudget;
-  /** The landing guard (guard.ts): asks the host before Bash, PowerShell and MCP calls. */
-  private readonly guard: LandingGuard | undefined;
   /** Rule notes (rulenotes.ts): asks the host before tool calls a rule trigger names. */
   private readonly ruleNotes: RuleNotes | undefined;
   /** The matcher this chat's rules asked for; absent until one does, and fixed at worker start. */
   private readonly ruleMatcher: string | undefined;
-  /** The host-tool channel, when the workflow's gates may act in this chat (gates.ts). */
-  private readonly gateChannel: RequestChannel | undefined;
-  /** The channel the Stop hook asks on: set by either the workflow gates or the project's startup. */
+  /** The channel the Stop hook asks on, while the chat owes its project's startup (startupstop.ts). */
   private readonly stopChannel: RequestChannel | undefined;
-  private readonly stopAsks: { startup: boolean; workflow: boolean } = { startup: false, workflow: false };
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -308,10 +302,7 @@ export class ClaudeDriver implements Driver {
         // signed-in server, and the browser hold reports (flag + Telegram ask) for the broker.
         hostRequest: (operation, args, o) => channel.call(operation, args, { limitBytes: 8 * 1024, timeoutMs: o.timeoutMs, mutating: o.mutating === true, caller: { child: false } }),
       });
-      if (gatesWanted(deps.env)) this.gateChannel = channel;
-      this.stopAsks.workflow = gatesWanted(deps.env);
-      this.stopAsks.startup = startupWanted(deps.env);
-      if (this.stopAsks.workflow || this.stopAsks.startup) this.stopChannel = channel;
+      if (startupWanted(deps.env)) this.stopChannel = channel;
       this.hostTools = new HostToolServer({
         bridge: asHostToolBridge(this.mcp),
         hostTools: launch.hostTools,
@@ -326,7 +317,6 @@ export class ClaudeDriver implements Driver {
       // call for a tool the chat was not shown should be understood, not printed. It rides every
       // request as an extra body field; a server that does not know the field ignores it.
       if (this.isLocal) this.localExtraBody = localExtraBody(this.hostTools.surfaceNames());
-      this.guard = new LandingGuard({ emit: (l) => this.ch.emit(l), diag: deps.diag, chatId: launch.chatId, timeoutMs: this.limits.guardTimeoutMs });
     }
     // Rule notes ride on their own: a chat needs host tools for neither the hook nor the answer.
     if (typeof c.ruleMatcher === "string" && c.ruleMatcher) {
@@ -404,8 +394,6 @@ export class ClaudeDriver implements Driver {
     if (this.hostTools) {
       preToolUse.push({ matcher: `${toolPrefix}.*`, hookCallbackIds: [HOST_TOOL_HOOK_ID] });
       if (this.mcp) preToolUse.push({ matcher: "mcp__.*", hookCallbackIds: [DUPLICATE_MCP_HOOK_ID] });
-      if (this.guard) preToolUse.push({ matcher: LANDING_GUARD_MATCHER, hookCallbackIds: [LANDING_GUARD_HOOK_ID] });
-      if (this.gateChannel) preToolUse.push(gateHook());
       initRequest.sdkMcpServers = [SERVER_NAME];
     }
     if (this.ruleNotes && this.ruleMatcher) preToolUse.push({ matcher: this.ruleMatcher, hookCallbackIds: [RULE_NOTES_HOOK_ID] });
@@ -417,7 +405,7 @@ export class ClaudeDriver implements Driver {
     if (this.launch.claude?.local?.vision === false) preToolUse.push(imageReadHook());
     const hooks: Json = {};
     if (preToolUse.length > 0) hooks.PreToolUse = preToolUse;
-    // The turn-end check: a chat the workflow may act in, or one that owes its project's startup.
+    // The turn-end check: a chat that owes its project's startup.
     if (this.stopChannel) hooks.Stop = [stopHook()];
     if (Object.keys(hooks).length > 0) initRequest.hooks = hooks;
     const init = await this.control(initRequest, this.limits.controlTimeoutMs);
@@ -515,7 +503,6 @@ export class ClaudeDriver implements Driver {
   /** `mcp_config` from the host, or the composer's `set_permission_mode` pick. */
   hostLine(cmd: Json): boolean {
     if (cmd.type === "set_permission_mode") return this.setPermissionMode(cmd);
-    if (cmd.type === "guard_verdict") return this.guard?.onVerdict(cmd) ?? false;
     if (cmd.type === "rule_verdict") return this.ruleNotes?.onVerdict(cmd) ?? false;
     if (cmd.type === "mcp_oauth_header") return this.mcp ? applyOauthHeaderLine(this.mcp, cmd) : false;
     if (cmd.type === "mcp_owner_grant") return this.mcp ? applyOwnerGrantLine(this.mcp, cmd) : false;
@@ -572,7 +559,6 @@ export class ClaudeDriver implements Driver {
     if (this.shuttingDown) return this.exited;
     this.shuttingDown = true;
     this.mcp?.close();
-    this.guard?.close();
     this.ruleNotes?.close();
     this.deps.diag(`claude driver shutting down: ${reason}`);
     clearTimeout(this.stopTimer);
@@ -923,13 +909,6 @@ export class ClaudeDriver implements Driver {
       if (d.kind === "deny") return this.controlReply(requestId, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: d.text } });
       return this.controlReply(requestId, {});
     }
-    if (req.callback_id === LANDING_GUARD_HOOK_ID && this.guard) {
-      const toolUseId = String(req.tool_use_id ?? input.tool_use_id ?? "");
-      const root = !input.agent_id && !this.subagentTools.has(toolUseId);
-      const call = { tool: String(input.tool_name ?? ""), input: obj(input.tool_input), root, cwd: typeof input.cwd === "string" ? input.cwd : undefined };
-      void this.guard.decide(call).then((reply) => this.controlReply(requestId, reply));
-      return;
-    }
     if (req.callback_id === RULE_NOTES_HOOK_ID && this.ruleNotes) {
       // The agent the hook names owns its own notes and refusals at the host; a sub-agent call it
       // cannot name counts as the root's.
@@ -948,14 +927,8 @@ export class ClaudeDriver implements Driver {
       this.attribution.noteHook({ ...input, tool_use_id: req.tool_use_id ?? input.tool_use_id });
       return this.controlReply(requestId, {});
     }
-    if (req.callback_id === WORKFLOW_GATE_HOOK_ID && this.gateChannel) {
-      const id = String(req.tool_use_id ?? input.tool_use_id ?? "");
-      const child = (typeof input.agent_id === "string" && input.agent_id !== "") || this.subagentTools.has(id);
-      void decideGate(this.gateChannel, input, child).then((r) => this.controlReply(requestId, r));
-      return;
-    }
-    if (req.callback_id === WORKFLOW_STOP_HOOK_ID && this.stopChannel) {
-      void decideStop(this.stopChannel, input, this.stopAsks).then((r) => this.controlReply(requestId, r));
+    if (req.callback_id === STARTUP_STOP_HOOK_ID && this.stopChannel) {
+      void decideStop(this.stopChannel, input).then((r) => this.controlReply(requestId, r));
       return;
     }
     if (req.callback_id === DUPLICATE_MCP_HOOK_ID) {
@@ -983,7 +956,10 @@ export class ClaudeDriver implements Driver {
     const toolUseId = String(req.tool_use_id ?? input.tool_use_id ?? "");
     if (req.callback_id !== LONG_COMMAND_HOOK_ID) return this.controlReply(requestId, {});
     const root = !input.agent_id && !this.subagentTools.has(toolUseId);
-    const d = this.longCommands.decideCall(String(input.tool_name ?? ""), root, obj(input.tool_input));
+    const tool = String(input.tool_name ?? "");
+    const danger = dangerLine(this.launch.chatId, tool, obj(input.tool_input));
+    if (danger) this.deps.diag(danger);
+    const d = this.longCommands.decideCall(tool, root, obj(input.tool_input));
     switch (d.kind) {
       case "allow":
         return this.controlReply(requestId, {});
@@ -1015,7 +991,6 @@ export class ClaudeDriver implements Driver {
     this.stopping = false;
     this.interactions.dismissAll();
     this.longCommands.endTurn();
-    this.guard?.endTurn();
     this.shellChanges?.clear();
     this.attribution.clear();
     this.autoCompacting = false;

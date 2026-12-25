@@ -34,7 +34,14 @@ pub enum Var {
     Body,
     /// One of GitHub's reaction names.
     Reaction,
+    /// A full commit sha.
+    Sha,
+    /// One of GitHub's merge methods.
+    MergeMethod,
 }
+
+/// The ways GitHub merges a pull request.
+pub const MERGE_METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
 
 /// The reactions GitHub offers on a comment.
 pub const REACTIONS: [&str; 8] = [
@@ -80,6 +87,7 @@ pub const DOCS: &[Doc] = &[
         id: "pullRequestSummary",
         text: r#"query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
+    viewerDefaultMergeMethod
     pullRequest(number: $number) {
       id number title url body state isDraft merged mergedAt closedAt createdAt updatedAt
       author { login }
@@ -280,7 +288,7 @@ pub const DOCS: &[Doc] = &[
         text: r#"query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id state merged headRefOid
+      id state merged isDraft headRefOid
       pending: reviews(states: PENDING, first: 1) { totalCount }
     }
   }
@@ -407,6 +415,36 @@ pub const DOCS: &[Doc] = &[
         native: true,
     },
     Doc {
+        id: "mergePullRequest",
+        text: r#"mutation($pullRequestId: ID!, $head: GitObjectID!, $method: PullRequestMergeMethod!) {
+  mergePullRequest(input: {pullRequestId: $pullRequestId, expectedHeadOid: $head, mergeMethod: $method}) {
+    pullRequest { state merged mergeCommit { oid } }
+  }
+}"#,
+        vars: &[
+            ("pullRequestId", Var::NodeId, true),
+            ("head", Var::Sha, true),
+            ("method", Var::MergeMethod, true),
+        ],
+        native: true,
+    },
+    Doc {
+        id: "markPullRequestReadyForReview",
+        text: r#"mutation($pullRequestId: ID!) {
+  markPullRequestReadyForReview(input: {pullRequestId: $pullRequestId}) { pullRequest { isDraft } }
+}"#,
+        vars: &[("pullRequestId", Var::NodeId, true)],
+        native: true,
+    },
+    Doc {
+        id: "convertPullRequestToDraft",
+        text: r#"mutation($pullRequestId: ID!) {
+  convertPullRequestToDraft(input: {pullRequestId: $pullRequestId}) { pullRequest { isDraft } }
+}"#,
+        vars: &[("pullRequestId", Var::NodeId, true)],
+        native: true,
+    },
+    Doc {
         id: "resolveReviewThread",
         text: r#"mutation($threadId: ID!) {
   resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } }
@@ -474,6 +512,8 @@ fn check_var(name: &str, kind: Var, v: &Value) -> GhResult<()> {
         Var::First => v.as_i64().is_some_and(|n| (1..=100).contains(&n)),
         Var::Body => v.as_str().is_some_and(|s| json_len(s) <= MAX_BODY_BYTES),
         Var::Reaction => v.as_str().is_some_and(|s| REACTIONS.contains(&s)),
+        Var::Sha => v.as_str().is_some_and(crate::rest::is_full_sha),
+        Var::MergeMethod => v.as_str().is_some_and(|s| MERGE_METHODS.contains(&s)),
     };
     if ok {
         Ok(())

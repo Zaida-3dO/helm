@@ -2,7 +2,7 @@
 //!
 //! Helm talks to github.com through the GitHub command-line tool (`gh api`) under the user's own
 //! sign-in: Helm holds no GitHub credential, never asks `gh` for its token and never reads its
-//! configuration. The land step and declared waits already rely on `gh` the same way.
+//! configuration. Declared waits rely on `gh` the same way.
 //!
 //! The view has one switch, off by default. While it is off nothing here runs: every
 //! network op checks the switch before anything is spawned. The ops are main-window ops only;
@@ -25,6 +25,8 @@
 //! | `github_react` | `{owner, repo, number, commentId, content}` → answer (`data.subject.reactionGroups`); adds your reaction, or removes it when you already have it |
 //! | `github_image` | `{owner, repo, number, url}` → `{contentType, data}` (base64); only an image found in this pull request's own text, from GitHub's image hosts |
 //! | `github_review` | `{owner, repo, number, head, event, body}` → answer (the new review) |
+//! | `github_merge` | `{owner, repo, number, head, method}` → answer (`data.pullRequest`); `method` is `MERGE`, `SQUASH` or `REBASE` |
+//! | `github_draft` | `{owner, repo, number, draft}` → answer (`data.pullRequest.isDraft`); `draft: false` marks it ready for review |
 //!
 //! An answer is `{status, rateLimit, nextPage?, data, errors?}`: `rateLimit` is
 //! `{limit, remaining, used, resetAt}` (ms since the epoch) when GitHub sent it, `nextPage` the
@@ -311,6 +313,14 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .blocking("github_review", OpClass::Blocking, |ctx, args| {
             let a = parse(args)?;
             answer(writes::review(&gate(ctx)?.client, &a))
+        })
+        .blocking("github_merge", OpClass::Blocking, |ctx, args| {
+            let a = parse(args)?;
+            answer(writes::merge(&gate(ctx)?.client, &a))
+        })
+        .blocking("github_draft", OpClass::Blocking, |ctx, args| {
+            let a = parse(args)?;
+            answer(writes::draft(&gate(ctx)?.client, &a))
         });
 }
 

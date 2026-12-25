@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { dangerLine } from "../src/drivers/claude/dangerlog.ts";
 import { classifyBashCall, DENY_TEXT, KILL_TEXT, LongCommandPolicy, type LongCommandLevel } from "../src/drivers/claude/longcmd.ts";
 
 // [command, expected: true = classified as long, false = not]
@@ -238,4 +239,20 @@ describe("long-command policy", () => {
     assert.equal(w.decide({ command: "npm test" }).kind, "remind");
     assert.equal(new LongCommandPolicy("off").decide({ command: "npm test" }).kind, "allow");
   });
+});
+
+test("the danger log names what a shell command could take down, and never quotes the command", () => {
+  const at = new Date(0);
+  const rows: [string, string, string | undefined][] = [
+    ["Bash", "taskkill /F /IM node.exe", "taskkill /IM, node.exe"],
+    ["PowerShell", "Stop-Process -Name helm -Force", "Stop-Process -Name"],
+    ["Bash", "pkill -f worker", "pkill"],
+    ["Bash", "helm.exe --version", "helm.exe"],
+    ["Bash", "git status", undefined],
+  ];
+  for (const [tool, command, names] of rows) {
+    const want = names && `danger log: chat c1's ${tool} command names ${names} at 1970-01-01T00:00:00.000Z; logged only, never blocked here`;
+    assert.equal(dangerLine("c1", tool, { command }, at), want, command);
+  }
+  assert.equal(dangerLine("c1", "Bash", {}, at), undefined);
 });

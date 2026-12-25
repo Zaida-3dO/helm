@@ -47,8 +47,8 @@ pub struct ChatKnowledge {
     /// The folder the chat runs in (its project's path); None for chats with none. Rule triggers
     /// and the kind of chat are read from it.
     pub cwd: Option<String>,
-    /// True when the Orchestrator is in effect for this chat; the app decides, since only it can
-    /// load that setting.
+    /// True when the chat has started chats that are still open; the app decides, since the chats
+    /// are not this crate's.
     pub orchestrating: bool,
     /// True when the chat came in through a channel (phone, speaker) or runs directly on the home
     /// folder: its kind is household whatever folder it works in, so a house chat pointed at a
@@ -884,7 +884,7 @@ mod tests {
             (0, RULES_PROMPT_CAP)
         );
 
-        // Triggers. This chat has no folder and no orchestrator, so it is a household chat: a
+        // Triggers. This chat has no folder, so it is a household chat: a
         // coding-only rule is kept back, one with only moment conditions stays back until its
         // folder matches, and the prompt adds one line saying so.
         let plain = rules_text(&data, &home, RULES_PROMPT_CAP);

@@ -172,10 +172,6 @@ export function serve(opts: ServeOptions): void {
         // The composer's permission-mode pick; applied before the next prompt, no response.
         if (!driver.hostLine?.(cmd)) diag("set_permission_mode ignored: this worker has no permission modes");
         return;
-      case "guard_verdict":
-        // The landing guard's answer to a guard_check (drivers/claude/guard.ts); no response.
-        if (!driver.hostLine?.(cmd)) diag("guard_verdict ignored: nothing in this worker asked");
-        return;
       case "rule_verdict":
         // The answer to a rule_check from the rule-notes hook (drivers/claude/rulenotes.ts); no response.
         if (!driver.hostLine?.(cmd)) diag("rule_verdict ignored: nothing in this worker asked");

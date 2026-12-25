@@ -11,4 +11,4 @@ Among the tools found that way is app_forward_port, which lets the user open a w
 
 Families of small tools are one tool with an `action` argument: app_schedule, app_project, app_saved, app_attention, app_pages, app_settings, app_knowledge, app_mcp_servers, app_chat and app_helm_feedback. Pass {action: "...", ...that action's arguments}. The older names (app_create_schedule, app_list_projects...) still work.
 
-app_help {topic: "tool/<name>"} explains any tool; a merged tool also has tool/<name>/<action> for each action. Workflow steps, rules and skills are read the same way.
+app_help {topic: "tool/<name>"} explains any tool; a merged tool also has tool/<name>/<action> for each action. Rules and skills are read the same way.

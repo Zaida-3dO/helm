@@ -19,11 +19,10 @@ export interface RuntimeStatus {
   problems: string[];
 }
 
-export type SubagentScope = 'off' | 'orchestrator' | 'all';
+export type SubagentScope = 'off' | 'all';
 
 export const SUBAGENT_SCOPE_OPTIONS = [
   { value: 'off', title: 'Off', subtitle: 'Sub-agents are never limited' },
-  { value: 'orchestrator', title: 'Orchestrator chats', subtitle: 'Only chats with Orchestrator on' },
   { value: 'all', title: 'All chats', subtitle: 'Every chat with Claude Code sub-agents' },
 ];
 

@@ -31,6 +31,8 @@ export interface Label {
   color: string | null;
 }
 
+export type MergeMethod = 'MERGE' | 'SQUASH' | 'REBASE';
+
 /** The header's data: one poll (the pull request and its summary). */
 export interface PrSummary {
   nodeId: string | null;
@@ -55,6 +57,8 @@ export interface PrSummary {
   updatedAt: string;
   mergedAt: string | null;
   mergedBy: string | null;
+  /** How this repository merges for you by default. */
+  mergeMethod: MergeMethod;
   /** GitHub's merge-state word (clean, dirty, blocked, behind, unstable, draft, unknown). */
   mergeableState: string;
   labels: Label[];
@@ -164,33 +168,4 @@ export interface PrFile {
   deletions: number;
   /** GitHub's per-file patch (hunks only); null for binary or oversized files. */
   patch: string | null;
-}
-
-/** How this repository lands a pull request, and the workflow task (if any) that tracks it. */
-export interface LandInfo {
-  /** The repository's landing rule: a draft rule means merged by hand. */
-  rule: 'draft' | 'merge' | null;
-  /** The method the rule (or the default) uses: squash, merge, rebase or fast_forward. */
-  method: string | null;
-  tracked: {
-    title: string;
-    state: string;
-    /** In a state that blocks a merge from the view (needs the override). */
-    blocking: boolean;
-    /** The task is landing this change right now. */
-    busy: boolean;
-    /** What a click here is passed to: the task's merge or its ready flip. */
-    routes: 'merge' | 'ready' | null;
-  } | null;
-}
-
-export type WriteOutcomeName = 'routed' | 'merged' | 'accepted' | 'ready' | 'alreadyReady' | 'converted' | 'alreadyDraft' | 'tracked';
-
-/** What a merge, ready or draft op answers. */
-export interface PrWriteResult {
-  outcome: WriteOutcomeName | string;
-  method?: string;
-  mergedSha?: string;
-  overridden: boolean;
-  recordError?: string;
 }

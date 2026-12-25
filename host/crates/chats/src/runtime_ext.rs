@@ -14,7 +14,7 @@
 //! | `worktreeTools` | let Claude Code's own worktree tools through | direct |
 //! | `scheduleTools` | let Claude Code's own schedule tools be offered | direct |
 //! | `skipPermissions` | launch chats with permissions bypassed, or asking | approval |
-//! | `subagentLimits` | which chats get sub-agent limits: `off`, `orchestrator` or `all` | direct |
+//! | `subagentLimits` | which chats get sub-agent limits: `off` or `all` | direct |
 //! | `subagentHardStop` | refuse a sub-agent's tool calls past the hard limit | direct |
 //! | `claudeExecutable` | the program Helm runs as Claude Code (an absolute path; empty finds it) | approval |
 //!
@@ -117,7 +117,7 @@ fn changed(rt: &ClaudeRuntime, key: &str, value: &Value) -> Result<ClaudeRuntime
         }
         SUBAGENT_LIMITS => {
             out.subagent_limits = serde_json::from_value::<SubagentScope>(v)
-                .map_err(|_| format!("{key} is \"off\", \"orchestrator\" or \"all\"."))?;
+                .map_err(|_| format!("{key} is \"off\" or \"all\"."))?;
         }
         EXECUTABLE => {
             let text = v
@@ -178,7 +178,7 @@ impl SettingsExtension for RuntimeKeys {
             SKIP_PERMISSIONS => "Launch chats with permissions bypassed (true) or asking (false).",
             HARD_STOP => "Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).",
             SOFT_TURNS => "Turns before a sub-agent is told to hand off; the hard stop comes 30% later.",
-            SUBAGENT_LIMITS => "Which chats get turn and context limits on their sub-agents: off, orchestrator (chats with Orchestrator on) or all.",
+            SUBAGENT_LIMITS => "Which chats get turn and context limits on their sub-agents: off or all.",
             EXECUTABLE => "The program Helm runs as Claude Code: an absolute path to it, or empty to find it.",
             _ => return None,
         };
@@ -189,7 +189,7 @@ impl SettingsExtension for RuntimeKeys {
                 "min": MIN_SOFT_TURNS,
                 "max": MAX_SOFT_TURNS,
             }),
-            SUBAGENT_LIMITS => json!({"type": "enum", "allowed": ["off", "orchestrator", "all"]}),
+            SUBAGENT_LIMITS => json!({"type": "enum", "allowed": ["off", "all"]}),
             EXECUTABLE => json!({"type": "string", "maxLength": 500}),
             _ => json!({"type": "boolean"}),
         };

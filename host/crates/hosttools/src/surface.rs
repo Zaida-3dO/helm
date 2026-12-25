@@ -33,9 +33,6 @@ pub const CORE: &[&str] = &[
     "app_web_search",
 ];
 
-/// Tools in the chat's own list only while Orchestrator is on for it.
-pub const CORE_WITH_ORCHESTRATOR: &[&str] = &["app_workflow", "app_workflow_report"];
-
 /// Group -> tools. A merged tool is listed under its own group too.
 const GROUPS: &[(&str, &[&str])] = &[
     (
@@ -193,19 +190,8 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     ("updates", &["app_update"]),
     (
-        "workflow",
-        &[
-            "app_workflow",
-            "app_workflow_report",
-            "app_orchestrator_on",
-            "app_gather_mode",
-            "app_request_allow",
-            "app_workflow_gate",
-            "app_workflow_consent",
-            "app_workflow_take_over",
-            "app_workflow_turn_end",
-            "app_consent_check",
-        ],
+        "approvals",
+        &["app_gather_mode", "app_request_allow", "app_consent_check"],
     ),
     (
         "telegram",
@@ -417,12 +403,7 @@ pub fn apply(reg: &mut HostToolRegistry) {
         let Some(group) = group_of(name) else {
             panic!("{name} has no group in host/crates/hosttools/src/surface.rs");
         };
-        reg.set_surface(
-            name,
-            group,
-            CORE.contains(&name),
-            CORE_WITH_ORCHESTRATOR.contains(&name),
-        );
+        reg.set_surface(name, group, CORE.contains(&name));
     }
     for f in FACADES {
         reg.facade(*f);
@@ -434,7 +415,7 @@ pub fn apply(reg: &mut HostToolRegistry) {
 }
 
 fn set_help_surface(reg: &mut HostToolRegistry) {
-    reg.set_surface("app_help", "help", true, false);
+    reg.set_surface("app_help", "help", true);
 }
 
 /// The longest description a listed tool keeps in its list entry; the rest is on demand.

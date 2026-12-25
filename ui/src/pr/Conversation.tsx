@@ -6,7 +6,6 @@ import { celebrate } from '../delight/celebrate.ts';
 import { Button } from '../ui/index.ts';
 import { attempt, clickFrom } from './client.ts';
 import { METHOD_LABEL } from './client.ts';
-import type { PrWriteResult } from './types.ts';
 import type { PrEntry } from './store.ts';
 import { CommentBlock } from './CommentTools.tsx';
 import { CommentBody, ThreadCard } from './Threads.tsx';
@@ -161,24 +160,6 @@ function TimelineRow({ entry, item }: { entry: PrEntry; item: TimelineItem }) {
 
 // ---- sidebar ----
 
-function draftText(kind: 'ready' | 'draft', r: PrWriteResult): string {
-  const note = r.recordError ? ` The task could not be updated: ${r.recordError}` : r.overridden ? ' Recorded as your override on the task.' : '';
-  switch (r.outcome) {
-    case 'routed':
-      return 'The task marked it ready for review.';
-    case 'alreadyReady':
-      return 'It was already ready for review.';
-    case 'alreadyDraft':
-      return 'It was already a draft.';
-    case 'tracked':
-      return 'Converted to a draft. A task still tracks it, and its land step will mark it ready again if it lands it.';
-    case 'converted':
-      return 'Converted to a draft.';
-    default:
-      return (kind === 'ready' ? 'Marked ready for review.' : 'Converted to a draft.') + note;
-  }
-}
-
 function Sidebar({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
   return (
     <aside className="pr-side" aria-label="Pull request details">
@@ -212,24 +193,20 @@ function Sidebar({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
 /** Ready for review (on a draft) or Convert to draft (on an open pull request). One write per click. */
 function DraftControl({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
-  const [confirmAnyway, setConfirmAnyway] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (pr.state !== 'OPEN') return null;
-  const run = (e: React.MouseEvent, kind: 'ready' | 'draft', anyway = false) => {
+  const run = (e: React.MouseEvent, draft: boolean) => {
     const click = clickFrom(e.nativeEvent);
     if (!click || busy) return;
     setBusy(true);
     setMsg(null);
     void entry
-      .enqueue(() => attempt(() => (kind === 'ready' ? entry.client.ready(click, entry.ref, anyway) : entry.client.draft(click, entry.ref))))
+      .enqueue(() => attempt(() => entry.client.draft(click, entry.ref, draft)))
       .then((r) => {
         setBusy(false);
         if (r.ok) {
-          setConfirmAnyway(null);
-          setMsg({ text: draftText(kind, r.value), bad: false });
+          setMsg({ text: draft ? 'Converted to a draft.' : 'Marked ready for review.', bad: false });
           void entry.poll();
-        } else if (r.cls === 'Tracked' && kind === 'ready') {
-          setConfirmAnyway(r.message);
         } else {
           setMsg({ text: r.message, bad: true });
           if (r.kind === 'uncertain') void entry.poll();
@@ -241,29 +218,16 @@ function DraftControl({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
       {pr.draft ? (
         <>
           <div className="pr-muted">This pull request is still a work in progress.</div>
-          <Button variant="secondary" busy={busy} onClick={(e) => run(e, 'ready')} data-testid="pr-ready">
+          <Button variant="secondary" busy={busy} onClick={(e) => run(e, false)} data-testid="pr-ready">
             Ready for review
           </Button>
         </>
       ) : (
         <div className="pr-muted">
           Still in progress?{' '}
-          <button type="button" className="pr-link-btn" disabled={busy} onClick={(e) => run(e, 'draft')} data-testid="pr-draft">
+          <button type="button" className="pr-link-btn" disabled={busy} onClick={(e) => run(e, true)} data-testid="pr-draft">
             {busy ? 'Converting…' : 'Convert to draft'}
           </button>
-        </div>
-      )}
-      {confirmAnyway && (
-        <div className="pr-confirm" role="alertdialog" aria-label="Mark ready anyway">
-          <div>{confirmAnyway}</div>
-          <div className="pr-box-actions">
-            <Button variant="secondary" autoFocus onClick={() => setConfirmAnyway(null)}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={(e) => run(e, 'ready', true)}>
-              Mark ready anyway
-            </Button>
-          </div>
         </div>
       )}
       {msg && (
@@ -318,13 +282,6 @@ function StatusCard({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
   );
 }
 
-function mergeText(r: PrWriteResult): { text: string; kind: 'ok' | 'warn' } {
-  if (r.outcome === 'routed') return { text: 'Passed to the task, which will merge this change.', kind: 'ok' };
-  if (r.outcome === 'accepted') return { text: 'GitHub accepted the merge but has not shown it as merged yet. Refresh in a moment.', kind: 'warn' };
-  const note = r.recordError ? ` It could not be recorded on the task: ${r.recordError}` : r.overridden ? ' Recorded as your override on the task.' : '';
-  return { text: `Merged.${note}`, kind: r.recordError ? 'warn' : 'ok' };
-}
-
 function blockedReason(pr: PrSummary): string | null {
   if (pr.mergeableState === 'dirty') return 'This branch has conflicts that must be resolved.';
   if (pr.mergeableState === 'behind') return 'This branch is behind the base branch.';
@@ -335,11 +292,9 @@ function blockedReason(pr: PrSummary): string | null {
 
 function MergeBox({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
   const [confirm, setConfirm] = useState(false);
-  const [anyway, setAnyway] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; kind: 'ok' | 'bad' | 'warn'; refresh?: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  const land = entry.land;
 
   if (pr.state === 'MERGED') {
     return (
@@ -350,36 +305,27 @@ function MergeBox({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
   }
   if (pr.state === 'CLOSED') return <div className="pr-merge">This pull request is closed.</div>;
 
-  const tracked = land?.tracked ?? null;
   const reason = blockedReason(pr);
   let disabled: string | null = null;
   if (pr.draft) disabled = 'Ready for review first';
   else if (pr.mergeableState === 'dirty') disabled = 'Merge conflicts';
-  else if (land?.rule === 'draft') disabled = 'This repository is merged by hand.';
-  else if (tracked?.busy) disabled = 'The task is landing this change.';
-  else if (!land && !entry.landError) disabled = 'Checking how this repository merges…';
-  else if (entry.landError) disabled = `Can’t read how this repository merges: ${entry.landError}`;
 
-  const label = tracked?.routes === 'merge' ? 'Merge (via task)' : (METHOD_LABEL[land?.method ?? ''] ?? 'Merge');
+  const label = METHOD_LABEL[pr.mergeMethod];
 
-  const run = (e: React.MouseEvent, withAnyway: boolean) => {
+  const run = (e: React.MouseEvent) => {
     const click = clickFrom(e.nativeEvent);
     if (!click || busy) return;
     setBusy(true);
     setMsg(null);
     void entry
-      .enqueue(() => attempt<PrWriteResult>(() => entry.client.merge(click, entry.ref, pr.headSha, withAnyway)))
+      .enqueue(() => attempt(() => entry.client.merge(click, entry.ref, pr.headSha, pr.mergeMethod)))
       .then((r) => {
         setBusy(false);
         if (r.ok) {
           setConfirm(false);
-          setAnyway(null);
-          setMsg(mergeText(r.value));
-          if (r.value.outcome === 'merged') celebrate.merged(box.current);
+          setMsg(r.value ? { text: 'Merged.', kind: 'ok' } : { text: 'GitHub accepted the merge but has not shown it as merged yet. Refresh in a moment.', kind: 'warn' });
+          if (r.value) celebrate.merged(box.current);
           void entry.afterPublish();
-        } else if (r.cls === 'Tracked') {
-          setConfirm(false);
-          setAnyway(r.message);
         } else if (r.cls === 'HeadMoved') {
           setMsg({ text: 'New commits since you looked; refresh first.', kind: 'bad', refresh: true });
           void entry.poll();
@@ -395,7 +341,7 @@ function MergeBox({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
     <div className="pr-merge" data-testid="pr-merge" ref={box}>
       {reason && !disabled && <div className="pr-fine pr-warn">{reason}</div>}
       {disabled && <div className="pr-fine">{disabled}</div>}
-      {!confirm && !anyway && (
+      {!confirm && (
         <Button variant="primary" disabled={disabled !== null} onClick={() => setConfirm(true)} data-testid="pr-merge-button">
           {label}
         </Button>
@@ -409,21 +355,8 @@ function MergeBox({ entry, pr }: { entry: PrEntry; pr: PrSummary }) {
             <Button variant="secondary" autoFocus onClick={() => setConfirm(false)}>
               Cancel
             </Button>
-            <Button variant="primary" busy={busy} onClick={(e) => run(e, false)} data-testid="pr-merge-confirm">
+            <Button variant="primary" busy={busy} onClick={run} data-testid="pr-merge-confirm">
               {busy ? 'Merging…' : 'Confirm merge'}
-            </Button>
-          </div>
-        </div>
-      )}
-      {anyway && (
-        <div className="pr-confirm" role="alertdialog" aria-label="Merge anyway">
-          <div>{anyway}</div>
-          <div className="pr-box-actions">
-            <Button variant="secondary" autoFocus onClick={() => setAnyway(null)}>
-              Cancel
-            </Button>
-            <Button variant="primary" busy={busy} onClick={(e) => run(e, true)} data-testid="pr-merge-anyway">
-              Merge anyway
             </Button>
           </div>
         </div>

@@ -8,7 +8,7 @@
 import type { Api } from '../api/client.ts';
 import { ApiError } from '../api/client.ts';
 import { groupReactions } from './parse.ts';
-import type { LandInfo, PrRef, PrWriteResult, Reaction, ViewedState } from './types.ts';
+import type { MergeMethod, PrRef, Reaction, ViewedState } from './types.ts';
 
 export interface RateLimit {
   remaining?: number;
@@ -190,19 +190,16 @@ export function prClient(api: Api) {
     /** A picture from this pull request's own text, fetched by the host: `{contentType, data}` with `data` in base64. */
     image: (r: PrRef, url: string) => api<{ contentType: string; data: string }>('github_image', { ...refVars(r), url }),
 
-    // merge box and draft state: the workflow crate's ops, which obey the repository's landing rule
-    landInfo: async (r: PrRef, headBranch?: string): Promise<LandInfo> => parseLandInfo(await api('pr_land_info', { ...refVars(r), ...(headBranch ? { headBranch } : {}) })),
-    merge: async (click: Click | null, r: PrRef, sha: string, anyway = false): Promise<PrWriteResult> => {
+    /** Merges at the head the page showed. Answers whether GitHub already shows it merged. */
+    merge: async (click: Click | null, r: PrRef, head: string, method: MergeMethod): Promise<boolean> => {
       need(click);
-      return parseResult(await api('pr_merge', { ...refVars(r), sha, ...(anyway ? { anyway: true } : {}) }));
+      const a = await api<Answer<{ pullRequest?: { merged?: boolean } }>>('github_merge', { ...refVars(r), head, method });
+      return a.data?.pullRequest?.merged === true;
     },
-    ready: async (click: Click | null, r: PrRef, anyway = false): Promise<PrWriteResult> => {
+    /** Marks it a draft, or (`draft` false) ready for review. */
+    draft: async (click: Click | null, r: PrRef, draft: boolean) => {
       need(click);
-      return parseResult(await api('pr_ready', { ...refVars(r), ...(anyway ? { anyway: true } : {}) }));
-    },
-    draft: async (click: Click | null, r: PrRef): Promise<PrWriteResult> => {
-      need(click);
-      return parseResult(await api('pr_draft', refVars(r)));
+      return api('github_draft', { ...refVars(r), draft });
     },
 
     // settings and search
@@ -214,36 +211,8 @@ export function prClient(api: Api) {
 
 export type PrClient = ReturnType<typeof prClient>;
 
-function parseResult(raw: unknown): PrWriteResult {
-  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return {
-    outcome: typeof o.outcome === 'string' ? o.outcome : 'accepted',
-    method: typeof o.method === 'string' ? o.method : undefined,
-    mergedSha: typeof o.mergedSha === 'string' ? o.mergedSha : undefined,
-    overridden: o.overridden === true,
-    recordError: typeof o.recordError === 'string' ? o.recordError : undefined,
-  };
-}
-
-/** What a PrLandInfo answer means to the merge box. */
-export function parseLandInfo(raw: unknown): LandInfo {
-  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const t = o.tracked && typeof o.tracked === 'object' ? (o.tracked as Record<string, unknown>) : null;
-  const rule = (o.rule && typeof o.rule === 'object' ? o.rule : {}) as Record<string, unknown>;
-  const mode = typeof rule.mode === 'string' ? rule.mode : '';
-  const routes = t?.routes === 'merge' || t?.routes === 'ready' ? t.routes : null;
-  return {
-    rule: mode === 'draft' ? 'draft' : mode === 'merge' ? 'merge' : null,
-    method: typeof rule.method === 'string' && rule.method ? rule.method : null,
-    tracked: t
-      ? { title: typeof t.title === 'string' ? t.title : 'a task', state: String(t.state ?? ''), blocking: t.blocking === true, busy: t.busy === true, routes }
-      : null,
-  };
-}
-
-export const METHOD_LABEL: Record<string, string> = {
-  squash: 'Squash and merge',
-  merge: 'Create a merge commit',
-  rebase: 'Rebase and merge',
-  fast_forward: 'Fast-forward merge',
+export const METHOD_LABEL: Record<MergeMethod, string> = {
+  SQUASH: 'Squash and merge',
+  MERGE: 'Create a merge commit',
+  REBASE: 'Rebase and merge',
 };

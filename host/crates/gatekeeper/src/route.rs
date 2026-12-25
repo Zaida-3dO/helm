@@ -14,7 +14,7 @@
 //!   judge, so the card goes to the user as it is.
 //!
 //! "Merge" is deliberately not on the word list: low-risk work merges and is reviewed after;
-//! the landing guard and the review flow still govern the merge itself.
+//! the review and the repository's own rules still govern the merge itself.
 //!
 //! [`Limiter`] holds the limits: at most two judgements at once and twenty waiting their turn,
 //! sixty an hour; past any of them the card passes to the user. A waiting judgement starts only

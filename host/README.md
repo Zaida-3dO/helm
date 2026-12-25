@@ -170,6 +170,6 @@ them leaves the machine.
 
 A panic on any thread is written to `host.log` with its backtrace. A command that names the
 app's own executable, or ends processes by image name rather than by pid, gets a line in
-`host.log` from the landing guard (noted, never blocked). Start-up after an unclean end logs
+`host.log` (noted, never blocked). Start-up after an unclean end logs
 `previous run ended without a clean exit` with the last heartbeat time and the previous
 version.

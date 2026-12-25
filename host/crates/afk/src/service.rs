@@ -25,7 +25,7 @@ pub trait DigestSender: Send + Sync {
     fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), (String, String)>;
 }
 
-/// How AFK reaches the running agents and the orchestrator. The app installs the real thing;
+/// How AFK reaches the running agents. The app installs the real thing;
 /// without it AFK still keeps spans and digests but tells nobody.
 pub trait AfkHooks: Send + Sync {
     /// Chats whose agent is working now.
@@ -34,9 +34,6 @@ pub trait AfkHooks: Send + Sync {
     fn note(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), (String, String)>;
     /// AFK just turned on: run the questions already waiting past the automatic answer.
     fn sweep(&self);
-    /// AFK just turned on with plan approval set to approve: sign off the plans waiting on the
-    /// user. Returns how many.
-    fn sign_off_plans(&self, now: i64) -> usize;
 }
 
 /// AFK as it stands now, for the chats it applies to.
@@ -164,12 +161,6 @@ impl AfkService {
             .flatten()
     }
 
-    /// Whether plans that wait on the user's sign-off should be signed off for them now.
-    pub fn approves_plans(&self) -> bool {
-        self.active()
-            .is_some_and(|a| a.settings.plan_approval == settings::PlanApproval::Approve)
-    }
-
     /// Keep what AFK did with one ask, for the digest. Never fails the caller.
     pub fn record(&self, span_id: &str, chat_id: &str, kind: &str, title: &str, now: i64) {
         let title: String = title.chars().take(500).collect();
@@ -186,7 +177,7 @@ impl AfkService {
     }
 
     /// After a change: tell the agents when a span opened or closed. Never under the leaf lock.
-    fn announce(&self, before: Option<Span>, now: i64) {
+    fn announce(&self, before: Option<Span>) {
         let after = self.open_now();
         if before.as_ref().map(|s| &s.id) == after.as_ref().map(|s| &s.id) {
             return;
@@ -195,7 +186,7 @@ impl AfkService {
             self.announce_off(&b.id);
         }
         if let Some(a) = after {
-            self.announce_on(&a, now);
+            self.announce_on(&a);
         }
     }
 
@@ -210,7 +201,7 @@ impl AfkService {
         uuid::Uuid::new_v8(b).to_string()
     }
 
-    fn announce_on(&self, span: &Span, now: i64) {
+    fn announce_on(&self, span: &Span) {
         let (Some(hooks), Some(active)) = (self.hooks(), self.active()) else {
             return;
         };
@@ -223,9 +214,6 @@ impl AfkService {
             }
         }
         hooks.sweep();
-        if approve {
-            hooks.sign_off_plans(now);
-        }
     }
 
     /// The chats that get a digest hear the user is back from it; the other working chats get a
@@ -357,7 +345,7 @@ impl AfkService {
         };
         if changed {
             self.publish();
-            self.announce(before, now);
+            self.announce(before);
             self.deliver(now);
         }
     }
@@ -403,7 +391,7 @@ impl AfkService {
         };
         if changed {
             self.publish();
-            self.announce(before, now);
+            self.announce(before);
             self.deliver(now);
         }
         self.view()
@@ -427,7 +415,7 @@ impl AfkService {
             inner.seq += 1;
         }
         self.publish();
-        self.announce(before, now);
+        self.announce(before);
         self.deliver(now);
         self.view()
     }
@@ -508,7 +496,7 @@ impl AfkService {
                 Some(sp) => digest::deferred_lines(
                     &store::chat_events(tx, &sp.id, &row.chat_id)?,
                     &store::undecided_allows(tx, &row.chat_id, sp.started_at),
-                    &store::left_for_user(tx, &row.chat_id, sp.started_at),
+                    &store::allows_used(tx, &row.chat_id, sp.started_at),
                 ),
                 None => vec![],
             };
@@ -857,7 +845,6 @@ mod tests {
         busy: M<Vec<String>>,
         notes: M<Vec<(String, String, String)>>,
         sweeps: M<u32>,
-        signed: M<u32>,
     }
     impl AfkHooks for Hooks {
         fn busy_chats(&self) -> Vec<String> {
@@ -873,10 +860,6 @@ mod tests {
         fn sweep(&self) {
             *self.sweeps.lock().unwrap() += 1;
         }
-        fn sign_off_plans(&self, _now: i64) -> usize {
-            *self.signed.lock().unwrap() += 1;
-            0
-        }
     }
 
     #[test]
@@ -887,10 +870,8 @@ mod tests {
         svc.set_hooks(hooks.clone());
         svc.save_settings(&json!({"enabled": true, "planApproval": "approve"}), 0)
             .unwrap();
-        assert!(!svc.approves_plans(), "not before a span is open");
         let start = 1_000 * MIN;
         svc.set(true, start).unwrap();
-        assert!(svc.approves_plans());
         {
             let notes = hooks.notes.lock().unwrap();
             assert_eq!(notes.len(), 2, "both working chats hear it start");
@@ -910,10 +891,7 @@ mod tests {
                 notes[0].1
             );
         }
-        assert_eq!(
-            (*hooks.sweeps.lock().unwrap(), *hooks.signed.lock().unwrap()),
-            (1, 1)
-        );
+        assert_eq!(*hooks.sweeps.lock().unwrap(), 1);
 
         // What AFK did while away: it counts even though the span is otherwise accidental.
         let span = v_span(&db);

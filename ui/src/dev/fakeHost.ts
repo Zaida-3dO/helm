@@ -46,7 +46,6 @@ import { memindexFakeOps } from './fake-memindex.ts';
 import { gpuFakeOps } from './fake-gpu.ts';
 import { messageExcerpt } from '../composer/reply.ts';
 import { spanishFakeOps } from './fake-spanish.ts';
-import { orchestratorFakeOps } from './fake-orchestrator.ts';
 import { newChatFakeOps } from '../newchat/fake.ts';
 import { runFakeSubagents } from '../transcript/subagents/fake.ts';
 
@@ -85,7 +84,6 @@ export function registerFakeOps(prefixes: string[], handler: FakeOpHandler): voi
 { const up = updatesFakeOps(); registerFakeOps(up.prefixes, up.handler); }
 { const cu = claudeUpdateFakeOps(); registerFakeOps(cu.prefixes, cu.handler); }
 { const il = itemLinksFakeOps(); registerFakeOps(il.prefixes, il.handler); }
-{ const oc = orchestratorFakeOps(); registerFakeOps(oc.prefixes, oc.handler); }
 { const nc = newChatFakeOps(); registerFakeOps(nc.prefixes, nc.handler); }
 { const hub = hubFakeOps(); registerFakeOps(hub.prefixes, hub.handler); }
 { const pf = profilesFakeOps(); registerFakeOps(pf.prefixes, pf.handler); }
@@ -885,7 +883,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     program: 'C:\\ComfyUI\\python_embeded\\python.exe',
     args: '-s ComfyUI\\main.py',
   };
-  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'orchestrator', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
+  const runtimeSettings: Record<string, unknown> = { executable: '', skipPermissions: true, fastMode: false, worktreeTools: false, scheduleTools: false, shellChanges: true, lowPriority: true, subagentLimits: 'off', subagentHardStop: false, subagentSoftTurns: 100, toolOutputCap: true, model: null, effort: 'xhigh', responseVerbosity: 'low', problem: null };
 
   // Settings → Runtime's repositories.
   const repos: { repoId: string; remoteUrl?: string; worktreesAllowed: boolean; locations: { id: string; path: string }[] }[] = [

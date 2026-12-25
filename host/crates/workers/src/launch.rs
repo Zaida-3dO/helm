@@ -56,11 +56,6 @@ pub struct ClaudeLaunch {
     pub subagent_hard_stop: bool,
     /// Cut very long outputs of Helm's own tools to a head and a tail.
     pub tool_output_cap: bool,
-    /// Orchestrator is on for this chat, so Claude Code's own Workflow, ReportFindings and
-    /// ListAgents tools stay offered; every other chat does not list them (their schemas are
-    /// large and only the orchestrator and review work uses them).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub orchestrator: bool,
     /// Claude Code's own schedule tools may be offered (every call is refused with directions to
     /// Helm's schedules). Absent unless the user turned them on in Settings > Runtime.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -176,8 +171,8 @@ pub struct ClaudeRuntime {
     /// Let Claude Code's own worktree tools through. Off by default: a missing key means off.
     #[serde(default)]
     pub worktree_tools: bool,
-    /// Which chats get sub-agent turn and context limits. A missing key means the default,
-    /// Orchestrator chats only.
+    /// Whether chats get sub-agent turn and context limits. Off by default: a missing key means
+    /// off.
     #[serde(default)]
     pub subagent_limits: SubagentScope,
     /// Refuse a sub-agent's tool calls past the hard limit. Off by default: it is only told.
@@ -205,30 +200,25 @@ pub struct ClaudeRuntime {
     pub low_priority: bool,
 }
 
-/// Which chats the sub-agent limits apply to.
+/// Which chats the sub-agent limits apply to. A file may still hold `orchestrator`, a scope that
+/// is gone; it reads as off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SubagentScope {
-    Off,
-    /// Chats with Orchestrator on.
     #[default]
-    Orchestrator,
+    #[serde(alias = "orchestrator")]
+    Off,
     All,
 }
 
 impl ClaudeRuntime {
-    /// The sub-agent turn limit for a chat (`orchestrator_on`: Orchestrator is on for it); 0: none.
-    pub fn subagent_turns(&self, orchestrator_on: bool) -> u32 {
-        let applies = match self.subagent_limits {
-            SubagentScope::Off => false,
-            SubagentScope::Orchestrator => orchestrator_on,
-            SubagentScope::All => true,
-        };
-        if applies {
-            self.subagent_soft_turns
-                .clamp(MIN_SOFT_TURNS, MAX_SOFT_TURNS)
-        } else {
-            0
+    /// The sub-agent turn limit a chat launches with; 0: none.
+    pub fn subagent_turns(&self) -> u32 {
+        match self.subagent_limits {
+            SubagentScope::Off => 0,
+            SubagentScope::All => self
+                .subagent_soft_turns
+                .clamp(MIN_SOFT_TURNS, MAX_SOFT_TURNS),
         }
     }
 }
@@ -252,7 +242,7 @@ impl Default for ClaudeRuntime {
             skip_permissions: true,
             fast_mode: false,
             worktree_tools: false,
-            subagent_limits: SubagentScope::Orchestrator,
+            subagent_limits: SubagentScope::Off,
             subagent_hard_stop: false,
             subagent_soft_turns: DEFAULT_SOFT_TURNS,
             tool_output_cap: true,
@@ -338,11 +328,9 @@ pub fn claude_launch(
         strict_mcp_config: false,
         disabled_mcp_servers: Vec::new(),
         worktree_tools: runtime.worktree_tools,
-        // Chats with Orchestrator on get their limit when the launch learns that.
-        subagent_soft_turns: runtime.subagent_turns(false),
+        subagent_soft_turns: runtime.subagent_turns(),
         subagent_hard_stop: runtime.subagent_hard_stop,
         tool_output_cap: runtime.tool_output_cap,
-        orchestrator: false,
         schedule_tools: runtime.schedule_tools,
         shell_changes: runtime.shell_changes,
         local: None,
@@ -427,8 +415,7 @@ mod tests {
         };
         mine.save(dir.path()).unwrap();
         assert_eq!(ClaudeRuntime::load(dir.path()), (mine.clone(), None));
-        // The limits reach the launch: a missing key is Orchestrator chats only with no hard
-        // stop; "off" is never; "all" is every chat; a value is clamped.
+        // The limits reach the launch: off unless the file says "all", and a value is clamped.
         std::fs::write(
             dir.path().join("claude-runtime.json"),
             r#"{"fastMode": true}"#,
@@ -443,14 +430,18 @@ mod tests {
             },
             "one fastMode key on, the rest default"
         );
-        assert_eq!(dflt.subagent_limits, SubagentScope::Orchestrator);
+        assert_eq!(dflt.subagent_limits, SubagentScope::Off);
         assert!(!dflt.subagent_hard_stop && dflt.tool_output_cap);
+        std::fs::write(
+            dir.path().join("claude-runtime.json"),
+            r#"{"fastMode": true, "subagentLimits": "orchestrator"}"#,
+        )
+        .unwrap();
         assert_eq!(
-            dflt.subagent_turns(false),
-            0,
-            "a chat without Orchestrator is untouched"
+            ClaudeRuntime::load(dir.path()),
+            (dflt.clone(), None),
+            "a scope that is gone reads as off and spoils nothing else in the file"
         );
-        assert_eq!(dflt.subagent_turns(true), 100);
         let launch = claude_launch(&dflt, None, None, None, None);
         assert_eq!(
             (launch.subagent_soft_turns, launch.subagent_hard_stop),
@@ -461,8 +452,8 @@ mod tests {
             subagent_soft_turns: 5,
             ..mine.clone()
         };
-        assert_eq!(all.subagent_turns(false), MIN_SOFT_TURNS);
-        assert_eq!(mine.subagent_turns(true), 0, "off is off");
+        assert_eq!(all.subagent_turns(), MIN_SOFT_TURNS);
+        assert_eq!(mine.subagent_turns(), 0, "off is off");
         let off = claude_launch(&mine, None, None, None, None);
         assert_eq!(
             (

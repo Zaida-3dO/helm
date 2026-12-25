@@ -251,20 +251,13 @@ impl HostToolRegistry {
     }
 
     /// Set a registered tool's group and where it is listed (see [`crate::surface`]).
-    pub fn set_surface(
-        &mut self,
-        name: &str,
-        group: &'static str,
-        core: bool,
-        with_orchestrator: bool,
-    ) {
+    pub fn set_surface(&mut self, name: &str, group: &'static str, core: bool) {
         let t = self
             .tools
             .get_mut(name)
             .unwrap_or_else(|| panic!("{name} is not a registered tool"));
         t.spec.group = group;
         t.spec.core = core;
-        t.spec.core_with_orchestrator = with_orchestrator;
     }
 
     /// Cut every listed tool's description to its first sentences (at most `max` characters) and
@@ -278,10 +271,7 @@ impl HostToolRegistry {
             .flat_map(|f| f.actions.iter().map(|(_, m)| *m))
             .collect();
         for (name, t) in self.tools.iter_mut() {
-            if merged.contains(name)
-                || t.spec.core_with_orchestrator
-                || t.spec.description.chars().count() <= max
-            {
+            if merged.contains(name) || t.spec.description.chars().count() <= max {
                 continue;
             }
             let full = std::mem::take(&mut t.spec.description);

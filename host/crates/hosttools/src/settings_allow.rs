@@ -37,7 +37,6 @@ pub const CREDENTIALS_KEY: &str = "credentials";
 /// here. An approval entry carries its one-line reason through [`Access::approval`].
 pub const NAMED: &[(&str, Access)] = &[
     // Extension keys a chat changes itself.
-    ("orchestrator", Access::Direct),
     ("repositories", Access::Direct),
     ("knowledge", Access::Direct),
     ("mcpUnencryptedServers", Access::Direct),
