@@ -119,7 +119,7 @@ mod tests {
             .await
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_queue_tools_see_the_whole_line_and_act_on_any_chat_in_it() {
         let h = harness();
         crate::runtime_tests::attach_ops_host(&h);

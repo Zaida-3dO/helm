@@ -34,9 +34,8 @@ use helm_workers::WorkerOutput;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::Instant as TInstant;
+use tokio::time::Instant;
 
 mod activity;
 mod ending;
@@ -312,7 +311,7 @@ struct Actor {
     deferred: Vec<Value>,
     next_id: u64,
     pending: HashMap<String, Pending>,
-    timers: Vec<(TInstant, Timer)>,
+    timers: Vec<(Instant, Timer)>,
     run_id: Option<String>,
     /// The submission that opened the current turn. Until Claude has read it, a worker that dies
     /// is not a crash to carry on from: Claude never saw what it would be continuing.
@@ -942,7 +941,7 @@ impl Actor {
     }
 
     fn add_timer(&mut self, after: std::time::Duration, t: Timer) {
-        self.timers.push((TInstant::now() + after, t));
+        self.timers.push((Instant::now() + after, t));
     }
 
     fn clear_timer(&mut self, pred: impl Fn(&Timer) -> bool) {
@@ -1504,7 +1503,7 @@ impl Actor {
     }
 
     fn on_timers(&mut self) {
-        let now_i = TInstant::now();
+        let now_i = Instant::now();
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timers)
             .into_iter()
             .partition(|(t, _)| *t <= now_i);
