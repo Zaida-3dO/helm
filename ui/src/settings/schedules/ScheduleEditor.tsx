@@ -152,13 +152,6 @@ export function ScheduleEditor({
       busy={busy}
       padded
       testId="schedule-editor"
-      intro={
-        reminder
-          ? 'Shows you a note at the chosen time. It only runs while Helm is open and your computer is awake; reminders missed meanwhile show once.'
-          : program
-            ? 'Runs a program at the chosen time, and uses a model only when the program finds something to do. It only runs while Helm is open and your computer is awake; runs missed meanwhile are made once.'
-            : 'Sends a saved message into a chat. It only runs while Helm is open and your computer is awake; runs missed meanwhile are sent once.'
-      }
       footer={
         <>
           <Button variant="secondary" onClick={onClose} disabled={busy} data-testid="schedule-cancel-edit">
@@ -194,7 +187,7 @@ export function ScheduleEditor({
             <span>Program</span>
             <TextInput value={script} onChange={(e) => setScript(e.target.value)} placeholder="python new-mail.py" maxLength={500} data-testid="schedule-script" />
             <span className="sched-fine">
-              It runs in the folder of the chat or project below, for 10 minutes at most. How it ends decides what happens: exit code 0, nothing; 10, the message is sent with what the program printed; anything else, the program is broken and the message is sent saying so.
+              Exit code 10 sends the message with what the program printed. 0 sends nothing. Any other code, or 10 minutes without an end, means it broke: the message is sent and says so.
             </span>
           </label>
         )}
@@ -215,7 +208,7 @@ export function ScheduleEditor({
         )}
         {newChat && !program && (
           <p className="sched-fine" data-testid="schedule-newchat-note">
-            Starts a fresh chat in the folder on every run, so it can repeat at most once an hour.
+            At most one run an hour.
           </p>
         )}
         {newChat ? (
@@ -249,7 +242,7 @@ export function ScheduleEditor({
         <label className="sched-field">
           <span>{reminder ? 'Note' : program ? 'Message (optional)' : 'Message'}</span>
           <TextArea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} data-testid="schedule-message" />
-          {program && <span className="sched-fine">Without one, no chat is started: the program does the whole job, and you get a note if it breaks.</span>}
+          {program && <span className="sched-fine">Leave it empty if the program does the whole job. You get a note if it breaks.</span>}
         </label>
         <div className="sched-field">
           <span>When</span>
@@ -268,7 +261,7 @@ export function ScheduleEditor({
           />
         </div>
         {draft.kind === 'interval' && (
-          <SettingRow title="Minutes between runs" description="From 1 up to 525,600 (a year).">
+          <SettingRow title="Minutes between runs" description="1 to 525,600 (a year)">
             <TextInput
               type="number"
               min={1}
@@ -281,22 +274,22 @@ export function ScheduleEditor({
         )}
         {draft.kind === 'days' && (
           <>
-            <SettingRow title="Days between runs" description="From 1 up to 365. It starts at the next time of day below.">
+            <SettingRow title="Days between runs" description="1 to 365">
               <TextInput type="number" min={1} max={365} step={1} value={draft.everyDays} onChange={(e) => set({ everyDays: e.target.value })} data-testid="schedule-every-days" />
             </SettingRow>
-            <SettingRow title="Time of day" description="Your local time. It stays the same when the clocks change.">
+            <SettingRow title="Time of day">
               <TextInput type="time" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="schedule-time" />
             </SettingRow>
           </>
         )}
         {draft.kind === 'once' && (
-          <SettingRow title="Date and time" description="Your local time.">
+          <SettingRow title="Date and time">
             <TextInput type="datetime-local" value={draft.onceAt} onChange={(e) => set({ onceAt: e.target.value })} data-testid="schedule-once" />
           </SettingRow>
         )}
         {draft.kind === 'weekly' && (
           <>
-            <SettingRow title="Time of day" description="Your local time.">
+            <SettingRow title="Time of day">
               <TextInput type="time" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="schedule-time" />
             </SettingRow>
             <div className="sched-days" role="group" aria-label="Weekdays" data-testid="schedule-days">
@@ -314,7 +307,7 @@ export function ScheduleEditor({
         )}
         {draft.kind === 'monthly' && (
           <>
-            <SettingRow title="Time of day" description="Your local time.">
+            <SettingRow title="Time of day">
               <TextInput type="time" value={draft.at} onChange={(e) => set({ at: e.target.value })} data-testid="schedule-time" />
             </SettingRow>
             <label className="sched-field">
@@ -326,12 +319,12 @@ export function ScheduleEditor({
         )}
         <div className="sched-field" data-testid="schedule-ends">
           <span>Ends by itself (optional)</span>
-          <p className="sched-fine">The schedule finishes, with a notice you can undo, when the first of these happens.</p>
+          <p className="sched-fine">Whichever comes first.</p>
         </div>
-        <SettingRow title="End time" description="Runs due after this do not happen. Your local time.">
+        <SettingRow title="End time">
           <TextInput type="datetime-local" value={end.endAt} onChange={(e) => setEndField({ endAt: e.target.value })} data-testid="schedule-end-at" />
         </SettingRow>
-        <SettingRow title="Most runs" description="Finishes after this many runs have started.">
+        <SettingRow title="Most runs">
           <TextInput type="number" min={1} step={1} value={end.maxRuns} onChange={(e) => setEndField({ maxRuns: e.target.value })} data-testid="schedule-max-runs" />
         </SettingRow>
         <label className="sched-field">
@@ -343,7 +336,7 @@ export function ScheduleEditor({
             maxLength={500}
             data-testid="schedule-end-script"
           />
-          <span className="sched-fine">A program Helm runs before each run and after it, in the folder of the chat or project the schedule belongs to (your home folder when it has none). When it exits with 0 the schedule finishes.</span>
+          <span className="sched-fine">Helm runs it before and after each run. Exit code 0 ends the schedule.</span>
         </label>
         {!silent && (
           <label className="sched-field">
@@ -354,7 +347,7 @@ export function ScheduleEditor({
               placeholder="All the tests pass"
               data-testid="schedule-end-words"
             />
-            <span className="sched-fine">The chat that gets each run decides at the end of its turn whether this is true, and finishes the schedule if it is.</span>
+            <span className="sched-fine">The chat that gets a run judges this when it is done.</span>
           </label>
         )}
         {error && (

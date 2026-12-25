@@ -34,16 +34,12 @@ function requestId(): string {
   return globalThis.crypto.randomUUID();
 }
 
-/** Settings → Schedules: what schedules are, the time zone they use, and the way to the list. */
+/** Settings → Schedules: what schedules are, and the way to the list. */
 export function SchedulesSettings() {
   const shell = useShell();
   return (
     <div className="sched-pane" data-testid="schedules-settings">
-      <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, runs a program that decides whether to, or just reminds you. Your schedules and the ready-made ones are in the
-        sidebar's Schedules view.
-      </p>
-      <p className="sched-fine">Times are in your computer's time zone ({timeZoneText()}).</p>
+      <p className="sched-intro">A schedule sends a message, runs a program or reminds you, at the times you choose. They are in the sidebar's Schedules view.</p>
       <div>
         <Button
           variant="secondary"
@@ -139,12 +135,8 @@ export function SchedulesPane() {
 
   return (
     <div className="sched-pane" data-testid="schedules-pane">
-      <p className="sched-intro">
-        A schedule sends a saved message into a chat on a timer, starts a new chat with it each time, runs a program that decides whether to, or just reminds you. It only runs while Helm is open and your computer is awake.
-        If runs were missed, you get one, not one per missed time, and a chat that is busy gets its message when it is free.
-      </p>
-      <p className="sched-fine" data-testid="schedule-zone">
-        Times are in your computer's time zone ({timeZoneText()}).
+      <p className="sched-intro" data-testid="schedule-zone">
+        Schedules run while Helm is open and this computer is awake. Missed runs are made once. Times are {timeZoneText()}.
       </p>
       {reminders.length > 0 && (
         <section data-testid="reminder-list">
