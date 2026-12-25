@@ -92,7 +92,8 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 ### Running while you are away
 - Schedules and reminders that send a prompt into a chat on time.
 - Away mode: a digest of what happened, triage of idle chats, and retries for chats that stalled.
-- A usage governor that slows down before you hit your plan limits.
+- One set of rules on Claude's plan limits: your work fills each window and carries on after the reset, and work that
+  starts by itself keeps pace with the clock.
 - Recovery from sleep, network outages and renderer crashes, with automatic continue.
 
 ### The hub (optional)

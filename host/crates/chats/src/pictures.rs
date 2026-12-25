@@ -418,7 +418,7 @@ fn next_saved(rt: &ChatRuntime, chat_id: &str) -> Option<Submission> {
             let id: Option<String> = t
                 .query_row(
                     "SELECT id FROM submissions WHERE chat_id = ?1 AND state = 'saved'
-                     ORDER BY created_at, id LIMIT 1",
+                     ORDER BY created_at, rowid LIMIT 1",
                     [chat_id],
                     |r| r.get(0),
                 )
@@ -527,8 +527,8 @@ fn saved_after(rt: &ChatRuntime, chat_id: &str, after: &str) -> Vec<String> {
             let mut st = t.prepare(
                 "SELECT s.id FROM submissions s, submissions a
                  WHERE a.id = ?2 AND s.chat_id = ?1 AND s.state = 'saved' AND s.id <> a.id
-                   AND (s.created_at > a.created_at OR (s.created_at = a.created_at AND s.id > a.id))
-                 ORDER BY s.created_at, s.id",
+                   AND (s.created_at > a.created_at OR (s.created_at = a.created_at AND s.rowid > a.rowid))
+                 ORDER BY s.created_at, s.rowid",
             )?;
             let rows = st.query_map([chat_id, after], |r| r.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -1730,7 +1730,7 @@ pub(crate) fn settle_after_restart(rt: &ChatRuntime) {
         .snapshot(|t| {
             let mut st = t.prepare(
                 "SELECT c.id, (SELECT s.id FROM submissions s WHERE s.chat_id = c.id
-                                 AND s.state = 'delivered' ORDER BY s.created_at DESC, s.id DESC
+                                 AND s.state = 'delivered' ORDER BY s.created_at DESC, s.rowid DESC
                                  LIMIT 1)
                  FROM chats c
                  WHERE COALESCE(c.provider, '') = ?1 AND c.archived = 0
@@ -1828,7 +1828,7 @@ pub(crate) fn stop(rt: &ChatRuntime, chat_id: &str, resend: bool) -> Option<Chat
             let ids: Vec<(String, String)> = {
                 let mut st = tx.prepare(
                     "SELECT id, text FROM submissions WHERE chat_id = ?1 AND state = 'saved'
-                     ORDER BY created_at, id",
+                     ORDER BY created_at, rowid",
                 )?;
                 let rows = st.query_map([chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 rows.collect::<rusqlite::Result<_>>()?

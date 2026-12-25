@@ -8,5 +8,6 @@ test('an external_settings event becomes one notice; many keys are summarised; m
   const n = noticeFrom({ chatId: 'c', changes: ['a', 'b', 'c', 'd', 'e'].map((key, i) => ({ changeId: i, key })) });
   assert.equal(n?.text, 'A chat changed 5 settings: a, b, c and 2 more');
   assert.equal(noticeFrom({ chatId: 'c', changes: [{ changeId: 1, key: 'mcpUnencryptedServers' }] })?.text, 'A chat changed a setting: plain http for an MCP server');
+  assert.equal(noticeFrom({ chatId: 'c', changes: [{ changeId: 1, key: 'weekShare' }] })?.text, "A chat let some work use more of Claude's week");
   for (const bad of [{ chatId: 'c', changes: [] }, { changes: [{ changeId: 1, key: 'x' }] }, null]) assert.equal(noticeFrom(bad), null);
 });

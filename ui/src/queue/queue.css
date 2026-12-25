@@ -40,6 +40,11 @@
     "line chips actions";
 }
 
+/* The reason and its end are the point of the row: they wrap rather than being cut. */
+.queue-row.waiting-row .queue-line {
+  white-space: normal;
+}
+
 /* A build: title, what it works on, its state and the controls. */
 .queue-list.build {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto;

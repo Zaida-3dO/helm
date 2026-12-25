@@ -272,15 +272,24 @@ pub fn parse_answer(v: &Value) -> Option<Answer> {
     })
 }
 
-/// What the plan-usage reading says.
+/// How the chat's work stands against Claude's plan limits ([`helm_core::plan_limits`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Usage {
-    /// No reading the host trusts.
+    /// Nothing is known.
     Unknown,
-    /// Known, and under the wind-down line.
+    /// Its next turn may start; the fuller window's percent.
     Below(f64),
-    /// At or past the wind-down line.
-    Near(f64),
+    /// Its next turn has to wait.
+    Reached(f64),
+}
+
+impl Usage {
+    pub fn pct(self) -> Option<f64> {
+        match self {
+            Self::Unknown => None,
+            Self::Below(p) | Self::Reached(p) => Some(p),
+        }
+    }
 }
 
 /// What the host checks for itself after the model has answered.
@@ -305,7 +314,7 @@ pub enum Nudge {
     Default { question: String, default: String },
     /// The model called it the plan limit, but usage is below the line.
     BelowLimit { pct: f64 },
-    /// The plan limit is near, but work that can run on a local model remains.
+    /// The plan limit is reached, but work that can run on a local model remains.
     UseLocal,
     /// Chats this one started are still working and it declared no wait on them.
     Children { count: i64 },
@@ -390,7 +399,7 @@ pub fn route(a: &Answer, f: &Facts<'_>) -> Route {
         Class::Failure => return stop(StopKind::Failure, why(a, "The work keeps failing.")),
         Class::AskedByUser => return stop(StopKind::Asked, why(a, "You asked it to wait.")),
         Class::Limit => match f.usage {
-            Usage::Near(_) if f.local_working == 0 => {
+            Usage::Reached(_) if f.local_working == 0 => {
                 return stop(
                     StopKind::Limit,
                     why(a, "The plan's usage limit is reached."),
@@ -402,7 +411,7 @@ pub fn route(a: &Answer, f: &Facts<'_>) -> Route {
                     why(a, "The plan's usage limit is reached."),
                 )
             }
-            Usage::Near(_) => Nudge::UseLocal,
+            Usage::Reached(_) => Nudge::UseLocal,
             Usage::Below(pct) => Nudge::BelowLimit { pct },
         },
         Class::Continue => {
@@ -802,7 +811,7 @@ mod tests {
                 "the limit, near, with no local work",
                 |a, f| {
                     a.class = Class::Limit;
-                    f.usage = Usage::Near(91.0)
+                    f.usage = Usage::Reached(91.0)
                 },
                 Some(StopKind::Limit),
                 "stop",
@@ -826,7 +835,7 @@ mod tests {
                 "the limit, near, with local work left",
                 |a, f| {
                     a.class = Class::Limit;
-                    f.usage = Usage::Near(91.0);
+                    f.usage = Usage::Reached(91.0);
                     f.local_working = 2
                 },
                 None,

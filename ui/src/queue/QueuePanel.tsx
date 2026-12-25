@@ -17,14 +17,14 @@ import type { QueueStore } from './store.ts';
 import { BuildQueueStore } from './store.ts';
 import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
-import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
+import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, moreWeekLabel, showsProfile, waitLine } from './model.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
 import { Button, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
 import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconToTop, IconX } from '../ui/icons.tsx';
 import { Place } from '../panel/Place.tsx';
 import './queue.css';
 
-type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop';
+type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop' | 'more_week';
 
 function toastError(e: unknown): void {
   toast.show({ kind: 'error', text: String((e as Error)?.message ?? e) });
@@ -69,13 +69,12 @@ export function QueuePanel({
   const chatById = useMemo(() => new Map((chats ?? []).map((r) => [r.chatId, r])), [chats]);
   const summary = store.getSnapshot();
   const now = Date.now();
-  const claudeUntil = summary != null && summary.claudeFull && summary.claudeUntil != null ? untilText(summary.claudeUntil, now) : null;
   // The build queue is kept fresh by the host's own event: while the panel stands, any
   // change to the line (an action here, a chat status change there) arrives as one ping.
   const buildStore = useMemo(() => new BuildQueueStore(buildQueueOps(api)), [api]);
   const buildEntries = useSyncExternalStore(buildStore.subscribe, buildStore.getSnapshot);
   useEffect(() => bus.on('build_queue_changed', () => buildStore.refresh()), [bus, buildStore]);
-  const act = (chatId: string, action: MoveAction, beforeChatId?: string | null) => {
+  const act = (chatId: string, action: MoveAction, beforeChatId?: string | null, weekPct?: number) => {
     store.act(chatId, action, beforeChatId).catch(toastError);
   };
   // Drag one row to stand where it was dropped: the host renumbers the line and answers
@@ -125,7 +124,7 @@ export function QueuePanel({
                 <>
                   <div className="queue-group" data-testid="queue-group-queued">Waiting · {summary.entries.length}</div>
                   <div className="queue-list waiting">
-                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} reorder={reorder} profiles={profiles} />)}
+                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} now={now} act={act} onOpen={onOpen} reorder={reorder} profiles={profiles} />)}
                   </div>
                 </>
               )}
@@ -212,7 +211,7 @@ function QueueRow({
   entry: e,
   index,
   summary,
-  claudeUntil,
+  now,
   act,
   onOpen,
   reorder,
@@ -221,8 +220,8 @@ function QueueRow({
   entry: QueueEntry;
   index: number;
   summary: QueueSummary;
-  claudeUntil: string | null;
-  act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
+  now: number;
+  act: (chatId: string, action: MoveAction, beforeChatId?: string | null, weekPct?: number) => void;
   onOpen: (chatId: string) => void;
   reorder: QueueReorder;
   profiles: ProfilesView | null;
@@ -244,12 +243,17 @@ function QueueRow({
         <span className="queue-title">{e.title}</span>
         <IconExternalLink size={13} />
       </button>
-      <span className="queue-line">{waitLine(e, ahead, e.reason === 'claude_capacity' ? claudeUntil : null, e.serverId ? serverName(e.serverId) : null)}</span>
+      <span className="queue-line">{waitLine(e, ahead, now, e.serverId ? serverName(e.serverId) : null)}</span>
       <span className="queue-chips">
         <ProfileChip profileId={e.profileId} profiles={profiles} />
         {e.class !== 'normal' && <span className="queue-class" title={`This start is from ${CLASS_LABEL[e.class] ?? e.class}`}>{e.class}</span>}
       </span>
       <div className="queue-actions">
+        {e.nextShare != null && (
+          <Button variant="secondary" className="queue-btn" title="Until the week resets" onClick={() => act(e.chatId, 'more_week', null, e.nextShare)} data-testid="queue-more-week">
+            {moreWeekLabel(e.nextShare)}
+          </Button>
+        )}
         <Button variant="ghost" className="queue-btn" title="To top: push to the front of its line" onClick={() => act(e.chatId, 'top')} data-testid="queue-top">
           <IconToTop size={13} />
         </Button>

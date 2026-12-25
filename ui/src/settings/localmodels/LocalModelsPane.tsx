@@ -10,7 +10,7 @@ import { lockSentence } from '../../gpu/model.ts';
 import { useShell } from '../../shell/context.ts';
 import { primeLocalLabels } from '../../state/modelNames.ts';
 import { Button, Checkbox, Picker, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
-import { effortLabel, FALLBACK_EFFORTS, shortName, thinkingLabel } from '../../composer/modelEffort.ts';
+import { shortName } from '../../composer/modelEffort.ts';
 import type { ModelCatalogue } from '../../api/types.ts';
 import { localModelsOps, type SettingsPatch } from './api.ts';
 import {
@@ -18,6 +18,7 @@ import {
   COMPARE_OPTIONS,
   draftIssue,
   draftProblem,
+  effortChoices,
   gamesProblem,
   hide,
   hiddenText,
@@ -55,12 +56,6 @@ import './localmodels.css';
 
 /** The llama.cpp fields whose problem is said under the field itself (they show while Helm starts the server). */
 const LLAMA_FIELDS: readonly DraftField[] = ['program', 'modelFile', 'draftFile', 'args', 'needGb'];
-
-/** The effort a list entry runs at: the model's own default, or one of the five. A local model's
- * stops set how much it thinks. */
-function effortChoices(local: boolean): { value: string; title: string }[] {
-  return [{ value: '', title: 'Default effort' }, ...FALLBACK_EFFORTS.map((e) => ({ value: e, title: local ? thinkingLabel(e) : effortLabel(e) }))];
-}
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);

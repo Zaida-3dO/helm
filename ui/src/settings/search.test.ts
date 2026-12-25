@@ -25,7 +25,6 @@ test('every pane is searchable by its own words, whichever group it lives in', (
     ['Gatekeeper', 'keeper', true],
     ['Gatekeeper', 'gate keeper', true], // each word appears inside the word
     ['Gatekeeper', 'gatekeeper mode', false],
-    ['Usage governor', 'governor', true],
   ];
   for (const [text, q, want] of rows) assert.equal(matchesQuery(text, q), want, `${q} in ${text}`);
 });

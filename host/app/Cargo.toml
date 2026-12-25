@@ -38,7 +38,6 @@ helm-itemlinks = { path = "../crates/itemlinks" }
 helm-schedules = { path = "../crates/schedules" }
 helm-afk = { path = "../crates/afk" }
 helm-gatekeeper = { path = "../crates/gatekeeper" }
-helm-governor = { path = "../crates/governor" }
 helm-localmodels = { path = "../crates/localmodels" }
 helm-relay = { path = "../crates/relay" }
 helm-profiles = { path = "../crates/profiles" }

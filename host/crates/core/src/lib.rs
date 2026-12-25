@@ -15,7 +15,7 @@
 //! | [`recovery`] | startup recovery of interrupted work |
 //! | [`lifecycle`] | quit |
 //! | [`trail`] | run record, heartbeat and unclean-start note, so a silent end can be read later |
-//! | [`usage_windows`] | what the stored plan-usage windows say right now, for the queue's capacity hold |
+//! | [`plan_limits`] | the rules on Claude's plan limits: may this turn start now, and if not, when |
 //! | [`ops`] | the `api` ops this crate serves |
 
 pub mod chat_token;
@@ -26,6 +26,7 @@ pub mod hidden;
 pub mod hostlog;
 pub mod lifecycle;
 pub mod ops;
+pub mod plan_limits;
 pub mod prefs;
 pub mod privfs;
 pub mod profile;
@@ -34,7 +35,6 @@ pub mod revisions;
 pub mod scope;
 pub mod secrets;
 pub mod trail;
-pub mod usage_windows;
 
 /// Milliseconds since the Unix epoch.
 #[cfg(feature = "test-clock")]

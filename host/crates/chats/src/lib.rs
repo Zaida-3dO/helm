@@ -56,6 +56,7 @@ macro_rules! quiet_sql {
 pub(crate) use quiet_sql;
 
 mod actor;
+pub mod advice;
 pub mod archive;
 pub mod attachments;
 pub mod attention;
@@ -71,6 +72,7 @@ pub mod clock;
 pub mod delete;
 pub mod edit;
 pub mod exits;
+pub mod failure;
 pub mod finished;
 pub mod flags;
 pub mod fork;
@@ -104,6 +106,8 @@ pub mod send_behavior;
 pub mod session_log;
 pub mod shown_images;
 mod spawning;
+pub mod starter;
+pub mod startsize;
 pub mod store;
 pub mod submit;
 pub mod summary;

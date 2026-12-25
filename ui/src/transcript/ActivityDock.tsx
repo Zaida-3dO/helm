@@ -13,6 +13,7 @@ import { IconBrowser, IconCheck, IconChevronRight, IconFileText, IconSearch, Ico
 import { WheelMark } from '../ui/status/index.ts';
 import { Button } from '../ui/controls.tsx';
 import { useLayer } from '../ui/hooks.ts';
+import { holdLine } from '../composer/inFlight.ts';
 import { toolKind, toolLabel, toolStatus, toolTarget, toolVerb } from './toolKinds.ts';
 import { formatElapsed } from './workBlocks.ts';
 import { SubagentRosterChip } from './subagents/SubagentRoster.tsx';
@@ -107,10 +108,11 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
     return done ? <FinishedLine turn={done} /> : null;
   }
   const canStop = Boolean(onStopTool && latest && thread.sendBehavior.toolStop && thread.capabilities.stopTool && latest.stoppable);
-  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead });
+  const state = dockState(chat.status, thread, { model: chat.model, name: modelName, localAhead: chat.localAhead, hold: holdLine(chat.state, now) !== null });
+  const held = state.key === 'held';
   const loading = state.key === 'loading' ? thread.loading : undefined;
   const working = live || (thread.subagentsRunning ?? 0) > 0;
-  const narration = state.key === 'working' ? (activity?.narration ?? state.detail) : state.detail;
+  const narration = state.key === 'working' ? (activity?.narration ?? state.detail) : held ? null : state.detail;
 
   return (
     <>
@@ -119,7 +121,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
         <div className="ad-surface">
           <span className="ad-glyph" aria-hidden="true">
             {working ? (
-              <WheelMark size={40} state={chat.status === 'stopping' ? 'stopping' : live ? 'working' : 'calm'} />
+              <WheelMark size={40} state={chat.status === 'stopping' ? 'stopping' : live && !held ? 'working' : 'calm'} />
             ) : (
               <IconCheck size={20} />
             )}
@@ -164,7 +166,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
                   <span className="ad-tool-time">{formatElapsed(Math.max(0, now - (phaseSince ?? activity.since)))}</span>
                 </span>
               ) : (
-                <span className="ad-idle">{live ? 'Working' : 'Nothing running in this turn'}</span>
+                <span className="ad-idle">{held ? state.detail : live ? 'Working' : 'Nothing running in this turn'}</span>
               )}
             </div>
           </div>
@@ -210,7 +212,7 @@ export function ActivityDock({ chat, thread, turnStartedAt, onStopTool, rows, ru
                 </span>
               )}
               <SubagentRosterChip thread={thread} />
-              {live && turnStartedAt !== null && (
+              {live && !held && turnStartedAt !== null && (
                 <span className="ad-clock" title="How long this turn has been running" data-testid="dock-turn-clock">
                   {turnClockText(now - turnStartedAt)}
                 </span>

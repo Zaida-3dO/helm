@@ -158,6 +158,52 @@
   color: var(--muted);
 }
 
+/* How big new chats start: a card per kind of model, a bar per part. */
+.start-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(280 * var(--ui-unit)), 1fr));
+  gap: 10px;
+}
+
+.usage-notice + .start-cards {
+  margin-top: 10px;
+}
+
+.start-parts {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: calc(6 * var(--ui-unit)) calc(10 * var(--ui-unit));
+  margin: calc(12 * var(--ui-unit)) 0 0;
+  font-size: calc(11 * var(--ui-unit));
+  font-variant-numeric: tabular-nums;
+}
+
+.start-parts > div {
+  display: contents;
+}
+
+.start-parts dt {
+  color: var(--secondary);
+}
+
+.start-parts dd {
+  margin: 0;
+  text-align: right;
+}
+
+.start-bar {
+  display: block;
+  height: calc(6 * var(--ui-unit));
+  min-width: 2px;
+  border-radius: 3px;
+  background: var(--accent-fill);
+}
+
+.start-parts .start-change {
+  color: var(--muted);
+}
+
 .fb-list {
   display: flex;
   flex-direction: column;

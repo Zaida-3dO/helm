@@ -62,16 +62,11 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     let svc = GateService::new(db.clone(), events.clone(), (*rt).clone());
     rt.set_question_gate(svc.clone());
     services.insert(svc);
-    // The stop judge: it holds a clean turn end while chats run to completion. It reads plan
-    // usage from the meter, which is registered before this.
-    let usage = services
-        .get::<helm_usage::UsageService>()
-        .map(|u| Arc::new(stops::UsageMeter(u)) as Arc<dyn stops::UsageProbe>);
+    // The stop judge: it holds a clean turn end while chats run to completion.
     rt.set_stop_judge(stops::StopGate::new(
         db.clone(),
         events.clone(),
         (*rt).clone(),
-        usage,
     ));
     start_upkeep(&(*rt).clone());
 }

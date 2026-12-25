@@ -14,5 +14,5 @@ Links that open inside Helm, in these exact forms:
 - helm://files/<percent-encoded absolute path>, optionally :<line>
 - helm://pages/<page id>
 - helm://panel/changes, helm://panel/files, helm://panel/tasks
-- helm://settings/<page>: actions, afk, agents, appearance, chat, data, devices, gatekeeper, general, github, governor, hub, imagegen, keyboard, library, localmodels, mcp, memory, profiles, projects, queue, runtime, saved, schedules, shell, skills, spanish, usage, vaults, websearch. Link there instead of writing directions.
+- helm://settings/<page>: actions, afk, agents, appearance, chat, data, devices, gatekeeper, general, github, hub, imagegen, keyboard, library, localmodels, mcp, memory, profiles, projects, queue, runtime, saved, schedules, shell, skills, spanish, usage, vaults, websearch. Link there instead of writing directions.
 Copy links that tools return exactly.

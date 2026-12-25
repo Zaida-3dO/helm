@@ -2,7 +2,7 @@
 // into a Timing (and back), and the relative "next run" text. Times are Unix milliseconds; weekdays
 // count from Monday = 0 and days of the month from 1, as the host does.
 
-import type { Definition, Reminder, Schedule, ScheduleKind, Timing } from './api.ts';
+import type { Definition, Reminder, Run, RunStatus, Schedule, ScheduleKind, Timing } from './api.ts';
 
 export const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
 export const MIN_INTERVAL_SECONDS = 60;
@@ -96,8 +96,15 @@ export function nextRunWords(s: Pick<Schedule, 'state' | 'nextRunAt'>, now: numb
   return days === 1 ? 'next run tomorrow' : `next run ${dateTimeText(s.nextRunAt)}`;
 }
 
+/** Whether the schedule stands still until its program is approved: on the card in the chat that made
+ * it, or by saving the program in the editor. */
+export function needsApproval(s: { state: Schedule['state']; definition: Pick<Definition, 'kind' | 'script'> }): boolean {
+  return s.state === 'active' && s.definition.kind === 'script' && !s.definition.script;
+}
+
 /** The status line of a schedule: when it next runs, or why it will not. */
-export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'>, now: number): string {
+export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'> & { definition: Pick<Definition, 'kind' | 'script' | 'destination' | 'message'> }, now: number): string {
+  const program = s.definition.kind === 'script';
   switch (s.state) {
     case 'paused':
       return 'Paused';
@@ -106,14 +113,43 @@ export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReaso
     case 'cancelled':
       return 'Cancelled';
     case 'active':
+      if (needsApproval(s)) return 'Its program needs your approval';
       if (s.nextRunAt === null) return 'Waiting';
-      return s.nextRunAt <= now ? 'Due, waiting for the chat to be free' : `Next run ${relativeFuture(s.nextRunAt, now)}`;
+      if (s.nextRunAt > now) return `Next run ${relativeFuture(s.nextRunAt, now)}`;
+      if (s.definition.destination === 'newChat' && sends(s.definition)) {
+        return program ? 'Due. It opens one chat an hour at most, once its last one has started' : 'Due, waiting for its last chat to start';
+      }
+      return program ? 'Due, waiting for its last run or its chat to finish' : 'Due, waiting for the chat to be free';
   }
 }
 
+const RUN_TEXT: Record<RunStatus, string> = {
+  dispatching: 'Sending',
+  checking: 'Running its program',
+  nothingToDo: 'Nothing to do',
+  started: 'Sent',
+  failed: 'Not sent',
+  blocked: 'Chat unavailable',
+  uncertain: 'Unknown (Helm closed while sending)',
+};
+
+/** What a run came to, in words. */
+export function runText(r: Pick<Run, 'status'>, d: Pick<Definition, 'kind' | 'message'>): string {
+  return r.status === 'failed' && !sends(d) ? 'Did not work' : RUN_TEXT[r.status];
+}
+
+/** Whether a schedule may send its message to a chat: a reminder never does, nor does a program with no message. */
+export function sends(d: Pick<Definition, 'kind' | 'message'>): boolean {
+  return d.kind === 'prompt' || (d.kind === 'script' && d.message.trim() !== '');
+}
+
 /** Where a schedule's message goes, in words: "Reminder", "New chat in Helm" or the chat's title. */
-export function destinationText(s: Pick<Schedule, 'chatTitle'> & { definition: Pick<Definition, 'kind' | 'destination' | 'chatId'> }): string {
+export function destinationText(s: Pick<Schedule, 'chatTitle'> & { definition: Pick<Definition, 'kind' | 'destination' | 'chatId' | 'message'> }): string {
   const { kind, destination, chatId } = s.definition;
+  if (kind === 'script') {
+    if (!sends(s.definition)) return 'Program';
+    return destination === 'newChat' ? `Program, can start a chat in ${s.chatTitle || 'a project'}` : `Program, can write to ${s.chatTitle || 'a chat that is gone'}`;
+  }
   if (kind === 'reminder') return chatId ? `Reminder, opens ${s.chatTitle || 'a chat'}` : 'Reminder';
   if (destination === 'newChat') return `New chat in ${s.chatTitle || 'a project'}`;
   return s.chatTitle || 'Chat unavailable';
@@ -289,12 +325,12 @@ export function newChatPaceProblem(t: Timing): string | null {
   return t.kind === 'interval' && t.seconds < MIN_NEW_CHAT_SECONDS ? 'A new chat each time can repeat at most once an hour.' : null;
 }
 
-/** The first problem with a title or message, or null. */
-export function textProblem(title: string, message: string): string | null {
+/** The first problem with a title or message, or null. Only a program can go without a message. */
+export function textProblem(title: string, message: string, kind: ScheduleKind): string | null {
   const t = title.trim();
   if (!t) return 'Give the schedule a name.';
   if (new TextEncoder().encode(t).length > MAX_TITLE) return 'The name is too long (160 characters at most).';
-  if (!message.trim()) return 'Write the message to send.';
+  if (!message.trim() && kind !== 'script') return 'Write the message to send.';
   if (new TextEncoder().encode(message).length > MAX_MESSAGE) return 'The message is too long (8000 bytes at most).';
   return null;
 }

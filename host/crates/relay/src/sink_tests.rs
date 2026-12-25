@@ -2702,6 +2702,12 @@ async fn the_gate_hands_a_batch_over_once_and_leaves_held_rows_out() {
         telegram::load_tag(&e.ctx.tag_path).expect("the batch opens the person's Telegram chat");
     let listed = subs(&e.db, &tag.chat_id);
     assert_eq!(listed.len(), 1, "one batch message for the queue");
+    assert_eq!(
+        e.db.snapshot(|tx| helm_chats::starter::who(tx, &tag.chat_id, Some(&listed[0].0), 1))
+            .unwrap(),
+        helm_core::plan_limits::Who::TheirWork { week_pct: None },
+        "Helm opened the chat, and its turns are the person's work: none waits for the clock"
+    );
     assert!(
         listed[0].4.contains(crate::channel::BATCH_MARK),
         "{}",
@@ -3066,6 +3072,7 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
         fn source_pick(
             &self,
             source: helm_chats::types::ChatSource,
+            _who: helm_core::plan_limits::Who,
         ) -> Option<(String, Option<String>)> {
             match source {
                 helm_chats::types::ChatSource::Telegram => {
@@ -3161,6 +3168,7 @@ async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
         fn source_pick(
             &self,
             source: helm_chats::types::ChatSource,
+            _who: helm_core::plan_limits::Who,
         ) -> Option<(String, Option<String>)> {
             (source == helm_chats::types::ChatSource::Telegram)
                 .then(|| ("local/strata/everyday".to_owned(), None))

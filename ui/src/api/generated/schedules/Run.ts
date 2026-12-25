@@ -8,4 +8,8 @@ export type Run = { scheduleId: string,
 /**
  * The slot that was due (Unix ms); unique per schedule.
  */
-scheduledAt: number, startedAt: number, status: RunStatus, chatId: string, error: string | null, };
+scheduledAt: number, startedAt: number, status: RunStatus, chatId: string, 
+/**
+ * What went wrong. A run that was sent has one when its program did not work.
+ */
+error: string | null, };

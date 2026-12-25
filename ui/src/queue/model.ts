@@ -10,7 +10,6 @@ import { localWaitLabel } from '../state/localModel.ts';
 /** Why a start waits, in one short line. Unknown reasons show as themselves. */
 export const REASON_LABEL: Record<string, string> = {
   local_cap: 'Waiting for the local model',
-  claude_capacity: 'Claude allowance used up',
   at_limit: 'Too many chats running',
   manual: 'Parked by you',
 };
@@ -26,12 +25,24 @@ export function reasonLabel(reason: string): string {
   return REASON_LABEL[reason] ?? reason;
 }
 
+/** Why a chat waits on Claude's plan limits, and when it goes on by itself. */
+export function claudeWait({ why, until, share }: Pick<QueueEntry, 'why' | 'until' | 'share'>, now: number): string {
+  const base =
+    why === 'weekShare' ? `This work has used its ${share != null ? `${share}%` : 'share'} of Claude's week` : why === 'pace' ? 'Automatic work, waiting to save Claude for you' : "Claude's limit is reached";
+  return until != null && until > now ? `${base} · goes on ${untilText(until, now)}` : base;
+}
+
+/** The button that lets work go on past its share of the week, named by the share it gives. */
+export function moreWeekLabel(nextShare: number): string {
+  return nextShare >= 100 ? 'Let it use all of it' : `Let it use ${nextShare}%`;
+}
+
 /** "Waiting for the local model on Strata · 2 waiting ahead" — the line a row shows for its
  * wait: the reason, the place it waits on for a local-server wait, and how many of yours stand
- * ahead. For a Claude-window wait with a known reset it names the time instead, when given. */
-export function waitLine(entry: QueueEntry, ahead: number, untilText: string | null, serverLabel?: string | null): string {
+ * ahead. A wait on Claude's limits says when it ends instead. */
+export function waitLine(entry: QueueEntry, ahead: number, now: number, serverLabel?: string | null): string {
+  if (entry.reason === 'claude_capacity') return claudeWait(entry, now);
   const base = reasonLabel(entry.reason);
-  if (entry.reason === 'claude_capacity' && untilText) return `${base} · opens again ${untilText}`;
   if (entry.reason === 'manual') return base;
   const why = entry.reason === 'local_cap' && serverLabel ? `${base} on ${serverLabel}` : base;
   if (ahead > 0) return `${why} · ${ahead} waiting ahead`;
@@ -121,22 +132,23 @@ export function serverLine(working: number, queued: number): string {
 export function claudeLine(summary: QueueSummary, now: number): string {
   if (summary.claudeFull) {
     const until = summary.claudeUntil != null ? untilText(summary.claudeUntil, now) : null;
-    return until ? `Claude's allowance is used up — new chats start again ${until}.` : "Claude's allowance is used up — new chats start again when the window reopens.";
+    return until ? `Claude's limit is reached. Everything goes on by itself ${until}.` : "Claude's limit is reached. Everything goes on by itself after the reset.";
   }
   if (summary.claudeQueued > 0) {
-    return `${summary.claudeQueued} waiting for a place to open.`;
+    return `${summary.claudeQueued} waiting on Claude's limits.`;
   }
   return 'Nothing is waiting on Claude.';
 }
 
-/** A clock time for a reset that is not soon; "in N min" when it is. */
+/** "in N min" for a time that is soon, else the clock time, with the day when it is not today. */
 export function untilText(until: number, now: number): string {
   const mins = Math.max(1, Math.round((until - now) / 60_000));
   if (mins < 90) return `in ${mins} min`;
   const d = new Date(until);
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
-  return `at ${hh}:${mm}`;
+  const day = d.toDateString() === new Date(now).toDateString() ? '' : `${d.toLocaleDateString('en-GB', { weekday: 'short' })} `;
+  return `${day}at ${hh}:${mm}`;
 }
 
 // ————— The build queue: features to run one after another. —————

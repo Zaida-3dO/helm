@@ -33,6 +33,7 @@ import { decideStop, STARTUP_STOP_HOOK_ID, startupWanted, stopHook } from "./sta
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
+import { usageAnswer } from "../../usage/normalise.ts";
 import { applyConfigLine, applyOauthHeaderLine, applyOwnerGrantLine, asHostToolBridge, createMcpBridge, duplicateMcpRefusal, nativeFromInit, type McpBridge } from "../../mcp/index.ts";
 
 /** The largest prompt text the worker will submit. */
@@ -1136,6 +1137,18 @@ export class ClaudeDriver implements Driver {
   private sendNowInterrupt(): void {
     this.superseding = true;
     this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`send-now interrupt failed: ${e.message}`));
+  }
+
+  /** The plan's usage figures from the running harness; the host starts a process of its own only
+   *  when no chat can answer. */
+  async readUsage(): Promise<ResponseBody> {
+    if (this.dead || this.launch.claude.local) return { success: false, error: "no plan usage here" };
+    try {
+      const answer = await this.control({ subtype: "get_usage", skip_behaviors: true }, QUICK_CONTROL_MS);
+      return { success: true, data: { ...usageAnswer(answer, null) } };
+    } catch (e) {
+      return { success: false, error: (e as Error).message };
+    }
   }
 
   /** The wait limit and Send now (worker/PROTOCOL-NOTES.md, "Delivery, steering and tool control"). */

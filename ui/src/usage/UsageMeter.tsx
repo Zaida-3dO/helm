@@ -6,7 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { requestPane } from '../settings/registry.ts';
 import { useShell } from '../shell/context.ts';
-import { bars, emptyTitle, ESTIMATE_TITLE, readNote } from './model.ts';
+import { bars, emptyTitle, readNote } from './model.ts';
 import { usageStoreFor } from './store.ts';
 import './usage.css';
 
@@ -58,8 +58,6 @@ export function UsageMeter() {
           data-testid={`usage-bar-${b.id}`}
           data-stale={b.stale ? 'true' : undefined}
           data-unknown={b.pct === null ? 'true' : undefined}
-          data-estimate={b.estimate ? 'true' : undefined}
-          title={b.estimate ? ESTIMATE_TITLE : undefined}
           data-pct={b.pct ?? ''}
         >
           <span className="usage-label">{b.short}</span>

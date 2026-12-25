@@ -1,5 +1,5 @@
 {
-  "description": "AFK and the usage governor: answers the plan-usage control request (5-hour 30%, weekly 56%) and echoes every prompt, so a digest sent to a chat shows up as a turn.",
+  "description": "AFK: answers the plan-usage control request (5-hour 30%, weekly 56%) and echoes every prompt, so a digest sent to a chat shows up as a turn.",
   "usage": {
     "subscription_type": "max",
     "rate_limits_available": true,

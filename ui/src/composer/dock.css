@@ -321,13 +321,7 @@
   }
 }
 
-/* ---- Context size and the Roll over prompt ---- */
-.chat-view .context-size {
-  align-self: flex-end;
-  padding: 0 4px;
-  font-size: 11px;
-  color: var(--muted, var(--secondary));
-}
+/* ---- The Roll over prompt ---- */
 .chat-view .context-bar {
   display: flex;
   align-items: center;

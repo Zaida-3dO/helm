@@ -70,7 +70,6 @@ describe("the plan-usage meter, Settings → Usage and item links", { timeout: 1
       assert.equal((await page().textContent(tid("usage-pct-weekly")))?.trim(), "56%");
       const title = (await page().getAttribute(tid("usage-meter"), "title")) ?? "";
       assert.match(title, /5-hour window: 5% used/);
-      assert.match(title, /Claude Code usage report/);
       const snap = (await api(page(), "usage_get", {})) as { reading: { source: string; plan: string; perModel: { model: string }[] }; readiness: { state: string } };
       assert.equal(snap.reading.source, "control");
       assert.equal(snap.reading.plan, "max");

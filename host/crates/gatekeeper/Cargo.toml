@@ -12,7 +12,6 @@ helm-ipc.workspace = true
 helm-chats.workspace = true
 helm-hosttools = { path = "../hosttools" }
 helm-workers.workspace = true
-helm-governor = { path = "../governor" }
 helm-usage = { path = "../usage" }
 helm-waits = { path = "../waits" }
 serde.workspace = true

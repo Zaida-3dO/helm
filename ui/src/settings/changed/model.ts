@@ -35,6 +35,9 @@ export function describeValue(v: unknown): string {
  *  a map from server id to `{ url, unencrypted }`. */
 export const UNENCRYPTED_SERVERS_KEY = 'mcpUnencryptedServers';
 
+/** The key a chat's yes to more of Claude's week is filed under: each chat it covers and its share. */
+const WEEK_SHARE_KEY = 'weekShare';
+
 type ServerMap = Record<string, { url?: string | null; unencrypted?: boolean } | undefined>;
 
 /** "Allowed plain http for nas (http://…)" or "moved nas from … to …", one clause per server. */
@@ -58,12 +61,17 @@ export function changeText(c: SettingChange): string {
     const text = unencryptedText(c);
     if (text) return text;
   }
+  if (c.key === WEEK_SHARE_KEY) {
+    const shares = Object.values((c.after ?? {}) as Record<string, { weekPct?: number } | null>);
+    return `${shares.length === 1 ? 'One chat' : `${shares.length} chats`} may use ${shares[0]?.weekPct ?? 100}% of this week`;
+  }
   return `was ${describeValue(c.before)}, now ${describeValue(c.after)}`;
 }
 
 /** A setting's key as a readable name: `compactSidebar` → "Compact sidebar". */
 export function keyTitle(key: string): string {
   if (key === UNENCRYPTED_SERVERS_KEY) return 'Plain http for MCP servers';
+  if (key === WEEK_SHARE_KEY) return "Claude's week";
   const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
