@@ -721,6 +721,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   /** Live dictation's sentence in progress; settled sentences go straight into the draft. */
   const [liveText, setLiveText] = useState('');
   const asked = useRef<string>('');
+  const suggesting = autocomplete && !remote && !isLocalModel(chat.model);
   const askSuggestion = (base: string, retry = false) =>
     void ops
       .autocomplete(chat.id, base, retry)
@@ -733,7 +734,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
       .catch((e: unknown) => markAutocomplete(e instanceof ApiError ? e.message : 'The request could not be sent.'));
   useEffect(() => {
     setGhost((g) => (g && g.base === draftText ? g : null));
-    if (!autocomplete || remote || isLocalModel(chat.model) || skillPrefix !== null || draftText.trim().length < 4 || asked.current === draftText) return;
+    if (!suggesting || skillPrefix !== null || draftText.trim().length < 4 || asked.current === draftText) return;
     const t = setTimeout(() => {
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
       asked.current = draftText;
@@ -741,7 +742,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     }, 350);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autocomplete, remote, chat.model, draftText, skillPrefix, ops, chat.id]);
+  }, [suggesting, draftText, skillPrefix, ops, chat.id]);
   // A crossed-out sparkle by the buttons says suggestions are not coming, with the reason on hover;
   // pressing it asks again. It stays until the next suggestion that works, and at least
   // AUTOCOMPLETE_MARKER_MS.
@@ -1154,18 +1155,20 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
             ))}
             {!remote && <NextTimer chatId={chat.id} />}
             <span className="visually-hidden" role="status" aria-live="polite">
-              {acFail ? `No autocomplete. ${acFail.reason}` : ''}
+              {suggesting && acFail ? `No autocomplete. ${acFail.reason}` : ''}
             </span>
-            {acFail && (
+            {suggesting && acFail && (
               <Button
                 variant="icon"
                 className="autocomplete-off"
                 label="No autocomplete. Try again"
-                title={`No autocomplete. ${acFail.reason} Press to try again.`}
+                title={`No autocomplete. ${acFail.reason}${acFail.reason.endsWith('by themselves.') ? '' : ' Press to try again.'}`}
                 data-testid="autocomplete-unavailable"
                 onClick={() => {
                   setAcFail(null);
                   askSuggestion(draftText, true);
+                  // The button goes away: what is typed next belongs in the box.
+                  editor.current?.focus();
                 }}
               >
                 <IconSparkles size={15} />

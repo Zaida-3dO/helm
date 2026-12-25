@@ -6,7 +6,7 @@ import { panelStore } from '../panel/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { Button } from '../ui/index.ts';
 import { IconRemind } from '../ui/icons.tsx';
-import { nextRunWords } from './model.ts';
+import { needsApproval, nextRunWords } from './model.ts';
 import { scheduleStoreFor } from './store.ts';
 
 export function NextTimer({ chatId }: { chatId: string }) {
@@ -15,7 +15,7 @@ export function NextTimer({ chatId }: { chatId: string }) {
   useEffect(() => store.start(), [store]);
   const list = useSyncExternalStore(store.subscribe, () => store.list);
   const now = Date.now();
-  const due = (list?.schedules ?? []).filter((s) => s.definition.chatId === chatId && s.state === 'active' && (s.nextRunAt ?? 0) > now);
+  const due = (list?.schedules ?? []).filter((s) => s.definition.chatId === chatId && s.state === 'active' && (s.nextRunAt ?? 0) > now && s.definition.kind !== 'reminder' && !needsApproval(s));
   const next = due.sort((a, b) => a.nextRunAt! - b.nextRunAt!)[0];
   if (!next) return null;
   return (
