@@ -290,6 +290,10 @@ pub fn cannot_view_note(total: usize, saved: &[String]) -> String {
 
 /// The folder in the computer's temporary files that holds the copies of sent pictures.
 fn view_copies_dir() -> std::path::PathBuf {
+    // A test run sweeps the folder it uses, so it never uses an installed Helm's or another run's.
+    #[cfg(test)]
+    return std::env::temp_dir().join(format!("Helm-images-test-{}", std::process::id()));
+    #[cfg(not(test))]
     std::env::temp_dir().join("Helm-images")
 }
 
@@ -808,6 +812,7 @@ mod tests {
         let (again, _) = attachment_view_file(&ctx, &chat, &id).unwrap();
         assert_eq!(again, copy);
         std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_dir(&root);
     }
 
     #[test]
