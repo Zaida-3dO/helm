@@ -108,6 +108,8 @@ fn describe_unclean(u: &helm_core::trail::Unclean) -> String {
 const FOCUS_WAIT: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
+    // Before anything else: the setup that starts Helm after an update ends right after.
+    let parent = helm_platform::process::keep_parent_number();
     init_logging();
     let platform = Platform::native();
     let profile = match profile::resolve_profile_dir().and_then(|d| Profile::open(&d)) {
@@ -115,6 +117,7 @@ fn main() -> ExitCode {
         Err(e) => return fatal(&platform, &format!("Helm could not open its profile: {e}")),
     };
     init_host_log(&profile);
+    log::info!("parent process number held: {parent:?}");
     install_panic_hook();
     helm_platform::crashdumps::install(&profile.path("diagnostics"));
     let lock = match profile.lock() {
