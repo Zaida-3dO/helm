@@ -105,4 +105,9 @@ summary?: string,
  * When that summary was made, Unix ms; left out with it. The card calls it stale once
  * `last_activity_at` passes it.
  */
-summaryAt?: number, };
+summaryAt?: number, 
+/**
+ * The chat's own roll-over size in tokens, 0 for never; left out while it follows the usual
+ * one ([`crate::autoroll`]).
+ */
+rolloverTokens?: number, };

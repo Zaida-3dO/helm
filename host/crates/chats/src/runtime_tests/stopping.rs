@@ -64,7 +64,7 @@ async fn stop_hands_the_unread_messages_to_the_next_turn_at_once() {
     assert_eq!(p["streamingBehavior"], "steer");
 }
 
-/// A stop made on the app's own account (a roll over, the usage governor) sends nothing again:
+/// A stop made on the app's own account (a roll over) sends nothing again:
 /// what Claude had not read reads "not sent", and no turn opens by itself.
 #[tokio::test(start_paused = true)]
 async fn a_stop_that_asks_for_no_resend_leaves_the_unread_messages_unsent() {

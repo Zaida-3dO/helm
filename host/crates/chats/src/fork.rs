@@ -631,6 +631,7 @@ pub fn fork(
             "INSERT INTO chat_forks(fork_id, source_chat_id, message_id, side, chat_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![req.fork_id, req.source, req.message_id, req.side, fork_id_chat, now],
         )?;
+        crate::starter::inherit(tx, req.source, &fork_id_chat)?;
         if let Some(c) = &carry {
             tx.execute(
                 "INSERT INTO fork_carry(chat_id, text) VALUES (?1, ?2)",

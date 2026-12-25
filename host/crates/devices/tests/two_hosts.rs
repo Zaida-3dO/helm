@@ -686,6 +686,11 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
             json!({"chatId": "c1", "totalTokens": 1234}),
         ),
         (
+            "context",
+            json!({"chatId": "c1"}),
+            json!({"chatId": "c1", "contextTokens": 52_000}),
+        ),
+        (
             "export_markdown",
             json!({"chatId": "c1"}),
             json!({"messages": 3, "path": "c1.md"}),
@@ -727,12 +732,12 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         assert!(st.muted[0].muted);
         assert_eq!(st.profiles_moved.len(), 1);
     }
-    // The run switch gates the menu actions like it gates a send — but cost is a read, so it
-    // answers with the switch off too.
+    // The run switch gates the menu actions like it gates a send — but cost and context are
+    // reads, so they answer with the switch off too.
     port.set_run(false);
     for (op, args, _) in &menu {
         let got = b.rpc.call("dev-a", op, args.clone()).await;
-        if *op == "cost" {
+        if matches!(*op, "cost" | "context") {
             assert!(got.is_ok(), "{op} is a read");
         } else {
             assert_eq!(got.unwrap_err().code, code::NOT_ALLOWED, "{op}");
@@ -1494,7 +1499,19 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         json!({"id": "r1", "kind": "test-step", "state": "pending", "grantMinutes": 30}),
     );
     host.observe(&AppEvent::new("consent").with("chatId", "c1"));
-    until(|| b.sink.kinds().iter().any(|k| k == "consent")).await;
+    // The first copy already told the window once, so wait for the card itself, then its event.
+    until(|| {
+        b.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT consent LIKE '%\"r1\"%' FROM mirror_chats WHERE chat_id = 'c1'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap()
+    })
+    .await;
+    until(|| b.sink.kinds().iter().filter(|k| *k == "consent").count() > 1).await;
     let cards = api
         .call_host("devices_consent_list", json!({"chatId": "c1"}))
         .await
@@ -2115,6 +2132,19 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             },
         ]
     );
+    // So does the chat's own roll-over size.
+    api.call_host(
+        "chat_set_rollover",
+        json!({"chatId": "c1", "tokens": 400_000}),
+    )
+    .await
+    .unwrap();
+    let got = api
+        .call_host("chat_get", json!({"chatId": "c1"}))
+        .await
+        .unwrap();
+    assert_eq!(got["chat"]["rolloverTokens"], json!(400_000));
+    assert_eq!(port.st().rollover_set[0].tokens, Some(400_000));
     // The Rename dialog's ask reached the PC that runs the chat.
     assert_eq!(port.st().titles_asked, ["c1"]);
     // The pages pinned on the other PC list here, and one opens from a copy brought across: the

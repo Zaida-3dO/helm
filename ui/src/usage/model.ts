@@ -11,10 +11,8 @@ export interface BarModel {
   short: string;
   /** 0 to 100, or null when the binary gave a reset time and no number. */
   pct: number | null;
-  /** "56%", "≈56%" for a chat's estimate, or "—" when there is no number. */
+  /** "56%", or "—" when there is no number. */
   text: string;
-  /** The number is an estimate from a chat's report, not a Claude Code usage reading. */
-  estimate: boolean;
   /** Greyed: the reading is older than 15 minutes, or its window has already reset. */
   stale: boolean;
   tooltip: string;
@@ -60,24 +58,16 @@ export function expired(w: UsageWindow | { resetsAt?: number }, now: number): bo
 /** What a window says when the binary gave a reset time but no number. */
 export const UNKNOWN_WINDOW = 'Usage unknown for this window';
 
-export const ESTIMATE_TITLE = 'Estimate from a chat’s report';
+type Numbered = { pct?: number | null };
 
-type Numbered = { pct?: number | null; source: 'control' | 'rate_limit_event' };
-
-/** True when the window's number came from a chat's rate-limit message, not a usage reading. */
-export function isEstimate(w: Numbered): boolean {
-  return w.source === 'rate_limit_event' && typeof w.pct === 'number';
-}
-
-/** The window's number as shown: "56%", "≈56%" for an estimate, "—" for none. */
+/** The window's number as shown: "56%", or "—" for none. */
 export function windowText(w: Numbered): string {
-  return `${isEstimate(w) ? '≈' : ''}${percentText(w.pct)}`;
+  return percentText(w.pct);
 }
 
-/** "Read 5 min ago from …", or the unknown line for a window with no number to date. */
+/** "Read 5 min ago", or the unknown line for a window with no number to date. */
 export function readLine(w: Numbered & { at: number }, now: number): string {
-  if (typeof w.pct !== 'number') return UNKNOWN_WINDOW;
-  return `Read ${asOf(w.at, now)} from ${sourceLabel(w.source)}${isEstimate(w) ? ' (an estimate)' : ''}`;
+  return typeof w.pct === 'number' ? `Read ${asOf(w.at, now)}` : UNKNOWN_WINDOW;
 }
 
 /** "Asked 5 min ago": when Helm last asked Claude Code for a reading, or null until it has.
@@ -92,10 +82,6 @@ export function resetLine(w: { resetsAt?: number }, now: number): string {
   return expired(w, now) ? 'Window has reset' : `Resets ${clock(w.resetsAt)} (${relativeFuture(w.resetsAt, now)})`;
 }
 
-export function sourceLabel(source: 'control' | 'rate_limit_event'): string {
-  return source === 'control' ? 'Claude Code usage report' : 'a chat’s rate-limit message';
-}
-
 /** The two top-bar bars, or none when there is no reading. */
 export function bars(snap: UsageSnapshot | null, now: number): BarModel[] {
   const r = snap?.reading;
@@ -107,7 +93,7 @@ export function bars(snap: UsageSnapshot | null, now: number): BarModel[] {
     const has = typeof w.pct === 'number';
     const used = has ? `${label}: ${windowText(w)} used` : `${label}: ${UNKNOWN_WINDOW.toLowerCase()}`;
     const tooltip = [used, resetLine(w, now), has ? readLine(w, now) : '', has ? (asked ?? '') : '', stale ? 'Out of date' : ''].filter(Boolean).join('\n');
-    return [{ id, label, short, pct: w.pct ?? null, text: windowText(w), estimate: isEstimate(w), stale, tooltip }];
+    return [{ id, label, short, pct: w.pct ?? null, text: windowText(w), stale, tooltip }];
   };
   return [...one('five_hour', '5-hour window', '5h', r.fiveHour), ...one('weekly', 'Weekly window', 'Wk', r.weekly)];
 }

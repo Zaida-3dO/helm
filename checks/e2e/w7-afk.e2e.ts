@@ -1,8 +1,7 @@
-// AFK and the usage governor end to end in the real debug app with the fake claude
+// AFK end to end in the real debug app with the fake claude
 // (fixtures/w7-afk.json): Settings → AFK saves strictly, the AFK switch opens and closes a span,
 // the composer's AFK pill shows while it is on and its Exit ends it, a chat that worked while away
-// gets one "While you were out" digest from Helm, and Settings →
-// Usage governor bands the scripted plan usage against the user's thresholds.
+// gets one "While you were out" digest from Helm.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
 
@@ -48,7 +47,7 @@ async function refusal(op: string, args: Record<string, unknown>): Promise<strin
 
 const afk = async (): Promise<Json> => (await api(page(), "afk_state", {})) as Json;
 
-describe("AFK spans, the digest and the usage governor", { timeout: 10 * 60_000 }, () => {
+describe("AFK spans and the digest", { timeout: 10 * 60_000 }, () => {
   before(async () => {
     app = await launchApp(profile, {
       env: {
@@ -111,31 +110,6 @@ describe("AFK spans, the digest and the usage governor", { timeout: 10 * 60_000 
       assert.equal(sent.failures, null);
     } finally {
       await shot(page(), OUT, "w7-afk-digest");
-    }
-  });
-
-  test("G1: Settings → Usage governor bands the plan usage against the user's thresholds", async () => {
-    try {
-      const off = (await api(page(), "governor_state", {})) as Json;
-      assert.equal(off.settings.enabled, false, "off by default");
-      assert.equal(off.band, "unknown");
-      await until("a usage reading", async () => {
-        const u = (await api(page(), "usage_get", {})) as Json;
-        return u.reading?.weekly?.pct === 56 ? true : undefined;
-      }, 40_000);
-      assert.match(await refusal("governor_settings", { settings: { enabled: true, windDownPct: 99 } }), /rise/);
-      const v = (await api(page(), "governor_settings", {
-        settings: { enabled: true, selectivePct: 10, windDownPct: 60, stopPct: 90, atStop: "wrapUp" },
-      })) as Json;
-      assert.equal(v.usedPct, 56, "the higher of the 5-hour and weekly windows");
-      assert.equal(v.band, "selective");
-      await openSettings(page(), "governor");
-      await page().waitForSelector(tid("governor-pane"), { timeout: 20_000 });
-      await page().waitForSelector(tid("governor-band", '[data-band="selective"]'), { timeout: 10_000 });
-      // Off again, so nothing else in the run is governed.
-      await api(page(), "governor_settings", { settings: { enabled: false } });
-    } finally {
-      await shot(page(), OUT, "w7-governor");
     }
   });
 });

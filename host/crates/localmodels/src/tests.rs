@@ -10,6 +10,7 @@ use helm_chats::local::{LocalModels, LocalTurn};
 use helm_chats::types::{ChatSource, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::{Database, MigrationRegistry};
+use helm_core::plan_limits::Who;
 use helm_ipc::{EventSink, RecordingSink};
 use helm_platform::keychain::MemoryKeychain;
 use serde_json::{json, Value};
@@ -1608,7 +1609,8 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(r.svc().source_pick(ChatSource::Telegram), None);
+    assert_eq!(r.svc().source_pick(ChatSource::Telegram, Who::Person), None);
+    assert!(!r.svc().can_run("local/ollama/qwen3:8b"));
     assert_eq!(
         (o.total(), s.total()),
         before,
@@ -2548,6 +2550,61 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
         .contains("script"));
 }
 
+/// The local model a small job asks: the loaded one while its server is free, one that is busy
+/// only for a job nobody waits for, and with none loaded the one Helm can start in the memory that
+/// is free. Nothing is unloaded for it.
+#[test]
+fn a_small_job_takes_the_loaded_model_or_one_that_fits() {
+    let r = rig();
+    let ollama = Arc::new(Mutex::new(OllamaState {
+        installed: vec![("qwen3:8b".into(), 5 * GB)],
+        loaded: vec!["qwen3:8b-helm-64k".into()],
+    }));
+    let o = fake_ollama(ollama.clone());
+    let llama_url = dead_url();
+    let mut setup = servers(&dead_url(), &o.base);
+    setup.servers.as_mut().unwrap()[0].auto_start = false;
+    setup
+        .servers
+        .as_mut()
+        .unwrap()
+        .push(llama_input(&llama_url, Some("C:/llama/llama-server.exe")));
+    r.svc().save(&setup).unwrap();
+    r.svc().catalogue(true);
+    let pick = |may_load| r.svc().small_job_model(may_load);
+    let loaded = Some(("ollama".to_owned(), "qwen3:8b-helm-64k".to_owned()));
+    assert_eq!((pick(false), pick(true)), (loaded.clone(), loaded.clone()));
+
+    busy_chat(&r.db, "c-busy", "Busy", "ollama", "qwen3:8b");
+    assert_eq!((pick(false), pick(true)), (None, loaded));
+
+    // Nothing loaded: 4 GB are free and it needs 8, then 20 are.
+    ollama.lock().unwrap().loaded.clear();
+    assert_eq!((pick(false), pick(true)), (None, None));
+    assert!(r.starter.calls().is_empty(), "nothing was started");
+    r.free.store(20 * GB, Ordering::SeqCst);
+    assert_eq!(pick(false), None, "a draft never loads one");
+    let addr = llama_url.trim_start_matches("http://").to_owned();
+    r.starter.arm_once(move || {
+        serve(
+            TcpListener::bind(&addr).unwrap(),
+            llama_route(0),
+            Arc::default(),
+        );
+    });
+    assert_eq!(
+        pick(true),
+        Some(("llama".to_owned(), LLAMA_MODEL.to_owned()))
+    );
+    assert_eq!(r.starter.calls().len(), 1);
+    // Up now, it is the loaded one.
+    r.svc().catalogue(true);
+    assert_eq!(
+        pick(false),
+        Some(("llama".to_owned(), LLAMA_MODEL.to_owned()))
+    );
+}
+
 /// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,
 /// starts it with its key, waits through its loading, records the process and refuses a model it
 /// does not serve; the memory check and an unload stop it only through that record; and one Helm
@@ -2955,7 +3012,7 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     assert_eq!(r.svc().catalogue(true).len(), 2);
     r.svc().save(&servers(&dead, &o.base)).unwrap();
     assert_eq!(
-        r.svc().source_pick(ChatSource::Telegram),
+        r.svc().source_pick(ChatSource::Telegram, Who::Person),
         None,
         "no list: the usual default"
     );
@@ -2981,7 +3038,10 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
         .unwrap();
     assert_eq!(r.svc().source_list(ChatSource::Telegram).len(), 3);
     let (asked, ps) = (o.total(), o.calls("GET", "/api/ps").len());
-    let picked = |svc: &LocalService| svc.source_pick(ChatSource::Telegram).map(|(m, _)| m);
+    let picked = |svc: &LocalService| {
+        svc.source_pick(ChatSource::Telegram, Who::Person)
+            .map(|(m, _)| m)
+    };
 
     // The third entry is loaded (as Helm's variant of it): it wins over the second.
     ollama.lock().unwrap().loaded = vec!["qwen3:8b-helm-64k".into()];
@@ -3005,6 +3065,16 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     );
     assert!(ollama.lock().unwrap().loaded.is_empty());
     assert!(r.starter.calls().is_empty(), "nothing started");
+
+    // One model at a time, by the same rules: on its server, or not.
+    for (id, can) in [
+        ("local/ollama/qwen3:8b", true),
+        ("local/ollama/gone", false),
+        ("local/strata/qwen-flash", false),
+        ("local/nowhere/qwen3:8b", false),
+    ] {
+        assert_eq!(r.svc().can_run(id), can, "{id}");
+    }
 
     // Known missing: only against a list the server gave.
     assert!(r.svc().missing("ollama", "gone"));

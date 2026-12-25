@@ -67,12 +67,11 @@ pub const NAMED: &[(&str, Access)] = &[
     ("fastMode", Access::Direct),
     ("worktreeTools", Access::Direct),
     ("scheduleTools", Access::Direct),
-    ("scheduleEndScripts", Access::Direct),
+    ("schedulePrograms", Access::Direct),
     ("subagentLimits", Access::Direct),
     ("subagentHardStop", Access::Direct),
     ("claudeAutoUpdate", Access::Direct),
     // Settings in a crate's own table.
-    ("usageGovernor", Access::Direct),
     ("dictation", Access::Direct),
     ("browserServer", Access::Direct),
     ("afk", Access::Direct),
@@ -85,6 +84,7 @@ pub const NAMED: &[(&str, Access)] = &[
     ("deviceName", Access::Direct),
     ("projectFields", Access::Direct),
     ("chatFields", Access::Direct),
+    ("weekShare", Access::Direct),
     ("spanish", Access::Direct),
     ("spanishChat", Access::Direct),
     // The few a chat stages for the user to approve.
@@ -373,9 +373,9 @@ mod tests {
             "appearance",
             "keybindings",
             "fastMode",
-            "usageGovernor",
             "localGames",
             "rolloverTokens",
+            "rolloverTokensByModel",
         ] {
             assert_eq!(access(k), Some(Access::Direct), "{k}");
         }

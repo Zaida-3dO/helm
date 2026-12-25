@@ -23,6 +23,8 @@ export interface Driver {
   withdraw(cmd: Json): Promise<ResponseBody>;
   stopTool(cmd: Json): Promise<ResponseBody>;
   compact(cmd: Json): Promise<ResponseBody>;
+  /** What the plan has left, asked of the harness without a model call. */
+  readUsage(cmd: Json): Promise<ResponseBody>;
   /** Ends the harness. Resolves when the child is gone. */
   shutdown(reason: string): Promise<void>;
   /** A host line for a worker-side service (`mcp_config`); false when nothing took it. */
@@ -30,11 +32,12 @@ export interface Driver {
 }
 
 /** Commands that are answered only once the harness is ready (as `prompt` is). */
-const AFTER_READY: Record<string, keyof Pick<Driver, "deliverNow" | "withdraw" | "stopTool" | "compact">> = {
+const AFTER_READY: Record<string, keyof Pick<Driver, "deliverNow" | "withdraw" | "stopTool" | "compact" | "readUsage">> = {
   deliver_now: "deliverNow",
   withdraw: "withdraw",
   stop_tool: "stopTool",
   compact: "compact",
+  read_usage: "readUsage",
 };
 
 /**
@@ -179,6 +182,7 @@ export function serve(opts: ServeOptions): void {
       case "deliver_now":
       case "withdraw":
       case "stop_tool":
+      case "read_usage":
       case "compact": {
         if (!id) return diag(`${type} without id ignored`);
         if (!readyAnswered) {

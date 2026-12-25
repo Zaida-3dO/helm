@@ -132,13 +132,10 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // this device.
     ("selectedDevice", Internal),
     // Tuning that a chat changes itself.
-    // The percent of the Claude plan windows at which a new Claude chat waits for the reset
-    // (0 switches it off). The default lives in `helm-chats` with the queue.
-    ("claudeHoldPct", DIRECT),
+    // The share of the Claude week that work a person started may use.
+    ("claudeWeekPct", DIRECT),
     ("globalHotkey", DIRECT),
     ("terminalShell", DIRECT),
-    ("backgroundModel", DIRECT),
-    ("titlesLocalViaClaude", DIRECT),
     ("ideContext", DIRECT),
     // Whether the composer shows the permission-mode menu (off by default).
     ("showPermissionMenu", DIRECT),
@@ -154,6 +151,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("householdSharing", DIRECT),
     // Context size at which an idle chat is asked to roll over into a fresh one (0 = never).
     ("rolloverTokens", DIRECT),
+    // The same size for single models, by model id.
+    ("rolloverTokensByModel", DIRECT),
     // The few settings a chat stages for the user to approve. Each reason names a concrete
     // danger; the list is kept short on purpose (a test caps it).
     (

@@ -8,6 +8,7 @@ import type { MessageRow } from './api/types.ts';
 import { HOME_SEND_BEHAVIOR } from './api/types.ts';
 import { FlagNote } from './attention/index.ts';
 import { Composer, isBusy } from './composer/Composer.tsx';
+import { ContextGauge } from './composer/ContextGauge.tsx';
 import { useRemoteChat } from './devices/hooks.ts';
 import { RemoteChatBar } from './devices/RemoteChatBar.tsx';
 import { deviceOps } from './devices/api.ts';
@@ -34,7 +35,7 @@ import { ConfirmDialog, toast, useLayer, type ConfirmSpec } from './ui/index.ts'
 import { rollOverChat, rollOverConfirm } from './sidebar/actions.ts';
 import { patchCardOpen } from './sidebar/state.ts';
 import { ContextBar } from './transcript/ContextBar.tsx';
-import { isTooLargeRefusal, type ChatContextReading } from './transcript/rowMeta.ts';
+import { contextSize, isTooLargeRefusal, type ChatContextReading } from './transcript/rowMeta.ts';
 import { isSignInError } from './transcript/signin.ts';
 import { SignInAgain } from './transcript/SignInAgain.tsx';
 import { requestPane } from './settings/registry.ts';
@@ -259,21 +260,29 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const behavior = thread?.sendBehavior ?? HOME_SEND_BEHAVIOR;
   const busy = chat ? isBusy(chat.status) : false;
 
-  // The host's context reading for the context line: the chat's last measured call over the model's
-  // real window. Read when the chat opens or its model changes, and once each turn settles — a
-  // reading taken mid-turn is stale by half the turn, and the row's own usage covers the gap.
+  // The host's context reading for the gauge and the large-chat bar: the chat's last measured call,
+  // the model's real window and the size the chat rolls over at. Read again when a turn starts or
+  // settles (the rows' own usage covers the time between) and when one of its settings changes.
   const [ctxRead, setCtxRead] = useState<ChatContextReading | null>(null);
   useEffect(() => {
-    if (busy || remote) return;
     let live = true;
-    void shell
-      .api<ChatContextReading>('chat_context', { chatId })
-      .then((c) => live && setCtxRead(c))
-      .catch(() => live && setCtxRead(null));
+    const read = () =>
+      void shell
+        .api<ChatContextReading>('chat_context', { chatId })
+        .then((c) => live && setCtxRead(c))
+        .catch(() => live && setCtxRead(null));
+    read();
+    const off = shell.bus.on('preferences', (e) => {
+      const changed = (e as { changed?: Record<string, unknown> }).changed ?? {};
+      if ('rolloverTokens' in changed || 'rolloverTokensByModel' in changed) read();
+    });
     return () => {
       live = false;
+      off();
     };
-  }, [chatId, busy, chat?.model, shell, remote]);
+  }, [chatId, busy, chat?.model, chat?.rolloverTokens, shell]);
+
+  const rollover = !isPictureModelId(chat?.model) ? ctxRead?.rollover : null;
 
   // The names the too-big banner shows, as the model picker displays them (plain ids until the
   // labels arrive). A step-up is only ever the model the user named in Settings → Local models.
@@ -663,6 +672,13 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         flushers={flushers}
         sendShortcut={sendShortcut}
         remote={remote?.composer}
+        gauge={
+          rollover &&
+          !chat.archived &&
+          !chat.sideSourceId && (
+            <ContextGauge chatId={chatId} ops={ops} size={rollover} tokens={contextSize(view.hasNewer ? [] : view.rows, ctxRead, chatId)?.tokens ?? null} />
+          )
+        }
         registerSetText={(f) => {
           setTextRef.current = f;
         }}

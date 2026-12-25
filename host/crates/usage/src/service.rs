@@ -1,15 +1,20 @@
 //! The meter's host service: one place that holds the reading, runs the control reader at
 //! the allowed cadence and merges what chats report.
 //!
-//! - A read starts on launch, about every minute while the window is visible, and on Refresh. The
-//!   UI asks (`usage_refresh`); the host enforces the floor: **never more often than once per
-//!   60 s**, and never two at once.
+//! - The host reads on launch and every ten minutes ([`UsageService::due`]): the figure behind the
+//!   answer moves in steps of up to an hour, so asking more often tells nothing new. Refresh reads
+//!   at once, but **never more often than once per 60 s**, and never two at once.
+//! - Reads that fail come in spells of an hour or more, so each failure doubles the wait, up to an
+//!   hour. The last numbers stay on show with their age and go on counting until their window
+//!   resets.
+//! - What the figures cannot say in time is that Claude has just refused a turn. A chat reports
+//!   that ([`UsageService::ingest_passive`], [`UsageService::refused`]) and it is kept beside them.
 //! - A cold first read can come back `no_limits` and then succeed seconds later (Claude Code
 //!   2.1.289), so a `no_limits` answer is re-read after 15 s and again after 60 s
 //!   ([`NO_LIMITS_RETRIES`]) instead of waiting for the UI's next poll. These re-reads are the
 //!   host's own and do not move the floor's clock.
 //! - A `no_figures` answer (the binary has limits but gave no numbers this time) is not re-read
-//!   that way: the last numbers stay on show with their age, and the UI's next poll reads again.
+//!   that way: it waits for the next read.
 //!   After an hour of it the readiness line offers signing in again.
 //! - A read whose number is **lower** than the one held for the same window is suspect (usage only
 //!   climbs inside a window): it is held back and confirmed by one re-read 5 s later, and that
@@ -27,6 +32,10 @@ use std::sync::{Arc, Mutex};
 
 /// The floor between two reads.
 pub const MIN_GAP_MS: i64 = 60_000;
+/// How often the host reads by itself, and the longest it waits: after failures, or while the
+/// chats bring the figures.
+pub const READ_EVERY_MS: i64 = 10 * 60_000;
+const LONGEST_WAIT_MS: i64 = 60 * 60_000;
 /// The re-reads after a `no_limits` answer, each counted from the answer before it.
 pub const NO_LIMITS_RETRIES: [std::time::Duration; 2] = [
     std::time::Duration::from_secs(15),
@@ -154,6 +163,8 @@ struct State {
     failure: Option<(String, String)>,
     /// `no_limits` re-reads used since the last reading.
     no_limits_retries: usize,
+    /// Reads that failed since the last one that answered.
+    failures: u32,
     /// When `no_figures` answers began, while they last; a reading or another failure clears it.
     no_figures_since: Option<i64>,
     /// A reading held back until its confirming re-read answers.
@@ -180,6 +191,8 @@ pub struct UsageService {
     state: Mutex<State>,
     retry_delays: Vec<std::time::Duration>,
     lower_recheck: std::time::Duration,
+    /// Told when a window Claude had shut is open again.
+    opened: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl UsageService {
@@ -195,6 +208,7 @@ impl UsageService {
             }),
             retry_delays: NO_LIMITS_RETRIES.to_vec(),
             lower_recheck: LOWER_RECHECK_DELAY,
+            opened: std::sync::OnceLock::new(),
         }
     }
 
@@ -229,23 +243,73 @@ impl UsageService {
         }
     }
 
+    /// Install what is told when a window opens before its time. Once.
+    pub fn on_opened(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.opened.set(Box::new(f));
+    }
+
+    fn tell_opened(&self, was_shut: usize, still_shut: usize) {
+        if still_shut < was_shut {
+            if let Some(f) = self.opened.get() {
+                f();
+            }
+        }
+    }
+
     /// Windows a chat's worker reported from `rate_limit_event` lines.
     pub fn ingest_passive(&self, windows: &[Passive], now: i64) {
-        let snap = {
+        let (snap, was, still) = {
             let mut st = self.lock();
+            let was = st.stored.refusals.len();
             if !store::apply_passive(&mut st.stored, windows, now) {
                 return;
             }
             store::save(&self.db, &st.stored, now);
-            snapshot_of(&st, now)
+            (snapshot_of(&st, now), was, st.stored.refusals.len())
         };
         self.emit(&snap);
+        self.tell_opened(was, still);
+    }
+
+    /// A chat's turn was refused over the plan's limits, in these words. Where the chat's worker
+    /// has already reported it with its reset time, that stands.
+    pub fn refused(&self, error: &str, now: i64) {
+        let said = crate::refusal::read(error, &chrono::Local::now());
+        let mut st = self.lock();
+        let told =
+            st.stored.refusals.iter().any(|r| {
+                r.window == said.window && r.model == said.model && now - r.at < MIN_GAP_MS
+            });
+        if !told {
+            store::refuse(&mut st.stored, said.window, said.model, said.until, now);
+            store::save(&self.db, &st.stored, now);
+        }
+    }
+
+    /// Whether it is time for the host's own read. Every answer Claude gives a chat brings both
+    /// windows' figures, so while chats are working only the limits on single models need one.
+    pub fn due(&self, now: i64) -> bool {
+        let st = self.lock();
+        let fresh = |w: &Option<UsageWindow>| {
+            w.as_ref().is_some_and(|w| {
+                w.source == UsageSource::RateLimitEvent
+                    && w.pct.is_some()
+                    && now - w.at < READ_EVERY_MS
+            })
+        };
+        let wait = if fresh(&st.stored.five_hour) && fresh(&st.stored.weekly) {
+            LONGEST_WAIT_MS
+        } else {
+            (READ_EVERY_MS << st.failures.saturating_sub(1).min(6)).min(LONGEST_WAIT_MS)
+        };
+        !st.running && st.last_attempt.is_none_or(|t| now - t >= wait)
     }
 
     fn finish_control(self: &Arc<Self>, answer: ControlAnswer, now: i64) {
         let mut retry = None;
-        let snap = {
+        let (snap, was, still) = {
             let mut st = self.lock();
+            let was = st.stored.refusals.len();
             st.running = false;
             match answer {
                 ControlAnswer::Reading {
@@ -269,6 +333,7 @@ impl UsageService {
                     st.failure = None;
                     st.no_figures_since = None;
                     st.no_limits_retries = 0;
+                    st.failures = 0;
                     if version.is_some() {
                         st.version = version;
                     }
@@ -312,6 +377,7 @@ impl UsageService {
                     message,
                     version,
                 } => {
+                    st.failures = st.failures.saturating_add(1);
                     st.log_once(
                         log::Level::Warn,
                         format!("plan usage read failed: {reason}: {message}"),
@@ -344,9 +410,10 @@ impl UsageService {
                     }
                 }
             }
-            snapshot_of(&st, now)
+            (snapshot_of(&st, now), was, st.stored.refusals.len())
         };
         self.emit(&snap);
+        self.tell_opened(was, still);
         if let Some(delay) = retry {
             let me = self.clone();
             let _ = std::thread::Builder::new()
@@ -929,6 +996,7 @@ mod tests {
                 kind: "five_hour".into(),
                 pct: Some(33.0),
                 resets_at: Some(77),
+                answered: None,
             }],
             helm_core::now_ms(),
         );
@@ -959,6 +1027,35 @@ mod tests {
         svc.refresh(MIN_GAP_MS);
         let s = wait_until(&svc, |s| s.reading.is_some());
         assert_eq!(s.readiness.reason, "Plan usage is up to date.");
+    }
+
+    /// The host's own read is due every ten minutes, and once an hour while chats bring both
+    /// windows' figures.
+    #[test]
+    fn the_host_reads_less_often_while_chats_bring_the_figures() {
+        let (svc, _r, _s, _d) = service(vec![reading(1.0)]);
+        // A read is dated by the real clock when it ends.
+        let t0 = helm_core::now_ms();
+        let (ten, hour) = (t0 + READ_EVERY_MS, t0 + LONGEST_WAIT_MS);
+        assert!(svc.due(t0), "nothing was read yet");
+        svc.refresh(t0);
+        wait_until(&svc, |s| !s.refreshing);
+        assert!(!svc.due(ten - 1));
+        assert!(svc.due(ten));
+        let line = |kind: &str| Passive {
+            kind: kind.into(),
+            pct: Some(2.0),
+            resets_at: Some(t0 + 9 * LONGEST_WAIT_MS),
+            answered: Some(true),
+        };
+        svc.ingest_passive(&[line("five_hour")], ten);
+        assert!(svc.due(ten), "one window is not enough");
+        svc.ingest_passive(&[line("five_hour"), line("seven_day")], ten);
+        assert!(!svc.due(ten + READ_EVERY_MS - 1));
+        assert!(svc.due(ten + READ_EVERY_MS), "the chats have gone quiet");
+        svc.ingest_passive(&[line("five_hour"), line("seven_day")], hour - 1);
+        assert!(!svc.due(hour - 1));
+        assert!(svc.due(hour), "the limits on single models");
     }
 
     #[test]

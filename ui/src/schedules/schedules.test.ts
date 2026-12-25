@@ -18,7 +18,9 @@ import {
   draftToTiming,
   intervalText,
   relativeFuture,
+  runText,
   sameTiming,
+  needsApproval,
   statusText,
   textProblem,
   timingText,
@@ -151,22 +153,39 @@ test('bad fields name what to fix', () => {
 });
 
 test('titles and messages are checked the way the host checks them', () => {
-  assert.match(textProblem('  ', 'x') ?? '', /name/);
-  assert.match(textProblem('a', ' ') ?? '', /message/);
-  assert.match(textProblem('é'.repeat(81), 'x') ?? '', /too long/, '162 bytes');
-  assert.equal(textProblem('é'.repeat(80), 'x'), null, '160 bytes');
-  assert.match(textProblem('a', 'x'.repeat(8001)) ?? '', /8000/);
+  assert.match(textProblem('  ', 'x', 'prompt') ?? '', /name/);
+  assert.match(textProblem('a', ' ', 'prompt') ?? '', /message/);
+  assert.equal(textProblem('a', ' ', 'script'), null, 'a program may do the whole job');
+  assert.match(textProblem('é'.repeat(81), 'x', 'prompt') ?? '', /too long/, '162 bytes');
+  assert.equal(textProblem('é'.repeat(80), 'x', 'prompt'), null, '160 bytes');
+  assert.match(textProblem('a', 'x'.repeat(8001), 'prompt') ?? '', /8000/);
   assert.equal(sameTiming({ kind: 'interval', seconds: 60 }, { kind: 'interval', seconds: 60 }), true);
   assert.equal(sameTiming({ kind: 'interval', seconds: 60 }, { kind: 'interval', seconds: 61 }), false);
 });
 
 test('the status line says when it runs or why it does not', () => {
-  assert.equal(statusText({ state: 'paused', nextRunAt: NOW + 1, endedReason: null }, NOW), 'Paused');
-  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: null }, NOW), 'Finished');
-  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: 'ran 3 times' }, NOW), 'Finished: ran 3 times');
-  assert.equal(statusText({ state: 'cancelled', nextRunAt: null, endedReason: null }, NOW), 'Cancelled');
-  assert.equal(statusText({ state: 'active', nextRunAt: NOW + 25 * 60_000, endedReason: null }, NOW), 'Next run in 25 min');
-  assert.match(statusText({ state: 'active', nextRunAt: NOW - 1, endedReason: null }, NOW), /waiting for the chat/);
+  const sent = { kind: 'prompt', destination: 'chat', message: 'Go' } as const;
+  assert.equal(statusText({ state: 'paused', nextRunAt: NOW + 1, endedReason: null, definition: sent }, NOW), 'Paused');
+  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: null, definition: sent }, NOW), 'Finished');
+  assert.equal(statusText({ state: 'completed', nextRunAt: null, endedReason: 'ran 3 times', definition: sent }, NOW), 'Finished: ran 3 times');
+  assert.equal(statusText({ state: 'cancelled', nextRunAt: null, endedReason: null, definition: sent }, NOW), 'Cancelled');
+  assert.equal(statusText({ state: 'active', nextRunAt: NOW + 25 * 60_000, endedReason: null, definition: sent }, NOW), 'Next run in 25 min');
+  assert.match(statusText({ state: 'active', nextRunAt: NOW - 1, endedReason: null, definition: sent }, NOW), /waiting for the chat/);
+  const program = { state: 'active', nextRunAt: NOW - 1, endedReason: null } as const;
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script' } }, NOW), /^Its program needs/);
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script', script: 'node look.js' } }, NOW), /its last run or its chat/);
+  assert.match(statusText({ ...program, definition: { ...sent, kind: 'script', destination: 'newChat', script: 'node look.js' } }, NOW), /one chat an hour/);
+  assert.match(statusText({ ...program, definition: { ...sent, destination: 'newChat' } }, NOW), /its last chat to start/);
+  assert.deepEqual([needsApproval({ state: 'active', definition: { kind: 'script' } }), needsApproval({ state: 'paused', definition: { kind: 'script' } })], [true, false]);
+  for (const [status, kind, message, text] of [
+    ['started', 'script', 'Go', 'Sent'],
+    ['nothingToDo', 'script', 'Go', 'Nothing to do'],
+    ['failed', 'script', 'Go', 'Not sent'],
+    ['failed', 'script', '', 'Did not work'],
+    ['failed', 'prompt', 'Go', 'Not sent'],
+  ] as const) {
+    assert.equal(runText({ status }, { kind, message }), text, `${status} ${kind}`);
+  }
   assert.equal(relativeFuture(NOW + 125 * 60_000, NOW), 'in 2h 5m');
   assert.equal(relativeFuture(NOW + 52 * 3_600_000, NOW), 'in 2d 4h');
 });
@@ -260,11 +279,14 @@ test('a slow older read cannot overwrite a newer one', async () => {
 });
 
 test('destinations, reminder notices and the new-chat pace read in plain words', () => {
-  const def = (over: object) => ({ chatTitle: 'Work', definition: { kind: 'prompt', destination: 'chat', chatId: 'c', ...over } }) as Parameters<typeof destinationText>[0];
+  const def = (over: object) => ({ chatTitle: 'Work', definition: { kind: 'prompt', destination: 'chat', chatId: 'c', message: 'm', ...over } }) as Parameters<typeof destinationText>[0];
   assert.equal(destinationText(def({})), 'Work');
   assert.equal(destinationText(def({ destination: 'newChat', chatId: '' })), 'New chat in Work');
   assert.equal(destinationText(def({ kind: 'reminder' })), 'Reminder, opens Work');
   assert.equal(destinationText(def({ kind: 'reminder', chatId: '' })), 'Reminder');
+  assert.equal(destinationText(def({ kind: 'script' })), 'Program, can write to Work');
+  assert.equal(destinationText(def({ kind: 'script', destination: 'newChat', chatId: '' })), 'Program, can start a chat in Work');
+  assert.equal(destinationText(def({ kind: 'script', message: ' ' })), 'Program');
   assert.equal(reminderText({ title: 'Stand up', message: 'Join the call\nsecond line' }), 'Reminder: Stand up - Join the call');
   assert.equal(reminderText({ title: 'Stand up', message: 'Stand up' }), 'Reminder: Stand up');
   assert.match(newChatPaceProblem({ kind: 'interval', seconds: 3599 }) ?? '', /once an hour/);

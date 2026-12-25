@@ -12,17 +12,49 @@ describe("planUsageFromRateLimit", () => {
     assert.deepEqual(l, {
       type: "plan_usage",
       source: "rate_limit_event",
-      windows: [{ kind: "five_hour", pct: 82, resetsAt: 1_792_296_000_000 }],
+      windows: [{ kind: "five_hour", pct: 82, resetsAt: 1_792_296_000_000, answered: null }],
       at: 5,
     });
   });
 
-  test("a percent above 1 is kept as is and capped at 100; a reset-only line has a null number", () => {
-    const high = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "seven_day", utilization: 250, resetsAt: 1_792_296_000_000 } }, 1);
-    assert.equal(high?.windows[0].pct, 100);
-    assert.equal(high?.windows[0].resetsAt, 1_792_296_000_000);
-    const resetOnly = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "seven_day_opus", resetsAt: 1_792_296_000 } }, 1);
-    assert.equal(resetOnly?.windows[0].pct, null);
+  test("the number is a fraction of the window, also past its cap; a reset-only line has none", () => {
+    for (const [utilization, pct] of [[0, 0], [0.01, 1], [0.57, 57], [1, 100], [1.05, 100], [undefined, null], [-1, null]] as const) {
+      const l = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "seven_day_opus", utilization, resetsAt: 1_792_296_000 } }, 1);
+      assert.equal(l?.windows[0].pct, pct, String(utilization));
+    }
+  });
+
+  test("both windows are read from one event, and a refusal is about the limiting one only", () => {
+    const unifiedWindows = {
+      five_hour: { utilization: 0.67, resetsAt: 1_798_221_000, status: "allowed" },
+      seven_day: { utilization: 1, resetsAt: 1_798_545_600, status: "rejected" },
+      something_new: { utilization: 0.5 },
+    };
+    const five = { kind: "five_hour", pct: 67, resetsAt: 1_798_221_000_000 };
+    const week = { kind: "seven_day", pct: 100, resetsAt: 1_798_545_600_000 };
+    for (const [status, a, b] of [["allowed", true, true], ["rejected", null, false], ["something_new", null, null]] as const) {
+      const l = planUsageFromRateLimit({ rate_limit_info: { status, rateLimitType: "seven_day", utilization: 1, resetsAt: 1_798_545_600, unifiedWindows } }, 1);
+      assert.deepEqual(l?.windows, [{ ...five, answered: a }, { ...week, answered: b }], status);
+    }
+    const overage = planUsageFromRateLimit({ rate_limit_info: { status: "rejected", overageStatus: "allowed", rateLimitType: "overage", unifiedWindows } }, 1);
+    assert.deepEqual(overage?.windows.map((w) => w.answered), [true, true]);
+    const spent = planUsageFromRateLimit({ rate_limit_info: { status: "rejected", overageStatus: "rejected", rateLimitType: "overage", unifiedWindows } }, 1);
+    assert.deepEqual(spent?.windows.map((w) => w.answered), [null, false], "extra usage is spent: the full window is shut");
+  });
+
+  test("the status says whether Claude took the request; a word it does not know says nothing", () => {
+    for (const [info, answered] of [
+      [{ status: "allowed" }, true],
+      [{ status: "allowed_warning" }, true],
+      [{ status: "rejected" }, false],
+      [{ status: "rejected", overageStatus: "rejected" }, false],
+      [{ status: "rejected", overageStatus: "allowed" }, true],
+      [{ status: "rejected", overageStatus: "rejected", isUsingOverage: true }, false],
+      [{ status: "something_new" }, null],
+    ] as const) {
+      const l = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "five_hour", resetsAt: 1_792_296_000, ...info } }, 1);
+      assert.equal(l?.windows[0].answered, answered, JSON.stringify(info));
+    }
   });
 
   test("overage, unknown windows and empty events say nothing", () => {
@@ -49,6 +81,12 @@ describe("the Claude driver forwards rate_limit_event", () => {
       const second = (lines[1].windows as Array<Record<string, unknown>>)[0];
       assert.equal(second.kind, "seven_day");
       assert.equal(second.pct, null);
+      // The same process answers the meter, without a message.
+      const read = await s.host.request({ type: "read_usage" });
+      assert.equal(read.success, true);
+      const rateLimits = JSON.stringify(read.data);
+      assert.match(rateLimits, /82/);
+      assert.match(rateLimits, /56/);
     } finally {
       await s.done();
     }

@@ -9,6 +9,8 @@
 //! | [`AfkPolicy`] (installed with [`crate::ChatRuntime::set_afk_policy`]) | `helm_afk` | each new interaction a worker raises, and each turn's context block |
 //! | [`QuestionGate`] (installed with [`crate::ChatRuntime::set_question_gate`]) | `helm_gatekeeper` | each new interaction, before AFK; its verdict arrives through [`crate::ChatRuntime::gate_verdict`] |
 //! | [`StopJudge`] (installed with [`crate::ChatRuntime::set_stop_judge`]) | `helm_gatekeeper` | each clean turn end, before the finish is announced, and each turn's context block; its verdict arrives through [`crate::ChatRuntime::stop_verdict`] |
+//! | [`LimitClock`] (installed with [`crate::ChatRuntime::set_limit_clock`]) | whatever knows the plan's allowance | the retry watch, for each chat a used-up allowance stopped |
+//! | [`NextModel`] (installed with [`crate::ChatRuntime::set_next_model`]) | whatever keeps the list of models to fall back on | the retry watch, once the same model again has not helped |
 //! | [`ChildWatch`] (service [`ChildWatcher`]) | `helm_waits` | `app_create_chat` with `watch` on: the new chat's parent gets a declared wait on it |
 //!
 //! A seam with nothing registered is skipped: a context payload is dropped (logged once per send)
@@ -293,7 +295,7 @@ pub enum StopOutcome {
 /// hold whatever the judge is doing.
 pub trait StopJudge: Send + Sync {
     /// Called on the chat's actor at each clean turn end the actor may hand over (never a stop
-    /// the user or the governor asked for, an interrupted turn, an archived chat, one with
+    /// the user or Helm itself asked for, an interrupted turn, an archived chat, one with
     /// messages waiting, or one whose background agents still run). Returns at once; after a
     /// Hold the judge later calls [`crate::ChatRuntime::stop_verdict`] for this run.
     fn offer(&self, chat_id: &str, end: &TurnEnd) -> StopOffer;
@@ -337,3 +339,28 @@ pub trait ChildWatch: Send + Sync {
 
 /// The registered [`ChildWatch`], as a service.
 pub struct ChildWatcher(pub Arc<dyn ChildWatch>);
+
+/// When a chat the plan's allowance stopped may go on. With nothing installed such a chat stays
+/// stopped until the person writes in it.
+pub trait LimitClock: Send + Sync {
+    /// A turn of this chat was just refused over the allowance, with this raw error (it often
+    /// names the reset time). Called once per refusal, before [`Self::opens_at`] is asked.
+    fn refused(&self, _chat_id: &str, _error: &str, _now: i64) {}
+
+    /// The time this chat may go on. `now` or earlier: at once. Later: not before then (it is
+    /// asked again at every look). `None`: nothing is known, so Helm does not carry it on. When a
+    /// window opens early, [`crate::ChatRuntime::look_at_failures_now`] has the watch ask at once.
+    fn opens_at(&self, chat_id: &str, now: i64) -> Option<i64>;
+}
+
+/// Which model a chat carries on with when its own keeps failing.
+pub trait NextModel: Send + Sync {
+    /// The model after `tried` (oldest first, the chat's own model last), or `None` when there is
+    /// nothing left to try for this fault.
+    fn after(
+        &self,
+        chat_id: &str,
+        tried: &[String],
+        fault: crate::failure::Fault,
+    ) -> Option<String>;
+}

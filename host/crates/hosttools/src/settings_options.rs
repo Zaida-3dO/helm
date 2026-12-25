@@ -128,7 +128,6 @@ const PET_KINDS: Kind = Kind::Choice(&["puffin", "crab", "lantern"]);
 const PET_SIZES: Kind = Kind::Choice(&["s", "m", "l"]);
 const ANY_OBJECT: Kind = Kind::AnyObject;
 const ID_512: Kind = Kind::Text { max: 512 };
-const NAME_OR_NULL: Kind = Kind::TextOrNull { max: 200 };
 const ZERO: Kind = Kind::Int {
     min: 0,
     max: 0,
@@ -139,6 +138,7 @@ const ROLLOVER_TOKENS: Kind = Kind::Int {
     max: 2_000_000,
     step: 1,
 };
+const ROLLOVER_SIZE: Kind = Kind::Either(&[&ZERO, &ROLLOVER_TOKENS]);
 const SEND_MODE: Kind = Kind::Choice(&["asap", "interrupt"]);
 const WAIT_LIMIT: Kind = Kind::IntOrNull { min: 5, max: 3600 };
 const LONG_COMMANDS: Kind = Kind::Choice(&["off", "warn", "redirect"]);
@@ -368,14 +368,14 @@ fn table() -> Vec<Entry> {
             about: "How many chats one local model server carries at once before new ones wait their turn. 0 switches the limit off.",
         },
         Entry {
-            key: "claudeHoldPct",
+            key: "claudeWeekPct",
             kind: Kind::Int {
-                min: 0,
+                min: 50,
                 max: 100,
                 step: 1,
             },
-            default: || json!(95),
-            about: "Percent used at which new Claude turns wait for the plan window to reopen. 0 switches the hold off.",
+            default: || json!(helm_core::plan_limits::DEFAULT_WEEK_PCT),
+            about: "Percent of the Claude week that work a person started may use; the rest is left for messages they type. One chat's work can be given more in the queue.",
         },
         Entry {
             key: "scrollOnSend",
@@ -464,18 +464,6 @@ fn table() -> Vec<Entry> {
             about: "The shell the terminal dock runs: pwsh (PowerShell 7), powershell (Windows PowerShell) or gitbash.",
         },
         Entry {
-            key: "backgroundModel",
-            kind: Kind::Fields(&[("claude", &NAME_OR_NULL), ("local", &NAME_OR_NULL)]),
-            default: null,
-            about: "The model background jobs ask (titles, autocomplete, the idle check): {claude, local}, each a model name or null for the small default. They read the words of every chat.",
-        },
-        Entry {
-            key: "titlesLocalViaClaude",
-            kind: Kind::Bool,
-            default: || json!(true),
-            about: "Whether the title of a chat on a local model server may be made by Claude's background model (Haiku unless one is named in Background model). Only the one message the title is made from (the first, or the first after a greeting) is sent. Off, such a chat is named only by the local background model, or keeps the start of that message.",
-        },
-        Entry {
             key: "ideContext",
             kind: Kind::Bool,
             default: || json!(false),
@@ -543,9 +531,19 @@ fn table() -> Vec<Entry> {
         },
         Entry {
             key: "rolloverTokens",
-            kind: Kind::Either(&[&ZERO, &ROLLOVER_TOKENS]),
+            kind: ROLLOVER_SIZE,
             default: null,
-            about: "The context size, in tokens, at which an idle chat is asked to roll over into a fresh one: 0 switches it off, otherwise 50000 to 2000000. Null uses Helm's own size.",
+            about: "The context size, in tokens, at which an idle chat is asked to roll over into a fresh one: 0 switches it off, otherwise 50000 to 2000000. Null uses Helm's own size. One chat's own size: app_chat (update, rolloverTokens).",
+        },
+        Entry {
+            key: "rolloverTokensByModel",
+            kind: Kind::Map {
+                keys: &[],
+                of: &ROLLOVER_SIZE,
+                max: 128,
+            },
+            default: || json!({}),
+            about: "The roll-over size of single models, as {modelId: tokens}; a model left out follows rolloverTokens. Send the whole object.",
         },
         Entry {
             key: "agentSettingsAll",

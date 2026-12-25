@@ -1478,6 +1478,7 @@ fn merge_sidebar_state(prev: Option<&Value>, patch: &Value) -> Value {
 fn read_op(op: &str) -> Option<&'static str> {
     Some(match op {
         "usage_cost" => "cost",
+        "chat_context" => "context",
         "chat_stack" => "chat_stack",
         "stack_find" => "stack_find",
         "chat_verbosity_get" => "verbosity_get",
@@ -2039,6 +2040,7 @@ impl RemoteChats for Mirror {
                 "chat_mute" => "mute",
                 "chat_set_permission_mode" => "set_permission",
                 "chat_set_fast_mode" => "set_fast_mode",
+                "chat_set_rollover" => "set_rollover",
                 "chat_set_sidebar_state" => "set_sidebar_state",
                 "chat_warm" => "warm",
                 "attention_snooze" => "snooze",
@@ -2054,6 +2056,8 @@ impl RemoteChats for Mirror {
             // step. An explicit null is a real value here: the chat drops its own pick and
             // follows that PC's default again.
             let fast = args.get("on").cloned();
+            // So is one of the roll-over size: the chat follows that PC's usual size again.
+            let rollover = args.get("tokens").cloned();
             // The open-item state answers with the chat record: keep this PC's copy's state
             // in step. An explicit null is a real value here: the chat is folded again.
             let st = args.get("state").cloned();
@@ -2063,6 +2067,9 @@ impl RemoteChats for Mirror {
                 }
                 if let Some(f) = fast {
                     rec.insert("fastMode".into(), f);
+                }
+                if let Some(tokens) = rollover {
+                    rec.insert("rolloverTokens".into(), tokens);
                 }
                 if let Some(s) = &st {
                     let prev = rec.get("sidebarState").cloned();

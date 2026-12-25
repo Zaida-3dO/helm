@@ -526,6 +526,11 @@ impl Actor {
                     Err(str_of(&Value::Object(r.clone()), "error").unwrap_or_default())
                 });
             }
+            Pending::PlanUsage { reply } => {
+                if ok {
+                    let _ = reply.send(data);
+                }
+            }
             Pending::Compact { reply } => {
                 let _ = reply.send(if ok {
                     Ok(())
