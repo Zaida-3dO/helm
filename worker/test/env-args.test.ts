@@ -149,9 +149,10 @@ test("a local launch: loopback http only, every model slot local, the effort as 
     CLAUDE_CODE_USE_MANTLE: "0",
     CLAUDE_CODE_USE_ANTHROPIC_AWS: "0",
     CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "0",
-    // The request clock outlasts a wait at a server that answers one request at a time.
+    // A request outlasts a long wait for the graphics card.
     API_TIMEOUT_MS: "3600000",
-    API_MAX_RETRIES: "6",
+    CLAUDE_STREAM_IDLE_TIMEOUT_MS: "1800000",
+    CLAUDE_CODE_RETRY_WATCHDOG: "1",
   });
   assert.equal(a.join(" ").includes("ANTHROPIC_AUTH_TOKEN"), false, "no token on the command line");
   // The parse-only body is pinned in the settings env too, over anything a user's settings file

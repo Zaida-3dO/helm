@@ -174,7 +174,7 @@ tools, hooks and stream-json, with a different place to send its requests.
   `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` (all the local model,
   so the small-model jobs and sub-agents stay local, whatever the user set for Claude), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` when
   known, `MAX_THINKING_TOKENS`, `CLAUDE_CODE_USE_GATEWAY=1`, `ENABLE_TOOL_SEARCH=false`,
-  `API_TIMEOUT_MS=3600000` and `API_MAX_RETRIES=6` (below, under queueing), and the
+  `API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS` and `CLAUDE_CODE_RETRY_WATCHDOG` (below, under queueing), and the
   loopback names added to `NO_PROXY`, so a proxy variable never carries local traffic (or the key) off
   the machine. `--model` is the server's model name, and `--settings` gains `skipWebFetchPreflight` and
   an `env` block (below).
@@ -218,15 +218,28 @@ nothing left the machine, and no real model or server was involved):
   does on Anthropic's API. Requests are plain `POST /v1/messages` with `Authorization: Bearer <local key>`
   and `anthropic-version: 2023-06-01`; no `x-api-key`, no other path, and no call to Anthropic.
 - **A slow first token does not time out.** With the fake holding the response for 130 s (a model being
-  loaded), Claude Code waited and completed the turn from a single request. Its API timeout defaults to
-  ten minutes and it retries twice (`API_TIMEOUT_MS`, `API_MAX_RETRIES`).
-- **Queueing.** A Strata-type server answers one request at a time: with other work on the machine, a
-  request can sit unanswered at the server for many minutes while the rest of Helm shows the chat
-  waiting there. The default ten-minute clock would end the turn mid-queue (a real long queue was seen
-  to end exactly that way), so local launches pin `API_TIMEOUT_MS=3600000` (one hour per attempt) and
-  `API_MAX_RETRIES=6`. Not yet checked against a real server holding a request that long; the pins are
-  read by the SDK's client, which the fake host exercises only at the default. (The host separately
-  keeps such a chat out of its own "no output for a while" flag while the queue wait lasts.)
+  loaded), Claude Code waited and completed the turn from a single request.
+- **Queueing.** A server that has the graphics card busy leaves a request unanswered, or answers that it
+  is busy, for as long as that takes. Observed on 2.1.358 with the real binary against a scripted server,
+  for a chat's own requests and a sub-agent's:
+
+  | The server | With Claude Code's own limits | With the launch's |
+  |---|---|---|
+  | says nothing, before the answer starts | cut at 300 s and asked again, losing its place | one request, answered after 700 s |
+  | goes silent in the middle of an answer | cut at 300 s; the turn ends "success" with half a text | the rest arrives after 700 s |
+  | answers 529 or 429 | fails after ten tries, about 180 s (tried with 529) | keeps trying (300 tries); the waits grow to about five minutes and `Retry-After` is ignored |
+  | answers 503, or refuses the connection | fails after ten tries, about 180 s (tried with refused connections) | keeps trying, at most 40 s apart |
+
+  The launch pins `CLAUDE_STREAM_IDLE_TIMEOUT_MS=1800000` (the most Claude Code allows, so 30 minutes of
+  silence should be the longest wait on one request; 700 s is the longest tried), `CLAUDE_CODE_RETRY_WATCHDOG=1`, and
+  `API_TIMEOUT_MS=3600000`, without which a request is dropped at 600 s whatever the other two say.
+  `API_MAX_RETRIES` changed nothing. A request that is held keeps its place; one answered 529 may come
+  back minutes after the card is free, so a server should hold a request, or answer 503.
+  The other side of that: 500 and 401 are retried the same way, so a server that is broken or gone no longer
+  ends the turn by itself for hours. 400 and 404 still end it at once.
+  While it waits for the next try Claude Code repeats the `api_retry` record of the same attempt every 30 s,
+  counting down; the translator opens one retry per attempt. (The host separately keeps such a chat out of
+  its own "no output for a while" flag while the queue wait lasts.)
 - `total_cost_usd` in the result line is a non-zero estimate for a model Claude Code does not know;
   the host ignores it for local chats.
 - Not observed (needs a long chat or a real server): what `CLAUDE_CODE_MAX_CONTEXT_TOKENS` does to

@@ -109,7 +109,8 @@ const ENV_ECHO = [
   "ENABLE_TOOL_SEARCH",
   "NO_PROXY",
   "API_TIMEOUT_MS",
-  "API_MAX_RETRIES",
+  "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
+  "CLAUDE_CODE_RETRY_WATCHDOG",
 ];
 const env = Object.fromEntries(ENV_ECHO.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
 // A sign-in token is a secret, so only its SHA-256 is logged: enough to tell which value arrived.
