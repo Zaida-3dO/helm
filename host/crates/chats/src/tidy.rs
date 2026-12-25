@@ -7,9 +7,10 @@
 //!    (each launch writes its own);
 //! 2. the database is brought level with the logs ([`catchup::check_logs`]). The first time, what
 //!    earlier versions copied from the log into the database as well goes ([`slim`]);
-//! 3. the folders of plain text are compressed by the file system;
-//! 4. once the chats have been quiet for a while, a database with a lot of empty pages is
-//!    written again without them.
+//! 3. the folders of plain text are compressed by the file system.
+//!
+//! What leaves the database leaves empty pages in its file. Later writes fill them, and the next
+//! update of the app gives the rest back to the disk ([`Database::rewrite`]).
 //!
 //! Each step can be cut short at any point and carries on at the next start.
 
@@ -20,16 +21,11 @@ use helm_core::profile::Profile;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::Duration;
 
 /// Where the last run's launch folders wait to be removed.
 const OLD_LAUNCHES: &str = "workers-old";
 /// Folders of text files that are only ever read whole or added to.
 const TEXT_FOLDERS: [&str; 2] = ["sessions", "artifacts"];
-/// How long no chat may have been working before the database is written again: writing waits
-/// while that lasts.
-const QUIET: Duration = Duration::from_secs(10 * 60);
-const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Before any worker starts: put the last run's launch folders aside, for [`run`] to remove.
 pub fn set_launches_aside(profile: &Profile) {
@@ -54,7 +50,6 @@ pub fn run(runtime: &ChatRuntime, profile: &Profile) {
             }
         }
     }
-    rewrite_when_quiet(runtime);
 }
 
 fn remove_old_launches(folder: &Path) {
@@ -63,33 +58,6 @@ fn remove_old_launches(folder: &Path) {
             log::warn!("the last run's launch folders are not all removed: {e}");
         }
         _ => {}
-    }
-}
-
-fn rewrite_when_quiet(runtime: &ChatRuntime) {
-    let db = &runtime.sh.db;
-    if !db.is_wasteful().unwrap_or(false) {
-        return;
-    }
-    let mut quiet = Duration::ZERO;
-    while quiet < QUIET {
-        std::thread::sleep(LOOK_EVERY);
-        quiet = if runtime.busy_chats().is_empty() {
-            quiet + LOOK_EVERY
-        } else {
-            Duration::ZERO
-        };
-    }
-    let size = || std::fs::metadata(db.path()).map_or(0, |m| m.len()) / 1_000_000;
-    let (before, began) = (size(), std::time::Instant::now());
-    match db.rewrite() {
-        Ok(true) => log::info!(
-            "database written again without its empty pages: {before} MB before, {} MB now, {} s",
-            size(),
-            began.elapsed().as_secs()
-        ),
-        Ok(false) => log::warn!("database not written again: too little room on the disk"),
-        Err(e) => log::warn!("database not written again: {e}"),
     }
 }
 
