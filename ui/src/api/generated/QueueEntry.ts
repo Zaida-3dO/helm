@@ -22,6 +22,11 @@ serverId: string | null,
  */
 why?: string, until?: number, 
 /**
+ * For a wait at the work's share of the week: that share, and the one a person's yes would
+ * give it next.
+ */
+share?: number, nextShare?: number, 
+/**
  * When the wait began, Unix ms.
  */
 since: number, 

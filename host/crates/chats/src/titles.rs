@@ -618,17 +618,28 @@ const SUGGESTION_FALLBACK_CHARS: usize = 50;
 /// name from the chat's first message instead, with a note saying why, so the person is never
 /// left waiting on nothing.
 pub async fn suggest(rt: &ChatRuntime, chat_id: &str) -> Result<Suggestions, helm_ipc::ApiError> {
-    let texts: Vec<String> = rt
+    let (notes, asked): (Vec<_>, Vec<_>) = rt
         .db()
         .snapshot(|tx| {
             let mut st = tx.prepare(
-                "SELECT text FROM messages WHERE chat_id = ?1 AND role = 'user' AND active = 1
+                "SELECT text, COALESCE(json_extract(details, '$.origin') = 'app', 0)
+                 FROM messages WHERE chat_id = ?1 AND role = 'user' AND active = 1
                  AND text != '' ORDER BY timestamp, id",
             )?;
-            let rows = st.query_map([chat_id], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<Vec<String>>>()
+            let rows = st.query_map([chat_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
         })
-        .map_err(crate::ops::sql)?;
+        .map_err(crate::ops::sql)?
+        .into_iter()
+        .partition(|(_, by_helm)| *by_helm);
+    // Helm's own notes say nothing about the chat, unless it holds nothing else (one that carries
+    // on after a roll over holds the hand-off).
+    let texts: Vec<String> = if asked.is_empty() { notes } else { asked }
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
     let Some(first) = texts.first() else {
         return Err(helm_ipc::ApiError::new(
             "refused",
@@ -648,7 +659,7 @@ pub async fn suggest(rt: &ChatRuntime, chat_id: &str) -> Result<Suggestions, hel
     let out = tokio::time::timeout(
         SUGGEST_TIMEOUT,
         tokio::task::spawn_blocking(move || {
-            crate::background::ask(&sh, &id, Small::Title, body, |job| {
+            crate::background::ask(&sh, &id, Small::Names, body, |job| {
                 let list = pick_suggestions(sh.spawner.run_title_suggestions(job)?, &now_called);
                 if list.is_empty() {
                     return Err("the model gave nothing new".to_owned());
@@ -920,8 +931,8 @@ pub(crate) fn retry_job(
 }
 
 /// The chat's requests that are more than greetings, in date order: `newest_first` reads from
-/// the back of the queue (and answers oldest-first all the same). Withdrawn sends never name
-/// anything.
+/// the back of the queue (and answers oldest-first all the same). Withdrawn sends and Helm's own
+/// notes never name anything.
 fn substantive_texts(rt: &ChatRuntime, chat_id: &str, newest_first: bool) -> Vec<String> {
     let order = if newest_first {
         "created_at DESC, rowid DESC"
@@ -932,7 +943,9 @@ fn substantive_texts(rt: &ChatRuntime, chat_id: &str, newest_first: bool) -> Vec
         .db()
         .snapshot(|tx| {
             let mut st = tx.prepare(&format!(
-                "SELECT text FROM submissions WHERE chat_id = ?1 AND state <> 'rejected' ORDER BY {order} LIMIT 40",
+                "SELECT text FROM submissions WHERE chat_id = ?1 AND state <> 'rejected'
+                 AND id NOT IN (SELECT submission_id FROM submission_meta WHERE origin = 'app')
+                 ORDER BY {order} LIMIT 40",
             ))?;
             let rows = st.query_map([chat_id], |r| r.get::<_, String>(0))?;
             Ok::<_, rusqlite::Error>(

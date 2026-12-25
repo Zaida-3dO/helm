@@ -91,6 +91,17 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              warned        INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    // `broken`: its program does not work and the user has been told; it goes once it works again.
+    let told: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('schedule_progress') WHERE name = 'broken')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !told {
+        tx.execute_batch(
+            "ALTER TABLE schedule_progress ADD COLUMN broken INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
     // Receipts written before the mark existed carry no answer to "did this run start its own
     // chat?" and keep being read by the clock rule they were written under (see `run_chats`).
     let marked: i64 = tx.query_row(
@@ -616,6 +627,7 @@ pub fn update(
     }
     if let Some(s) = u.script {
         r.def.script = s.filter(|_| r.def.kind == ScheduleKind::Script);
+        set_told_broken(tx, id, false)?;
     }
     check_work(&mut r.def)?;
     if moved {
@@ -832,6 +844,28 @@ pub fn claim_scripts(
     claim_kind(tx, zone, now, true)
 }
 
+/// Whether runs of the schedule open chats of their own.
+fn starts_chats(def: &Definition) -> bool {
+    def.destination == Destination::NewChat && sends(def)
+}
+
+/// Whether the schedule may not start another chat yet: the last one still waits for its first
+/// turn, or a program found something within the hour. The program is not run meanwhile, because
+/// it may report a thing only once; what it finds next covers the time in between. (The timing of
+/// a schedule without a program is held to the hour when it is saved.)
+fn chat_too_soon(tx: &Transaction<'_>, r: &Row, now: i64) -> rusqlite::Result<bool> {
+    let hour_ago = now - MIN_NEW_CHAT_SECONDS as i64 * 1000;
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schedule_runs r
+             LEFT JOIN submissions s ON s.id = r.submission_id
+             LEFT JOIN chats c ON c.id = s.chat_id
+             WHERE r.schedule_id = ?1 AND r.started_chat = 1
+               AND ((?2 AND r.started_at > ?3) OR (s.state = 'saved' AND c.archived = 0)))",
+        params![r.id, r.def.kind == ScheduleKind::Script, hour_ago],
+        |x| x.get(0),
+    )
+}
+
 /// Whether a run of the schedule is still going.
 fn running(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
@@ -895,6 +929,11 @@ fn claim_kind(
             continue;
         }
         if scripts && (r.def.script.is_none() || running(tx, &r.id)?) {
+            continue;
+        }
+        // A due run that would start a chat waits for the chat before it, as one for an existing
+        // chat waits for that chat.
+        if starts_chats(&r.def) && chat_too_soon(tx, &r, now)? {
             continue;
         }
         if r.def.kind == ScheduleKind::Reminder {
@@ -1145,31 +1184,31 @@ pub fn begin_send(tx: &Transaction<'_>, claim: &Claim) -> Result<bool, SErr> {
     Ok(true)
 }
 
-/// Whether a run of the schedule started a chat after `since`.
-pub fn started_chat_since(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<bool> {
+/// Whether the user has been told that the schedule's program does not work, since it last did.
+pub fn told_broken(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schedule_runs \
-         WHERE schedule_id = ?1 AND started_chat = 1 AND started_at > ?2)",
-        params![id, since],
+        "SELECT EXISTS(SELECT 1 FROM schedule_progress WHERE schedule_id = ?1 AND broken = 1)",
+        [id],
         |r| r.get(0),
     )
 }
 
+fn set_told_broken(tx: &Transaction<'_>, id: &str, told: bool) -> Result<(), SErr> {
+    ensure_progress(tx, id)?;
+    tx.execute(
+        "UPDATE schedule_progress SET broken = ?2 WHERE schedule_id = ?1",
+        params![id, told],
+    )?;
+    Ok(())
+}
+
 /// The program of a schedule with no message did not work: the run failed, and the user gets one
-/// note. The runs that fail after it add none, until the program has worked again.
+/// note until it has worked again.
 pub fn fail_script(tx: &Transaction<'_>, claim: &Claim, why: &str, now: i64) -> Result<(), SErr> {
-    let before: Option<String> = tx
-        .query_row(
-            "SELECT status FROM schedule_runs WHERE schedule_id = ?1 AND scheduled_at < ?2 \
-             ORDER BY scheduled_at DESC LIMIT 1",
-            params![claim.schedule_id, claim.scheduled_at],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if before.as_deref() != Some(RunStatus::Failed.as_str()) {
+    if !told_broken(tx, &claim.schedule_id)? {
         let title = format!("\"{}\" did not work", claim.title);
-        let message = format!("{why} No more notes until it works again.");
-        post_note(tx, &claim.schedule_id, &title, &message, None, now)?;
+        post_note(tx, &claim.schedule_id, &title, why, None, now)?;
+        set_told_broken(tx, &claim.schedule_id, true)?;
     }
     finish(tx, claim, RunStatus::Failed, Some(why), None)
 }
@@ -1216,6 +1255,11 @@ pub fn finish(
             chat_id
         ],
     )?;
+    // A message that went out with an error says the program is broken; a run without one says it
+    // works.
+    if claim.script.is_some() && matches!(status, RunStatus::Started | RunStatus::NothingToDo) {
+        set_told_broken(tx, &claim.schedule_id, error.is_some())?;
+    }
     // A program with no message never starts a chat, so for it a run that worked is what counts.
     let quiet = status == RunStatus::NothingToDo && claim.message.trim().is_empty();
     if status == RunStatus::Started || quiet {
@@ -1269,16 +1313,22 @@ pub fn recover(tx: &Transaction<'_>) -> Result<usize, SErr> {
 }
 
 /// When the next run of any active schedule is due (None when nothing is waiting): the shell
-/// keeps the machine awake ahead of a run that is close. A schedule still waiting for its program
-/// to be approved has none.
-pub fn soonest_next_run(tx: &Transaction<'_>) -> Result<Option<i64>, SErr> {
-    Ok(tx.query_row(
-        "SELECT MIN(next_run_at) FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL \
-         AND NOT (json_extract(definition, '$.kind') IS 'script' \
-                  AND json_extract(definition, '$.script') IS NULL)",
-        [],
-        |r| r.get(0),
-    )?)
+/// keeps the machine awake ahead of a run that is close. A schedule whose program is not approved
+/// has none, nor has one that may not open its next chat yet, however long ago that was due.
+pub fn soonest_next_run(tx: &Transaction<'_>, now: i64) -> Result<Option<i64>, SErr> {
+    let mut st = tx.prepare(&format!(
+        "SELECT {COLS} FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL \
+         ORDER BY next_run_at"
+    ))?;
+    for r in st.query_map([], row_of)? {
+        let r = r?;
+        let stands = (r.def.kind == ScheduleKind::Script && r.def.script.is_none())
+            || (starts_chats(&r.def) && chat_too_soon(tx, &r, now)?);
+        if !stands {
+            return Ok(r.next_run_at);
+        }
+    }
+    Ok(None)
 }
 
 /// Weekly, monthly and whole-day schedules follow the clock: when the UTC offset at the next run

@@ -63,6 +63,7 @@ use helm_chats::local::{LocalModels, LocalServer, LocalTurn, QueueInfo};
 use helm_chats::types::{ChatSource, LocalModelInfo, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_ipc::{AppEvent, EventSink};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -3136,9 +3137,9 @@ impl LocalModels for LocalService {
         self.locked() || self.hold_now().is_some()
     }
 
-    fn source_pick(&self, source: ChatSource) -> Option<(String, Option<String>)> {
+    fn source_pick(&self, source: ChatSource, who: Who) -> Option<(String, Option<String>)> {
         let st = self.settings();
-        self.pick(&st, st.source_models.get(source))
+        self.pick(&st, st.source_models.get(source), who)
     }
 
     fn can_run(&self, model: &str) -> bool {
@@ -3146,7 +3147,7 @@ impl LocalModels for LocalService {
             model: model.to_owned(),
             effort: None,
         };
-        self.pick(&self.settings(), &[one]).is_some()
+        self.pick(&self.settings(), &[one], Who::Person).is_some()
     }
 
     fn small_job_model(&self, may_load: bool) -> Option<(String, String)> {
@@ -3271,13 +3272,17 @@ impl LocalService {
         &self,
         st: &LocalSettings,
         list: &[settings::SourceEntry],
+        who: Who,
     ) -> Option<(String, Option<String>)> {
+        let now = helm_core::now_ms();
+        let plan = helm_core::plan_limits::read(&self.db, now);
         routine::resolve(
             self.unloaded(),
             list,
             &st.servers,
             &self.chat_models_seen(st),
             &|s| self.can_start(s),
+            &|model| plan.may_start(who, Some(model), now).is_none(),
             &|targets| {
                 routine::read_holds(
                     &self.http,

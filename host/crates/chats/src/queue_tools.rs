@@ -28,7 +28,7 @@ pub fn register(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_queue_action",
             format!(
-                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. more_week lets the whole piece of work the chat belongs to use weekPct of the Claude week (95 when not given, all of it when it has 95 already), and only when the user said so. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
+                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. more_week lets the whole piece of work the chat belongs to use weekPct of this Claude week (95 when not given, all of it when 95 would not let it go on), and only when the user said so. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
             ),
             obj(
                 json!({
@@ -72,10 +72,22 @@ fn act(ctx: &ToolCtx, a: Value) -> ToolResult {
         return Err(refuse("There is no chat with that id."));
     }
     if action == "more_week" {
-        let summary = queue::more_week(&rt, chat_id, a["weekPct"].as_u64())
+        let (summary, allowed) = queue::more_week(&rt, chat_id, a["weekPct"].as_u64())
             .map_err(|e| ToolError::refused(format!("{}: {}", e.code, e.message)))?;
-        return serde_json::to_value(summary)
-            .map_err(|e| ToolError::maybe(format!("The queue could not be read: {e}")));
+        let mut out = serde_json::to_value(summary)
+            .map_err(|e| ToolError::maybe(format!("The queue could not be read: {e}")))?;
+        if allowed.before != allowed.after
+            && helm_hosttools::settings::record_external_change(
+                ctx,
+                crate::starter::KEY,
+                allowed.before,
+                allowed.after,
+            )
+            .is_ok()
+        {
+            out["undo"] = json!("The user was shown a notice with Undo for this change.");
+        }
+        return Ok(out);
     }
     // The drag form of `move` belongs to the panel; agents push, nudge and send back.
     let summary = queue::action(&rt, chat_id, action, None)

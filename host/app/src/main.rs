@@ -687,6 +687,7 @@ mod tests {
             helm_projects::fields::KEY,
             helm_projects::repo_undo::KEY,
             helm_profiles::chat_fields::KEY,
+            helm_chats::starter::KEY,
             helm_actions::settings_extension().keys()[0],
             helm_devices::settings_key::settings_extension().keys()[0],
             helm_panel::settings_key::CONTEXT_KEY,

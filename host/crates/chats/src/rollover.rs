@@ -289,7 +289,7 @@ fn roster_for(rt: &ChatRuntime, children: &[CascadeChild]) -> String {
 
 /// Context size at which a quiet chat is asked to roll over, when the setting is unset
 /// (`0` in the setting switches the asking off).
-pub const DEFAULT_ROLLOVER_TOKENS: i64 = 250_000;
+pub const DEFAULT_ROLLOVER_TOKENS: i64 = 300_000;
 
 /// Chats the automatic trigger has already fired for. Once per process run: after a restart a
 /// chat still over the threshold is asked again, which is bounded (a successor starts well under

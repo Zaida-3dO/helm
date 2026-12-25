@@ -18,7 +18,7 @@ action: string,
  */
 beforeChatId?: string, 
 /**
- * For `more_week`: the percent of the Claude week the chat's whole piece of work may use
+ * For `more_week`: the percent of this Claude week the chat's whole piece of work may use
  * ([`crate::queue::MORE_WEEK_PCT`] when not given).
  */
 weekPct?: number, };

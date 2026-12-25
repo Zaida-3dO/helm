@@ -527,7 +527,7 @@ fn saved_after(rt: &ChatRuntime, chat_id: &str, after: &str) -> Vec<String> {
             let mut st = t.prepare(
                 "SELECT s.id FROM submissions s, submissions a
                  WHERE a.id = ?2 AND s.chat_id = ?1 AND s.state = 'saved' AND s.id <> a.id
-                   AND (s.created_at > a.created_at OR (s.created_at = a.created_at AND s.id > a.id))
+                   AND (s.created_at > a.created_at OR (s.created_at = a.created_at AND s.rowid > a.rowid))
                  ORDER BY s.created_at, s.rowid",
             )?;
             let rows = st.query_map([chat_id, after], |r| r.get::<_, String>(0))?;

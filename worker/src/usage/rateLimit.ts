@@ -54,8 +54,12 @@ export function planUsageFromRateLimit(rec: Json, now: number): PlanUsageLine | 
   const limiting = typeof info.rateLimitType === "string" ? info.rateLimitType : "";
   const windows = new Map<string, PlanUsageWindow>();
   for (const [kind, w] of Object.entries(obj(info.unifiedWindows))) {
-    // A refusal is about the limiting window only; the other one just has its figures here.
-    if (WINDOWS.has(kind)) windows.set(kind, { kind, ...figures(obj(w)), answered: answered || null });
+    if (!WINDOWS.has(kind)) continue;
+    const own = figures(obj(w));
+    // A refusal is about the limiting window only; the other one just has its figures here. When
+    // paid extra usage is what ran out, the window that needed it is the one that is full.
+    const full = limiting === "overage" && answered === false && (own.pct ?? 0) >= 100;
+    windows.set(kind, { kind, ...own, answered: full ? false : answered || null });
   }
   if (WINDOWS.has(limiting)) {
     const own = figures(info);

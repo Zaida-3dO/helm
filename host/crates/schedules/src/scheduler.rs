@@ -22,7 +22,7 @@ use helm_chats::clock::Clock;
 use helm_chats::delete::{delete_in_tx, DeleteRule};
 use helm_chats::seams::ProjectGates;
 use helm_chats::starter;
-use helm_chats::submit::{host_send, HostSend};
+use helm_chats::submit::{host_send, host_send_repeating, HostSend};
 use helm_chats::types::{ChatEvent, SubmissionOrigin};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
@@ -41,7 +41,14 @@ pub const WAKE_LEAD_MS: i64 = 120_000;
 
 /// What the scheduler sends through. The app's is the chat runtime.
 pub trait Sender: Send + Sync {
-    fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError>;
+    /// Send a due run. `repeats`: the schedule fires again, so the turn is nobody's own work.
+    fn send(
+        &self,
+        chat_id: &str,
+        submission_id: &str,
+        text: &str,
+        repeats: bool,
+    ) -> Result<(), ApiError>;
 
     /// Chain a fresh run chat onto an earlier open one of this schedule's family: the older chat
     /// gets the new one as its roll-over successor and is archived ([`helm_chats::rollover`]).
@@ -89,8 +96,20 @@ pub(crate) fn request<'a>(chat_id: &'a str, submission_id: &'a str, text: &'a st
 }
 
 impl Sender for ChatRuntime {
-    fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError> {
-        host_send(self, request(chat_id, submission_id, text)).map(|_| ())
+    fn send(
+        &self,
+        chat_id: &str,
+        submission_id: &str,
+        text: &str,
+        repeats: bool,
+    ) -> Result<(), ApiError> {
+        let run = request(chat_id, submission_id, text);
+        if repeats {
+            host_send_repeating(self, run)
+        } else {
+            host_send(self, run)
+        }
+        .map(|_| ())
     }
 
     fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
@@ -126,7 +145,7 @@ pub struct SchedulesService {
 }
 
 /// Picks the model and effort for a new chat (see [`SchedulesService::source_pick`]).
-pub type SourcePick = Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>;
+pub type SourcePick = Arc<dyn Fn(Who) -> Option<(String, Option<String>)> + Send + Sync>;
 
 /// Whether a model can run now (see [`SchedulesService::can_run`]).
 pub type CanRun = Arc<dyn Fn(Who, &str) -> bool + Send + Sync>;
@@ -208,16 +227,17 @@ pub(crate) fn closed_without_board(
 /// lists none follows the list for schedules in Settings.
 fn pick_model(svc: &SchedulesService, claim: &store::Claim) -> Option<(String, Option<String>)> {
     let models = &claim.models;
-    let Some(first) = models.first() else {
-        return svc.source_pick.as_ref().and_then(|pick| pick());
-    };
+    let itself = Who::Itself { week_pct: None };
     let who = match (claim.once, &claim.created_by) {
-        (false, _) => Who::Itself,
+        (false, _) => itself,
         (true, None) => Who::TheirWork { week_pct: None },
         (true, Some((_, maker))) => svc
             .db
-            .snapshot(|tx| starter::who(tx, maker, None))
-            .unwrap_or(Who::Itself),
+            .snapshot(|tx| starter::owner(tx, maker, helm_core::now_ms()))
+            .unwrap_or(itself),
+    };
+    let Some(first) = models.first() else {
+        return svc.source_pick.as_ref().and_then(|pick| pick(who));
     };
     let able = |m: &&ModelChoice| svc.can_run.as_ref().is_none_or(|can| can(who, &m.model));
     let m = models.iter().find(able).unwrap_or(first);
@@ -416,7 +436,7 @@ pub(crate) fn deliver(
         None
     };
     let chat = started.as_deref().unwrap_or(&c.chat_id);
-    match sender.send(chat, &c.submission_id, text) {
+    match sender.send(chat, &c.submission_id, text, !c.once) {
         Ok(()) => Ok(started),
         Err(e) => {
             if let Some(new) = &started {
@@ -591,7 +611,7 @@ fn settle_checks(
 /// (its chat busy) counts as soon: it is already due.
 pub fn due_soon(svc: &SchedulesService, now: i64) -> bool {
     svc.db
-        .snapshot(store::soonest_next_run)
+        .snapshot(|tx| store::soonest_next_run(tx, now))
         .ok()
         .flatten()
         .is_some_and(|next| next - now <= WAKE_LEAD_MS)

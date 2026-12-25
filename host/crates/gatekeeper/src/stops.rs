@@ -443,19 +443,20 @@ impl StopGate {
     fn read_facts(&self, chat_id: &str, bar: f64, now: i64) -> rusqlite::Result<Read> {
         let chain = self.db.write(|tx| store::chain(tx, chat_id, now))?;
         self.db.snapshot(|tx| {
-            let title: String =
-                tx.query_row("SELECT title FROM chats WHERE id = ?1", [chat_id], |r| {
-                    r.get(0)
-                })?;
+            let (title, model): (String, Option<String>) = tx.query_row(
+                "SELECT title, model FROM chats WHERE id = ?1",
+                [chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             // The same rules the queue holds its next turn by.
             let plan = helm_core::plan_limits::read_in(tx, now)?;
-            let who = helm_chats::starter::who(tx, chat_id, None)?;
+            let who = helm_chats::starter::who(tx, chat_id, None, now)?;
             let used = [plan.five_hour, plan.week]
                 .into_iter()
                 .flatten()
                 .map(|f| f.pct)
                 .reduce(f64::max);
-            let usage = match (plan.may_start(who, None, now), used) {
+            let usage = match (plan.may_start(who, model.as_deref(), now), used) {
                 (Some(w), _) => Usage::Reached(w.pct.or(used).unwrap_or(100.0)),
                 (None, Some(p)) => Usage::Below(p),
                 (None, None) => Usage::Unknown,

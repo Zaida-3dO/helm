@@ -567,17 +567,21 @@ fn the_send_is_schedule_origin() {
     assert_eq!((r.chat_id, r.submission_id, r.text), ("c", "s", "t"));
 }
 
+#[derive(Default)]
 struct Recording(
     Mutex<Vec<(String, String, String)>>,
     Mutex<Option<ApiError>>,
     Mutex<Vec<(String, String)>>,
+    /// Whether each send was said to come again.
+    Mutex<Vec<bool>>,
 );
 impl Sender for Recording {
-    fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
+    fn send(&self, chat: &str, sub: &str, text: &str, repeats: bool) -> Result<(), ApiError> {
         self.0
             .lock()
             .unwrap()
             .push((chat.into(), sub.into(), text.into()));
+        self.3.lock().unwrap().push(repeats);
         match self.1.lock().unwrap().clone() {
             Some(e) => Err(e),
             None => Ok(()),
@@ -616,7 +620,7 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     // schedules list's pick.
     sql(&db, "UPDATE chats SET model = 'opus' WHERE id = ?1", &[&c]);
     let (svc, sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording::default();
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN), 1);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
@@ -888,7 +892,7 @@ fn new_chat_runs_ask_their_chats_to_chain_and_existing_chat_runs_never_do() {
         .unwrap();
     let into = make(&db, &seed, interval(60));
     let (service, _sink) = svc(&db);
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording::default();
 
     // The first two runs have nothing open behind them: no chain asked.
     scheduler::tick(&service, &send, T0 + MIN); // the chat-targeted schedule
@@ -995,7 +999,7 @@ fn a_run_coming_due_is_reported_to_the_shell_once_per_change() {
     assert!(scheduler::due_soon(&svc, T0 + 9 * MIN), "a minute out");
 
     // The flag is reported only when it changes.
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording::default();
     let mut wake = scheduler::wake_check(&svc, T0 + 8 * MIN, false);
     assert!(wake);
     wake = scheduler::wake_check(&svc, T0 + 9 * MIN, wake);
@@ -1040,6 +1044,7 @@ fn a_refused_send_is_recorded_as_failed_with_a_short_error_and_not_retried() {
         Mutex::new(vec![]),
         Mutex::new(Some(ApiError::new("refused", "x".repeat(500)))),
         Mutex::new(vec![]),
+        Mutex::new(vec![]),
     );
     scheduler::tick(&svc, &send, T0 + MIN);
     let r = runs(&db, &s.id);
@@ -1065,6 +1070,7 @@ fn a_busy_or_capacity_refusal_gives_the_slot_back_and_the_next_tick_retries() {
                     code,
                     "Too many chats are already working.",
                 ))),
+                Mutex::new(vec![]),
                 Mutex::new(vec![]),
             );
             let before = sink.kinds().len();
@@ -1207,7 +1213,7 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
     );
     // The new chat opens on the model and effort the pick gives.
     let (mut svc, sink) = svc(&db);
-    svc.source_pick = Some(Arc::new(|| {
+    svc.source_pick = Some(Arc::new(|_| {
         Some(("local/strata/everyday".to_owned(), Some("high".to_owned())))
     }));
     // Opening on a local text model frees the graphics card from a ComfyUI Helm started.
@@ -1216,7 +1222,7 @@ fn reminders_post_a_note_and_new_chat_runs_start_their_own_chat() {
     svc.evict_pictures = Some(Arc::new(move || {
         counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }));
-    let send = Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![]));
+    let send = Recording::default();
     assert_eq!(scheduler::tick(&svc, &send, T0 + 2 * HR), 3);
     let sent = send.0.lock().unwrap().clone();
     assert_eq!(sent.len(), 1);
@@ -1451,7 +1457,7 @@ async fn rt_send(
     text: &str,
 ) -> Result<(), ApiError> {
     let (rt, chat, sid, text) = (rt.clone(), chat.to_owned(), sid.to_owned(), text.to_owned());
-    tokio::task::spawn_blocking(move || Sender::send(&rt, &chat, &sid, &text))
+    tokio::task::spawn_blocking(move || Sender::send(&rt, &chat, &sid, &text, false))
         .await
         .unwrap()
 }
@@ -1527,7 +1533,7 @@ struct Scripted {
 impl Scripted {
     fn new(says: check::Outcome) -> Self {
         Self {
-            send: Recording(Mutex::new(vec![]), Mutex::new(None), Mutex::new(vec![])),
+            send: Recording::default(),
             says: Mutex::new((Default::default(), says)),
             asked: Mutex::new(vec![]),
             folders: Mutex::new(vec![]),
@@ -1562,8 +1568,8 @@ impl Scripted {
     }
 }
 impl Sender for Scripted {
-    fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
-        self.send.send(chat, sub, text)?;
+    fn send(&self, chat: &str, sub: &str, text: &str, repeats: bool) -> Result<(), ApiError> {
+        self.send.send(chat, sub, text, repeats)?;
         let mut left = self.refusals.lock().unwrap();
         if *left > 0 {
             *left -= 1;
@@ -1582,8 +1588,8 @@ impl Sender for Scripted {
     }
 }
 impl Sender for Arc<Scripted> {
-    fn send(&self, chat: &str, sub: &str, text: &str) -> Result<(), ApiError> {
-        (**self).send(chat, sub, text)
+    fn send(&self, chat: &str, sub: &str, text: &str, repeats: bool) -> Result<(), ApiError> {
+        (**self).send(chat, sub, text, repeats)
     }
     fn run_script(&self, command: &str, folder: Option<&str>) -> Verdict {
         (**self).run_script(command, folder)
@@ -2233,7 +2239,7 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
     ];
     for (models, able, (on, effort)) in rows {
         let (mut svc, _sink) = svc(&db);
-        svc.source_pick = Some(Arc::new(|| {
+        svc.source_pick = Some(Arc::new(|_| {
             Some(("from-settings".to_owned(), Some("high".to_owned())))
         }));
         svc.can_run = Some(Arc::new(move |_, m| able.contains(&m)));
@@ -2264,6 +2270,7 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
     // Whose work the new chat is, for Claude's limits, when the model is picked and afterwards: a
     // schedule that fires once belongs to its maker, one that repeats to nobody.
     let person = Who::TheirWork { week_pct: None };
+    let itself = Who::Itself { week_pct: None };
     let theirs = chat(&db);
     db.write(|tx| helm_chats::starter::mark_person(tx, &theirs))
         .unwrap();
@@ -2271,9 +2278,9 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
     for (timing, maker, want) in [
         (once.clone(), None, person),
         (once.clone(), Some(&theirs), person),
-        (once, Some(&c), Who::Itself),
-        (interval(3600), None, Who::Itself),
-        (interval(3600), Some(&theirs), Who::Itself),
+        (once, Some(&c), itself),
+        (interval(3600), None, itself),
+        (interval(3600), Some(&theirs), itself),
     ] {
         let (mut svc, _sink) = svc(&db);
         let asked = Arc::new(Mutex::new(None));
@@ -2299,7 +2306,7 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
         let (after, muted) = db
             .snapshot(|tx| {
                 Ok::<_, rusqlite::Error>((
-                    helm_chats::starter::who(tx, &new, None)?,
+                    helm_chats::starter::who(tx, &new, None, T0)?,
                     helm_chats::mute::is_muted(tx, &new)?,
                 ))
             })
@@ -2310,6 +2317,8 @@ fn a_new_chat_run_opens_on_the_first_of_its_models_that_can_run() {
             (Some(want), want),
             "{timing:?} made by {maker:?}"
         );
+        let repeats = !matches!(timing, Timing::Once { .. });
+        assert_eq!(*send.send.3.lock().unwrap(), [repeats], "{timing:?}");
         // One that fired once is finished already.
         let _ = db.write(|tx| store::cancel(tx, &id, get_rev(tx, &id)));
     }
@@ -2468,19 +2477,24 @@ fn a_program_decides_whether_its_schedule_starts_a_chat() {
                 "{why}: it runs in the chat's or the project's folder"
             );
 
-            // Broken again a minute later: no second note, and no second new chat within the hour.
+            // Broken again after the hour: the user is not told a second time.
             if matches!(row.says, Verdict::Broken(_)) {
-                assert_eq!(run_programs(&svc, &send, T0 + 2 * MIN), 1, "{why}");
-                assert_eq!(notes(&db).len(), row.notes, "{why}: said once");
-                let again = send.sent() - sent.len();
-                let wanted = row.told.is_some() && dest == Destination::Chat;
-                assert_eq!(again, usize::from(wanted), "{why}");
+                let later = |h: i64| T0 + h * HR + 2 * MIN;
+                let told = |n: usize, why: &str| {
+                    assert_eq!(notes(&db).len(), row.notes * n, "{why}");
+                    assert_eq!(send.sent(), sent.len() * n, "{why}");
+                };
+                for h in [1, 2] {
+                    assert_eq!(run_programs(&svc, &send, later(h)), 1, "{why}");
+                    assert_eq!(runs(&db, &id)[0].status, RunStatus::Failed, "{why}");
+                    told(1, &why);
+                }
                 // It works once, breaks again: the user hears of it again.
                 *send.found.lock().unwrap() = Verdict::Nothing;
-                run_programs(&svc, &send, T0 + 3 * MIN);
+                run_programs(&svc, &send, later(3));
                 *send.found.lock().unwrap() = row.says.clone();
-                run_programs(&svc, &send, T0 + 4 * MIN);
-                assert_eq!(notes(&db).len(), row.notes * 2, "{why}");
+                run_programs(&svc, &send, later(4));
+                told(2, &why);
             }
         }
     }
@@ -2496,6 +2510,77 @@ fn run_programs(svc: &SchedulesService, send: &Scripted, now: i64) -> usize {
         script::run(svc, send, c, now);
     }
     claims.len()
+}
+
+/// A schedule that opens a new chat each time opens none while its last one still waits for its first
+/// turn, and one with a program keeps to a chat an hour however often the program runs. The due run
+/// waits, so the program is not run and nothing it would report is lost.
+#[test]
+fn a_new_chat_run_waits_for_the_chat_before_it() {
+    let day = 24 * HR;
+    // (kind, how often, first run, then: a run at this time opens a chat once the last has started)
+    for (kind, every, first, too_soon, next) in [
+        (ScheduleKind::Prompt, 3600, T0 + HR, None, T0 + 2 * HR),
+        (
+            ScheduleKind::Script,
+            300,
+            T0 + 5 * MIN,
+            Some(T0 + 64 * MIN),
+            T0 + 65 * MIN,
+        ),
+    ] {
+        let (dir, db) = temp();
+        let project = real_project(&dir, &db);
+        let mut n = kinds("", kind, Destination::NewChat, Some(&project));
+        n.definition.timing = interval(every);
+        n.definition.script = (kind == ScheduleKind::Script).then(|| "node look.js".into());
+        let id = program_schedule(&db, n);
+        let (svc, _sink) = svc(&db);
+        let send = Scripted::new(check::Outcome::NotMet);
+        *send.found.lock().unwrap() = Verdict::Start("one new".into());
+        // How many chats it has opened once it was due at `now`; the newest is left in `state`.
+        let due = |now: i64, state: &str| {
+            let before = send.sent();
+            scheduler::tick(&svc, &send, now);
+            run_programs(&svc, &send, now);
+            if send.sent() > before {
+                let (chat, sub, _) = send.send.0.lock().unwrap().last().unwrap().clone();
+                db.write(|tx| {
+                    tx.execute(
+                        "INSERT INTO submissions(id, chat_id, text, mode, state, created_at)
+                         VALUES (?1, ?2, 'x', 'prompt', ?3, 1)",
+                        [&sub, &chat, state],
+                    )
+                })
+                .unwrap();
+            }
+            send.sent()
+        };
+        let asked = || send.asked.lock().unwrap().len();
+        assert_eq!(due(first, "complete"), 1, "{kind:?}");
+        if let Some(soon) = too_soon {
+            let ran = asked();
+            assert_eq!(due(soon, "complete"), 1, "{kind:?}: one an hour");
+            assert_eq!(asked(), ran, "and the program was not run for nothing");
+        }
+        assert_eq!(due(next, "saved"), 2, "{kind:?}");
+        let ran = asked();
+        assert_eq!(due(next + day, "saved"), 2, "{kind:?}: the last one waits");
+        assert_eq!(asked(), ran);
+        assert!(
+            get(&db, &id).next_run_at.unwrap() <= next + day,
+            "still due"
+        );
+        assert!(
+            !scheduler::due_soon(&svc, next + day),
+            "and no PC is kept awake for it"
+        );
+        // Put away without ever starting, it holds nothing up; nor does one that has started.
+        sql(&db, "UPDATE chats SET archived = 1", &[]);
+        assert_eq!(due(next + day, "saved"), 3, "{kind:?}");
+        sql(&db, "UPDATE submissions SET state = 'complete'", &[]);
+        assert_eq!(due(next + 2 * day, "saved"), 4, "{kind:?}");
+    }
 }
 
 /// The life of a program's run: it waits for approval, for its chat and for its own last run; a

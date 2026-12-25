@@ -326,11 +326,10 @@ impl Actor {
         model: Option<&str>,
         sid: Option<&str>,
     ) -> Option<helm_core::plan_limits::Wait> {
-        let origin = sid.and_then(|s| self.submission(s)).map(|s| s.origin);
         self.sh
             .db
             .snapshot(|tx| {
-                let who = crate::starter::who(tx, &self.chat_id, origin)?;
+                let who = crate::starter::who(tx, &self.chat_id, sid, now())?;
                 Ok::<_, rusqlite::Error>(helm_core::plan_limits::read_in(tx, now())?.may_start(
                     who,
                     model,
@@ -403,11 +402,8 @@ impl Actor {
 
     /// The plain sentence a full plan window answers an interactive start with, in the
     /// transcript and (through the relay's own reply line) back to the speaker or Telegram.
-    pub(super) fn claude_full_notice(&self) -> String {
-        crate::queue::claude_full_line(
-            helm_core::plan_limits::claude_shut(&self.sh.db, now()),
-            now(),
-        )
+    pub(super) fn claude_full_notice(&self, wait: Option<helm_core::plan_limits::Wait>) -> String {
+        crate::queue::claude_full_line(wait, now())
     }
 
     /// Note that this chat's turn is held at its start (keeping its place if it already was) or
@@ -456,7 +452,7 @@ impl Actor {
                      the queue on the PC, then send it again."
                         .to_owned()
                 } else {
-                    self.claude_full_notice()
+                    self.claude_full_notice(wait)
                 };
                 self.refuse_local(&[sid.to_owned()], &line);
                 return true;

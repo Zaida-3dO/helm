@@ -2109,7 +2109,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     // The chat that makes a chat is the only one besides the user that may mute or unmute it.
     db.write(|tx| {
         crate::mute::set_created_by(tx, &id, &ctx.caller_chat_id)?;
-        crate::starter::inherit(tx, &ctx.caller_chat_id, &id)?;
+        crate::starter::made_by(tx, &ctx.caller_chat_id, &id, helm_core::now_ms())?;
         // The new chat belongs to the caller's profile, not to whichever the sidebar shows.
         tx.execute(
             "UPDATE chats SET profile_id =
@@ -4863,7 +4863,7 @@ mod tests {
             (json!(400_000), json!(400_000), json!(400_000)),
             (json!(1), json!(50_000), json!(50_000)),
             (json!(0), json!(0), nil.clone()),
-            (nil.clone(), nil.clone(), json!(250_000)),
+            (nil.clone(), nil.clone(), json!(300_000)),
         ] {
             let args = json!({"chatId": a, "rolloverTokens": asked});
             let res = call(&h, &t, &b, "app_update_chat", args).await;

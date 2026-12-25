@@ -68,6 +68,20 @@ async fn the_naming_keeps_trying_until_a_real_title_lands() {
             title_of(h, &chat).1 == *want_state && attempts_of(h, &chat) == (n + 1) as i64
         })
         .await;
+        // A note Helm writes into the chat names nothing.
+        h.db.write(|tx| {
+            let id = format!("note-{n}");
+            tx.execute(
+                "INSERT INTO submissions(id, chat_id, text, mode, state, created_at)
+                 VALUES (?1, ?2, 'Helm restarted, so carry on', 'prompt', 'complete', ?3)",
+                rusqlite::params![id, chat, helm_core::now_ms()],
+            )?;
+            tx.execute(
+                "INSERT INTO submission_meta(submission_id, origin) VALUES (?1, 'app')",
+                [&id],
+            )
+        })
+        .unwrap();
     }
     let (title, state) = title_of(&h, &chat);
     assert_eq!(state, "generated/");
@@ -476,6 +490,11 @@ async fn a_manual_rename_wins_and_a_failure_keeps_the_fallback() {
     // included, and none of their messages.
     h.db.write(|tx| {
         tx.execute(
+            "INSERT INTO messages(chat_id, source_key, role, text, timestamp, details)
+             VALUES (?1, 'u0', 'user', 'Helm restarted, so carry on', 1, '{\"origin\":\"app\"}')",
+            [&other],
+        )?;
+        tx.execute(
             "UPDATE chats SET title = 'Helm 2.0 · crew X: fix', archived = 1 WHERE id = ?1",
             [&chat],
         )
@@ -497,6 +516,7 @@ async fn a_manual_rename_wins_and_a_failure_keeps_the_fallback() {
     let jobs = h.spawner.title_jobs.lock().unwrap().clone();
     let job = jobs.last().unwrap();
     assert_eq!(job["suggest"], 3);
+    assert_eq!(job["firstRequest"], "second chat", "not Helm's own note");
     assert_eq!(job["currentTitle"], "second chat");
     assert_eq!(job["siblingTitles"], json!(["Helm 2.0 · crew X: fix"]));
     assert_eq!(job["profileTitles"], json!([]));

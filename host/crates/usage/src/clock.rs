@@ -61,7 +61,7 @@ impl LimitClock for Clock {
                 if provider.is_some() {
                     return Ok(now); // moved to a local model since: nothing to wait for
                 }
-                let who = helm_chats::starter::who(tx, chat_id, None)?;
+                let who = helm_chats::starter::who(tx, chat_id, None, now)?;
                 let wait = plan_limits::read_in(tx, now)?.may_start(who, model.as_deref(), now);
                 Ok::<_, rusqlite::Error>(wait.map_or(now, |w| w.until))
             })

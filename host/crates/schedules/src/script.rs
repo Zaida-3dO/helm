@@ -6,10 +6,10 @@
 //! |---|---|
 //! | 0 | nothing: the run is recorded and no chat is started |
 //! | 10 | the schedule's message is sent, with the end of what the program printed |
-//! | anything else, or it cannot start, or it is past [`TIMEOUT`] | the program is broken: the message is sent all the same, with a line on what broke, so the job still happens |
+//! | anything else, or it cannot start, or it is past [`TIMEOUT`] | the program is broken: the message is sent once, with a line on what broke, and the runs after it send nothing until the program has worked again |
 //!
 //! A schedule with no message never starts a chat: exit code 10 is a run that worked, and a broken
-//! program is told to the user in one note, not one per run.
+//! program is told to the user in one note.
 //!
 //! Each run has a thread of its own, so a slow program holds up neither the tick nor another
 //! schedule. The receipt says `checking` until the program has ended, and a schedule with a run
@@ -185,19 +185,14 @@ fn send(
 ) {
     let broken = printed.err();
     let fail = |why: &str| record(svc, claim, RunStatus::Failed, Some(why), None);
-    // A program can be due far more often than a chat may be started, which is fine while it finds
-    // nothing. One that is broken would start a chat every time, so it keeps to the pace of a
-    // schedule that starts a chat on every run.
-    if let Some(why) = broken.filter(|_| claim.chat_id.is_empty()) {
-        let since = now - store::MIN_NEW_CHAT_SECONDS as i64 * 1000;
-        let recent = svc
+    // A program that stays broken is said once, not at every run.
+    if let Some(why) = broken {
+        let told = svc
             .db
-            .snapshot(|tx| store::started_chat_since(tx, &claim.schedule_id, since))
+            .snapshot(|tx| store::told_broken(tx, &claim.schedule_id))
             .unwrap_or(false);
-        if recent {
-            return fail(&format!(
-                "{why} A chat was already started within the last hour."
-            ));
+        if told {
+            return fail(why);
         }
     }
     let text = scheduler::framed(claim, &message_with(&claim.message, printed));

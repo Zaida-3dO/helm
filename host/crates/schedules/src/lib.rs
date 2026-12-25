@@ -70,8 +70,9 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
     // The local models are installed on the runtime after this runs, so the pick looks them up
     // each time it is asked.
     let source_pick: Option<SourcePick> = runtime.clone().map(|rt| {
-        Arc::new(move || {
-            helm_chats::local::new_chat_pick(&rt, helm_chats::types::ChatSource::Schedules, None)
+        Arc::new(move |who: Who| {
+            let source = helm_chats::types::ChatSource::Schedules;
+            helm_chats::local::new_chat_pick(&rt, source, who, None)
         }) as SourcePick
     });
     let can_run: Option<CanRun> = runtime.clone().map(|rt| {

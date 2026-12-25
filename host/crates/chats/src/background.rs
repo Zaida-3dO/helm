@@ -3,8 +3,8 @@
 //! - Claude's small model, through the person's own sign-in. That is the helper's own default, so
 //!   the job names no model.
 //! - A local model when Claude's limit is reached: one that is loaded and idle, or, for a title
-//!   (nobody waits for it), one Helm can load beside what is on the graphics card. A title also
-//!   goes to it when Claude could not make one.
+//!   (nobody waits for it), one Helm can load beside what is on the graphics card. A title and
+//!   offered names also go to it when Claude could not make them.
 //! - A chat on a local model server keeps its words on this PC as far as it can: its draft never
 //!   goes to Claude, and its title gives Claude the one message it is made from and nothing else.
 //! - With neither, the job is not run ([`Miss::NoModel`]).
@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Small {
     Title,
+    /// Names offered to a person who asked for them and is waiting.
+    Names,
     Draft,
 }
 

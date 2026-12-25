@@ -100,6 +100,8 @@ impl Actor {
                     pct: wait.and_then(|w| w.pct),
                     until: wait.map(|w| w.until),
                     why: wait.map(|w| w.why.as_str().to_owned()),
+                    share: wait.and_then(|w| w.share),
+                    next_share: wait.and_then(|w| w.next_share()),
                 });
             }
         }

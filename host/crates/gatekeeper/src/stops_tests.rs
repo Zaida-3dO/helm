@@ -527,6 +527,17 @@ fn what_the_judge_does_with_each_answer() {
     assert_eq!(k.verdict, "decided", "usage is at 40%: carry on");
     assert!(t.sent().last().unwrap().contains("40%"));
     t.end_chain();
+    // Claude refuses the chat's own model only: the plan is used up for this chat.
+    t.sql("UPDATE chats SET model = 'opus' WHERE id = ?1", &[&t.chat]);
+    let refused = json!([{"window": "week", "model": "opus", "until": helm_core::now_ms() + 3_600_000, "at": 1}]);
+    t.sql(
+        "UPDATE plan_usage SET body = json_set(body, '$.refusals', json(?1))",
+        &[&refused.to_string()],
+    );
+    let opus = json!({"class": "limit", "reason": "its model is used up"});
+    let own = t.run("own", Some(Ok(opus)));
+    assert_eq!(own.stop_class.as_deref(), Some("limit"));
+    t.sql("DELETE FROM chat_flags", &[]);
     t.week_used(Some(91.0));
     let l = t.run("l", Some(Ok(limit.clone())));
     assert_eq!(l.stop_class.as_deref(), Some("limit"));

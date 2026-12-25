@@ -792,15 +792,17 @@ fn this_chat(db: &Database, chat_id: &str, now: i64) -> Value {
             })
             .optional()?
             .flatten();
-        let who = helm_chats::starter::who(tx, chat_id, None)?;
+        let who = helm_chats::starter::who(tx, chat_id, None, now)?;
         let plan = read_in(tx, now)?;
         let allowed = match who {
-            Who::TheirWork { week_pct: Some(p) } => p,
-            _ => plan.week_pct,
+            Who::TheirWork { week_pct } | Who::Itself { week_pct } => {
+                week_pct.unwrap_or(plan.week_pct)
+            }
+            Who::Person => 100,
         };
         let wait = plan.may_start(who, model.as_deref(), now);
         Ok::<_, rusqlite::Error>(json!({
-            "workOf": if who == Who::Itself { "nobody: it keeps pace with the clock" } else { "a person" },
+            "workOf": if matches!(who, Who::Itself { .. }) { "nobody: it keeps pace with the clock" } else { "a person" },
             "mayUseWeekPct": allowed,
             "waitsFor": wait.map(|w| w.why.as_str()),
             "waitsUntilMs": wait.map(|w| w.until),
@@ -1434,7 +1436,7 @@ mod tests {
             .unwrap();
         let told = |allow: Option<u64>| {
             db.write(|tx| match allow {
-                Some(pct) => helm_chats::starter::allow_week(tx, &id, pct).map(|_| ()),
+                Some(pct) => helm_chats::starter::allow_week(tx, &id, Some(pct), now).map(|_| ()),
                 None => helm_chats::starter::mark_person(tx, &id),
             })
             .unwrap();

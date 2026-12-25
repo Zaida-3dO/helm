@@ -10,6 +10,7 @@ use helm_chats::local::{LocalModels, LocalTurn};
 use helm_chats::types::{ChatSource, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::{Database, MigrationRegistry};
+use helm_core::plan_limits::Who;
 use helm_ipc::{EventSink, RecordingSink};
 use helm_platform::keychain::MemoryKeychain;
 use serde_json::{json, Value};
@@ -1608,7 +1609,7 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(r.svc().source_pick(ChatSource::Telegram), None);
+    assert_eq!(r.svc().source_pick(ChatSource::Telegram, Who::Person), None);
     assert!(!r.svc().can_run("local/ollama/qwen3:8b"));
     assert_eq!(
         (o.total(), s.total()),
@@ -3011,7 +3012,7 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     assert_eq!(r.svc().catalogue(true).len(), 2);
     r.svc().save(&servers(&dead, &o.base)).unwrap();
     assert_eq!(
-        r.svc().source_pick(ChatSource::Telegram),
+        r.svc().source_pick(ChatSource::Telegram, Who::Person),
         None,
         "no list: the usual default"
     );
@@ -3037,7 +3038,10 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
         .unwrap();
     assert_eq!(r.svc().source_list(ChatSource::Telegram).len(), 3);
     let (asked, ps) = (o.total(), o.calls("GET", "/api/ps").len());
-    let picked = |svc: &LocalService| svc.source_pick(ChatSource::Telegram).map(|(m, _)| m);
+    let picked = |svc: &LocalService| {
+        svc.source_pick(ChatSource::Telegram, Who::Person)
+            .map(|(m, _)| m)
+    };
 
     // The third entry is loaded (as Helm's variant of it): it wins over the second.
     ollama.lock().unwrap().loaded = vec!["qwen3:8b-helm-64k".into()];

@@ -38,6 +38,8 @@ describe("planUsageFromRateLimit", () => {
     }
     const overage = planUsageFromRateLimit({ rate_limit_info: { status: "rejected", overageStatus: "allowed", rateLimitType: "overage", unifiedWindows } }, 1);
     assert.deepEqual(overage?.windows.map((w) => w.answered), [true, true]);
+    const spent = planUsageFromRateLimit({ rate_limit_info: { status: "rejected", overageStatus: "rejected", rateLimitType: "overage", unifiedWindows } }, 1);
+    assert.deepEqual(spent?.windows.map((w) => w.answered), [null, false], "extra usage is spent: the full window is shut");
   });
 
   test("the status says whether Claude took the request; a word it does not know says nothing", () => {

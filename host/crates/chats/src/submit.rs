@@ -1056,13 +1056,27 @@ pub fn host_send_with_attachments(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, false)
+    host_send_inner(rt, s, images, files, None)
 }
 
 /// [`host_send`] for a note that itself says AFK is on: it is marked, so the AFK turn text is not
 /// added to it a second time.
 pub fn host_send_afk_note(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], true)
+    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote))
+}
+
+/// [`host_send`] for a message that comes again and again by itself (a repeating schedule's): the
+/// turn it opens counts as work that started by itself, whatever chat it lands in
+/// ([`crate::starter`]).
+pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
+    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats))
+}
+
+/// What a host send is marked as, beside its origin.
+#[derive(Clone, Copy)]
+enum Mark {
+    AfkNote,
+    Repeats,
 }
 
 /// An exchange that already happened elsewhere, written into a chat as a plain transcript: the
@@ -1187,7 +1201,7 @@ fn host_send_inner(
     s: HostSend<'_>,
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
-    afk_note: bool,
+    mark: Option<Mark>,
 ) -> Result<HostSent, ApiError> {
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1291,9 +1305,13 @@ fn host_send_inner(
             },
         )?;
         crate::titles::write_fallback(tx, s.chat_id, s.text)?;
-        if afk_note {
+        if let Some(mark) = mark {
+            let column = match mark {
+                Mark::AfkNote => "afk_note",
+                Mark::Repeats => "repeats",
+            };
             tx.execute(
-                "UPDATE submission_meta SET afk_note = 1 WHERE submission_id = ?1",
+                &format!("UPDATE submission_meta SET {column} = 1 WHERE submission_id = ?1"),
                 [s.submission_id],
             )?;
         }

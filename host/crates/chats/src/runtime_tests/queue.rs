@@ -75,7 +75,7 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
         ..limits()
     });
     // A window that resets in four seconds: the wait is real but short.
-    let seed_at = seed_window(&h, 99.0, 4_000);
+    let seed_at = seed_refusal(&h, 4_000);
     let chat = h.create().await;
     let (sid, _) = h.send(&chat, "hold me", "default").await;
     h.until("the start waits with the allowance as its reason", |h| {
@@ -120,7 +120,7 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
         "the same send opens the turn once the window reopens"
     );
     // A window that will not reopen for an hour: an interactive send is answered, not held.
-    seed_window(&h, 99.0, 3_600_000);
+    seed_refusal(&h, 3_600_000);
     let remote = h.create().await;
     host_send(
         &h.rt,
@@ -155,7 +155,7 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
 async fn start_anyway_opens_one_held_send_and_the_next_start_waits_again() {
     let mut h = harness();
     // A window that will not reopen for an hour: nothing releases on its own in this test.
-    let now = seed_window(&h, 99.0, 3_600_000);
+    let now = seed_refusal(&h, 3_600_000);
     let chat = h.create().await;
     // A chat that waits on nothing cannot be forced through it.
     let idle = h.create().await;
@@ -334,7 +334,7 @@ async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit(
     h.until("the first turn is over", |h| h.status(&chat) == "idle")
         .await;
     // A window that stays used up for the whole test, however loaded the machine is.
-    seed_window(&h, 99.0, 3_600_000);
+    seed_refusal(&h, 3_600_000);
     let (sid, _) = h
         .send(&chat, "while the allowance is used up", "default")
         .await;

@@ -383,7 +383,7 @@ mod tests {
             let of = |id: &str| size(tx, id, None).unwrap().unwrap();
             assert_eq!(of("a").at, Some(500_000), "its model's");
             assert_eq!(of("a").min, 60_000, "above what its first request held");
-            assert_eq!(of("b").at, Some(250_000), "no entry: the setting");
+            assert_eq!(of("b").at, Some(300_000), "no entry: the setting");
             assert!(size(tx, "nobody", None)?.is_none());
 
             // A first roll over carries the size and says nothing.

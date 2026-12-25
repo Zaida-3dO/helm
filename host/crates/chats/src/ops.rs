@@ -40,6 +40,7 @@ use crate::runtime::ChatRuntime;
 use crate::types::*;
 use crate::{catalogue, send_behavior, store, submit};
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
 use rusqlite::OptionalExtension;
@@ -216,7 +217,7 @@ fn queue_action(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: QueueActionArgs = parse_args(args)?;
     let rt = runtime(ctx)?;
     if a.action == "more_week" {
-        return to_value(&crate::queue::more_week(&rt, &a.chat_id, a.week_pct)?);
+        return to_value(&crate::queue::more_week(&rt, &a.chat_id, a.week_pct)?.0);
     }
     to_value(&crate::queue::action(
         &rt,
@@ -679,7 +680,7 @@ fn source_pick(
 ) -> Option<(String, Option<String>)> {
     ctx.services
         .get::<ChatRuntime>()
-        .and_then(|rt| crate::local::new_chat_pick(&rt, source, owner))
+        .and_then(|rt| crate::local::new_chat_pick(&rt, source, Who::Person, owner))
 }
 
 /// Why `chat_create` made nothing.

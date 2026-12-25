@@ -804,6 +804,21 @@ fn seed_window(h: &H, pct: f64, reset_in: i64) -> i64 {
     now
 }
 
+/// Claude has refused: nothing goes until the 5-hour window begins again in `reset_in`. The figure
+/// reads 99%, as it does then.
+fn seed_refusal(h: &H, reset_in: i64) -> i64 {
+    let now = helm_core::now_ms();
+    let until = now + reset_in;
+    seed_plan(
+        h,
+        json!({
+            "fiveHour": { "pct": 99.0, "at": now, "resetsAt": until },
+            "refusals": [{ "window": "fiveHour", "until": until, "at": now }],
+        }),
+    );
+    now
+}
+
 /// One source's answer to `source_pick`: the source, then the model and effort it picks.
 type SourcePick = (crate::types::ChatSource, (String, Option<String>));
 
@@ -908,7 +923,11 @@ impl crate::local::LocalModels for FakeLocal {
         *self.queue.lock().unwrap()
     }
 
-    fn source_pick(&self, source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
+    fn source_pick(
+        &self,
+        source: crate::types::ChatSource,
+        _who: helm_core::plan_limits::Who,
+    ) -> Option<(String, Option<String>)> {
         self.picks
             .lock()
             .unwrap()

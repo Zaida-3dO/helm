@@ -6,15 +6,15 @@
 //!
 //! 1. **Has Claude itself said no?** A refusal shuts its window for everybody until that window
 //!    resets. Nothing is sent meanwhile, because it could only be refused again.
-//! 2. **Is the window full?** The same, read from the usage figures ([`FULL_PCT`]).
-//! 3. **Whose turn is it?** ([`Who`])
-//!    - *A message a person wrote* goes for as long as Claude answers at all.
+//! 2. **Whose turn is it?** ([`Who`])
+//!    - *A message a person wrote* goes for as long as Claude answers at all: no figure holds it.
 //!    - *Work a person started* may fill every five-hour window and stops at a share of the week
 //!      (`claudeWeekPct`, 90 unless changed), so a little is left at the end. The person can allow
 //!      one piece of work more.
 //!    - *Work that starts by itself* keeps pace with the clock: it goes only while the share of a
 //!      window that is used is below the share of the window that has gone by, so nobody finds the
 //!      allowance spent by something they did not ask for. The first tenth of a window is free.
+//! 3. **Is the window full?** From [`FULL_PCT`] what is left is for a person's own messages.
 //!
 //! Every "wait" carries the time it ends. Where nothing is known about a window, it holds nothing.
 //!
@@ -31,6 +31,8 @@ use serde::{Deserialize, Serialize};
 pub const FULL_PCT: f64 = 98.0;
 /// The share of the week that work a person started may use, unless they change it.
 pub const DEFAULT_WEEK_PCT: u64 = 90;
+/// The share a person's yes gives a piece of work first; the next yes gives it all of the week.
+pub const MORE_WEEK_PCT: u64 = 95;
 /// How much of a window work that starts by itself may use before the clock matters.
 const FREE_PCT: f64 = 10.0;
 /// How long a window whose reset time nobody knows stays shut after a refusal.
@@ -94,15 +96,15 @@ pub enum Who {
     /// The next turn of work a person started, with the share of the week they allowed this
     /// piece of work when it is not the usual one.
     TheirWork { week_pct: Option<u64> },
-    /// Work that started by itself.
-    Itself,
+    /// Work that started by itself, with the share of the week a person allowed it, if they did.
+    Itself { week_pct: Option<u64> },
 }
 
 /// Why a turn waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Why {
-    /// Claude refused a turn in this window, or its figure reads full.
+    /// Claude refused a turn in this window, or its figure reads full for this work.
     Full,
     /// The work has used its share of the week.
     WeekShare,
@@ -126,7 +128,26 @@ pub struct Wait {
     pub why: Why,
     pub window: Window,
     pub pct: Option<f64>,
+    /// For [`Why::WeekShare`]: the share of the week the work has used.
+    pub share: Option<u64>,
     pub until: i64,
+}
+
+impl Wait {
+    /// The share a person's next yes gives work that waits at its share of the week.
+    pub fn next_share(&self) -> Option<u64> {
+        Some(next_share(self.share?, self.pct))
+    }
+}
+
+/// The share to offer work that may use `share` percent of a week that reads `used`: one that lets
+/// it go on.
+pub fn next_share(share: u64, used: Option<f64>) -> u64 {
+    if share < MORE_WEEK_PCT && used.is_none_or(|u| u < MORE_WEEK_PCT as f64) {
+        MORE_WEEK_PCT
+    } else {
+        100
+    }
 }
 
 /// One window's figure while it counts.
@@ -219,32 +240,37 @@ impl Plan {
                 why: Why::Full,
                 window: r.window,
                 pct: self.figure(r.window).map(|f| f.pct),
+                share: None,
                 until: r.until,
             });
+        // A person's own message is held by a refusal only: a figure is a reading, and what is
+        // left of the allowance is theirs to use.
+        let share = match who {
+            Who::Person => None,
+            Who::TheirWork { week_pct } | Who::Itself { week_pct } => {
+                Some(week_pct.unwrap_or(self.week_pct))
+            }
+        };
         let by_figure = [Window::FiveHour, Window::Week]
             .into_iter()
             .filter_map(|window| {
-                let f = self.figure(window)?;
+                let (f, share) = (self.figure(window)?, share?);
                 let wait = |why, until| {
                     Some(Wait {
                         why,
                         window,
                         pct: Some(f.pct),
+                        share: (why == Why::WeekShare).then_some(share),
                         until,
                     })
                 };
                 if f.pct >= FULL_PCT {
                     return wait(Why::Full, f.resets_at);
                 }
-                let share = match who {
-                    Who::Person => return None,
-                    Who::TheirWork { week_pct } => week_pct.unwrap_or(self.week_pct),
-                    Who::Itself => self.week_pct,
-                };
                 if window == Window::Week && f.pct >= share as f64 {
                     return wait(Why::WeekShare, f.resets_at);
                 }
-                if who == Who::Itself && f.pct >= FREE_PCT {
+                if matches!(who, Who::Itself { .. }) && f.pct >= FREE_PCT {
                     // The moment the time gone by catches up with what is used.
                     let started = f.resets_at - window.length_ms();
                     let level = started + (window.length_ms() as f64 * f.pct / 100.0) as i64;
@@ -257,10 +283,13 @@ impl Plan {
         refused.chain(by_figure).max_by_key(|w| w.until)
     }
 
-    /// Whether Claude answers nobody right now, and until when: what the small jobs around chats
-    /// ask before they call it.
+    /// Whether the allowance is used up for everything but a person's own message, and until
+    /// when: what the small jobs around chats ask before they call Claude.
     pub fn shut(&self, now: i64) -> Option<Wait> {
-        self.may_start(Who::Person, None, now)
+        let all = Who::TheirWork {
+            week_pct: Some(100),
+        };
+        self.may_start(all, None, now)
     }
 }
 
@@ -305,7 +334,7 @@ mod tests {
         let person = Who::Person;
         let work = Who::TheirWork { week_pct: None };
         let more = Who::TheirWork { week_pct: Some(95) };
-        let itself = Who::Itself;
+        let itself = Who::Itself { week_pct: None };
         // (five-hour percent and time to its reset, week percent and time to its reset, who, answer)
         type F = Option<(f64, i64)>;
         type Want = Option<(Why, Window, i64)>;
@@ -324,13 +353,14 @@ mod tests {
             ),
             // The first tenth of a fresh window is free.
             (Some((9.0, 5 * hour - MIN)), None, itself, None),
-            // Full is full for everyone.
+            // The last of a window is for a person's own messages: only a refusal holds those.
             (
                 Some((98.0, hour)),
                 None,
-                person,
+                work,
                 Some((Why::Full, Window::FiveHour, hour)),
             ),
+            (Some((100.0, hour)), Some((99.0, day)), person, None),
             // The week: a person's own message uses what their work leaves; a yes moves the line.
             (None, Some((91.0, day)), person, None),
             (
@@ -378,6 +408,18 @@ mod tests {
                 .may_start(who, None, NOW)
                 .map(|w| (w.why, w.window, w.until - NOW));
             assert_eq!(got, want, "{five:?} {week:?} {who:?}");
+        }
+    }
+
+    #[test]
+    fn a_yes_offers_a_share_that_lets_the_work_go_on() {
+        for (share, used, offer) in [
+            (90, Some(91.0), 95),
+            (90, Some(96.0), 100),
+            (95, Some(95.0), 100),
+            (90, None, 95),
+        ] {
+            assert_eq!(next_share(share, used), offer, "{share} {used:?}");
         }
     }
 
@@ -432,7 +474,9 @@ mod tests {
         assert_eq!(plan.week_pct, DEFAULT_WEEK_PCT);
         db.write(|tx| crate::prefs::set(tx, crate::prefs::CLAUDE_WEEK_PCT, &json!(95)))
             .unwrap();
-        assert!(read(&db, NOW).may_start(Who::Itself, None, NOW).is_none());
+        assert!(read(&db, NOW)
+            .may_start(Who::Itself { week_pct: None }, None, NOW)
+            .is_none());
         // No meter, no row, or a row that does not parse: nothing is known, nothing is held.
         for body in [None, Some(json!("junk"))] {
             let (_d, db) = with_row(body);

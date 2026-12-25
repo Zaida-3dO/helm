@@ -90,6 +90,16 @@ pub enum ChatState {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         #[ts(optional)]
         why: Option<String>,
+        /// For a hold at the work's share of the week: that share, and the one a person's yes would
+        /// give it next.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional)]
+        #[ts(type = "number")]
+        share: Option<u64>,
+        #[serde(rename = "nextShare", skip_serializing_if = "Option::is_none", default)]
+        #[ts(optional, rename = "nextShare")]
+        #[ts(type = "number")]
+        next_share: Option<u64>,
     },
     /// The model is answering: `since` is the last output, Unix ms.
     Generating {
@@ -287,6 +297,14 @@ pub struct QueueEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub until: Option<i64>,
+    /// For a wait at the work's share of the week: that share, and the one a person's yes would
+    /// give it next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub share: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub next_share: Option<u64>,
     /// When the wait began, Unix ms.
     #[ts(type = "number")]
     pub since: i64,
@@ -365,7 +383,7 @@ pub struct QueueActionArgs {
     #[serde(default)]
     #[ts(optional)]
     pub before_chat_id: Option<String>,
-    /// For `more_week`: the percent of the Claude week the chat's whole piece of work may use
+    /// For `more_week`: the percent of this Claude week the chat's whole piece of work may use
     /// ([`crate::queue::MORE_WEEK_PCT`] when not given).
     #[serde(default)]
     #[ts(optional, type = "number")]

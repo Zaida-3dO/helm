@@ -23,7 +23,7 @@ use serde_json::{json, Map, Value};
 
 const EXPLICIT: &str = " Act only when the user explicitly asked; report what changed.";
 
-const SCRIPT: &str = "For kind script: a program and its arguments, run with no shell in the chat's or project's folder, 10 minutes at most. Exit code 0: nothing to do. 10: the message is sent with what it printed. Anything else: it is broken, and the message is sent saying so (with no message, the user gets one note). It is not saved here: the answer is the app_stage_settings call that asks the user to approve it, and the schedule waits until then.";
+const SCRIPT: &str = "For kind script: a program and its arguments, run with no shell in the chat's or project's folder, 10 minutes at most. Exit code 0: nothing to do. 10: the message is sent with what it printed. Anything else: it is broken, and the message is sent once saying so (with no message, the user gets one note). It is not saved here: the answer is the app_stage_settings call that asks the user to approve it, and the schedule waits until then.";
 
 fn models_schema(about: &str) -> Value {
     json!({

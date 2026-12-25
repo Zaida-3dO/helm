@@ -986,6 +986,7 @@ mod tests {
             why: Why::Full,
             window: Window::FiveHour,
             pct: Some(100.0),
+            share: None,
             until: at,
         });
         let refresh = "Failed to refresh OAuth token: another Claude Code process is refreshing it";
