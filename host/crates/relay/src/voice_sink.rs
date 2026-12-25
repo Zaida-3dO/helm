@@ -88,7 +88,7 @@ pub const WAITING_STATUS: &str = "Waiting for you to approve something on the PC
 /// What is said of that, once.
 pub const WAITING_ANSWER: &str = "I'm waiting for you to approve something on the PC.";
 pub const NOT_STARTED: &str =
-    "I haven't managed to start on that yet. It's saved, so you don't need to say it again.";
+    "I couldn't start on that yet. It's saved, so you don't need to say it again.";
 pub const NOTHING_TO_SAY: &str = "Done.";
 
 /// Where the working line and the answers go: the line in the app, a recorder in tests.

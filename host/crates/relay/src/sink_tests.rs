@@ -3509,7 +3509,7 @@ fn the_voice_mirror_gives_a_working_line_then_one_answer_and_keeps_an_unsent_one
     assert_eq!(
         r.sentences,
         [
-            "I haven't managed to start on that yet.",
+            "I couldn't start on that yet.",
             "It's saved, so you don't need to say it again."
         ]
     );
