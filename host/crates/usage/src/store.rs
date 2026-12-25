@@ -9,10 +9,6 @@ use rusqlite::{params, OptionalExtension, Transaction};
 /// A reading is stale after 15 minutes.
 pub const STALE_AFTER_MS: i64 = 15 * 60_000;
 
-/// A number the control read gave is not replaced by a chat's estimate for the same window while it
-/// is this young: the chat's line is a guess from its own traffic, the control read is the figure.
-pub const CONTROL_HOLD_MS: i64 = 15 * 60_000;
-
 /// Reset times of one window drift by milliseconds between reads; this is "the same window".
 const SAME_WINDOW_MS: i64 = 5 * 60_000;
 
@@ -94,16 +90,6 @@ pub fn merge_window(old: Option<&UsageWindow>, new: UsageWindow) -> UsageWindow 
     // make it look newer than it is: the number keeps the time it was read. A different reset time
     // is a new window, so it replaces.
     if new.pct.is_none() && o.pct.is_some() && same_window(o.resets_at, new.resets_at) {
-        return o.clone();
-    }
-    // A chat's estimate does not replace a control number that is still fresh. After that it may
-    // (the number then shows as an estimate), and a new window always does.
-    if new.source == UsageSource::RateLimitEvent
-        && o.source == UsageSource::Control
-        && o.pct.is_some()
-        && new.at - o.at < CONTROL_HOLD_MS
-        && same_window(o.resets_at, new.resets_at)
-    {
         return o.clone();
     }
     new
@@ -403,52 +389,28 @@ mod tests {
         assert_eq!(merge_window(Some(&old), fresh).pct, None);
     }
 
-    /// A chat's estimate does not replace a control number under 15 minutes old for the same
-    /// window, and does after; a new window and a control read always replace.
+    /// Every answer Claude gives a chat carries the plan's figures, so they replace the last read's.
     #[test]
-    fn a_chats_estimate_waits_out_a_fresh_control_number() {
-        let old = w(Some(10.0), Some(1_000_000), 100, UsageSource::Control);
-        let est = |pct, resets, at| w(Some(pct), Some(resets), at, UsageSource::RateLimitEvent);
-        let held = merge_window(Some(&old), est(30.0, 1_000_400, 100 + CONTROL_HOLD_MS - 1));
-        assert_eq!(
-            (held.pct, held.source, held.at),
-            (Some(10.0), UsageSource::Control, 100)
-        );
-        let after = merge_window(Some(&old), est(30.0, 1_000_400, 100 + CONTROL_HOLD_MS));
-        assert_eq!(
-            (after.pct, after.source),
-            (Some(30.0), UsageSource::RateLimitEvent)
-        );
-        let fresh_window = merge_window(Some(&old), est(2.0, 1_000_000 + 3_600_000, 200));
-        assert_eq!(fresh_window.pct, Some(2.0), "a new window replaces at once");
-        let control = w(Some(12.0), Some(1_000_000), 300, UsageSource::Control);
-        assert_eq!(merge_window(Some(&old), control).pct, Some(12.0));
-        // The same through the store: the pill and the summary both read these numbers.
+    fn a_chats_figures_replace_the_last_reads() {
         let mut s = StoredUsage::default();
-        apply_control(
-            &mut s,
-            None,
-            Some((Some(10.0), Some(1_000_000))),
-            None,
-            vec![],
-            100,
-        );
-        let line = || {
-            [Passive {
-                kind: "five_hour".into(),
-                pct: Some(30.0),
-                resets_at: Some(1_000_000),
-                answered: None,
-            }]
+        let (five, week) = ((Some(10.0), Some(1_000_000)), (Some(50.0), Some(9_000_000)));
+        apply_control(&mut s, None, Some(five), Some(week), vec![], 100);
+        let line = |kind: &str, pct, resets_at| Passive {
+            kind: kind.into(),
+            pct: Some(pct),
+            resets_at: Some(resets_at),
+            answered: None,
         };
-        assert!(
-            !apply_passive(&mut s, &line(), 200),
-            "nothing changed, so nothing is signalled"
+        let both = [
+            line("five_hour", 30.0, 1_000_400),
+            line("seven_day", 51.0, 9_000_000),
+        ];
+        assert!(apply_passive(&mut s, &both, 200));
+        let r = reading(&s, 300).unwrap();
+        assert_eq!(
+            (r.five_hour.unwrap().pct, r.weekly.unwrap().pct),
+            (Some(30.0), Some(51.0))
         );
-        assert_eq!(reading(&s, 300).unwrap().five_hour.unwrap().pct, Some(10.0));
-        let at = 100 + CONTROL_HOLD_MS;
-        assert!(apply_passive(&mut s, &line(), at));
-        assert_eq!(reading(&s, at).unwrap().five_hour.unwrap().pct, Some(30.0));
     }
 
     #[test]

@@ -17,12 +17,11 @@ function snap(over: Partial<NonNullable<UsageSnapshot['reading']>> = {}): UsageS
   };
 }
 
-test('two bars with the percentage, reset times and source in the tooltip', () => {
+test('two bars with the percentage, and reset times in the tooltip', () => {
   const b = bars(snap(), NOW) as [BarModel, BarModel];
   assert.deepEqual(b.map((x) => [x.id, x.text, x.pct, x.stale]), [['five_hour', '5%', 5, false], ['weekly', '56%', 56, false]]);
   assert.match(b[0].tooltip, /5-hour window: 5% used/);
   assert.match(b[0].tooltip, /in 1h 0m/);
-  assert.match(b[0].tooltip, /Claude Code usage report/);
   assert.match(b[0].tooltip, /Asked just now/);
   // Numbers older than the last ask show both ages: what is on show, and when Helm asked.
   const older = { ...snap(), reading: { ...snap().reading!, fiveHour: win(5, NOW + 3_600_000, NOW - 7 * 60_000) }, askedAt: NOW - 60_000 };
@@ -39,17 +38,12 @@ test('an old reading, and a window whose reset has passed, are greyed', () => {
   assert.equal(b[1].stale, false, 'the weekly window is still current');
 });
 
-test('a window with no number says it is unknown and never "just now"; a chat estimate is marked ≈', () => {
+test('a window with no number says it is unknown and never "just now"', () => {
   const unknown = bars(snap({ weekly: win(undefined, NOW + 5000) }), NOW)[1];
   assert.equal(unknown?.text, '—');
   assert.match(unknown?.tooltip ?? '', /usage unknown for this window/);
   assert.doesNotMatch(unknown?.tooltip ?? '', /just now|Read |Asked/);
   assert.equal(readLine(win(undefined, NOW + 5000), NOW), 'Usage unknown for this window');
-  // The same number reads as an estimate when only a chat's rate-limit message supplied it.
-  const est = bars(snap({ fiveHour: win(5, NOW + 3_600_000, NOW - 1000, 'rate_limit_event') }), NOW) as [BarModel, BarModel];
-  assert.deepEqual([est[0].text, est[0].estimate, est[1].text, est[1].estimate], ['≈5%', true, '56%', false]);
-  assert.match(est[0].tooltip, /estimate/);
-  assert.equal(windowText(win(undefined, 1, NOW, 'rate_limit_event')), '—', 'no number, nothing to estimate');
   // The host's reason rides under the bars when numbers are kept past a failed read.
   const kept = snap();
   kept.readiness = { state: 'ready', reason: "Claude Code didn't return usage figures this time; showing the last numbers from 7 min ago." };

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { UsageSnapshot } from '../../api/usage.ts';
 import { SignInAgain } from '../../transcript/SignInAgain.tsx';
-import { askedLine, ESTIMATE_TITLE, expired, isEstimate, readLine, resetLine, windowText } from '../../usage/model.ts';
+import { askedLine, expired, readLine, resetLine, windowText } from '../../usage/model.ts';
 import { useUsageStore } from '../../usage/UsageMeter.tsx';
 import { Button, PillTabs } from '../../ui/index.ts';
 import { FeedbackTab } from './FeedbackTab.tsx';
@@ -69,12 +69,12 @@ function PlanCards({ snap, now }: { snap: UsageSnapshot | null; now: number }) {
     );
   }
   const asked = askedLine(snap, now);
-  const card = (id: string, title: string, w: { pct?: number; resetsAt?: number; at: number; source: 'control' | 'rate_limit_event' }) => {
+  const card = (id: string, title: string, w: { pct?: number; resetsAt?: number; at: number }) => {
     const stale = r.stale || expired(w, now);
     return (
       <div className="usage-card" key={id} data-testid={`usage-card-${id}`} data-stale={stale ? 'true' : undefined}>
         <div className="usage-card-title">{title}</div>
-        <div className="usage-card-value" data-testid={`usage-card-${id}-pct`} title={isEstimate(w) ? ESTIMATE_TITLE : undefined}>
+        <div className="usage-card-value" data-testid={`usage-card-${id}-pct`}>
           {windowText(w)}
         </div>
         <div className="usage-card-meta">{resetLine(w, now)}</div>

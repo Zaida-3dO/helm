@@ -806,7 +806,7 @@ fn plan_block(snap: &UsageSnapshot, now: i64, fresh: Option<FreshOutcome>) -> Va
         |w: &UsageWindow| w.pct.is_some_and(|p| p >= 100.0) && w.resets_at.is_some_and(|t| t > now);
     let src = |s: UsageSource| match s {
         UsageSource::Control => "a control request to Claude Code",
-        UsageSource::RateLimitEvent => "a rate-limit line a chat saw",
+        UsageSource::RateLimitEvent => "a chat's last answer from Claude",
     };
     let win = |w: &UsageWindow| {
         json!({
@@ -1474,7 +1474,7 @@ mod tests {
             (Some(100.0), Some(0.0), Some(true)),
             "100 percent with the reset still ahead: at the limit now",
         );
-        assert_eq!(week["source"], "a rate-limit line a chat saw");
+        assert_eq!(week["source"], "a chat's last answer from Claude");
         assert_eq!(out["atLimit"], json!(true));
         assert_eq!(out["perModel"].as_array().unwrap().len(), MAX_PER_MODEL);
         assert_eq!(out["perModelCount"], 4);

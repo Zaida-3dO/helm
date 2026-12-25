@@ -32,7 +32,8 @@ use std::sync::{Arc, Mutex};
 
 /// The floor between two reads.
 pub const MIN_GAP_MS: i64 = 60_000;
-/// How often the host reads by itself, and the longest it waits after failures.
+/// How often the host reads by itself, and the longest it waits: after failures, or while the
+/// chats bring the figures.
 pub const READ_EVERY_MS: i64 = 10 * 60_000;
 const LONGEST_WAIT_MS: i64 = 60 * 60_000;
 /// The re-reads after a `no_limits` answer, each counted from the answer before it.
@@ -273,10 +274,22 @@ impl UsageService {
         }
     }
 
-    /// Whether it is time for the host's own read.
+    /// Whether it is time for the host's own read. Every answer Claude gives a chat brings both
+    /// windows' figures, so while chats are working only the limits on single models need one.
     pub fn due(&self, now: i64) -> bool {
         let st = self.lock();
-        let wait = (READ_EVERY_MS << st.failures.saturating_sub(1).min(6)).min(LONGEST_WAIT_MS);
+        let fresh = |w: &Option<UsageWindow>| {
+            w.as_ref().is_some_and(|w| {
+                w.source == UsageSource::RateLimitEvent
+                    && w.pct.is_some()
+                    && now - w.at < READ_EVERY_MS
+            })
+        };
+        let wait = if fresh(&st.stored.five_hour) && fresh(&st.stored.weekly) {
+            LONGEST_WAIT_MS
+        } else {
+            (READ_EVERY_MS << st.failures.saturating_sub(1).min(6)).min(LONGEST_WAIT_MS)
+        };
         !st.running && st.last_attempt.is_none_or(|t| now - t >= wait)
     }
 
@@ -996,6 +1009,35 @@ mod tests {
         svc.refresh(MIN_GAP_MS);
         let s = wait_until(&svc, |s| s.reading.is_some());
         assert_eq!(s.readiness.reason, "Plan usage is up to date.");
+    }
+
+    /// The host's own read is due every ten minutes, and once an hour while chats bring both
+    /// windows' figures.
+    #[test]
+    fn the_host_reads_less_often_while_chats_bring_the_figures() {
+        let (svc, _r, _s, _d) = service(vec![reading(1.0)]);
+        // A read is dated by the real clock when it ends.
+        let t0 = helm_core::now_ms();
+        let (ten, hour) = (t0 + READ_EVERY_MS, t0 + LONGEST_WAIT_MS);
+        assert!(svc.due(t0), "nothing was read yet");
+        svc.refresh(t0);
+        wait_until(&svc, |s| !s.refreshing);
+        assert!(!svc.due(ten - 1));
+        assert!(svc.due(ten));
+        let line = |kind: &str| Passive {
+            kind: kind.into(),
+            pct: Some(2.0),
+            resets_at: Some(t0 + 9 * LONGEST_WAIT_MS),
+            answered: Some(true),
+        };
+        svc.ingest_passive(&[line("five_hour")], ten);
+        assert!(svc.due(ten), "one window is not enough");
+        svc.ingest_passive(&[line("five_hour"), line("seven_day")], ten);
+        assert!(!svc.due(ten + READ_EVERY_MS - 1));
+        assert!(svc.due(ten + READ_EVERY_MS), "the chats have gone quiet");
+        svc.ingest_passive(&[line("five_hour"), line("seven_day")], hour - 1);
+        assert!(!svc.due(hour - 1));
+        assert!(svc.due(hour), "the limits on single models");
     }
 
     #[test]

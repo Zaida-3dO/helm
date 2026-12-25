@@ -8,7 +8,7 @@
 //! |---|---|
 //! | [`types`] | the reading, readiness and snapshot shapes shared with the UI |
 //! | [`store`] | newer-wins-per-window merging, staleness and the persisted last reading |
-//! | [`service`] | the cadence (launch, 10 min while visible, Refresh; 60 s floor) and readiness |
+//! | [`service`] | when the host reads by itself (at most once a minute) and readiness |
 //! | [`helper`] | starting `helpers/usage` |
 //! | [`summary`] | the `app_usage_summary` host tool: tokens and cost by model, day and chat, the meter's plan windows, and one chat's share, context size and tree |
 //! | [`prices`] | what local tokens would have cost on Claude, in one small price table |
