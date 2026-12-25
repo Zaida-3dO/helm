@@ -37,7 +37,7 @@ export function isTooLargeRefusal(error: string | null | undefined): boolean {
 /** Context size at which the chat offers a prominent Roll over button, and at which a quiet
  * chat is asked to roll over by itself when the `rolloverTokens` setting is unset. Keep it
  * equal to the host's default in `helm-chats` (rollover::DEFAULT_ROLLOVER_TOKENS). */
-export const ROLL_OVER_TOKENS = 300_000;
+export const ROLL_OVER_TOKENS = 250_000;
 
 /** A roll-over size as a person types it: `400k`, `1.2M`, `300000`, or 0 for never. Null when it is
  * not a size the setting takes. */

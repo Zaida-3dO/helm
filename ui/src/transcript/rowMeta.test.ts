@@ -112,7 +112,7 @@ test('the large-chat bar speaks at the size the chat rolls over at, and sooner f
     ['under a larger size of its own', 500_000, 50, read(roll({ at: 700_000, own: 700_000 })), { kind: 'small' }],
     ['never rolls over: quiet until the window is nearly full', 800_000, 80, read(roll({ at: null, own: 0 })), { kind: 'small' }],
     ['never rolls over, and nearly full', 900_000, 90, read(roll({ at: null, own: 0 })), { kind: 'large' }],
-    ['not read yet: the default size', 300_000, null, null, { kind: 'large' }],
+    ['not read yet: the default size', 250_000, null, null, { kind: 'large' }],
     ['a local chat past its comfort', 70_000, 70, read(roll({ at: 75_000 }), 70_000), { kind: 'large' }],
     ['the same with a size of its own', 70_000, 70, read(roll({ at: 75_000, own: 75_000 }), 70_000), { kind: 'small' }],
     ['past its comfort with a model to move to', 70_000, 70, read(roll({ at: 75_000, own: 75_000 }), 70_000, big), { kind: 'tooBig', comfort: 70_000, suggest: big }],

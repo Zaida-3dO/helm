@@ -1,11 +1,11 @@
 //! When a chat rolls itself over: the checks behind the automatic roll over.
 //!
-//! At the end of a turn the chat's real context size (the figure the context line and the
+//! At the end of a turn the chat's real context size (the figure the composer's gauge and the
 //! large-chat bar show, [`crate::turn_usage::context_reported_at`]) is compared with the size it
 //! rolls over at ([`RollSize`]): the chat's own size when it has one, else the one set for its
 //! model (`rolloverTokensByModel`), else the `rolloverTokens` setting, and never more than the
 //! chat can hold before Claude Code's own automatic compaction would summarise it first
-//! ([`room`]). The roll over then runs through the same flow as the button and `app_roll_over`,
+//! ([`local_room`]). The roll over then runs through the same flow as the button and `app_roll_over`,
 //! hand-off included ([`crate::rollover::on_turn_end`] starts it); this module only decides whether
 //! it should, and words the note the person is given.
 //!
@@ -383,7 +383,7 @@ mod tests {
             let of = |id: &str| size(tx, id, None).unwrap().unwrap();
             assert_eq!(of("a").at, Some(500_000), "its model's");
             assert_eq!(of("a").min, 60_000, "above what its first request held");
-            assert_eq!(of("b").at, Some(300_000), "no entry: the setting");
+            assert_eq!(of("b").at, Some(250_000), "no entry: the setting");
             assert!(size(tx, "nobody", None)?.is_none());
 
             // A first roll over carries the size and says nothing.

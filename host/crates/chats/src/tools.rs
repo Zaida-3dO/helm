@@ -4846,7 +4846,7 @@ mod tests {
             (json!(400_000), json!(400_000), json!(400_000)),
             (json!(1), json!(50_000), json!(50_000)),
             (json!(0), json!(0), nil.clone()),
-            (nil.clone(), nil.clone(), json!(300_000)),
+            (nil.clone(), nil.clone(), json!(250_000)),
         ] {
             let args = json!({"chatId": a, "rolloverTokens": asked});
             let res = call(&h, &t, &b, "app_update_chat", args).await;
