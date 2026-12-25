@@ -131,7 +131,15 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       // The window now shows the successor: its composer holds the draft and the staged picture ...
       await page().waitForFunction(() => (document.querySelector('[data-testid="composer"]')?.textContent ?? "").includes("half a thought"), undefined, { timeout: 20_000 });
       await page().waitForSelector(tid("attachment-thumb"), { timeout: 20_000 });
-      // ... and the first session's picture, scrolled back to, loads like any other.
+      // ... and the first session's picture, scrolled back to, loads like any other. While the new
+      // session's first reply comes in the chat follows it, away from the picture: wait for its end.
+      await page().locator(tid("transcript-row", '[data-role="assistant"]')).filter({ hasText: "You said: This chat continues" }).first().waitFor({ timeout: 30_000 });
+      await waitStatus(page(), "idle", 30_000);
+      await page().locator(tid("transcript")).hover();
+      for (let i = 0; i < 40 && !(await page().locator(tid("message-image")).count()); i++) {
+        await page().mouse.wheel(0, -400);
+        await page().waitForTimeout(100);
+      }
       await page().waitForSelector(tid("message-image", '[data-state="ready"]'), { timeout: 20_000 });
       assert.equal(await page().locator(tid("message-image", '[data-state="failed"]')).count(), 0, "no picture is unavailable");
       // The file menu on the picture in the image viewer opens above the viewer, not behind it, and
