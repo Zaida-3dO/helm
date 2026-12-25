@@ -117,5 +117,15 @@ async fn a_message_round_trips_through_the_real_worker() {
         .snapshot(|t| t.query_row("SELECT state FROM submissions", [], |r| r.get(0)))
         .unwrap();
     assert_eq!(state, "complete");
+
+    // The launch was measured, and the reply brought the real size of the request.
+    let starts = api
+        .call(&main, "chat_start_sizes", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(starts[0]["chats"], 1, "{starts}");
+    let parts = starts[0]["parts"].as_array().unwrap();
+    let sum: i64 = parts.iter().map(|p| p["tokens"].as_i64().unwrap()).sum();
+    assert_eq!(starts[0]["tokens"], sum, "{starts}");
     rt.drain().await;
 }

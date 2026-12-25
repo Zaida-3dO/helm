@@ -53,23 +53,35 @@ impl Addendum {
         v
     }
 
+    /// The text of every section that applies, in order.
+    fn texts(&self, ctx: &LaunchCtx<'_>) -> Vec<(&'static str, String)> {
+        self.ordered()
+            .into_iter()
+            .filter_map(|s| Some((s.id(), s.text(ctx)?.trim().to_owned())))
+            .filter(|(_, t)| !t.is_empty())
+            .collect()
+    }
+
     /// The composed text, or `None` when no section applies.
     pub fn compose(&self, ctx: &LaunchCtx<'_>) -> Option<String> {
-        let parts: Vec<String> = self
-            .ordered()
-            .into_iter()
-            .filter_map(|s| s.text(ctx))
-            .map(|t| t.trim().to_owned())
-            .filter(|t| !t.is_empty())
-            .collect();
-        (!parts.is_empty()).then(|| parts.join("\n\n"))
+        join(self.texts(ctx))
     }
+}
+
+fn join(texts: Vec<(&'static str, String)>) -> Option<String> {
+    let texts: Vec<String> = texts.into_iter().map(|(_, t)| t).collect();
+    (!texts.is_empty()).then(|| texts.join("\n\n"))
 }
 
 impl LaunchContributor for Addendum {
     fn contribute(&self, ctx: &LaunchCtx<'_>) -> LaunchExtras {
+        let texts = self.texts(ctx);
         LaunchExtras {
-            system_prompt: self.compose(ctx).into_iter().collect(),
+            section_chars: texts
+                .iter()
+                .map(|(id, t)| (*id, t.chars().count()))
+                .collect(),
+            system_prompt: join(texts).into_iter().collect(),
             ..Default::default()
         }
     }
@@ -198,6 +210,7 @@ mod tests {
         assert_eq!(a.ids(), ["early", "only", "late"]);
         let e = a.contribute(&ctx());
         assert_eq!(e.system_prompt, ["First.\n\nonly here\n\nSecond."]);
+        assert_eq!(e.section_chars.iter().map(|(_, n)| n).sum::<usize>(), 22);
         assert!(e.env.is_empty() && e.path_prepend.is_empty());
     }
 

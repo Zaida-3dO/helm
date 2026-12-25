@@ -17,6 +17,7 @@
 //! | `chat_set_model` | maintenance | [`ChatSetModelArgs`] → `ChatRecord` |
 //! | `chat_set_fast_mode` | maintenance | [`ChatSetFastModeArgs`] → `ChatRecord` — the chat's own fast-mode pick (`on: null` follows the new-chat default again); reaches the agent at the chat's next worker start |
 //! | `chat_set_rollover` | maintenance | [`crate::types::ChatSetRolloverArgs`] → `ChatRecord` — the chat's own roll-over size (`tokens: null` follows the usual one again, 0 is never), held within what the chat can have |
+//! | `chat_start_sizes` | blocking | `{}` → `StartSize[]` — how big new chats start per kind of model, by part ([`crate::startsize`]) |
 //! | `chat_set_sidebar_state` | maintenance | [`ChatSetSidebarStateArgs`] → `ChatRecord` — store the chat's whole open-item state (cards opened, row expanded); last write wins, and it does not touch `updated_at` |
 //! | `chat_set_folder` | maintenance | `{chatId, cwd}` → `{chatId, cwd, projectId}` — move the chat to work in another folder; the board it is shown on is left alone (`chat_organize`), and a chat whose worker is running is refused |
 //! | `model_catalogue` | blocking | [`ModelCatalogueArgs`] → [`ModelCatalogue`] |
@@ -69,6 +70,13 @@ pub fn register_ops(reg: &mut OpRegistry) {
                 &runtime(ctx)?,
                 parse_args(args)?,
             )?)
+        })
+        .blocking("chat_start_sizes", OpClass::Blocking, |ctx, _| {
+            let now = helm_core::now_ms();
+            let sizes = runtime(ctx)?
+                .db()
+                .snapshot(|tx| crate::startsize::report(tx, now));
+            to_value(&sizes.map_err(|e| ApiError::internal(e.to_string()))?)
         })
         .blocking(
             "chat_set_sidebar_state",
@@ -1172,6 +1180,7 @@ pub(crate) mod tests {
             ("chat_set_model", OpClass::Maintenance),
             ("chat_set_fast_mode", OpClass::Maintenance),
             ("chat_set_rollover", OpClass::Maintenance),
+            ("chat_start_sizes", OpClass::Blocking),
             ("chat_set_sidebar_state", OpClass::Maintenance),
             ("chat_set_folder", OpClass::Maintenance),
             ("chat_set_permission_mode", OpClass::Maintenance),

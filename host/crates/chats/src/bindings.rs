@@ -64,6 +64,8 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         ChatSetModelArgs,
         ChatSetFastModeArgs,
         ChatSetRolloverArgs,
+        StartSize,
+        StartPart,
         ChatSetSidebarStateArgs,
         ModelCatalogueArgs,
         ToolStopArgs,

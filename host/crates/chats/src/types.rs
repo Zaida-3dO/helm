@@ -2074,6 +2074,37 @@ pub struct ChatSetFastModeArgs {
     pub on: Option<bool>,
 }
 
+/// How big new chats on one kind of model start ([`crate::startsize`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StartSize {
+    /// `Opus`, `Sonnet`, ... or `Local`.
+    pub kind: String,
+    /// The median start, without the first message.
+    #[ts(type = "number")]
+    pub tokens: i64,
+    /// How many chats that is worked out from.
+    #[ts(type = "number")]
+    pub chats: i64,
+    /// Against the two weeks before, in percent; null with too few chats to compare.
+    #[ts(type = "number | null")]
+    pub change_pct: Option<i64>,
+    /// What the start is made of; adds up to `tokens`. Estimates.
+    pub parts: Vec<StartPart>,
+    /// One sentence when the start has grown by a tenth or more.
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPart {
+    pub name: String,
+    #[ts(type = "number")]
+    pub tokens: i64,
+    #[ts(type = "number | null")]
+    pub before: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatSetRolloverArgs {

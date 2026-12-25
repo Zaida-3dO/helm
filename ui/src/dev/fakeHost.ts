@@ -1261,7 +1261,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       const c = find(a.chatId);
       const tokens = Number(new URLSearchParams(globalThis.location?.search ?? '').get('context')) || (c.rows.length ? 52_000 : null);
       const byModel = (prefs.get('rolloverTokensByModel') ?? {}) as Record<string, number>;
-      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 300_000;
+      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 250_000;
       const own = c.chat.rolloverTokens ?? null;
       return {
         contextTokens: tokens,
@@ -1270,6 +1270,41 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
         rollover: { at: (own ?? usual) || null, own, usual, min: tokens ? 60_412 : 50_000, max: 967_000 },
       };
     },
+
+    chat_start_sizes: () => [
+      {
+        kind: 'Opus',
+        tokens: 41_200,
+        chats: 14,
+        changePct: 14,
+        parts: [
+          { name: 'Rules', tokens: 8_900, before: 5_100 },
+          { name: 'Skills', tokens: 6_600, before: 6_500 },
+          { name: 'Tools', tokens: 700, before: 700 },
+          { name: 'Memories', tokens: 300, before: 200 },
+          { name: 'Project notes', tokens: 6_800, before: 5_600 },
+          { name: "Helm's instructions", tokens: 1_900, before: 1_900 },
+          { name: 'Claude Code itself', tokens: 16_000, before: 16_100 },
+        ],
+        warning: 'New Opus chats start 14% larger than in the two weeks before, at 41k tokens. Rules grew most, by about 3.8k.',
+      },
+      {
+        kind: 'Local',
+        tokens: 22_400,
+        chats: 2,
+        changePct: null,
+        parts: [
+          { name: 'Rules', tokens: 5_200, before: null },
+          { name: 'Skills', tokens: 6_500, before: null },
+          { name: 'Tools', tokens: 3_900, before: null },
+          { name: 'Memories', tokens: 200, before: null },
+          { name: 'Project notes', tokens: 0, before: null },
+          { name: "Helm's instructions", tokens: 1_900, before: null },
+          { name: 'Claude Code itself', tokens: 4_700, before: null },
+        ],
+        warning: null,
+      },
+    ],
 
     // The chat's open-item state (opened cards, row expanded): merged field by field and
     // emitted back as the fresh record, as the host's chat_set_sidebar_state does.

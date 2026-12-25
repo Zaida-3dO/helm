@@ -32,6 +32,7 @@
 //! | `chat_dispatch_holds` | the turn starts waiting for capacity, with their class, line and reason ([`crate::queue`]) |
 //! | `build_queue` | the features to run one after another: their order, state, and the chat that runs each one ([`crate::buildqueue`]) |
 //! | `chat_card_answers` | per chat: when the person last answered one of its worker's own cards (a tool permission, a plan or a question), which leaves no other row behind |
+//! | `chat_start_sizes`, `chat_start_warned` | how big each new chat started, by part, and the growth already told of ([`crate::startsize`]) |
 //! | view `chat_search_source` | the searchable message text the search crate indexes ([`crate::search_source`]) |
 //!
 //! Recovery, inside the one startup transaction:
@@ -66,6 +67,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .initializer("chats-rollover-stack", rollover_stack)
         .initializer("chats-build-queue", build_queue)
         .initializer("chats-card-answers", card_answers)
+        .initializer("chats-start-sizes", crate::startsize::init)
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)

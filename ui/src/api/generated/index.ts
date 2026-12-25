@@ -106,6 +106,8 @@ export type { StackFindArgs } from './StackFindArgs.ts';
 export type { StackFindResult } from './StackFindResult.ts';
 export type { StackFound } from './StackFound.ts';
 export type { StackSession } from './StackSession.ts';
+export type { StartPart } from './StartPart.ts';
+export type { StartSize } from './StartSize.ts';
 export type { StopCheck } from './StopCheck.ts';
 export type { Subagent } from './Subagent.ts';
 export type { SubagentStatus } from './SubagentStatus.ts';
