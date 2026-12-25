@@ -11,14 +11,6 @@
   font-size: 12px;
   flex: none;
 }
-.remote-bar-glyph {
-  display: inline-flex;
-  flex: none;
-}
-.remote-bar-device {
-  color: var(--text);
-  white-space: nowrap;
-}
 .remote-bar-state {
   min-width: 0;
   overflow: hidden;

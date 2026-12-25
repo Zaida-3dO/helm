@@ -16,6 +16,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `sidebar-group` | One project header in the sidebar (a board; a folder project only while chats are still shown under it) | `data-project-id`, `data-kind` (`folder` `board`), `data-depth` (project nesting 0–2) |
 | `sidebar-set-folder` | "Set folder" on the header of a board with no folder yet; opens the Primary folder dialog (on another PC's board it opens a menu of that PC's folders) | |
 | `project-pill`, `project-pill-folder` | The top bar's project pill after the chat title: the board the chat is shown under (a searchable picker with "New project…" at the end) and its "Change folder…" row, which moves the chat to another folder on this PC | the pill's current board carries the tick in the popover |
+| `topbar-pc` | Beside it: the PC the chat runs on, drawn when the household has another PC. A narrow bar keeps the glyph and drops the name | |
 | `sidebar-titlestrip`, `sidebar-beacon`, `workspace-status` | The sidebar's 48 px title strip, the beacon (mark, wordmark, chevron) and its Workspace status popover | beacon: `aria-expanded` |
 | `sidebar-tiles`, `tile-more`, `tile-more-menu`, `nav-search`, `nav-attention`, `nav-schedules`, `nav-schedules-count` | The sidebar's tile row (a toolbar; New and Search, then Flagged, Pages, Library, Queue, Tasks and Schedules in most-recently-used order), its More tile and the menu of views that do not fit, the Search and Flagged tiles, the Schedules tile and its waiting-reminders badge | tiles: `aria-pressed` while a view is open, `aria-disabled` until the Flagged count has loaded; `data-tile-view` on the view tiles |
 | `schedules-pane` / `schedules-settings` / `schedules-open-view` | The schedules list inside the Schedules place; Settings → Schedules, which only says where schedules are, and its Open schedules button | |
@@ -360,7 +361,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 
 | Hook | Element | Attributes |
 |---|---|---|
-| `remote-chat-bar` / `remote-chat-state` | The strip at the top of a chat that runs on another device ("Runs on <device>"), and the sentence for a device that cannot take a change (not drawn while live) | bar: `data-state` (`live` `readonly` `offline` `reconnecting`), `data-tone` (`neutral` `amber` `grey`) |
+| `remote-chat-bar` / `remote-chat-state` | The strip at the top of a chat that runs on another device (its forwarded ports), and the sentence for a device that cannot take a change (not drawn while live) | bar: `data-state` (`live` `readonly` `offline` `reconnecting`), `data-tone` (`neutral` `amber` `grey`) |
 | `composer-remote-blocked` / `composer-unconfirmed` | The composer's off-reason (hidden text; the same words are the placeholder, and the box is read-only) and the note after a send the device never confirmed | |
 | `interaction-locked` | The line on an answer card that cannot be answered while the chat's device is away (its choices are disabled) | the card has `data-locked="true"` |
 | `tool-allow-state` (remote) | On a chat of another device, an Allow request still waiting reads "Waiting for approval on <device>" | `data-state="remote"` |

@@ -29,7 +29,7 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
     await dispose(app);
   });
 
-  test("C1: fork from a reply opens a fork carrying the history", async () => {
+  test("C1: fork from a reply opens a fork carrying the history; back, forward and a copied link find the way", async () => {
     try {
       const source = await newChat(page(), scratchDir("helm-e2e-chat-"));
       await send(page(), "first question for the fork");
@@ -54,6 +54,26 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       const forks = (await api(page(), "chat_list", {})) as Chat[];
       const named = [before, await title()].map((t) => `Fork · ${t}`);
       assert.ok(forks.some((c) => named.includes(c.title)), `titled ${named.join(" or ")}`);
+      // The arrows walk the two chats, and a message's link, sent in the fork, opens it in the source.
+      const shows = (id: string) =>
+        page().waitForFunction((want) => document.querySelector('[data-testid="chat-view"]')?.getAttribute("data-chat-id") === want, id, { timeout: 20_000 });
+      const fork = (await page().locator(tid("chat-view")).getAttribute("data-chat-id")) as string;
+      await page().locator(tid("history-back")).click();
+      await shows(source);
+      await page().evaluate(() => {
+        const w = window as unknown as { copied?: string };
+        navigator.clipboard.writeText = async (t: string) => void (w.copied = t);
+      });
+      await page().locator(tid("transcript-row", '[data-role="user"]')).first().click({ button: "right" });
+      await page().locator(tid("row-menu")).getByText("Copy link").click();
+      const link = (await page().evaluate(() => (window as unknown as { copied?: string }).copied)) ?? "";
+      assert.ok(link.includes(source), `a link to the message: ${link}`);
+      await page().locator(tid("history-forward")).click();
+      await shows(fork);
+      await send(page(), link);
+      await waitStatus(page(), "idle");
+      await page().locator(tid("transcript-row", '[data-role="user"]')).last().locator("a").first().click();
+      await shows(source);
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");

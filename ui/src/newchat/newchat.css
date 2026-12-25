@@ -58,15 +58,13 @@
   min-width: 0;
   max-width: 320px;
 }
-.nc-pill .ui-picker-value,
-.pc-pill .ui-picker-value {
+.nc-pill .ui-picker-value {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
 }
-.nc-pill-name,
-.pc-pill-name {
+.nc-pill-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

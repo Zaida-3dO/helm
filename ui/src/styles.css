@@ -1326,9 +1326,28 @@ dd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.project-pill-dot {
+  display: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
 @media (max-width: 760px) {
   .topbar .crumbs .project-pill {
     max-width: 90px;
+  }
+}
+/* The narrowest bars leave the title the room: the project is its dot. */
+@media (max-width: 540px) {
+  .topbar .crumbs .project-pill {
+    flex: none;
+  }
+  .topbar .project-pill-name {
+    display: none;
+  }
+  .topbar .project-pill-dot {
+    display: inline-block;
   }
 }
 .topbar .caption {
