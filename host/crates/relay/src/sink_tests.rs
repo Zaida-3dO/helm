@@ -677,10 +677,11 @@ async fn settle() {
 
 /// A start that fails keeps its message for Helm's next try. No worker ever comes in these tests,
 /// so once the chat has stopped on that failure the message is given up, as if withdrawn by hand.
+/// A failure closed here belongs to an earlier message: the one waiting now has yet to be tried.
 fn give_up(db: &Database, chat: &str) {
     const STOPPED: &str =
         "EXISTS(SELECT 1 FROM chats c WHERE c.id = ?1 AND c.status = 'interrupted')
-         AND EXISTS(SELECT 1 FROM chat_failures f WHERE f.chat_id = ?1)";
+         AND EXISTS(SELECT 1 FROM chat_failures f WHERE f.chat_id = ?1 AND f.state <> 'closed')";
     db.write(|tx| {
         let given = tx.execute(
             &format!("UPDATE submissions SET state = 'rejected' WHERE chat_id = ?1 AND state = 'saved' AND {STOPPED}"),
