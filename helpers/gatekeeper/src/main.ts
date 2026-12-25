@@ -1,8 +1,10 @@
 // Entry point: read one gatekeeper job (JSON) from stdin, write one JSON answer to stdout, exit.
 // A job with `kind: "stop"` is the stop judge (a chat ended a clean turn and may be about to
-// wait for the user); any other job is a question card.
+// wait for the user); `kind: "knowledge"` is an entry a chat is about to save for later chats; any
+// other job is a question card.
 
 import { gatekeeper, type GateJob } from "./gatekeeper.ts";
+import { judgeEntry, type EntryJob } from "./knowledge.ts";
 import { judgeStop, type StopJob } from "./stop.ts";
 
 const MAX_JOB_BYTES = 128 * 1024;
@@ -35,6 +37,10 @@ process.stdin.on("end", () => {
     if (!Array.isArray(stop.turns)) stop.turns = [];
     if (typeof stop.last !== "string") stop.last = "";
     void judgeStop(stop).then(answer);
+    return;
+  }
+  if ((job as EntryJob).kind === "knowledge") {
+    void judgeEntry(job as EntryJob).then(answer);
     return;
   }
   const card = job as GateJob;

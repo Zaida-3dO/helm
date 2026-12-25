@@ -59,6 +59,51 @@ pub(crate) fn identity(server_id: &str, secret_id: &str, profile: Option<&str>) 
 type Listener = Box<dyn Fn(&str) + Send + Sync>;
 type StrMap = BTreeMap<String, String>;
 
+/// The servers of the profile in `profile_dir`, for a caller that needs no secrets.
+pub fn read_servers(profile_dir: &Path) -> Result<Vec<McpServer>, StoreError> {
+    read_file(&profile_dir.join(FILE_NAME))
+}
+
+fn invalid_file() -> StoreError {
+    StoreError::Invalid(format!(
+        "Invalid MCP settings in {}. Fix or remove the file.",
+        FILE_NAME
+    ))
+}
+
+fn read_file(path: &Path) -> Result<Vec<McpServer>, StoreError> {
+    let bytes = match helm_core::privfs::read_capped(path, MAX_CONFIG_BYTES as u64 + 1) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(invalid_file()),
+    };
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(invalid_file());
+    }
+    let f: FileShape = serde_json::from_slice(&bytes).map_err(|_| invalid_file())?;
+    let mut servers = f.servers;
+    if f.version != FILE_VERSION || validate_list(&servers).is_err() {
+        return Err(invalid_file());
+    }
+    // A stored file never holds a literal value, shared or a profile's own.
+    if servers.iter().any(|s| {
+        refs(s).any(|r| {
+            (r.value.is_some() && r.kind == RefKind::Literal)
+                || r.profiles.values().any(|p| p.value.is_some())
+        })
+    }) {
+        return Err(invalid_file());
+    }
+    // An entry that carries the broker's own id but no preset field is the user's own
+    // browser all the same: the preset is filled in here, on every read, so the grant key,
+    // the guidance and the broker rules engage for it as they do for one made from the
+    // preset; the next save stores what was filled in.
+    for s in servers.iter_mut() {
+        adopt_broker_preset(s);
+    }
+    Ok(servers)
+}
+
 /// The shared service (one per app). All writes are serialised by its lock.
 pub struct McpStore {
     path: PathBuf,
@@ -111,45 +156,9 @@ impl McpStore {
             .push(Box::new(f));
     }
 
-    fn invalid_file(&self) -> StoreError {
-        StoreError::Invalid(format!(
-            "Invalid MCP settings in {}. Fix or remove the file.",
-            FILE_NAME
-        ))
-    }
-
     /// The parsed server list; a missing file is an empty list.
     pub fn load(&self) -> Result<Vec<McpServer>, StoreError> {
-        let bytes = match helm_core::privfs::read_capped(&self.path, MAX_CONFIG_BYTES as u64 + 1) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err(self.invalid_file()),
-        };
-        if bytes.len() > MAX_CONFIG_BYTES {
-            return Err(self.invalid_file());
-        }
-        let f: FileShape = serde_json::from_slice(&bytes).map_err(|_| self.invalid_file())?;
-        let mut servers = f.servers;
-        if f.version != FILE_VERSION || validate_list(&servers).is_err() {
-            return Err(self.invalid_file());
-        }
-        // A stored file never holds a literal value, shared or a profile's own.
-        if servers.iter().any(|s| {
-            refs(s).any(|r| {
-                (r.value.is_some() && r.kind == RefKind::Literal)
-                    || r.profiles.values().any(|p| p.value.is_some())
-            })
-        }) {
-            return Err(self.invalid_file());
-        }
-        // An entry that carries the broker's own id but no preset field is the user's own
-        // browser all the same: the preset is filled in here, on every read, so the grant key,
-        // the guidance and the broker rules engage for it as they do for one made from the
-        // preset; the next save stores what was filled in.
-        for s in servers.iter_mut() {
-            adopt_broker_preset(s);
-        }
-        Ok(servers)
+        read_file(&self.path)
     }
 
     pub fn snapshot(&self) -> Result<McpEditorSnapshot, StoreError> {

@@ -75,6 +75,17 @@ fn on_local(sh: &Shared, kind: Small, job: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `chat_id` runs on a local model server, so its words stay on this machine; `None` when
+/// there is no such chat.
+pub fn on_local_model(tx: &rusqlite::Connection, chat_id: &str) -> rusqlite::Result<Option<bool>> {
+    tx.query_row(
+        "SELECT provider IS NOT NULL AND provider != '' FROM chats WHERE id = ?1",
+        [chat_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// Blocking. Run one small job for a chat on the first model that can take it.
 pub(crate) fn ask<T>(
     sh: &Shared,
@@ -85,14 +96,7 @@ pub(crate) fn ask<T>(
 ) -> Result<T, Miss> {
     let is_local: bool = sh
         .db
-        .snapshot(|tx| {
-            tx.query_row(
-                "SELECT provider IS NOT NULL AND provider != '' FROM chats WHERE id = ?1",
-                [chat_id],
-                |r| r.get(0),
-            )
-            .optional()
-        })
+        .snapshot(|tx| on_local_model(tx, chat_id))
         .map_err(|_| Miss::NoModel("the chat could not be read".into()))?
         .unwrap_or(false);
     let mut failed = None;
