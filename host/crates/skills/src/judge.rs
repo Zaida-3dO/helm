@@ -17,6 +17,7 @@
 //! writes in Settings never comes here.
 
 use crate::launch::{self, ChatKnowledge};
+use crate::layers::Layer;
 use crate::memories::{HubMemory, MemoryHub, MemoryHubHandle};
 use helm_ipc::Services;
 use serde_json::{json, Value};
@@ -32,9 +33,11 @@ pub const READER_BUDGET: Duration = Duration::from_secs(20);
 pub const WORKER_WAIT: Duration = Duration::from_secs(30);
 /// A save sent again within this time is the same save.
 const HOLD_FOR: Duration = Duration::from_secs(30 * 60);
-/// A change to a guide smaller than this (a typo, a number) or larger (the guide written anew) is
-/// not a line being added.
-const GUIDE_CHARS: std::ops::RangeInclusive<usize> = 40..=4_000;
+/// A change to a guide smaller than this is a typo or a number, not a line being added.
+const MIN_LINE_CHARS: usize = 40;
+/// A text longer than this names some version or date with good reason, so the plain checks for
+/// those leave it alone.
+const PLAIN_CHECK_CHARS: usize = 4_000;
 /// How much of a guide the reader sees beside the new lines.
 const GUIDE_CONTEXT: usize = 12_000;
 
@@ -56,6 +59,8 @@ pub enum Kind {
     Rule,
     Memory,
     Guide,
+    Skill,
+    Agent,
 }
 
 impl Kind {
@@ -64,6 +69,8 @@ impl Kind {
             Kind::Rule => "rule",
             Kind::Memory => "memory",
             Kind::Guide => "guide line",
+            Kind::Skill => "skill",
+            Kind::Agent => "agent",
         }
     }
 }
@@ -77,8 +84,10 @@ pub struct Entry {
     pub when: String,
     pub title: String,
     pub text: String,
-    /// The rule it rewrites, or the guide it goes into.
+    /// The rule it rewrites, the folder a skill comes from, or the file the lines go into.
     pub place: Option<String>,
+    /// `text` is some lines of the file in `place`, not the whole entry.
+    pub lines: bool,
 }
 
 /// The tools an entry is saved with, as rule-trigger tool patterns: the chat's hook always asks
@@ -86,6 +95,8 @@ pub struct Entry {
 pub const SAVE_TOOLS: &[&str] = &[
     "app_save_rule",
     "app_save_memory",
+    "app_add_skill",
+    "app_knowledge",
     "app_mcp_call",
     "memory_write",
     "Write",
@@ -103,10 +114,13 @@ fn text_at<'a>(v: &'a Value, key: &str) -> &'a str {
 /// The entry a tool call would save, or `None` for every other call.
 pub fn entry_of(tool: &str, input: &Value) -> Option<Entry> {
     let last = |name: &str| name.rsplit("__").next().unwrap_or(name).to_owned();
-    let (name, args) = match last(tool).as_str() {
+    let (mut name, args) = match last(tool).as_str() {
         "app_mcp_call" => (last(text_at(input, "name")), input.get("arguments")?),
         own => (own.to_owned(), input),
     };
+    if name == "app_knowledge" && text_at(args, "action") == "add_skill" {
+        name = "app_add_skill".into();
+    }
     let owner = || match (text_at(args, "person"), text_at(args, "scope")) {
         ("", "everyone") => "everyone".to_owned(),
         ("", _) => "this chat's person".to_owned(),
@@ -134,6 +148,7 @@ pub fn entry_of(tool: &str, input: &Value) -> Option<Entry> {
                     .get("replace")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
+                lines: false,
             })
         }
         n if n == "app_save_memory"
@@ -147,28 +162,74 @@ pub fn entry_of(tool: &str, input: &Value) -> Option<Entry> {
                 title: text_at(args, "title").into(),
                 text: text_at(args, "body").into(),
                 place: None,
+                lines: false,
             })
         }
-        "Write" | "Edit" | "MultiEdit" => guide_lines(args),
+        "app_add_skill" => {
+            let path = text_at(args, "path");
+            // Checked as the tool does, so a path it would refuse is not opened here either.
+            let folder = helm_platform::pathgate::check(path).ok()?;
+            Some(Entry {
+                kind: Kind::Skill,
+                audience: owner(),
+                when: "this description in every chat's list, the rest when the skill is used"
+                    .into(),
+                title: folder.file_name()?.to_string_lossy().into_owned(),
+                text: crate::front_description(&folder.join("SKILL.md")),
+                place: Some(path.to_owned()),
+                lines: false,
+            })
+        }
+        "Write" | "Edit" | "MultiEdit" => added_lines(args),
         _ => None,
     }
     // A change of a rule's marks alone, or a call the tool itself will refuse.
     .filter(|e| !e.text.is_empty())
 }
 
-/// The lines a file tool adds to a guide that chats load (`CLAUDE.md`, `AGENTS.md`).
-fn guide_lines(args: &Value) -> Option<Entry> {
+/// What a file holds for later chats, by where it is, with its name: a guide (`CLAUDE.md`,
+/// `AGENTS.md`), or a rule, skill, agent or memory in a `.claude` folder or in Helm's own
+/// knowledge folder.
+fn file_kind(path: &str) -> Option<(Kind, String)> {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    let low: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
+    let low: Vec<&str> = low.iter().map(String::as_str).collect();
+    let (file, folders) = low.split_last()?;
+    if ["claude.md", "claude.local.md", "agents.md"].contains(file) {
+        return Some((Kind::Guide, (*parts.last()?).to_owned()));
+    }
+    let stem = file.strip_suffix(".md")?;
+    let helm = folders
+        .iter()
+        .rposition(|p| *p == "knowledge")
+        .and_then(|i| match folders.get(i + 1).copied() {
+            Some("everyone") => Some(i + 2),
+            Some("people") => Some(i + 3),
+            _ => None,
+        });
+    let own = folders.iter().rposition(|p| *p == ".claude").map(|i| i + 1);
+    let inside = folders.get(helm.or(own)?..)?;
+    match inside.first().copied()? {
+        "agents" => Some((Kind::Agent, stem.to_owned())),
+        "skills" if *file == "skill.md" && inside.len() > 1 => {
+            Some((Kind::Skill, (*inside.last()?).to_owned()))
+        }
+        "rules" if helm.is_some() => Some((Kind::Rule, stem.to_owned())),
+        "rules" => Some((Kind::Guide, stem.to_owned())),
+        // The index of a memory folder only points at the memories.
+        _ if helm.is_none() && inside.contains(&"memory") && stem != "memory" => {
+            Some((Kind::Memory, stem.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// The lines a file tool adds to a file that later chats read. A line that only moved is not new.
+fn added_lines(args: &Value) -> Option<Entry> {
     let path = text_at(args, "file_path");
-    let file = Path::new(path).file_name()?.to_str()?;
-    if !["claude.md", "agents.md"].contains(&file.to_lowercase().as_str()) {
-        return None;
-    }
-    let mut old = String::new();
-    let mut new = String::new();
-    if let Some(content) = args.get("content").and_then(Value::as_str) {
-        old = read_guide(path)?;
-        new = content.to_owned();
-    }
+    let (kind, title) = file_kind(path)?;
+    let mut old = read_guide(path).unwrap_or_default();
+    let mut new = text_at(args, "content").to_owned();
     let edits = args.get("edits").and_then(Value::as_array);
     for e in edits.into_iter().flatten().chain([args]) {
         for (key, all) in [("old_string", &mut old), ("new_string", &mut new)] {
@@ -183,13 +244,20 @@ fn guide_lines(args: &Value) -> Option<Entry> {
         .filter(|l| !had.contains(l.trim()))
         .collect();
     let text = added.join("\n");
-    GUIDE_CHARS.contains(&text.chars().count()).then(|| Entry {
-        kind: Kind::Guide,
+    let when = match kind {
+        Kind::Skill => "its description in every chat's list, the rest when the skill is used",
+        Kind::Agent => "whole, by every helper started as this agent",
+        Kind::Memory => "found by search",
+        _ => "whole in every chat there",
+    };
+    (text.chars().count() >= MIN_LINE_CHARS).then(|| Entry {
+        kind,
         audience: "everyone who works in that folder".into(),
-        when: "whole in every chat there".into(),
-        title: file.to_owned(),
+        when: when.into(),
+        title,
         text,
         place: Some(path.to_owned()),
+        lines: true,
     })
 }
 
@@ -234,20 +302,23 @@ pub fn findings(
     let (mut dated, mut version, mut id) = (false, false, false);
     for w in tokens(&e.text) {
         let parts: Vec<&str> = w.trim_start_matches(['v', 'V']).split('.').collect();
-        version |= parts.len() >= 3 && parts.iter().all(|p| digits(p));
+        // Four numbers are an address.
+        version |= parts.len() == 3 && parts.iter().all(|p| digits(p));
         let day: Vec<&str> = w.split('-').collect();
         dated |= day.len() == 3 && day[0].len() == 4 && day.iter().all(|p| digits(p));
         id |= w.len() >= 8
             && w.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
             && w.chars().any(|c| c.is_ascii_digit())
             && w.chars().any(|c| c.is_ascii_alphabetic());
-        if w.starts_with("app_") && w.len() > 6 && !seen_tool && !tool_exists(w) {
+        // `app_router.dart` is a file, and a guide speaks of its own project's names.
+        let may_name_tools = matches!(e.kind, Kind::Rule | Kind::Memory) && !w.contains('.');
+        if may_name_tools && w.starts_with("app_") && w.len() > 6 && !seen_tool && !tool_exists(w) {
             seen_tool = true;
             out.push(format!("names {w}, a tool Helm does not have"));
         }
     }
     // A memory may hold such facts; an instruction that does is wrong as soon as they change.
-    if e.kind != Kind::Memory {
+    if matches!(e.kind, Kind::Rule | Kind::Guide) && e.text.chars().count() <= PLAIN_CHECK_CHARS {
         for (hit, what) in [
             (version, "a version number"),
             (dated, "a date"),
@@ -320,11 +391,12 @@ impl Hold {
             return false;
         }
         let same_place = e.place.is_some() && e.place == self.entry.place;
-        if e.kind == Kind::Guide {
-            // One guide takes many lines, so the file alone does not say that this is the same one.
+        if e.lines {
+            // One file takes many lines, so the file alone does not say that this is the same one.
             // Told to change a line that is there, the chat sends that line with a part of its own.
             let (shared, _, own) = shared_words(&e.text, &self.entry.text);
-            return same_text || (same_place && !self.into.is_empty() && shared * 2 >= own);
+            let changed = same_place && !self.into.is_empty() && shared * 2 >= own;
+            return same_text || changed;
         }
         let named = |p: &String| self.into.to_lowercase().contains(&p.to_lowercase());
         same_text || same_name || same_place || e.place.as_ref().is_some_and(named)
@@ -395,6 +467,7 @@ pub fn review(
         "memory" => Some(Kind::Memory),
         "rule" => Some(Kind::Rule),
         "guide" => Some(Kind::Guide),
+        "skill" => Some(Kind::Skill),
         _ => None,
     };
     let hold = Hold {
@@ -425,7 +498,8 @@ fn saved_beside(
             let mut lines = Vec::new();
             for (_, rules) in launch::rule_groups(profile_dir, who) {
                 for r in rules {
-                    if entry.place.as_deref() == Some(r.entry.path.as_str()) {
+                    let place = entry.place.as_deref().unwrap_or_default();
+                    if place.replace('\\', "/").ends_with(&r.entry.path) {
                         continue;
                     }
                     lines.push(format!(
@@ -481,6 +555,26 @@ fn saved_beside(
             let text = guide.unwrap_or_default();
             (Vec::new(), text.chars().take(GUIDE_CONTEXT).collect())
         }
+        Kind::Skill | Kind::Agent => {
+            let own = who.profile.as_ref().map(|p| Layer::Profile(p.id.clone()));
+            let mut lines = Vec::new();
+            for layer in [Some(Layer::Everyone), own].into_iter().flatten() {
+                let root = layer.root(profile_dir);
+                let saved: Vec<(String, String)> = match entry.kind {
+                    Kind::Skill => crate::list(&root)
+                        .into_iter()
+                        .map(|s| (s.name, s.description))
+                        .collect(),
+                    _ => crate::agents::list(&root)
+                        .into_iter()
+                        .map(|a| (a.name, a.description))
+                        .collect(),
+                };
+                let others = saved.iter().filter(|(name, _)| *name != entry.title);
+                lines.extend(others.map(|(name, about)| format!("- {name}: {about}")));
+            }
+            (Vec::new(), lines.join("\n"))
+        }
     }
 }
 
@@ -493,6 +587,9 @@ fn settle(entry: &Entry, found: &[String], a: &Value) -> Option<Held> {
             let text = text_at(a, "text");
             let into = text_at(a, "into");
             let then = match verdict {
+                "rewrite" if !text.is_empty() && entry.kind == Kind::Skill && !entry.lines => {
+                    format!("Make this the description in its SKILL.md and add it again:\n\n{text}")
+                }
                 "rewrite" if !text.is_empty() => {
                     format!("Send it again with this text instead:\n\n{text}")
                 }
@@ -509,6 +606,10 @@ fn settle(entry: &Entry, found: &[String], a: &Value) -> Option<Held> {
                             format!("Send the whole of it with memory_update if that tool is listed. If it is not, save this one and name {into} in it."),
                         ),
                         Kind::Guide => ("Read".into(), "Edit that part of the guide.".to_owned()),
+                        Kind::Skill | Kind::Agent => (
+                            "app_knowledge, action list, says where it is".into(),
+                            "Then leave this one out.".to_owned(),
+                        ),
                     };
                     let add = if text.is_empty() {
                         "what this one says that it does not".into()
@@ -566,6 +667,17 @@ mod tests {
         let guide = guide.to_string_lossy().into_owned();
         let line = "- Build the panel from its own folder, never from the root.";
         let own = rule("T", "Do it.");
+        let skill = tmp.path().join("tidy-up");
+        std::fs::create_dir(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\ndescription: Tidy the desk.\n---\nSteps.\n",
+        )
+        .unwrap();
+        let skill = skill.to_string_lossy().into_owned();
+        let long = format!("{line}\n").repeat(200);
+        let long = long.trim();
+        let new = |path: &str, text: &str| json!({"file_path": format!("C:/work/{path}"), "content": text});
         for (tool, input, want) in [
             (
                 "mcp__helm__app_save_rule",
@@ -597,7 +709,64 @@ mod tests {
                 json!({"file_path": guide, "content": format!("# Guide\n\n- Run the tests before you push.\n{line}\n")}),
                 Some((Kind::Guide, line)),
             ),
-            // Not a save: marks alone, a small fix, another file, another tool.
+            // A guide that is new, however long, and one that is far longer than a line.
+            ("Write", new("CLAUDE.md", line), Some((Kind::Guide, line))),
+            ("Write", new("CLAUDE.md", long), Some((Kind::Guide, long))),
+            // The other places a chat's instructions live.
+            (
+                "Write",
+                new(".claude/agents/tester.md", line),
+                Some((Kind::Agent, line)),
+            ),
+            (
+                "Write",
+                new(".claude/skills/tidy/SKILL.md", line),
+                Some((Kind::Skill, line)),
+            ),
+            (
+                "Write",
+                new(".claude/rules/ui/colour.md", line),
+                Some((Kind::Guide, line)),
+            ),
+            (
+                "Write",
+                new(".claude/projects/x/memory/desk.md", line),
+                Some((Kind::Memory, line)),
+            ),
+            (
+                "Write",
+                new("knowledge/everyone/rules/desk.md", line),
+                Some((Kind::Rule, line)),
+            ),
+            (
+                "Write",
+                new("knowledge/people/p1/agents/a.md", line),
+                Some((Kind::Agent, line)),
+            ),
+            (
+                "mcp__helm__app_knowledge",
+                json!({"action": "add_skill", "path": skill}),
+                Some((Kind::Skill, "Tidy the desk.")),
+            ),
+            (
+                "mcp__helm__app_mcp_call",
+                json!({"name": "app_add_skill", "arguments": {"path": skill}}),
+                Some((Kind::Skill, "Tidy the desk.")),
+            ),
+            // Not a save: a line that moved, a memory folder's index, a skill's own notes, a list,
+            // marks alone, a small fix, another file, another tool.
+            (
+                "Edit",
+                json!({"file_path": guide, "old_string": "# Guide", "new_string": "- Run the tests before you push.\n\n# Guide"}),
+                None,
+            ),
+            (
+                "Write",
+                new(".claude/projects/x/memory/MEMORY.md", line),
+                None,
+            ),
+            ("Write", new(".claude/skills/tidy/notes.md", line), None),
+            ("mcp__helm__app_knowledge", json!({"action": "list"}), None),
             (
                 "mcp__helm__app_save_rule",
                 json!({"title": "T", "replace": "rules/t.md", "always": true}),
@@ -642,6 +811,7 @@ mod tests {
             title: title.into(),
             text: text.into(),
             place: None,
+            lines: false,
         };
         for (title, text, want) in [
             (
@@ -670,6 +840,18 @@ mod tests {
                 None => assert!(got.is_empty(), "{text}: {got:?}"),
                 Some(w) => assert!(got.len() == 1 && got[0].contains(w), "{text}: {got:?}"),
             }
+        }
+        // An address is not a version, a file is not a tool, and a guide names its own things.
+        for (kind, text) in [
+            (
+                Kind::Rule,
+                "The page is on 127.0.0.1 and starts in app_router.dart.",
+            ),
+            (Kind::Guide, "Call app_do_everything first."),
+            (Kind::Skill, "Written for 2.4.1."),
+        ] {
+            let got = findings(&entry(kind, "T", text), &saved, &exists);
+            assert!(got.is_empty(), "{text}: {got:?}");
         }
         // A memory is where such facts belong.
         let fact = entry(Kind::Memory, "T", "Checked 2030-01-31 on 2.4.1, for now.");
