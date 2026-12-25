@@ -1499,7 +1499,19 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         json!({"id": "r1", "kind": "test-step", "state": "pending", "grantMinutes": 30}),
     );
     host.observe(&AppEvent::new("consent").with("chatId", "c1"));
-    until(|| b.sink.kinds().iter().any(|k| k == "consent")).await;
+    // The first copy already told the window once, so wait for the card itself, then its event.
+    until(|| {
+        b.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT consent LIKE '%\"r1\"%' FROM mirror_chats WHERE chat_id = 'c1'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+        })
+        .unwrap()
+    })
+    .await;
+    until(|| b.sink.kinds().iter().filter(|k| *k == "consent").count() > 1).await;
     let cards = api
         .call_host("devices_consent_list", json!({"chatId": "c1"}))
         .await
