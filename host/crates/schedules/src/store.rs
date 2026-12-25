@@ -10,7 +10,9 @@ use crate::timing::{self, Zone};
 use crate::types::*;
 use helm_ipc::ApiError;
 use rusqlite::{params, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 /// Active or paused schedules, at most.
 pub const MAX_SCHEDULES: i64 = 256;
@@ -118,12 +120,13 @@ pub fn submission_id(schedule_id: &str, scheduled_at: i64) -> String {
 }
 
 /// The refusal text for a title or message that cannot be saved, or `None`.
-pub fn check_text(title: &str, message: &str) -> Option<String> {
+pub fn check_text(kind: ScheduleKind, title: &str, message: &str) -> Option<String> {
     let t = title.trim();
     if t.is_empty() || t.len() > MAX_TITLE || t.chars().any(char::is_control) {
         return Some("The name must be 1 to 160 characters with no control characters.".into());
     }
-    if message.trim().is_empty()
+    let empty = message.trim().is_empty();
+    if (empty && kind != ScheduleKind::Script)
         || message.len() > MAX_MESSAGE
         || message
             .chars()
@@ -223,7 +226,7 @@ fn view(tx: &Transaction<'_>, r: Row) -> Schedule {
     // A reason belongs to a finished schedule only.
     let ended_reason = ended_reason.filter(|_| r.state == ScheduleState::Completed);
     let dest_name = match (&r.def.destination, &r.def.project_id) {
-        (Destination::NewChat, Some(p)) if r.def.kind == ScheduleKind::Prompt => {
+        (Destination::NewChat, Some(p)) if r.def.kind != ScheduleKind::Reminder => {
             project_name(tx, p)
         }
         _ => chat_title(tx, &r.def.chat_id),
@@ -284,9 +287,9 @@ fn check_ends(def: &mut Definition, now: i64, new_end: bool) -> Result<(), SErr>
         if w.len() > MAX_END_WORDS || w.chars().any(|c| c.is_control() && !c.is_whitespace()) {
             return Err(bad("The end condition must be 1 to 1000 bytes of text."));
         }
-        if def.kind == ScheduleKind::Reminder {
+        if !sends(def) {
             return Err(bad(
-                "A reminder has no chat to judge a condition in words. Use an end time, a number of runs or a check program.",
+                "This schedule sends nothing, so no chat can judge a condition in words. Use an end time, a number of runs or a check program.",
             ));
         }
     }
@@ -323,10 +326,30 @@ fn check_project(tx: &Transaction<'_>, project_id: Option<&str>) -> Result<(), S
     }
 }
 
+/// Whether a run may send a message: a reminder never does, nor does a program with no message.
+fn sends(def: &Definition) -> bool {
+    match def.kind {
+        ScheduleKind::Prompt => true,
+        ScheduleKind::Reminder => false,
+        ScheduleKind::Script => !def.message.trim().is_empty(),
+    }
+}
+
 /// Make the destination fields agree with the kind and check them: a reminder only names an
-/// optional chat to open; a prompt goes to an existing chat or starts one in a project.
+/// optional chat to open; a prompt goes to an existing chat or starts one in a project, and so does
+/// what a program finds, when the schedule has a message for it. A program with no message needs
+/// neither: the chat or project then only names the folder it runs in.
 fn settle_destination(tx: &Transaction<'_>, def: &mut Definition) -> Result<(), SErr> {
+    if def.kind != ScheduleKind::Script {
+        def.script = None;
+    }
+    if def.kind == ScheduleKind::Reminder || def.destination == Destination::Chat {
+        def.models.clear();
+    }
     match (def.kind, def.destination) {
+        (ScheduleKind::Script, Destination::Chat) if def.chat_id.is_empty() && !sends(def) => {
+            def.project_id = None;
+        }
         (ScheduleKind::Reminder, _) => {
             def.destination = Destination::Chat;
             def.project_id = None;
@@ -334,11 +357,11 @@ fn settle_destination(tx: &Transaction<'_>, def: &mut Definition) -> Result<(), 
                 check_chat(tx, &def.chat_id)?;
             }
         }
-        (ScheduleKind::Prompt, Destination::Chat) => {
+        (_, Destination::Chat) => {
             def.project_id = None;
             check_chat(tx, &def.chat_id)?;
         }
-        (ScheduleKind::Prompt, Destination::NewChat) => {
+        (_, Destination::NewChat) => {
             def.chat_id.clear();
             check_project(tx, def.project_id.as_deref())?;
         }
@@ -356,6 +379,60 @@ fn settle_destination(tx: &Transaction<'_>, def: &mut Definition) -> Result<(), 
 /// The shortest repeat for a schedule that starts a new chat on every run: each run makes a chat
 /// the user then has to tidy, so a short interval would flood the sidebar.
 pub const MIN_NEW_CHAT_SECONDS: u64 = 3600;
+
+/// The most models a schedule may list, and the longest a model id may be.
+const MAX_MODELS: usize = 4;
+const MAX_MODEL_ID: usize = 200;
+
+/// Check a schedule's program and its list of models.
+fn check_work(def: &mut Definition) -> Result<(), SErr> {
+    def.script = def
+        .script
+        .take()
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
+    if let Some(m) = def.script.as_deref().and_then(check::problem) {
+        return Err(bad(m));
+    }
+    if def.models.len() > MAX_MODELS {
+        return Err(bad("List at most 4 models."));
+    }
+    for (i, m) in def.models.iter().enumerate() {
+        let id = m.model.as_str();
+        let known_shape = !id.trim().is_empty()
+            && id.len() <= MAX_MODEL_ID
+            && !id.chars().any(char::is_control)
+            && !id.starts_with(helm_chats::local::PICTURE_PREFIX)
+            && helm_chats::local::columns(Some(id)).is_ok();
+        if !known_shape {
+            return Err(bad(format!(
+                "\"{id}\" is not a model a chat can open on. Use a Claude model id or local/<server>/<model>."
+            )));
+        }
+        if def.models[..i].iter().any(|o| o.model == m.model) {
+            return Err(bad(format!("{id} is on the list twice.")));
+        }
+        if m.effort
+            .as_deref()
+            .is_some_and(|e| !helm_chats::catalogue::is_effort(e))
+        {
+            return Err(bad("The effort is low, medium, high, xhigh or max."));
+        }
+    }
+    Ok(())
+}
+
+/// Models may only be named for a schedule that starts its own chats.
+fn refuse_models(def: &Definition, models: &[ModelChoice]) -> Result<(), SErr> {
+    if !models.is_empty()
+        && (def.kind == ScheduleKind::Reminder || def.destination == Destination::Chat)
+    {
+        return Err(bad(
+            "Only a schedule that starts a new chat each time can list models: an existing chat keeps its own.",
+        ));
+    }
+    Ok(())
+}
 
 fn check_pace(def: &Definition) -> Result<(), SErr> {
     match (&def.timing, def.kind, def.destination) {
@@ -413,12 +490,14 @@ pub fn create(
             "That request id was already used for a different schedule. List schedules before retrying.",
         ));
     }
-    if let Some(m) = check_text(&def.title, &def.message) {
+    if let Some(m) = check_text(def.kind, &def.title, &def.message) {
         return Err(bad(m));
     }
     if let Some(m) = timing::check(&def.timing) {
         return Err(bad(m));
     }
+    refuse_models(&def, &def.models)?;
+    check_work(&mut def)?;
     settle_destination(tx, &mut def)?;
     check_pace(&def)?;
     check_ends(&mut def, now, true)?;
@@ -458,6 +537,10 @@ pub struct Update {
     pub project_id: Option<String>,
     pub created_by_chat: Option<String>,
     pub paused: Option<bool>,
+    /// The whole list; an empty one goes back to the models listed for schedules in Settings.
+    pub models: Option<Vec<ModelChoice>>,
+    /// `Some(None)` takes the program away, and the schedule then waits for one.
+    pub script: Option<Option<String>>,
     /// For each end field: `None` leaves it, `Some(None)` clears it, `Some(Some(v))` sets it.
     pub end_at: Option<Option<i64>>,
     pub max_runs: Option<Option<u32>>,
@@ -484,15 +567,14 @@ pub fn update(
     if let Some(t) = u.title {
         r.def.title = t.trim().to_owned();
     }
-    if let Some(m) = u.message {
-        r.def.message = m;
-    }
-    if let Some(m) = check_text(&r.def.title, &r.def.message) {
-        return Err(bad(m));
-    }
     // The destination is checked only when the update touches it, so a pause or a rename still
     // works on a schedule whose chat has since been archived.
     let mut moved = false;
+    if let Some(m) = u.message {
+        let sent = sends(&r.def);
+        r.def.message = m;
+        moved |= sent != sends(&r.def);
+    }
     if let Some(c) = u.chat_id {
         moved |= c != r.def.chat_id;
         r.def.chat_id = c;
@@ -515,6 +597,17 @@ pub fn update(
         moved |= by != r.def.created_by_chat;
         r.def.created_by_chat = by;
     }
+    if let Some(m) = check_text(r.def.kind, &r.def.title, &r.def.message) {
+        return Err(bad(m));
+    }
+    if let Some(m) = u.models {
+        refuse_models(&r.def, &m)?;
+        r.def.models = m;
+    }
+    if let Some(s) = u.script {
+        r.def.script = s.filter(|_| r.def.kind == ScheduleKind::Script);
+    }
+    check_work(&mut r.def)?;
     if moved {
         settle_destination(tx, &mut r.def)?;
     }
@@ -672,6 +765,11 @@ pub struct Claim {
     /// The chat to send into; empty when the run starts a new chat in `project_id`.
     pub chat_id: String,
     pub project_id: Option<String>,
+    /// The models a new chat may open on, first choice first.
+    pub models: Vec<ModelChoice>,
+    /// The program to run first and the folder to run it in; its answer decides whether the
+    /// message is sent.
+    pub script: Option<(String, Option<String>)>,
     pub title: String,
     pub message: String,
     pub submission_id: String,
@@ -699,11 +797,67 @@ fn chat_busy(tx: &Transaction<'_>, chat: &helm_chats::types::ChatRecord) -> Resu
 ///
 /// A slot already holding a receipt is not sent again; the schedule just advances. Returns the
 /// sends to make and how many occurrences were claimed in all (blocked ones included).
+///
+/// Schedules that run a program are left to [`claim_scripts`].
 pub fn claim_due(
     tx: &Transaction<'_>,
     zone: &dyn Zone,
     now: i64,
 ) -> Result<(Vec<Claim>, usize), SErr> {
+    claim_kind(tx, zone, now, false)
+}
+
+/// Claim the due runs of schedules that run a program, by the rules of [`claim_due`]. A receipt
+/// says `checking` while the program runs. A schedule whose last run is still going is not claimed,
+/// so there is never more than one at a time; nor is one whose program the user has not approved.
+pub fn claim_scripts(
+    tx: &Transaction<'_>,
+    zone: &dyn Zone,
+    now: i64,
+) -> Result<(Vec<Claim>, usize), SErr> {
+    claim_kind(tx, zone, now, true)
+}
+
+/// Whether a run of the schedule is still going.
+fn running(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schedule_runs \
+         WHERE schedule_id = ?1 AND status IN ('checking', 'dispatching'))",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+fn claim_of(tx: &Transaction<'_>, r: &Row, slot: i64, submission_id: String) -> Claim {
+    Claim {
+        schedule_id: r.id.clone(),
+        scheduled_at: slot,
+        chat_id: r.def.chat_id.clone(),
+        project_id: r.def.project_id.clone(),
+        models: r.def.models.clone(),
+        script: r.def.script.clone().map(|command| {
+            let folder = check_folder(tx, &r.def.chat_id, r.def.project_id.as_deref());
+            (command, folder)
+        }),
+        title: r.def.title.clone(),
+        message: r.def.message.clone(),
+        submission_id,
+        created_by: created_by(tx, r),
+        end_words: r.def.end_words.clone(),
+    }
+}
+
+fn claim_kind(
+    tx: &Transaction<'_>,
+    zone: &dyn Zone,
+    now: i64,
+    scripts: bool,
+) -> Result<(Vec<Claim>, usize), SErr> {
+    let first = if scripts {
+        RunStatus::Checking
+    } else {
+        RunStatus::Dispatching
+    };
     let due: Vec<Row> = {
         let mut st = tx.prepare(&format!(
             "SELECT {COLS} FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL \
@@ -721,6 +875,12 @@ pub fn claim_due(
             break;
         }
         let Some(slot) = r.next_run_at else { continue };
+        if scripts != (r.def.kind == ScheduleKind::Script) {
+            continue;
+        }
+        if scripts && (r.def.script.is_none() || running(tx, &r.id)?) {
+            continue;
+        }
         if r.def.kind == ScheduleKind::Reminder {
             // A note to the user: nothing is sent, so there is no chat to wait for.
             let sid = submission_id(&r.id, slot);
@@ -746,27 +906,16 @@ pub fn claim_due(
             claimed += 1;
             continue;
         }
-        if r.def.destination == Destination::NewChat {
-            // Each run starts its own chat, so no existing chat can be busy or gone.
+        if r.def.destination == Destination::NewChat || !sends(&r.def) {
+            // Each run starts its own chat, or none, so no existing chat can be busy or gone.
             let sid = submission_id(&r.id, slot);
-            let fresh =
-                insert_receipt(tx, &r.id, slot, now, RunStatus::Dispatching, "", &sid, None)?;
+            let fresh = insert_receipt(tx, &r.id, slot, now, first, "", &sid, None)?;
             advance(&mut r, slot, now, zone);
             save(tx, &r)?;
             prune(tx, &r.id)?;
             claimed += 1;
             if fresh {
-                claims.push(Claim {
-                    schedule_id: r.id.clone(),
-                    scheduled_at: slot,
-                    chat_id: String::new(),
-                    project_id: r.def.project_id.clone(),
-                    title: r.def.title.clone(),
-                    message: r.def.message.clone(),
-                    submission_id: sid,
-                    created_by: created_by(tx, &r),
-                    end_words: r.def.end_words.clone(),
-                });
+                claims.push(claim_of(tx, &r, slot, sid));
             }
             continue;
         }
@@ -798,32 +947,13 @@ pub fn claim_due(
         if chat_busy(tx, chat)? {
             continue;
         }
-        let fresh = insert_receipt(
-            tx,
-            &r.id,
-            slot,
-            now,
-            RunStatus::Dispatching,
-            &r.def.chat_id,
-            &sid,
-            None,
-        )?;
+        let fresh = insert_receipt(tx, &r.id, slot, now, first, &r.def.chat_id, &sid, None)?;
         advance(&mut r, slot, now, zone);
         save(tx, &r)?;
         prune(tx, &r.id)?;
         claimed += 1;
         if fresh {
-            claims.push(Claim {
-                schedule_id: r.id.clone(),
-                scheduled_at: slot,
-                chat_id: r.def.chat_id.clone(),
-                project_id: None,
-                title: r.def.title.clone(),
-                message: r.def.message.clone(),
-                submission_id: sid,
-                created_by: created_by(tx, &r),
-                end_words: r.def.end_words.clone(),
-            });
+            claims.push(claim_of(tx, &r, slot, sid));
         }
     }
     Ok((claims, claimed))
@@ -960,24 +1090,100 @@ pub fn finish(
 /// many chats are working): the receipt goes and the schedule returns to the slot, so the next
 /// tick claims it again. A schedule the user paused or cancelled meanwhile stays as it is.
 pub fn release(tx: &Transaction<'_>, zone: &dyn Zone, claim: &Claim) -> Result<(), SErr> {
+    give_back(tx, zone, &claim.schedule_id, claim.scheduled_at)
+}
+
+fn give_back(tx: &Transaction<'_>, zone: &dyn Zone, id: &str, slot: i64) -> Result<(), SErr> {
     tx.execute(
-        "DELETE FROM schedule_runs WHERE schedule_id = ?1 AND scheduled_at = ?2 AND status = 'dispatching'",
-        params![claim.schedule_id, claim.scheduled_at],
+        "DELETE FROM schedule_runs WHERE schedule_id = ?1 AND scheduled_at = ?2 \
+         AND status IN ('dispatching', 'checking')",
+        params![id, slot],
     )?;
-    let mut r = match load(tx, &claim.schedule_id) {
+    let mut r = match load(tx, id) {
         Ok(r) => r,
         Err(SErr::Api(e)) if e.code == "not_found" => return Ok(()),
         Err(e) => return Err(e),
     };
-    let moved_on = r.next_run_at.is_none_or(|n| n > claim.scheduled_at);
-    if matches!(r.state, ScheduleState::Active | ScheduleState::Completed) && moved_on {
+    let moved_on = r.next_run_at.is_none_or(|n| n > slot);
+    if going(tx, &r) && moved_on {
         r.state = ScheduleState::Active;
-        r.next_run_at = Some(claim.scheduled_at);
-        r.calendar_offset = zone.offset_secs(claim.scheduled_at);
+        r.next_run_at = Some(slot);
+        r.calendar_offset = zone.offset_secs(slot);
         r.revision += 1;
         save(tx, &r)?;
     }
     Ok(())
+}
+
+/// Whether the schedule still wants the run it was claimed for: it is on, or that run was its
+/// last. One paused, cancelled or ended since does not.
+fn going(tx: &Transaction<'_>, r: &Row) -> bool {
+    match r.state {
+        ScheduleState::Active => true,
+        ScheduleState::Completed => progress(tx, &r.id).1.is_none(),
+        ScheduleState::Paused | ScheduleState::Cancelled => false,
+    }
+}
+
+/// The program of a claimed run has said there is something to send: move the receipt on to the
+/// send. False when the schedule was paused, cancelled or ended while the program ran.
+pub fn begin_send(tx: &Transaction<'_>, claim: &Claim) -> Result<bool, SErr> {
+    let r = load(tx, &claim.schedule_id)?;
+    if !going(tx, &r) {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE schedule_runs SET status = 'dispatching' WHERE schedule_id = ?1 AND scheduled_at = ?2",
+        params![claim.schedule_id, claim.scheduled_at],
+    )?;
+    Ok(true)
+}
+
+/// Whether a run of the schedule started a chat after `since`.
+pub fn started_chat_since(tx: &Transaction<'_>, id: &str, since: i64) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schedule_runs \
+         WHERE schedule_id = ?1 AND started_chat = 1 AND started_at > ?2)",
+        params![id, since],
+        |r| r.get(0),
+    )
+}
+
+/// The program of a schedule with no message did not work: the run failed, and the user gets one
+/// note. The runs that fail after it add none, until the program has worked again.
+pub fn fail_script(tx: &Transaction<'_>, claim: &Claim, why: &str, now: i64) -> Result<(), SErr> {
+    let before: Option<String> = tx
+        .query_row(
+            "SELECT status FROM schedule_runs WHERE schedule_id = ?1 AND scheduled_at < ?2 \
+             ORDER BY scheduled_at DESC LIMIT 1",
+            params![claim.schedule_id, claim.scheduled_at],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if before.as_deref() != Some(RunStatus::Failed.as_str()) {
+        let title = format!("\"{}\" did not work", claim.title);
+        let message = format!("{why} You will not be told again until it has worked once.");
+        post_note(tx, &claim.schedule_id, &title, &message, None, now)?;
+    }
+    finish(tx, claim, RunStatus::Failed, Some(why))
+}
+
+/// At startup: a program Helm closed on gave no answer and nothing was sent, so its slot goes back
+/// and it runs again, as a run missed while Helm was closed does. Returns how many.
+pub fn recover_scripts(tx: &Transaction<'_>, zone: &dyn Zone) -> Result<usize, SErr> {
+    let stuck: Vec<(String, i64)> = {
+        let mut st = tx.prepare(
+            "SELECT schedule_id, scheduled_at FROM schedule_runs WHERE status = 'checking'",
+        )?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (id, slot) in &stuck {
+        give_back(tx, zone, id, *slot)?;
+    }
+    Ok(stuck.len())
 }
 
 /// [`finish`], also recording the chat a new-chat run started. Naming a chat this way is also
@@ -1004,7 +1210,9 @@ pub fn finish_in(
             chat_id
         ],
     )?;
-    if status == RunStatus::Started {
+    // A program with no message never starts a chat, so for it a run that worked is what counts.
+    let quiet = status == RunStatus::NothingToDo && claim.message.trim().is_empty();
+    if status == RunStatus::Started || quiet {
         let mut r = load(tx, &claim.schedule_id)?;
         count_started(tx, &mut r, helm_core::now_ms())?;
         save(tx, &r)?;
@@ -1055,10 +1263,13 @@ pub fn recover(tx: &Transaction<'_>) -> Result<usize, SErr> {
 }
 
 /// When the next run of any active schedule is due (None when nothing is waiting): the shell
-/// keeps the machine awake ahead of a run that is close.
+/// keeps the machine awake ahead of a run that is close. A schedule still waiting for its program
+/// to be approved has none.
 pub fn soonest_next_run(tx: &Transaction<'_>) -> Result<Option<i64>, SErr> {
     Ok(tx.query_row(
-        "SELECT MIN(next_run_at) FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL",
+        "SELECT MIN(next_run_at) FROM schedules WHERE state = 'active' AND next_run_at IS NOT NULL \
+         AND NOT (json_extract(definition, '$.kind') IS 'script' \
+                  AND json_extract(definition, '$.script') IS NULL)",
         [],
         |r| r.get(0),
     )?)
@@ -1397,33 +1608,59 @@ pub fn settle_check(
     }
 }
 
-/// The check programs of the schedules that have one, as (schedule id, program).
-pub fn end_scripts(tx: &Transaction<'_>) -> Result<Vec<(String, String)>, SErr> {
+/// The programs of one schedule: the one it runs at each due time, and the one that checks whether
+/// it is done.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Programs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_script: Option<String>,
+}
+
+/// The programs of the schedules that have any, by schedule id.
+pub fn programs(tx: &Transaction<'_>) -> Result<BTreeMap<String, Programs>, SErr> {
     let mut st = tx.prepare(
-        "SELECT id, json_extract(definition, '$.endScript') FROM schedules \
-         WHERE state <> 'cancelled' AND json_valid(definition) \
-           AND json_extract(definition, '$.endScript') IS NOT NULL ORDER BY id",
+        "SELECT id, json_extract(definition, '$.script'), json_extract(definition, '$.endScript') \
+         FROM schedules WHERE state <> 'cancelled' AND json_valid(definition) \
+           AND COALESCE(json_extract(definition, '$.script'), \
+                        json_extract(definition, '$.endScript')) IS NOT NULL",
     )?;
     let rows = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<Vec<_>, _>>()?;
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                Programs {
+                    script: r.get(1)?,
+                    end_script: r.get(2)?,
+                },
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
-/// Set or clear one schedule's check program. This is the path an approved change takes; the
-/// program is checked the way an editor's is.
-pub fn set_end_script(tx: &Transaction<'_>, id: &str, script: Option<&str>) -> Result<(), SErr> {
+/// Set or clear one schedule's programs. This is the path an approved change takes; each program
+/// is checked the way an editor's is.
+pub fn set_programs(tx: &Transaction<'_>, id: &str, p: Programs) -> Result<(), SErr> {
     let mut r = load(tx, id)?;
     if r.state == ScheduleState::Cancelled {
         return Err(conflict("A cancelled schedule cannot be changed."));
     }
-    if r.def.end_script.as_deref() == script {
+    if p.script.is_some() && r.def.kind != ScheduleKind::Script {
+        return Err(bad(
+            "Only a schedule of kind script runs a program at its times.",
+        ));
+    }
+    let before = r.def.clone();
+    r.def.script = p.script;
+    r.def.end_script = p.end_script;
+    check_work(&mut r.def)?;
+    check_ends(&mut r.def, 0, false)?;
+    if r.def == before {
         return Ok(());
     }
-    r.def.end_script = script.map(str::to_owned);
-    let mut def = r.def.clone();
-    check_ends(&mut def, 0, false)?;
-    r.def = def;
     r.revision += 1;
     save(tx, &r)?;
     Ok(())
