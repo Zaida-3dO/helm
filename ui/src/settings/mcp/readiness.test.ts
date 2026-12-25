@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import type { ChatMcpProblem, McpPreset, McpServer } from '../../api/mcp.ts';
 import { CALENDAR_HELP, CALENDAR_OPTIONS, CONSOLE_STEPS, GOOGLE_PRESET, SIGN_IN_WINDOW_MS, blockState, calendarInArgs, clientLooksSet, watchState, type GoogleAccountList } from './google.ts';
 import { canDisconnect, connectLabel } from './oauth.ts';
-import { BROKER_PRESET, blankServer, brokerMissing, chatMcpNoticeText, copyImportable, draftFromPreset, isBrokerServer, isPlainRemoteHttp, pageReadiness, renameBrokerBrowser, serverReadiness, toSaveable, withProfileValue } from './readiness.ts';
+import { BROKER_PRESET, blankServer, brokerMissing, chatMcpNotice, copyImportable, draftFromPreset, isBrokerServer, isPlainRemoteHttp, pageReadiness, renameBrokerBrowser, serverReadiness, toSaveable, withProfileValue } from './readiness.ts';
 
 const hub: McpPreset = {
   id: 'helm_hub',
@@ -296,29 +296,31 @@ const problem = (name: string, state: ChatMcpProblem['state'], reason: string): 
   reason,
 });
 
-test('the chat notice names the broken server, keeps the reason words, and points at Settings', () => {
-  assert.equal(chatMcpNoticeText([]), null, 'nothing wrong, nothing said');
+test('the chat notice names the broken server, keeps the reason words, and offers to fix it', () => {
+  assert.equal(chatMcpNotice([]), null, 'nothing wrong, nothing said');
   assert.equal(
-    chatMcpNoticeText([problem('Local files', 'failed', 'Connection refused')]),
-    'Local files is not connected on this PC: Connection refused. Fix it in Settings → MCP.',
+    chatMcpNotice([problem('Local files', 'failed', 'Connection refused')])?.text,
+    'Local files is not connected on this PC: Connection refused.',
   );
+  assert.equal(chatMcpNotice([problem('Local files', 'failed', 'Connection refused')])?.fix, true);
+  assert.equal(chatMcpNotice([problem('bb', 'warning', 'x')])?.fix, false);
   // The host's words already end in a full stop: no double period.
   assert.equal(
-    chatMcpNoticeText([problem('Example CRM', 'signin_required', 'Needs you to sign in.')]),
-    'Example CRM is not connected on this PC: Needs you to sign in. Fix it in Settings → MCP.',
+    chatMcpNotice([problem('Example CRM', 'signin_required', 'Needs you to sign in.')])?.text,
+    'Example CRM is not connected on this PC: Needs you to sign in.',
   );
   // More than one broken server: still one line, carried by the first name.
   assert.equal(
-    chatMcpNoticeText([problem('Local files', 'failed', 'The last connection failed.'), problem('Example CRM', 'signin_required', 'Needs you to sign in.')]),
-    'Local files and 1 more are not connected on this PC: The last connection failed. Fix it in Settings → MCP.',
+    chatMcpNotice([problem('Local files', 'failed', 'The last connection failed.'), problem('Example CRM', 'signin_required', 'Needs you to sign in.')])?.text,
+    'Local files and 1 more are not connected on this PC: The last connection failed.',
   );
   // A warning gives way to a broken server and is never counted with them; alone it says so in its own words.
   const copy = problem('bb', 'warning', 'The folder starts its own copy');
   assert.equal(
-    chatMcpNoticeText([problem('Local files', 'failed', 'Connection refused'), copy]),
-    'Local files is not connected on this PC: Connection refused. Fix it in Settings → MCP.',
+    chatMcpNotice([problem('Local files', 'failed', 'Connection refused'), copy])?.text,
+    'Local files is not connected on this PC: Connection refused.',
   );
-  assert.equal(chatMcpNoticeText([copy]), 'bb may not work in this chat: The folder starts its own copy.');
+  assert.equal(chatMcpNotice([copy])?.text, 'bb may not work in this chat: The folder starts its own copy.');
 });
 
 test('a copied server keeps its shape but not its secret, and an id already kept is skipped', () => {

@@ -56,7 +56,7 @@ import { registerSelectionAction } from './transcript/slots.ts';
 import { handleLink } from './panel/links.ts';
 import { openInPanel } from './panel/registry.ts';
 import { mcpOps } from './api/mcp.ts';
-import { chatMcpNoticeText } from './settings/mcp/readiness.ts';
+import { chatMcpNotice } from './settings/mcp/readiness.ts';
 import { SIDE_CHAT_KIND, setSideChatOps } from './sidechat/index.tsx';
 import { sideChatAnchor } from './sidechat/anchor.ts';
 import { anchorSession } from './transcript/session.ts';
@@ -81,7 +81,7 @@ export interface ChatViewProps {
 export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatViewProps) {
   const view = useSyncExternalStore(store.subscribe, () => store.view(chatId));
   const [notice, setNotice] = useState<string | null>(null);
-  const [mcpNotice, setMcpNotice] = useState<string | null>(null);
+  const [mcpNotice, setMcpNotice] = useState<ReturnType<typeof chatMcpNotice>>(null);
   const [jumpTo, setJumpTo] = useState<number | null>(null);
   const [editing, setEditing] = useState<EditState | null>(null);
   const [rollConfirm, setRollConfirm] = useState<ConfirmSpec | null>(null);
@@ -133,7 +133,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     const ask = () =>
       void mcp
         .chatProblems(chatId)
-        .then((p) => live && setMcpNotice(chatMcpNoticeText(p)), () => live && setMcpNotice(null));
+        .then((p) => live && setMcpNotice(chatMcpNotice(p)), () => live && setMcpNotice(null));
     ask();
     const off = shell.bus.on('mcp_status', ask);
     return () => {
@@ -535,7 +535,19 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       {remote && <RemoteChatBar state={remote.state} chatId={chatId} />}
       {mcpNotice && (
         <div className="notice" role="status" data-testid="chat-mcp-notice">
-          <SettingsText text={mcpNotice} />
+          {mcpNotice.text}
+          {mcpNotice.fix && (
+            <button
+              type="button"
+              className="small"
+              onClick={() => {
+                requestPane('mcp');
+                shell.openDialog(SETTINGS_DIALOG);
+              }}
+            >
+              Fix
+            </button>
+          )}
         </div>
       )}
       {notice && (

@@ -144,24 +144,24 @@ export function serverReadiness(s: McpServer, status: ServerStatus | undefined, 
 }
 
 /** The chat view's one line: a server this chat was given that it cannot use on this PC. The
- * reason is the host's own words (its fallback text when the worker sent none); the line says
- * where to fix it. One row whatever the count: the first name carries it, "and N more" follows.
- * A warning (a server that runs but may not work as expected) is said only when nothing is
- * broken, in its own words: its way out is in the reason, not in Settings. */
-export function chatMcpNoticeText(problems: ChatMcpProblem[]): string | null {
+ * reason is the host's own words (its fallback text when the worker sent none). One row whatever
+ * the count: the first name carries it, "and N more" follows. `fix` puts a Fix button on it that
+ * opens Settings → MCP. A warning (a server that runs but may not work as expected) is said only
+ * when nothing is broken, in its own words, and has no button: its way out is in the reason. */
+export function chatMcpNotice(problems: ChatMcpProblem[]): { text: string; fix: boolean } | null {
   const broken = problems.filter((p) => p.state !== 'warning');
   const first = broken[0];
   if (!first) {
     const warned = problems[0];
     if (!warned) return null;
     const reason = warned.reason.trim();
-    return `${warned.name} may not work in this chat: ${reason}${/[.!?…]$/.test(reason) ? '' : '.'}`;
+    return { text: `${warned.name} may not work in this chat: ${reason}${/[.!?…]$/.test(reason) ? '' : '.'}`, fix: false };
   }
   const rest = broken.slice(1);
   const who = rest.length ? `${first.name} and ${rest.length} more` : first.name;
   const reason = first.reason.trim();
   const period = /[.!?…]$/.test(reason) ? '' : '.';
-  return `${who} ${rest.length ? 'are' : 'is'} not connected on this PC: ${reason}${period} Fix it in Settings → MCP.`;
+  return { text: `${who} ${rest.length ? 'are' : 'is'} not connected on this PC: ${reason}${period}`, fix: true };
 }
 
 /** The page-level notice: only an empty list has one, and it says why and where to act. */
