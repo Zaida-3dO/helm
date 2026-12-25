@@ -1181,7 +1181,9 @@ impl Inner {
         let stored = self.db.write(|tx| {
             let mut changed = Vec::new();
             let mut ids = HashSet::new();
+            let mut followed = Vec::new();
             for c in chats {
+                followed.extend(follow_parent(tx, c)?);
                 if let Some(id) = upsert_chat(tx, device, c, &self_uid)? {
                     ids.insert(id.0.clone());
                     if id.1 {
@@ -1220,10 +1222,13 @@ impl Inner {
                     params![device, newest],
                 )?;
             }
-            Ok::<_, rusqlite::Error>((ids, changed))
+            Ok::<_, rusqlite::Error>((ids, changed, followed))
         });
         match stored {
-            Ok((ids, changed)) => {
+            Ok((ids, changed, followed)) => {
+                if !followed.is_empty() {
+                    self.emit(AppEvent::new("sidebar").with("chatIds", json!(followed)));
+                }
                 {
                     let mut st = lock(&self.st);
                     if full.is_some() {
@@ -1582,6 +1587,23 @@ fn upsert_chat(
         ],
     )?;
     Ok(Some((id.to_owned(), n == 1)))
+}
+
+/// A chat of another PC carried on in a new one: the chats here that were nested under the old one
+/// go under the new one, as those of its own PC do. Returns the chats that moved.
+fn follow_parent(tx: &Transaction<'_>, chat: &Value) -> rusqlite::Result<Vec<String>> {
+    let (Some(new), Some(old)) = (chat["id"].as_str(), chat["prevSessionId"].as_str()) else {
+        return Ok(Vec::new());
+    };
+    // The table belongs to the chats crate; a database without it has no chat nested this way.
+    let Ok(mut q) = tx.prepare_cached(
+        "UPDATE chat_parents_elsewhere SET parent_chat_id = ?1 WHERE parent_chat_id = ?2
+         RETURNING chat_id",
+    ) else {
+        return Ok(Vec::new());
+    };
+    let rows = q.query_map([new, old], |r| r.get(0))?;
+    rows.collect()
 }
 
 /// Store the rows newer than those held. Returns the ones stored.

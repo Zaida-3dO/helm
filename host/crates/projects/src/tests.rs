@@ -1456,6 +1456,68 @@ fn chats_nest_five_levels_with_their_subtree_and_refuse_a_sixth_and_cycles() {
     assert!(nest(&x, Some(&a)).is_err(), "another group");
     nest(&c, None).unwrap();
     assert_eq!(row(&db, &c).depth, 0);
+
+    // The same rules hold when the other chat runs on another PC, which knows the project by an
+    // id of its own. Here `far` holds `far-kid` there, and `elsewhere` is in another project.
+    let path = _d.path().join("t.sqlite3");
+    drop(db);
+    let mut reg = helm_core::db::MigrationRegistry::new();
+    helm_chats::register_migrations(&mut reg);
+    helm_devices::register_migrations(&mut reg);
+    crate::register_migrations(&mut reg);
+    let db = Database::open(&path, &reg).unwrap();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO mirror_projects(device_uid, project_id, name) VALUES ('laptop', 'its-app', 'App')",
+            [],
+        )?;
+        for (id, project, parent) in [
+            ("far", "its-app", None),
+            ("far-kid", "its-app", Some("far")),
+            ("under-b", "its-app", Some(b.as_str())),
+            ("elsewhere", "its-own", None),
+        ] {
+            let record = serde_json::json!({"id": id, "projectId": project, "parentChatId": parent, "archived": false});
+            tx.execute(
+                "INSERT INTO mirror_chats(chat_id, device_uid, record) VALUES (?1, 'laptop', ?2)",
+                [id, &record.to_string()],
+            )?;
+        }
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+    let nest = |child: &str, parent: Option<&str>| {
+        organize(
+            &db,
+            ChatOrganizeArgs {
+                chat_id: child.into(),
+                parent_chat_id: Some(parent.map(Into::into)),
+                ..Default::default()
+            },
+        )
+    };
+    nest(&a, Some("far-kid")).unwrap();
+    let at = row(&db, &a);
+    assert_eq!(
+        (at.parent_chat_id.as_deref(), at.depth),
+        (Some("far-kid"), 2)
+    );
+    assert_eq!(row(&db, &b).depth, 3, "what was under it came along");
+    assert!(
+        nest(&c, Some("under-b")).is_err(),
+        "c holds two more levels"
+    );
+    assert!(
+        nest(&a, Some("under-b")).is_err(),
+        "a cycle through that PC"
+    );
+    assert!(nest(&a, Some("elsewhere")).is_err(), "another project");
+    assert!(nest(&a, Some("unheard-of")).is_err());
+    // Under a chat here again, or under none, the other PC's is let go.
+    nest(&a, Some(&x)).unwrap_err();
+    assert_eq!(row(&db, &a).depth, 2, "a refusal changes nothing");
+    nest(&a, None).unwrap();
+    assert_eq!((row(&db, &a).parent_chat_id, row(&db, &b).depth), (None, 1));
 }
 
 // ---- SB2/SB3/SB4 the read-only mirror --------------------------------------------------------

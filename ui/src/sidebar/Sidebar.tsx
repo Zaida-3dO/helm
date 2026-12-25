@@ -319,22 +319,22 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   // The open chat's ancestors expand so it is visible, unless the user collapsed them this
   // session; one whose own record already says open draws open without the aid.
   const userCollapsed = useRef(new Set<string>());
-  const autoAids = useMemo(() => new Set(selected ? chatAncestors(snap.rows, selected) : []), [selected, snap.rows]);
+  const autoAids = useMemo(() => new Set(selected ? chatAncestors(shownRows, selected) : []), [selected, shownRows]);
   useEffect(() => {
     if (!selected) return;
-    const openOf = new Map(snap.rows.map((r) => [r.chatId, r.expanded === true]));
-    const up = chatAncestors(snap.rows, selected).filter((id) => !userCollapsed.current.has(id) && openOf.get(id) !== true);
+    const openOf = new Map(shownRows.map((r) => [r.chatId, r.expanded === true]));
+    const up = chatAncestors(shownRows, selected).filter((id) => !userCollapsed.current.has(id) && openOf.get(id) !== true);
     if (up.some((id) => !expanded.has(id))) setExpanded((s) => new Set([...s, ...up]));
-  }, [selected, snap.rows, expanded]);
+  }, [selected, shownRows, expanded]);
   // A local toggle rides on the window's own sets only until the chat's record carries the
   // state it asked for; then the bridge is dropped, so the next change from another PC —
   // whose record arrives as a row refresh — is followed instead of ignored. See pruneToggled.
   useEffect(() => {
-    const p = pruneToggled(snap.rows, expanded, userCollapsed.current, autoAids);
+    const p = pruneToggled(shownRows, expanded, userCollapsed.current, autoAids);
     if (!p.changed) return;
     userCollapsed.current = p.shut;
     setExpanded(p.ephemeral);
-  }, [snap.rows, expanded, autoAids]);
+  }, [shownRows, expanded, autoAids]);
 
   // The open chat's project, and the projects it sits in, draw expanded even where they were left
   // collapsed, so a chat opened from search, a link or a notification can be seen. A project the
@@ -428,9 +428,9 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     void act.reorderProject(p, dir < 0 ? sibs[to]!.id : (sibs[to + 1]?.id ?? null));
   };
   const promptRename = (row: SidebarRow) => setPrompt({ title: 'Rename chat', label: 'Title', value: row.title, suggestFor: row.chatId, onSave: (t) => act.renameChat(row, t) });
-  // Depth helpers over whichever row list a chat sits in (ours, or one device's copy).
-  const nesting = (list: readonly SidebarRow[], row: SidebarRow) => {
-    const siblings = list.filter((r) => r.groupProjectId === row.groupProjectId && r.archived === row.archived);
+  // Depth helpers over the chats of the row's own group, wherever they run.
+  const nesting = (row: SidebarRow) => {
+    const siblings = shownRows.filter((r) => r.groupProjectId === row.groupProjectId && r.archived === row.archived);
     const byId = new Map(siblings.map((r) => [r.chatId, r]));
     const depthOf = (id: string) => {
       let d = 0;
@@ -475,7 +475,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     if (device) {
       const record = other.chats.get(row.chatId);
       if (!record) return withChatIcons([{ id: 'rename', label: 'Rename chat…', onSelect: () => promptRename(row) }]);
-      const { siblings, depthOf, heightOf } = nesting(other.rows.filter((r) => other.hosts.get(r.chatId) === device.uid), row);
+      const { siblings, depthOf, heightOf } = nesting(row);
       // The projects that PC may have: this PC's, which it finds its own copy of, and its own.
       const projects = [...snap.projects, ...remoteProjects.filter((p) => (other.owners.get(p.id) ?? device.uid) === device.uid)];
       items = withChatIcons(chatMenuItems(
@@ -508,7 +508,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         },
       ));
     } else {
-      const { siblings, depthOf, heightOf } = nesting(snap.rows, row);
+      const { siblings, depthOf, heightOf } = nesting(row);
       items = withChatIcons(chatMenuItems(
         { row, projects: snap.projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: archived ? 'archived' : currentView, profiles: profileChoices(prof, row.chatId, snap.rows), shares: shareChoices(prof, row.chatId, snap.rows) },
         {
@@ -646,8 +646,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const dragRef = useRef<Drag | null>(null);
   dragRef.current = drag;
   const suppressClick = useRef(false);
-  // The device a chat runs on, or null when it runs here — two chats may only trade places
-  // with each other when they run on the same computer.
+  // The PC a chat runs on, or null when it runs here. A chat nests under any other, but the order
+  // a person drags chats into is kept by the PC that runs them, so only chats of one PC trade places.
   const hostOf = (chatId: string): string | null => other.hosts.get(chatId) ?? null;
   const rowById = (chatId: string): SidebarRow | undefined =>
     data.row(chatId) ?? other.rows.find((r) => r.chatId === chatId);
@@ -691,7 +691,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
           lowerHalf: lowerOf(chat),
           parentChatId: row.parentChatId,
           levelOk: mine ? sameDevice && canSitUnder(rows, mine, row.parentChatId) : true,
-          nestOk: mine ? sameDevice && canSitUnder(rows, mine, row.chatId) : true,
+          nestOk: mine ? canSitUnder(rows, mine, row.chatId) : true,
           board: projectsById.get(row.groupProjectId)?.kind === 'board',
         };
       }

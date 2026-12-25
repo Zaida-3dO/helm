@@ -110,14 +110,15 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
         .query_row(
             &format!(
                 "SELECT c.id, c.title, c.project_id, p.path, c.archived, c.status, c.created_at,
-                        c.updated_at, c.harness, {}, c.thinking, c.parent_chat_id, c.pinned,
+                        c.updated_at, c.harness, {}, c.thinking, {}, c.pinned,
                         c.side_source_id, EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id),
                         CASE WHEN c.status IN ('starting', 'running', 'stopping')
                              THEN a.state ELSE NULL END,
                         c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens
                  FROM chats c JOIN projects p ON p.id = c.project_id
                  LEFT JOIN chat_activity a ON a.chat_id = c.id WHERE c.id = ?1",
-                crate::local::MODEL_ID_SQL
+                crate::local::MODEL_ID_SQL,
+                crate::parent_id_sql!()
             ),
             [id],
             |r| {
@@ -1866,12 +1867,14 @@ async fn caller_hub_person(ctx: &ToolCtx) -> Result<Option<String>, ToolError> {
 }
 
 /// What a chat started on another PC is made from: the first message, its title, whether it is
-/// muted and whether the caller asked to watch it.
+/// muted, whether the caller asked to watch it, and the parent asked for (`Some(None)` is top
+/// level, `None` the caller).
 struct FarChat<'a> {
     body: String,
     title: Option<&'a str>,
     muted: bool,
     watch: bool,
+    parent: Option<Option<String>>,
 }
 
 /// `app_create_chat` with `device` naming another paired PC: the chat is started there over the
@@ -1890,6 +1893,7 @@ async fn create_chat_on_device(
         title,
         muted,
         watch,
+        parent,
     } = chat;
     let Some(remote) = ctx
         .services
@@ -1905,10 +1909,9 @@ async fn create_chat_on_device(
     let person = caller_hub_person(&ctx).await?.ok_or_else(|| {
         refuse("This chat's profile isn't on the hub yet, so it cannot start a chat on another PC.")
     })?;
-    // This PC's boards are not there: the project must be one that PC knows, named outright.
     let project = str_arg(a, "projectId").ok_or_else(|| {
         refuse(format!(
-            "A chat started on {name} needs projectId: a board of that PC. Its ids are its own, not this PC's — list its boards with the new-chat page for {name}, or pass the id of a board the two PCs share."
+            "A chat started on {name} needs projectId: a board that {name} has too, by its id here (app_project lists them)."
         ))
     })?;
     limits.admit(&ctx.caller_chat_id, None, Instant::now())?;
@@ -1932,6 +1935,19 @@ async fn create_chat_on_device(
             ))
         })?
         .to_owned();
+    // Nested like a chat made here: under the chat named, else under the caller. The other PC says
+    // whether they are in the same project; one that is not stays at top level, which is only worth
+    // a word when a parent was asked for.
+    let asked = matches!(parent, Some(Some(_)));
+    let mut not_nested = None;
+    if let Some(p) = parent.unwrap_or_else(|| Some(ctx.caller_chat_id.clone())) {
+        if let Err(e) = remote
+            .chat_op("chat_organize", json!({ "chatId": id, "parentChatId": p }))
+            .await
+        {
+            not_nested = asked.then_some(e.message);
+        }
+    }
     // The first message crosses as a send to the mirrored chat; the link is already holding its
     // copy, so nothing waits for the other PC's list news. Its kind is the task itself.
     let mut out = send_to_mirror_chat(
@@ -1954,6 +1970,9 @@ async fn create_chat_on_device(
         o.remove("mode");
         o.insert("deviceId".into(), json!(uid));
         o.insert("deviceName".into(), json!(name.clone()));
+        if let Some(why) = not_nested {
+            o.insert("notNested".into(), json!(why));
+        }
     }
     if watch {
         // A wait follows chats on this PC; this one runs over the link, where waits do not reach.
@@ -1984,12 +2003,10 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
                 .to_owned(),
         ),
     };
-    // A chat that will run on another PC cannot hang under a chat or run in a folder of this one.
-    if device.is_some()
-        && (a.get("folder").is_some_and(|f| !f.is_null()) || a.get("parentChatId").is_some())
-    {
+    // A chat that will run on another PC cannot run in a folder of this one.
+    if device.is_some() && a.get("folder").is_some_and(|f| !f.is_null()) {
         return Err(refuse(
-            "folder and parentChatId name things on this PC, and this chat would run on another one. Pass projectId for a board or project of that PC instead.",
+            "folder names a place on this PC, and this chat would run on another one. Pass projectId alone: it runs in that board's folder there.",
         ));
     }
     let folder = match a.get("folder") {
@@ -2049,6 +2066,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
                     title,
                     muted,
                     watch,
+                    parent,
                 };
                 return create_chat_on_device(ctx, &a, chat, uid, name, &limits).await;
             }
@@ -2698,7 +2716,7 @@ kind is required and says what the message is: steer (an instruction or correcti
     r.async_tool(
         ToolSpec::write(
             "app_create_chat",
-            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder and parentChatId are refused) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
+            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
             obj(
                 json!({
                     "projectId": {"type": "string", "description": "The board to show the chat on; defaults to this chat's board."},
@@ -2710,7 +2728,7 @@ kind is required and says what the message is: steer (an instruction or correcti
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "muted": {"type": "boolean", "description": MUTED_ARG},
                     "watch": {"type": "boolean", "description": "Default true: you are woken when its turn ends, even if it never reports (a wait of up to a day). false if you wait on it yourself."},
-                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId must be its own board; folder and parentChatId are refused, watch never declares."}
+                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId is required; folder is refused, watch never declares."}
                 }),
                 &["message"],
             ),
@@ -2722,7 +2740,7 @@ The chat runs in the board's folder, or in folder when you name another. It nest
 watch defaults to true: Helm declares an app_wait_for chat_idle on the new chat for you (up to a day), so you are woken when its turn ends even if it never reports, and the answer's watch field says whether that wait was declared. Pass watch false when you declare your own wait or do not need one.
 
 ## on-another-pc
-Pass device (a paired PC's name or id, as app_list_chats names them) to run the chat on that PC: it belongs to you there, is started muted as here, and your first message crosses the link to it. projectId is then required and must name a board that exists on that PC — a board the two PCs share carries the same id; a folder-only project of this PC does not exist there. folder and parentChatId are refused: they name things on this PC. Waits do not reach across the link, so watch never declares: make the chat report back with app_send_message, and read it with app_read_chat. The other PC must have “Let other devices use chats on this PC” turned on; the refusal says so when it is off.
+Pass device (a paired PC's name or id, as app_list_chats names them) to run the chat on that PC: it belongs to you there, is started muted as here, and your first message crosses the link to it. projectId is then required: a board both PCs have, by its id here. The chat nests as it does here, under this chat or under parentChatId, wherever that one runs. folder is refused: it names a place on this PC. Waits do not reach across the link, so watch never declares: make the chat report back with app_send_message, and read it with app_read_chat. The other PC must have “Let other devices use chats on this PC” turned on; the refusal says so when it is off.
 Omitted model and effort use the new-chat defaults. model can name a Claude model (sonnet, opus...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture), whichever provider this chat itself runs on.
 
 ## report-back
@@ -4004,6 +4022,7 @@ mod tests {
     struct RemoteMaker {
         asks: Mutex<Vec<crate::remote::RemoteCreateChat>>,
         sends: Mutex<Vec<crate::types::ChatSendArgs>>,
+        organized: Mutex<Vec<Value>>,
     }
 
     const MADE_CHAT: &str = "0f0f0f0f-1111-2222-3333-888888888888";
@@ -4045,10 +4064,12 @@ mod tests {
         }
         fn chat_op(
             &self,
-            _op: &str,
-            _args: serde_json::Value,
+            op: &str,
+            args: serde_json::Value,
         ) -> crate::remote::Fut<crate::remote::Res> {
-            Box::pin(async { panic!("not used") })
+            assert_eq!(op, "chat_organize");
+            self.organized.lock().unwrap().push(args);
+            Box::pin(async { Ok(json!([])) })
         }
         fn stop(&self, _chat_id: String) -> crate::remote::Fut<crate::remote::Res> {
             Box::pin(async { panic!("not used") })
@@ -4185,7 +4206,13 @@ mod tests {
             assert!(text.starts_with("[Message from another chat:"), "{text}");
             assert!(text.contains(&a) && text.ends_with("\n\nGo on there."));
         }
-        // Things that name this PC are refused before anything moves.
+        // It is nested under the chat that made it, on the PC that runs it.
+        assert_eq!(
+            far.organized.lock().unwrap().as_slice(),
+            [json!({"chatId": MADE_CHAT, "parentChatId": a})]
+        );
+        // A folder of this PC is refused before anything moves; without a projectId there is
+        // nothing to start it on; an unknown name refuses with the names that do exist.
         let r = call(
             &h,
             &t,
@@ -4198,26 +4225,9 @@ mod tests {
             r["error"]
                 .as_str()
                 .unwrap()
-                .contains("name things on this PC"),
+                .contains("names a place on this PC"),
             "{r}"
         );
-        let r = call(
-            &h,
-            &t,
-            &a,
-            "app_create_chat",
-            json!({"message": "x", "device": "Laptop", "parentChatId": a}),
-        )
-        .await;
-        assert!(
-            r["error"]
-                .as_str()
-                .unwrap()
-                .contains("name things on this PC"),
-            "{r}"
-        );
-        // Without a projectId of that PC there is nothing to start it on; an unknown name
-        // refuses with the names that do exist.
         let r = call(
             &h,
             &t,

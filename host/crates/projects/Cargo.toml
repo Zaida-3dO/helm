@@ -12,6 +12,7 @@ helm-core.workspace = true
 helm-ipc.workspace = true
 helm-hosttools = { path = "../hosttools" }
 helm-chats.workspace = true
+helm-devices = { path = "../devices" }
 helm-profiles = { path = "../profiles" }
 helm-consent = { path = "../consent" }
 helm-platform.workspace = true

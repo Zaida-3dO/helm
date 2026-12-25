@@ -11,11 +11,21 @@ pub const DEFAULT_TITLE: &str = "New chat";
 /// The fallback title's length.
 pub const FALLBACK_TITLE_CHARS: usize = 72;
 
+/// The chat `c` is nested under, here or on another PC.
+#[macro_export]
+macro_rules! parent_id_sql {
+    () => {
+        "COALESCE(c.parent_chat_id, (SELECT e.parent_chat_id FROM chat_parents_elsewhere e WHERE e.chat_id = c.id))"
+    };
+}
+
 const CHAT_COLUMNS: &str = concat!(
     "c.id, c.project_id, COALESCE(p.path, ''), c.title, c.status, c.error, ",
     crate::local::model_id_sql!(),
     ", c.thinking, c.draft, c.draft_revision, c.created_at, c.updated_at, c.pinned, \
-     c.archived, c.parent_chat_id, c.side_source_id, COALESCE(t.state, 'fallback'), u.token, \
+     c.archived, ",
+    crate::parent_id_sql!(),
+    ", c.side_source_id, COALESCE(t.state, 'fallback'), u.token, \
      (SELECT k.id FROM chat_completions k WHERE k.chat_id = c.id AND k.read = 0), \
      EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id), \
      MAX(c.updated_at, COALESCE(a.last_activity_at, 0)), \
@@ -32,6 +42,30 @@ const CHAT_COLUMNS: &str = concat!(
     ", sm.summary, sm.summary_at",
     ", c.rollover_tokens"
 );
+
+/// Nest a chat under a parent, or under none. `here` says whether the parent runs on this PC.
+pub fn set_parent(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    parent: Option<&str>,
+    here: bool,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE chats SET parent_chat_id = ?2 WHERE id = ?1",
+        params![chat_id, parent.filter(|_| here)],
+    )?;
+    tx.execute(
+        "DELETE FROM chat_parents_elsewhere WHERE chat_id = ?1",
+        [chat_id],
+    )?;
+    if let Some(p) = parent.filter(|_| !here) {
+        tx.execute(
+            "INSERT INTO chat_parents_elsewhere(chat_id, parent_chat_id) VALUES (?1, ?2)",
+            [chat_id, p],
+        )?;
+    }
+    Ok(())
+}
 
 /// The joins [`CHAT_COLUMNS`] needs, after `FROM chats c`.
 pub(crate) const CHAT_JOINS: &str = "JOIN projects p ON p.id = c.project_id \
