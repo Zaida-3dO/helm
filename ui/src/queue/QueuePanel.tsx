@@ -1,4 +1,4 @@
-// The queue panel: a modal over the host's queues, opened from the sidebar's Queue tile.
+// The Queue place: the host's queues.
 // Two tabs: the chat queue — chats working first, then chats whose turn start waits — and
 // the build queue: features to run one after another, each started by the host when the one
 // before it settles. Every chat row opens its chat and carries a tag when the chat belongs
@@ -19,8 +19,9 @@ import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
 import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
-import { Button, Dialog, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
+import { Button, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
 import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconToTop, IconX } from '../ui/icons.tsx';
+import { Place } from '../panel/Place.tsx';
 import './queue.css';
 
 type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop';
@@ -49,7 +50,6 @@ export function QueuePanel({
   profiles,
   chats,
   onOpen,
-  onClose,
 }: {
   store: QueueStore;
   api: Api;
@@ -64,7 +64,6 @@ export function QueuePanel({
    * server from its row. A chat the list does not hold shows where its turn opened. */
   chats?: readonly Pick<SidebarRow, 'chatId' | 'model' | 'local' | 'state'>[];
   onOpen: (chatId: string) => void;
-  onClose: () => void;
 }) {
   const [tab, setTab] = useState<'chats' | 'build'>('chats');
   const chatById = useMemo(() => new Map((chats ?? []).map((r) => [r.chatId, r])), [chats]);
@@ -88,20 +87,11 @@ export function QueuePanel({
     act(summary.entries[from]!.chatId, 'move', before?.chatId ?? null);
   });
   return (
-    <Dialog
-      title="Queue"
-      onClose={onClose}
-      wide
-      padded
-      className="queue-dialog"
+    <Place
+      id="queue"
+      icon={<IconPause size={15} />}
       testId="queue-panel"
-      intro={
-        tab === 'chats'
-          ? 'Chats working now, and chats waiting for their turn to open.'
-          : 'Features queued to build one after another.'
-      }
-    >
-      <div className="queue-tabs">
+      tools={
         <PillTabs<'chats' | 'build'>
           label="Queue views"
           value={tab}
@@ -112,7 +102,8 @@ export function QueuePanel({
             { id: 'build', label: 'Build queue' },
           ]}
         />
-      </div>
+      }
+    >
       {tab === 'chats' && (
         <>
           {summary === null ? (
@@ -126,7 +117,7 @@ export function QueuePanel({
                 <>
                   <div className="queue-group" data-testid="queue-group-active">Working · {summary.active.length}</div>
                   <div className="queue-list">
-                    {summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} chat={chatById.get(a.chatId)} act={act} onOpen={onOpen} onClose={onClose} profiles={profiles} />)}
+                    {summary.active.map((a) => <ActiveRow key={a.chatId} entry={a} chat={chatById.get(a.chatId)} act={act} onOpen={onOpen} profiles={profiles} />)}
                   </div>
                 </>
               )}
@@ -134,7 +125,7 @@ export function QueuePanel({
                 <>
                   <div className="queue-group" data-testid="queue-group-queued">Waiting · {summary.entries.length}</div>
                   <div className="queue-list waiting">
-                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)}
+                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} reorder={reorder} profiles={profiles} />)}
                   </div>
                 </>
               )}
@@ -145,8 +136,8 @@ export function QueuePanel({
           )}
         </>
       )}
-      {tab === 'build' && <BuildQueueTab store={buildStore} entries={buildEntries} api={api} projects={projects} currentProjectId={currentProjectId} onOpen={onOpen} onClose={onClose} />}
-    </Dialog>
+      {tab === 'build' && <BuildQueueTab store={buildStore} entries={buildEntries} api={api} projects={projects} currentProjectId={currentProjectId} onOpen={onOpen} />}
+    </Place>
   );
 }
 
@@ -174,14 +165,12 @@ function ActiveRow({
   chat,
   act,
   onOpen,
-  onClose,
   profiles,
 }: {
   entry: QueueActive;
   chat: Pick<SidebarRow, 'chatId' | 'model' | 'local' | 'state'> | undefined;
   act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
   onOpen: (chatId: string) => void;
-  onClose: () => void;
   profiles: ProfilesView | null;
 }) {
   // The model's name can arrive after the row is drawn; a read later re-renders it.
@@ -191,7 +180,7 @@ function ActiveRow({
   const ahead = chat?.state?.kind === 'queued' ? chat.state.ahead : undefined;
   return (
     <div className="queue-row chat-row" data-testid="queue-active-row" data-chat-id={a.chatId}>
-      <button type="button" className="queue-open" title="Open this chat" onClick={() => { onClose(); onOpen(a.chatId); }}>
+      <button type="button" className="queue-open" title="Open this chat" onClick={() => { onOpen(a.chatId); }}>
         <span className="queue-title">{a.title}</span>
         <IconExternalLink size={13} />
       </button>
@@ -226,7 +215,6 @@ function QueueRow({
   claudeUntil,
   act,
   onOpen,
-  onClose,
   reorder,
   profiles,
 }: {
@@ -236,7 +224,6 @@ function QueueRow({
   claudeUntil: string | null;
   act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
   onOpen: (chatId: string) => void;
-  onClose: () => void;
   reorder: QueueReorder;
   profiles: ProfilesView | null;
 }) {
@@ -253,7 +240,7 @@ function QueueRow({
       data-reason={e.reason}
       data-dragging={live ? 'true' : undefined}
     >
-      <button type="button" className="queue-open" title="Open this chat" onClick={() => { onClose(); onOpen(e.chatId); }}>
+      <button type="button" className="queue-open" title="Open this chat" onClick={() => { onOpen(e.chatId); }}>
         <span className="queue-title">{e.title}</span>
         <IconExternalLink size={13} />
       </button>
@@ -318,7 +305,6 @@ function BuildQueueTab({
   projects,
   currentProjectId,
   onOpen,
-  onClose,
 }: {
   store: BuildQueueStore;
   entries: BuildQueueEntry[] | null;
@@ -326,7 +312,6 @@ function BuildQueueTab({
   projects: readonly ProjectNode[];
   currentProjectId: string | null;
   onOpen: (chatId: string) => void;
-  onClose: () => void;
 }) {
   const [title, setTitle] = useState('');
   // An entry names the project its chat runs in; the host refuses to start one that names none,
@@ -422,7 +407,7 @@ function BuildQueueTab({
       ) : (
         <div className="queue-list build">
           {entries.map((e, i) => (
-            <BuildQueueRow key={e.id} entry={e} index={i} entries={entries} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} store={store} />
+            <BuildQueueRow key={e.id} entry={e} index={i} entries={entries} act={act} onOpen={onOpen} reorder={reorder} store={store} />
           ))}
         </div>
       )}
@@ -437,7 +422,6 @@ function BuildQueueRow({
   entries,
   act,
   onOpen,
-  onClose,
   reorder,
   store,
 }: {
@@ -446,7 +430,6 @@ function BuildQueueRow({
   entries: readonly BuildQueueEntry[];
   act: (run: Promise<unknown>) => void;
   onOpen: (chatId: string) => void;
-  onClose: () => void;
   reorder: ReturnType<typeof useDragReorder>;
   store: BuildQueueStore;
 }) {
@@ -463,7 +446,7 @@ function BuildQueueRow({
       data-dragging={live ? 'true' : undefined}
     >
       {actions.open && e.chatId ? (
-        <button type="button" className="queue-open" title="Open the chat carrying this build" onClick={() => { onClose(); onOpen(e.chatId!); }} data-testid="build-queue-open">
+        <button type="button" className="queue-open" title="Open the chat carrying this build" onClick={() => { onOpen(e.chatId!); }} data-testid="build-queue-open">
           <span className="queue-title">{e.title}</span>
           <IconExternalLink size={13} />
         </button>

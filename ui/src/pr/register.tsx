@@ -18,7 +18,6 @@ registerPanelKind({
   kind: PR_KIND,
   scope: 'app',
   maxTabs: 8,
-  preferredWidth: 720,
   title: (tab) => {
     const d = tab.data as PrTabData;
     return `${d.repo}#${d.number}`;

@@ -312,6 +312,16 @@ export async function unfoldAll(page: Page): Promise<void> {
   }
 }
 
+/** Waits for a tool call to run. A running turn folds its calls into one line, which this opens. */
+export async function waitRunningTool(page: Page, timeoutMs = 20_000): Promise<void> {
+  const card = page.locator(tid("tool-card", '[data-status="running"]')).first();
+  for (const end = Date.now() + timeoutMs; !(await card.isVisible()); ) {
+    if (Date.now() > end) throw new Error("no tool call is running");
+    await unfoldAll(page);
+    await page.waitForTimeout(100);
+  }
+}
+
 /** Waits for a row containing `text` and returns that row's text at that moment. */
 export async function waitRowText(page: Page, text: string, timeoutMs = 20_000): Promise<string> {
   const h = await page.waitForFunction(

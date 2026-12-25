@@ -6,7 +6,7 @@ import { Fragment, useEffect, useState, useSyncExternalStore, type ComponentType
 import type { MessageRow } from '../api/types.ts';
 import { dateTimeText, endSummary, nextRunWords, statusText, timingText } from '../schedules/model.ts';
 import { scheduleStoreFor } from '../schedules/store.ts';
-import { schedulesView } from '../schedules/view.ts';
+import { panelStore } from '../panel/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { AnchoredDialog, Button } from '../ui/index.ts';
 import { IconArrowUpRight, IconBell, IconChat, IconMic, IconMonitor, IconPage, IconPaperPlane, IconPeople, IconRemind, IconSpeaker, type IconProps } from '../ui/icons.tsx';
@@ -107,7 +107,7 @@ function ScheduleLine({ sender, timestamp, ctx }: { sender: Sender; timestamp: n
               variant="secondary"
               onClick={() => {
                 close();
-                schedulesView.show();
+                panelStore.openPlace('schedules');
               }}
             >
               Open schedules

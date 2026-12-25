@@ -5,6 +5,17 @@ export type Intent = 'user' | 'program';
 export type CloseReason = 'user' | 'evicted';
 export type SlotId = 'changes' | 'files';
 
+/** The app's own places, which open beside the chat. One shows at a time, over the documents. */
+export const PLACES = {
+  tasks: 'Tasks',
+  flagged: 'Flagged',
+  queue: 'Queue',
+  pages: 'Pages',
+  library: 'Library',
+  schedules: 'Schedules',
+} as const;
+export type PlaceId = keyof typeof PLACES;
+
 /** What the model needs to know about a kind; the full kind (render, icon...) lives in the registry. */
 export interface KindRules {
   scope: 'chat' | 'app';
@@ -12,7 +23,6 @@ export interface KindRules {
   maxTabs?: number;
   /** Default true. A non-evictable tab refuses opens that would need its room. */
   evictable?: boolean;
-  defaultMaximized?: boolean | ((data: unknown) => boolean);
   onClose?: (tab: Readonly<PanelTab>, reason: CloseReason) => void;
 }
 
@@ -56,6 +66,10 @@ export class PanelModel {
   maximized = false;
   /** The Inspector (Changes / Files slots) is shown. */
   inspector = false;
+  /** The place that shows, over the documents. */
+  place: PlaceId | null = null;
+  /** The place a document was opened from; the document's header leads back to it. */
+  from: PlaceId | null = null;
 
   private readonly rules: (kind: string) => KindRules | undefined;
 
@@ -83,6 +97,11 @@ export class PanelModel {
   }
 
   visible(chatId: string | null): boolean {
+    return this.place !== null || this.documentsOpen(chatId);
+  }
+
+  /** The Inspector or a document is open; a place may be over it. */
+  documentsOpen(chatId: string | null): boolean {
     return this.inspector || (this.counted(chatId).length > 0 && !this.hidden);
   }
 
@@ -131,7 +150,7 @@ export class PanelModel {
     const existing = this.tabs.find((t) => t.set === set && t.kind === kind && t.key === key);
     if (existing) {
       existing.data = data;
-      if (opts.intent === 'user') this.showByUser(existing, rules, current);
+      if (opts.intent === 'user') this.showByUser(existing, current);
       return existing;
     }
 
@@ -166,7 +185,7 @@ export class PanelModel {
     for (const t of doomed) this.close(t.id, 'evicted');
     const tab: PanelTab = { id: `tab-${this.nextId++}`, kind, key, data, used: this.tick(), set, intent: opts.intent };
     this.tabs.push(tab);
-    if (opts.intent === 'user') this.showByUser(tab, rules, current);
+    if (opts.intent === 'user') this.showByUser(tab, current);
     return tab;
   }
 
@@ -186,17 +205,35 @@ export class PanelModel {
     return true;
   }
 
-  private showByUser(tab: PanelTab, rules: KindRules, current: string | null): void {
+  private showByUser(tab: PanelTab, current: string | null): void {
     tab.intent = 'user';
     tab.used = this.tick();
     // A chat tab is selected in its own chat; an app tab in the chat being viewed.
     this.selected.set(tab.set === APP_SET ? PanelModel.view(current) : tab.set, tab.id);
     // A tab pushed into another chat's set must not change how the shown chat's panel looks:
-    // no unhiding, no maximising. The person sees it when they open that chat.
+    // the panel stays as it is. The person sees it when they open that chat.
     if (tab.set !== APP_SET && tab.set !== PanelModel.view(current)) return;
     this.hidden = false;
-    const max = typeof rules.defaultMaximized === 'function' ? rules.defaultMaximized(tab.data) : rules.defaultMaximized;
-    if (max) this.maximized = true;
+    this.from = this.place;
+    this.place = null;
+  }
+
+  openPlace(place: PlaceId): void {
+    this.place = place;
+    this.from = null;
+  }
+
+  /** From a document to the place it was opened from. The document stays open behind the panel's key. */
+  back(): void {
+    if (!this.from) return;
+    this.openPlace(this.from);
+    this.hidden = true;
+  }
+
+  /** Closes the place; the chat has the room again, or the documents that were open beside it. */
+  closePlace(): void {
+    this.place = null;
+    this.maximized = false;
   }
 
   /** Selecting a program tab upgrades it to user intent. */
@@ -233,7 +270,7 @@ export class PanelModel {
       if (next) this.selected.set(view, next);
       else this.selected.delete(view);
     }
-    if (!this.tabs.some((t) => t.intent === 'user')) this.maximized = false;
+    if (!this.place && !this.tabs.some((t) => t.intent === 'user')) this.maximized = false;
     try {
       this.rules(tab.kind)?.onClose?.(tab, reason);
     } catch (e) {
@@ -320,15 +357,18 @@ export class PanelModel {
     this.tabs.splice(at, 0, tab);
   }
 
-  /** The panel X: hides documents and leaves maximised mode; closes nothing. */
+  /** The documents' X: hides them and leaves full screen; no tab closes. */
   hide(): void {
     this.hidden = true;
+    this.inspector = false;
+    this.from = null;
     this.maximized = false;
   }
 
-  /** Mod+Shift+I: toggles the documents while any are counted, otherwise the Inspector. */
+  /** Mod+Shift+I: closes the place, else toggles the documents while any are counted, else the Inspector. */
   toggle(current: string | null): void {
-    if (this.counted(current).length > 0) {
+    if (this.place) this.closePlace();
+    else if (this.counted(current).length > 0) {
       this.hidden = !this.hidden;
       if (this.hidden) this.maximized = false;
     } else {
@@ -338,6 +378,7 @@ export class PanelModel {
 
   setInspector(on: boolean, slot?: SlotId, current: string | null = null): void {
     this.inspector = on;
+    if (on) this.place = this.from = null;
     if (on && slot) this.select(slotEntry(slot), current);
   }
 

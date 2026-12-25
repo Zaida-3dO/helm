@@ -16,11 +16,6 @@
   border-bottom: 1px solid var(--line);
 }
 
-/* Room for a title beside a waiting row's five controls. */
-.ui-dialog.wide.queue-dialog {
-  width: 760px;
-}
-
 /* One set of columns for a whole section, so its rows line up: the title takes the spare room,
    the others are as wide as their longest entry. */
 .queue-list {

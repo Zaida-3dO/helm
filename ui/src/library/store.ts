@@ -7,7 +7,7 @@
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { profilesOps, type HubPerson } from '../api/profiles.ts';
-import { openInPanel, panelStore } from '../panel/registry.ts';
+import { panelStore } from '../panel/registry.ts';
 import { toast } from '../ui/toasts.ts';
 import { LIBRARY_EVENTS, libraryOps, libraryUnavailable, type LibraryAlbum, type LibraryArrivedEvent, type LibraryItem, type LibraryNoticeEvent, type LibraryOps, type LibraryScope, type LibraryStatus, type LibraryUpdateArgs } from './api.ts';
 import { DEFAULT_FILTER, NO_SELECTION, PAGE_SIZE, clickSelect, listArgs, pruneSelection, selectAll, stepSelect, type LibraryFilter, type Selection } from './model.ts';
@@ -396,15 +396,7 @@ export function libraryStoreFor(api: Api): LibraryStore {
   return s;
 }
 
-/** Open the Library tab, maximised. `false` means the panel had no room, and the caller says so. */
-export function openLibrary(store?: LibraryStore): boolean {
-  const ok = openInPanel(LIBRARY_KIND, LIBRARY_KIND, {}, { intent: 'user', chatId: null });
-  if (!ok) toast.show({ kind: 'error', text: 'The side panel has no room for another tab.' });
-  else store?.markSeen();
-  return ok;
-}
-
-/** Leave maximised mode, so the chat the user is sent to is not hidden behind the Library. */
-export function restorePanel(): void {
-  if (panelStore.model.maximized) panelStore.update((m) => m.setMaximized(false));
+export function openLibrary(store?: LibraryStore): void {
+  panelStore.openPlace('library');
+  store?.markSeen();
 }

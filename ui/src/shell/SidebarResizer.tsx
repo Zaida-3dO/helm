@@ -6,7 +6,7 @@ import { useRef } from 'react';
 import { dragWidth, sidebarLayout } from './layout.ts';
 
 export function SidebarResizer() {
-  const drag = useRef<{ start: number; x: number; main: number; frame: number; next: number; off: () => void } | null>(null);
+  const drag = useRef<{ start: number; x: number; chat: number; frame: number; next: number; off: () => void } | null>(null);
 
   const end = (commit: boolean, el?: HTMLElement, pointerId?: number) => {
     const d = drag.current;
@@ -30,7 +30,7 @@ export function SidebarResizer() {
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         const el = e.currentTarget;
-        const main = el.closest('.shell')?.querySelector<HTMLElement>('.shell-main')?.getBoundingClientRect().width ?? 0;
+        const chat = el.closest('.shell')?.querySelector<HTMLElement>('.shell-work')?.getBoundingClientRect().width ?? 0;
         const start = sidebarLayout.get().width;
         const cancel = () => end(false, el, e.pointerId);
         const onKey = (k: KeyboardEvent) => {
@@ -46,7 +46,7 @@ export function SidebarResizer() {
         drag.current = {
           start,
           x: e.clientX,
-          main,
+          chat,
           frame: 0,
           next: start,
           off: () => {
@@ -62,7 +62,7 @@ export function SidebarResizer() {
       onPointerMove={(e) => {
         const d = drag.current;
         if (!d) return;
-        d.next = dragWidth(d.start, e.clientX - d.x, d.main);
+        d.next = dragWidth(d.start, e.clientX - d.x, d.chat);
         cancelAnimationFrame(d.frame);
         d.frame = requestAnimationFrame(() => sidebarLayout.preview(d.next));
       }}

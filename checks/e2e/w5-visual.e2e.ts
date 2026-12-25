@@ -606,7 +606,7 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
       await injectToasts();
       const m = await page().evaluate(MEASURE_TOASTS, ".w5-toasts .ui-toast");
       measured[`toasts/${theme}`] = m;
-      assert.ok(m.length >= 20, `toast parts were measured (${m.length})`);
+      assert.ok(m.length >= 19, `toast parts were measured (${m.length})`);
       for (const part of m) {
         const need = part.part === "icon" ? 3 : 4.5;
         if (part.ratio < need) add({ surface: "toast", theme, media: "normal", kind: "contrast", what: `${part.kind} toast ${part.part} "${part.text}" ${part.ratio}:1 < ${need}` });

@@ -17,6 +17,8 @@ import { WheelMark, Wordmark } from '../ui/status/index.ts';
 import { mayMove } from '../shell/motion.ts';
 import { useLibraryEntry } from '../library/LibraryEntry.tsx';
 import { badgeText } from '../library/model.ts';
+import { panelStore } from '../panel/registry.ts';
+import type { PlaceId } from '../panel/model.ts';
 import { usePagesEntry } from '../pages/PagesEntry.tsx';
 import { useSchedulesEntry } from '../schedules/SchedulesEntry.tsx';
 import { useTasksEntry } from '../tasks/TasksEntry.tsx';
@@ -40,15 +42,10 @@ export interface SidebarTopProps {
   /** Chats of another PC shown in the sidebar that wait on the person: its own attention summary
    *  never counts them, so the Flagged tile adds them. */
   remoteCount?: number;
-  /** The Flagged list is open: its tile stays pressed. */
-  inboxOpen: boolean;
-  /** How many chats wait in the capacity queue, and whether the queue panel is open. */
+  /** How many chats wait in the capacity queue. */
   queueCount: number;
-  queueOpen: boolean;
-  onQueue: () => void;
   onNewChat: () => void;
   onSearch?: () => void;
-  onAttention: () => void;
   onOpenChat: (chatId: string) => void;
   /** The open chat's id when it runs on another PC: Tasks then shows that PC's board. */
   remoteChatId?: string | null;
@@ -65,7 +62,7 @@ function useCommand(id: string): (() => void) | null {
 const tipWith = (name: string, chord: string | null | undefined) => (chord ? `${name} · ${chord}` : name);
 
 
-export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, queueCount, queueOpen, onQueue, onNewChat, onSearch, onAttention, onOpenChat, remoteChatId, profileId }: SidebarTopProps) {
+export function SidebarTop({ api, bus, attention, remoteCount = 0, queueCount, onNewChat, onSearch, onOpenChat, remoteChatId, profileId }: SidebarTopProps) {
   const hide = useCommand(SIDEBAR_TOGGLE);
   const hideChord = useChord(SIDEBAR_TOGGLE);
   const newChord = useChord(NEW_CHAT_COMMAND);
@@ -75,7 +72,10 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
   const pages = usePagesEntry(api, bus, profileId);
   const library = useLibraryEntry(api, bus);
   const libraryBadge = badgeText(library.unseen);
-  const schedules = useSchedulesEntry(api, bus, onOpenChat);
+  const remindersWaiting = useSchedulesEntry(api, bus, onOpenChat);
+  const place = useSyncExternalStore(panelStore.subscribe, () => panelStore.model.place);
+  /** A tile's place: pressed while it is open, and a press opens or closes it. */
+  const opens = (id: PlaceId) => ({ onActivate: () => panelStore.togglePlace(id), pressed: place === id });
   const [saved, setSaved] = useState<string[]>(() => readOrder());
 
   const lead: TileSpec[] = [
@@ -89,9 +89,8 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       icon: <IconFlag size={20} />,
       testId: 'nav-attention',
       title: attention ? 'Flagged: unfinished work, independent of read state' : 'Checking for unfinished work…',
-      onActivate: onAttention,
+      ...opens('flagged'),
       badge: count > 0 ? { text: countLabel, label: `${count} need attention` } : null,
-      pressed: inboxOpen,
       disabled: attention === null,
     },
     pages: {
@@ -100,8 +99,7 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       icon: <IconGrid size={20} />,
       testId: 'nav-pages',
       title: 'Pages',
-      onActivate: pages.toggle,
-      pressed: pages.open,
+      ...opens('pages'),
       badge: pages.count > 0 ? { text: String(pages.count), label: `${pages.count} pinned pages`, testId: 'nav-pages-count' } : null,
     },
     library: {
@@ -110,7 +108,8 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       icon: <IconImage size={20} />,
       testId: 'nav-library',
       title: 'Library: pictures and files sent from the phone or filed by chats',
-      onActivate: library.open,
+      onActivate: library.toggle,
+      pressed: place === 'library',
       badge: libraryBadge ? { text: libraryBadge, label: `${library.unseen} new in the Library`, testId: 'nav-library-count' } : null,
     },
     queue: {
@@ -119,20 +118,18 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       icon: <IconPause size={20} />,
       testId: 'nav-queue',
       title: 'Chats waiting for a place to open',
-      onActivate: onQueue,
-      pressed: queueOpen,
+      ...opens('queue'),
       badge: queueCount > 0 ? { text: String(queueCount > 99 ? '99+' : queueCount), label: `${queueCount} waiting`, testId: 'nav-queue-count' } : null,
     },
-    tasks: tasks.ready ? { id: 'tasks', label: 'Tasks', icon: <IconBoard size={20} />, testId: 'nav-tasks', title: 'Tasks', onActivate: tasks.open } : null,
+    tasks: tasks.ready ? { id: 'tasks', label: 'Tasks', icon: <IconBoard size={20} />, testId: 'nav-tasks', title: 'Tasks', onActivate: tasks.toggle, pressed: place === 'tasks' } : null,
     schedules: {
       id: 'schedules',
       label: 'Schedules',
       icon: <IconClock size={20} />,
       testId: 'nav-schedules',
       title: 'Schedules',
-      onActivate: schedules.toggle,
-      pressed: schedules.open,
-      badge: schedules.waiting > 0 ? { text: String(schedules.waiting), label: `${schedules.waiting} reminders waiting`, testId: 'nav-schedules-count' } : null,
+      ...opens('schedules'),
+      badge: remindersWaiting > 0 ? { text: String(remindersWaiting), label: `${remindersWaiting} reminders waiting`, testId: 'nav-schedules-count' } : null,
     },
   };
   const available = DEFAULT_VIEW_ORDER.filter((id) => all[id] !== null);
@@ -161,7 +158,7 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, inboxOpen, qu
       </div>
       <Beacon attention={attention} onOpenChat={onOpenChat} />
       <TileRow lead={lead} views={views} onOrder={remember} onUsed={(id) => remember(touchView(order, id as ViewTileId))} />
-      {pages.dialog}
+      {pages.place}
     </div>
   );
 }

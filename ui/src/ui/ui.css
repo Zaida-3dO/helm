@@ -982,6 +982,11 @@ body:has(.shell-main > .ui-toast-slot):has(> .ui-backdrop:not(.clear)) > .ui-bac
   padding-bottom: 100px;
 }
 
+/* Beside or over the chat, the side panel keeps its header clear of the notices. */
+.shell-main:has(> .shell-body > .side-panel) > .ui-toast-slot {
+  margin-top: calc(52 * var(--ui-unit));
+}
+
 /* Settings rows. */
 .setting-row {
   display: flex;

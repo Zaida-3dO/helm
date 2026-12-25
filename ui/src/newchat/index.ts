@@ -17,6 +17,7 @@
 // Nothing is created until the first send: an untouched new chat leaves nothing
 // behind.
 
+import { panelStore } from '../panel/registry.ts';
 import { newChat, type NewChatOptions, type ReadyListener } from './controller.ts';
 
 export type { NewChatOptions } from './controller.ts';
@@ -25,6 +26,7 @@ export { primaryFolderMenuItem } from './menu.ts';
 
 /** Open the new-chat page, optionally in a project or folder. Reuses an open draft. */
 export function openNewChat(opts?: NewChatOptions): void {
+  panelStore.revealChat();
   newChat.show(opts ?? {});
 }
 

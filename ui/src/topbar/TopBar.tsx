@@ -13,9 +13,10 @@
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { panelStore, togglePanel } from '../panel/index.ts';
+import { ShowSidebar } from './ShowSidebar.tsx';
 import { useSelection, useShell } from '../shell/context.ts';
 import { Button, layers, TextInput, toast, useBinding, useHint } from '../ui/index.ts';
-import { IconMute, IconPanelLeft, IconPanelRight, IconServer } from '../ui/icons.tsx';
+import { IconMute, IconPanelRight, IconServer } from '../ui/icons.tsx';
 import { TitleSuggestions } from '../chat/TitleSuggestions.tsx';
 import { sidebarLayout } from '../shell/layout.ts';
 import { UpdatePill } from '../updates/UpdatePill.tsx';
@@ -83,7 +84,6 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
   useBinding({ id: 'chat.rename', title: 'Rename chat', defaultKeys: 'Ctrl+Alt+R', enabled: chatShortcutsOn, run: () => chat && startRename(chat.title) });
   const renameHint = useHint('Double-click to rename', 'chat.rename');
   const panelHint = useHint('Toggle inspector', 'panel.toggle');
-  const showSidebarHint = useHint('Show sidebar', 'sidebar.toggle');
   // The bar sheds optional parts as the main pane narrows, so the title and the window buttons
   // always fit (they used to be pushed under the side panel). The width alone does not know what
   // else is in the bar (the show-sidebar button, a local-model chip), so the bar also sheds them
@@ -126,14 +126,9 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
       mo.disconnect();
     };
   }, [shed, widthTier]);
-  const sidebarVisible = useSyncExternalStore(sidebarLayout.subscribe, () => sidebarLayout.get().visible);
   return (
     <header ref={barRef} className="topbar" data-testid="topbar" data-tier={tier} data-shed={shed ? 'true' : undefined} {...dragHandlers()}>
-      {!sidebarVisible && (
-        <Button variant="icon" label={showSidebarHint} data-testid="show-sidebar" onClick={() => sidebarLayout.setVisible(true)}>
-          <IconPanelLeft size={16} />
-        </Button>
-      )}
+      <ShowSidebar />
       <nav className="crumbs" aria-label="Chat">
         {renaming !== null ? (
           <span className="crumb-rename-wrap">

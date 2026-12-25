@@ -7,7 +7,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Run, RunStatus, Schedule, Template } from '../../schedules/api.ts';
 import { destinationText, endSummary, statusText, timingText } from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
-import { schedulesView } from '../../schedules/view.ts';
+import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, toast } from '../../ui/index.ts';
 import { IconCheck, IconClock, IconRemind } from '../../ui/icons.tsx';
@@ -57,7 +57,7 @@ export function SchedulesSettings() {
           variant="secondary"
           onClick={() => {
             shell.closeDialog();
-            schedulesView.show();
+            panelStore.openPlace('schedules');
           }}
           data-testid="schedules-open-view"
         >
@@ -171,8 +171,7 @@ export function SchedulesPane() {
                     <Button
                       variant="text"
                       onClick={() => {
-                        schedulesView.close(); // even for the chat already selected, which would not close it by itself
-                        shell.select(r.chatId);
+                        shell.chooseChat(r.chatId!);
                       }}
                       data-testid={`reminder-${r.id}-open`}
                     >

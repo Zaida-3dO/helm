@@ -72,7 +72,7 @@ import { countsFor, useSubagentsRunning } from '../transcript/subagents/counts.t
 import { startSyncTriggers, syncOnOpen, type SyncHost } from './sync.ts';
 import { sidebarUndo } from './undo.ts';
 import { CostDialog, type CostTarget } from '../usage/CostDialog.tsx';
-import { schedulesView } from '../schedules/view.ts';
+import { usePlaceOpen } from '../panel/Place.tsx';
 import { layout, visibleRange } from './virtual.ts';
 import './sidebar.css';
 
@@ -110,14 +110,8 @@ export function Sidebar() {
       store={shell.store}
       ops={shell.ops}
       selected={chatId}
-      onSelect={(id) => {
-        schedulesView.close(); // opening a chat, even the one already selected, leaves the schedules view
-        shell.select(id);
-      }}
-      onChoose={(id) => {
-        schedulesView.close();
-        shell.chooseChat(id);
-      }}
+      onSelect={(id) => shell.select(id)}
+      onChoose={shell.chooseChat}
       openSettings={() => shell.openDialog(SETTINGS_DIALOG)}
       openSearch={() => shell.openDialog(SEARCH_DIALOG)}
     />
@@ -261,8 +255,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const [cost, setCost] = useState<CostTarget | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [queueOpen, setQueueOpen] = useState(false);
+  const flaggedOpen = usePlaceOpen('flagged');
+  const queueOpen = usePlaceOpen('queue');
   const queueStore = useMemo(() => new QueueStore(queueOps(api)), [api]);
   const queueSnap = useSyncExternalStore(queueStore.subscribe, queueStore.getSnapshot);
   const undo = sidebarUndo;
@@ -838,13 +832,9 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         bus={bus}
         attention={scopedAttention}
         remoteCount={remoteCount}
-        inboxOpen={inboxOpen}
         queueCount={queueCount(queueSnap)}
-        queueOpen={queueOpen}
-        onQueue={() => setQueueOpen(true)}
         onNewChat={navNewChat}
         onSearch={openSearch}
-        onAttention={() => setInboxOpen(true)}
         onOpenChat={onSelect}
         remoteChatId={selected && (remote || other.hosts.has(selected)) ? selected : null}
         profileId={activeProfile}
@@ -967,8 +957,8 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {cost && <CostDialog api={api} target={cost} onClose={() => setCost(null)} />}
-      {inboxOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onSelect} onClose={() => setInboxOpen(false)} />}
-      {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onSelect} onClose={() => setQueueOpen(false)} />}
+      {flaggedOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onChoose} />}
+      {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onChoose} />}
       <ItemPickerHost />
       {preview && !menu && !drag && (
         <PreviewCard

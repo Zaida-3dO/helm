@@ -3,15 +3,22 @@
 // the toggle. Both persist through the generic `preference` op (`sidebarWidth`, `sidebarVisible`).
 //
 // The stored values are what the user chose; what shows is fitted to the frame: the sidebar narrows
-// so the chat keeps MAIN_KEEP beside the side panel, and in a frame under HIDE_BELOW (a narrow
+// so the chat keeps CHAT_KEEP (CHAT_KEEP_BESIDE next to the side panel), and in a frame under HIDE_BELOW (a narrow
 // window, whatever the panel does) it hides behind its toggle. Neither fitting is saved.
 
 export const SIDEBAR_DEFAULT = 480;
 export const SIDEBAR_MIN = 200;
-/** The main pane never gets narrower than this while the sidebar is dragged. */
-export const MAIN_MIN = 320;
+/** The chat never gets narrower than this. */
+export const CHAT_MIN = 321;
 /** The chat's width the sidebar gives way to, unless the user drags it wider. */
-export const MAIN_KEEP = 560;
+export const CHAT_KEEP = 560;
+/** The same with the side panel beside the chat, where both are for reading together. */
+export const CHAT_KEEP_BESIDE = 480;
+/** The side panel's usual width: a share of the room beside the sidebar, within limits. */
+const PANEL_SHARE = 0.52;
+export const PANEL_MIN = 420;
+const PANEL_MAX = 640;
+export const PANEL_WIDTH = `clamp(${PANEL_MIN}px, ${PANEL_SHARE * 100}%, ${PANEL_MAX}px)`;
 /** In a frame narrower than this the sidebar hides by itself; its toggle still shows it. */
 export const HIDE_BELOW = 900;
 export const SIDEBAR_WIDTH_PREF = 'sidebarWidth';
@@ -29,10 +36,10 @@ export function parseSidebarVisible(v: unknown): boolean {
 
 /**
  * The width while dragging: the start width moved by the pointer, at least SIDEBAR_MIN, and never
- * so wide that the main pane (measured when the drag began) drops under MAIN_MIN.
+ * so wide that the chat (measured when the drag began) drops under CHAT_MIN.
  */
-export function dragWidth(start: number, dx: number, mainAtStart: number): number {
-  const max = Math.max(SIDEBAR_MIN, start + Math.max(0, mainAtStart - MAIN_MIN));
+export function dragWidth(start: number, dx: number, chatAtStart: number): number {
+  const max = Math.max(SIDEBAR_MIN, start + Math.max(0, chatAtStart - CHAT_MIN));
   return Math.round(Math.min(max, Math.max(SIDEBAR_MIN, start + dx)));
 }
 
@@ -49,24 +56,28 @@ export interface FittedLayout extends SidebarLayout {
 export interface FitState {
   /** The frame's (the window's) width; null until measured. */
   frame: number | null;
-  /** What the side panel takes beside the chat: 0 when it is shut or maximised (it then covers the chat, not the sidebar). */
-  panel: number;
+  /** The side panel beside the chat: the width it was dragged to, or `share` for its usual one. 0 when it is shut or covers the chat. */
+  panel: number | 'share';
   /** The toggle showed the sidebar in a window too narrow for it. */
   peek: boolean;
-  /** The user dragged the sidebar wider than MAIN_KEEP allows; the chat may then drop to MAIN_MIN. */
+  /** The user dragged the sidebar wider than the chat's usual room allows; the chat may then drop to CHAT_MIN. */
   squeeze: boolean;
 }
 
 /** The widest the sidebar may show without squeezing the chat under `keep`. */
-function widest(frame: number, panel: number, keep: number): number {
-  return Math.max(SIDEBAR_MIN, frame - panel - keep);
+function widest(frame: number, panel: FitState['panel'], keep: number): number {
+  // The room that leaves the chat `keep` once the panel has taken its share.
+  const room = panel === 'share' ? Math.min(Math.max(keep + PANEL_MIN, keep / (1 - PANEL_SHARE)), keep + PANEL_MAX) : panel + keep;
+  return Math.max(SIDEBAR_MIN, Math.floor(frame - room));
 }
+
+const keepFor = (panel: FitState['panel']): number => (panel === 0 ? CHAT_KEEP : CHAT_KEEP_BESIDE);
 
 /** The sidebar that shows for a stored layout in a frame. */
 export function fitSidebar(stored: SidebarLayout, { frame, panel, peek, squeeze }: FitState): FittedLayout {
   if (!stored.visible || frame === null) return { ...stored, fitted: null };
   if (frame < HIDE_BELOW && !peek) return { width: stored.width, visible: false, fitted: 'hidden' };
-  const max = widest(frame, panel, squeeze ? MAIN_MIN : MAIN_KEEP);
+  const max = widest(frame, panel, squeeze ? CHAT_MIN : keepFor(panel));
   const width = Math.min(stored.width, max);
   return { width, visible: true, fitted: width < stored.width ? 'shrunk' : null };
 }
@@ -107,12 +118,11 @@ class LayoutStore {
     this.update({ width: w, visible: parseSidebarVisible(visible) }, { ...this.fit, squeeze: w > SIDEBAR_DEFAULT });
   }
 
-  /** The frame's width and what the side panel takes beside the chat. Coming back above HIDE_BELOW ends a peek. */
-  setRoom(frame: number, panel = 0): void {
+  /** The frame's width and the side panel beside the chat. Coming back above HIDE_BELOW ends a peek. */
+  setRoom(frame: number, panel: FitState['panel'] = 0): void {
     const f = Math.round(frame);
-    const p = Math.round(panel);
-    if (f === this.fit.frame && p === this.fit.panel) return;
-    this.update(this.stored, { ...this.fit, frame: f, panel: p, peek: f < HIDE_BELOW && this.fit.peek });
+    if (f === this.fit.frame && panel === this.fit.panel) return;
+    this.update(this.stored, { ...this.fit, frame: f, panel, peek: f < HIDE_BELOW && this.fit.peek });
   }
 
   /** Show a width while dragging; null ends the preview. */
@@ -121,10 +131,10 @@ class LayoutStore {
     this.update(this.stored);
   }
 
-  /** Set the chosen width. A width wider than the chat's MAIN_KEEP allows is kept by letting the chat narrow. */
+  /** Set the chosen width. A width wider than the chat's usual room allows is kept by letting the chat narrow. */
   setWidth(width: number, persist: boolean): void {
     const { frame, panel } = this.fit;
-    const squeeze = frame !== null && width > widest(frame, panel, MAIN_KEEP);
+    const squeeze = frame !== null && width > widest(frame, panel, keepFor(panel));
     this.update({ ...this.stored, width }, { ...this.fit, squeeze });
     if (persist) this.saver(SIDEBAR_WIDTH_PREF, width);
   }

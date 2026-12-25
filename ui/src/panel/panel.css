@@ -23,24 +23,79 @@
   flex: none;
   display: flex;
   flex-direction: column;
-  min-width: 280px;
+  max-width: calc(100% - 321px);
   min-height: 0;
-  height: 100%;
   background: var(--sp-bg);
   color: var(--sp-text);
   border-left: 1px solid var(--sp-line);
   animation: sp-arrive 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.side-panel.maximized {
-  flex: 1 1 auto;
+.sp-documents,
+.place {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.sp-documents[hidden] {
+  display: none;
+}
+.place:focus {
+  outline: none;
+}
+.place-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  background: var(--sidebar);
+}
+.place-top > [data-testid='show-sidebar'] {
+  margin-left: var(--space-4);
+}
+.sp-header > .ui-btn {
+  align-self: center;
+}
+.place-top > .ui-place-head {
+  flex: 1;
   min-width: 0;
-  border-left: none;
+}
+.place-path {
+  font-weight: 400;
+  color: var(--secondary);
+}
+.place-bare,
+.side-panel .ui-place-body {
+  container-type: inline-size;
+}
+.place-bare {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
-/* Maximised, the panel takes the main area; the sidebar stays. */
-html[data-panel-maximized] .shell-main {
+/* In full screen the panel has everything beside the sidebar and its header is the window's top bar. */
+.side-panel.maximized {
+  flex: 1;
+  max-width: none;
+  border-left: none;
+}
+.shell-main:has(> .shell-body > .side-panel.maximized) > .topbar,
+.shell-body:has(> .side-panel.maximized) > .shell-work {
   display: none;
+}
+
+/* Too narrow for both: the panel covers the chat, under the top bar. */
+@media (max-width: 999px) {
+  .side-panel {
+    flex: 1;
+    max-width: none;
+    border-left: none;
+  }
+  .shell-body:has(> .side-panel) > .shell-work,
+  .sp-resizer {
+    display: none;
+  }
 }
 
 @keyframes sp-arrive {

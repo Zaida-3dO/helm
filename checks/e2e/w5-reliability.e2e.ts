@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { chromium, type Page } from "playwright-core";
-import { dispose, killHard, launchApp, newChat, openChat, scratchDir, send, tid, typeMessage, unfoldAll, waitStatus, waitText, type App } from "./harness.ts";
+import { dispose, killHard, launchApp, newChat, openChat, scratchDir, send, tid, typeMessage, unfoldAll, waitRunningTool, waitStatus, waitText, type App } from "./harness.ts";
 
 const profile = scratchDir("helm-e2e-profile-");
 const work = scratchDir("helm-e2e-work-");
@@ -126,7 +126,7 @@ describe("failure modes in the running app", { timeout: 10 * 60_000 }, () => {
     // the group first (its line appears once the turn takes its first step), then look for the card.
     await page().waitForSelector('[data-testid="work-fold-live"]', { timeout: 20_000 });
     await unfoldAll(page());
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 20_000 });
+    await waitRunningTool(page());
     // Sent mid-turn it goes to Claude at once and waits there, unread, as pending.
     await send(page(), "unread across a crash");
     await page().waitForSelector(tid("queue-item", '[data-state="pending"]'), { timeout: 10_000 });

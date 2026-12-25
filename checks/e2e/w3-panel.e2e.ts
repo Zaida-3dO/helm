@@ -191,6 +191,35 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
     state: { before: unknown; saved: unknown; saveError: string | null; after: unknown; frozen: boolean };
   }
 
+  test("P4c: a place opens beside the chat, fills the window only by its button, and covers the chat in a narrow one", async () => {
+    try {
+      const shown = (sel: string) => page().locator(sel).isVisible();
+      await page().setViewportSize({ width: 1366, height: 800 });
+      await page().click(tid("nav-attention"));
+      const place = page().locator('[data-place="flagged"]');
+      await place.waitFor({ timeout: 10_000 });
+      const chat = await page().locator(".shell-work").boundingBox();
+      const panel = await page().locator(tid("side-panel")).boundingBox();
+      assert.ok(chat && panel && chat.width >= 321 && panel.width >= 420 && panel.width <= 640, JSON.stringify({ chat, panel }));
+
+      await page().click(tid("place-full"));
+      await page().waitForSelector(tid("place-head", '[data-full="true"]'), { timeout: 5_000 });
+      assert.deepEqual([await shown(tid("chat-view")), await shown(tid("topbar")), await shown(`${tid("place-head")} ${tid("caption")}`)], [false, false, true], "its header is the top bar");
+      await page().keyboard.press("Escape");
+      await page().waitForSelector(tid("chat-view"), { state: "visible", timeout: 5_000 });
+
+      await page().setViewportSize({ width: 900, height: 700 });
+      await page().waitForSelector(tid("chat-view"), { state: "hidden", timeout: 5_000 });
+      assert.equal(await shown(tid("topbar")), true, "narrow is not full screen");
+      await page().click(tid("place-close"));
+      await page().waitForSelector(tid("chat-view"), { state: "visible", timeout: 5_000 });
+      assert.equal(await place.count(), 0);
+    } finally {
+      await shot(page(), OUT, "w3-panel-place");
+      await page().setViewportSize({ width: 1366, height: 800 });
+    }
+  });
+
   test("P5: a hostile page run with Run page stays sealed, keeps its own state and sees no other page's", async () => {
     // Anything that reaches one of these loopback listeners got out of the page. Each attempt in
     // the page has its own port, so a leak names the attempt that made it.

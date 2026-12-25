@@ -120,14 +120,14 @@ export class ShellController {
   };
 
   /**
-   * The user picked a chat by hand (a sidebar row): show it, and if the side panel fills the window
-   * bring it back beside the chat, tabs open. This runs for the chat already selected too, which
+   * The user picked a chat by hand (a sidebar row, a task's chat): show it, and make room if the
+   * side panel covers it. This runs for the chat already selected too, which
    * `select` treats as no change. Selections the app makes itself go through `select` and leave the
    * panel as it is.
    */
   chooseChat = (chatId: string): void => {
     this.select(chatId);
-    if (panelStore.model.maximized) panelStore.update((m) => m.setMaximized(false));
+    panelStore.revealChat();
   };
 
   /** Take (and clear) the scroll target for `chatId`, if one is pending. */

@@ -8,11 +8,11 @@ import { useOpenItem } from '../itemlinks/ItemUi.tsx';
 import { openNewChat } from '../newchat/index.ts';
 import { useShell } from '../shell/context.ts';
 import { Button, ContextMenu, toast } from '../ui/index.ts';
-import { IconChevronDown, IconX } from '../ui/icons.tsx';
+import { IconChevronDown } from '../ui/icons.tsx';
 import { itemContextBlock } from './context.ts';
 import type { Section } from './drawer.ts';
 import { safeHttpUrl } from './model.ts';
-import { restorePanel } from './open.ts';
+import { panelStore } from '../panel/registry.ts';
 import type { TasksStore } from './store.ts';
 
 function when(iso: string): string {
@@ -106,18 +106,12 @@ export function ItemDrawer({ store }: { store: TasksStore }) {
       links: item?.links ?? [],
       body: item?.body ?? null,
     });
-    restorePanel();
     openNewChat({ text: block, itemId: d.id, itemTitle: item?.title });
   };
   const linked = links?.length ?? 0;
   return (
     <aside className="tk-drawer" data-testid="tasks-drawer" data-item-id={d.id} aria-label="Task details">
-      <header className="tk-drawer-head">
-        <h3>{item?.title ?? 'Task details'}</h3>
-        <Button variant="icon" label="Close task details" data-testid="tasks-drawer-close" onClick={() => store.closeDrawer()}>
-          <IconX size={14} />
-        </Button>
-      </header>
+      <h3 className="tk-drawer-title">{item?.title ?? 'Task details'}</h3>
       {d.loading && <div className="tk-muted">Loading task…</div>}
       {d.error && (
         <div className="tk-error" role="alert">
@@ -141,7 +135,7 @@ export function ItemDrawer({ store }: { store: TasksStore }) {
                 disabled={links !== null && linked === 0}
                 title={linked === 0 ? 'No chat is linked to this task yet' : 'Open the main chat for this task'}
                 onClick={() => {
-                  restorePanel();
+                  panelStore.revealChat();
                   openItem(d.id);
                 }}
               >

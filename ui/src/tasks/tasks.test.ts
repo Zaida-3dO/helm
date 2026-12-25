@@ -178,7 +178,7 @@ test('the reader runs four at a time, queues the rest, cancels a timed-out read 
   await tick();
   await assert.rejects(r4.read({ action: 'ready' }), (e: Error & { code?: string }) => e.code === 'busy');
   const failing = scripted(() => {
-    throw new ApiError('token_rejected', 'Agent Standup refused the token; check it in Settings, Projects.');
+    throw new ApiError('token_rejected', 'Agent Standup refused the token; check it in Settings → Projects.');
   });
   await assert.rejects(new BoardReader(failing.api).read({ action: 'ready' }), (e: Error & { code?: string }) => e.code === 'token_rejected');
 });

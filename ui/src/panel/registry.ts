@@ -8,8 +8,8 @@
 import type { ReactNode } from 'react';
 import type { Api } from '../api/client.ts';
 import { toast } from '../ui/toasts.ts';
-import { APP_SET, PanelModel } from './model.ts';
-import type { CloseReason, Intent, KindRules, PanelTab, SlotId } from './model.ts';
+import { PanelModel } from './model.ts';
+import type { CloseReason, Intent, KindRules, PanelTab, PlaceId, SlotId } from './model.ts';
 
 export interface TabContext {
   /** This tab is the strip's selected entry. */
@@ -30,12 +30,10 @@ export interface PanelKind {
   title: string | ((tab: Readonly<PanelTab>) => string);
   icon?: (tab: Readonly<PanelTab>) => ReactNode;
   render: (tab: Readonly<PanelTab>, ctx: TabContext) => ReactNode;
-  defaultMaximized?: boolean | ((data: unknown) => boolean);
   keepMounted?: boolean;
   headerActions?: (tab: Readonly<PanelTab>, ctx: TabContext) => ReactNode;
   menuEntry?: { label: string; icon?: ReactNode; enabled: () => boolean; open: () => void };
   scope?: 'chat' | 'app';
-  preferredWidth?: number;
   maxTabs?: number;
   evictable?: boolean;
   onClose?: (tab: Readonly<PanelTab>, reason: CloseReason) => void;
@@ -52,6 +50,9 @@ export interface PanelSlot {
   render: (ctx: { chatId: string | null; visible: boolean }) => ReactNode;
 }
 
+/** The windows too narrow for the chat and the panel side by side: the panel covers the chat (panel.css). */
+export const PANEL_COVERS = '(max-width: 999px)';
+
 type Listener = () => void;
 
 class PanelStore {
@@ -63,7 +64,10 @@ class PanelStore {
   current: string | null = null;
   /** Bumped on every change; React reads it as the snapshot. */
   version = 0;
-  width = 370;
+  /** The width the user dragged it to; null is the usual share of the room. */
+  width: number | null = null;
+  /** Where the open place draws itself, set by the side panel. */
+  placeSlot: HTMLElement | null = null;
   notice: { id: number; text: string } | null = null;
   private noticeSeq = 0;
   /** The host bridge, set by the side panel when it mounts; kinds read it to make their ops. */
@@ -89,7 +93,6 @@ class PanelStore {
       scope: k.scope ?? 'chat',
       maxTabs: k.maxTabs,
       evictable: k.evictable,
-      defaultMaximized: k.defaultMaximized,
       onClose: k.onClose,
     };
   }
@@ -133,6 +136,29 @@ class PanelStore {
     this.changed();
   }
 
+  setPlaceSlot = (el: HTMLElement | null): void => {
+    if (this.placeSlot === el) return;
+    this.placeSlot = el;
+    this.changed();
+  };
+
+  openPlace = (place: PlaceId): void => this.update((m) => m.openPlace(place));
+
+  /** A sidebar tile: opens its place, or closes it. */
+  togglePlace = (place: PlaceId): void => this.update((m) => (m.place === place ? m.closePlace() : m.openPlace(place)));
+
+  /** The user is on the way to a chat: a panel that covers it makes room. */
+  revealChat = (): void => {
+    const covers = typeof matchMedia === 'function' && matchMedia(PANEL_COVERS).matches;
+    if (!this.model.maximized && !(covers && this.model.visible(this.current))) return;
+    this.update((m) => {
+      m.setMaximized(false);
+      if (!covers) return;
+      m.closePlace();
+      m.hide();
+    });
+  };
+
   clearNotice(id: number): void {
     if (this.notice?.id !== id) return;
     this.notice = null;
@@ -141,9 +167,6 @@ class PanelStore {
 }
 
 export const panelStore = new PanelStore();
-
-/** The window width kept for the chat beside the panel (the panel's own limit). */
-const PREFERRED_WIDTH_RESERVE = 321;
 
 /** Registers (or replaces) a kind. Returns a function that unregisters it. */
 export function registerPanelKind(kind: PanelKind): () => void {
@@ -179,20 +202,7 @@ export function openInPanel(
   data: unknown,
   opts: { intent: Intent; chatId?: string | null },
 ): boolean {
-  const tab = panelStore.update((m) => m.open(kind, key, data, opts, panelStore.current));
-  const want = panelStore.kinds.get(kind)?.preferredWidth;
-  // Only a tab the shown chat displays may widen the panel: a push into another chat's set
-  // must leave the shown chat's layout alone.
-  const shown = tab !== null && (tab.set === APP_SET || tab.set === PanelModel.view(panelStore.current));
-  if (tab && want && opts.intent === 'user' && shown && panelStore.width < want) {
-    // A kind that likes room: widen the panel when the window has it, else fill the window.
-    const sidebar = typeof document === 'undefined' ? 0 : (document.querySelector<HTMLElement>('.shell-sidebar:not([hidden])')?.offsetWidth ?? 0);
-    const room = typeof window === 'undefined' ? want : window.innerWidth - PREFERRED_WIDTH_RESERVE - sidebar;
-    if (room >= want) panelStore.width = want;
-    else panelStore.model.maximized = true;
-    panelStore.changed();
-  }
-  return tab !== null;
+  return panelStore.update((m) => m.open(kind, key, data, opts, panelStore.current)) !== null;
 }
 
 /** Shows the Inspector with one of its slots selected. */
@@ -203,10 +213,6 @@ export function showSlot(slot: SlotId): void {
 /** The top bar's panel toggle and Mod+Shift+I. */
 export function togglePanel(): void {
   panelStore.update((m) => m.toggle(panelStore.current));
-}
-
-export function isPanelVisible(): boolean {
-  return panelStore.model.visible(panelStore.current);
 }
 
 // Dev builds only (vite dev, never the bundled app): a console handle for checking the panel by hand.

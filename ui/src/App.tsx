@@ -12,10 +12,11 @@ import { chatOps, type ChatOps } from './api/ops.ts';
 import { Sidebar } from './sidebar/index.ts';
 import { ChatView } from './ChatView.tsx';
 import { applyPanelOpen, openInPanel, panelStore, SidePanel, registerLinkRoute } from './panel/index.ts';
-import { showSlot } from './panel/registry.ts';
+import { PANEL_COVERS, showSlot } from './panel/registry.ts';
 import { pageOps } from './pages/api.ts';
 import { openPageTab, openRemotePageTab } from './pages/open.ts';
-import { openTasks } from './tasks/index.ts';
+import { openTasks, TasksPlace } from './tasks/index.ts';
+import { LibraryPlace } from './library/LibraryPlace.tsx';
 import { devicesStoreFor } from './devices/store.ts';
 import { remoteHostOf } from './devices/state.ts';
 import type { SendShortcut } from './composer/keymap.ts';
@@ -63,7 +64,7 @@ import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
-import { SchedulesViewHost } from './schedules/SchedulesView.tsx';
+import { SchedulesPlace } from './schedules/SchedulesPlace.tsx';
 import { FrameStats } from './perf/index.ts'; // the frame-stats overlay (Mod+Shift+P)
 import { ErrorBoundary } from './safety/ErrorBoundary.tsx';
 import { Delight } from './delight/index.tsx'; // celebrations, the first-run intro, the pet's settings
@@ -193,7 +194,8 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
     const offPanel = registerLinkRoute('panel', async (req, ctx) => {
       if (req.view === 'tasks') {
         const host = await hostOf(resolveId(ctx));
-        return openTasks(api, undefined, host ? ctx.chatId : null) || noRoom;
+        openTasks(api, undefined, host ? ctx.chatId : null);
+        return true;
       }
       if (!ctx.chatId) return 'Open a chat first: that view belongs to a chat.';
       showSlot(req.view);
@@ -281,24 +283,29 @@ function Frame({ flushers }: { flushers: Flushers }) {
     void Promise.all([read(SIDEBAR_WIDTH_PREF), read(SIDEBAR_VISIBLE_PREF)]).then(([w, v]) => sidebarLayout.load(w, v));
     return () => sidebarLayout.connect(() => undefined);
   }, [shell]);
-  // The frame's width and the side panel beside the chat fit the sidebar (a maximised panel covers
-  // the chat, so it takes no room from the sidebar); the chat area's top places the toasts
+  // The frame's width and the side panel beside the chat fit the sidebar (a panel that covers the
+  // chat takes no room from the sidebar); the chat area's top places the toasts
   // under the top bar and whatever the tag strip takes (nothing with no chat, two lines when it wraps).
   const frame = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = frame.current;
     const main = el?.querySelector<HTMLElement>(':scope > .shell-main');
-    const chat = main?.querySelector<HTMLElement>(':scope > .shell-chat');
-    if (!el || !main || !chat) return;
+    const body = main?.querySelector<HTMLElement>(':scope > .shell-body');
+    if (!el || !main || !body) return;
     const measure = () => {
-      const panel = el.querySelector<HTMLElement>(':scope > .side-panel:not(.maximized)');
-      sidebarLayout.setRoom(el.getBoundingClientRect().width, panel?.getBoundingClientRect().width ?? 0);
-      main.style.setProperty('--toast-top', `${chat.offsetTop}px`);
+      const m = panelStore.model;
+      const beside = m.visible(panelStore.current) && !m.maximized && !matchMedia(PANEL_COVERS).matches;
+      sidebarLayout.setRoom(el.getBoundingClientRect().width, beside ? (panelStore.width ?? 'share') : 0);
+      main.style.setProperty('--toast-top', `${body.offsetTop}px`);
     };
     measure();
     const ro = new ResizeObserver(measure);
-    for (const x of [el, main, chat]) ro.observe(x);
-    return () => ro.disconnect();
+    for (const x of [el, main, body]) ro.observe(x);
+    const off = panelStore.subscribe(measure);
+    return () => {
+      ro.disconnect();
+      off();
+    };
   }, []);
 
   return (
@@ -311,28 +318,35 @@ function Frame({ flushers }: { flushers: Flushers }) {
       </aside>
       <main className="shell-main">
         <TopBar actionRow={<ActionRow chatId={chatId} />} />
-        <div className="shell-chat">
-          <ErrorBoundary name="chat" resetKey={chatId}>
-            {chatId ? (
-              <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
-            ) : (
-              <EmptyMain />
-            )}
+        <div className="shell-body">
+          <div className="shell-work">
+            <div className="shell-chat">
+              <ErrorBoundary name="chat" resetKey={chatId}>
+                {chatId ? (
+                  <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
+                ) : (
+                  <EmptyMain />
+                )}
+              </ErrorBoundary>
+              <NewChatHost flushers={flushers} sendShortcut={sendShortcut} /> {/* the new-chat page */}
+              <IconPickerHost /> {/* the project icon picker */}
+            </div>
+            <TerminalDock />
+          </div>
+          <ErrorBoundary name="side panel" resetKey={chatId}>
+            <SidePanel api={shell.api} chatId={chatId} />
           </ErrorBoundary>
-          <NewChatHost flushers={flushers} sendShortcut={sendShortcut} /> {/* the new-chat page */}
-          <IconPickerHost /> {/* the project icon picker */}
-          <SchedulesViewHost /> {/* the schedules view */}
         </div>
-        <TerminalDock />
+        {/* The places that need nothing from the sidebar; it renders the others. */}
+        <TasksPlace />
+        <LibraryPlace />
+        <SchedulesPlace />
         <SavedDueNotice /> {/* the one notice for saved items that came due */}
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
         <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.select} /> {/* a chat changed settings */}
       </main>
-      <ErrorBoundary name="side panel" resetKey={chatId}>
-        <SidePanel api={shell.api} chatId={chatId} /> {/* side panel */}
-      </ErrorBoundary>
       <ShellShortcuts />
       <SettingsDialog />
       <SearchDialog /> {/* Mod+K search */}

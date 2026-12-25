@@ -188,10 +188,11 @@ test('selecting a program tab upgrades it to user intent', () => {
   assert.equal(m.activeEntry('c1'), p.id);
 });
 
-test('panel X hides without closing and leaves maximised; a user open un-hides', () => {
-  const { m, closes } = setup({ file: { defaultMaximized: true } });
+test('panel X hides without closing and leaves full screen; a user open un-hides', () => {
+  const { m, closes } = setup();
   m.open('file', 'a', {}, { intent: 'user' }, 'c1');
-  assert.equal(m.maximized, true);
+  assert.equal(m.maximized, false, 'only its button makes the panel full screen');
+  m.setMaximized(true);
   m.hide();
   assert.equal(m.visible('c1'), false);
   assert.equal(m.maximized, false);
@@ -221,6 +222,37 @@ test('toggle: with documents it hides/shows them, without it toggles the Inspect
   assert.equal(m.hidden, true);
   m.toggle('c1');
   assert.equal(m.hidden, false);
+});
+
+test('a place shows over the documents, one at a time, and a document opened from it leads back', () => {
+  const { m } = setup();
+  const file = m.open('file', 'a', {}, { intent: 'user' }, 'c1')!;
+  m.openPlace('tasks');
+  m.openPlace('pages');
+  assert.equal(m.place, 'pages');
+  assert.equal(m.visible('c2'), true, 'whatever chat is on screen');
+  // Closed: the file that was open beside the chat is back. Full screen ends with the place.
+  m.setMaximized(true);
+  m.closePlace();
+  assert.deepEqual([m.place, m.maximized, m.activeEntry('c1'), m.visible('c1'), m.visible('c2')], [null, false, file.id, true, false]);
+  // A push into another chat and a tab the program opens leave the place alone; the user's own opens go over it.
+  m.openPlace('pages');
+  m.open('file', 'b', {}, { intent: 'user', chatId: 'c2' }, 'c1');
+  m.open('file', 'c', {}, { intent: 'program' }, 'c1');
+  assert.equal(m.place, 'pages');
+  m.open('file', 'd', {}, { intent: 'user' }, 'c1');
+  assert.deepEqual([m.place, m.from], [null, 'pages']);
+  m.back();
+  assert.deepEqual([m.place, m.from], ['pages', null]);
+  m.closePlace();
+  assert.equal(m.visible('c1'), false, 'gone back and closed: the chat has the room, not the document');
+  m.openPlace('pages');
+  // Changes and Files are the chat's own; the panel's key closes the place first.
+  m.setInspector(true, 'changes', 'c1');
+  assert.deepEqual([m.place, m.from], [null, null]);
+  m.openPlace('queue');
+  m.toggle('c1');
+  assert.deepEqual([m.place, m.visible('c1')], [null, true]);
 });
 
 test('closing a tab falls back to a more recently used slot', () => {

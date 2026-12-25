@@ -1,6 +1,6 @@
 // The sidebar's Pages view, as the tile row and its More menu share it (the shape of
 // `useTasksEntry`): the count of pages pinned by the active profile for the tile's badge, and the
-// dialog that lists them. The list is one: this PC's pins, then the paired PCs', de-duplicated,
+// place that lists them. The list is one: this PC's pins, then the paired PCs', de-duplicated,
 // with the PC as a small detail on the row and never a group of its own, and a PC that could not
 // be read left quiet. Each row leads with the bundle's own favicon (asked once per path) or a
 // letter tile. Clicking one opens it as
@@ -12,8 +12,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
-import { Button, Dialog, dropBefore, toast, useDragReorder } from '../ui/index.ts';
-import { IconUnpin } from '../ui/icons.tsx';
+import { Button, dropBefore, toast, useDragReorder } from '../ui/index.ts';
+import { IconGrid, IconUnpin } from '../ui/icons.tsx';
+import { Place, usePlaceOpen } from '../panel/Place.tsx';
 import { pageOps } from './api.ts';
 import type { PinnedPage, RemotePages } from './api.ts';
 import { mergePages, tileLetter } from './list.ts';
@@ -25,16 +26,13 @@ import { profilesStoreFor } from '../profiles/store.ts';
 export interface PagesEntry {
   /** Pages pinned by the active profile, for the tile's badge. */
   count: number;
-  open: boolean;
-  /** Open or close the list (the tile's and the More menu's action). */
-  toggle: () => void;
-  /** The dialog, mounted by whoever holds the entry. */
-  dialog: ReactNode;
+  /** The list itself, mounted by whoever holds the entry. */
+  place: ReactNode;
 }
 
 export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null): PagesEntry {
   const ops = useMemo(() => pageOps(api), [api]);
-  const [open, setOpen] = useState(false);
+  const open = usePlaceOpen('pages');
   const [pages, setPages] = useState<PinnedPage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [remote, setRemote] = useState<RemotePages[] | null>(null);
@@ -119,21 +117,17 @@ export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null
   const show = (p: PinnedPage) => {
     if (!openPageTab(p.path)) {
       toast.show({ kind: 'error', text: 'The side panel has no room for another tab.' });
-      return;
     }
-    setOpen(false);
   };
 
   const showRemote = (deviceUid: string, p: PinnedPage) => {
     if (!openRemotePageTab(deviceUid, p)) {
       toast.show({ kind: 'error', text: 'The side panel has no room for another tab.' });
-      return;
     }
-    setOpen(false);
   };
 
-  const dialog = open ? (
-    <Dialog title="Pages" onClose={() => setOpen(false)} padded testId="pages-list">
+  const place = open ? (
+    <Place id="pages" icon={<IconGrid size={15} />} count={merged.rows.length} testId="pages-list">
       {error && <p className="pg-handoff-error">{error}</p>}
       {pages !== null && remote !== null && merged.rows.length === 0 && merged.problems.length === 0 && (
         <p className="pg-handoff-note" data-testid="pages-empty">
@@ -199,8 +193,8 @@ export function usePagesEntry(api: Api, bus: EventBus, profileId?: string | null
           );
         })}
       </ul>
-    </Dialog>
+    </Place>
   ) : null;
 
-  return { count: pages?.length ?? 0, open, toggle: () => setOpen((v) => !v), dialog };
+  return { count: pages?.length ?? 0, place };
 }

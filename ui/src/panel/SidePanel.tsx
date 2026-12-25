@@ -1,16 +1,21 @@
 // The side panel: the Inspector's fixed slots followed by the chat's
-// document tabs, with the "+" menu, Maximize and the panel X. Mounted once by the app frame.
+// document tabs, with the "+" menu, Full screen and the X; or, over them, one of the app's places
+// (Place.tsx). In full screen its header is the window's top bar. Mounted once by the app frame.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { Api } from '../api/client.ts';
 import { panelOps } from '../api/panel.ts';
-import { ContextMenu, useBinding, useLayer } from '../ui/index.ts';
+import { CHAT_MIN, PANEL_MIN, PANEL_WIDTH } from '../shell/layout.ts';
+import { CaptionButtons, dragHandlers } from '../topbar/caption.tsx';
+import { ShowSidebar } from '../topbar/ShowSidebar.tsx';
+import { Button, ContextMenu, useBinding, useLayer } from '../ui/index.ts';
+import { IconArrowLeft } from '../ui/icons.tsx';
 import type { MenuItem } from '../ui/index.ts';
 import { CloseIcon, FileDiffIcon, FolderTreeIcon, MaximizeIcon, PlusIcon, QuestionIcon, RestoreIcon } from './icons.tsx';
 import { badged, useTabBadges } from './badges.ts';
 import { configureLinks } from './links.ts';
-import { entrySlot, SLOTS, slotEntry } from './model.ts';
+import { entrySlot, PLACES, SLOTS, slotEntry } from './model.ts';
 import type { PanelTab, SlotId } from './model.ts';
 import { kindTitle, panelStore, togglePanel } from './registry.ts';
 import type { TabContext } from './registry.ts';
@@ -20,9 +25,6 @@ import { chatRoot, requestReveal, revealRefusal } from './viewer/reveal.ts';
 import { QuickOpen } from './quickopen/QuickOpen.tsx';
 import './panel.css';
 
-export const PANEL_MIN_WIDTH = 280;
-/** The panel never leaves less than this for the rest of the window. */
-export const PANEL_WINDOW_RESERVE = 321;
 const DRAG_THRESHOLD_PX = 4;
 
 const SLOT_LABEL: Record<SlotId, string> = { changes: 'Changes', files: 'Files' };
@@ -54,11 +56,6 @@ function useWindowFocused(): boolean {
   return focused;
 }
 
-function clampWidth(w: number): number {
-  const max = Math.max(PANEL_MIN_WIDTH, window.innerWidth - PANEL_WINDOW_RESERVE);
-  return Math.round(Math.min(max, Math.max(PANEL_MIN_WIDTH, w)));
-}
-
 export interface SidePanelProps {
   api: Api;
   /** The selected chat (null: none selected). */
@@ -81,23 +78,14 @@ export function SidePanel({ api, chatId }: SidePanelProps) {
     });
   }, [api]);
 
-  const visible = m.visible(chatId);
-  const maximized = m.maximized && visible;
-
-  // Maximised: the panel takes the main area. The frame hides its centre pane on this attribute.
-  useEffect(() => {
-    const root = document.documentElement;
-    if (maximized) root.dataset.panelMaximized = 'true';
-    else delete root.dataset.panelMaximized;
-    return () => {
-      delete root.dataset.panelMaximized;
-    };
-  }, [maximized]);
+  const documents = m.documentsOpen(chatId);
+  const visible = documents && !m.place;
+  const maximized = m.maximized && (visible || m.place !== null);
 
   // Ctrl+Shift+I toggles the panel, through the shared key registry.
   useBinding({ id: 'panel.toggle', title: 'Toggle side panel', defaultKeys: 'Ctrl+Shift+I', run: togglePanel });
 
-  // Escape restores a maximised panel (a "panel" layer: menus, popovers and dialogs go first).
+  // Escape leaves full screen (a "panel" layer: menus, popovers and dialogs go first).
   useLayer('panel', maximized, () => panelStore.update((mm) => mm.setMaximized(false)));
   // Escape pressed inside the panel never reaches the composer's Stop: swallowed while focus is in it.
   const asideRef = useRef<HTMLElement>(null);
@@ -156,7 +144,7 @@ export function SidePanel({ api, chatId }: SidePanelProps) {
     [active, visible, maximized, windowFocused],
   );
 
-  if (!visible) {
+  if (!documents && !m.place) {
     return (
       <>
         <ViewerModal />
@@ -175,58 +163,65 @@ export function SidePanel({ api, chatId }: SidePanelProps) {
         data-testid="side-panel"
         aria-label="Side panel"
         ref={asideRef}
-        style={maximized ? undefined : { width: clampWidth(panelStore.width) }}
+        style={maximized ? undefined : { width: panelStore.width ?? PANEL_WIDTH }}
       >
         {!maximized && <Resizer />}
-        <div className="sp-header">
-          <TabStrip chatId={chatId} displayed={displayed} active={active} />
-          <div className="sp-controls">
-            <PlusMenu />
-            <button
-              type="button"
-              className="sp-icon-button"
-              title={maximized ? 'Restore (Esc)' : 'Maximize'}
-              aria-label={maximized ? 'Restore' : 'Maximize'}
-              aria-pressed={maximized}
-              onClick={() => panelStore.update((mm) => mm.setMaximized(!mm.maximized))}
-            >
-              {maximized ? <RestoreIcon /> : <MaximizeIcon />}
-            </button>
-            <button
-              type="button"
-              className="sp-icon-button"
-              title="Close side panel"
-              aria-label="Close side panel"
-              onClick={() =>
-                panelStore.update((mm) => {
-                  mm.hide();
-                  mm.setInspector(false);
-                })
-              }
-            >
-              <CloseIcon />
-            </button>
-          </div>
-        </div>
-        {headerActions ? <div className="sp-actions">{headerActions}</div> : null}
-        <div className="sp-body">
-          {activeSlot ? (
-            <SlotBody slot={activeSlot} chatId={chatId} visible={visible} />
-          ) : (
-            mounted.map((tab) => (
-              <div
-                key={tab.id}
-                className="sp-tab-body"
-                role="tabpanel"
-                hidden={tab.id !== active}
-                data-testid="panel-tab-body"
-                data-kind={tab.kind}
-              >
-                <TabBody tab={tab} ctx={contextFor(tab)} />
+        {m.place && <div className="ui-place" ref={panelStore.setPlaceSlot} />}
+        {documents && (
+          <div className="sp-documents" hidden={!visible}>
+            <div className="sp-header" data-full={maximized || undefined} {...(maximized ? dragHandlers() : {})}>
+              {maximized && <ShowSidebar />}
+              {m.from && (
+                <Button variant="icon" label={`Back to ${PLACES[m.from]}`} data-testid="panel-back" onClick={() => panelStore.update((mm) => mm.back())}>
+                  <IconArrowLeft size={15} />
+                </Button>
+              )}
+              <TabStrip chatId={chatId} displayed={displayed} active={active} />
+              <div className="sp-controls">
+                <PlusMenu />
+                <button
+                  type="button"
+                  className="sp-icon-button"
+                  title={maximized ? 'Beside the chat (Esc)' : 'Full screen'}
+                  aria-label={maximized ? 'Beside the chat' : 'Full screen'}
+                  aria-pressed={maximized}
+                  onClick={() => panelStore.update((mm) => mm.setMaximized(!mm.maximized))}
+                >
+                  {maximized ? <RestoreIcon /> : <MaximizeIcon />}
+                </button>
+                <button
+                  type="button"
+                  className="sp-icon-button"
+                  title="Close side panel"
+                  aria-label="Close side panel"
+                  onClick={() => panelStore.update((mm) => mm.hide())}
+                >
+                  <CloseIcon />
+                </button>
               </div>
-            ))
-          )}
-        </div>
+              {maximized && <CaptionButtons />}
+            </div>
+            {headerActions ? <div className="sp-actions">{headerActions}</div> : null}
+            <div className="sp-body">
+              {activeSlot ? (
+                <SlotBody slot={activeSlot} chatId={chatId} visible={visible} />
+              ) : (
+                mounted.map((tab) => (
+                  <div
+                    key={tab.id}
+                    className="sp-tab-body"
+                    role="tabpanel"
+                    hidden={tab.id !== active}
+                    data-testid="panel-tab-body"
+                    data-kind={tab.kind}
+                  >
+                    <TabBody tab={tab} ctx={contextFor(tab)} />
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
       </aside>
       <ViewerModal />
       <QuickOpen chatId={chatId} />
@@ -527,13 +522,14 @@ function Resizer() {
       aria-orientation="vertical"
       aria-label="Resize side panel"
       onPointerDown={(e) => {
-        start.current = { x: e.clientX, width: clampWidth(panelStore.width) };
+        start.current = { x: e.clientX, width: e.currentTarget.parentElement?.offsetWidth ?? 0 };
         e.currentTarget.setPointerCapture?.(e.pointerId);
       }}
       onPointerMove={(e) => {
         const s = start.current;
         if (!s) return;
-        panelStore.width = clampWidth(s.width + (s.x - e.clientX));
+        const room = e.currentTarget.closest<HTMLElement>('.shell-body')?.offsetWidth ?? 0;
+        panelStore.width = Math.max(PANEL_MIN, Math.min(room - CHAT_MIN, s.width + (s.x - e.clientX)));
         panelStore.changed();
       }}
       onPointerUp={() => {

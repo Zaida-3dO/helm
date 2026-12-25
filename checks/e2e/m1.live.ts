@@ -20,6 +20,7 @@ import {
   shot,
   tid,
   typeMessage,
+  waitRunningTool,
   waitStatus,
   waitText,
   type App,
@@ -91,7 +92,7 @@ describe("live with the real claude", { skip: !live, timeout: 30 * MIN }, () => 
   test("L2: a steer sent during the first tool call is Pending, then delivered, and the same turn acts on it", { skip: !want("L2") }, async () => {
     await haikuChat({ "a.txt": "alpha one\n", "b.txt": "bravo two three four\n", "c.txt": "charlie\n" });
     await send(page(), "Step 1: run `sleep 8 && ls` with the Bash tool. Step 2: read a.txt, b.txt and c.txt one at a time with the Read tool. Then summarise them in two sentences.");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 3 * MIN });
+    await waitRunningTool(page(), 3 * MIN);
     await send(page(), "Also: end your final answer with the exact word PINEAPPLE.");
     await page().waitForSelector(tid("queue-pending"), { timeout: 30_000 });
     await shot(page(), OUT, "L2-pending");
@@ -124,7 +125,7 @@ describe("live with the real claude", { skip: !live, timeout: 30 * MIN }, () => 
   test("L4: at the 30 s default wait limit a blocking call moves to the background and the steer is delivered, without ending the turn", { skip: !want("L4") }, async () => {
     await haikuChat();
     await send(page(), 'Run exactly this command with the Bash tool, in the foreground and without run_in_background: node -e "setTimeout(()=>{},90000)" . After it returns, reply with one short sentence.');
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 3 * MIN });
+    await waitRunningTool(page(), 3 * MIN);
     await page().waitForTimeout(2_000);
     const t0 = Date.now();
     await send(page(), "Also: end your reply with the exact word KIWI.");
@@ -146,12 +147,12 @@ describe("live with the real claude", { skip: !live, timeout: 30 * MIN }, () => 
   test("L5: quit during a turn and relaunch: history intact, the continuation runs, the user-stopped chat is not continued", { skip: !want("L5") }, async () => {
     const stoppedChat = await haikuChat();
     await send(page(), "Run `sleep 9` with the Bash tool, then run `sleep 9` again, then say done.");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 3 * MIN });
+    await waitRunningTool(page(), 3 * MIN);
     await page().click(tid("stop"));
     await waitStatus(page(), "stopped", 2 * MIN);
     const runningChat = await haikuChat();
     await send(page(), "Run `sleep 9` with the Bash tool, then run `sleep 9` again, then say the word MANGO.");
-    await page().waitForSelector(tid("tool-card", '[data-status="running"]'), { timeout: 3 * MIN });
+    await waitRunningTool(page(), 3 * MIN);
     await record("L5-before-quit");
     await quitGracefully(app!);
 

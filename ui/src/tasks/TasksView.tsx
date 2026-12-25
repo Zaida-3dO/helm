@@ -2,13 +2,12 @@
 // is read-only. It reads when it is shown, when the window comes back into focus, every minute
 // while it is shown, and on Refresh; nothing is read while it is hidden.
 
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef } from 'react';
 import { BOARD_COLUMNS, COLUMN_TITLE, type BoardColumnId, type BoardEntry } from '../api/board.ts';
-import { useShell } from '../shell/context.ts';
 import { Button, Checkbox } from '../ui/index.ts';
+import { SettingsText } from '../settings/SettingsText.tsx';
 import { ItemDrawer } from './ItemDrawer.tsx';
 import { columnCount, holdersFor, shortId } from './model.ts';
-import { noteTasksStore, tasksStoreFor } from './open.ts';
 import { REFRESH_EVERY_MS, visibleProjects, type TasksState, type TasksStore } from './store.ts';
 
 /** Reads again at most this often when the window is focused repeatedly. */
@@ -21,62 +20,51 @@ function clock(ms: number): string {
 export function statusLine(s: TasksState, remote = false): string {
   if (s.connection === 'missing') {
     return remote
-      ? 'The PC this chat runs on has no task board set up in its Settings, Projects.'
-      : 'Add the board address and token in Settings, Projects to see tasks.';
+      ? 'The PC this chat runs on has no task board set up in its own Settings.'
+      : 'Add the board address and token in Settings → Projects to see tasks.';
   }
   if (!s.loaded) return s.error ?? 'Reading board…';
-  const parts = ['Updates when this tab is shown and every minute while it stays open'];
+  const parts = ['Updates every minute while it is open'];
   if (s.lastReadAt !== null) parts.push(`Last complete read ${clock(s.lastReadAt)}`);
   parts.push(s.ready === null ? 'Board readiness unavailable' : s.ready ? 'Board readiness confirmed' : 'Board says it is not ready');
   return parts.join(' · ');
 }
 
-export function TasksView({ visible, focused, remoteChatId }: { visible: boolean; focused: boolean; remoteChatId?: string }) {
-  const shell = useShell();
-  const store = tasksStoreFor(shell.api, remoteChatId);
-  const s = useSyncExternalStore(store.subscribe, store.snapshot);
-  const lastFocusRead = useRef(0);
-  useEffect(() => noteTasksStore(store), [store]);
-
-  // Read on show; stop when hidden. A missing connection reads nothing.
+export function TasksView({ store, s, remote }: { store: TasksStore; s: TasksState; remote: boolean }) {
+  // Read on show and every minute, and when the window comes back into focus; a missing connection
+  // reads nothing.
   useEffect(() => {
-    if (!visible) {
-      store.pause();
-      return;
-    }
     let live = true;
+    let lastRead = Date.now();
     void store.checkConnection().then((ok) => {
       if (live && ok) void store.refresh();
     });
-    const timer = setInterval(() => {
-      if (store.snapshot().connection === 'ready' && !document.hidden) void store.refresh();
-    }, REFRESH_EVERY_MS);
+    const read = () => {
+      if (store.snapshot().connection !== 'ready' || document.hidden) return;
+      lastRead = Date.now();
+      void store.refresh();
+    };
+    const onFocus = () => {
+      if (Date.now() - lastRead >= FOCUS_REFRESH_GAP_MS) read();
+    };
+    const timer = setInterval(read, REFRESH_EVERY_MS);
+    window.addEventListener('focus', onFocus);
     return () => {
       live = false;
       clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      store.pause();
     };
-  }, [visible, store]);
-
-  // Coming back to the window while the tab is shown reads again (the show above already read).
-  const before = useRef({ visible: false, focused: false });
-  useEffect(() => {
-    const was = before.current;
-    before.current = { visible, focused };
-    if (!(visible && focused && was.visible && !was.focused)) return;
-    const now = Date.now();
-    if (now - lastFocusRead.current < FOCUS_REFRESH_GAP_MS) return;
-    lastFocusRead.current = now;
-    if (store.snapshot().connection === 'ready') void store.refresh();
-  }, [visible, focused, store]);
+  }, [store]);
 
   return (
     <div className="tk-root" data-testid="tasks-view" data-connection={s.connection} data-loaded={s.loaded ? 'true' : 'false'}>
       <div className="tk-status" data-testid="tasks-status" role="status">
-        {statusLine(s, !!remoteChatId)}
+        <SettingsText text={statusLine(s, remote)} />
       </div>
       {s.stale && s.loaded && (
         <div className="tk-stale" data-testid="tasks-stale" role="alert">
-          <span>{s.error ? `${s.error} ` : ''}What shows may be out of date.</span>
+          <SettingsText text={`${s.error ? `${s.error} ` : ''}What shows may be out of date.`} />
           <Button variant="text" onClick={() => void store.refresh()}>
             Refresh
           </Button>
@@ -84,13 +72,13 @@ export function TasksView({ visible, focused, remoteChatId }: { visible: boolean
       )}
       {!s.loaded && s.error && s.connection !== 'missing' && (
         <div className="tk-stale" role="alert" data-testid="tasks-error">
-          <span>{s.error}</span>
+          <SettingsText text={s.error} />
           <Button variant="text" onClick={() => void store.refresh()}>
             Retry
           </Button>
         </div>
       )}
-      <div className="tk-body">
+      <div className="tk-body" data-item={s.drawerId ? 'open' : undefined}>
         <Rail store={store} s={s} />
         <div className="tk-board" data-testid="tasks-board">
           {BOARD_COLUMNS.map((c) => (

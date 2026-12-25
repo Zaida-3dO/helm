@@ -22,6 +22,7 @@ import { getDefaultBoard } from './boards.ts';
 import { draftOps, newChat } from './controller.ts';
 import { folderMenu, folderName, pickerProjects, samePath } from './places.ts';
 import { AddProjectDialog, DeviceProjectDialog, NewProjectDialog, PrimaryFolderDialog } from './ProjectDialogs.tsx';
+import { openNewChat } from './index.ts';
 import './newchat.css';
 
 const NEW_PROJECT = '__new__';
@@ -104,7 +105,7 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
     };
   }, [deviceUid, shell.api, shell.bus]);
 
-  useBinding({ id: 'chat.new', title: 'New chat', defaultKeys: 'Ctrl+N', run: () => newChat.show() });
+  useBinding({ id: 'chat.new', title: 'New chat', defaultKeys: 'Ctrl+N', run: () => openNewChat() });
   useBinding({ id: 'project.add', title: 'New project', defaultKeys: 'Ctrl+O', run: () => newChat.newProject() });
 
   useSyncExternalStore(newChat.subscribe, newChat.getVersion);

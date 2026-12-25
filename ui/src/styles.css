@@ -759,7 +759,6 @@
   --z-resizer: 4;
   --z-terminal-max: 6;
   --z-find: 8;
-  --z-inspector-overlay: 9;
   --z-inspector-resizer: 10;
   --z-timeline-card: 14;
   --z-hover-preview: 15;
@@ -804,7 +803,6 @@
   --sidebar-min: 283px;
   --main-min: 320px;
   --inspector-width: 370px;
-  --inspector-min: 280px;
   --topbar-height: 49px;
   /* The tags strip under the bar is gone (one-row top bar); the variable stays at 0 so the toast
      and popover offsets that were measured from it keep working. */
@@ -1184,27 +1182,17 @@ kbd {
   overflow: hidden;
 }
 
-.shell-panel {
-  flex: none;
-  min-width: var(--inspector-min);
-  border-left: 1px solid var(--line);
-  background: var(--bg);
+/* Under the top bar: the chat with its terminal, and the side panel beside them. */
+.shell-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
-
-.shell-panel:empty {
-  display: none;
-}
-
-@media (max-width: 1000px) {
-  .shell-panel {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    max-width: calc(100vw - 48px);
-    z-index: var(--z-inspector-overlay);
-    box-shadow: -10px 0 40px #0001;
-  }
+.shell-work {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* No chat open: a centred column, heading, tagline, one primary button. */
