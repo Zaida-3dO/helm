@@ -64,7 +64,7 @@ export function KitPage() {
               <Marks>
                 {flag && (
                   <Mark label={name} tone={FLAG_TONE[flag]}>
-                    <IconFlag size={14} filled />
+                    <IconFlag size={14} filled={flag === 'asks'} />
                   </Mark>
                 )}
                 {status && <Mark label={name}>{status}</Mark>}

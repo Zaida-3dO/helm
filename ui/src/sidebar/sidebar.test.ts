@@ -159,15 +159,15 @@ test('a collapsed group totals the running and unread chats inside it and its ne
   const rows = [row('r1', 'a', { status: 'running' }), row('u1', 'a', { unread: true }), row('i1', 'a'), row('r2', 'kid', { status: 'starting' }), row('o1', 'open', { status: 'running' })];
   const header = (items: ListItem[], id: string) => items.find((i): i is Extract<ListItem, { kind: 'header' }> => i.kind === 'header' && i.project.id === id)!;
   const items = buildList(projects, rows, opts);
-  assert.deepEqual(header(items, 'a').marks, { running: 2, unread: 1, flagged: 0, draft: 0, done: 0, lingering: 0 });
+  assert.deepEqual(header(items, 'a').marks, { running: 2, unread: 1, flagged: 0, asks: 0, draft: 0, done: 0, lingering: 0 });
   assert.equal(header(items, 'open').marks, null, 'an expanded group shows its own rows instead');
   assert.equal(header(buildList([project('b', { collapsed: true, chatCount: 1 })], [row('x', 'b')], opts), 'b').marks, null, 'nothing going on, no marks');
   // A waiting or flagged chat inside a collapsed group is counted on its header.
-  assert.deepEqual(header(buildList(projects, rows, { ...opts, flagged: new Set(['i1', 'r2']) }), 'a').marks, { running: 2, unread: 1, flagged: 2, draft: 0, done: 0, lingering: 0 });
+  assert.deepEqual(header(buildList(projects, rows, { ...opts, flagged: new Set(['i1', 'r2']), asks: new Set(['i1']) }), 'a').marks, { running: 2, unread: 1, flagged: 2, asks: 1, draft: 0, done: 0, lingering: 0 });
   // The same rule at every depth: a collapsed project inside an open one marks its own header too.
   const deep = [project('outer', { chatCount: 1 }), project('mid', { parentId: 'outer', collapsed: true, chatCount: 1 }), project('inner', { parentId: 'mid', chatCount: 1 })];
   const deepItems = buildList(deep, [row('r', 'inner', { status: 'running' })], opts);
-  assert.deepEqual(header(deepItems, 'mid').marks, { running: 1, unread: 0, flagged: 0, draft: 0, done: 0, lingering: 0 });
+  assert.deepEqual(header(deepItems, 'mid').marks, { running: 1, unread: 0, flagged: 0, asks: 0, draft: 0, done: 0, lingering: 0 });
   assert.equal(header(deepItems, 'outer').marks, null, 'an open group shows its rows instead of marks');
 
   // Background work only: the header folds to the calm wheel, unless a chat inside runs (running wins).
@@ -184,12 +184,12 @@ test('a collapsed group totals the running and unread chats inside it and its ne
   // The needs-you flag is not folded into the status: a header carries both.
   const both = header(buildList([project('p', { collapsed: true, chatCount: 1 })], [row('r', 'p', { status: 'running' })], { ...opts, flagged: new Set(['r']) }), 'p').marks!;
   assert.deepEqual([groupStatus(both), both.flagged], ['running', 1]);
-  assert.equal(groupStatus({ running: 0, unread: 0, flagged: 1, draft: 0, done: 0, lingering: 0 }), null, 'only a flag: no status beside it');
+  assert.equal(groupStatus({ running: 0, unread: 0, flagged: 1, asks: 0, draft: 0, done: 0, lingering: 0 }), null, 'only a flag: no status beside it');
 
   // Drafts and unread completions ride up too, and fold at the same priority as a chat row.
   const foldHead = (over: Partial<ProjectNode> = {}, rs: SidebarRow[] = [row('f', 'p', { hasDraft: true }), row('d', 'p')]) =>
     header(buildList([project('p', { collapsed: true, chatCount: 2, ...over })], rs, { ...opts, finished: new Set(['d']) }), 'p').marks;
-  assert.deepEqual(foldHead(), { running: 0, unread: 0, flagged: 0, draft: 1, done: 1, lingering: 0 });
+  assert.deepEqual(foldHead(), { running: 0, unread: 0, flagged: 0, asks: 0, draft: 1, done: 1, lingering: 0 });
   assert.equal(groupStatus(foldHead()!), 'draft', 'a held draft outranks an unread completion');
   assert.equal(groupStatus(foldHead({}, [row('d', 'p')])!), 'done', 'alone, the unread completion is done');
   assert.equal(groupStatus(foldHead({}, [row('r', 'p', { status: 'running' })])!), 'running');
@@ -265,7 +265,7 @@ test('a missing parent draws at the top level and a collapsed group hides its co
   const shut = buildList(projects, rows, { ...opts, selectedChatId: 'x', keptShut: new Set(['b']) });
   assert.deepEqual(shape(shut), ['H0:a', 'H0:b']);
   const head = shut[1] as Extract<ListItem, { kind: 'header' }>;
-  assert.deepEqual([head.collapsed, head.marks], [true, { running: 1, unread: 0, flagged: 0, draft: 0, done: 0, lingering: 0 }]);
+  assert.deepEqual([head.collapsed, head.marks], [true, { running: 1, unread: 0, flagged: 0, asks: 0, draft: 0, done: 0, lingering: 0 }]);
   // Collapsing the inner project shuts only that one; the project it sits in stays open around it.
   assert.deepEqual(shape(buildList(deep, rows, { ...opts, selectedChatId: 'y', keptShut: new Set(['c']) })), ['H0:a', 'H0:b', 'H1:c', 'C0:x']);
 });
@@ -390,7 +390,7 @@ test('chats in a group follow the host order: pinned first, then dragged positio
 
 test('a chat cycle is cut rather than looping', () => {
   const { order, childMarks } = nestRows([row('a', 'g', { parentChatId: 'b' }), row('b', 'g', { parentChatId: 'a' })], new Set(['a', 'b']));
-  assert.deepEqual(childMarks.get('a'), { running: 0, flagged: 0, draft: 0, done: 0 }, 'a cut cycle carries nothing under either row');
+  assert.deepEqual(childMarks.get('a'), { running: 0, flagged: 0, asks: 0, draft: 0, done: 0 }, 'a cut cycle carries nothing under either row');
   assert.deepEqual(
     order.map((o) => [o.row.chatId, o.depth]),
     [

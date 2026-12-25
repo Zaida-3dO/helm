@@ -348,6 +348,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   const openItem = useOpenItem();
   const itemRefs = useItemRefs(useMemo(() => snap.rows.map((r) => r.chatId), [snap.rows]));
   const allItemRefs = useMemo(() => new Map([...itemRefs, ...remoteRefs]), [itemRefs, remoteRefs]);
+  const asksIds = useMemo(() => new Set([...snap.needsYou, ...remoteNeedsYouIds]), [snap.needsYou, remoteNeedsYouIds]);
   const flaggedIds = useMemo(() => new Set([...snap.needsYou, ...snap.flagged.keys(), ...remoteNeedsYouIds, ...remoteFlagReasons.keys()]), [snap.needsYou, snap.flagged, remoteNeedsYouIds, remoteFlagReasons]);
   // Each row carries its chat's own open state; the window's set adds the auto-expansions
   // that bring the open chat into view; a chat shut in this window stays shut until its
@@ -365,11 +366,12 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         selectedChatId: selected,
         keptShut: keptShut.chat === selected ? keptShut.ids : undefined,
         flagged: flaggedIds,
+        asks: asksIds,
         finished: finishedIds,
         closed: remote ? undefined : snap.closed,
         itemLinks: currentView === 'activity' ? undefined : { refs: allItemRefs, collapsed: collapsedItems },
       }),
-    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, finishedIds, snap.closed, allItemRefs, collapsedItems, remote],
+    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, asksIds, finishedIds, snap.closed, allItemRefs, collapsedItems, remote],
   );
   useEffect(() => setVisibleOrder(visibleChatOrder(items)), [items]);
   const projectsById = useMemo(() => new Map(shownProjects.map((p) => [p.id, p])), [shownProjects]);
@@ -609,7 +611,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     inInputs: false,
     run: () => {
       const id = nextAttention(inboxRows(scopedAttention), selected);
-      if (id) onSelect(id);
+      if (id) onChoose(id);
     },
   });
   useBinding({ id: 'chat.archive', title: 'Archive chat', defaultKeys: 'Mod+Shift+Backspace', enabled: () => !!selectedRow && !selectedRow.archived, run: () => selectedRow && archiveRow(selectedRow) });
@@ -835,7 +837,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         queueCount={queueCount(queueSnap)}
         onNewChat={navNewChat}
         onSearch={openSearch}
-        onOpenChat={onSelect}
+        onOpenChat={onChoose}
         remoteChatId={selected && (remote || other.hosts.has(selected)) ? selected : null}
         profileId={activeProfile}
       />
@@ -1158,6 +1160,7 @@ function GroupHeader({
   const colour = colourCss(p.colour);
   const gs = item.marks ? groupStatus(item.marks) : null;
   const gsLabel = item.marks && gs ? GROUP_MARK_LABEL[gs](item.marks) : '';
+  const groupAsks = (item.marks?.asks ?? 0) > 0;
   const flagLabel = item.marks && item.marks.flagged > 0 ? `${item.marks.flagged} may need you` : null;
   return (
     <div
@@ -1222,8 +1225,8 @@ function GroupHeader({
           {(flagLabel || gs) && (
             <Marks>
               {flagLabel && (
-                <Mark label={flagLabel} tone={FLAG_TONE.stuck} data-testid="group-flag">
-                  <IconFlag size={14} filled />
+                <Mark label={flagLabel} tone={groupAsks ? FLAG_TONE.asks : FLAG_TONE.stuck} data-testid="group-flag">
+                  <IconFlag size={14} filled={groupAsks} />
                 </Mark>
               )}
               {gs && (
@@ -1361,6 +1364,8 @@ function ChatRow({
   const counts = countsFor(useShell().bus);
   const subagentsUnder = useSyncExternalStore(counts.subscribe, () => folded && (item.under?.some((id) => counts.running(id) > 0) ?? false));
   const ownRunning = isBusy(r.status) || subagents > 0;
+  // Waiting for an answer, itself or a chat folded under it: filled in the accent. Stuck: an outline.
+  const asks = needsYou || (flagReason === undefined && folded && (item.childAsks ?? 0) > 0);
   const flagged = needsYou || flagReason !== undefined || (folded && (item.childFlagged ?? 0) > 0);
   const flagLabel = needsYou ? needsLabel : flagReason !== undefined ? `May still need you: ${flagReason}` : `${item.childFlagged ?? 0} underneath may need you`;
   const status = foldStatus({
@@ -1426,8 +1431,8 @@ function ChatRow({
     rightMarks.marks = (
       <Marks>
         {flagged && (
-          <Mark label={flagLabel} tone={needsYou ? FLAG_TONE.asks : FLAG_TONE.stuck} data-testid="chat-flag" data-flag-kind={needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under'}>
-            <IconFlag size={14} filled />
+          <Mark label={flagLabel} tone={asks ? FLAG_TONE.asks : FLAG_TONE.stuck} data-testid="chat-flag" data-flag-kind={needsYou ? 'you' : flagReason !== undefined ? 'quiet' : 'under'}>
+            <IconFlag size={14} filled={asks} />
           </Mark>
         )}
         {status && (

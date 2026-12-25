@@ -75,6 +75,8 @@ export interface GroupMarks {
   running: number;
   unread: number;
   flagged: number;
+  /** Those of the flagged that wait for an answer. */
+  asks: number;
   draft: number;
   done: number;
   lingering: number;
@@ -125,6 +127,8 @@ export type ListItem = (
        *  into its own status; an expanded one shows its children as rows instead. */
       childRunning?: number;
       childFlagged?: number;
+      /** Those of them that wait for an answer. */
+      childAsks?: number;
       childDraft?: number;
       childDone?: number;
       /** A collapsed parent's descendants: one still busy with subagents after its own turn
@@ -152,6 +156,8 @@ export interface BuildOptions {
   keptShut?: ReadonlySet<string>;
   /** Chats waiting on the user or flagged by the idle check: a collapsed group counts them. */
   flagged?: ReadonlySet<string>;
+  /** Those of the flagged that wait for an answer. */
+  asks?: ReadonlySet<string>;
   /** Chats that finished a reply the person has not opened: a collapsed group folds them as done. */
   finished?: ReadonlySet<string>;
   /** Closed projects: their chats are never drawn, not even as loose rows. */
@@ -175,10 +181,10 @@ export function isFinished(p: ProjectNode): boolean {
 /** Per-row drawn depth and the children each row holds, for one group's held rows. With the
  *  flagged and finished sets it also totals, under each chat, the descendants that run, may need
  *  the person, hold an unsent draft or finished unread (for a collapsed parent's one status). */
-export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, finished?: ReadonlySet<string>): {
+export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, finished?: ReadonlySet<string>, asks?: ReadonlySet<string>): {
   order: { row: SidebarRow; depth: number }[];
   childCount: Map<string, number>;
-  childMarks: Map<string, { running: number; flagged: number; draft: number; done: number }>;
+  childMarks: Map<string, { running: number; flagged: number; asks: number; draft: number; done: number }>;
   under: Map<string, string[]>;
 } {
   const byId = new Map(rows.map((r) => [r.chatId, r]));
@@ -224,22 +230,24 @@ export function nestRows(rows: SidebarRow[], flagged?: ReadonlySet<string>, fini
   for (const [k, v] of children) childCount.set(k, v.length);
   // What folds into each collapsed parent: every descendant (the cycle cut above keeps this a
   // forest), counted once each for running, the flagged set, held drafts and unread completions.
-  const childMarks = new Map<string, { running: number; flagged: number; draft: number; done: number }>();
-  const marksUnder = (id: string): { running: number; flagged: number; draft: number; done: number } => {
+  const childMarks = new Map<string, { running: number; flagged: number; asks: number; draft: number; done: number }>();
+  const marksUnder = (id: string): { running: number; flagged: number; asks: number; draft: number; done: number } => {
     const hit = childMarks.get(id);
     if (hit) return hit;
     let running = 0;
     let needPerson = 0;
+    let waiting = 0;
     let draft = 0;
     let done = 0;
     for (const c of children.get(id) ?? []) {
       const sub = marksUnder(c.chatId);
       running += sub.running + (isBusy(c.status) ? 1 : 0);
       needPerson += sub.flagged + (flagged?.has(c.chatId) ? 1 : 0);
+      waiting += sub.asks + (asks?.has(c.chatId) ? 1 : 0);
       draft += sub.draft + (c.hasDraft ? 1 : 0);
       done += sub.done + (finished?.has(c.chatId) ? 1 : 0);
     }
-    const m = { running, flagged: needPerson, draft, done };
+    const m = { running, flagged: needPerson, asks: waiting, draft, done };
     childMarks.set(id, m);
     return m;
   };
@@ -364,6 +372,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
     let running = 0;
     let unread = 0;
     let flagged = 0;
+    let asks = 0;
     let lingering = 0;
     let draft = 0;
     let done = 0;
@@ -373,6 +382,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
       else if (r.unread) unread += 1;
       else if (r.attention === 'lingering') lingering += 1;
       if (o.flagged?.has(r.chatId)) flagged += 1;
+      if (o.asks?.has(r.chatId)) asks += 1;
       if (r.hasDraft) draft += 1;
     }
     for (const k of kids.get(p.id) ?? []) {
@@ -380,11 +390,12 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
       running += sub?.running ?? 0;
       unread += sub?.unread ?? 0;
       flagged += sub?.flagged ?? 0;
+      asks += sub?.asks ?? 0;
       draft += sub?.draft ?? 0;
       done += sub?.done ?? 0;
       lingering += sub?.lingering ?? 0;
     }
-    return running + unread + flagged + draft + done + lingering > 0 ? { running, unread, flagged, draft, done, lingering } : null;
+    return running + unread + flagged + draft + done + lingering > 0 ? { running, unread, flagged, asks, draft, done, lingering } : null;
   };
 
   const out: ListItem[] = [];
@@ -406,7 +417,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
     if (collapsed) return;
     const next = new Set(path).add(p.id);
     for (const k of kids.get(p.id) ?? []) emitGroup(k, depth + 1, next);
-    const { order, childCount, childMarks, under } = nestRows(byGroup.get(p.id) ?? [], o.flagged, o.finished);
+    const { order, childCount, childMarks, under } = nestRows(byGroup.get(p.id) ?? [], o.flagged, o.finished, o.asks);
     const hidden = new Set<string>();
     for (const e of arrange(order, o.itemLinks?.refs, o.itemLinks?.collapsed, CHAT_MAX_DEPTH, o.selectedChatId)) {
       if (e.type === 'folder') {
@@ -433,7 +444,7 @@ export function buildList(projects: ProjectNode[], rows: SidebarRow[], o: BuildO
         twoLine: false,
         ...(e.chip ? { itemChip: e.chip } : {}),
         ...(o.finished?.has(row.chatId) ? { finished: true } : {}),
-        ...(marks ? { childRunning: marks.running, childFlagged: marks.flagged, childDraft: marks.draft, childDone: marks.done } : {}),
+        ...(marks ? { childRunning: marks.running, childFlagged: marks.flagged, childAsks: marks.asks, childDraft: marks.draft, childDone: marks.done } : {}),
         ...(n > 0 && !expanded ? { under: under.get(row.chatId) } : {}),
       });
     }
