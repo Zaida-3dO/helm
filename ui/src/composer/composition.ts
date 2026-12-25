@@ -50,11 +50,14 @@ export class Composition {
     // `start` and `erase` run ahead of the editor's own listeners, `end` after them.
     root.addEventListener('compositionstart', start, true);
     root.addEventListener('compositionend', end);
+    // Without the focus no words are open, whatever the input method last said.
+    root.addEventListener('blur', end);
     root.addEventListener('keydown', key);
     root.addEventListener('beforeinput', erase, true);
     return () => {
       root.removeEventListener('compositionstart', start, true);
       root.removeEventListener('compositionend', end);
+      root.removeEventListener('blur', end);
       root.removeEventListener('keydown', key);
       root.removeEventListener('beforeinput', erase, true);
       enters = [];
