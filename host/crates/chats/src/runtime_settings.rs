@@ -515,7 +515,7 @@ mod tests {
     use crate::ops::tests::{harness, main};
     use serde_json::json;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn settings_save_to_the_runtime_file_and_preferences_and_new_chats_use_them() {
         let h = harness();
         let caller = main();
@@ -840,7 +840,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn the_status_reports_node_and_claude() {
         let h = harness();
         let s = h

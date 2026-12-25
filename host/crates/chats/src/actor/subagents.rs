@@ -257,7 +257,7 @@ mod tests {
             .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_running_subagent_pushed_off_the_roster_still_settles_onto_its_row() {
         let mut h = harness();
         let (chat, w) = running(&mut h).await;
@@ -305,7 +305,7 @@ mod tests {
         ))
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_subagent_lives_on_the_thread_and_settles_onto_its_tool_row() {
         let mut h = harness();
         let (chat, w) = running(&mut h).await;
@@ -418,7 +418,7 @@ mod tests {
         assert_eq!(old.model, None);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_local_chats_subagent_shows_the_chats_own_model() {
         let mut h = harness();
         let (chat, w) = running(&mut h).await;
@@ -482,7 +482,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn tool_stop_reaches_a_running_subagent_and_a_worker_exit_stops_the_rest() {
         let mut h = harness();
         let (chat, mut w) = running(&mut h).await;
