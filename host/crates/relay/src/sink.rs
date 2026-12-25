@@ -55,6 +55,7 @@ use helm_chats::submit::{
 use helm_chats::types::{ChatSource, ChatStatus, InteractionAttention, InteractionMethod};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_hosttools::OpInvoker;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -733,7 +734,7 @@ impl ChatPort for RealPort<'_> {
             None => self
                 .rt
                 .local_models()
-                .and_then(|l| l.source_pick(self.source)),
+                .and_then(|l| l.source_pick(self.source, Who::Person)),
         };
         if let Some(m) = model.or(picked.as_ref().map(|(m, _)| m.as_str())) {
             args["model"] = json!(m);
@@ -798,6 +799,10 @@ impl ChatPort for RealPort<'_> {
             .ok_or("chat_create answered no id")?
             .to_owned();
         helm_chats::titles::rename(self.rt, &id, title).map_err(|e| e.message)?;
+        // A person's own channel is their work even when Helm opens the chat to tell them something.
+        self.db
+            .write(|tx| helm_chats::starter::mark_person(tx, &id))
+            .map_err(|e| e.to_string())?;
         // A channel chat belongs to the profile that runs the channel: the chat's owner decides
         // who may see it, who the away alerts route to, and which profile its next message lands
         // in. A refused assignment is not worth losing the chat over: it stays unassigned and

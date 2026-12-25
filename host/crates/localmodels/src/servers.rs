@@ -32,6 +32,7 @@
 
 use crate::net::{self, Conn, Http, NetError, Reply};
 use helm_chats::local::QueueInfo;
+use helm_chats::types::LocalServerKind;
 use serde_json::{json, Value};
 
 /// Why a call to a server gave no usable answer.

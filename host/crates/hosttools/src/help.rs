@@ -106,6 +106,11 @@ pub const SHIPPED: &[Shipped] = &[
         name: "screen",
         text: include_str!("../help/helm/screen.md"),
     },
+    Shipped {
+        namespace: "helm",
+        name: "claude-limits",
+        text: include_str!("../help/helm/claude-limits.md"),
+    },
 ];
 
 /// A shipped file split into its one-line summary and its body.

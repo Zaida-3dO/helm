@@ -1075,3 +1075,41 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ---- The context gauge and its slider ---- */
+.context-gauge-mark {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.context-gauge-mark .track {
+  opacity: 0.35;
+}
+.context-gauge[data-level='near'] {
+  color: var(--warning);
+}
+.context-gauge[data-level='over'] {
+  color: var(--error);
+}
+.roll-size {
+  display: flex;
+  flex-direction: column;
+  gap: calc(12 * var(--ui-unit));
+  font-size: calc(12 * var(--ui-unit));
+  color: var(--secondary);
+}
+.roll-size-range,
+.roll-size-foot {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--ui-unit));
+  font-variant-numeric: tabular-nums;
+}
+.roll-size-range input {
+  flex: 1;
+  min-width: 0;
+}
+.roll-size-foot {
+  justify-content: space-between;
+}

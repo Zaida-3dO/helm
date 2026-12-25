@@ -16,6 +16,8 @@
 //! | `draft_save` | blocking | [`DraftSaveArgs`] → [`DraftSaveResult`] |
 //! | `chat_set_model` | maintenance | [`ChatSetModelArgs`] → `ChatRecord` |
 //! | `chat_set_fast_mode` | maintenance | [`ChatSetFastModeArgs`] → `ChatRecord` — the chat's own fast-mode pick (`on: null` follows the new-chat default again); reaches the agent at the chat's next worker start |
+//! | `chat_set_rollover` | maintenance | [`crate::types::ChatSetRolloverArgs`] → `ChatRecord` — the chat's own roll-over size (`tokens: null` follows the usual one again, 0 is never), held within what the chat can have |
+//! | `chat_start_sizes` | blocking | `{}` → `StartSize[]` — how big new chats start per kind of model, by part ([`crate::startsize`]) |
 //! | `chat_set_sidebar_state` | maintenance | [`ChatSetSidebarStateArgs`] → `ChatRecord` — store the chat's whole open-item state (cards opened, row expanded); last write wins, and it does not touch `updated_at` |
 //! | `chat_set_folder` | maintenance | `{chatId, cwd}` → `{chatId, cwd, projectId}` — move the chat to work in another folder; the board it is shown on is left alone (`chat_organize`), and a chat whose worker is running is refused |
 //! | `model_catalogue` | blocking | [`ModelCatalogueArgs`] → [`ModelCatalogue`] |
@@ -38,6 +40,7 @@ use crate::runtime::ChatRuntime;
 use crate::types::*;
 use crate::{catalogue, send_behavior, store, submit};
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
 use rusqlite::OptionalExtension;
@@ -63,6 +66,19 @@ pub fn register_ops(reg: &mut OpRegistry) {
             OpClass::Maintenance,
             chat_set_fast_mode,
         )
+        .blocking("chat_set_rollover", OpClass::Maintenance, |ctx, args| {
+            to_value(&crate::autoroll::chat_set_rollover(
+                &runtime(ctx)?,
+                parse_args(args)?,
+            )?)
+        })
+        .blocking("chat_start_sizes", OpClass::Blocking, |ctx, _| {
+            let now = helm_core::now_ms();
+            let sizes = runtime(ctx)?
+                .db()
+                .snapshot(|tx| crate::startsize::report(tx, now));
+            to_value(&sizes.map_err(|e| ApiError::internal(e.to_string()))?)
+        })
         .blocking(
             "chat_set_sidebar_state",
             OpClass::Maintenance,
@@ -190,7 +206,8 @@ fn queue_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 
 /// `queue_action`: one move on one waiting start — `top`, `up`, `down`, `move`, `hold`,
 /// `release`, `cancel`, `start_anyway` (let a Claude-held start through the plan windows
-/// once) or `resend` (hand over again what a chat holds that nothing is moving) — answering
+/// once), `more_week` (the person lets the chat's piece of work use more of the Claude week) or
+/// `resend` (hand over again what a chat holds that nothing is moving) — answering
 /// with the fresh summary. `move` takes a `beforeChatId` (or none, for the
 /// end of the line). `cancel` gives a waiting send back to its owner (typed text to the draft,
 /// as a refusal would); nothing is ever deleted. `pause` and `stop` work on any chat this host
@@ -200,6 +217,9 @@ fn queue_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 fn queue_action(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: QueueActionArgs = parse_args(args)?;
     let rt = runtime(ctx)?;
+    if a.action == "more_week" {
+        return to_value(&crate::queue::more_week(&rt, &a.chat_id, a.week_pct)?.0);
+    }
     to_value(&crate::queue::action(
         &rt,
         &a.chat_id,
@@ -416,7 +436,7 @@ async fn chat_stop(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 }
 
 /// `chat_stop_no_resend`: as `chat_stop`, but what Claude had not read is not sent again. For
-/// callers that stop a chat on their own account (a roll over, the usage governor).
+/// callers that stop a chat on their own account (a roll over).
 async fn chat_stop_no_resend(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatStopArgs = parse_args(args)?;
     let rt = runtime(&ctx)?;
@@ -667,7 +687,7 @@ fn source_pick(
 ) -> Option<(String, Option<String>)> {
     ctx.services
         .get::<ChatRuntime>()
-        .and_then(|rt| crate::local::new_chat_pick(&rt, source, owner))
+        .and_then(|rt| crate::local::new_chat_pick(&rt, source, Who::Person, owner))
 }
 
 /// Why `chat_create` made nothing.
@@ -1171,6 +1191,8 @@ pub(crate) mod tests {
             ("draft_save", OpClass::Blocking),
             ("chat_set_model", OpClass::Maintenance),
             ("chat_set_fast_mode", OpClass::Maintenance),
+            ("chat_set_rollover", OpClass::Maintenance),
+            ("chat_start_sizes", OpClass::Blocking),
             ("chat_set_sidebar_state", OpClass::Maintenance),
             ("chat_set_folder", OpClass::Maintenance),
             ("chat_set_permission_mode", OpClass::Maintenance),

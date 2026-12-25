@@ -132,6 +132,22 @@ mod tests {
 
     #[test]
     fn a_run_is_followed_to_its_end() {
+        let ended = |o| Some(Carried::Ended(o));
+        // A turn a restart cut off, by what became of the one that carries it on.
+        for (carried, want) in [
+            (Some(Carried::Open), S::Started),
+            (ended(O::Complete), S::Done),
+            (ended(O::Stopped), S::Failed),
+            (None, S::Failed),
+        ] {
+            let seen = Seen {
+                message: Some("complete".into()),
+                turn: Some(O::Interrupted),
+                carried,
+                failure: None,
+            };
+            assert_eq!(judge(&seen).0, want, "{seen:?}");
+        }
         // (its message, its turn, the chat's failure) -> the run
         let rows = [
             (Some("saved"), None, None, S::Started),

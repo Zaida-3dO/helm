@@ -1,9 +1,10 @@
 //! The `plan_usage` worker line, through the host-tools worker-line registry.
 //!
 //! A chat's worker turns each `rate_limit_event` from the claude binary into
-//! `{type: "plan_usage", source: "rate_limit_event", windows: [{kind, pct, resetsAt}], at}`:
+//! `{type: "plan_usage", source: "rate_limit_event", windows: [{kind, pct, resetsAt, answered}], at}`:
 //! `kind` is the binary's window name (`five_hour`, `seven_day`, `seven_day_opus`,
-//! `seven_day_sonnet`), `pct` a percent or null, `resetsAt` epoch milliseconds or null. The host
+//! `seven_day_sonnet`), `pct` a percent or null, `resetsAt` epoch milliseconds or null, `answered`
+//! whether Claude took the request (null when the event does not say). The host
 //! merges it (newer wins per window) and signals the UI.
 
 use crate::service::UsageService;
@@ -28,11 +29,15 @@ pub fn parse_windows(line: &Value) -> Vec<Passive> {
                         .filter(|p| p.is_finite())
                         .map(|p| p.clamp(0.0, 100.0));
                     let resets_at = w.get("resetsAt").and_then(Value::as_i64);
-                    (pct.is_some() || resets_at.is_some()).then_some(Passive {
-                        kind,
-                        pct,
-                        resets_at,
-                    })
+                    let answered = w.get("answered").and_then(Value::as_bool);
+                    (pct.is_some() || resets_at.is_some() || answered.is_some()).then_some(
+                        Passive {
+                            kind,
+                            pct,
+                            resets_at,
+                            answered,
+                        },
+                    )
                 })
                 .collect()
         })

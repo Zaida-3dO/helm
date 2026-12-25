@@ -125,6 +125,7 @@ pub(crate) fn insert_submission(
         "INSERT INTO submission_meta(submission_id, origin, priority, kind) VALUES (?1, ?2, ?3, ?4)",
         params![id, origin.as_str(), priority, kind.map(MessageKind::as_str)],
     )?;
+    crate::starter::wrote(tx, chat_id, origin)?;
     // The user writing in the chat (here or on another of their devices) answers anything its
     // agent flagged for them.
     if matches!(
@@ -659,7 +660,7 @@ pub(crate) fn kept_back(rt: &ChatRuntime, chat_id: &str) -> bool {
                 "SELECT COALESCE(m.origin, ''), s.created_at FROM submissions s
                  LEFT JOIN submission_meta m ON m.submission_id = s.id
                  WHERE s.chat_id = ?1 AND s.state = 'saved'
-                 ORDER BY s.created_at, s.id LIMIT 1",
+                 ORDER BY s.created_at, s.rowid LIMIT 1",
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -748,7 +749,7 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
                    AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
                    AND c.status NOT IN ('starting', 'running', 'stopping')
                    AND s.created_at < ?4 AND s.created_at >= ?5
-                 ORDER BY s.created_at, s.id",
+                 ORDER BY s.created_at, s.rowid",
             )?;
             let rows = st.query_map(
                 params![
@@ -811,7 +812,7 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
                    SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id
                    AND (f.state = 'retrying'
                         OR (f.state IN ('left', 'known') AND f.last_at >= s.created_at))))
-             ORDER BY s.created_at, s.id",
+             ORDER BY s.created_at, s.rowid",
         )?;
         let rows = st.query_map([], |r| {
             Ok((
@@ -1090,13 +1091,27 @@ pub fn host_send_with_attachments(
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
 ) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, images, files, false)
+    host_send_inner(rt, s, images, files, None)
 }
 
 /// [`host_send`] for a note that itself says AFK is on: it is marked, so the AFK turn text is not
 /// added to it a second time.
 pub fn host_send_afk_note(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
-    host_send_inner(rt, s, &[], &[], true)
+    host_send_inner(rt, s, &[], &[], Some(Mark::AfkNote))
+}
+
+/// [`host_send`] for a message that comes again and again by itself (a repeating schedule's): the
+/// turn it opens counts as work that started by itself, whatever chat it lands in
+/// ([`crate::starter`]).
+pub fn host_send_repeating(rt: &ChatRuntime, s: HostSend<'_>) -> Result<HostSent, ApiError> {
+    host_send_inner(rt, s, &[], &[], Some(Mark::Repeats))
+}
+
+/// What a host send is marked as, beside its origin.
+#[derive(Clone, Copy)]
+enum Mark {
+    AfkNote,
+    Repeats,
 }
 
 /// An exchange that already happened elsewhere, written into a chat as a plain transcript: the
@@ -1221,7 +1236,7 @@ fn host_send_inner(
     s: HostSend<'_>,
     images: &[HostImage<'_>],
     files: &[HostFile<'_>],
-    afk_note: bool,
+    mark: Option<Mark>,
 ) -> Result<HostSent, ApiError> {
     // Pictures and files are content of their own: a send that carries them may have no text.
     if s.text.trim().is_empty() && images.is_empty() && files.is_empty() {
@@ -1325,9 +1340,13 @@ fn host_send_inner(
             },
         )?;
         crate::titles::write_fallback(tx, s.chat_id, s.text)?;
-        if afk_note {
+        if let Some(mark) = mark {
+            let column = match mark {
+                Mark::AfkNote => "afk_note",
+                Mark::Repeats => "repeats",
+            };
             tx.execute(
-                "UPDATE submission_meta SET afk_note = 1 WHERE submission_id = ?1",
+                &format!("UPDATE submission_meta SET {column} = 1 WHERE submission_id = ?1"),
                 [s.submission_id],
             )?;
         }

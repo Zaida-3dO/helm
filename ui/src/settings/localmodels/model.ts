@@ -14,6 +14,7 @@ import type {
 } from '../../api/generated/localmodels/index.ts';
 import type { ChatSource } from '../../api/generated/index.ts';
 import type { LocalModelInfo } from '../../api/types.ts';
+import { effortLabel, FALLBACK_EFFORTS, thinkingLabel } from '../../composer/modelEffort.ts';
 
 export type { ChatSource, CompareModel, LocalModelsState, ModelNameView, Range, ServerView, SourceEntry, SourceModels, ToolsSetup };
 export type { RefreshResult, TestResult } from '../../api/generated/localmodels/index.ts';
@@ -337,6 +338,12 @@ export function withSource(all: SourceModels | null | undefined, key: ChatSource
   for (const s of SOURCES) base[s.key] = [...(all?.[s.key] ?? [])];
   base[key] = [...list];
   return base;
+}
+
+/** The effort a list entry runs at: the model's own default, or one of the five. A local model's
+ * stops set how much it thinks. */
+export function effortChoices(local: boolean): { value: string; title: string }[] {
+  return [{ value: '', title: 'Default effort' }, ...FALLBACK_EFFORTS.map((e) => ({ value: e, title: local ? thinkingLabel(e) : effortLabel(e) }))];
 }
 
 /** A Claude model as the per-source lists offer it. */

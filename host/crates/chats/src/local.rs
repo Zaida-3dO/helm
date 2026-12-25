@@ -13,6 +13,7 @@
 //! sentence.
 
 use crate::types::LocalModelInfo;
+use helm_core::plan_limits::Who;
 use std::sync::Arc;
 
 /// The start of every local model id.
@@ -310,12 +311,32 @@ pub trait LocalModels: Send + Sync {
 
     /// Blocking. The model (and the effort its list entry gives, when it gives one) a new chat of
     /// `source` opens on: the first entry already loaded on the graphics card, else the first
-    /// installed or startable, else none. A Claude entry is always usable as it stands and never
-    /// counts as loaded. While local models are [`Self::unloaded`] only a Claude entry is picked.
+    /// installed or startable, else none. A Claude entry never counts as loaded, and is usable while
+    /// Claude's limits let `who` start; with nothing usable the first one is picked all the same,
+    /// and its chat waits. While local models are [`Self::unloaded`] only a Claude entry is picked.
     /// `None`: no list, or nothing on it usable; the caller uses its usual default. Asking never
     /// starts a server or loads a model.
-    fn source_pick(&self, _source: crate::types::ChatSource) -> Option<(String, Option<String>)> {
+    fn source_pick(
+        &self,
+        _source: crate::types::ChatSource,
+        _who: Who,
+    ) -> Option<(String, Option<String>)> {
         None
+    }
+
+    /// Blocking. The server and model a small job (a title, the rest of a sentence) can ask now: a
+    /// loaded one. With `may_load` a busy one counts too, and with none loaded Helm loads one it
+    /// starts itself, if that fits in the graphics memory free now; without it the model has to be
+    /// loaded and idle. The name is the one to ask the server for.
+    fn small_job_model(&self, _may_load: bool) -> Option<(String, String)> {
+        None
+    }
+
+    /// Blocking. Whether a chat on this local model could work now, by the rules of
+    /// [`Self::source_pick`]: its server answers or is one Helm starts, the model is on it, and
+    /// local models are not [`Self::unloaded`]. Asking never starts a server or loads a model.
+    fn can_run(&self, model: &str) -> bool {
+        !self.unloaded() && split(model).is_some_and(|(server, _)| self.available(server))
     }
 
     /// The models `source` lists, in order, as saved (Claude ids and local ids as they are). Quick:
@@ -365,15 +386,16 @@ pub trait LocalModels: Send + Sync {
 /// What a new chat of `source` that names no model opens on, when that is not the new-chat default:
 /// its source's pick. While local models are unloaded, a chat nobody sits in front of never opens
 /// on a local default either, where its first message would wait: it opens on Claude Code's own.
-/// `owner` is the profile the chat is made for (`None`: the one acting). Blocking, as
+/// `who` is whose work the chat will be, `owner` the profile it is made for (`None`: the one acting). Blocking, as
 /// [`LocalModels::source_pick`] is.
 pub fn new_chat_pick(
     rt: &crate::ChatRuntime,
     source: crate::types::ChatSource,
+    who: Who,
     owner: Option<&str>,
 ) -> Option<(String, Option<String>)> {
     let local = rt.local_models()?;
-    local.source_pick(source).or_else(|| {
+    local.source_pick(source, who).or_else(|| {
         if source == crate::types::ChatSource::App || !local.unloaded() {
             return None;
         }
@@ -421,7 +443,7 @@ pub fn re_pick(
             "Waiting for a picture to finish in {title} before switching models."
         ));
     }
-    let (model, pick_effort) = local.source_pick(source)?;
+    let (model, pick_effort) = local.source_pick(source, Who::Person)?;
     // The same model: nothing to move (the chat keeps its own effort).
     if before.model.as_deref() == Some(model.as_str()) {
         return None;

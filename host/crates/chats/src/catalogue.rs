@@ -92,7 +92,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const BUILT_IN_SEEN: i64 = 1_798_070_400_000;
 
 /// The versions of each family known when Helm was built: the one before, then the newest.
-const BUILT_IN_VERSIONS: [(&str, &str, &str); 4] = [
+pub(crate) const BUILT_IN_VERSIONS: [(&str, &str, &str); 4] = [
     ("opus", "5.5", "5.6"),
     ("sonnet", "5.5", "5.6"),
     ("fable", "5.1", "5.2"),
@@ -240,6 +240,19 @@ fn current_id_at(profile_dir: &Path, id: &str, now: i64) -> String {
         return id.to_owned();
     }
     alias_like(family, id)
+}
+
+/// The version a model id runs as now ("5.5"): the one it names, or for a family's alias the
+/// newest. `None` when it names no family Helm knows.
+pub(crate) fn version_of(profile_dir: &Path, id: &str) -> Option<String> {
+    let id = current_id(profile_dir, id);
+    if let Some((_, version)) = full_id_version(&id) {
+        return Some(version);
+    }
+    let family = family_of(&id)?;
+    known_versions(&learned(profile_dir), family)
+        .pop()
+        .map(|s| s.version)
 }
 
 /// A family's alias, in the long-context form when `id` is.

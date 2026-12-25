@@ -25,10 +25,10 @@ use crate::wire::{
     ForkArgs, ForwardCloseArgs, ForwardOpenArgs, Frame, Hello, MoveProfileArgs, MuteArgs, Op,
     OrganizeArgs, PageArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PeerDevice,
     PictureCountSetArgs, PictureRefArgs, ProjectCreateArgs, ProjectSetArgs, Push, QuickOpenArgs,
-    RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SendArgs, SetModelArgs, SetPermissionArgs,
-    ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs,
-    VerbositySetArgs, WireError, MAX_CHUNK_BYTES, MAX_PAGE_ROWS, MAX_SEND_ATTACHMENTS,
-    MAX_SEND_BYTES, MAX_UPLOAD_BYTES, SUB_ROWS,
+    RemoteChat, RenameArgs, ResendArgs, RollOverArgs, RolloverSizeArgs, SendArgs, SetModelArgs,
+    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
+    ToolStopArgs, VerbositySetArgs, WireError, MAX_CHUNK_BYTES, MAX_PAGE_ROWS,
+    MAX_SEND_ATTACHMENTS, MAX_SEND_BYTES, MAX_UPLOAD_BYTES, SUB_ROWS,
 };
 use base64::Engine as _;
 use helm_chats::types::{
@@ -243,6 +243,8 @@ pub trait ChatPort: Send + Sync {
     fn set_model(&self, a: SetModelArgs) -> BoxFut<'_, PortResult<()>>;
     /// The composer's lightning toggle: the chat's own fast-mode pick, applied here.
     fn set_fast_mode(&self, a: FastModeArgs) -> BoxFut<'_, PortResult<()>>;
+    /// The size the chat rolls over at, applied here.
+    fn set_rollover(&self, a: RolloverSizeArgs) -> BoxFut<'_, PortResult<()>>;
     /// The chat's open-item state (opened transcript cards, row expanded), applied here so
     /// every PC viewing the chat shows the same.
     fn set_sidebar_state(&self, a: SidebarStateArgs) -> BoxFut<'_, PortResult<()>>;
@@ -255,6 +257,8 @@ pub trait ChatPort: Send + Sync {
     fn roll_over(&self, a: RollOverArgs) -> BoxFut<'_, PortResult<Value>>;
     /// What the chat has used, as this install's usage records say. A read.
     fn cost(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
+    /// What the chat holds and the size it rolls over at. A read.
+    fn context(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     /// Write the chat to a Markdown file on this PC and answer with where it went.
     fn export_markdown(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>>;
     /// Move, nest, pin or reorder the chat in this install's sidebar.
@@ -1084,6 +1088,10 @@ impl Inner {
                 self.port.set_fast_mode(a).await?;
                 done(json!({}))
             }
+            Op::SetRollover(a) => {
+                self.port.set_rollover(a).await?;
+                done(json!({}))
+            }
             Op::SetSidebarState(a) => {
                 self.port.set_sidebar_state(a).await?;
                 done(json!({}))
@@ -1107,6 +1115,7 @@ impl Inner {
             }
             Op::RollOver(a) => done(self.port.roll_over(a).await?),
             Op::Cost(a) => done(self.port.cost(a.chat_id).await?),
+            Op::Context(a) => done(self.port.context(a.chat_id).await?),
             Op::ExportMarkdown(a) => done(self.port.export_markdown(a.chat_id).await?),
             Op::Organize(a) => done(self.port.organize(a).await?),
             Op::MarkUnread(a) => {

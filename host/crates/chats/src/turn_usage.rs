@@ -131,6 +131,26 @@ pub fn context_reported_at(tx: &Transaction<'_>, chat_id: &str) -> Option<(u64, 
     Some((n(input) + n(read) + n(write), at))
 }
 
+/// What the chat's first request held, read the same way: what a chat like it starts with. `None`
+/// before a reply has reported usage.
+pub fn first_context(tx: &Transaction<'_>, chat_id: &str) -> Option<u64> {
+    tx.query_row(
+        "SELECT COALESCE(json_extract(details, '$.usage.inputTokens'), 0)
+              + COALESCE(json_extract(details, '$.usage.cacheReadTokens'), 0)
+              + COALESCE(json_extract(details, '$.usage.cacheWriteTokens'), 0)
+         FROM messages
+         WHERE chat_id = ?1 AND role = 'assistant' AND active = 1
+           AND json_extract(details, '$.usage') IS NOT NULL
+         ORDER BY timestamp, id LIMIT 1",
+        [chat_id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|n| u64::try_from(n).ok())
+}
+
 /// The context window a Claude model id gets when Claude Code has not reported one for the chat
 /// ([`chat_window`]): a million tokens for current Sonnet and Opus (and the aliases and default,
 /// which name them), for Haiku from generation 5 on, and for any id that asks for the longer window

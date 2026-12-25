@@ -27,10 +27,14 @@ export function noticeFrom(event: unknown, now: number): SettingsNotice | null {
   if (changes.length === 0) return null;
   const keys = changes.map((c) => (c.key === 'mcpUnencryptedServers' ? 'plain http for an MCP server' : c.key));
   const list = keys.length <= 3 ? keys.join(', ') : `${keys.slice(0, 3).join(', ')} and ${keys.length - 3} more`;
+  const text =
+    keys.length === 1 && keys[0] === 'weekShare'
+      ? "A chat let some work use more of Claude's week"
+      : `A chat changed ${keys.length === 1 ? 'a setting' : `${keys.length} settings`}: ${list}`;
   return {
     chatId: e.chatId,
     changeIds: changes.map((c) => c.changeId),
-    text: `A chat changed ${keys.length === 1 ? 'a setting' : `${keys.length} settings`}: ${list}`,
+    text,
     expiresAt: now + SETTINGS_TOAST_MS,
   };
 }

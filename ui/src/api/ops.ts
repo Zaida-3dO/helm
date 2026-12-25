@@ -87,6 +87,9 @@ export function chatOps(api: Api) {
      *  again). Applies when the chat's worker next starts. */
     setFastMode: (chatId: string, on: boolean | null) =>
       api<ChatRecord>('chat_set_fast_mode', { chatId, on }),
+    /** The size this chat rolls over at, in tokens: 0 is never, `null` follows the usual size. */
+    setRollover: (chatId: string, tokens: number | null) =>
+      api<ChatRecord>('chat_set_rollover', { chatId, tokens }),
     /** The chat's open-item state (opened transcript cards, row expanded): fields merge one at
      *  a time, last write wins, so the sidebar and the transcript never erase each other. */
     setSidebarState: (chatId: string, state: SidebarState | null) =>
@@ -196,6 +199,8 @@ export function chatOps(api: Api) {
     /** Start anyway: force this chat's one waiting send past the Claude plan hold (a per-chat
      *  one-shot on the host; it refuses a chat that does not wait on the plan windows). */
     startAnyway: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'start_anyway' }),
+    /** Let the piece of work this chat belongs to use more of Claude's week than its usual share. */
+    moreWeek: (chatId: string, weekPct: number) => api<QueueSummary>('queue_action', { chatId, action: 'more_week', weekPct }),
     /** Send again: the host hands over once more what this chat holds that nothing is moving (a
      *  message left Pending with no turn opening and no wait in the queue). */
     sendAgain: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'resend' }),

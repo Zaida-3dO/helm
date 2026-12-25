@@ -3,4 +3,4 @@
 /**
  * What a run does.
  */
-export type ScheduleKind = "prompt" | "reminder";
+export type ScheduleKind = "prompt" | "reminder" | "script";

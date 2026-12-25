@@ -71,6 +71,8 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // A turn end the stop judge is holding while it decides (cleared on every exit and at start-up).
     ("chat_stop_holds", Data),
     ("chat_turn_usage", Data),
+    ("chat_start_sizes", Data),
+    ("chat_start_warned", Data),
     // What a roll-over successor continues, and what a chat was told and reported of its project's
     // startup instructions (the instructions themselves are a column of project_local).
     ("chat_succession", Data),
@@ -147,12 +149,11 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("schedule_runs", Data),
     ("schedule_progress", Data),
     ("schedule_reminders", Data),
-    // AFK and the usage governor.
+    // AFK.
     ("afk_settings", Tool),
     ("afk_spans", Data),
     ("afk_digests", Data),
     ("afk_events", Data),
-    ("governor_settings", Tool),
     // The question gatekeeper: its settings and its audit trail of the asks it looked at.
     ("gate_settings", Tool),
     ("gate_asks", Data),

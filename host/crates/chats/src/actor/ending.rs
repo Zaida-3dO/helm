@@ -228,7 +228,7 @@ impl Actor {
             .snapshot(|t| {
                 let mut st = t.prepare(
                     "SELECT id FROM submissions
-                     WHERE chat_id = ?1 AND state = 'saved' ORDER BY created_at, id LIMIT 100",
+                     WHERE chat_id = ?1 AND state = 'saved' ORDER BY created_at, rowid LIMIT 100",
                 )?;
                 let rows = st.query_map([&chat], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()
@@ -319,8 +319,8 @@ impl Actor {
         if self.launched_local.is_some() {
             return error;
         }
-        let cap = helm_core::usage_windows::capacity(&self.sh.db, now());
-        crate::outage::plan_limit_error(&chrono::Local, &error, cap).unwrap_or(error)
+        let shut = helm_core::plan_limits::claude_shut(&self.sh.db, now());
+        crate::outage::plan_limit_error(&chrono::Local, &error, shut).unwrap_or(error)
     }
 
     /// The turn is over (`agent_settled`, or a forced end).

@@ -133,7 +133,7 @@ export class SidebarActions {
     if (!chat) return;
     await this.d.data.refetch([row.chatId]);
     if (chat.archived) this.archivedEntry(row);
-    else toast.show({ kind: 'info', text: `Waiting for its helpers to finish, then archiving “${row.title || 'Untitled chat'}”. Archive it again to do it now.` });
+    else toast.show({ kind: 'info', text: 'Archiving once its helpers stop. Archive again to do it now.' });
   }
 
   /** Remember an archive so Ctrl+Z and the toast's Undo can revert it, and announce it. */

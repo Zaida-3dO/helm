@@ -37,7 +37,7 @@ use crate::types::{
 };
 use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
-use rusqlite::ToSql;
+use rusqlite::{OptionalExtension, ToSql};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -510,10 +510,11 @@ pub fn digest(db: &Database, a: &Value, compare: &str, env: &DigestEnv) -> ToolR
 /// figure for a Claude model id, the size the local server last reported for a local id. It comes
 /// with the model id (one string; a local chat's carries its server) and provider. This one
 /// reading backs both the digest's `chat` block and the `chat_context` op that feeds the chat's
-/// context line, so the two never disagree. For a local chat the measured reading also carries
+/// gauge, so the two never disagree. For a local chat the measured reading also carries
 /// `comfortTokens` (the size the user says this model works well up to — the setting, else 70%
 /// of the window) and `suggestModel` (the other local model Settings names in its place, null
-/// when nobody named one); a Claude chat gets null for both.
+/// when nobody named one); a Claude chat gets null for both. `rollover` is the size the chat rolls
+/// over at and the range its own size may take, known before anything was measured.
 pub fn chat_context(
     db: &Database,
     chat_id: &str,
@@ -536,6 +537,14 @@ pub fn chat_context(
             helm_chats::turn_usage::context_reported_at(tx, chat_id),
             reported,
         ))
+    })?;
+    let rollover = db.snapshot(|tx| {
+        let window = provider.as_ref().and_then(|_| local_window(&model_id));
+        helm_chats::autoroll::size(
+            tx,
+            chat_id,
+            window.map(|tokens| helm_chats::autoroll::Window { tokens }),
+        )
     })?;
     // The context size and its window: for a Claude model what Claude Code reported for it in this
     // chat, else the standard figure for the model id; the server's own last-reported figure for a
@@ -578,11 +587,13 @@ pub fn chat_context(
                 // Both are null for a Claude chat: `fit` is only asked on a local one.
                 "comfortTokens": comfort,
                 "suggestModel": fit.1,
-                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat.",
+                "rollover": rollover,
+                "notes": "The conversation this chat's newest recorded turn reported in its context: the input, cache-read and cache-write tokens held at that moment, the same reading the chat's token chip shows. windowPct is that over the model's window (over 100 means it no longer fits). comfortTokens is the size a local model works well up to (its setting, else 70% of its window), and suggestModel the other local model named for chats outgrown; both are null on a Claude chat. rollover is the size the chat rolls over into a fresh one at (at null: never by itself), its own size if it has one, the usual size, and the least and most its own can be; app_chat update rolloverTokens sets its own.",
             })
         }
         None => json!({
             "contextTokens": null,
+            "rollover": rollover,
             "notes": "No turn of this chat has reported usage yet, so its context size has not been measured.",
         }),
     };
@@ -770,6 +781,36 @@ fn trim(out: &mut Value) {
     }
 }
 
+/// What the plan's rules say about the calling chat's own work: whose it is, the share of the week
+/// it may use, and, when its next turn would have to wait, why and until when.
+fn this_chat(db: &Database, chat_id: &str, now: i64) -> Value {
+    use helm_core::plan_limits::{read_in, Who};
+    db.snapshot(|tx| {
+        let model: Option<String> = tx
+            .query_row("SELECT model FROM chats WHERE id = ?1", [chat_id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        let who = helm_chats::starter::who(tx, chat_id, None, now)?;
+        let plan = read_in(tx, now)?;
+        let allowed = match who {
+            Who::TheirWork { week_pct } | Who::Itself { week_pct } => {
+                week_pct.unwrap_or(plan.week_pct)
+            }
+            Who::Person => 100,
+        };
+        let wait = plan.may_start(who, model.as_deref(), now);
+        Ok::<_, rusqlite::Error>(json!({
+            "workOf": if matches!(who, Who::Itself { .. }) { "nobody: it keeps pace with the clock" } else { "a person" },
+            "mayUseWeekPct": allowed,
+            "waitsFor": wait.map(|w| w.why.as_str()),
+            "waitsUntilMs": wait.map(|w| w.until),
+        }))
+    })
+    .unwrap_or(Value::Null)
+}
+
 /// The plan part of the answer, from the meter's snapshot: the two big windows as percent used and
 /// left, reset time, age and source, whether any window is at its limit right now, and — when the
 /// caller asked for a fresh reading — what that came down to. Nothing in here is a key.
@@ -778,7 +819,7 @@ fn plan_block(snap: &UsageSnapshot, now: i64, fresh: Option<FreshOutcome>) -> Va
         |w: &UsageWindow| w.pct.is_some_and(|p| p >= 100.0) && w.resets_at.is_some_and(|t| t > now);
     let src = |s: UsageSource| match s {
         UsageSource::Control => "a control request to Claude Code",
-        UsageSource::RateLimitEvent => "a rate-limit line a chat saw",
+        UsageSource::RateLimitEvent => "a chat's last answer from Claude",
     };
     let win = |w: &UsageWindow| {
         json!({
@@ -1102,7 +1143,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::read(
             "app_usage_summary",
-            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the usage meter's 5-hour and weekly windows: the percent of each used and left, when each resets, whether the plan is at its limit now, and each reading's age and where it came from. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). The longest lists are trimmed to keep answers small.",
+            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the plan's 5-hour and weekly windows (percent used and left, reset time, age of the reading) and thisChat: the share of the week this chat's work may use, and why and until when its next turn would wait. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). newChats (not with a chatId or session) says how many tokens a new chat starts with, per kind of model and by part (the parts are estimates), with the change against the two weeks before and a warning when it grew by a tenth. The longest lists are trimmed to keep answers small.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1154,6 +1195,11 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 local_fit: &lf,
             };
             let mut out = digest(&db, &a, &compare, &env)?;
+            if a.get("chatId").is_none() && a.get("session").is_none() {
+                out["newChats"] = json!(db
+                    .snapshot(|tx| helm_chats::startsize::report(tx, now))
+                    .unwrap_or_default());
+            }
             if fresh || a.get("plan").and_then(Value::as_bool).unwrap_or(false) {
                 out["plan"] = match read {
                     None => json!({
@@ -1162,6 +1208,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     }),
                     Some((snap, outcome)) => plan_block(&snap, now, outcome),
                 };
+                out["plan"]["thisChat"] = this_chat(&db, &ctx.caller_chat_id, now);
                 trim(&mut out);
             }
             Ok(out)
@@ -1367,6 +1414,46 @@ mod tests {
         }
     }
 
+    /// A chat is told its own share of the week and what its next turn waits for: at 92% used, a
+    /// person's work waits for the reset, and goes on once that work was allowed more.
+    #[test]
+    fn a_chat_is_told_what_its_own_work_may_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        crate::register_migrations(&mut reg);
+        let db = Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap();
+        let now = 100 * DAY_MS;
+        let resets = now + DAY_MS;
+        let id = db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, 0)",
+                    [json!({"weekly": {"pct": 92.0, "resetsAt": resets, "at": now}}).to_string()],
+                )?;
+                helm_chats::store::create_chat(tx, "C:/w/proj", None, None, 1)
+            })
+            .unwrap();
+        let told = |allow: Option<u64>| {
+            db.write(|tx| match allow {
+                Some(pct) => helm_chats::starter::allow_week(tx, &id, Some(pct), now).map(|_| ()),
+                None => helm_chats::starter::mark_person(tx, &id),
+            })
+            .unwrap();
+            let v = this_chat(&db, &id, now);
+            (
+                v["mayUseWeekPct"].as_u64(),
+                v["waitsFor"].as_str().map(str::to_owned),
+                v["waitsUntilMs"].as_i64(),
+            )
+        };
+        assert_eq!(
+            told(None),
+            (Some(90), Some("weekShare".into()), Some(resets))
+        );
+        assert_eq!(told(Some(95)), (Some(95), None, None));
+    }
+
     /// The meter's windows as the tool shows them: percent used and left, reset, age, source, and
     /// a window that has reached 100 with its reset ahead reads as at the limit.
     #[test]
@@ -1405,7 +1492,7 @@ mod tests {
             (Some(100.0), Some(0.0), Some(true)),
             "100 percent with the reset still ahead: at the limit now",
         );
-        assert_eq!(week["source"], "a rate-limit line a chat saw");
+        assert_eq!(week["source"], "a chat's last answer from Claude");
         assert_eq!(out["atLimit"], json!(true));
         assert_eq!(out["perModel"].as_array().unwrap().len(), MAX_PER_MODEL);
         assert_eq!(out["perModelCount"], 4);

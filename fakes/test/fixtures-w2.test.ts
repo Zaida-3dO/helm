@@ -129,7 +129,7 @@ describe("fake claude lifecycle fixtures", () => {
         f.init(hooked ? { PreToolUse: on("hk-pre"), PostToolUse: on("hk-post"), SubagentStop: [{ hookCallbackIds: ["hk-stop"] }] } : undefined);
         f.user("run the tests");
         const seen: unknown[] = [];
-        for (let i = 0, from = 0; hooked && i < 5; i++) {
+        for (let i = 0, from = 0; hooked && i < 9; i++) {
           const h = await f.waitFor(hookCall, 5000, from);
           from = f.lines.indexOf(h) + 1;
           const { callback_id, input } = h.request as { callback_id: string; input: Json };
@@ -143,13 +143,17 @@ describe("fake claude lifecycle fixtures", () => {
         assert.equal(says("hook error: run it in the background"), hooked, "the deny reason reaches the tool result");
         assert.equal(says("The helper reports: all tests pass"), hooked);
         assert.ok(f.lines.some((l) => l.type === "assistant" && l.parent_tool_use_id === "a1"), "a sub-agent's records name its parent");
-        const [kill, npm] = [{ command: "taskkill /F /IM node.exe" }, { command: "npm test" }];
+        const [kill, npm, lint] = [{ command: "taskkill /F /IM node.exe" }, { command: "npm test" }, { command: "npm run lint" }];
         const want = [
           ["hk-pre", "PreToolUse", undefined, kill, undefined],
           ["hk-pre", "PreToolUse", "helper_1", npm, undefined],
           ["hk-post", "PostToolUse", "helper_1", npm, "bg_1"],
           ["hk-stop", "SubagentStop", "helper_1", undefined, undefined],
           ["hk-stop", "SubagentStop", "helper_1", undefined, undefined],
+          ["hk-post", "PostToolUse", "helper_2", lint, "bg_2"],
+          ["hk-post", "PostToolUse", "helper_2", lint, "bg_4"],
+          ["hk-stop", "SubagentStop", "helper_2", undefined, undefined],
+          ["hk-stop", "SubagentStop", "helper_2", undefined, undefined],
         ];
         assert.deepEqual(seen, hooked ? want : []);
         assert.equal(f.lines.filter(hookCall).length, seen.length);

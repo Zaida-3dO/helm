@@ -26,6 +26,7 @@ use crate::submit::{insert_submission, NewSubmission};
 use crate::types::{
     ChatSetModelArgs, ChatStatus, SubmissionMode, SubmissionOrigin, SubmissionState,
 };
+use chrono::TimeZone;
 use helm_ipc::ApiError;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::json;
@@ -97,6 +98,7 @@ pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              models    TEXT NOT NULL DEFAULT '[]',
              next_at   INTEGER,
              asked     INTEGER NOT NULL DEFAULT 0,
+             told      INTEGER NOT NULL DEFAULT 0,
              state     TEXT NOT NULL CHECK (state IN ('retrying', 'recovered', 'left', 'known', 'closed')),
              how       TEXT,
              ended_at  INTEGER
@@ -198,7 +200,7 @@ fn note(
     match open {
         Some((id, ..)) => tx.execute(
             "UPDATE chat_failures SET kind = ?2, error = ?3, run_id = ?4, last_at = ?5, tries = ?6,
-                 total = ?7, models = ?8, next_at = ?9, asked = 0 WHERE id = ?1",
+                 total = ?7, models = ?8, next_at = ?9, asked = 0, told = 0 WHERE id = ?1",
             params![
                 id,
                 fault.as_str(),
@@ -284,6 +286,29 @@ pub(crate) fn was_under_way(tx: &Transaction<'_>, run: &str) -> rusqlite::Result
         [run],
         |r| r.get(0),
     )
+}
+
+/// The waiting message a stopped chat would go on with: `None` when there is none, or when a turn
+/// that was cut short is carried on first.
+pub fn goes_on_with(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Option<String>> {
+    let run: Option<String> = tx
+        .query_row(
+            "SELECT run_id FROM chat_failures WHERE chat_id = ?1 AND state = 'retrying'",
+            [chat_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if run.is_some_and(|run| was_under_way(tx, &run).unwrap_or(true)) {
+        return Ok(None);
+    }
+    tx.query_row(
+        "SELECT id FROM submissions WHERE chat_id = ?1 AND state = 'saved'
+         ORDER BY created_at, rowid LIMIT 1",
+        [chat_id],
+        |r| r.get(0),
+    )
+    .optional()
 }
 
 /// Whether a restart cut the chat's last turn short after Claude had begun on it.
@@ -424,7 +449,10 @@ pub(crate) fn pass(rt: &ChatRuntime, now: i64, online: bool) {
             .flatten()
             .and_then(|c| c.opens_at(&f.chat_id, now));
         let done = match decide(&f, now, online, opens_at) {
-            Step::Wait => Ok(()),
+            Step::Wait => match opens_at.filter(|t| *t > now) {
+                Some(at) => say_when(rt, &f, at, now),
+                None => Ok(()),
+            },
             Step::Close => close(rt, &f, "the chat went on without Helm", now),
             Step::TryAgain => try_again(rt, &f, now),
             Step::NextModel => next_model(rt, f.clone(), now),
@@ -434,6 +462,30 @@ pub(crate) fn pass(rt: &ChatRuntime, now: i64, online: bool) {
             log::warn!("chat {}: its failure was not dealt with: {}", f.chat_id, e);
         }
     }
+}
+
+/// Once for each refusal, the chat says that it goes on by itself, and when.
+fn say_when(rt: &ChatRuntime, f: &Open, at: i64, now: i64) -> rusqlite::Result<()> {
+    let time = |ms: i64| chrono::Local.timestamp_millis_opt(ms).single();
+    let when = match (time(at), time(now)) {
+        (Some(at), Some(now)) if at.date_naive() == now.date_naive() => at.format("at %H:%M"),
+        (Some(at), _) => at.format("on %a %-d %b at %H:%M"),
+        _ => return Ok(()),
+    };
+    let line = format!(
+        "{}. This chat goes on by itself when it opens again, {when}.",
+        f.fault.says()
+    );
+    rt.db().write(|tx| {
+        let first = tx.execute(
+            "UPDATE chat_failures SET told = 1 WHERE id = ?1 AND told = 0 AND state = 'retrying'",
+            [f.id],
+        )?;
+        if first == 1 {
+            context_row(rt, tx, &f.chat_id, &line, now)?;
+        }
+        Ok(())
+    })
 }
 
 fn close(rt: &ChatRuntime, f: &Open, how: &str, now: i64) -> rusqlite::Result<()> {

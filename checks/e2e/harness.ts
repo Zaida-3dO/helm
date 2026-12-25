@@ -130,7 +130,9 @@ export async function launchApp(profileDir: string, opts: LaunchOptions = {}): P
     }
   }
   await page.waitForSelector('[data-testid="new-chat"]', { timeout: 30_000 }).catch(async (e) => {
-    const body = await page!.evaluate(() => document.body?.innerText?.slice(0, 2000) ?? "").catch(() => "?");
+    // A page that hangs never answers this either, so it gets a few seconds only.
+    const asked = page!.evaluate(() => document.body?.innerText?.slice(0, 2000) ?? "").catch(() => "?");
+    const body = await Promise.race([asked, new Promise((r) => setTimeout(() => r("(the page does not answer)"), 5_000))]);
     proc.kill();
     throw new Error(`app never showed the chat list (${(e as Error).message.split("\n")[0]}); page text: ${body}; log: ${out.slice(-2000)}`);
   });

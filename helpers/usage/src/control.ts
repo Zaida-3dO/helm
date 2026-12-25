@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { buildClaudeEnv } from "../../../worker/src/drivers/claude/env.ts";
 import { resolveClaude } from "../../../worker/src/drivers/claude/resolve.ts";
-import { normaliseControl, type ControlReading } from "./normalise.ts";
+import { usageAnswer, type ControlReading } from "../../../worker/src/usage/normalise.ts";
 
 export interface ControlJob {
   /** The claude executable and any leading arguments; resolved like the worker's when absent. */
@@ -166,14 +166,7 @@ export function readControlUsage(job: ControlJob = {}): Promise<ControlResult> {
           finish({ ok: false, reason: "unsupported", message: String(resp.error ?? "The binary refused the usage request."), version });
           return;
         }
-        const n = normaliseControl(body);
-        if (n.kind === "no_limits") {
-          finish({ ok: false, reason: "no_limits", message: "The binary reports no plan limits for this sign-in.", version });
-        } else if (n.kind === "no_figures") {
-          finish({ ok: false, reason: "no_figures", message: "The binary returned no usage figures this time.", version });
-        } else {
-          finish({ ok: true, reading: n.reading, version });
-        }
+        finish(usageAnswer(body, version));
         return;
       }
     });

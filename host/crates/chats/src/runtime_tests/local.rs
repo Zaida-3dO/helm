@@ -821,7 +821,7 @@ async fn a_worker_exit_during_preparation_leaves_the_message_waiting() {
 #[tokio::test(start_paused = true)]
 async fn a_turn_waits_out_a_busy_server_but_not_a_broken_one() {
     let mut h = harness();
-    h.rt.set_local_models(Arc::new(FakeLocal {
+    let local = Arc::new(FakeLocal {
         turns: Mutex::new(Vec::new()),
         outcome: Mutex::new(Ok("qwen3:8b".into())),
         gate: Mutex::new(None),
@@ -832,7 +832,8 @@ async fn a_turn_waits_out_a_busy_server_but_not_a_broken_one() {
         held_outcome: Mutex::new(None),
         limits: Mutex::default(),
         queue: Mutex::new(None),
-    }));
+    });
+    h.rt.set_local_models(local.clone());
     let cwd = h.work.to_string_lossy().into_owned();
     // (what each try, a minute apart, is answered with; the chat's status after them)
     for (tries, want) in [
@@ -876,6 +877,52 @@ async fn a_turn_waits_out_a_busy_server_but_not_a_broken_one() {
         } else {
             assert_eq!(failure, ["local-server retrying"]);
         }
+    }
+    // Claude Code says nothing about a helper's request that keeps failing, so Helm asks the
+    // server while helpers run: in the middle of the chat's own turn, and after it.
+    for turn_over in [false, true] {
+        let made = json!({"cwd": cwd, "model": "local/ollama/qwen3:8b"});
+        let made = h.call("chat_create", made).await.unwrap();
+        let chat = made["id"].as_str().unwrap().to_owned();
+        let (sid, _) = h.send(&chat, "start", "default").await;
+        let mut w = h.worker().await;
+        w.ready().await;
+        let p = w.expect("prompt").await;
+        ack(&w, &p).await;
+        w.emit(json!({"type": "agent_start"})).await;
+        echo(&w, &sid).await;
+        w.emit(json!({"type": "subagent_start", "toolCallId": "sa_1", "name": "coder"}))
+            .await;
+        h.until("the helper runs", |h| {
+            h.rt.live_thread(&chat)
+                .is_some_and(|t| t.subagents_running == 1)
+        })
+        .await;
+        if turn_over {
+            w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+                .await;
+        }
+        let up = if turn_over { "idle" } else { "running" };
+        h.until("the turn's status", |h| h.status(&chat) == up)
+            .await;
+        // Down for two minutes, back, and down for two again: never long enough at a stretch.
+        for (answers, minutes, want) in [
+            (false, 2, up),
+            (true, 1, up),
+            (false, 2, up),
+            (false, 2, "interrupted"),
+        ] {
+            local.limits.lock().unwrap().answers = Some(answers);
+            tokio::time::sleep(Duration::from_secs(60 * minutes)).await;
+            assert_eq!(h.status(&chat), want, "over: {turn_over}");
+        }
+        assert_eq!(
+            h.col(&format!(
+                "SELECT kind || ' ' || state || ' ' || error FROM chat_failures WHERE chat_id = '{chat}'"
+            )),
+            ["local-server retrying The local model server kept failing for 3 minutes."]
+        );
+        local.limits.lock().unwrap().answers = None;
     }
 }
 

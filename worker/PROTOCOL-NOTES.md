@@ -375,6 +375,9 @@ sign-in). `worker/test/live/claude-live.test.ts` repeats the main path.
   `{decision: "block", reason}`: the sub-agent takes another step with the outcome and its report reaches
   the parent. Answering `{}` at that point still loses the result. A command it started in the background
   on purpose is left to Claude Code. A Stop, or stopping the sub-agent, ends the hold at once.
+- **A command that ends while the sub-agent writes its last words** is lost the same way: the sub-agent is
+  told of it only at its next step, and there is none. So its end is answered with the outcome too, unless
+  a step of it (a tool result with its `parent_tool_use_id`) has come since the command ended.
 - **A sub-agent that takes no step for ten minutes is stopped**, held or not, and its command with it (seen
   at 600 s with a 12-minute command). `CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS=10800000` (three hours, pinned
   with the two limits) lifts that: a 13-minute command's outcome reached the parent, for a sub-agent and
@@ -410,6 +413,7 @@ sign-in). `worker/test/live/claude-live.test.ts` repeats the main path.
 |---|---|
 | `get_state` | `data` adds `capabilities {withdraw, deliverNow, stopTool, compact}` (all `true` for Claude Code 2.1.289) and `cliVersion` (the CLI's `get_binary_version` answer; `null` if it does not answer within 3 s). |
 | `abort` | Before the interrupt, any foreground tasks are moved to the background (otherwise the interrupt waits for the shell). The interrupt is sent with `cancel_queued:true`; `data` adds `cancelledSubmissionIds`: our submissions the CLI dropped, which the host sends to it again at once, as the next turn. |
+| `read_usage` | `{id}` → `data`: the plan's windows and reset times, as the usage helper answers them. Asks the running CLI (`get_usage`), so no model is called. Refused on a chat that runs on a local model server. |
 | `withdraw` | `{id, submissionId}` → `data {withdrawn}`; `false` when Claude has already read it (or it is unknown). Uses `cancel_async_message`. |
 | `deliver_now` | `{id, submissionId, reason:"wait_limit"\|"send_now", minRunMs}` → `data {result, moved?, blockers?}`. `stopped`: no turn is running. `nothing_waiting`: that submission is no longer unread. `waiting`: an approval, question or plan is open, or no call that can be moved has run for `minRunMs` yet; `blockers [{toolCallId?, name?, kind, runningMs}]` says what holds the message: `kind` is `helm` (a call to Helm's own server), `mcp` (another MCP server's tool), `shell`, `agent`, `native` (a built-in tool that never becomes a task: Read, Grep, WebFetch and the rest), `model` (no tool is running: the model is still writing or thinking; `runningMs` counts from the last tool's end or the turn's start) or `user` (an open card). `unblocked` with `moved:[toolCallId...]`: those calls were moved to the background: foreground Bash and subagent tasks through the CLI's `background_tasks`, calls to Helm's own server by answering them early (see "Calls moved to the background"). It never ends the turn. With `reason:"send_now"` and nothing to move, a plain interrupt is sent instead and the answer is `delivering`. The host writes the first `waiting` answer per message, one every 30 s after, and the moment Claude reads it to `diagnostics/send-timeline.log`. |
 | `stop_tool` | `{id, toolCallId, sentAtMs}` → `data {stopped}`. A missing or more than 5 s old `sentAtMs` is refused (`success:false`). A call that is not a stoppable foreground Bash task or a running subagent's Agent call answers `stopped:false`. Uses `stop_task`. |

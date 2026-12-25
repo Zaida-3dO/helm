@@ -468,10 +468,18 @@ To eliminate this warning, add \"type\": \"module\" to C:\\Users\\x\\package.jso
         );
         f.stderr = format!("{noise}boom\n");
         assert_eq!(exit_reason(&f), "The worker stopped (signal 9): boom");
+        // Both ways a stray kill shows: the worker itself, and Claude Code inside it.
+        let killed = "a kill or timeout command in a Git Bash shell (exit code 143)";
         f.code = Some(143);
         f.stderr = noise.into();
-        assert!(exit_reason(&f)
-            .contains("a kill or timeout command in a Git Bash shell (exit code 143)"));
+        assert!(exit_reason(&f).contains(killed));
+        f.worker_error = Some("claude exited unexpectedly (code 143)".into());
+        let said = exit_reason(&f);
+        assert!(said.contains(killed), "{said}");
+        assert_eq!(
+            crate::failure::read(&said, false),
+            crate::failure::Fault::WorkerExit
+        );
         // What the worker said itself comes first.
         f.worker_error = Some("claude exited unexpectedly (code 3)".into());
         assert_eq!(exit_reason(&f), "claude exited unexpectedly (code 3)");

@@ -24,6 +24,7 @@ pub fn export(dir: &Path) -> Result<Vec<String>, String> {
         Timing::ident(),
         ScheduleState::ident(),
         Definition::ident(),
+        ModelChoice::ident(),
         Schedule::ident(),
         RunStatus::ident(),
         Run::ident(),

@@ -576,7 +576,7 @@ test('archiving a chat or a project shows an Undo toast whose button undoes it',
   // A chat whose helpers still work is archived later: the toast says when, and there is nothing to undo.
   await act.archive({ chatId: 'busy', title: 'Build' } as SidebarRow);
   assert.equal(toast.current()?.kind, 'info');
-  assert.match(toast.current()!.text, /helpers to finish, then archiving “Build”/);
+  assert.match(toast.current()!.text, /^Archiving once its helpers stop/);
   toast.dismiss(toast.current()!.id);
 });
 

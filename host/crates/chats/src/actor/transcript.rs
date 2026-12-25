@@ -298,6 +298,9 @@ impl Actor {
             self.record(Entry::message(entry));
             return;
         }
+        crate::startsize::first_reply(&self.sh, &self.chat_id, &msg, || {
+            crate::startsize::skills_chars(&self.live.lock().unwrap().skills)
+        });
         let key = self.msg_key(&mid);
         let live = self.stream.remove(&key);
         self.dirty.remove(&key);

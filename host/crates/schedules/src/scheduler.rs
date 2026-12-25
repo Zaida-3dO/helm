@@ -14,16 +14,19 @@
 //! send, delivered once.
 
 use crate::check;
+use crate::script;
 use crate::store;
 use crate::timing::Zone;
-use crate::types::RunStatus;
+use crate::types::{ModelChoice, RunStatus};
 use helm_chats::clock::Clock;
 use helm_chats::delete::{delete_in_tx, DeleteRule};
 use helm_chats::seams::ProjectGates;
-use helm_chats::submit::{host_send, HostSend};
+use helm_chats::starter;
+use helm_chats::submit::{host_send, host_send_repeating, HostSend};
 use helm_chats::types::{ChatEvent, SubmissionOrigin};
 use helm_chats::ChatRuntime;
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use helm_ipc::{ApiError, AppEvent, EventSink};
 use rusqlite::OptionalExtension;
 use std::sync::Arc;
@@ -38,7 +41,14 @@ pub const WAKE_LEAD_MS: i64 = 120_000;
 
 /// What the scheduler sends through. The app's is the chat runtime.
 pub trait Sender: Send + Sync {
-    fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError>;
+    /// Send a due run. `repeats`: the schedule fires again, so the turn is nobody's own work.
+    fn send(
+        &self,
+        chat_id: &str,
+        submission_id: &str,
+        text: &str,
+        repeats: bool,
+    ) -> Result<(), ApiError>;
 
     /// Chain a fresh run chat onto an earlier open one of this schedule's family: the older chat
     /// gets the new one as its roll-over successor and is archived ([`helm_chats::rollover`]).
@@ -60,6 +70,12 @@ pub trait Sender: Send + Sync {
     fn run_check(&self, command: &str, folder: Option<&str>) -> check::Outcome {
         check::run(command, folder, check::TIMEOUT)
     }
+
+    /// Run the program of a schedule that is one, in `folder`, and say what it found; tests say
+    /// what they were told to, as for [`Self::run_check`].
+    fn run_script(&self, command: &str, folder: Option<&str>) -> script::Verdict {
+        script::judge(command, folder, script::TIMEOUT)
+    }
 }
 
 /// The one way a scheduled prompt is sent: a schedule-origin send under the slot's own id.
@@ -80,8 +96,20 @@ pub(crate) fn request<'a>(chat_id: &'a str, submission_id: &'a str, text: &'a st
 }
 
 impl Sender for ChatRuntime {
-    fn send(&self, chat_id: &str, submission_id: &str, text: &str) -> Result<(), ApiError> {
-        host_send(self, request(chat_id, submission_id, text)).map(|_| ())
+    fn send(
+        &self,
+        chat_id: &str,
+        submission_id: &str,
+        text: &str,
+        repeats: bool,
+    ) -> Result<(), ApiError> {
+        let run = request(chat_id, submission_id, text);
+        if repeats {
+            host_send_repeating(self, run)
+        } else {
+            host_send(self, run)
+        }
+        .map(|_| ())
     }
 
     fn chain_onto(&self, old: &str, new: &str) -> Result<(), String> {
@@ -107,6 +135,9 @@ pub struct SchedulesService {
     /// one is loaded or installed (`None` here, or from the call: the new-chat defaults). Blocking:
     /// it may ask the local servers which model they hold, so it is called before the write.
     pub source_pick: Option<SourcePick>,
+    /// Whether a chat on this model could work now; `None` counts every model as able. Blocking,
+    /// as the pick is.
+    pub can_run: Option<CanRun>,
     /// Frees the graphics card for a new-chat run that opens on a local text model: a ComfyUI
     /// Helm started stops once the picture being made is done (one the user started stays).
     /// Quick. `None` in tests that do not need it.
@@ -114,7 +145,10 @@ pub struct SchedulesService {
 }
 
 /// Picks the model and effort for a new chat (see [`SchedulesService::source_pick`]).
-pub type SourcePick = Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>;
+pub type SourcePick = Arc<dyn Fn(Who) -> Option<(String, Option<String>)> + Send + Sync>;
+
+/// Whether a model can run now (see [`SchedulesService::can_run`]).
+pub type CanRun = Arc<dyn Fn(Who, &str) -> bool + Send + Sync>;
 
 /// Frees the graphics card from pictures (see [`SchedulesService::evict_pictures`]).
 pub type EvictPictures = Arc<dyn Fn() + Send + Sync>;
@@ -188,21 +222,42 @@ pub(crate) fn closed_without_board(
     Ok(boards.home_board(tx, Some(project))?.is_none())
 }
 
+/// The model and effort a new-chat run opens on: the first of the schedule's own models that can
+/// run now, or the first of all when none can, whose chat then waits its turn. A schedule that
+/// lists none follows the list for schedules in Settings.
+fn pick_model(svc: &SchedulesService, claim: &store::Claim) -> Option<(String, Option<String>)> {
+    let models = &claim.models;
+    let itself = Who::Itself { week_pct: None };
+    let who = match (claim.once, &claim.created_by) {
+        (false, _) => itself,
+        (true, None) => Who::TheirWork { week_pct: None },
+        (true, Some((_, maker))) => svc
+            .db
+            .snapshot(|tx| starter::owner(tx, maker, helm_core::now_ms()))
+            .unwrap_or(itself),
+    };
+    let Some(first) = models.first() else {
+        return svc.source_pick.as_ref().and_then(|pick| pick(who));
+    };
+    let able = |m: &&ModelChoice| svc.can_run.as_ref().is_none_or(|can| can(who, &m.model));
+    let m = models.iter().find(able).unwrap_or(first);
+    Some((m.model.clone(), m.effort.clone()))
+}
+
 /// Start the chat a new-chat run sends into: an idle chat in the project's folder, on the model
-/// the schedules list picks when there is one (else the model default from Settings, Runtime),
+/// [`pick_model`] gives when there is one (else the model default from Settings, Runtime),
 /// with the effort the pick names when it does (else the effort default from Settings, Runtime),
 /// on the board over that folder (else the default board), announced to the sidebar like any new
 /// chat. `now` is the tick frame the claim stamped the receipt with, so the chat it creates also
 /// reads as created at or after its own run began — a belt behind the receipt's mark
-/// ([`store::finish_in`] sets it), one that pre-mark receipts from older versions still lean on.
-fn start_chat(
-    svc: &SchedulesService,
-    project_id: Option<&str>,
-    now: i64,
-) -> Result<String, String> {
-    let project = project_id.ok_or("The schedule has no project to start a chat in.")?;
+/// ([`store::finish`] sets it), one that pre-mark receipts from older versions still lean on.
+fn start_chat(svc: &SchedulesService, claim: &store::Claim, now: i64) -> Result<String, String> {
+    let project = claim
+        .project_id
+        .as_deref()
+        .ok_or("The schedule has no project to start a chat in.")?;
     // Asked before the write: it may wait a moment on a local server.
-    let picked = svc.source_pick.as_ref().and_then(|pick| pick());
+    let picked = pick_model(svc, claim);
     let id = svc
         .db
         .write(|tx| {
@@ -247,6 +302,13 @@ fn start_chat(
                 Some(&effort),
                 now,
             )?;
+            helm_chats::mute::set_muted(tx, &id, claim.muted, now)?;
+            if claim.once {
+                match &claim.created_by {
+                    Some((_, maker)) => starter::inherit(tx, maker, &id)?,
+                    None => starter::mark_person(tx, &id)?,
+                }
+            }
             let local = model
                 .as_deref()
                 .and_then(helm_chats::local::split)
@@ -334,6 +396,77 @@ fn try_again_later(e: &ApiError) -> bool {
     matches!(e.code.as_str(), "busy" | "capacity")
 }
 
+/// Why a run was not sent.
+pub(crate) struct Refused {
+    /// The refusal is only for now (see [`try_again_later`]).
+    pub for_now: bool,
+    pub why: String,
+}
+
+/// A claimed run's prompt: the frame around `message`.
+pub(crate) fn framed(c: &store::Claim, message: &str) -> String {
+    let by = c
+        .created_by
+        .as_ref()
+        .map(|(t, id)| (t.as_str(), id.as_str()));
+    frame(
+        &c.title,
+        &c.schedule_id,
+        message,
+        by,
+        c.end_words.as_deref(),
+    )
+}
+
+/// Send a claimed run into its chat, or into a chat started for it, whose id is the answer.
+pub(crate) fn deliver(
+    svc: &SchedulesService,
+    sender: &dyn Sender,
+    c: &store::Claim,
+    text: &str,
+    now: i64,
+) -> Result<Option<String>, Refused> {
+    let started = if c.chat_id.is_empty() {
+        Some(start_chat(svc, c, now).map_err(|why| Refused {
+            for_now: false,
+            why,
+        })?)
+    } else {
+        // The chat is one the user picked: the run goes out on whatever model it holds.
+        None
+    };
+    let chat = started.as_deref().unwrap_or(&c.chat_id);
+    match sender.send(chat, &c.submission_id, text, !c.once) {
+        Ok(()) => Ok(started),
+        Err(e) => {
+            if let Some(new) = &started {
+                discard_chat(svc, new);
+            }
+            Err(Refused {
+                for_now: try_again_later(&e),
+                why: e.message,
+            })
+        }
+    }
+}
+
+/// Fold the earlier untouched chats of a schedule into one roll-over stack behind the fresh one
+/// (see [`chain_plan`]). A run that went into an existing chat never chains.
+pub(crate) fn chain(svc: &SchedulesService, sender: &dyn Sender, schedule_id: &str, new: &str) {
+    let holds = |id: &str| sender.holds_live_work(id);
+    for (older, fresh) in chain_plan(svc, schedule_id, new, &holds) {
+        if let Err(e) = sender.chain_onto(&older, &fresh) {
+            log::warn!("schedules: the run chat {new} was not chained onto {older}: {e}");
+        }
+    }
+}
+
+/// Ask the check program of a schedule whose run has ended whether the schedule is done.
+pub(crate) fn check_ending(svc: &SchedulesService, sender: &dyn Sender, id: &str, now: i64) {
+    let job = svc.db.snapshot(|tx| store::check_after_run(tx, id));
+    settle_checks(svc, sender, job.ok().flatten().into_iter().collect(), now);
+}
+
 /// One pass: re-time weekly schedules after a clock change, claim what is due, send it.
 /// Returns how many occurrences were claimed.
 pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
@@ -378,69 +511,38 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
         }
     };
     for c in &claims {
-        let by = c
-            .created_by
-            .as_ref()
-            .map(|(t, id)| (t.as_str(), id.as_str()));
-        let text = frame(
-            &c.title,
-            &c.schedule_id,
-            &c.message,
-            by,
-            c.end_words.as_deref(),
-        );
-        let started = c.chat_id.is_empty();
-        // The error carries whether the refusal is only for now (see [`try_again_later`]).
-        let sent = if started {
-            start_chat(svc, c.project_id.as_deref(), now).map_err(|m| (false, m))
-        } else {
-            // The chat is one the user picked: the run goes out on whatever model it holds.
-            Ok(c.chat_id.clone())
-        }
-        .and_then(|chat| {
-            sender
-                .send(&chat, &c.submission_id, &text)
-                .map(|()| chat.clone())
-                .map_err(|e| {
-                    if started {
-                        discard_chat(svc, &chat);
-                    }
-                    (try_again_later(&e), e.message)
-                })
-        });
+        let text = framed(c, &c.message);
+        let sent = deliver(svc, sender, c, &text, now);
         // Nothing was handed over for a refusal that is only for now: give the slot back so the
         // next tick claims it again, as it does for a chat that is busy before the claim. If the
         // slot cannot be given back, the run is recorded as failed like any other refusal.
-        let sent = match sent {
-            Err((true, message)) => match svc.db.write(|tx| store::release(tx, zone, c)) {
+        if let Err(Refused { for_now: true, why }) = &sent {
+            match svc.db.write(|tx| store::release(tx, zone, c)) {
                 Ok(()) => {
                     log::info!(
-                        "schedules: run of {} waits, the chat cannot take it yet: {message}",
+                        "schedules: run of {} waits, the chat cannot take it yet: {why}",
                         c.schedule_id
                     );
                     claimed = claimed.saturating_sub(1);
                     continue;
                 }
-                Err(e) => {
-                    log::warn!("schedules: could not release a run: {e:?}");
-                    Err((false, message))
-                }
-            },
-            other => other,
-        };
+                Err(e) => log::warn!("schedules: could not release a run: {e:?}"),
+            }
+        }
         let (status, error, chat) = match sent {
-            Ok(chat) => (RunStatus::Started, None, started.then_some(chat)),
-            Err((_, message)) => {
+            Ok(chat) => (RunStatus::Started, None, chat),
+            Err(refused) => {
                 log::info!(
-                    "schedules: run of {} not delivered: {message}",
-                    c.schedule_id
+                    "schedules: run of {} not delivered: {}",
+                    c.schedule_id,
+                    refused.why
                 );
-                (RunStatus::Failed, Some(message), None)
+                (RunStatus::Failed, Some(refused.why), None)
             }
         };
         if let Err(e) = svc
             .db
-            .write(|tx| store::finish_in(tx, c, status, error.as_deref(), chat.as_deref()))
+            .write(|tx| store::finish(tx, c, status, error.as_deref(), chat.as_deref()))
         {
             log::warn!("schedules: could not record a run: {e:?}");
         }
@@ -454,15 +556,8 @@ pub fn tick(svc: &SchedulesService, sender: &dyn Sender, now: i64) -> usize {
                     .flatten(),
             );
         }
-        // A fresh chat of this schedule folds the earlier untouched ones into one roll-over stack
-        // behind it (see [`chain_plan`]). A run that went into an existing chat never chains.
         if let Some(new) = &chat {
-            let holds = |id: &str| sender.holds_live_work(id);
-            for (older, fresh) in chain_plan(svc, &c.schedule_id, new, &holds) {
-                if let Err(e) = sender.chain_onto(&older, &fresh) {
-                    log::warn!("schedules: the run chat {new} was not chained onto {older}: {e}");
-                }
-            }
+            chain(svc, sender, &c.schedule_id, new);
         }
     }
     ended += settle_checks(svc, sender, after_runs, now).0;
@@ -520,7 +615,7 @@ fn settle_checks(
 /// (its chat busy) counts as soon: it is already due.
 pub fn due_soon(svc: &SchedulesService, now: i64) -> bool {
     svc.db
-        .snapshot(store::soonest_next_run)
+        .snapshot(|tx| store::soonest_next_run(tx, now))
         .ok()
         .flatten()
         .is_some_and(|next| next - now <= WAKE_LEAD_MS)
@@ -565,6 +660,7 @@ pub fn start(svc: Arc<SchedulesService>, runtime: ChatRuntime) {
             if let Ok(soon) = tokio::task::spawn_blocking(move || {
                 let now = helm_core::now_ms();
                 tick(&svc, &rt, now);
+                script::tick(&svc, &rt, now);
                 wake_check(&svc, now, wake)
             })
             .await

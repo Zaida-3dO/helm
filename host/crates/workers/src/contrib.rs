@@ -41,6 +41,8 @@ pub struct LaunchExtras {
     pub env: Vec<(String, String)>,
     /// Fragments appended to Claude Code's system prompt, joined by blank lines.
     pub system_prompt: Vec<String>,
+    /// How many characters each named section of those fragments holds.
+    pub section_chars: Vec<(&'static str, usize)>,
     /// This chat runs lean. The last contributor to say so wins.
     pub lean: Option<LeanLaunch>,
 }
@@ -89,6 +91,7 @@ impl LaunchContributors {
             let e = c.contribute(ctx);
             out.path_prepend.extend(e.path_prepend);
             out.env.extend(e.env);
+            out.section_chars.extend(e.section_chars);
             if e.lean.is_some() {
                 out.lean = e.lean;
             }
@@ -169,12 +172,13 @@ mod tests {
                 (WORKER_CHAT_ID.into(), "evil".into()),
             ],
             system_prompt: vec!["one".into()],
-            lean: None,
+            ..Default::default()
         })))
         .add(Arc::new(Fixed(LaunchExtras {
             path_prepend: vec![PathBuf::from("C:/two")],
             env: vec![],
             system_prompt: vec!["  ".into(), "two".into()],
+            section_chars: Vec::new(),
             lean: Some(LeanLaunch {
                 system_prompt: "Lean.".into(),
                 host_tools: vec!["app_telegram_send".into()],

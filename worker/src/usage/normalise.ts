@@ -1,4 +1,5 @@
-// Turns the binary's `get_usage` answer into Helm's reading. Only the fields
+// Turns the binary's `get_usage` answer into Helm's reading, for a chat's worker and for the
+// usage helper. Only the fields
 // named here are read; anything else in the answer is ignored.
 
 export interface PlanWindow {
@@ -82,4 +83,18 @@ export function normaliseControl(raw: unknown): Normalised {
   };
   if (reading.fiveHour || reading.weekly || perModel.length > 0) return { kind: "reading", reading };
   return r.rate_limits_available === true || reading.plan !== null ? { kind: "no_figures" } : { kind: "no_limits" };
+}
+
+/** What a usage read answers the host with. */
+export type UsageAnswer =
+  | { ok: true; reading: ControlReading; version: string | null }
+  | { ok: false; reason: "no_limits" | "no_figures"; message: string; version: string | null };
+
+/** A `get_usage` response body as the answer to the host. */
+export function usageAnswer(raw: unknown, version: string | null): UsageAnswer {
+  const n = normaliseControl(raw);
+  if (n.kind === "reading") return { ok: true, reading: n.reading, version };
+  const message =
+    n.kind === "no_limits" ? "The binary reports no plan limits for this sign-in." : "The binary returned no usage figures this time.";
+  return { ok: false, reason: n.kind, message, version };
 }

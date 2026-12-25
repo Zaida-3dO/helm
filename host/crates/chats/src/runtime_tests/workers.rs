@@ -420,6 +420,29 @@ async fn a_send_during_a_worker_shutdown_starts_a_fresh_worker() {
             .is_none(),
         "the closing worker is not handed the send"
     );
+    // One that closes just as the message reaches it says so: a new worker takes the message, and
+    // the chat shows nothing of it.
+    wl.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+        .await;
+    h.until("idle", |h| h.status(&claude) == "idle").await;
+    let (sid, _) = h.send(&claude, "and again", "default").await;
+    let p = wl.expect("prompt").await;
+    wl.emit(json!({"type": "response", "id": p["id"], "command": "prompt", "success": false, "error": "task is finishing, send again in a moment"}))
+        .await;
+    let mut next = h.worker().await;
+    next.ready().await;
+    let p = next.expect("prompt").await;
+    assert_eq!(p["submissionId"], sid.as_str());
+    ack(&next, &p).await;
+    h.until("accepted by the new worker", |h| {
+        h.state(&sid) == "accepted"
+    })
+    .await;
+    assert!(h.col("SELECT kind FROM chat_failures").is_empty());
+    assert_eq!(
+        h.col("SELECT text FROM messages WHERE role = 'context' AND details LIKE '%interruption%'"),
+        [""; 0]
+    );
 }
 
 /// The saved Claude token reaches a Claude worker or helper only as the handover variable. A

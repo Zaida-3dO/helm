@@ -113,8 +113,7 @@ async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one
     .await;
     assert_eq!(exit_line(&h, &settled)["hostReason"], "stop");
 
-    // A crashed chat the user starts writing in is theirs from the next look on, so clearing the
-    // draft later never brings a resume back.
+    // A crashed chat the user starts writing in is left alone for as long as they do.
     let (drafted, drafted_sid, w5) = running_turn(&mut h).await;
     w5.emit(json!({"type": "submission_delivered", "submissionId": drafted_sid}))
         .await;
@@ -128,13 +127,25 @@ async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one
     })
     .await;
     assert_eq!(exit_line(&h, &drafted)["crash"], true);
-    h.db.write(|tx| {
-        tx.execute(
-            "UPDATE chats SET draft = 'my own next step', draft_revision = ?2 WHERE id = ?1",
-            rusqlite::params![&drafted, helm_core::now_ms() + 1_000],
-        )
-    })
-    .unwrap();
+    let write_in = |h: &H, chat: &str, draft: &str| {
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET draft = ?3, draft_revision = ?2 WHERE id = ?1",
+                rusqlite::params![chat, helm_core::now_ms() + 1_000, draft],
+            )
+        })
+        .unwrap();
+    };
+    write_in(&h, &drafted, "my own next step");
+    // So is one whose message still waits: no later look hands that over behind their back.
+    write_in(&h, &unread, "wait, first");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), h.workers.recv())
+            .await
+            .is_err(),
+        "nothing is sent while they write"
+    );
+    write_in(&h, &unread, "");
 
     let watch = crate::outage::OutageWatch::with_probe(h.rt.clone(), Arc::new(Reached));
     // Looks are timed from the crash itself, so a slow machine cannot make a wait look over.
@@ -151,13 +162,11 @@ async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one
         ))
     };
     watch.look_at(now).await;
-    assert_eq!(failure(&h, &drafted, "state"), "closed");
+    assert_eq!(failure(&h, &drafted, "state"), "retrying");
     assert_eq!(
         failure(&h, &chat, "kind || ' ' || state"),
         "worker-exit retrying"
     );
-    h.db.write(|tx| tx.execute("UPDATE chats SET draft = '' WHERE id = ?1", [&drafted]))
-        .unwrap();
     watch.look_at(now + 20_000).await;
     assert_eq!(prompts(&h, &chat), ["start"], "not before 30 s");
     watch.look_at(now + 31_000).await;
@@ -196,7 +205,66 @@ async fn a_worker_killed_mid_turn_is_carried_on_after_the_wait_but_a_stopped_one
         tokio::time::timeout(Duration::from_millis(300), h.workers.recv())
             .await
             .is_err(),
-        "no worker for the stopped chat"
+        "no worker for the stopped chat, nor for the one being written in"
+    );
+    // They cleared it after all: the chat goes on.
+    write_in(&h, &drafted, "");
+    watch.look_at(now + 31 * 60_000).await;
+    let mut w8 = h.worker().await;
+    w8.ready().await;
+    assert_eq!(
+        w8.expect("prompt").await["text"],
+        crate::recovery::WORKER_EXIT_CONTINUATION_TEXT
+    );
+}
+
+/// A turn the plan's allowance ends waits for the plan's own clock, however long that is, and then
+/// goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn a_chat_the_plan_stopped_goes_on_when_the_plan_opens() {
+    #[derive(Default)]
+    struct Plan {
+        refused: Mutex<Vec<String>>,
+        opens: std::sync::atomic::AtomicI64,
+    }
+    impl crate::seams::LimitClock for Plan {
+        fn refused(&self, _chat: &str, error: &str, _now: i64) {
+            self.refused.lock().unwrap().push(error.to_owned());
+        }
+        fn opens_at(&self, _chat: &str, _now: i64) -> Option<i64> {
+            Some(self.opens.load(std::sync::atomic::Ordering::SeqCst))
+        }
+    }
+    let mut h = harness();
+    let plan = Arc::new(Plan::default());
+    h.rt.set_limit_clock(plan.clone());
+    let (chat, sid, mut w) = running_turn(&mut h).await;
+    w.emit(json!({"type": "submission_delivered", "submissionId": sid}))
+        .await;
+    h.until("delivered", |h| h.state(&sid) == "delivered").await;
+    let now = helm_core::now_ms();
+    let opens = now + 9 * 3_600_000;
+    plan.opens.store(opens, std::sync::atomic::Ordering::SeqCst);
+    let said = "You've hit your session limit · resets 9pm (Etc/UTC)";
+    w.emit(json!({"type": "agent_settled", "outcome": "error", "error": said}))
+        .await;
+    h.until("interrupted", |h| h.status(&chat) == "interrupted")
+        .await;
+    assert_eq!(*plan.refused.lock().unwrap(), [said]);
+    let watch = crate::outage::OutageWatch::with_probe(h.rt.clone(), Arc::new(Reached));
+    for at in [now + 60_000, opens - 1] {
+        watch.look_at(at).await;
+        assert_eq!(h.status(&chat), "interrupted");
+    }
+    let lines = h.col(&format!(
+        "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context'"
+    ));
+    assert_eq!(lines.len(), 1, "said once: {lines:?}");
+    assert!(lines[0].contains("goes on by itself when it opens again, "));
+    watch.look_at(opens).await;
+    assert_eq!(
+        w.expect("prompt").await["text"],
+        crate::recovery::LIMIT_CONTINUATION_TEXT
     );
 }
 
@@ -220,8 +288,39 @@ async fn a_restart_continuation_is_sent_once_with_the_native_session() {
     .unwrap();
     h.db.write(|tx| crate::schema::record_continuation(tx, &chat, 1))
         .unwrap();
+    // Two chats were winding up to be archived when Helm closed, and one of them was written to
+    // since: the other is archived now, instead of being asked to carry on.
+    let (left, kept) = (h.create().await, h.create().await);
+    h.db.write(|tx| {
+        for id in [&left, &kept] {
+            tx.execute(
+                "INSERT INTO chat_activity(chat_id, last_activity_at, leaving_since) VALUES (?1, 5, 5)
+                 ON CONFLICT(chat_id) DO UPDATE SET leaving_since = 5",
+                [id],
+            )?;
+        }
+        crate::schema::record_continuation(tx, &left, 1)?;
+        tx.execute(
+            "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('stay', ?1, 'stay', 'complete', 9)",
+            [&kept],
+        )?;
+        tx.execute(
+            "INSERT INTO submission_meta(submission_id, origin) VALUES ('stay', 'typed')",
+            [],
+        )
+    })
+    .unwrap();
     h.rt.start_continuations();
     h.rt.start_continuations();
+    let archived = |id: &str| h.col(&format!("SELECT archived FROM chats WHERE id = '{id}'"));
+    assert_eq!(
+        (archived(&left), archived(&kept)),
+        (vec!["1".into()], vec!["0".into()])
+    );
+    assert_eq!(
+        h.col("SELECT count(*) FROM chat_activity WHERE leaving_since IS NOT NULL"),
+        ["0"]
+    );
     // The session's last recorded running totals: a resumed Claude Code starts from them.
     h.db.write(|tx| {
         tx.execute(
@@ -288,7 +387,7 @@ async fn a_restart_continuation_is_sent_once_with_the_native_session() {
             "1/2/3/4/0.0"
         ]
     );
-    let origin = h.col("SELECT origin FROM submission_meta");
+    let origin = h.col("SELECT origin FROM submission_meta WHERE submission_id <> 'stay'");
     assert_eq!(
         origin,
         ["app"],

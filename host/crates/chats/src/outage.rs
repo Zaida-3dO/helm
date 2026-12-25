@@ -41,16 +41,16 @@ pub const PLAN_LIMIT_HEAD: &str = "Plan limit reached";
 pub fn plan_limit_error<Tz: TimeZone>(
     tz: &Tz,
     error: &str,
-    cap: Option<helm_core::usage_windows::Capacity>,
+    shut: Option<helm_core::plan_limits::Wait>,
 ) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
 {
-    let cap = cap.filter(|c| c.pct >= 100.0)?;
+    let shut = shut?;
     if !is_sign_in_error(error) {
         return None;
     }
-    let head = match cap.until.and_then(|u| tz.timestamp_millis_opt(u).single()) {
+    let head = match tz.timestamp_millis_opt(shut.until).single() {
         Some(at) => format!("{PLAN_LIMIT_HEAD}, resets at {}", at.format("%H:%M")),
         None => PLAN_LIMIT_HEAD.to_owned(),
     };
@@ -347,25 +347,21 @@ mod tests {
 
     #[test]
     fn a_full_plan_window_turns_a_sign_in_failure_into_the_limit_notice() {
-        use helm_core::usage_windows::Capacity;
+        use helm_core::plan_limits::{Wait, Why, Window};
         let tz = chrono::FixedOffset::east_opt(0).unwrap();
         let at = 1_700_000_000_000i64 + 3 * 3_600_000; // 01:13 UTC
-        let full = |pct: f64, until: Option<i64>| Some(Capacity { pct, until });
+        let full = Some(Wait {
+            why: Why::Full,
+            window: Window::FiveHour,
+            pct: Some(100.0),
+            share: None,
+            until: at,
+        });
         let refresh = "Failed to refresh OAuth token: another Claude Code process is refreshing it";
-        let rows: &[(&str, Option<Capacity>, Option<&str>)] = &[
-            (
-                refresh,
-                full(100.0, Some(at)),
-                Some("Plan limit reached, resets at 01:13"),
-            ),
-            (
-                "Please run /login",
-                full(100.0, None),
-                Some("Plan limit reached"),
-            ),
-            (refresh, full(99.0, Some(at)), None),
+        let rows: &[(&str, Option<Wait>, Option<&str>)] = &[
+            (refresh, full, Some("Plan limit reached, resets at 01:13")),
             (refresh, None, None),
-            ("fetch failed", full(100.0, Some(at)), None),
+            ("fetch failed", full, None),
         ];
         for (error, cap, want) in rows {
             let got = plan_limit_error(&tz, error, *cap);

@@ -1,6 +1,7 @@
 //! The shapes the meter shares with the UI. Generated TypeScript lives in
 //! `ui/src/api/generated/usage/` (see [`crate::bindings`]).
 
+use helm_core::plan_limits::Refusal;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -59,6 +60,10 @@ pub struct StoredUsage {
     pub weekly: Option<UsageWindow>,
     #[serde(default)]
     pub per_model: Vec<ModelUsage>,
+    /// The windows Claude has refused a turn over and that are still shut
+    /// ([`helm_core::plan_limits`] reads them from here).
+    #[serde(default)]
+    pub refusals: Vec<Refusal>,
 }
 
 /// The reading the meter and Settings → Usage show.

@@ -299,6 +299,12 @@ pub trait Spawner: Send + Sync {
     fn restricted(&self, _chat_id: &str) -> Option<Vec<String>> {
         None
     }
+
+    /// What the launch of a new chat measured of its first request, handed out once
+    /// ([`crate::startsize`]).
+    fn launch_parts(&self, _chat_id: &str) -> Option<crate::startsize::Parts> {
+        None
+    }
 }
 
 /// Which chats may call only the host tools their launch listed, recorded as each worker is
@@ -421,8 +427,11 @@ pub struct ProcessSpawner {
     staged: Mutex<Option<PathBuf>>,
     contributors: LaunchContributors,
     chat_token: Option<ChatTokenSource>,
+    /// Where the plan's limits are read, so no helper calls Claude while they are reached.
+    db: Option<Arc<Database>>,
     /// The chats whose last launch kept them to their listed host tools.
     restricted: RestrictedChats,
+    launch_parts: crate::startsize::LaunchParts,
 }
 
 impl ProcessSpawner {
@@ -441,13 +450,21 @@ impl ProcessSpawner {
             staged: Mutex::new(None),
             contributors: LaunchContributors::new(),
             chat_token: None,
+            db: None,
             restricted: RestrictedChats::default(),
+            launch_parts: Default::default(),
         }
     }
 
     /// Where the saved Claude token comes from. Without one, Claude starts as they always have.
     pub fn with_chat_token(mut self, source: ChatTokenSource) -> Self {
         self.chat_token = Some(source);
+        self
+    }
+
+    /// The database the plan's limits are read from. Without one, helpers always run.
+    pub fn with_db(mut self, db: Arc<Database>) -> Self {
+        self.db = Some(db);
         self
     }
 
@@ -547,6 +564,21 @@ impl Spawner for ProcessSpawner {
             }
             None => (None, None),
         };
+        // A new chat of the usual kind: how much each part of its start weighs.
+        if req.resume_session_id.is_none() && extras.lean.is_none() {
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .filter(|_| claude.setting_sources.is_none())
+                .map(PathBuf::from);
+            let parts = crate::startsize::Parts::measure(
+                &req.cwd,
+                req.local.is_some(),
+                &extras,
+                claude.append_system_prompt.as_deref(),
+                host_tools.as_ref(),
+                home.as_deref(),
+            );
+            self.launch_parts.note(&req.chat_id, parts);
+        }
         // Lean tools for a local chat: Claude Code's own MCP servers stay off (Helm's own tools
         // are not among them).
         if req
@@ -729,6 +761,10 @@ impl Spawner for ProcessSpawner {
     fn restricted(&self, chat_id: &str) -> Option<Vec<String>> {
         self.restricted.get(chat_id)
     }
+
+    fn launch_parts(&self, chat_id: &str) -> Option<crate::startsize::Parts> {
+        self.launch_parts.take(chat_id)
+    }
 }
 
 impl ProcessSpawner {
@@ -746,6 +782,14 @@ impl ProcessSpawner {
         timeout: Duration,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
+        let local = job.get("localKey").is_some();
+        let shut = || {
+            let db = self.db.as_ref()?;
+            helm_core::plan_limits::claude_shut(db, helm_core::now_ms())
+        };
+        if !local && shut().is_some() {
+            return Err("Claude's limit is reached".into());
+        }
         // The job's time limit includes any wait for a Claude Code update to end, and the pass is
         // held until the job is over: it starts Claude Code at a moment only the helper knows.
         let deadline = std::time::Instant::now() + timeout;
@@ -773,7 +817,6 @@ impl ProcessSpawner {
         if let Some(m) = job.get("model").and_then(Value::as_str) {
             job["model"] = Value::String(crate::catalogue::current_id(&self.profile_dir, m));
         }
-        let local = job.get("localKey").is_some();
         // A background job routed at a local model server carries that server's key. It travels
         // like a worker launch does: as one environment variable the helper reads once, never in
         // the job JSON on stdin.
@@ -845,6 +888,8 @@ pub(crate) struct Live {
     /// Why this chat's turn start waits (`crate::queue` reason code), while it does. The mirror
     /// of the chat record's `queueReason`.
     pub hold_reason: Option<&'static str>,
+    /// What the plan's rules said, while Claude's allowance is what this start waits for.
+    pub hold_wait: Option<helm_core::plan_limits::Wait>,
     /// The queue pushed this chat's held start to the front of its line.
     pub hold_top: bool,
 }
@@ -1029,25 +1074,8 @@ impl ChatRuntime {
             loop {
                 tokio::time::sleep(every).await;
                 let Some(sh) = weak.upgrade() else { break };
-                let minutes = sh
-                    .db
-                    .snapshot(|tx| Ok::<_, rusqlite::Error>(stall_minutes(tx)))
-                    .unwrap_or(DEFAULT_STALL_MINUTES);
-                let after = sh.cfg.limits.stall_unit * minutes;
-                // A local server answers one request at a time, so a local chat's gaps between
-                // outputs are longer by nature: it gets twice the quiet before a silent.
-                let local_after = after * 2;
-                let busy: Vec<ActorHandle> = sh
-                    .actors
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .filter(|h| h.live.lock().unwrap().thread.status.is_busy())
-                    .cloned()
-                    .collect();
-                for h in busy {
-                    let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
-                }
+                let rt = ChatRuntime { sh: sh.clone() };
+                rt.look_again();
                 let local: Vec<ActorHandle> = sh
                     .actors
                     .lock()
@@ -1063,7 +1091,6 @@ impl ChatRuntime {
                 // has sat there for two ticks was never handed over, so it is handed over now.
                 // Never while a GPU hold is on or a picture is being made: those keep messages
                 // back on purpose, and their end hands them over.
-                let rt = ChatRuntime { sh: sh.clone() };
                 let picture = rt.local_models().is_some_and(|l| l.picture_in_progress());
                 if !crate::submit::gpu_hold_on(&rt) && !picture {
                     let old = helm_core::now_ms()
@@ -1153,6 +1180,78 @@ impl ChatRuntime {
             }
         }
         per.into_values().collect()
+    }
+
+    /// What the rules on Claude's plan limits answered each chat that waits for its allowance.
+    pub(crate) fn hold_waits(&self) -> HashMap<String, helm_core::plan_limits::Wait> {
+        self.sh
+            .actors
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, h)| Some((id.clone(), h.live.lock().unwrap().hold_wait?)))
+            .collect()
+    }
+
+    /// Have every busy chat look at itself now: a start that waits goes through the queue's gate
+    /// again, and one that has gone quiet is noticed. The tick does this by itself; whoever
+    /// changes what a start waits for calls it to save that wait.
+    pub fn look_again(&self) {
+        let sh = &self.sh;
+        let minutes = sh
+            .db
+            .snapshot(|tx| Ok::<_, rusqlite::Error>(stall_minutes(tx)))
+            .unwrap_or(DEFAULT_STALL_MINUTES);
+        let after = sh.cfg.limits.stall_unit * minutes;
+        // A local server answers one request at a time, so a local chat's gaps between outputs
+        // are longer by nature: it gets twice the quiet before a silent.
+        let local_after = after * 2;
+        let busy: Vec<ActorHandle> = sh
+            .actors
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|h| h.live.lock().unwrap().thread.status.is_busy())
+            .cloned()
+            .collect();
+        for h in busy {
+            let _ = enqueue(&h.tx, Cmd::StallCheck { after, local_after });
+        }
+    }
+
+    /// What the plan has left, from a Claude process that is already running, or `None` when no
+    /// chat has one that can say within `at_most`. No model is called and no chat notices. Not
+    /// for an async thread: it waits.
+    pub fn plan_usage_now(&self, at_most: Duration) -> Option<Value> {
+        /// Chats asked before giving up: the first is nearly always enough.
+        const ASK: usize = 3;
+        let mut live: Vec<ActorHandle> = self.sh.actors.lock().unwrap().values().cloned().collect();
+        // A busy chat has a process; an idle one may.
+        live.sort_by_key(|h| !h.live.lock().unwrap().thread.status.is_busy());
+        let each = at_most / ASK as u32;
+        let mut asked = 0;
+        for h in live {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            if enqueue(&h.tx, Cmd::PlanUsage { reply }).is_err() {
+                continue;
+            }
+            let got = self
+                .sh
+                .handle
+                .block_on(async { tokio::time::timeout(each, answer).await });
+            match got {
+                Ok(Ok(v)) if v.get("ok") == Some(&Value::Bool(true)) => return Some(v),
+                // Said at once that it has no process: not worth counting.
+                Ok(Err(_)) => {}
+                _ => {
+                    asked += 1;
+                    if asked == ASK {
+                        break;
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// The chats working right now, by their own turn or a helper's: each with the server its turn runs on (nothing
@@ -1834,7 +1933,7 @@ impl ChatRuntime {
                      FROM submissions s
                      JOIN chats c ON c.id = s.chat_id
                      WHERE s.state IN ('saved', 'queued') AND c.archived = 0
-                     ORDER BY s.chat_id, s.created_at, s.id",
+                     ORDER BY s.chat_id, s.created_at, s.rowid",
                 )?;
                 let rows = st.query_map([], |r| {
                     Ok((

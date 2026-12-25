@@ -423,7 +423,8 @@ fn run_app(
                     worker_source,
                 )
                 .with_contributors(registrations::launch_contributors(&db))
-                .with_chat_token(chat_token),
+                .with_chat_token(chat_token)
+                .with_db(db.clone()),
             );
             let tauri::async_runtime::RuntimeHandle::Tokio(tokio_handle) =
                 tauri::async_runtime::handle();
@@ -681,7 +682,6 @@ mod tests {
         // The extensions that need a live service to build: their keys by name.
         ext_keys.extend([
             helm_mcp::unencrypted::KEY,
-            helm_governor::ext::KEY,
             helm_relay::hub_view::KEY,
             helm_devices::devices_view_key::KEY,
             helm_gatekeeper::wmode_ext::KEY,
@@ -690,6 +690,7 @@ mod tests {
             helm_projects::fields::KEY,
             helm_projects::repo_undo::KEY,
             helm_profiles::chat_fields::KEY,
+            helm_chats::starter::KEY,
             helm_actions::settings_extension().keys()[0],
             helm_devices::settings_key::settings_extension().keys()[0],
             helm_panel::settings_key::CONTEXT_KEY,

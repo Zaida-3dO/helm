@@ -15,7 +15,8 @@ import type { RemoteChatOps } from '../api/devices.ts';
 import { Glyph } from '../transcript/icons.tsx';
 import { MessageImages } from '../transcript/MessageImages.tsx';
 import { MessageRefs } from '../transcript/MessageRefs.tsx';
-import { inFlightView, type InFlightView, type Reader } from './inFlight.ts';
+import { moreWeekLabel } from '../queue/model.ts';
+import { inFlightView, type ClaudeHold, type InFlightView, type Reader } from './inFlight.ts';
 import { composerApi } from './slots.ts';
 import { useNowTick } from './useNowTick.ts';
 
@@ -31,8 +32,8 @@ export interface QueueListProps {
   devOps?: RemoteChatOps;
   /** Why an unread message waits (`waitReason`, or a queue hold's `holdLine`). */
   reason?: string;
-  /** The chat's start is held by Claude's plan windows: the waiting rows offer Start anyway. */
-  claudeHold?: boolean;
+  /** Which rule on Claude's limits holds the chat's start (`claudeHold`). */
+  claudeHold?: ClaudeHold | null;
   /** The rows the transcript holds: a message with its own row there is not listed again. */
   rows?: readonly MessageRow[];
   /** The chat's model, so the waiting sentence names it instead of Claude on a local chat. */
@@ -95,6 +96,11 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
             Start anyway
           </button>
         )}
+        {!readOnly && !devOps && actions.includes('moreWeek') && (
+          <button type="button" className="pill-btn" data-testid="queue-more-week" title="Until the week resets" onMouseDown={(e) => e.preventDefault()} onClick={() => void ops.moreWeek(chatId, item.nextShare!).catch(() => undefined)}>
+            {moreWeekLabel(item.nextShare!)}
+          </button>
+        )}
         {/* A saved message nothing is handing over, on a chat that is doing nothing: the host
             hands the chat's saved messages over again (it does the same by itself after a
             while). Like Start anyway it runs on the chat's own PC. */}
@@ -120,7 +126,7 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
 
 /** The in-flight messages of a chat, ready to show; empty when none is. `now` is the clock the
  * list is read against: with it, a saved message on a chat that is doing nothing offers Send again. */
-export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number, reader?: Reader, held?: boolean): InFlightView[] {
+export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: ClaudeHold | null, now?: number, reader?: Reader, held?: boolean): InFlightView[] {
   const quiet = thread && now != null && !['starting', 'running', 'stopping'].includes(thread.status) ? { now } : undefined;
   return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows, reader, held });
 }

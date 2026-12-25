@@ -2762,6 +2762,7 @@ mod tests {
                 ("note", "saved", "app", None),
                 ("wait", "saved", "app", Some("wait-finished")),
                 ("due", "saved", "schedule", None),
+                ("handed", "saved", "other_chat", None),
             ]
             .into_iter()
             .enumerate()
@@ -2775,7 +2776,11 @@ mod tests {
                     rusqlite::params![id, origin, kind],
                 )?;
             }
-            Ok::<_, rusqlite::Error>(())
+            // Handed over once, and back unread when that turn's worker went away.
+            tx.execute(
+                "UPDATE submission_meta SET run_id = 'gone' WHERE submission_id = 'handed'",
+                [],
+            )
         })
         .unwrap();
         let (archived, unread) = db
@@ -2783,7 +2788,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(archived);
-        assert_eq!(unread, ["report", "wait", "due"]);
+        assert_eq!(unread, ["report", "wait", "due", "handed"]);
         let of = |id: &str| -> Vec<String> {
             db.snapshot(|tx| {
                 tx.prepare("SELECT id || ' ' || state FROM submissions WHERE chat_id = ?1 ORDER BY created_at")?
@@ -2792,7 +2797,10 @@ mod tests {
             })
             .unwrap()
         };
-        assert_eq!(of(&new), ["report saved", "wait saved", "due saved"]);
+        assert_eq!(
+            of(&new),
+            ["report saved", "wait saved", "due saved", "handed saved"]
+        );
         assert_eq!(
             of(&old),
             ["read accepted", "typed uncertain", "note uncertain"]

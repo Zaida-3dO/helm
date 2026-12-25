@@ -16,9 +16,10 @@ use crate::wire::{
     DevicePerson, EditOpenArgs, FastModeArgs, ForkArgs, Hello, MoveProfileArgs, MuteArgs,
     OrganizeArgs, PageIdArgs, PageOrigin, PagesReadArgs, PanelStageArgs, PersonInfo,
     PictureCountSetArgs, PictureRefArgs, ProfileInfo, ProjectCreateArgs, ProjectInfo,
-    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs, SetModelArgs,
-    SetPermissionArgs, ShareArgs, SideResolveArgs, SidebarStateArgs, SnoozeArgs, SubmissionArgs,
-    ToolStopArgs, VerbositySetArgs, WireError, MAX_BLOB_BYTES,
+    ProjectSetArgs, QuickOpenArgs, RemoteChat, RenameArgs, ResendArgs, RollOverArgs,
+    RolloverSizeArgs, SetModelArgs, SetPermissionArgs, ShareArgs, SideResolveArgs,
+    SidebarStateArgs, SnoozeArgs, SubmissionArgs, ToolStopArgs, VerbositySetArgs, WireError,
+    MAX_BLOB_BYTES,
 };
 use base64::Engine as _;
 use helm_chats::submit::{self, HostFile, HostImage, HostSend};
@@ -1477,6 +1478,18 @@ impl ChatPort for HostPort {
         })
     }
 
+    fn set_rollover(&self, a: RolloverSizeArgs) -> BoxFut<'_, PortResult<()>> {
+        Box::pin(async move {
+            self.here(&a.chat_id)?;
+            self.op(
+                "chat_set_rollover",
+                json!({ "chatId": a.chat_id, "tokens": a.tokens }),
+            )
+            .await?;
+            Ok(())
+        })
+    }
+
     fn set_sidebar_state(&self, a: SidebarStateArgs) -> BoxFut<'_, PortResult<()>> {
         Box::pin(async move {
             self.here(&a.chat_id)?;
@@ -1582,6 +1595,13 @@ impl ChatPort for HostPort {
         Box::pin(async move {
             self.here(&chat_id)?;
             self.op("usage_cost", json!({ "chatId": chat_id })).await
+        })
+    }
+
+    fn context(&self, chat_id: String) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            self.here(&chat_id)?;
+            self.op("chat_context", json!({ "chatId": chat_id })).await
         })
     }
 
