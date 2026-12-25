@@ -169,6 +169,34 @@
   gap: 4px 12px;
 }
 
+.sched-models {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sched-model {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.sched-model-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
 /* A picker in the form reads as a field like the inputs around it: full width, its value on the
    left and the chevron on the right (on its own it is a quiet chip, centred in a stretched row). */
 .sched-field > .ui-picker-trigger {

@@ -66,6 +66,20 @@ pub enum ScheduleKind {
     Prompt,
     /// Shows the message to the user as a note; no prompt is sent and no chat is touched.
     Reminder,
+    /// Runs a program, with no model involved. Its exit code says whether there is anything to
+    /// send the message for (see [`crate::script`]).
+    Script,
+}
+
+/// One model of a schedule's list: a Claude model id or `local/<server>/<model>`, and the effort
+/// it runs at when the list gives one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelChoice {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<String>,
 }
 
 /// Where a prompt goes.
@@ -84,6 +98,8 @@ pub enum Destination {
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
     pub title: String,
+    /// What to send or show. Only a [`ScheduleKind::Script`] schedule may leave it empty: its
+    /// program is then all it does.
     pub message: String,
     pub timing: Timing,
     #[serde(default)]
@@ -103,6 +119,17 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub created_by_chat: Option<String>,
+    /// The models a new-chat destination opens its chats on, first choice first: a run takes the
+    /// first one that can run then. Empty: the models listed for schedules in Settings, then the
+    /// new-chat default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ModelChoice>>", optional)]
+    pub models: Vec<ModelChoice>,
+    /// The program of a [`ScheduleKind::Script`] schedule. Without one it waits: a program a chat
+    /// asked for is here only once the user approved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub script: Option<String>,
     /// The ready-made template this was enabled from, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -166,9 +193,14 @@ pub struct Reopened {
 pub enum RunStatus {
     /// Claimed; the send is being made.
     Dispatching,
+    /// The schedule's program is running; what it says decides whether anything is sent.
+    Checking,
+    /// The program ran and there was nothing to send.
+    NothingToDo,
     /// Handed to the chat.
     Started,
-    /// The send was refused or could not be made. Never retried.
+    /// The send was refused or could not be made, or the program of a schedule with no message
+    /// did not work. Never retried.
     Failed,
     /// The chat was gone or archived; the schedule paused itself.
     Blocked,
@@ -180,6 +212,8 @@ impl RunStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dispatching => "dispatching",
+            Self::Checking => "checking",
+            Self::NothingToDo => "nothingToDo",
             Self::Started => "started",
             Self::Failed => "failed",
             Self::Blocked => "blocked",
@@ -188,6 +222,8 @@ impl RunStatus {
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "checking" => Self::Checking,
+            "nothingToDo" => Self::NothingToDo,
             "started" => Self::Started,
             "failed" => Self::Failed,
             "blocked" => Self::Blocked,
@@ -209,6 +245,7 @@ pub struct Run {
     pub started_at: i64,
     pub status: RunStatus,
     pub chat_id: String,
+    /// What went wrong. A run that was sent has one when its program did not work.
     pub error: Option<String>,
 }
 

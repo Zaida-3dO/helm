@@ -2,6 +2,7 @@
 // regenerate with `HELM_UPDATE_BINDINGS=1 cargo test -p helm-schedules bindings_are_current`.
 export type { Definition } from './Definition.ts';
 export type { Destination } from './Destination.ts';
+export type { ModelChoice } from './ModelChoice.ts';
 export type { Reminder } from './Reminder.ts';
 export type { ReminderList } from './ReminderList.ts';
 export type { Reopened } from './Reopened.ts';

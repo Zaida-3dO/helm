@@ -12,6 +12,8 @@
 //!
 //! `schedule_create` and `schedule_update` also take the ways a schedule ends by itself: `endAt`,
 //! `maxRuns`, `endScript` (a check program) and `endWords` (a condition in words); on update, null clears one.
+//! Both also take `models` (`[{model, effort?}]`, the models a new-chat schedule opens on; an empty
+//! list on update clears it) and `script` (the program of a `script` schedule; null clears it).
 //!
 //! | `reminder_list` | blocking | `{}` to [`ReminderList`] (reminders that came due and are not dismissed) |
 //! | `reminder_dismiss` | maintenance | `{reminderId?}` (all of them when absent) to `{dismissed}` |
@@ -57,6 +59,10 @@ struct CreateArgs {
     #[serde(default)]
     created_by_chat: Option<String>,
     #[serde(default)]
+    models: Vec<ModelChoice>,
+    #[serde(default)]
+    script: Option<String>,
+    #[serde(default)]
     template: Option<String>,
     #[serde(default)]
     end_at: Option<i64>,
@@ -100,6 +106,10 @@ struct UpdateArgs {
     created_by_chat: Option<String>,
     #[serde(default)]
     paused: Option<bool>,
+    #[serde(default)]
+    models: Option<Vec<ModelChoice>>,
+    #[serde(default, deserialize_with = "set_or_clear")]
+    script: Option<Option<String>>,
     #[serde(default, deserialize_with = "set_or_clear")]
     end_at: Option<Option<i64>>,
     #[serde(default, deserialize_with = "set_or_clear")]
@@ -216,6 +226,8 @@ fn create(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                     chat_id: a.chat_id,
                     project_id: a.project_id,
                     created_by_chat: a.created_by_chat,
+                    models: a.models,
+                    script: a.script,
                     template: a.template,
                     end_at: a.end_at,
                     max_runs: a.max_runs,
@@ -251,6 +263,8 @@ fn update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 project_id: a.project_id,
                 created_by_chat: a.created_by_chat,
                 paused: a.paused,
+                models: a.models,
+                script: a.script,
                 end_at: a.end_at,
                 max_runs: a.max_runs,
                 end_script: a.end_script,
