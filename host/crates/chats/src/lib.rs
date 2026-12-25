@@ -71,6 +71,7 @@ pub mod clock;
 pub mod delete;
 pub mod edit;
 pub mod exits;
+pub mod failure;
 pub mod finished;
 pub mod flags;
 pub mod fork;

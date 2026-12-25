@@ -912,6 +912,10 @@ pub(crate) struct Shared {
     /// The stop judge ([`crate::seams::StopJudge`]), installed once. Without it every clean turn
     /// end finishes at once.
     pub stop_judge: std::sync::OnceLock<Arc<dyn crate::seams::StopJudge>>,
+    /// When a chat the plan's allowance stopped may go on ([`ChatRuntime::set_limit_clock`]).
+    pub limit_clock: std::sync::OnceLock<Arc<dyn crate::seams::LimitClock>>,
+    /// The model a failing chat carries on with ([`ChatRuntime::set_next_model`]).
+    pub next_model: std::sync::OnceLock<Arc<dyn crate::seams::NextModel>>,
     /// The local model servers ([`crate::local::LocalModels`]), installed once.
     pub local: std::sync::OnceLock<crate::local::SharedLocal>,
     /// Per local server: what it last said about requests waiting on it ([`QueueSeen`]).
@@ -977,6 +981,8 @@ impl ChatRuntime {
                 startup: std::sync::OnceLock::new(),
                 gate: std::sync::OnceLock::new(),
                 stop_judge: std::sync::OnceLock::new(),
+                limit_clock: std::sync::OnceLock::new(),
+                next_model: std::sync::OnceLock::new(),
                 local: std::sync::OnceLock::new(),
                 local_queue: Mutex::new(HashMap::new()),
                 exits: crate::exits::ExitLog::new(&cfg_profile),
@@ -1470,6 +1476,24 @@ impl ChatRuntime {
         }
         // The actor answers from its own loop, which never waits on the caller.
         reply_rx.recv().unwrap_or(false)
+    }
+
+    /// Install the clock that says when a chat stopped by the plan's allowance may go on. Once;
+    /// a second call is ignored.
+    pub fn set_limit_clock(&self, clock: Arc<dyn crate::seams::LimitClock>) {
+        let _ = self.sh.limit_clock.set(clock);
+    }
+
+    /// Install what names the next model for a chat whose own keeps failing. Once; a second call
+    /// is ignored.
+    pub fn set_next_model(&self, next: Arc<dyn crate::seams::NextModel>) {
+        let _ = self.sh.next_model.set(next);
+    }
+
+    /// Have the retry watch look at the stopped chats now rather than at its next turn: something
+    /// it waited for has changed (a plan window opened).
+    pub fn look_at_failures_now(&self) {
+        self.sh.outage_poke.notify_one();
     }
 
     /// Install the stop judge (once). Without it no turn end is ever held.
