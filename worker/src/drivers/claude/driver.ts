@@ -233,6 +233,8 @@ export class ClaudeDriver implements Driver {
   private quietSince = 0;
   /** A send-now interrupt is in flight: the turn ends superseded, not stopped by the user. */
   private superseding = false;
+  /** The chat archived itself, and the interrupt that ends its turn is on its way: that turn is finished, not cut short. */
+  private selfEnding = false;
   private compacting: { boundary: boolean } | undefined;
   /** The CLI began a compaction of its own (not our /compact) and has not reported the boundary yet. */
   private autoCompacting = false;
@@ -279,7 +281,9 @@ export class ClaudeDriver implements Driver {
         failed: (id) => this.failedTools.has(id),
       },
       () => {
-        if (this.turnOpen) this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`self-archive interrupt failed: ${e.message}`));
+        if (!this.turnOpen) return;
+        this.selfEnding = true;
+        this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`self-archive interrupt failed: ${e.message}`));
       },
     );
     const skip = c.skipPermissions === true;
@@ -985,8 +989,10 @@ export class ClaudeDriver implements Driver {
   private onResult(rec: Json): void {
     const wasStopping = this.stopping;
     const superseded = this.superseding && !wasStopping;
+    const selfEnded = this.selfEnding && !wasStopping && !superseded;
     this.superseding = false;
-    const outcome = this.translator.onResult(rec, wasStopping || superseded);
+    this.selfEnding = false;
+    const outcome = this.translator.onResult(rec, wasStopping || superseded ? "stopped" : selfEnded ? "finished" : undefined);
     clearTimeout(this.stopTimer);
     this.stopping = false;
     this.interactions.dismissAll();

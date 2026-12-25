@@ -4,16 +4,18 @@
 //! else that step had running beside the archive call (a hand-off message sent in the same step,
 //! for one). So `app_set_chat_archived` on the caller's own chat applies nothing: it leaves a note
 //! ([`request`]) and the worker ends the turn once the step's other calls have returned. When the
-//! turn is over, [`on_turn_end`] reads the transcript for every other call of the turn (the
-//! archive call's own step first, then the earlier steps since the turn's opening message):
+//! turn is over, [`on_turn_end`] reads the transcript for the turn's other calls:
 //!
-//! - all of them finished without an error: the chat is archived;
-//! - one failed, or had not finished when the turn ended: the chat stays open and a notice row
-//!   names the call and says why, so the chat can put it right and archive itself again. A failed
-//!   call that a later call of the same tool in the turn retried with success counts as put right:
-//!   a hand-off that failed once and then went through does not keep the chat open. For Helm's own
-//!   action tools (a chat action, a message, a board item) the retry must also aim at the same
-//!   target: a message that failed to one chat is not put right by one that reached another.
+//! - a call of the archive call's own step that failed, or any call that had not finished when the
+//!   turn ended, keeps the chat open;
+//! - so does a hand-off that never went through: a message, a change to a chat or a task-board
+//!   write earlier in the turn that failed, with no later success aimed at the same target (a
+//!   message that failed to one chat is not put right by one that reached another);
+//! - any other failed call does not: the chat saw the error and went on, and a read that failed or
+//!   a call a hook refused is no reason to keep a finished chat.
+//!
+//! A chat that stays open gets a notice row naming the call and why, so it can put it right and
+//! archive itself again.
 //!
 //! Archiving another chat does not come through here.
 
@@ -74,14 +76,26 @@ pub(crate) fn forget(chat_id: &str) {
     PENDING.lock().unwrap().remove(chat_id);
 }
 
-/// The chat's turn has just ended and it is quiet: carry out a request it left, if the step it
-/// came from went well.
-pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
-    let Some(call) = PENDING.lock().unwrap().remove(chat_id) else {
-        return;
-    };
+/// Whether the chat has asked to be archived when its turn ends.
+pub(crate) fn asked(chat_id: &str) -> bool {
+    PENDING.lock().unwrap().contains_key(chat_id)
+}
+
+/// What became of a request to be archived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leaving {
+    /// The chat is being archived.
+    Archived,
+    /// Something in the turn did not go well: the chat stays open, with a notice.
+    StaysOpen,
+}
+
+/// The chat's turn has just ended and it is quiet: carry out a request it left, if the turn went
+/// well. `None` when it left none (or is archived already).
+pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) -> Option<Leaving> {
+    let call = PENDING.lock().unwrap().remove(chat_id)?;
     let Some(seam) = sh.host.get().cloned() else {
-        return;
+        return Some(Leaving::StaysOpen);
     };
     let rt = ChatRuntime { sh: sh.clone() };
     let archived: Option<bool> = sh
@@ -95,7 +109,7 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
         .ok()
         .flatten();
     if archived != Some(false) {
-        return;
+        return None;
     }
     match sh.db.snapshot(|tx| problem(tx, chat_id, call.as_deref())) {
         Ok(None) => {
@@ -105,6 +119,7 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
                     log::warn!("self-archive of {id}: {}", e.message);
                 }
             });
+            return Some(Leaving::Archived);
         }
         Ok(Some(p)) => rt.add_context_row(chat_id, ContextKind::Notice, &p.notice()),
         Err(e) => {
@@ -116,11 +131,12 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
             );
         }
     }
+    Some(Leaving::StaysOpen)
 }
 
-/// The first other call of the turn that did not finish well, if any: the step `call` was made in
-/// is read first (a step is one assistant message, which names every call it made), then every
-/// earlier call of the turn.
+/// The first other call of the turn that keeps the chat open, if any: the step `call` was made in
+/// is read first (a step is one assistant message, which names every call it made), then the
+/// turn's earlier calls.
 fn problem(
     tx: &Connection,
     chat_id: &str,
@@ -185,8 +201,9 @@ fn step_of(
 }
 
 /// A call of the turn (since the message that opened it; a steer read mid-turn does not open one)
-/// that never came back (still running, or cut off when the turn ended) or came back with an
-/// error that no later call of the same tool in the turn put right.
+/// that never came back (still running, or cut off when the turn ended), or a hand-off that failed
+/// and that no later call put right. The archive call counts as a later call: it is what puts an
+/// archive call that was refused before it right.
 fn problem_in_turn(
     tx: &Connection,
     chat_id: &str,
@@ -227,13 +244,14 @@ fn problem_in_turn(
         let what = match status.as_str() {
             "streaming" | "interrupted" => What::Unfinished,
             "error" => {
-                let retried = rows[i + 1..].iter().any(|later| {
-                    Some(later.id.as_str()) != call
-                        && later.name == *name
-                        && later.status == "complete"
-                        && put_right_by(row, later)
+                let Some(aim) = hand_off(row) else {
+                    continue;
+                };
+                let put_right = rows[i + 1..].iter().any(|later| {
+                    (later.status == "complete" || Some(later.id.as_str()) == call)
+                        && hand_off(later).is_some_and(|l| aim.put_right_by(&l))
                 });
-                if retried {
+                if put_right {
                     continue;
                 }
                 What::Failed(short_error(text))
@@ -258,73 +276,95 @@ struct Row {
     args: String,
 }
 
-/// Where a call of Helm's own action tools was aimed.
+/// A call that hands something on: what it does and what it was aimed at.
 #[derive(Debug, PartialEq, Eq)]
-enum Target {
-    /// Any other tool: the name is all that is compared.
-    Any,
-    /// An action tool aimed at this chat, message recipient or board item.
-    At(String),
-    /// An action tool whose target cannot be read (unparsable arguments, or a cut that lost the
-    /// fields that name it): the tool's name is all that is compared, as for any other tool.
-    Unread,
+struct HandOff {
+    /// `message`, `chat <action>` or `board <tool>`.
+    what: String,
+    /// The chat, recipient or board item; `None` when the stored arguments no longer say.
+    target: Option<String>,
 }
 
-/// Whether the later successful call `later` puts right the failed call `earlier` (same tool
-/// already known): for action tools, only when both aimed at the same target, as far as the
-/// stored arguments still say.
-fn put_right_by(earlier: &Row, later: &Row) -> bool {
-    match (target(earlier), target(later)) {
-        (Target::At(a), Target::At(b)) => a == b,
-        _ => true,
+impl HandOff {
+    /// Whether `later` did what this one failed to: the same thing, to the same target as far as
+    /// both still name theirs. An id may be given in full or by its start.
+    fn put_right_by(&self, later: &HandOff) -> bool {
+        self.what == later.what
+            && match (&self.target, &later.target) {
+                (Some(a), Some(b)) => {
+                    a == b || (a.len().min(b.len()) >= 8 && (a.starts_with(b) || b.starts_with(a)))
+                }
+                _ => true,
+            }
     }
 }
 
-/// The target of a call, for the tools that act on something named in their arguments.
-fn target(row: &Row) -> Target {
+/// The hand-off a call makes, or `None` for any other call. A tool counts the same whether it was
+/// called by its own name, through the merged chat tool or through the generic MCP tool.
+fn hand_off(row: &Row) -> Option<HandOff> {
+    let args = args_of(row);
     let tool = short_name(&row.name);
-    let board = row.name.starts_with("mcp__") && row.name.contains("standup");
-    if !board && !["app_chat", "app_send_message", "app_mcp_call"].contains(&tool.as_str()) {
-        return Target::Any;
+    if tool != "app_mcp_call" {
+        return hand_off_by(&row.name, &tool, &args);
     }
-    // Arguments cut at the stored limit are no longer whole JSON. Their keys are written in
-    // sorted order, so the short fields that name a chat or an action (`action`, `chatId`, `id`)
-    // come before a long message body and are usually still whole in the part that was kept.
-    // A call through the generic MCP tool keeps its server and tool after the arguments it
-    // passes on, so a cut one cannot be read.
-    let cut = row.args.len() >= 4096;
-    let args = if cut {
-        if tool == "app_mcp_call" {
-            return Target::Unread;
-        }
-        Value::Object(whole_fields(&row.args))
-    } else {
-        match serde_json::from_str::<Value>(&row.args) {
-            Ok(args) => args,
-            Err(_) => return Target::Unread,
-        }
+    // The real tool's name is stored after its arguments, so a call cut at the stored limit has
+    // lost it: such a call is not judged.
+    let name = args["name"].as_str()?;
+    let inner = args.get("arguments").cloned().unwrap_or_default();
+    hand_off_by(name, &short_name(name), &inner)
+}
+
+fn hand_off_by(name: &str, tool: &str, args: &Value) -> Option<HandOff> {
+    let text = |key: &str| {
+        args[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     };
-    let text = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let item = |v: &Value| ["id", "itemId", "item_id"].iter().find_map(|k| text(v, k));
-    let key = match tool.as_str() {
-        "app_chat" => text(&args, "action")
-            .zip(text(&args, "chatId"))
-            .map(|(action, chat)| format!("{action}:{chat}")),
-        "app_send_message" => text(&args, "chatId").or_else(|| text(&args, "to")),
-        // A call through the generic MCP tool names the server and tool in its arguments, and
-        // the board item (if any) in the arguments it passes on.
-        "app_mcp_call" => text(&args, "server")
-            .zip(text(&args, "tool"))
-            .map(|(server, tool)| {
-                let inner = args.get("args").or_else(|| args.get("arguments"));
-                let item = inner.and_then(item).unwrap_or_default();
-                format!("{server}:{tool}:{item}")
-            }),
-        // A cut board call names its item only if the item's field was kept.
-        _ if cut => item(&args).map(|item| format!("{}:{item}", row.name)),
-        _ => Some(format!("{}:{}", row.name, item(&args).unwrap_or_default())),
+    let first = |keys: &[&str]| keys.iter().find_map(|k| text(k));
+    let made = |what: String, target| Some(HandOff { what, target });
+    match tool {
+        "app_send_message" => made("message".into(), first(&["chatId", "to"])),
+        "app_chat" => made(
+            format!("chat {}", text("action").unwrap_or_default()),
+            text("chatId"),
+        ),
+        "app_set_chat_archived" => made("chat archive".into(), text("chatId")),
+        "app_update_chat" => made("chat update".into(), text("chatId")),
+        "app_telegram_send" | "app_telegram_group_send" | "app_gmail_send" => {
+            made(tool.to_owned(), None)
+        }
+        _ => {
+            let write = board_write(name)?;
+            made(
+                format!("board {write}"),
+                first(&["id", "itemId", "item_id"]),
+            )
+        }
+    }
+}
+
+/// The task-board tool a name stands for, when it is one that writes: `mcp__<server>__<tool>`, or
+/// the generic MCP tool's `mcp_<server>_<tool>_<hash>`.
+fn board_write(name: &str) -> Option<&str> {
+    let at = name.find("standup")? + "standup".len();
+    let tool = name[at..].trim_start_matches('_');
+    let tool = match tool.rsplit_once('_') {
+        Some((t, hash)) if hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => t,
+        _ => tool,
     };
-    key.map_or(Target::Unread, Target::At)
+    let reads = ["get_", "list_", "read_", "search"];
+    (!tool.is_empty() && !reads.iter().any(|r| tool.starts_with(r))).then_some(tool)
+}
+
+/// The call's arguments. Those cut at the stored limit are no longer whole JSON; their keys are
+/// written in sorted order, so the short fields that name a chat or an action (`action`, `chatId`,
+/// `id`) come before a long message body and are usually still whole in the part that was kept.
+fn args_of(row: &Row) -> Value {
+    match serde_json::from_str(&row.args) {
+        Ok(args) => args,
+        Err(_) => Value::Object(whole_fields(&row.args)),
+    }
 }
 
 /// The top-level fields of a JSON object cut short whose value is a string that was kept whole.
@@ -394,7 +434,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cut_call_is_read_as_far_as_its_whole_fields_go() {
+    fn a_hand_off_is_known_by_what_it_does_and_where_it_was_aimed() {
         let long = "x".repeat(5000);
         let row = |name: &str, args: Value| Row {
             id: String::new(),
@@ -404,16 +444,18 @@ mod tests {
             args: crate::session_log::cut(&args.to_string(), 4096).to_owned(),
         };
         let send = "mcp__helm__app_send_message";
+        let generic = "mcp__helm__app_mcp_call";
+        let board = "mcp_agent_standup_complete_item_0123456789ab";
         let rows = [
             (
                 "a long hand-off keeps its chat",
                 row(send, json!({"chatId": "ben", "message": long})),
-                Target::At("ben".to_owned()),
+                Some(("message", Some("ben"))),
             ),
             (
                 "a long hand-off by name only cannot be read",
                 row(send, json!({"message": long, "to": "Ben"})),
-                Target::Unread,
+                Some(("message", None)),
             ),
             (
                 "a chat action keeps its action and chat",
@@ -421,29 +463,49 @@ mod tests {
                     "mcp__helm__app_chat",
                     json!({"action": "update", "chatId": "c\"y", "note": long}),
                 ),
-                Target::At("update:c\"y".to_owned()),
+                Some(("chat update", Some("c\"y"))),
             ),
             (
-                "a cut generic call cannot be read",
-                row(
-                    "mcp__helm__app_mcp_call",
-                    json!({"args": {"id": "a1", "note": long}, "server": "s", "tool": "t"}),
-                ),
-                Target::Unread,
+                "a board write through the generic tool",
+                row(generic, json!({"name": board, "arguments": {"id": "a1"}})),
+                Some(("board complete_item", Some("a1"))),
             ),
             (
-                "a short hand-off is read whole",
-                row(send, json!({"message": "hi", "to": "Ben"})),
-                Target::At("Ben".to_owned()),
+                "the same board write by its own name",
+                row("mcp__agent_standup__complete_item", json!({"id": "a1"})),
+                Some(("board complete_item", Some("a1"))),
+            ),
+            (
+                "a board read",
+                row("mcp__agent_standup__get_item", json!({"id": "a1"})),
+                None,
+            ),
+            (
+                "another tool through the generic tool",
+                row(generic, json!({"name": "notes__nudge", "arguments": {}})),
+                None,
             ),
             (
                 "any other tool",
                 row("Bash", json!({"command": long})),
-                Target::Any,
+                None,
             ),
         ];
         for (label, row, want) in rows {
-            assert_eq!(target(&row), want, "{label}");
+            let got = hand_off(&row);
+            let got = got.as_ref().map(|h| (h.what.as_str(), h.target.as_deref()));
+            assert_eq!(got, want, "{label}");
+        }
+        let to = |target: Option<&str>| HandOff {
+            what: "board note".into(),
+            target: target.map(str::to_owned),
+        };
+        for (a, b, right) in [
+            (Some("0123abcd-1"), Some("0123abcd"), true),
+            (Some("a1"), Some("a12"), false),
+            (Some("a1"), None, true),
+        ] {
+            assert_eq!(to(a).put_right_by(&to(b)), right, "{a:?} {b:?}");
         }
     }
 }

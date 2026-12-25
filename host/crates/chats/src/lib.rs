@@ -23,6 +23,7 @@
 //! | [`autocomplete`] | composer autocomplete through `helpers/autocomplete` |
 //! | [`attachments`] | image attachments and their limits |
 //! | [`message_images`], [`thumbs`] | the images in a user's bubble: the row references, `attachment_get`, and the cached thumbnails |
+//! | [`outcome`] | how a turn ended: the one value a run's end is decided and kept as |
 //! | [`archive`] | archive and restore inside a caller's transaction |
 //! | [`attention`] | the attention summary behind the badge, tray and row marks |
 //! | [`delete`] | hard delete and its batched, retried file cleanup |
@@ -83,6 +84,7 @@ mod model_refusal;
 pub mod mute;
 pub mod ops;
 pub mod outage;
+pub mod outcome;
 pub mod output_save;
 pub mod pictures;
 pub mod queue;

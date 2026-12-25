@@ -9341,9 +9341,9 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         }
     }
 
-    // The whole turn counts, not only the archive's own step: a call that failed in an earlier
-    // step keeps the chat open, unless a later successful call of the same tool went through.
-    // For Helm's own action tools the later call must also aim at the same target.
+    // The whole turn counts, not only the archive's own step: a hand-off that failed in an earlier
+    // step keeps the chat open, unless a later one did the same thing to the same target. Any
+    // other failed call does not.
     let send = "mcp__helm__app_send_message";
     let chat_tool = "mcp__helm__app_chat";
     let update = |chat: &str| json!({"action": "update", "chatId": chat});
@@ -9434,10 +9434,67 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
             true,
             "",
         ),
+        (
+            "a read and a refused call the chat went on from",
+            vec![
+                ("tc_1", "Bash", json!({"command": "cargo test"}), true),
+                ("tc_2", "mcp__notes__nudge", json!({}), true),
+            ],
+            chat_tool,
+            true,
+            "",
+        ),
+        (
+            "an archive call that was refused, then this one",
+            vec![(
+                "tc_1",
+                chat_tool,
+                json!({"action": "archive", "chatId": "$self"}),
+                true,
+            )],
+            chat_tool,
+            true,
+            "",
+        ),
+        (
+            "a board write that failed, then went through the generic tool",
+            vec![
+                (
+                    "tc_1",
+                    "mcp__agent_standup__complete_item",
+                    json!({"id": "a1"}),
+                    true,
+                ),
+                (
+                    "tc_2",
+                    "mcp__helm__app_mcp_call",
+                    json!({"name": "mcp_agent_standup_complete_item_0123456789ab", "arguments": {"id": "a1"}}),
+                    false,
+                ),
+            ],
+            chat_tool,
+            true,
+            "",
+        ),
+        (
+            "a board write that never went through",
+            vec![(
+                "tc_1",
+                "mcp__helm__app_mcp_call",
+                json!({"name": "mcp_agent_standup_complete_item_0123456789ab", "arguments": {"id": "a1"}}),
+                true,
+            )],
+            chat_tool,
+            false,
+            "app_mcp_call failed (There is no chat with that id.",
+        ),
     ];
     for (label, steps, archive_tool, archives, notice) in rows {
         let (chat, _, w) = running_turn(&mut h).await;
-        for (n, (id, name, args, failed)) in steps.into_iter().enumerate() {
+        for (n, (id, name, mut args, failed)) in steps.into_iter().enumerate() {
+            if args["chatId"] == "$self" {
+                args["chatId"] = json!(chat);
+            }
             w.emit(json!({"type": "message_end", "message": {"id": format!("msg_{n}"), "role": "assistant", "status": "complete", "content": [
                 {"type": "toolCall", "id": id, "name": name, "arguments": args}]}}))
                 .await;
@@ -9464,7 +9521,7 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
             &chat,
             "tc_archive",
             "app_set_chat_archived",
-            json!({"chatId": chat, "archived": true}),
+            json!({"chatId": chat}),
         )
         .await;
         assert_eq!(
@@ -9482,6 +9539,14 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
         if archives {
             h.until(label, |h| h.col(&archived) == ["1"]).await;
             assert!(h.col(&notices).is_empty(), "{label}");
+            assert_eq!(
+                h.col(&format!(
+                    "SELECT r.status || ' ' || c.status || ' ' || COALESCE(c.error, '-')
+                     FROM chats c JOIN runs r ON r.chat_id = c.id WHERE c.id = '{chat}'"
+                )),
+                ["complete idle -"],
+                "{label}: it ended as finished"
+            );
         } else {
             h.until(label, |h| !h.col(&notices).is_empty()).await;
             let text = h.col(&notices).remove(0);

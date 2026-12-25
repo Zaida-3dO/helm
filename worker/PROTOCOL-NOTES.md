@@ -356,6 +356,8 @@ registers the PreToolUse hook in `initialize`.
   (the CLI's own `priority` alone did not interrupt, see the observations above). That turn settles with
   `agent_settled {outcome:"stopped", superseded:true}`, so the host can label it "Superseded by
   your message" rather than as a user Stop.
+- A chat that archives itself has its turn ended by the worker with the same `interrupt`, once every other
+  call of that step has returned. That turn settles `complete`: the chat finished, nobody stopped it.
 
 **Commands.**
 

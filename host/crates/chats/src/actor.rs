@@ -17,7 +17,9 @@
 //! - The wait limit arms for the user's accepted steers only and retries while the worker answers
 //!   `waiting`.
 
+use crate::outcome::{not_an_outage, Ended, TurnOutcome};
 use crate::runtime::{ActorHandle, Live, Shared, SpawnRequest, WorkerLink};
+use crate::selfarchive::Leaving;
 use crate::session_log::{
     self, ClaudeBinding, ContextEntry, Entry, Header, MessageEntry, RowWrite, SessionLog, ToolEntry,
 };
@@ -1788,12 +1790,7 @@ impl Actor {
             self.mark_in_flight_uncertain();
             // A stop that closed a worker whose turn never began is a stop that worked.
             let closed_for_stop = self.stopping.as_ref().is_some_and(|s| s.close_worker);
-            if self.archived || closed_for_stop {
-                // The archive or the stop ended it: not a crash, so nothing to resume or explain.
-                self.end_run(ChatStatus::Stopped, None, "stopped");
-            } else {
-                self.end_run(ChatStatus::Interrupted, Some(&error), "interrupted");
-            }
+            self.end_run(Ended::worker_gone(error, self.archived || closed_for_stop));
             self.emit_pending();
             if let Some(s) = self.stopping.take() {
                 // Stopped on purpose, the worker killed: a roll over the chat asked for is
@@ -1861,7 +1858,7 @@ impl Actor {
             )
         });
         if self.status().is_busy() {
-            self.end_run(ChatStatus::Interrupted, Some(error), "failed");
+            self.end_run(Ended::failed(error));
         }
         self.emit_pending();
     }
@@ -1910,7 +1907,12 @@ impl Actor {
     }
 
     /// Close the run, finish any live rows and tools, clear interactions, set the chat status.
-    fn end_run(&mut self, status: ChatStatus, error: Option<&str>, run_status: &str) {
+    fn end_run(&mut self, ended: Ended) {
+        let Ended {
+            outcome,
+            status,
+            error,
+        } = ended;
         crate::timeline::finish(
             &mut self.timeline,
             &self.sh.cfg.profile_dir,
@@ -1952,7 +1954,7 @@ impl Actor {
         all.extend(tool_keys);
         self.emit_rows(&all);
         if let Some(run) = self.run_id.take() {
-            let rs = run_status.to_owned();
+            let rs = outcome.as_str();
             self.write(|t| {
                 t.execute(
                     "UPDATE runs SET status = ?1, ended_at = ?2 WHERE id = ?3",
@@ -1968,7 +1970,7 @@ impl Actor {
         }
         // Held cards went with them: no hold timer may fire for a card that no longer exists.
         self.clear_timer(|t| matches!(t, Timer::GateDeadline(_) | Timer::StartReady));
-        self.set_status(status, error);
+        self.set_status(status, error.as_deref());
         self.save_binding();
         self.emit_thread();
         if !status.is_busy() {
@@ -2913,7 +2915,7 @@ impl Actor {
                 // A chat that only carries a hand park while its turn runs has no wait to end:
                 // its turn goes on, and only the park goes.
                 if was_waiting {
-                    self.end_run(ChatStatus::Idle, None, "cancelled");
+                    self.end_run(Ended::not_started(TurnOutcome::Cancelled));
                 }
                 self.emit_pending();
             }
@@ -4219,7 +4221,7 @@ impl Actor {
     fn refuse_local(&mut self, ids: &[String], why: &str) {
         self.give_back(ids.to_vec());
         self.context_row(ContextKind::Notice, why);
-        self.end_run(ChatStatus::Idle, None, "refused");
+        self.end_run(Ended::not_started(TurnOutcome::Refused));
         self.emit_pending();
     }
 
@@ -4271,7 +4273,7 @@ impl Actor {
         self.add_timer(lim, Timer::StopDeadline);
         if self.link.is_none() {
             // Nothing is running behind the status: settle at once.
-            self.settle("stopped", None);
+            self.settle(TurnOutcome::Stopped, None);
             return;
         }
         if never_began {
@@ -4393,11 +4395,7 @@ impl Actor {
                         self.set_submission(&submission_id, SubmissionState::Uncertain);
                         if self.status() == ChatStatus::Starting {
                             // The turn never began: end it rather than wait on a Stop.
-                            self.end_run(
-                                ChatStatus::Interrupted,
-                                Some(ACK_TIMEOUT_ERROR),
-                                "failed",
-                            );
+                            self.end_run(Ended::failed(ACK_TIMEOUT_ERROR));
                         }
                         self.emit_pending();
                     }
@@ -4407,7 +4405,7 @@ impl Actor {
                         log::error!("chat {}: model/effort ack timed out", self.chat_id);
                         self.worker_error = Some(MODEL_ACK_ERROR.into());
                         if self.status().is_busy() {
-                            self.end_run(ChatStatus::Interrupted, Some(MODEL_ACK_ERROR), "failed");
+                            self.end_run(Ended::failed(MODEL_ACK_ERROR));
                         }
                         if let Some(l) = &self.link {
                             l.terminate();
@@ -4422,7 +4420,7 @@ impl Actor {
                         let error = start_timeout_error(self.sh.cfg.limits.start_ready);
                         log::error!("chat {}: {error}", self.chat_id);
                         self.worker_error = Some(error.clone());
-                        self.end_run(ChatStatus::Interrupted, Some(&error), "failed");
+                        self.end_run(Ended::failed(error));
                         self.emit_pending();
                         if let Some(l) = &self.link {
                             // Even if it outlives the kill, the next send must not reuse it.
@@ -4464,7 +4462,10 @@ impl Actor {
                                 // let the chat go. The next send starts a new worker.
                                 self.link_closing = true;
                                 self.worker_error = Some(STOP_KILL_FAILED_ERROR.into());
-                                self.settle("interrupted", Some(STOP_KILL_FAILED_ERROR.into()));
+                                self.settle(
+                                    TurnOutcome::Interrupted,
+                                    Some(STOP_KILL_FAILED_ERROR.into()),
+                                );
                             } else {
                                 // Wait once more for the exit to arrive before giving up.
                                 self.stop_close_sent = true;
@@ -4476,7 +4477,7 @@ impl Actor {
                                 self.add_timer(lim, Timer::StopDeadline);
                             }
                         } else {
-                            self.settle("interrupted", Some(why.into()));
+                            self.settle(TurnOutcome::Interrupted, Some(why.into()));
                         }
                     }
                 }
@@ -4809,11 +4810,14 @@ impl Actor {
                 });
             }
             "agent_settled" => {
-                let outcome = str_of(&v, "outcome").unwrap_or_else(|| "complete".into());
+                let outcome = match str_of(&v, "outcome") {
+                    Some(word) => TurnOutcome::parse(&word).unwrap_or(TurnOutcome::Interrupted),
+                    None => TurnOutcome::Complete,
+                };
                 if let Some(s) = str_of(&v, "sessionId") {
                     self.native_session = Some(s);
                 }
-                self.settle(&outcome, str_of(&v, "error"));
+                self.settle(outcome, str_of(&v, "error"));
             }
             "extension_ui_request" => {
                 let method = str_of(&v, "method").unwrap_or_default();
@@ -5222,7 +5226,14 @@ impl Actor {
         if stopped {
             crate::selfarchive::forget(&self.chat_id);
         } else {
-            crate::selfarchive::on_turn_end(&self.sh, &self.chat_id);
+            match crate::selfarchive::on_turn_end(&self.sh, &self.chat_id) {
+                Some(Leaving::Archived) => return, // the archive closes the worker
+                Some(Leaving::StaysOpen) if self.status() == ChatStatus::Idle => {
+                    self.complete_turn();
+                    self.notify_parent_unreported();
+                }
+                _ => {}
+            }
         }
         if self.retiring && !self.finished {
             // An archived chat's turn is over: close its worker (on_exit ends the actor).
@@ -5650,7 +5661,7 @@ impl Actor {
                         )
                     });
                     self.emit_rows(&[key]);
-                    self.end_run(ChatStatus::Interrupted, Some(&err), "failed");
+                    self.end_run(Ended::failed(err));
                 }
                 self.emit_pending();
             }
@@ -5663,7 +5674,7 @@ impl Actor {
                     self.return_unread(&cancelled);
                 }
                 if data.get("state").and_then(Value::as_str) == Some("idle") {
-                    self.settle("stopped", None);
+                    self.settle(TurnOutcome::Stopped, None);
                 }
             }
             Pending::Model => {
@@ -5770,7 +5781,7 @@ impl Actor {
     }
 
     /// The turn is over (`agent_settled`, or a forced end).
-    fn settle(&mut self, outcome: &str, error: Option<String>) {
+    fn settle(&mut self, outcome: TurnOutcome, error: Option<String>) {
         self.clear_timer(|t| matches!(t, Timer::StopDeadline | Timer::WaitLimit(_)));
         let stopping = self.stopping.take();
         let chat = self.chat_id.clone();
@@ -5802,19 +5813,8 @@ impl Actor {
             .unwrap_or(0);
         match stopping {
             Some(stop) => {
-                let status = if outcome == "stopped" || self.archived {
-                    ChatStatus::Stopped
-                } else {
-                    ChatStatus::Interrupted
-                };
-                let err = if status == ChatStatus::Interrupted {
-                    error
-                        .or_else(|| self.worker_error.clone())
-                        .map(not_an_outage)
-                } else {
-                    None
-                };
-                self.end_run(status, err.as_deref(), outcome);
+                let error = error.or_else(|| self.worker_error.clone());
+                self.end_run(Ended::settled(outcome, error, true, self.archived));
                 self.stop_ended = true;
                 // The stop's answer is how the turn ended; what Claude had not read is sent
                 // again right after, which may open the next turn at once.
@@ -5827,7 +5827,7 @@ impl Actor {
                     .shutting_down
                     .load(std::sync::atomic::Ordering::SeqCst);
                 let carries = stop.switch && !self.archived && !self.retiring && !quitting;
-                let cut = outcome == "stopped" || outcome == "interrupted";
+                let cut = outcome.is_cut();
                 // A provider switch stopped a quiet turn to restart it: its opening message
                 // goes out first, on the new worker the dispatch below starts. If the turn
                 // actually finished before the stop landed, its answer stands and nothing is
@@ -5872,7 +5872,7 @@ impl Actor {
                 }
             }
             None => {
-                if outcome == "complete" && unread_steers > 0 {
+                if outcome == TurnOutcome::Complete && unread_steers > 0 {
                     // An unread steer opens the CLI's next turn by itself; keep the chat running.
                     self.flush();
                     return;
@@ -5880,28 +5880,20 @@ impl Actor {
                 if self.resend_on_family_model(outcome, error.as_deref(), &unanswered) {
                     return; // the same turn, opened again
                 }
-                let (status, err) = match outcome {
-                    "complete" => (ChatStatus::Idle, None),
-                    "stopped" => (ChatStatus::Stopped, None),
-                    _ => (
-                        ChatStatus::Interrupted,
-                        error
-                            .or_else(|| self.worker_error.clone())
-                            .or_else(|| Some("The task ended without completing.".to_owned()))
-                            .map(|e| self.limit_notice_for(e)),
-                    ),
-                };
-                self.end_run(status, err.as_deref(), outcome);
+                let error = error.or_else(|| self.worker_error.clone());
+                let mut ended = Ended::settled(outcome, error, false, self.archived);
+                ended.error = ended.error.map(|e| self.limit_notice_for(e));
+                self.end_run(ended);
                 self.emit_pending();
-                if status == ChatStatus::Idle {
-                    let held = outcome == "complete" && self.stop_hold_offer(run);
-                    if !held {
-                        self.complete_turn();
-                        if outcome == "complete" {
-                            self.notify_parent_unreported();
-                            self.check_tool_call_text();
-                        }
-                    }
+                // A chat that archives itself is leaving: its turn is not judged as a stop, and
+                // its finish is announced only if it stays open after all ([`Self::on_quiet_after`]).
+                if outcome == TurnOutcome::Complete
+                    && !crate::selfarchive::asked(&self.chat_id)
+                    && !self.stop_hold_offer(run)
+                {
+                    self.complete_turn();
+                    self.notify_parent_unreported();
+                    self.check_tool_call_text();
                 }
                 // The turn ended by itself while a switch waited for its next step: the change
                 // lands at this idle point instead, and what the switch held opens the next turn.
@@ -5909,7 +5901,7 @@ impl Actor {
                 self.release_held_for_switch();
             }
         }
-        if matches!(outcome, "complete" | "stopped") {
+        if matches!(outcome, TurnOutcome::Complete | TurnOutcome::Stopped) {
             if let (Some((server, model)), Some(local)) =
                 (self.launched_local.as_ref(), self.sh.local.get())
             {
@@ -5918,14 +5910,18 @@ impl Actor {
         }
         self.reopen_held_start();
         if !self.status().is_busy() {
-            self.on_quiet_after(outcome == "stopped");
+            self.on_quiet_after(outcome == TurnOutcome::Stopped);
         }
     }
 
     /// The messages this run gave Claude that no turn has answered, oldest first, each with
     /// whether Claude has read it. Only a turn that failed asks; empty otherwise.
-    fn taken_this_run(&self, outcome: &str) -> Vec<(String, bool)> {
-        let Some(run) = self.run_id.as_ref().filter(|_| outcome == "error") else {
+    fn taken_this_run(&self, outcome: TurnOutcome) -> Vec<(String, bool)> {
+        let Some(run) = self
+            .run_id
+            .as_ref()
+            .filter(|_| outcome == TurnOutcome::Error)
+        else {
             return Vec::new();
         };
         self.sh
@@ -5951,12 +5947,12 @@ impl Actor {
     /// turn to end as any other.
     fn resend_on_family_model(
         &mut self,
-        outcome: &str,
+        outcome: TurnOutcome,
         error: Option<&str>,
         unanswered: &[(String, bool)],
     ) -> bool {
         let refused = error
-            .filter(|_| outcome == "error")
+            .filter(|_| outcome == TurnOutcome::Error)
             .and_then(crate::model_refusal::refused_by_turn);
         let (Some(refused), Some(sid)) = (refused, self.turn_opened_by.clone()) else {
             return false;
@@ -6004,7 +6000,7 @@ impl Actor {
                     .map(|(id, _)| id.clone()),
             )
             .collect();
-        self.end_run(ChatStatus::Starting, None, outcome);
+        self.end_run(Ended::starts_again(outcome));
         if restart {
             for unsent in self.drop_requests("the worker is starting again") {
                 self.finish_carry(&unsent, false);
@@ -6167,16 +6163,6 @@ impl Actor {
 }
 
 /// Subagents on the live thread and on their tool row, against the in-process fake worker.
-/// The error kept for a turn that was stopped on purpose: what the worker said, unless that reads
-/// as a lost connection or a service outage, which would have Helm carry the chat on by itself.
-fn not_an_outage(error: String) -> String {
-    if crate::outage::classify(&error).is_some() {
-        "Stopped before the turn finished.".to_owned()
-    } else {
-        error
-    }
-}
-
 #[cfg(test)]
 mod subagent_tests {
     use crate::runtime_tests::{harness, FakeWorker, H};

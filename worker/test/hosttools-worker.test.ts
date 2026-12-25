@@ -70,6 +70,30 @@ test("Claude Code reaches host tools through the helm MCP server, attributed per
   }
 });
 
+test("a chat that archives itself ends its turn as complete; a turn that fails on its own still ends as failed", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-ht-w-"));
+  const archive = { name: "app_set_chat_archived", description: "Archive a chat.", inputSchema: { type: "object" }, requestLimitBytes: 8192, timeoutMs: 20000, children: false, mutating: true };
+  const s = startWithFixture("self-archive", { launch: { hostTools: [archive], chatToolsDirectory: dir } });
+  try {
+    await s.host.ready();
+    const answered: Json[] = [];
+    for (const want of [["complete", undefined], ["error", "API Error: 500"]]) {
+      const from = s.host.events.length;
+      assert.equal((await prompt(s.host, "finish and archive yourself")).success, true);
+      const r = await s.host.waitFor((e) => e.type === "chat_request" && !answered.includes(e), 10_000, 0);
+      answered.push(r);
+      fs.writeFileSync(path.join(dir, String(r.id), "response.json"), JSON.stringify({ id: r.id, ok: true, result: { archivePending: true } }));
+      const settled = await s.host.waitForType("agent_settled", 10_000, from);
+      assert.deepEqual([settled.outcome, settled.error], want);
+    }
+    const call = s.host.ofType("tool_execution_end").find((e) => e.toolCallId === "tu_1");
+    assert.equal(call?.isError, false, "the archive call is not shown as failed");
+  } finally {
+    await s.done();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the duplicate-server hook keeps the redirect for the chat's own agent and lets a sub-agent's native call through", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-dup-mcp-"));
   const s = startWithFixture("duplicate-mcp", { launch: { hostTools: [], chatToolsDirectory: dir } });
