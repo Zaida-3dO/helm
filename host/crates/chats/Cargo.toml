@@ -26,5 +26,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
+helm-core = { workspace = true, features = ["test-clock"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

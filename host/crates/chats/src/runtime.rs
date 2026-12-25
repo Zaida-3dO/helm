@@ -25,8 +25,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 /// Timings and caps. Tests shorten them.
 #[derive(Clone, Debug)]
@@ -736,7 +737,7 @@ impl ProcessSpawner {
     ) -> Result<Value, String> {
         // The job's time limit includes any wait for a Claude Code update to end, and the pass is
         // held until the job is over: it starts Claude Code at a moment only the helper knows.
-        let deadline = Instant::now() + timeout;
+        let deadline = std::time::Instant::now() + timeout;
         let _pass = helm_workers::claude_gate::gate()
             .launch(Some(deadline), cancel)
             .ok_or("Claude Code is being updated")?;
@@ -791,7 +792,7 @@ impl ProcessSpawner {
             &script,
             env.into_pairs(),
             &job,
-            deadline.saturating_duration_since(Instant::now()),
+            deadline.saturating_duration_since(std::time::Instant::now()),
             low,
             cancel,
         )
@@ -1986,11 +1987,11 @@ pub(crate) async fn send_soon(
     mut cmd: Cmd,
     within: Duration,
 ) -> Result<(), Cmd> {
-    let deadline = tokio::time::Instant::now() + within;
+    let deadline = Instant::now() + within;
     loop {
         match enqueue(tx, cmd) {
             Ok(()) => return Ok(()),
-            Err(c) if tx.is_closed() || tokio::time::Instant::now() >= deadline => return Err(c),
+            Err(c) if tx.is_closed() || Instant::now() >= deadline => return Err(c),
             Err(c) => cmd = c,
         }
         tokio::time::sleep(SEND_SOON_POLL).await;
