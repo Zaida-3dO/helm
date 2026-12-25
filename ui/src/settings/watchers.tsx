@@ -41,7 +41,7 @@ export function SettingsWatchers() {
       /* the default is the starting point */
     }
     const next = dir === 0 ? ZOOM_DEFAULT : stepZoom(before, dir);
-    toast.show({ kind: 'info', text: `Zoom ${next}%` });
+    toast.show({ kind: 'info', text: `Zoom ${next}%`, key: 'zoom' });
     if (next === before) return;
     shell.bus.dispatch({ kind: 'preferences', changed: { zoomLevel: next } });
     shell.api('preference', { key: 'zoomLevel', value: next }).catch((e: unknown) => {

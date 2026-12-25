@@ -1,8 +1,3 @@
-/* The settings-change toast's own slot, just below the main toast slot. */
-.ui-toast-slot.ui-toast-slot-settings {
-  top: calc(var(--topbar-height) + var(--tags-strip-height) + 64px);
-}
-
 /* Allow cards in the composer dock, in the dock's column: padding 10 x 12, a --line-strong border, radius 8, --surface, 12 px / 1.45; the
    agent's words on a 3 px left rule; Deny and Allow pushed right. */
 .allow-cards {

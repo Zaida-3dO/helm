@@ -58,7 +58,7 @@ import { decideOpen, followRollOver, openTarget, type OpenEvent } from './shell/
 import { SIDEBAR_VISIBLE_PREF, SIDEBAR_WIDTH_PREF, sidebarLayout } from './shell/layout.ts';
 import { TerminalDock } from './terminal/TerminalDock.tsx';
 import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
-import { SettingsToast } from './hosttools/SettingsToast.tsx';
+import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './hosttools/index.ts'; // the Allow cards
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
@@ -133,7 +133,6 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           kind: 'info',
           text: d.title ? `New chat started: ${d.title}` : 'A new chat is ready',
           action: { label: 'Open', run: () => void openChatWindow(ops, shell, d.chatId) },
-          ttlMs: 8000,
         });
       }),
     [bus, ops, shell, flushers],
@@ -322,7 +321,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
-        <SettingsToast api={shell.api} bus={shell.bus} onOpenChat={(id) => shell.select(id)} /> {/* settings-change toast */}
+        <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.select} /> {/* a chat changed settings */}
       </main>
       <ErrorBoundary name="side panel" resetKey={chatId}>
         <SidePanel api={shell.api} chatId={chatId} /> {/* side panel */}

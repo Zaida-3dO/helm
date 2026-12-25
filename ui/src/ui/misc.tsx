@@ -1,13 +1,17 @@
-// Pill tabs, the custom tooltip and the toast box.
+// Pill tabs, the custom tooltip and the notice box.
 
 import { useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Icon } from './controls.tsx';
+import { Button } from './controls.tsx';
+import { IconInfo, IconWarning, IconX } from './icons.tsx';
+import { Tile, type Tone } from './parts.tsx';
 import { nextIndex } from './place.ts';
 
 export interface Tab<T extends string> {
   id: T;
   label: ReactNode;
+  /** How many are behind the tab, plainly after its name. */
+  count?: number;
   disabled?: boolean;
 }
 
@@ -41,6 +45,7 @@ export function PillTabs<T extends string>({ tabs, value, onChange, label, testI
           onClick={() => onChange(t.id)}
         >
           {t.label}
+          {t.count !== undefined && t.count > 0 && <span className="ui-tab-count">{t.count}</span>}
         </button>
       ))}
     </div>
@@ -78,36 +83,44 @@ export function Tooltip({ text, children, delayMs = 400 }: { text: ReactNode; ch
 }
 
 export interface ToastProps {
-  icon?: 'alert' | 'info' | ReactNode;
+  tone?: Tone;
+  icon?: ReactNode;
+  /** The bold line: name the thing. */
   children: ReactNode;
-  action?: { label: string; hint?: string; onClick: () => void; disabled?: boolean; title?: string };
-  secondary?: { label: string; onClick: () => void };
+  /** One muted line under it. */
+  detail?: ReactNode;
+  /** Pressing the bold line, when there is somewhere to go. */
+  onOpen?: () => void;
+  action?: { label: string; hint?: string; onClick: () => void };
   onDismiss?: () => void;
   testId?: string;
   kind?: string;
 }
 
-/** The toast box: always opaque, icon, one line of text, an optional text-button action. */
-export function Toast({ icon = 'info', children, action, secondary, onDismiss, testId = 'toast', kind }: ToastProps) {
+/** The notice box: always opaque, a tone, a bold line, at most one button. */
+export function Toast({ tone = 'plain', icon, children, detail, onOpen, action, onDismiss, testId = 'toast', kind }: ToastProps) {
   return (
-    <div className="ui-toast" role="status" aria-live="polite" data-testid={testId} data-kind={kind}>
-      <span className="ui-toast-icon">{icon === 'alert' ? <Icon name="alert" size={16} /> : icon === 'info' ? <Icon name="info" size={16} /> : icon}</span>
-      <span className="ui-toast-text">{children}</span>
+    <div className="ui-toast" role={tone === 'danger' ? 'alert' : 'status'} data-testid={testId} data-kind={kind} data-tone={tone}>
+      <Tile icon={icon ?? (tone === 'danger' ? <IconWarning size={16} /> : <IconInfo size={16} />)} />
+      <div className="ui-toast-body">
+        {onOpen ? (
+          <button type="button" className="ui-toast-text" onClick={onOpen}>
+            {children}
+          </button>
+        ) : (
+          <div className="ui-toast-text">{children}</div>
+        )}
+        {detail && <div className="ui-toast-detail">{detail}</div>}
+      </div>
       {action && (
-        <button type="button" className="ui-btn ui-btn-text ui-toast-action" onClick={action.onClick} disabled={action.disabled} title={action.title}>
+        <Button small className="ui-toast-action" title={action.hint} onClick={action.onClick}>
           {action.label}
-          {action.hint && <kbd>{action.hint}</kbd>}
-        </button>
-      )}
-      {secondary && (
-        <button type="button" className="ui-btn ui-btn-text ui-toast-action" onClick={secondary.onClick}>
-          {secondary.label}
-        </button>
+        </Button>
       )}
       {onDismiss && (
-        <button type="button" className="ui-btn ui-btn-icon ui-toast-x" aria-label="Dismiss notice" title="Dismiss" onClick={onDismiss}>
-          <Icon name="x" size={14} />
-        </button>
+        <Button variant="icon" className="ui-toast-x" label="Dismiss" onClick={onDismiss}>
+          <IconX size={15} />
+        </Button>
       )}
     </div>
   );

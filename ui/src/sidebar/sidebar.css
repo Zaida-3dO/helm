@@ -572,12 +572,6 @@
   color: var(--sb-text);
 }
 
-.sb-mark {
-  display: inline-flex;
-  font-size: 12px;
-  color: var(--sb-muted);
-}
-
 .sb-actions {
   display: flex;
   gap: 2px;
@@ -692,19 +686,6 @@
   gap: 8px;
 }
 
-/* The row's one status icon, folded from the row and (when collapsed) its children. */
-.sb-mark {
-  width: 13px;
-  height: 13px;
-  flex: none;
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  color: var(--sb-muted);
-}
-
 /* The archive button's place. At rest it waits at the cluster's left end; on hover it moves to
    just left of the flag, pushing the phrase and queue into the space it left. The cluster is the
    same width either way, so the title never reflows. */
@@ -719,83 +700,9 @@
   order: 0;
 }
 
-/* Still status shapes from the kit: the wheel (20 px) and the star (26 px) are
-   centred on the slot. For the kinds that wear them the slot grows to the glyph's own box:
-   on the 13 px slot the wheel and the star hung over its edges and pressed into the queue and
-   the date; grown, the cluster's 8 px gap reads as the real gap, like every other gap in the
-   row. */
-.sb-mark[data-kind='running'],
-.sb-mark[data-kind='lingering'],
-.sb-space[data-kind='running'],
-.sb-space[data-kind='lingering'] {
-  width: 20px;
-}
-
-.sb-mark[data-kind='done'],
-.sb-mark[data-kind='unread'],
-.sb-space[data-kind='done'],
-.sb-space[data-kind='unread'] {
-  width: 26px;
-}
-
-.sb-mark .sb-ind-wheel,
-.sb-mark .sb-ind-star {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  /* The individual translate and scale properties, not transform: the working wheel turns with
-     the rotate property, which applies after translate and before transform, so a transform
-     translate would make the wheel swing around its slot instead of turning on its own centre. */
-  translate: -50% -50%;
-}
-
-.sb-root[data-compact='true'] .sb-mark .sb-ind-wheel {
-  scale: 0.85;
-}
-
-.sb-mark[data-kind='interrupted']::before {
-  content: '';
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--interrupted, #be9562);
-}
-
-/* The hover layer's stand-ins for the marks showing through it. */
-.sb-space {
-  flex: none;
-  width: 13px;
-}
-
-/* Beside a flag the status place is one width whatever it holds (the star's, the widest), so the
-   flags stand in one column down the list and the archive button does not move from row to row. */
-.sb-right .sb-mark[data-kind='flagged'] + :is(.sb-mark, .sb-space),
-.sb-row-actions .sb-space[data-kind='flagged'] + .sb-space {
-  width: 26px;
-}
-
-/* The flag's three shades: a chat waiting on an answer, the idle check's quiet hunch, and what
-   rides up from the chats under a collapsed parent. */
-.sb-mark[data-kind='flagged'] {
-  color: var(--warning-text, var(--sb-secondary));
-}
-.sb-mark[data-kind='flagged'][data-flag-kind='quiet'] {
-  color: var(--warn);
-}
-.sb-mark[data-kind='flagged'][data-flag-kind='under'] {
-  color: var(--warn);
-}
-
-/* In dark themes the two tokens' brightness is the other way round: the flag that waits on you takes
-   the brighter one. On the selected row's lighter fill every flag does, to stay readable. */
-:root[data-theme='dark'] .sb-mark[data-kind='flagged'] {
-  color: var(--warn);
-}
-:root[data-theme='dark'] .sb-mark[data-kind='flagged']:is([data-flag-kind='quiet'], [data-flag-kind='under']) {
-  color: var(--warning-text, var(--sb-secondary));
-}
-:root[data-theme='dark'] .sb-chat-wrap[data-selected='true'] .sb-mark[data-kind='flagged'] {
-  color: var(--warn);
+/* On the selected row's own fill every flag takes the row's text colour, to stay readable. */
+.sb-chat-wrap[data-selected='true'] .ui-mark[data-tone] {
+  color: var(--on-selected);
 }
 
 /* The queue: a pause mark and how many stand ahead, in place of the old "Queued N" tag. */
@@ -950,6 +857,10 @@
   color: var(--sb-secondary);
 }
 
+.sb-root .sb-row-actions .sb-act-archive {
+  margin-right: calc(var(--marks) * 24 * var(--ui-unit) + min(1, var(--marks)) * 4px);
+}
+
 .sb-root .sb-row-actions .sb-act:hover {
   background: var(--sb-surface);
   color: var(--sb-text);
@@ -1010,7 +921,7 @@
 }
 
 /* Running with no output for a while: the wheel dims (no glyph of its own). */
-.sb-mark[data-stalled='true'] .sb-ind-wheel {
+.ui-mark[data-stalled='true'] .ui-wheel {
   opacity: 0.5;
 }
 

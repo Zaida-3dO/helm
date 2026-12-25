@@ -5,10 +5,12 @@
   align-items: center;
   justify-content: center;
   gap: calc(7 * var(--ui-unit));
-  padding: calc(8 * var(--ui-unit)) calc(12 * var(--ui-unit));
-  border-radius: var(--radius-button);
+  height: var(--h-md);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius);
   font: inherit;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-md);
+  font-weight: 500;
   cursor: var(--cursor-pointer);
   white-space: nowrap;
   transition:
@@ -16,6 +18,11 @@
     color var(--motion-button-colour, 110ms) ease,
     opacity var(--motion-button-colour, 110ms) ease,
     scale var(--motion-button-scale, 180ms) var(--ease-spring);
+}
+.ui-btn-sm {
+  height: var(--h-sm);
+  padding: 0 var(--space-5);
+  font-size: var(--type-sm);
 }
 .ui-btn:disabled {
   opacity: 0.45;
@@ -43,13 +50,22 @@
   }
 }
 .ui-btn-primary {
-  background: var(--text);
-  color: var(--surface);
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
   border: 1px solid transparent;
+  font-weight: 600;
 }
 .ui-btn-primary:hover:not(:disabled) {
-  background: var(--text);
-  opacity: 0.86;
+  background: color-mix(in srgb, var(--accent-fill) 88%, var(--text));
+}
+/* Destructive, in the final confirm only: filled. */
+.ui-btn-primary.ui-danger,
+.ui-btn-primary.ui-danger .ui-icon {
+  color: var(--bg) !important;
+}
+.ui-btn-primary.ui-danger,
+.ui-btn-primary.ui-danger:hover:not(:disabled) {
+  background: var(--danger);
 }
 .ui-btn-secondary {
   background: var(--surface);
@@ -57,14 +73,21 @@
   border: 1px solid var(--line-strong);
 }
 .ui-btn-secondary:hover:not(:disabled) {
-  background: var(--surface-alt);
+  background: var(--hover);
+}
+.ui-btn-secondary.ui-danger {
+  border-color: var(--danger-line);
+}
+.ui-btn-secondary.ui-danger:hover:not(:disabled) {
+  background: var(--danger-bg);
 }
 .ui-btn-text {
+  height: auto;
   border: 0;
   background: none;
-  padding: 4px 0;
-  gap: 5px;
-  font-size: calc(11 * var(--ui-unit));
+  padding: var(--space-2) 0;
+  gap: var(--space-3);
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 .ui-btn-text:hover:not(:disabled) {
@@ -85,18 +108,22 @@
 .ui-btn-icon[aria-pressed='true'] {
   background: var(--hover);
   color: var(--text);
-  scale: 1.075;
 }
-:root[data-theme='dark'] .ui-btn-icon[aria-pressed='true'] {
-  color: var(--chrome-accent);
-  box-shadow: var(--chrome-icon-active-shadow);
+.ui-btn-icon[aria-pressed='true'],
+.ui-btn-icon[aria-pressed='true']:hover:not(:disabled) {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.ui-btn-icon-danger:hover:not(:disabled) {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 .ui-btn-row-action {
   width: calc(24 * var(--ui-unit));
   height: calc(30 * var(--ui-unit));
   padding: 0;
   border: 0;
-  border-radius: var(--radius-row-action);
+  border-radius: var(--radius);
   background: none;
   color: var(--muted);
 }
@@ -123,37 +150,28 @@
 }
 /* Send and Stop: the composer's square icon buttons. */
 .ui-btn-send {
-  width: 28px;
-  height: 28px;
+  width: calc(28 * var(--ui-unit));
+  height: calc(28 * var(--ui-unit));
   padding: 0;
   flex: none;
   border: 0;
-  border-radius: 9px;
-  background: var(--text);
-  color: var(--surface);
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
 }
 .ui-btn-send:hover:not(:disabled) {
-  opacity: 0.85;
-  scale: 1.075;
+  background: color-mix(in srgb, var(--accent-fill) 88%, var(--text));
 }
 .ui-btn-send:disabled {
   opacity: 1;
   background: var(--hover);
   color: var(--muted);
 }
-/* Dark: the brushed-metal send (through the --chrome-send-* tokens). */
-.ui-btn-send:not(:disabled),
-.ui-btn-send:hover:not(:disabled) {
-  background: var(--chrome-send-fill);
-  box-shadow: var(--chrome-send-shadow);
-}
 .ui-btn-stop {
-  width: 27px;
-  height: 27px;
+  width: calc(28 * var(--ui-unit));
+  height: calc(28 * var(--ui-unit));
   padding: 0;
   flex: none;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
   background: none;
   color: var(--secondary);
 }
@@ -170,7 +188,7 @@
 
 .ui-danger,
 .ui-danger .ui-icon {
-  color: var(--error) !important;
+  color: var(--danger) !important;
 }
 .ui-icon {
   flex: none;
@@ -183,7 +201,8 @@
   background: var(--surface);
   color: inherit;
   font: inherit;
-  padding: 9px 11px;
+  height: var(--h-md);
+  padding: 0 var(--space-5);
   cursor: var(--cursor-text);
 }
 .ui-input {
@@ -213,18 +232,19 @@
   color: var(--muted);
 }
 .ui-input[aria-invalid='true'] {
-  border-color: var(--error);
+  border-color: var(--danger);
 }
 .ui-textarea {
-  padding: 10px;
+  height: auto;
+  padding: var(--space-4) var(--space-5);
   min-height: 120px;
   resize: vertical;
 }
 .ui-field-error {
   display: block;
-  margin-top: 4px;
-  font-size: calc(12 * var(--ui-unit));
-  color: var(--error);
+  margin-top: var(--space-2);
+  font-size: var(--type-sm);
+  color: var(--danger);
 }
 .ui-check {
   display: inline-flex;
@@ -239,55 +259,84 @@
   accent-color: var(--accent);
 }
 
-/* Segmented. */
-.ui-segmented {
+/* One pill bar: a choice of one (Segmented) and a set of tabs (PillTabs). */
+.ui-segmented,
+.ui-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: calc(var(--radius) + 2px);
   background: var(--surface-alt);
 }
-.ui-segment {
+.ui-segment,
+.ui-tab {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-3);
   border: 0;
-  border-radius: var(--radius-sm);
-  padding: 4px 7px;
+  border-radius: var(--radius);
   background: none;
-  color: var(--muted);
+  color: var(--secondary);
   font: inherit;
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-sm);
+  font-weight: 500;
   cursor: var(--cursor-pointer);
+  white-space: nowrap;
 }
-.ui-segment:hover:not(:disabled) {
+.ui-segment {
+  height: calc(24 * var(--ui-unit));
+  padding: 0 var(--space-5);
+}
+.ui-tab {
+  height: var(--h-sm);
+  padding: 0 var(--space-6);
+}
+.ui-segment:hover:not(:disabled),
+.ui-tab:hover:not(:disabled) {
   color: var(--text);
   background: var(--hover);
 }
-.ui-segment[aria-checked='true'] {
-  color: var(--text);
-  background: var(--selected);
+.ui-segment[aria-checked='true'],
+.ui-segment[aria-checked='true']:hover:not(:disabled),
+.ui-tab[aria-selected='true'],
+.ui-tab[aria-selected='true']:hover:not(:disabled) {
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ui-tab-count {
+  font-variant-numeric: tabular-nums;
+}
+@media (forced-colors: active) {
+  .ui-segment[aria-checked='true'],
+  .ui-tab[aria-selected='true'] {
+    border: 2px solid Highlight;
+  }
 }
 
-/* Chips. */
+/* Chips: a state or a tag. */
 .ui-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-row-action);
-  background: var(--surface-alt);
-  color: var(--secondary);
-  font-size: calc(11 * var(--ui-unit));
+  height: calc(22 * var(--ui-unit));
+  border-radius: var(--radius-pill);
+  background: var(--t-bg, var(--hover));
+  color: var(--t, var(--secondary));
+  font-size: var(--type-sm);
+  font-weight: 500;
   max-width: 100%;
 }
 .ui-chip-main {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
+  gap: var(--space-2);
+  height: 100%;
+  padding: 0 var(--space-4);
   border: 0;
+  border-radius: var(--radius-pill);
   background: none;
   color: inherit;
   font: inherit;
@@ -334,7 +383,7 @@ button.ui-chip-main:hover {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-dialog);
-  box-shadow: var(--shadow);
+  box-shadow: var(--elev-3);
   width: 430px;
   max-width: 100%;
   max-height: 100%;
@@ -348,7 +397,7 @@ button.ui-chip-main:hover {
 .ui-dialog.anchored {
   position: fixed;
   width: 344px;
-  border-radius: var(--radius-anchored);
+  border-radius: var(--radius-card);
   max-height: calc(100vh - 16px);
 }
 .ui-dialog-head {
@@ -364,12 +413,11 @@ button.ui-chip-main:hover {
 }
 .ui-dialog-head h2 {
   margin: 0;
-  font-size: calc(14 * var(--ui-unit));
-  font-weight: 570;
-  letter-spacing: -0.1px;
+  font-size: var(--type-lg);
+  font-weight: 600;
 }
 .ui-dialog.anchored .ui-dialog-head h2 {
-  font-size: calc(13 * var(--ui-unit));
+  font-size: var(--type-md);
 }
 .ui-dialog-head-actions {
   display: flex;
@@ -378,7 +426,7 @@ button.ui-chip-main:hover {
 }
 .ui-dialog-intro {
   padding: 0 20px 14px;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   line-height: 1.7;
   color: var(--secondary);
   border-bottom: 1px solid var(--line);
@@ -396,7 +444,7 @@ button.ui-chip-main:hover {
 }
 .ui-confirm-body {
   margin: 0;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   line-height: 1.6;
   color: var(--secondary);
 }
@@ -408,7 +456,7 @@ button.ui-chip-main:hover {
   gap: 10px;
   padding: 14px 20px;
   border-top: 1px solid var(--line);
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-xs);
 }
 .ui-dialog-foot.end {
   justify-content: flex-end;
@@ -445,10 +493,10 @@ button.ui-chip-main:hover {
   z-index: var(--z-menu);
   min-width: 194px;
   padding: calc(5 * var(--ui-unit));
-  border-radius: var(--radius-menu);
+  border-radius: var(--radius-card);
   background: var(--surface);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--elev-2);
   outline: none;
 }
 .ui-menu-slot {
@@ -474,18 +522,18 @@ button.ui-chip-main:hover {
   width: 100%;
   padding: calc(8 * var(--ui-unit)) calc(10 * var(--ui-unit));
   border: 0;
-  border-radius: var(--radius-row-action);
+  border-radius: var(--radius);
   background: none;
   color: inherit;
   font: inherit;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   text-align: left;
   cursor: var(--cursor-pointer);
 }
 .ui-menu-item:hover:not(:disabled),
 .ui-menu-item.active:not(:disabled),
 .ui-menu-item.open {
-  background: var(--surface-alt);
+  background: var(--hover);
 }
 .ui-menu-item:disabled {
   opacity: 0.45;
@@ -505,7 +553,7 @@ button.ui-chip-main:hover {
   white-space: nowrap;
 }
 .ui-menu-item kbd {
-  font-size: calc(9 * var(--ui-unit));
+  font-size: var(--type-xs);
 }
 
 /* Picker. */
@@ -516,18 +564,18 @@ button.ui-chip-main:hover {
   height: calc(29 * var(--ui-unit));
   padding: 0 calc(7 * var(--ui-unit));
   border: 1px solid transparent;
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: none;
   color: var(--secondary);
   font: inherit;
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-xs);
   cursor: var(--cursor-pointer);
   max-width: 240px;
 }
 .ui-picker-trigger.settings {
   height: calc(34 * var(--ui-unit));
   padding: 0 calc(10 * var(--ui-unit));
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   border-color: var(--line-strong);
   background: var(--surface-alt);
 }
@@ -588,7 +636,7 @@ button.ui-chip-main:hover {
   flex-direction: column;
   padding: 4px;
   border: 1px solid var(--line-strong);
-  border-radius: 13px;
+  border-radius: var(--radius-card);
   background: var(--surface);
   box-shadow: var(--elev-4p);
 }
@@ -601,29 +649,28 @@ button.ui-chip-main:hover {
   align-items: center;
   justify-content: space-between;
   padding: 0 12px;
-  font-size: calc(11 * var(--ui-unit));
+  font-size: var(--type-xs);
   font-weight: 590;
-  letter-spacing: 0.015em;
 }
 .ui-picker-search {
   height: calc(34 * var(--ui-unit));
   margin: 0 8px 6px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: var(--surface-alt);
   color: inherit;
   font: inherit;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
 }
 .ui-picker-heading kbd,
 .ui-picker-hints kbd {
   font-family: var(--font-mono, monospace);
-  font-size: 10px;
+  font-size: var(--type-xs);
   font-weight: 400;
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 0 4px;
 }
 .ui-picker-searchbox {
@@ -659,7 +706,7 @@ button.ui-chip-main:hover {
   margin-top: 4px;
   padding: 0 12px;
   border-top: 1px solid var(--line);
-  font-size: calc(10 * var(--ui-unit));
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 .ui-picker-list {
@@ -674,7 +721,7 @@ button.ui-chip-main:hover {
   gap: 8px;
   min-height: calc(48 * var(--ui-unit));
   padding: 0 calc(9 * var(--ui-unit)) 0 calc(12 * var(--ui-unit));
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   cursor: var(--cursor-pointer);
 }
 /* A row with one line is shorter than one with a second line. */
@@ -717,10 +764,8 @@ button.ui-chip-main:hover {
 /* A heading over a run of options (the model picker's "Claude" and "Local"). */
 .ui-picker-group {
   padding: calc(8 * var(--ui-unit)) calc(12 * var(--ui-unit)) calc(2 * var(--ui-unit));
-  font-size: calc(10 * var(--ui-unit));
+  font-size: var(--type-xs);
   font-weight: 590;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 /* A heading that folds its section: the same look, a chevron that turns, and a highlight when the
@@ -735,7 +780,7 @@ button.ui-chip-main:hover {
   padding-top: calc(4 * var(--ui-unit));
   padding-bottom: calc(4 * var(--ui-unit));
   border: 0;
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: none;
   font-family: inherit;
   text-align: left;
@@ -761,12 +806,12 @@ button.ui-chip-main:hover {
 /* A line under an open section's heading (a check under way, what a server said). */
 .ui-picker-group-note {
   padding: 0 calc(12 * var(--ui-unit)) calc(4 * var(--ui-unit)) calc(28 * var(--ui-unit));
-  font-size: calc(10 * var(--ui-unit));
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 /* A row with a line drawn under it (`rowExtra`): the two read as one block. */
 .ui-picker-row.expanded {
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: color-mix(in srgb, var(--accent) 6%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
 }
@@ -783,11 +828,11 @@ button.ui-chip-main:hover {
   min-width: 0;
 }
 .ui-picker-title {
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   font-weight: 510;
 }
 .ui-picker-sub {
-  font-size: calc(10 * var(--ui-unit));
+  font-size: var(--type-xs);
   color: var(--secondary);
 }
 .ui-picker-option .ui-icon {
@@ -798,33 +843,8 @@ button.ui-chip-main:hover {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   color: var(--secondary);
-}
-
-/* Pill tabs. */
-.ui-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.ui-tab {
-  border: 0;
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: none;
-  color: var(--secondary);
-  font: inherit;
-  font-size: calc(12 * var(--ui-unit));
-  cursor: var(--cursor-pointer);
-}
-.ui-tab:hover:not(:disabled) {
-  background: var(--hover);
-}
-.ui-tab[aria-selected='true'] {
-  color: var(--text);
-  background: color-mix(in srgb, var(--surface-alt) 93%, var(--fx-accent));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fx-accent) 23%, transparent);
 }
 
 /* Tooltip. */
@@ -837,10 +857,10 @@ button.ui-chip-main:hover {
   transform: translate(-50%, calc(-100% - 6px));
   padding: 5px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: var(--surface-alt);
   box-shadow: var(--elev-3);
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-sm);
   font-weight: 500;
   line-height: 1.35;
   pointer-events: none;
@@ -848,75 +868,109 @@ button.ui-chip-main:hover {
   animation: ui-appear 120ms ease-out;
 }
 
-/* Toast: always opaque. */
+/* Notice: always opaque, in its tone. */
 .ui-toast {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  max-width: min(620px, 90vw);
-  padding: 10px 12px 10px 15px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-toast);
+  gap: var(--space-6);
+  width: calc(380 * var(--ui-unit));
+  max-width: 100%;
+  overflow: hidden;
+  padding: var(--space-6) var(--space-4) var(--space-6) calc(16 * var(--ui-unit));
+  border: 1px solid var(--t-line);
+  border-radius: var(--radius-card);
   background: var(--surface);
-  box-shadow: var(--shadow);
-  font-size: calc(12 * var(--ui-unit));
-  line-height: 1.6;
-  animation: ui-appear var(--motion-toast, 100ms) ease;
+  box-shadow: var(--elev-2);
+  font-size: var(--type-md);
+  animation: ui-notice-in var(--motion-toast, 210ms) var(--ease-out-soft);
 }
-.ui-toast-icon {
-  display: inline-flex;
-  color: var(--muted);
-  flex: none;
+.ui-toast::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--t);
 }
-.ui-toast-text {
+@keyframes ui-notice-in {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+}
+.ui-toast-body {
   flex: 1;
   min-width: 0;
+}
+.ui-toast-text,
+button.ui-toast-text:hover:not(:disabled) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--type-md);
+  font-weight: 600;
+  text-align: left;
+}
+button.ui-toast-text:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.ui-toast-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--type-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text);
 }
 .ui-toast-action,
 .ui-toast-x {
   flex: none;
 }
-/* In the main area (see App), right-aligned and below the top bar and the tag strip: App measures
-   where the chat area starts into --toast-top. */
+/* The notices' place: top right of the chat, below the top bar and never over the side panel. App
+   measures where the chat area starts into --toast-top. */
 .ui-toast-slot {
   position: absolute;
   z-index: var(--z-toast);
-  top: calc(var(--toast-top, calc(var(--topbar-height) + var(--tags-strip-height))) + 10px);
+  top: calc(var(--toast-top, var(--topbar-height)) + 10px);
   right: 16px;
+  width: calc(380 * var(--ui-unit));
   max-width: calc(100% - 32px);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  pointer-events: none;
+  gap: var(--space-4);
 }
-.ui-toast-slot > * {
-  pointer-events: auto;
+.ui-toast-rest {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: 0 var(--space-5);
+  height: var(--h-sm);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--elev-2);
+  color: var(--muted);
+  font-size: var(--type-sm);
 }
-/* The settings-change toast, just below the main one. */
-.shell-main > .ui-toast-slot.ui-toast-slot-settings {
-  top: calc(var(--toast-top, calc(var(--topbar-height) + var(--tags-strip-height))) + 64px);
-}
-/* While a centred dialog is open both slots move to the bottom of the main area, clear of the
-   dialog's head and its close button. */
+/* While a centred dialog is open the newest notice moves to the bottom of the main area, clear of the
+   dialog's head and its close button; the others wait. */
 body:has(> .ui-backdrop:not(.clear)) .shell-main > .ui-toast-slot {
   top: auto;
   bottom: 16px;
 }
-body:has(> .ui-backdrop:not(.clear)) .shell-main > .ui-toast-slot.ui-toast-slot-settings {
-  top: auto;
-  bottom: 70px;
+body:has(> .ui-backdrop:not(.clear)) .shell-main > .ui-toast-slot > :not(:first-child) {
+  display: none;
 }
-/* And while a toast is up the dialog stops above it, so the toast never covers the dialog's foot
+/* And while a notice is up the dialog stops above it, so the notice never covers the dialog's foot
    (its buttons, or the last rows of a list) in a short window. */
 body:has(.shell-main > .ui-toast-slot):has(> .ui-backdrop:not(.clear)) > .ui-backdrop:not(.clear) {
-  padding-bottom: 90px;
-}
-body:has(.shell-main > .ui-toast-slot-settings):has(> .ui-backdrop:not(.clear)) > .ui-backdrop:not(.clear) {
-  padding-bottom: 144px;
+  padding-bottom: 100px;
 }
 
 /* Settings rows. */
@@ -932,11 +986,11 @@ body:has(.shell-main > .ui-toast-slot-settings):has(> .ui-backdrop:not(.clear)) 
   min-width: 0;
 }
 .setting-title {
-  font-size: calc(12 * var(--ui-unit));
+  font-size: var(--type-md);
 }
 .setting-desc {
-  font-size: calc(11 * var(--ui-unit));
-  line-height: 1.75;
+  font-size: var(--type-sm);
+  line-height: 1.5;
   color: var(--secondary);
 }
 .setting-control {
@@ -959,10 +1013,10 @@ body:has(.shell-main > .ui-toast-slot-settings):has(> .ui-backdrop:not(.clear)) 
   min-width: 58px;
   padding: 10px 13px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-button);
+  border-radius: var(--radius);
   background: none;
   color: var(--secondary);
-  font-size: 10px;
+  font-size: var(--type-xs);
 }
 .ui-tile:hover:not(:disabled) {
   background: var(--hover);
@@ -981,73 +1035,21 @@ body:has(.shell-main > .ui-toast-slot-settings):has(> .ui-backdrop:not(.clear)) 
  * Zen zeroes the panel durations and freezes scale, quiet effects drop the entrances.
  * ------------------------------------------------------------------------------------------- */
 
-/* The panel spring: menus 340 ms from the top right, dialogs 440 ms from the centre
-   20% down, anchored dialogs 340 ms. */
-@keyframes ui-panel-spring {
-  0% {
+/* Menus, dialogs and pickers: a fade and a 6 px rise. */
+@keyframes ui-rise {
+  from {
     opacity: 0;
-    translate: 0 12px;
-    scale: 0.95 0.9;
-    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  }
-  34% {
-    opacity: 1;
-    translate: 0 -2px;
-    scale: 1.006 1.018;
-  }
-  55% {
-    translate: 0 1px;
-    scale: 0.998 0.993;
-  }
-  76% {
-    translate: 0 -0.5px;
-    scale: 1.001 1.003;
-  }
-  100% {
-    opacity: 1;
-    translate: 0 0;
-    scale: 1 1;
+    translate: 0 6px;
   }
 }
 .ui-menu {
-  transform-origin: top right;
-  animation: ui-panel-spring var(--motion-menu-in, 340ms) var(--ease-spring-settle) both;
-}
-.ui-submenu {
-  transform-origin: top left;
+  animation: ui-rise var(--motion-menu-in, 210ms) var(--ease-out-soft) both;
 }
 .ui-dialog {
-  transform-origin: 50% 20%;
-  animation: ui-panel-spring var(--motion-dialog-in, 440ms) var(--ease-spring-settle) both;
-}
-.ui-dialog.anchored {
-  transform-origin: top left;
-  animation-duration: var(--motion-menu-in, 340ms);
-}
-/* The picker popover's open: 210 ms with a slight overshoot. */
-@keyframes ui-picker-open {
-  0% {
-    opacity: 0;
-    translate: 0 -7px;
-    scale: 0.96 0.93;
-  }
-  65% {
-    opacity: 1;
-    scale: 1.008 1.014;
-  }
-  100% {
-    opacity: 1;
-    translate: 0 0;
-    scale: 1 1;
-  }
+  animation: ui-rise var(--motion-dialog-in, 210ms) var(--ease-out-soft) both;
 }
 .ui-picker-pop {
-  transform-origin: top left;
-  animation: ui-picker-open var(--motion-picker-in, 210ms) cubic-bezier(0.18, 0.85, 0.25, 1) both;
-}
-/* Opened above its control, it grows from the edge next to the control. */
-.ui-picker-pop.above {
-  transform-origin: bottom left;
+  animation: ui-rise var(--motion-picker-in, 210ms) var(--ease-out-soft) both;
 }
 :root[data-effects='quiet'] .ui-menu,
 :root[data-effects='quiet'] .ui-dialog,

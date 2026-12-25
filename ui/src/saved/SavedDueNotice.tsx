@@ -22,6 +22,7 @@ export function SavedDueNotice() {
       toast.show({
         kind: 'info',
         text,
+        key: 'saved-due',
         ttlMs: 60_000,
         action: {
           label: 'Open Saved',

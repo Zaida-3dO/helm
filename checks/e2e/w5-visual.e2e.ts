@@ -404,7 +404,8 @@ const INJECT_TOASTS = () => {
     t.className = "ui-toast";
     t.setAttribute("role", "status");
     t.setAttribute("data-kind", kind);
-    t.innerHTML = `<span class="ui-toast-icon">${kind === "error" ? alert : info}</span><span class="ui-toast-text">${text}</span>${action ? `<button type="button" class="ui-btn ui-btn-text ui-toast-action">${action}<kbd>Ctrl+Z</kbd></button>` : ""}<button type="button" class="ui-btn ui-btn-icon ui-toast-x" aria-label="Dismiss notice">${x}</button>`;
+    t.setAttribute("data-tone", kind === "error" ? "danger" : kind === "restored" ? "ok" : "plain");
+    t.innerHTML = `<span class="ui-mark-tile">${kind === "error" ? alert : info}</span><div class="ui-toast-body"><div class="ui-toast-text">${text}</div></div>${action ? `<button type="button" class="ui-btn ui-btn-secondary ui-btn-sm ui-toast-action">${action}</button>` : ""}<button type="button" class="ui-btn ui-btn-icon ui-toast-x" aria-label="Dismiss">${x}</button>`;
     box.appendChild(t);
   }
   document.body.appendChild(box);

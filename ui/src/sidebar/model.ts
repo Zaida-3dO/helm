@@ -265,19 +265,18 @@ export function titleCluster(b: { muted: boolean; shared: boolean; children: num
   return out;
 }
 
-export type RightMark = 'chip' | 'queue' | 'archive' | 'flag' | 'status' | 'age';
+export type RightMark = 'chip' | 'queue' | 'archive' | 'marks' | 'age';
 
 /** The far-right cluster, left to right, as it reads on hover: activity phrase, queue, the archive
- *  button's slot, the needs-you flag, the one status icon, and the age hard right (the menu button
+ *  button's slot, the marks (the flag, then the one status icon), and the age hard right (the menu button
  *  takes its place on hover). The slot is always held: at rest it sits at the cluster's left end,
  *  so the title is as wide at rest as on hover. */
-export function rightCluster(b: { chip: boolean; queue: boolean; flag: boolean; status: boolean }): RightMark[] {
+export function rightCluster(b: { chip: boolean; queue: boolean; marks: boolean }): RightMark[] {
   const out: RightMark[] = [];
   if (b.chip) out.push('chip');
   if (b.queue) out.push('queue');
   out.push('archive');
-  if (b.flag) out.push('flag');
-  if (b.status) out.push('status');
+  if (b.marks) out.push('marks');
   out.push('age');
   return out;
 }

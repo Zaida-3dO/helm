@@ -1,0 +1,428 @@
+/* The shared parts (ui/parts.tsx). A tinted part reads --t, --t-bg and --t-line; a screen only picks
+   the tone. */
+
+[data-tone='accent'] {
+  --t: var(--accent);
+  --t-bg: var(--accent-bg);
+  --t-line: var(--accent-line);
+}
+[data-tone='second'] {
+  --t: var(--accent-2);
+  --t-bg: var(--accent-2-bg);
+  --t-line: var(--accent-2-line);
+}
+[data-tone='timer'] {
+  --t: var(--from-timer);
+  --t-bg: var(--from-timer-bg);
+  --t-line: var(--from-timer-line);
+}
+[data-tone='ok'] {
+  --t: var(--success);
+  --t-bg: var(--success-bg);
+  --t-line: var(--success-line);
+}
+[data-tone='warn'] {
+  --t: var(--warn);
+  --t-bg: var(--warn-bg);
+  --t-line: var(--warn-line);
+}
+[data-tone='danger'] {
+  --t: var(--danger);
+  --t-bg: var(--danger-bg);
+  --t-line: var(--danger-line);
+}
+[data-tone='plain'] {
+  --t: var(--secondary);
+  --t-bg: var(--hover);
+  --t-line: var(--line-strong);
+}
+/* A project's colour: --t is set on the element. Its icon is darkened in light, to stay readable. */
+[data-tone='project'] {
+  --t-bg: color-mix(in srgb, var(--t) 20%, var(--surface));
+  --t-line: color-mix(in srgb, var(--t) 40%, var(--surface));
+  --t-icon: var(--t);
+}
+:root[data-theme='light'] [data-tone='project'] {
+  --t-bg: color-mix(in srgb, var(--t) 17%, var(--surface));
+  --t-icon: color-mix(in srgb, var(--t) 62%, black);
+}
+
+/* Tile. */
+.ui-mark-tile {
+  flex: none;
+  width: calc(32 * var(--ui-unit));
+  height: calc(32 * var(--ui-unit));
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius);
+  background: var(--t-bg, var(--hover));
+  color: var(--t-icon, var(--t, var(--secondary)));
+}
+.ui-mark-tile[data-size='sm'] {
+  width: calc(28 * var(--ui-unit));
+  height: calc(28 * var(--ui-unit));
+}
+.ui-mark-tile[data-size='lg'] {
+  width: calc(44 * var(--ui-unit));
+  height: calc(44 * var(--ui-unit));
+  border-radius: var(--radius-card);
+}
+.ui-mark-tile[data-size='xl'] {
+  width: calc(56 * var(--ui-unit));
+  height: calc(56 * var(--ui-unit));
+  border-radius: var(--radius-dialog);
+}
+
+/* Badge. */
+.ui-badge {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: calc(18 * var(--ui-unit));
+  height: calc(18 * var(--ui-unit));
+  padding: 0 calc(5 * var(--ui-unit));
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+  color: var(--secondary);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.ui-badge[data-kind='needs'] {
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
+}
+.ui-badge[data-kind='soft'] {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+/* List item. */
+.ui-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.ui-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-height: calc(52 * var(--ui-unit));
+  padding: calc(9 * var(--ui-unit)) var(--space-5) calc(9 * var(--ui-unit)) var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+  transition:
+    background-color var(--motion-button-colour, 110ms) ease,
+    border-color var(--motion-button-colour, 110ms) ease;
+}
+.ui-item:has(> .ui-item-text > button.ui-item-open):hover {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--hover) 60%, var(--surface));
+}
+.ui-item[data-selected],
+.ui-item[data-selected]:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
+}
+.ui-item[data-marked]::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: calc(10 * var(--ui-unit));
+  bottom: calc(10 * var(--ui-unit));
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--t);
+}
+.ui-item-text {
+  flex: 1;
+  min-width: 0;
+}
+/* The title is the button; its hit area is the whole item, under the actions. */
+.ui-item-open,
+button.ui-item-open:hover:not(:disabled) {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--type-md);
+  font-weight: 550;
+  text-align: left;
+}
+button.ui-item-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-card);
+}
+button.ui-item-open:focus-visible {
+  outline: none;
+}
+button.ui-item-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ui-item-title,
+.ui-item-sub {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-item-sub {
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.ui-item-sub.two {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.ui-item-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.ui-item-actions {
+  position: relative;
+  z-index: 1;
+  display: none;
+  gap: var(--space-1);
+}
+.ui-item:hover .ui-item-actions,
+.ui-item:focus-within .ui-item-actions,
+.ui-item-actions:has([aria-expanded='true']) {
+  display: flex;
+}
+.ui-item:hover .ui-item-meta.gives-way,
+.ui-item:focus-within .ui-item-meta.gives-way,
+.ui-item-meta:has(+ .ui-item-actions [aria-expanded='true']) {
+  display: none;
+}
+@media (hover: none) {
+  .ui-item-actions {
+    display: flex;
+  }
+}
+/* Anything of the item's own under its text can be pressed too. */
+.ui-item-text > :not(.ui-item-open, .ui-item-sub) {
+  position: relative;
+  z-index: 1;
+}
+.ui-item[data-off] .ui-item-open {
+  color: var(--muted);
+}
+.ui-item[data-off] .ui-mark-tile {
+  filter: grayscale(1);
+  opacity: 0.7;
+}
+.ui-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin: calc(18 * var(--ui-unit)) 2px var(--space-4);
+}
+.ui-group:first-child {
+  margin-top: 0;
+}
+.ui-group h3 {
+  margin: 0;
+  color: var(--secondary);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+.ui-group-end {
+  margin-left: auto;
+}
+
+/* Card. */
+.ui-card {
+  display: block;
+  width: 100%;
+  padding: calc(14 * var(--ui-unit));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+  font-size: var(--type-md);
+  text-align: left;
+}
+button.ui-card:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--hover) 60%, var(--surface));
+}
+
+/* A place: its header, then a body that scrolls. */
+.ui-place {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg);
+}
+.ui-place-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: calc(52 * var(--ui-unit));
+  padding: 0 var(--space-5) 0 var(--space-7);
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 9%, var(--sidebar)), var(--sidebar) 60%);
+}
+.ui-place-head h2 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--type-lg);
+  font-weight: 600;
+}
+.ui-place-drag {
+  flex: 1;
+  align-self: stretch;
+}
+.ui-place-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--space-7) 0;
+}
+.ui-place-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-7);
+}
+
+/* Empty, loading and failed. */
+.ui-empty {
+  height: 100%;
+  min-height: calc(260 * var(--ui-unit));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-9) 6vh;
+  text-align: center;
+}
+.ui-empty .ui-mark-tile {
+  margin-bottom: var(--space-4);
+}
+.ui-empty h3 {
+  margin: 0;
+  font-size: var(--type-lg);
+  font-weight: 600;
+}
+.ui-empty p {
+  max-width: calc(320 * var(--ui-unit));
+  margin: 0;
+  color: var(--muted);
+}
+.ui-empty > .ui-btn {
+  margin-top: var(--space-6);
+}
+.ui-item-ghost {
+  pointer-events: none;
+}
+.ui-ghost-line {
+  display: block;
+  width: 45%;
+  height: calc(9 * var(--ui-unit));
+  margin: calc(4 * var(--ui-unit)) 0;
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+}
+.ui-ghost-line.short {
+  width: 28%;
+}
+
+/* Switch. */
+.ui-switch,
+.ui-switch:hover:not(:disabled) {
+  position: relative;
+  flex: none;
+  width: calc(34 * var(--ui-unit));
+  height: calc(20 * var(--ui-unit));
+  padding: 0;
+  border: 1px solid var(--muted);
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+}
+.ui-switch > span {
+  position: absolute;
+  left: calc(2 * var(--ui-unit));
+  top: 50%;
+  width: calc(14 * var(--ui-unit));
+  height: calc(14 * var(--ui-unit));
+  border-radius: 50%;
+  background: var(--secondary);
+  translate: 0 -50%;
+  transition: left var(--motion-button-colour, 110ms) ease;
+}
+.ui-switch[aria-checked='true'],
+.ui-switch[aria-checked='true']:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-fill);
+}
+.ui-switch[aria-checked='true'] > span {
+  left: calc(16 * var(--ui-unit));
+  background: var(--on-accent-fill);
+}
+
+/* Progress. */
+.ui-progress {
+  height: calc(6 * var(--ui-unit));
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--t) 18%, var(--surface));
+}
+.ui-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--t);
+}
+
+/* Form field. */
+.ui-field {
+  display: grid;
+  gap: var(--space-3);
+}
+.ui-field > label {
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+.ui-field-note {
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.ui-field-note[data-error] {
+  color: var(--danger);
+}
+
+/* Forced colours drop fills and shadows: what is on, chosen or measured keeps a system colour. */
+@media (forced-colors: active) {
+  .ui-item[data-selected] {
+    border: 2px solid Highlight;
+  }
+  .ui-switch[aria-checked='true'] > span,
+  .ui-progress > span {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}

@@ -131,10 +131,9 @@ test('chat row clusters: title marks right after the title, and the far-right cl
   assert.deepEqual(titleCluster({ muted: false, shared: false, children: 3, expanded: true }), [], 'expanded: no count');
   // The far-right cluster, left to right: activity phrase, queue, the archive button's slot, the
   // flag, the one status icon, age hard right. The slot is there on every row.
-  assert.deepEqual(rightCluster({ chip: true, queue: true, flag: true, status: true }), ['chip', 'queue', 'archive', 'flag', 'status', 'age']);
-  assert.deepEqual(rightCluster({ chip: false, queue: false, flag: false, status: false }), ['archive', 'age'], 'age sits hard right; no icon pushes it in');
-  assert.deepEqual(rightCluster({ chip: false, queue: true, flag: false, status: false }), ['queue', 'archive', 'age']);
-  assert.deepEqual(rightCluster({ chip: false, queue: false, flag: true, status: false }), ['archive', 'flag', 'age'], 'the flag shows with or without a status');
+  assert.deepEqual(rightCluster({ chip: true, queue: true, marks: true }), ['chip', 'queue', 'archive', 'marks', 'age']);
+  assert.deepEqual(rightCluster({ chip: false, queue: false, marks: false }), ['archive', 'age'], 'age sits hard right; no icon pushes it in');
+  assert.deepEqual(rightCluster({ chip: false, queue: true, marks: false }), ['queue', 'archive', 'age']);
 });
 
 test('age is relative: now, minutes, hours, days', () => {
@@ -765,7 +764,7 @@ test('hover actions sit inside the full-width highlight, in places the cluster k
   assert.deepEqual([...hidden], ['sb-age']);
 });
 
-test('marks hug the title right after it, and the wheel/star slots keep the gap to the date', () => {
+test('marks hug the title, and the rest of the row stays at its right edge', () => {
   const css = readFileSync(new URL('./sidebar.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = css.split('}').map((chunk) => {
     const [selector = '', body = ''] = chunk.split('{');
@@ -780,12 +779,4 @@ test('marks hug the title right after it, and the wheel/star slots keep the gap 
   const right = find('.sb-right');
   assert.equal(right.length, 1, 'the right cluster has one rule');
   assert.match(right[0]!.body, /margin-left:\s*auto/, 'queue, status and time stay pinned to the right edge');
-  // The 20 px wheel and 26 px star get slots of their own box: on the 13 px slot they overhung it
-  // and pressed into the queue and the date, so the cluster's 8 px gap is the visible gap again.
-  const width = (sel: string): string | undefined => {
-    const r = find(sel)[0];
-    return r?.body.match(/(?:^|[;\s])width:\s*([\d.]+px)/)?.[1];
-  };
-  for (const kind of ['running', 'lingering']) assert.equal(width(`.sb-mark[data-kind='${kind}']`), '20px', `${kind}'s slot fits the 20 px wheel`);
-  for (const kind of ['done', 'unread']) assert.equal(width(`.sb-mark[data-kind='${kind}']`), '26px', `${kind}'s slot fits the 26 px star`);
 });

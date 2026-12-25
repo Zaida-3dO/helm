@@ -76,57 +76,25 @@
   box-shadow: var(--chrome-tile-shadow);
 }
 
-/* ---- The completion star, the still variant. ---- */
+/* ---- A row's marks. ---- */
 
-.ui-star {
-  /* Light mode. The face is tinted with ice so it holds on a light page; a near-white face
-     assumes the moving aura behind it, which the still variant dims. */
-  --star-ice: color-mix(in srgb, #207cae 82%, var(--accent));
-  --star-violet: color-mix(in srgb, #7c53bf 82%, var(--accent));
-  --star-face: color-mix(in srgb, var(--star-ice) 38%, #f4fcff);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.ui-marks {
   flex: none;
+  display: inline-flex;
+  gap: var(--space-2);
 }
-:root[data-theme='dark'] .ui-star {
-  --star-ice: color-mix(in srgb, #81ddff 78%, var(--fx-accent));
-  --star-violet: color-mix(in srgb, #baa0ff 80%, var(--accent));
-  --star-face: #f4fcff;
+.ui-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(20 * var(--ui-unit));
+  height: calc(20 * var(--ui-unit));
+  color: var(--t, inherit);
 }
-.ui-star-ice {
-  stop-color: var(--star-ice);
-}
-.ui-star-violet {
-  stop-color: var(--star-violet);
-}
-.ui-star-aura {
-  opacity: 0.3;
-  transform: scale(0.8);
-  transform-box: view-box;
-  transform-origin: 13px 13px;
-}
-.ui-star-rays {
-  fill: none;
-  stroke: var(--star-violet);
-  stroke-width: 0.6;
-  stroke-linecap: round;
-  opacity: 0.8;
-}
-.ui-star-face {
-  fill: var(--star-face);
-  stroke: var(--star-ice);
-  stroke-width: 0.45;
-  stroke-linejoin: round;
-}
-.ui-star-facets {
-  fill: none;
-  stroke: var(--star-ice);
-  stroke-width: 0.35;
-  opacity: 0.9;
-}
-.ui-star-core {
-  fill: #fff;
+.ui-star {
+  display: block;
+  flex: none;
+  fill: var(--accent-2);
 }
 
 /* ---- The wheel mark. ---- */
@@ -189,38 +157,13 @@
   animation: ui-wheel-turn 9s linear infinite;
 }
 
-/* The unread star shimmers: its aura breathes and its rays twinkle, out of step, in the star's own
-   colours. Opt in with .ui-star-shimmer. */
-.ui-star-shimmer .ui-star-aura {
-  animation: ui-star-breathe 3.6s ease-in-out infinite;
-}
-.ui-star-shimmer .ui-star-rays {
-  animation: ui-star-twinkle 2.4s ease-in-out -0.9s infinite;
-}
-.ui-star-shimmer .ui-star-core {
-  animation: ui-star-twinkle 2.4s ease-in-out infinite;
-}
-@keyframes ui-star-breathe {
-  50% {
-    opacity: 0.62;
-    transform: scale(1);
-  }
-}
-@keyframes ui-star-twinkle {
-  50% {
-    opacity: 0.4;
-  }
-}
-
 /* Quiet effects and reduced motion keep every mark still. (The slow-display setting does the same
    for every animation at once, in perf.css.) */
-:root[data-effects='quiet'] .ui-wheel-working,
-:root[data-effects='quiet'] .ui-star-shimmer * {
+:root[data-effects='quiet'] .ui-wheel-working {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  .ui-wheel-working,
-  .ui-star-shimmer * {
+  .ui-wheel-working {
     animation: none;
   }
 }

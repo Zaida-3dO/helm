@@ -22,7 +22,9 @@ import {
   ArrowUp,
   ArrowUpRight,
   ArrowUpToLine,
+  AppWindow,
   Bookmark,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -64,8 +66,10 @@ import {
   Info,
   Keyboard,
   LayoutGrid,
+  Layers,
   Lightbulb,
   Link,
+  ListChecks,
   ListCollapse,
   Lock,
   LogOut,
@@ -111,10 +115,13 @@ import {
   Trash,
   TriangleAlert,
   Undo2,
+  Users,
+  Volume2,
   Wand,
   WrapText,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react';
 import { kitIcon } from './iconBase.ts';
 
@@ -144,6 +151,17 @@ export const IconLink = kitIcon(Link, 'link');
 export const IconTrash = kitIcon(Trash, 'trash');
 export const IconGrip = kitIcon(GripVertical, 'grip-vertical');
 export const IconSliders = kitIcon(SlidersHorizontal, 'sliders-horizontal');
+
+// Places.
+export const IconTasks = kitIcon(ListChecks, 'list-checks');
+export const IconQueue = kitIcon(Layers, 'layers');
+export const IconPage = kitIcon(AppWindow, 'app-window');
+export const IconSchedules = kitIcon(CalendarClock, 'calendar-clock');
+export const IconPeople = kitIcon(Users, 'users');
+/** Enlarge a picture. */
+export const IconZoomIn = kitIcon(ZoomIn, 'zoom-in');
+/** A message that came from a speaker. */
+export const IconSpeaker = kitIcon(Volume2, 'volume-2');
 
 // Sidebar.
 export const IconPanelLeft = kitIcon(PanelLeft, 'panel-left');

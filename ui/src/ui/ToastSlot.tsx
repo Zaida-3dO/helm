@@ -1,25 +1,49 @@
-// The main toast slot's view: top-right of the main area, below the top bar and the tag strip.
+// The notices on screen: top right of the main area, below the top bar.
 
-import { useSyncExternalStore } from 'react';
-import { IconArchive } from './icons.tsx';
+import { useSyncExternalStore, type ReactNode } from 'react';
+import { Button } from './controls.tsx';
+import { IconArchive, IconCheck, IconSliders } from './icons.tsx';
 import { Toast } from './misc.tsx';
-import { toast } from './toasts.ts';
+import { toast, type LiveToast } from './toasts.ts';
+
+function glyph(t: LiveToast): ReactNode {
+  if (t.icon === 'archive') return <IconArchive size={16} />;
+  if (t.icon === 'settings') return <IconSliders size={16} />;
+  return t.tone === 'ok' || t.kind === 'restored' ? <IconCheck size={16} /> : undefined;
+}
 
 export function ToastSlotView() {
-  const t = useSyncExternalStore(toast.subscribe, toast.current);
-  if (!t) return null;
+  const { shown, more } = useSyncExternalStore(toast.subscribe, toast.view);
+  if (shown.length === 0) return null;
+  const close = (t: LiveToast, then?: () => void) => () => {
+    toast.dismiss(t.id);
+    then?.();
+  };
   return (
-    <div className="ui-toast-slot" data-testid="toast-slot">
-      <Toast
-        key={t.id}
-        kind={t.kind}
-        testId="notice"
-        icon={t.icon === 'archive' ? <IconArchive size={16} /> : t.kind === 'error' ? 'alert' : 'info'}
-        action={t.action ? { label: t.action.label, hint: t.action.hint, onClick: () => (toast.dismiss(t.id), t.action?.run()) } : undefined}
-        onDismiss={() => toast.dismiss(t.id)}
-      >
-        {t.text}
-      </Toast>
+    <div className="ui-toast-slot" data-testid="toast-slot" aria-live="polite" onPointerEnter={() => toast.hold(true)} onPointerLeave={() => toast.hold(false)} onFocus={() => toast.hold(true)} onBlur={() => toast.hold(false)}>
+      {shown.map((t) => (
+        <Toast
+          key={t.id}
+          kind={t.kind}
+          testId="notice"
+          tone={t.kind === 'error' ? 'danger' : (t.tone ?? (t.kind === 'restored' ? 'ok' : 'plain'))}
+          icon={glyph(t)}
+          detail={t.detail}
+          onOpen={t.open && close(t, t.open)}
+          action={t.action && { label: t.action.label, hint: t.action.hint, onClick: close(t, t.action.run) }}
+          onDismiss={close(t)}
+        >
+          {t.text}
+        </Toast>
+      ))}
+      {more > 0 && (
+        <div className="ui-toast-rest">
+          and {more} more
+          <Button variant="text" onClick={() => toast.dismissAll()}>
+            Close all
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

@@ -91,14 +91,14 @@ describe("host tools, the settings toast and the Allow card", { timeout: 10 * 60
     }
   });
 
-  test("H2: a chat's settings change shows the 8 s toast, and Undo restores the value", async () => {
+  test("H2: a chat's settings change shows a notice, and Undo restores the value", async () => {
     try {
       const set = await until("the app_update_settings answer", () => mcpAnswer(3));
       assert.equal(((set.result as Json).structuredContent as Json).applied && true, true, JSON.stringify(set));
-      await page().waitForSelector(tid("settings-toast"), { timeout: 15_000 });
-      assert.match(String(await page().textContent(tid("settings-toast"))), /compactSidebar/);
+      await page().waitForSelector(tid("notice"), { timeout: 15_000 });
+      assert.match(String(await page().textContent(tid("notice"))), /compactSidebar/);
       assert.equal(await api(page(), "preference_get", { key: "compactSidebar" }), true);
-      await page().locator(tid("settings-toast")).getByRole("button", { name: "Undo" }).click();
+      await page().locator(tid("notice")).getByRole("button", { name: "Undo" }).click();
       await until("the value restored", async () => (await api(page(), "preference_get", { key: "compactSidebar" })) === null || undefined);
       assert.equal(await api(page(), "preference_get", { key: "compactSidebar" }), null);
     } finally {
