@@ -324,7 +324,7 @@ fn build_queue_remove(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 /// words, when Helm is not carrying the chat on by itself.
 fn chat_retry_now(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatIdArgs = parse_args(args)?;
-    let scheduled = crate::outage::retry_now(&runtime(ctx)?, &a.chat_id)?;
+    let scheduled = crate::recovery::retry_now(&runtime(ctx)?, &a.chat_id)?;
     Ok(serde_json::json!({ "scheduled": scheduled }))
 }
 

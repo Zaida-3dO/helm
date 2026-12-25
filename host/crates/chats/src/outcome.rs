@@ -71,12 +71,15 @@ pub struct Ended {
     pub outcome: TurnOutcome,
     pub status: ChatStatus,
     pub error: Option<String>,
+    /// Something went wrong, as opposed to a turn that finished or was ended on purpose: what
+    /// Helm does about it is [`crate::recovery`]'s.
+    pub failed: bool,
 }
 
 impl Ended {
     /// The worker says the turn is over (`outcome`). `stopping`: a Stop was under way, so
-    /// anything but a clean stop is an interrupted one, and its error never reads as an outage to
-    /// carry on from. An archived chat's stop always counts as clean.
+    /// anything but a clean stop is an interrupted one, and nothing to carry on from. An archived
+    /// chat's stop always counts as clean.
     pub(crate) fn settled(
         outcome: TurnOutcome,
         error: Option<String>,
@@ -86,7 +89,7 @@ impl Ended {
         let clean = outcome == TurnOutcome::Stopped;
         let (status, error) = match (stopping, outcome) {
             (true, _) if clean || archived => (ChatStatus::Stopped, None),
-            (true, _) => (ChatStatus::Interrupted, error.map(not_an_outage)),
+            (true, _) => (ChatStatus::Interrupted, error),
             (false, TurnOutcome::Complete) => (ChatStatus::Idle, None),
             (false, TurnOutcome::Stopped) => (ChatStatus::Stopped, None),
             (false, _) => (
@@ -98,6 +101,7 @@ impl Ended {
             outcome,
             status,
             error,
+            failed: status == ChatStatus::Interrupted && !stopping && !archived,
         }
     }
 
@@ -111,8 +115,16 @@ impl Ended {
                 outcome: TurnOutcome::Interrupted,
                 status: ChatStatus::Interrupted,
                 error: Some(error),
+                failed: true,
             }
         }
+    }
+
+    /// The same end, of a chat that was being stopped (when `asked`): it shows what happened, and
+    /// nothing is carried on.
+    pub(crate) fn if_asked(mut self, asked: bool) -> Self {
+        self.failed &= !asked;
+        self
     }
 
     /// The turn never began, and the chat shows why.
@@ -121,6 +133,7 @@ impl Ended {
             outcome: TurnOutcome::Failed,
             status: ChatStatus::Interrupted,
             error: Some(error.into()),
+            failed: true,
         }
     }
 
@@ -130,6 +143,7 @@ impl Ended {
             outcome,
             status: ChatStatus::Idle,
             error: None,
+            failed: false,
         }
     }
 
@@ -139,17 +153,8 @@ impl Ended {
             outcome,
             status: ChatStatus::Starting,
             error: None,
+            failed: false,
         }
-    }
-}
-
-/// The error kept for a turn that was stopped on purpose: what the worker said, unless that reads
-/// as a lost connection or a service outage, which would have Helm carry the chat on by itself.
-pub(crate) fn not_an_outage(error: String) -> String {
-    if crate::outage::classify(&error).is_some() {
-        "Stopped before the turn finished.".to_owned()
-    } else {
-        error
     }
 }
 
@@ -163,7 +168,8 @@ mod tests {
     fn every_end_has_one_reading() {
         let outage = "API Error: Connection error.";
         let some = |s: &str| Some(s.to_owned());
-        // (outcome, error, stopping, archived) -> (status, error shown)
+        // (outcome, error, stopping, archived) -> (status, error shown); a failure is an
+        // interrupted end nobody asked for
         let rows = [
             ((O::Complete, None, false, false), (S::Idle, None)),
             ((O::Stopped, None, false, false), (S::Stopped, None)),
@@ -187,7 +193,7 @@ mod tests {
             ),
             (
                 (O::Interrupted, Some(outage), true, false),
-                (S::Interrupted, some("Stopped before the turn finished.")),
+                (S::Interrupted, some(outage)),
             ),
             (
                 (O::Interrupted, Some("boom"), true, true),
@@ -201,6 +207,7 @@ mod tests {
                 (outcome, status, shown),
                 "{outcome:?} {error:?} stopping {stopping} archived {archived}"
             );
+            assert_eq!(e.failed, status == S::Interrupted && !stopping, "{outcome:?} {error:?}");
         }
         for o in [
             O::Complete,

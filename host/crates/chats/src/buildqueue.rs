@@ -257,7 +257,7 @@ fn tree_working(db: &Database, chat_id: &str, now: i64) -> bool {
                 ""
             }
         );
-        let since = now - crate::outage::RECENT_MS;
+        let since = now - crate::recovery::RECENT_MS;
         tx.query_row(&sql, params![chat_id, since], |r| r.get::<_, bool>(0))
     })
     // A read that cannot be answered keeps the entry running: settling it on a database hiccup
@@ -717,7 +717,7 @@ mod tests {
             "a chat interrupted a moment ago may be carried on, so the entry waits"
         );
         assert!(
-            !tree_working(&db, "c3", crate::outage::RECENT_MS + 1_000),
+            !tree_working(&db, "c3", crate::recovery::RECENT_MS + 1_000),
             "one interrupted long ago will not be, so it counts as quiet"
         );
     }

@@ -608,6 +608,35 @@ fn hold_waiting(rt: &ChatRuntime, chat_id: &str, origin: SubmissionOrigin) -> Op
     hold_for(rt, chat_id, Some(origin), helm_core::now_ms())
 }
 
+/// Whether an automatic send to `chat_id` would have to wait for the graphics card now.
+pub(crate) fn card_taken(rt: &ChatRuntime, chat_id: &str) -> bool {
+    hold_waiting(rt, chat_id, SubmissionOrigin::App).is_some()
+}
+
+/// What the person typed and nobody has read goes back to their draft, oldest first, its images
+/// and files with it.
+pub(crate) fn typed_to_draft(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<()> {
+    let typed: Vec<(String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT s.id, s.text FROM submissions s
+             LEFT JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 AND s.state = 'saved' AND COALESCE(m.origin, 'typed') = 'typed'
+             ORDER BY s.created_at, s.id",
+        )?;
+        let rows = st.query_map([chat_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (id, text) in typed {
+        tx.execute(
+            "UPDATE submissions SET state = 'rejected' WHERE id = ?1",
+            [&id],
+        )?;
+        crate::attachments::unlink(tx, &id)?;
+        text_to_draft(tx, chat_id, &text)?;
+    }
+    Ok(())
+}
+
 /// Whether a saved message of `chat_id` must stay where it is right now: the chat is a picture
 /// chat (its lane owns its saved messages), or it runs on a local model server while a GPU hold is
 /// on or a picture is being made (whoever sent it), or its oldest saved message is an automatic

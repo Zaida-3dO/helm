@@ -1,0 +1,641 @@
+//! After a failure: trying again, moving to another model, and saying so when nothing helped.
+//!
+//! Every turn or start that fails opens (or continues) one row in `chat_failures`: what went
+//! wrong ([`crate::failure`]), how often it was tried again, on which models, and how it ended.
+//! The watch in [`crate::outage`] calls [`pass`] at every look, and each open row takes its next
+//! step ([`decide`], one table):
+//!
+//! 1. **The same again**, after the fault's own waits. A message Claude never read simply goes
+//!    again. A turn that was cut short is asked to check the current state first and not repeat
+//!    what may already have happened, and what still waits follows it.
+//! 2. **Another model**, when the fault may be the model's and a [`crate::seams::NextModel`]
+//!    names one.
+//! 3. **The person**: one line in the chat and one flag, saying what happened and what to do.
+//!
+//! A chat that was stopped on purpose or archived is never carried on, and neither is one the
+//! person has started writing in since. A used-up plan allowance waits for its
+//! [`crate::seams::LimitClock`], never for a timer. The rows stay behind, so a cause that keeps
+//! coming back can be found and fixed.
+
+use crate::actor::Cmd;
+use crate::failure::{self, Fault, Weight};
+use crate::outcome::TurnOutcome;
+use crate::runtime::{ChatRuntime, Shared};
+use crate::session_log::{self, RowWrite};
+use crate::submit::{insert_submission, NewSubmission};
+use crate::types::{
+    ChatSetModelArgs, ChatStatus, SubmissionMode, SubmissionOrigin, SubmissionState,
+};
+use helm_ipc::ApiError;
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde_json::json;
+
+/// A failure older than this is no longer carried on by itself.
+pub(crate) const RECENT_MS: i64 = 6 * 60 * 60 * 1000;
+/// Chats that failed together are tried again this far apart, in the order they failed.
+pub(crate) const STAGGER_MS: i64 = 10_000;
+/// Failures closer together than this count as together.
+const TOGETHER_MS: i64 = 5_000;
+/// After handing a chat over again, do not do it again for this long even if it still reads as
+/// stopped.
+const AFTER_SEND_MS: i64 = 10 * 60_000;
+/// Tries for one run of failures, whatever their causes and models: a chat that keeps finding new
+/// ways to fail is left to the person in the end.
+const MAX_TOTAL: u32 = 12;
+/// Between two tries over a used-up allowance, whatever the clock says.
+const LIMIT_GAP_MS: i64 = 5 * 60_000;
+/// Rows kept for looking back.
+const KEEP_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+/// Bytes of the error kept.
+const ERROR_KEEP: usize = 4 * 1024;
+
+/// The fixed prompt for a chat whose turn the connection or the service cut short.
+pub const OUTAGE_CONTINUATION_TEXT: &str = "Your last turn was cut short because the connection \
+or the service failed, not because of anything you did. Before you carry on, check the current \
+state (files, branches, running processes and any command you had started) and do not repeat an \
+action that may already have completed. Then continue the task.";
+
+/// The fixed prompt for a chat whose turn ended because its worker stopped unexpectedly.
+pub const WORKER_EXIT_CONTINUATION_TEXT: &str = "Your last turn was cut short because Helm's \
+worker process stopped unexpectedly, not because of anything you did. Before you carry on, check \
+the current state (files, branches, running processes and any command you had started) and do \
+not repeat an action that may already have completed. Then continue the task.";
+
+/// The fixed prompt for a chat whose turn the plan's allowance cut short, once it is open again.
+pub const LIMIT_CONTINUATION_TEXT: &str = "Your last turn was cut short because the plan's usage \
+allowance ran out. It is open again. Before you carry on, check the current state (files, \
+branches, running processes and any command you had started) and do not repeat an action that \
+may already have completed. Then continue the task.";
+
+/// The fixed prompt for a chat whose turn ended with any other error.
+pub const ERROR_CONTINUATION_TEXT: &str = "Your last turn ended with an error before it was \
+finished. Before you carry on, check the current state (files, branches, running processes and \
+any command you had started) and do not repeat an action that may already have completed. Then \
+continue the task.";
+
+fn continuation_text(fault: Fault) -> &'static str {
+    match fault {
+        Fault::Connection | Fault::Service | Fault::LocalServer => OUTAGE_CONTINUATION_TEXT,
+        Fault::WorkerExit | Fault::Start => WORKER_EXIT_CONTINUATION_TEXT,
+        Fault::Limit => LIMIT_CONTINUATION_TEXT,
+        _ => ERROR_CONTINUATION_TEXT,
+    }
+}
+
+pub(crate) fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS chat_failures (
+             id        INTEGER PRIMARY KEY,
+             chat_id   TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+             kind      TEXT NOT NULL,
+             error     TEXT NOT NULL,
+             run_id    TEXT,
+             began_at  INTEGER NOT NULL,
+             last_at   INTEGER NOT NULL,
+             tries     INTEGER NOT NULL DEFAULT 0,
+             total     INTEGER NOT NULL DEFAULT 0,
+             models    TEXT NOT NULL DEFAULT '[]',
+             next_at   INTEGER,
+             asked     INTEGER NOT NULL DEFAULT 0,
+             state     TEXT NOT NULL CHECK (state IN ('retrying', 'recovered', 'left', 'known', 'closed')),
+             how       TEXT,
+             ended_at  INTEGER
+         );
+         CREATE INDEX IF NOT EXISTS chat_failures_chat ON chat_failures(chat_id, id);
+         CREATE UNIQUE INDEX IF NOT EXISTS chat_failures_open ON chat_failures(chat_id)
+             WHERE state = 'retrying';",
+    )?;
+    tx.execute(
+        "DELETE FROM chat_failures WHERE ended_at < ?1",
+        [helm_core::now_ms() - KEEP_MS],
+    )?;
+    Ok(())
+}
+
+/// SQL: chat `c` has failed and Helm will try it again by itself shortly, so it has not ended yet
+/// for anyone who waits on it. A wait for the plan's allowance can last hours and does not count.
+pub const RETRY_PENDING_SQL: &str =
+    "EXISTS(SELECT 1 FROM chat_failures f WHERE f.chat_id = c.id AND f.state = 'retrying'
+            AND f.next_at IS NOT NULL AND f.kind <> 'limit')";
+
+// ------------------------------------------------------------------ what the actor records
+
+/// A turn or start of this chat just failed with `error`. Written before the chat shows as
+/// interrupted, so nobody sees the stop without what Helm does about it.
+pub(crate) fn failed(sh: &Shared, chat_id: &str, error: &str, run: Option<&str>, now: i64) {
+    let noted = sh.db.write(|tx| note(tx, chat_id, error, run, now));
+    match noted {
+        Ok(Some(Fault::Limit)) => {
+            if let Some(clock) = sh.limit_clock.get() {
+                clock.refused(chat_id, error, now);
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log::error!("chat {chat_id}: the failure was not recorded: {e}"),
+    }
+    // A failure with nothing to wait for takes its next step now.
+    sh.outage_poke.notify_one();
+}
+
+fn note(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    error: &str,
+    run: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Option<Fault>> {
+    let chat: Option<(bool, Option<String>)> = tx
+        .query_row(
+            &format!(
+                "SELECT COALESCE(c.provider, '') <> '', {} FROM chats c WHERE c.id = ?1",
+                crate::local::MODEL_ID_SQL
+            ),
+            [chat_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((local, model)) = chat else {
+        return Ok(None);
+    };
+    let fault = failure::read(error, local);
+    let open: Option<(i64, String, u32, u32, String)> = tx
+        .query_row(
+            "SELECT id, kind, tries, total, models FROM chat_failures
+             WHERE chat_id = ?1 AND state = 'retrying'",
+            [chat_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    // Tries are counted per cause: what one used up does not take from the few another allows.
+    let (tries, total) = match &open {
+        Some((_, kind, tries, total, _)) if kind == fault.as_str() => (*tries, *total),
+        Some((_, _, _, total, _)) => (0, *total),
+        None => (0, 0),
+    };
+    let next_at = if fault == Fault::Limit {
+        Some(now + LIMIT_GAP_MS * i64::from(tries.min(6)))
+    } else {
+        let wait = fault.plan().waits.get(tries as usize);
+        let ahead: i64 = tx.query_row(
+            "SELECT count(*) FROM chat_failures
+             WHERE state = 'retrying' AND kind = ?1 AND chat_id <> ?2 AND last_at > ?3",
+            params![fault.as_str(), chat_id, now - TOGETHER_MS],
+            |r| r.get(0),
+        )?;
+        wait.filter(|_| total < MAX_TOTAL)
+            .map(|w| now + w + ahead * STAGGER_MS)
+    };
+    let mut models: Vec<String> = open
+        .as_ref()
+        .and_then(|o| serde_json::from_str(&o.4).ok())
+        .unwrap_or_default();
+    if let Some(m) = model.filter(|m| !models.contains(m)) {
+        models.push(m);
+    }
+    let error = session_log::cut(error, ERROR_KEEP);
+    let models = json!(models).to_string();
+    match open {
+        Some((id, ..)) => tx.execute(
+            "UPDATE chat_failures SET kind = ?2, error = ?3, run_id = ?4, last_at = ?5, tries = ?6,
+                 total = ?7, models = ?8, next_at = ?9, asked = 0 WHERE id = ?1",
+            params![id, fault.as_str(), error, run, now, tries, total, models, next_at],
+        )?,
+        None => tx.execute(
+            "INSERT INTO chat_failures(chat_id, kind, error, run_id, began_at, last_at, models,
+                 next_at, state) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7, 'retrying')",
+            params![chat_id, fault.as_str(), error, run, now, models, next_at],
+        )?,
+    };
+    Ok(Some(fault))
+}
+
+/// A turn of this chat ended without failing: whatever it was recovering from is over.
+pub(crate) fn settled(
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    outcome: TurnOutcome,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let (state, how) = if outcome == TurnOutcome::Complete {
+        ("recovered", None)
+    } else {
+        ("closed", Some("stopped"))
+    };
+    tx.execute(
+        "UPDATE chat_failures SET state = ?2, ended_at = ?3, how = COALESCE(?4, CASE
+             WHEN total = 0 THEN 'the chat went on by itself or was written to'
+             WHEN json_array_length(models) > 1 THEN 'another model' ELSE 'tried again' END)
+         WHERE chat_id = ?1 AND state = 'retrying'",
+        params![chat_id, state, now, how],
+    )?;
+    Ok(())
+}
+
+/// Whether this chat's waiting messages are in this module's hands: it stopped on a failure and
+/// nothing has run since. Whatever else hands waiting messages over leaves such a chat alone.
+pub(crate) fn owns(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT c.status = 'interrupted' AND COALESCE((SELECT f.state IN ('retrying', 'left', 'known')
+             FROM chat_failures f WHERE f.chat_id = c.id ORDER BY f.id DESC LIMIT 1), 0)
+         FROM chats c WHERE c.id = ?1",
+        [chat_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|o| o.unwrap_or(false))
+}
+
+/// Whether the turn `run` got far enough that it has to be carried on in words. Not when Claude
+/// never read the message that opened it: sending that message again is all there is to do.
+pub(crate) fn was_under_way(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM submission_meta m JOIN submissions s ON s.id = m.submission_id
+                       WHERE m.run_id = ?1 AND s.state IN ('delivered', 'complete'))
+             OR (NOT EXISTS(SELECT 1 FROM submission_meta m JOIN submissions s ON s.id = m.submission_id
+                            WHERE m.run_id = ?1 AND s.state IN ('saved', 'dispatching', 'accepted'))
+                 AND EXISTS(SELECT 1 FROM runs r WHERE r.id = ?1 AND r.status IN ('interrupted', 'error')))",
+        [run],
+        |r| r.get(0),
+    )
+}
+
+// ------------------------------------------------------------------ the next step
+
+/// One open failure, with where its chat is now.
+#[derive(Clone, Debug)]
+struct Open {
+    id: i64,
+    chat_id: String,
+    fault: Fault,
+    error: String,
+    run: Option<String>,
+    last_at: i64,
+    tries: u32,
+    next_at: Option<i64>,
+    asked: bool,
+    models: Vec<String>,
+    status: ChatStatus,
+    archived: bool,
+    /// The person has written in the chat's draft since it failed.
+    writing: bool,
+}
+
+fn open_rows(tx: &Transaction<'_>, only: Option<&str>) -> rusqlite::Result<Vec<Open>> {
+    let mut st = tx.prepare(
+        "SELECT f.id, f.chat_id, f.kind, f.error, f.run_id, f.last_at, f.tries, f.next_at, f.asked,
+                f.models, c.status, c.archived,
+                trim(COALESCE(c.draft, '')) <> '' AND c.draft_revision > f.last_at
+         FROM chat_failures f JOIN chats c ON c.id = f.chat_id
+         WHERE f.state = 'retrying' AND (?1 IS NULL OR f.chat_id = ?1)
+           AND COALESCE(c.provider, '') <> 'image'
+         ORDER BY f.next_at, f.id LIMIT 300",
+    )?;
+    let rows = st.query_map([only], |r| {
+        Ok(Open {
+            id: r.get(0)?,
+            chat_id: r.get(1)?,
+            fault: Fault::parse(&r.get::<_, String>(2)?),
+            error: r.get(3)?,
+            run: r.get(4)?,
+            last_at: r.get(5)?,
+            tries: r.get(6)?,
+            next_at: r.get(7)?,
+            asked: r.get(8)?,
+            models: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
+            status: ChatStatus::parse(&r.get::<_, String>(10)?),
+            archived: r.get(11)?,
+            writing: r.get(12)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Wait,
+    /// The chat has moved on without Helm.
+    Close,
+    TryAgain,
+    /// Trying the same again is used up (or would not help).
+    NextModel,
+    Leave,
+}
+
+/// What an open failure does now. `opens_at`: the limit clock's answer, asked for
+/// [`Fault::Limit`] only (`None` when it knows nothing or there is none).
+fn decide(f: &Open, now: i64, online: bool, opens_at: Option<i64>) -> Step {
+    if f.archived || !(f.status.is_busy() || f.status == ChatStatus::Interrupted) {
+        return Step::Close;
+    }
+    if f.status.is_busy() {
+        return Step::Wait;
+    }
+    if f.writing {
+        return Step::Close;
+    }
+    if f.asked {
+        return Step::TryAgain;
+    }
+    let due = f.next_at.is_some_and(|t| t <= now);
+    if f.fault == Fault::Limit {
+        return match opens_at {
+            None => Step::Leave,
+            Some(t) if t <= now && due => Step::TryAgain,
+            Some(_) => Step::Wait,
+        };
+    }
+    if now - f.last_at > RECENT_MS {
+        return Step::Leave;
+    }
+    match f.next_at {
+        None if f.fault.plan().another_model => Step::NextModel,
+        None => Step::Leave,
+        Some(_) if !due || (f.fault == Fault::Connection && !online) => Step::Wait,
+        Some(_) => Step::TryAgain,
+    }
+}
+
+/// Whether a chat waits to be tried again once the connection is back.
+pub(crate) fn waits_for_connection(rt: &ChatRuntime) -> Vec<String> {
+    rt.db()
+        .snapshot(|tx| {
+            let mut st = tx.prepare(
+                "SELECT chat_id FROM chat_failures WHERE state = 'retrying' AND kind = ?1",
+            )?;
+            let rows = st.query_map([Fault::Connection.as_str()], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap_or_default()
+}
+
+/// Every open failure takes its next step. Blocking: call it off the async threads.
+pub(crate) fn pass(rt: &ChatRuntime, now: i64, online: bool) {
+    let rows = match rt.db().snapshot(|tx| open_rows(tx, None)) {
+        Ok(rows) => rows,
+        Err(e) => return log::warn!("the failed chats could not be read: {e}"),
+    };
+    for f in rows {
+        let opens_at = (f.fault == Fault::Limit)
+            .then(|| rt.sh.limit_clock.get())
+            .flatten()
+            .and_then(|c| c.opens_at(&f.chat_id, now));
+        let done = match decide(&f, now, online, opens_at) {
+            Step::Wait => Ok(()),
+            Step::Close => close(rt, &f, "the chat went on without Helm", now),
+            Step::TryAgain => try_again(rt, &f, now),
+            Step::NextModel => next_model(rt, f.clone(), now),
+            Step::Leave => leave(rt, &f, now),
+        };
+        if let Err(e) = done {
+            log::warn!("chat {}: its failure was not dealt with: {}", f.chat_id, e);
+        }
+    }
+}
+
+fn close(rt: &ChatRuntime, f: &Open, how: &str, now: i64) -> rusqlite::Result<()> {
+    rt.db().write(|tx| end(tx, f.id, "closed", how, now))
+}
+
+fn end(tx: &Transaction<'_>, id: i64, state: &str, how: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE chat_failures SET state = ?2, how = ?3, ended_at = ?4, asked = 0
+         WHERE id = ?1 AND state = 'retrying'",
+        params![id, state, how, now],
+    )?;
+    Ok(())
+}
+
+/// Hand the chat over again: the note that carries a cut turn on, if there was one, then every
+/// message still waiting, in order. Nothing is sent if the chat has moved on since it was read.
+fn try_again(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
+    // The graphics card is held for something else: the end of that hands messages over, and a
+    // try spent now would only join them.
+    if crate::submit::kept_back(rt, &f.chat_id) || crate::submit::card_taken(rt, &f.chat_id) {
+        return Ok(());
+    }
+    let sent = rt.db().write(|tx| {
+        let still = open_rows(tx, Some(&f.chat_id))?;
+        if !still.iter().any(|s| {
+            s.id == f.id
+                && s.last_at == f.last_at
+                && s.status == ChatStatus::Interrupted
+                && !s.archived
+        }) {
+            return Ok(false);
+        }
+        let text = continuation_text(f.fault);
+        let (oldest, noted): (Option<i64>, bool) = tx.query_row(
+            "SELECT min(created_at), COALESCE(max(text = ?2), 0) FROM submissions
+             WHERE chat_id = ?1 AND state = 'saved'",
+            params![f.chat_id, text],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let carry = !noted
+            && match &f.run {
+                Some(run) => was_under_way(tx, run)?,
+                None => false,
+            };
+        if !carry && oldest.is_none() {
+            end(tx, f.id, "closed", "nothing was left to send", now)?;
+            return Ok(false);
+        }
+        if carry {
+            insert_submission(
+                tx,
+                &NewSubmission {
+                    id: &uuid::Uuid::new_v4().to_string(),
+                    chat_id: &f.chat_id,
+                    text,
+                    mode: SubmissionMode::Prompt,
+                    state: SubmissionState::Saved,
+                    origin: SubmissionOrigin::App,
+                    priority: None,
+                    // Ahead of what still waits: that was sent into the turn this carries on.
+                    now: oldest.map_or(now, |o| o - 1),
+                    kind: None,
+                },
+            )?;
+        }
+        let max = f.fault.plan().waits.len() as u32;
+        let line = if f.fault == Fault::Limit {
+            "Claude's plan allowance is open again, so Helm is carrying this chat on.".to_owned()
+        } else if f.tries < max && max > 1 {
+            format!(
+                "{}. Helm is trying again ({} of {max}).",
+                f.fault.says(),
+                f.tries + 1
+            )
+        } else {
+            format!("{}. Helm is trying again.", f.fault.says())
+        };
+        context_row(rt, tx, &f.chat_id, &line, now)?;
+        tx.execute(
+            "UPDATE chat_failures SET tries = tries + 1, total = total + 1, asked = 0, next_at = ?2
+             WHERE id = ?1",
+            params![f.id, now + AFTER_SEND_MS],
+        )?;
+        Ok(true)
+    })?;
+    if sent {
+        log::info!(
+            "chat {}: trying again after a failure ({})",
+            f.chat_id,
+            f.fault.as_str()
+        );
+        crate::submit::emit_pending(rt, &f.chat_id);
+        if let Err(e) = rt.command(&f.chat_id, Cmd::HandOver) {
+            log::warn!("chat {}: not handed over: {}", f.chat_id, e.message);
+        }
+    }
+    Ok(())
+}
+
+/// Move the chat to the next model the list names and try there at once. With no list, or none
+/// left on it that takes this conversation, the chat is left to the person.
+fn next_model(rt: &ChatRuntime, mut f: Open, now: i64) -> rusqlite::Result<()> {
+    while let Some(model) = rt
+        .sh
+        .next_model
+        .get()
+        .and_then(|n| n.after(&f.chat_id, &f.models, f.fault))
+        .filter(|m| !f.models.contains(m))
+    {
+        f.models.push(model.clone());
+        let moved = crate::submit::chat_set_model(
+            rt,
+            ChatSetModelArgs {
+                chat_id: f.chat_id.clone(),
+                model: Some(model.clone()),
+                effort: None,
+                reason: Some(format!("{}.", f.fault.says())),
+            },
+        );
+        if let Err(e) = moved {
+            log::info!("chat {}: not moved to {model}: {}", f.chat_id, e.message);
+            continue;
+        }
+        rt.db().write(|tx| {
+            tx.execute(
+                "UPDATE chat_failures SET models = ?2, tries = 0, next_at = ?3 WHERE id = ?1",
+                params![f.id, json!(f.models).to_string(), now],
+            )
+        })?;
+        f.tries = 0;
+        return try_again(rt, &f, now);
+    }
+    leave(rt, &f, now)
+}
+
+/// Helm has done what it can: say so in the chat, flag it as loudly as the fault deserves, and
+/// put what the person typed back in their draft. Everything else that waits stays waiting, and
+/// goes with whatever is sent next.
+fn leave(rt: &ChatRuntime, f: &Open, now: i64) -> rusqlite::Result<()> {
+    let plan = f.fault.plan();
+    if plan.weight == Weight::Known {
+        return rt
+            .db()
+            .write(|tx| end(tx, f.id, "known", "waits for the person", now));
+    }
+    let what = if f.tries > 0 || f.models.len() > 1 {
+        format!("{}, and trying again did not help", f.fault.says())
+    } else {
+        f.fault.says().to_owned()
+    };
+    let line = format!("{what}. {}", plan.advice);
+    let filed = rt.db().write(|tx| {
+        end(tx, f.id, "left", "waits for the person", now)?;
+        crate::submit::typed_to_draft(tx, &f.chat_id)?;
+        context_row(rt, tx, &f.chat_id, &line, now)?;
+        // The agent's own question stands, and one flag is enough for what stops every chat.
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM chat_flags WHERE chat_id = ?1
+                            OR (?2 AND question = ?3))",
+            params![f.chat_id, plan.weight == Weight::High, line],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(false);
+        }
+        let reason: String = f.error.lines().next().unwrap_or("").chars().take(240).collect();
+        let priority = if plan.weight == Weight::High { "high" } else { "normal" };
+        crate::flags::file(tx, &f.chat_id, &line, &reason, priority, now).map(|_| true)
+    })?;
+    crate::submit::emit_chat(rt, &f.chat_id);
+    crate::submit::emit_pending(rt, &f.chat_id);
+    if filed {
+        rt.publish_attention();
+    }
+    Ok(())
+}
+
+fn context_row(
+    rt: &ChatRuntime,
+    tx: &Transaction<'_>,
+    chat_id: &str,
+    text: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let row = RowWrite {
+        source_key: format!("c:failure:{}", uuid::Uuid::new_v4()),
+        role: "context",
+        text: text.to_owned(),
+        thinking: String::new(),
+        tool_name: None,
+        tool_call_id: None,
+        status: "complete",
+        timestamp: now,
+        details: json!({"contextKind": "interruption"}),
+        entry_id: None,
+        parent_id: None,
+    };
+    session_log::upsert_row(tx, &rt.sh.cfg.artifacts(), chat_id, &row, rt.clock().next())?;
+    Ok(())
+}
+
+/// `chat_retry_now`: the person asks for a stopped chat's next try now, also one Helm had left.
+/// Anything Helm would not carry on is refused in plain words.
+pub fn retry_now(rt: &ChatRuntime, chat_id: &str) -> Result<bool, ApiError> {
+    let asked = rt
+        .db()
+        .write(|tx| {
+            let chat: Option<(String, bool, bool)> = tx
+                .query_row(
+                    "SELECT status, archived, trim(COALESCE(draft, '')) <> '' FROM chats WHERE id = ?1",
+                    [chat_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((status, archived, writing)) = chat else {
+                return Ok(Err(crate::ops::not_found()));
+            };
+            if archived || status != "interrupted" || !owns(tx, chat_id)? {
+                return Ok(Err(ApiError::new(
+                    "refused",
+                    "Helm is not waiting to try that chat again, so there is nothing to try now. \
+                     Send a message to carry on.",
+                )));
+            }
+            if writing {
+                return Ok(Err(ApiError::new(
+                    "refused",
+                    "That chat has a message being written: send it to carry on.",
+                )));
+            }
+            // The flag Helm raised when it stopped trying is answered by this.
+            tx.execute(
+                "DELETE FROM chat_flags WHERE chat_id = ?1 AND created_at =
+                     (SELECT ended_at FROM chat_failures WHERE chat_id = ?1 ORDER BY id DESC LIMIT 1)",
+                [chat_id],
+            )?;
+            tx.execute(
+                "UPDATE chat_failures SET state = 'retrying', asked = 1, ended_at = NULL, how = NULL
+                 WHERE id = (SELECT max(id) FROM chat_failures WHERE chat_id = ?1)",
+                [chat_id],
+            )?;
+            Ok(Ok(true))
+        })
+        .map_err(|e: rusqlite::Error| ApiError::internal(e.to_string()))??;
+    rt.publish_attention();
+    rt.sh.outage_poke.notify_one();
+    Ok(asked)
+}

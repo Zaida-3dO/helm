@@ -1977,7 +1977,7 @@ pub(crate) fn lane(cmd: &Cmd) -> Lane {
         | Cmd::ToolStop { .. }
         | Cmd::Terminate
         | Cmd::Archived => Lane::Interrupt,
-        Cmd::Dispatch(_) | Cmd::ApplyEdit | Cmd::Unstick { .. } => Lane::Soon,
+        Cmd::Dispatch(_) | Cmd::HandOver | Cmd::ApplyEdit | Cmd::Unstick { .. } => Lane::Soon,
         _ => Lane::Other,
     }
 }

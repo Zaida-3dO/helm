@@ -12,7 +12,9 @@
 //!
 //! Rules it enforces:
 //! - `get_state` is answered before anything else is written to the worker; commands wait.
-//! - A prompt not answered within the ack limit becomes `uncertain` and is never resent.
+//! - A message Claude never read is never lost: when its worker goes away, never starts or does not
+//!   answer, it is `saved` again and goes with the next try ([`crate::recovery`]). Only a message
+//!   the person stopped before it was read, or one in an archived chat, reads "not sent" instead.
 //! - Stop sends `abort`; a clean settle is `stopped`, anything else `interrupted`. Messages
 //!   Claude had not read when the Stop landed are handed over again at once, as the next turn;
 //!   they are never held and never dropped. No settle within the stop limit closes the worker.
@@ -22,7 +24,7 @@
 //! - The wait limit arms for the user's accepted steers only and retries while the worker answers
 //!   `waiting`.
 
-use crate::outcome::{not_an_outage, Ended, TurnOutcome};
+use crate::outcome::{Ended, TurnOutcome};
 use crate::runtime::{ActorHandle, Live, Shared, SpawnRequest, WorkerLink};
 use crate::selfarchive::Leaving;
 use crate::session_log::{
@@ -111,6 +113,9 @@ pub(crate) enum Cmd {
     Unstick {
         auto: bool,
     },
+    /// Hand over everything saved and unsent, in order, if the chat is doing nothing: the next
+    /// try after a failure ([`crate::recovery`]).
+    HandOver,
     /// The maintenance tick: refresh the chat's live state, and mark it stalled if it has had
     /// no output for `after` (longer for a chat on a local model server, which answers one
     /// request at a time and gaps between outputs in between).
@@ -177,7 +182,7 @@ pub(crate) const STOP_TIMEOUT_ERROR: &str =
 /// Why a turn was stopped when its chat was archived.
 pub(crate) const ARCHIVE_STOP_NOTE: &str = "Stopped because the chat was archived.";
 pub(crate) const ACK_TIMEOUT_ERROR: &str =
-    "Claude Code did not confirm the message in time. It was not sent again; recover it if it is missing.";
+    "Claude Code did not confirm the message in time, so Helm closed it.";
 pub(crate) const MODEL_ACK_ERROR: &str =
     "Claude Code did not confirm the model or effort change within 10 seconds.";
 /// Why a stop that could not close its worker was ended anyway.
@@ -187,7 +192,7 @@ pub(crate) const STOP_KILL_FAILED_ERROR: &str =
 /// Why a chat's start was ended: Claude Code never showed any sign of reading the message.
 pub(crate) fn start_timeout_error(limit: std::time::Duration) -> String {
     format!(
-        "Claude Code did not start within {} seconds, so Helm closed it. The message was not sent again; send it again to try once more.",
+        "Claude Code did not start within {} seconds, so Helm closed it.",
         limit.as_secs()
     )
 }
@@ -338,9 +343,11 @@ struct Actor {
     /// The message sent again after its model was refused: once per message, so a second refusal
     /// is shown as the error it is.
     refused_once: Option<String>,
-    /// Messages Claude has read before and must read again. Claude Code never runs a message id
-    /// twice, in the same process or a resumed session, so these go under a fresh one.
-    read_before: HashSet<String>,
+    /// The model Claude refused, after which the chat moved to another. A message that was already
+    /// on its way may still open its turn on the old one, and be refused for it late.
+    left_model: Option<String>,
+    /// Messages sent again after such a late refusal: once each.
+    late_again: HashSet<String>,
     /// How many processes the worker's kill-group held when the worker was ready and when the
     /// turn opened, whichever is larger: what a chat's own helpers (native tool servers, a
     /// language server) keep running all the time. Only a tree grown past it means something the
@@ -578,7 +585,8 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         turn_acted: false,
         turn_outputs: 0,
         refused_once: None,
-        read_before: HashSet::new(),
+        left_model: None,
+        late_again: HashSet::new(),
         tree_base: 2,
         silent_noted_at: None,
         unreported_noted: false,
@@ -1093,6 +1101,7 @@ impl Actor {
                 | Cmd::SendBehavior(_)
                 | Cmd::AfkSweep
                 | Cmd::Unstick { auto: true }
+                | Cmd::HandOver
         ) {
             self.touch();
         }
@@ -1100,16 +1109,19 @@ impl Actor {
             match &c {
                 // Nothing starts or sends for an archived chat.
                 Cmd::Dispatch(sid) => {
-                    self.set_submission(sid, SubmissionState::Rejected);
+                    self.set_submission(sid, SubmissionState::Uncertain);
                     self.emit_pending();
                     return;
                 }
-                Cmd::Prewarm | Cmd::Warm => return,
+                Cmd::Prewarm | Cmd::Warm | Cmd::HandOver => return,
                 _ => {}
             }
         }
         match c {
+            // What was sent earlier and still waits goes first, in its order.
+            Cmd::Dispatch(sid) if self.others_wait(&sid) => self.hand_over(),
             Cmd::Dispatch(sid) => self.dispatch(&sid),
+            Cmd::HandOver => self.hand_over(),
             Cmd::ContextRow { kind, text } => self.context_row(kind, &text),
             Cmd::AfkSweep => {
                 let waiting: Vec<Interaction> =
@@ -1512,12 +1524,15 @@ impl Actor {
             match t {
                 Timer::Ack(id) => {
                     if let Some(Pending::Prompt { submission_id }) = self.pending.remove(&id) {
-                        // No answer at all: the outcome is unknown, so never resend.
                         self.finish_carry(&submission_id, false);
-                        self.set_submission(&submission_id, SubmissionState::Uncertain);
+                        self.keep_unread(&submission_id);
                         if self.status() == ChatStatus::Starting {
-                            // The turn never began: end it rather than wait on a Stop.
+                            // The turn never began: end it rather than wait on a Stop, and close
+                            // the worker, which could still read the message after all.
+                            log::error!("chat {}: {ACK_TIMEOUT_ERROR}", self.chat_id);
+                            self.keep_all_unread();
                             self.end_run(Ended::failed(ACK_TIMEOUT_ERROR));
+                            self.close_worker_now();
                         }
                         self.emit_pending();
                     }
@@ -1527,11 +1542,13 @@ impl Actor {
                         log::error!("chat {}: model/effort ack timed out", self.chat_id);
                         self.worker_error = Some(MODEL_ACK_ERROR.into());
                         if self.status().is_busy() {
-                            self.end_run(Ended::failed(MODEL_ACK_ERROR));
+                            self.keep_all_unread();
+                            self.end_run(
+                                Ended::failed(MODEL_ACK_ERROR).if_asked(self.stopping.is_some()),
+                            );
+                            self.emit_pending();
                         }
-                        if let Some(l) = &self.link {
-                            l.terminate();
-                        }
+                        self.close_worker_now();
                     }
                 }
                 Timer::StartReady => {
@@ -1542,13 +1559,10 @@ impl Actor {
                         let error = start_timeout_error(self.sh.cfg.limits.start_ready);
                         log::error!("chat {}: {error}", self.chat_id);
                         self.worker_error = Some(error.clone());
+                        self.keep_all_unread();
                         self.end_run(Ended::failed(error));
                         self.emit_pending();
-                        if let Some(l) = &self.link {
-                            // Even if it outlives the kill, the next send must not reuse it.
-                            self.link_closing = true;
-                            l.terminate();
-                        }
+                        self.close_worker_now();
                     }
                 }
                 Timer::StopDeadline => {

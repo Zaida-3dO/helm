@@ -90,6 +90,7 @@ pub mod output_save;
 pub mod pictures;
 pub mod queue;
 pub mod queue_tools;
+pub mod recovery;
 pub mod remote;
 pub mod rollover;
 pub mod runtime;

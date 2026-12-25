@@ -16,6 +16,7 @@
 //! | `chat_shares` | the profiles besides its own that a chat is shown to; the chat row itself carries its `profile_id` and `host_device_id` |
 //! | `chat_finished_sweep` | per chat: the hand-over the finished-chat sweep last archived it for ([`crate::finished`]) |
 //! | `chat_flags` | per chat: the question its agent flagged for the user ([`crate::flags`]) |
+//! | `chat_failures` | each run of failures of a chat: what went wrong, how often and on which models it was tried again, and how it ended ([`crate::recovery`]) |
 //! | trigger `restart_cancel_changed_chat` | drops a pending continuation on archive or a project, harness, model or effort change |
 //! | `chat_forks` | fork ids and what they were asked for, for idempotent forks |
 //! | `pending_edits` | an edit staged with its submission, applied once the worker closes ([`crate::edit`]) |
@@ -52,6 +53,7 @@ pub fn register(reg: &mut MigrationRegistry) {
     reg.initializer("chats-side-tables", init)
         .initializer("chats-attachment-refs", crate::attachments::init)
         .initializer("chats-flags", crate::flags::init)
+        .initializer("chats-failures", crate::recovery::init)
         .initializer("chats-finished-sweep", crate::finished::init)
         .initializer("chats-shown-images", crate::shown_images::init)
         .initializer("chats-picture-counts", crate::pictures::init)

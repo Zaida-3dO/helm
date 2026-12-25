@@ -6,7 +6,7 @@
 //! another model may help, and how loudly the person hears of it when nothing did. Everything
 //! that reacts to a failure asks here, so no two places read the same error differently.
 //!
-//! The retries themselves are run by [`crate::outage`].
+//! What Helm does about it is carried out by [`crate::recovery`].
 
 /// What an error is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
