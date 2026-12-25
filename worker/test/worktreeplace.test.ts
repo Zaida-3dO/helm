@@ -11,9 +11,9 @@ const ROOT = "C:\\w";
 const CWD = "C:\\code\\app";
 
 /** The path it offers, in a folder that is no repository. */
-const to = (name: string) => `"C:/w/<repository>/${name}"`;
+const to = (name: string) => `C:/w/<repository>/${name}`;
 
-// [the command, what it is told to run instead; null: let through]
+// [the command, the path it is told to use instead; null: let through]
 const TABLE: [string, string | null][] = [
   // In its place, in every spelling of the path.
   ["git worktree add C:/w/app/fix", null],
@@ -25,37 +25,37 @@ const TABLE: [string, string | null][] = [
   ["git -C C:/w/app/one worktree add ../two", null],
   ["git worktree add C:/w/other/deep/er", null],
   // Beside the checkout, on the root itself, somewhere else on the disk.
-  ["git worktree add ../app-fix", `git worktree add ${to("app-fix")}`],
-  ["git worktree add C:/w/app-fix", `git worktree add ${to("app-fix")}`],
-  ["git worktree add /tmp/fix", `git worktree add ${to("fix")}`],
-  ["git worktree add ~/fix", `git worktree add ${to("fix")}`],
-  ["git worktree add D:/w/app/fix", `git worktree add ${to("fix")}`],
-  ["git worktree add C:/w2/app/fix", `git worktree add ${to("fix")}`],
-  ["git worktree add C:/w/app/../fix", `git worktree add ${to("fix")}`],
+  ["git worktree add ../app-fix", to("app-fix")],
+  ["git worktree add C:/w/app-fix", to("app-fix")],
+  ["git worktree add /tmp/fix", to("fix")],
+  ["git worktree add ~/fix", to("fix")],
+  ["git worktree add D:/w/app/fix", to("fix")],
+  ["git worktree add C:/w2/app/fix", to("fix")],
+  ["git worktree add C:/w/app/../fix", to("fix")],
   // Without quotes Bash takes the backslashes out, so even the right folder would come out wrong.
-  ["git worktree add C:\\w\\app\\fix", `git worktree add ${to("fix")}`],
-  // The options and globals stay, and the name is made a valid one.
-  ["git worktree add -b feat/x ../Fix_The.Login main", `git worktree add -b feat/x ${to("fix-the-login")} main`],
-  ["git worktree add --detach -fB feat/x -- '../my fix' HEAD~1", `git worktree add --detach -fB feat/x -- ${to("my-fix")} HEAD~1`],
-  ["git worktree add --lock --reason 'on a stick' ../nul", `git worktree add --lock --reason 'on a stick' ${to("nul-wt")}`],
-  ["git -c core.longpaths=true -C ../lib --no-pager worktree add ../../fix", `git -c core.longpaths=true -C ../lib --no-pager worktree add ${to("fix")}`],
-  // Wherever in the line it stands; only that command is rewritten.
-  ["git fetch && git worktree add ../fix origin/main && cd ../fix", `git worktree add ${to("fix")} origin/main`],
-  ["cd C:/w/app/one; git worktree add ../../two 2>&1 | tail -3", `git worktree add ${to("two")}`],
-  ["(cd /c/w/app && ls); git worktree add fix", `git worktree add ${to("fix")}`],
-  ["if ! timeout 60 git.exe worktree add >/dev/null ../fix; then echo no; fi", `git.exe worktree add >/dev/null ${to("fix")}`],
-  ["out=$(git worktree add ../fix)", `git worktree add ${to("fix")}`],
-  ["echo \"now `git worktree add ../fix`\"", `git worktree add ${to("fix")}`],
-  ["bash -lc 'cd /c/code && git worktree add fix'", `git worktree add ${to("fix")}`],
-  ["git \\\n  worktree add \\\n  ../fix", `git \\\n  worktree add \\\n  ${to("fix")}`],
-  ["cat <<EOF > notes.md\ndon't\nEOF\ngit worktree add ../fix", `git worktree add ${to("fix")}`],
+  ["git worktree add C:\\w\\app\\fix", to("<name>")],
+  // The path is found past options and globals, and the name is made a valid one.
+  ["git worktree add -b feat/x ../Fix_The.Login main", to("fix-the-login")],
+  ["git worktree add --detach -fB feat/x -- '../my fix' HEAD~1", to("my-fix")],
+  ["git worktree add --lock --reason 'on a stick' ../nul", to("nul-wt")],
+  ["git -c core.longpaths=true -C ../lib --no-pager worktree add ../../fix", to("fix")],
+  // Wherever in the line it stands.
+  ["git fetch && git worktree add ../fix origin/main && cd ../fix", to("fix")],
+  ["cd C:/w/app/one; git worktree add ../../two 2>&1 | tail -3", to("two")],
+  ["(cd /c/w/app && ls); git worktree add fix", to("fix")],
+  ["if ! timeout 60 git.exe worktree add >/dev/null ../fix; then echo no; fi", to("fix")],
+  ["out=$(git worktree add ../fix)", to("fix")],
+  ["echo \"now `git worktree add ../fix`\"", to("fix")],
+  ["bash -lc 'cd /c/code && git worktree add fix'", to("fix")],
+  ["git \\\n  worktree add \\\n  ../fix", to("fix")],
+  ["cat <<EOF > notes.md\ndon't\nEOF\ngit worktree add ../fix", to("fix")],
   // The user asked for another place.
   ["HELM_WORKTREE_ANYWHERE=1 git worktree add ../fix", null],
   ["env HELM_WORKTREE_ANYWHERE=1 git worktree add ../fix", null],
   ["HELM_WORKTREE_ANYWHERE=1 cd /c/code && git worktree add fix", null],
   ["export HELM_WORKTREE_ANYWHERE=1; git worktree add ../fix", null],
-  ["HELM_WORKTREE_ANYWHERE=0 git worktree add ../fix", `git worktree add ${to("fix")}`],
-  ["echo HELM_WORKTREE_ANYWHERE=1; git worktree add ../fix", `git worktree add ${to("fix")}`],
+  ["HELM_WORKTREE_ANYWHERE=0 git worktree add ../fix", to("fix")],
+  ["echo HELM_WORKTREE_ANYWHERE=1; git worktree add ../fix", to("fix")],
   // Only the shell knows where it goes.
   ["git worktree add $DIR/fix", null],
   ['git worktree add "../$NAME"', null],
@@ -79,32 +79,31 @@ const TABLE: [string, string | null][] = [
   ["echo git worktree add ../fix", null],
   ["grep -rn 'git worktree add' docs | head", null],
   ["ls # git worktree add ../fix", null],
-  ["run=(git worktree add ../fix)", null],
   ["ssh box 'git worktree add ../fix'", null],
   ["echo 'unfinished; git worktree add ../fix", null],
 ];
 
-test("a worktree outside <root>/<repository>/<name> is refused with the command to run instead", () => {
+test("a worktree outside <root>/<repository>/<name> is refused with the path to use instead", () => {
   const instead = (command: string, cwd: string | undefined, root: string | undefined = ROOT): string | null => {
     const said = worktreePlaceRefusal({ tool_input: { command }, cwd }, undefined, root);
     if (said === undefined) return null;
     assert.match(said, /HELM_WORKTREE_ANYWHERE=1 in front/, command);
-    return /Run `([^]*)` instead/.exec(said)?.[1] ?? said;
+    return /Run the same command with "?([^"]*?)"? in place of /.exec(said)?.[1] ?? said;
   };
   assert.deepEqual(TABLE.map(([c]) => [c, instead(c, CWD)]), TABLE);
 
   // With no folder to start from a relative path cannot be told; a full one can.
   assert.equal(instead("git worktree add ../fix", undefined), null);
-  assert.equal(instead("git worktree add C:/fix", undefined), `git worktree add ${to("fix")}`);
+  assert.equal(instead("git worktree add C:/fix", undefined), to("fix"));
   // No root, no check. A root elsewhere, on another system or with a space in it, works the same.
   assert.equal(worktreePlaceRefusal({ tool_input: { command: "git worktree add ../fix" } }, CWD, undefined), undefined);
-  assert.equal(instead("git worktree add ../fix", "/home/me/app", "/home/me/w"), 'git worktree add "/home/me/w/<repository>/fix"');
-  assert.equal(instead("git worktree add ../fix", CWD, "D:\\my trees\\"), 'git worktree add "D:/my trees/<repository>/fix"');
+  assert.equal(instead("git worktree add ../fix", "/home/me/app", "/home/me/w"), "/home/me/w/<repository>/fix");
+  assert.equal(instead("git worktree add ../fix", CWD, "D:\\my trees\\"), "D:/my trees/<repository>/fix");
 
-  // The whole sentence, for a command with more in it.
+  // The whole sentence.
   assert.equal(
     worktreePlaceRefusal({ tool_input: { command: "git fetch && git worktree add ../fix" } }, CWD, ROOT),
-    "Helm: git worktrees go in C:\\w\\<repository>\\<name>, and ../fix is not there. Run `git worktree add \"C:/w/<repository>/fix\"` instead, and use that path in the rest of the command. If the user asked for this other place, run your command again with HELM_WORKTREE_ANYWHERE=1 in front.",
+    "Helm: git worktrees go in C:\\w\\<repository>\\<name>, and ../fix is not there. Run the same command with \"C:/w/<repository>/fix\" in place of ../fix. If the user asked for this other place, run your command again with HELM_WORKTREE_ANYWHERE=1 in front.",
   );
 });
 

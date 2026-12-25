@@ -562,8 +562,8 @@ call sent again goes through (the refusal is spent for the context).
 
 Registered only when the launch carries `HELM_WORKTREE_ROOT` (the host sets it on every launch): one
 `PreToolUse` entry on `Bash`, callback `helm-worktree-place`, answered by the worker alone. A
-`git worktree add` whose path is not at least `<root>/<repository>/<name>` is denied, with the same
-command and the right path in the reason. It covers sub-agents too. Let through: a command with
+`git worktree add` whose path is not at least `<root>/<repository>/<name>` is denied, and the
+reason names the path to use. It covers sub-agents too. Let through: a command with
 `HELM_WORKTREE_ANYWHERE=1` in front (the user asked for the other place), a path only the shell can
 work out (a variable, a substitution, a glob), and a command line the worker cannot follow. The host
 lists the worktrees that ended up elsewhere in `app_worktree_status` and in Settings.
