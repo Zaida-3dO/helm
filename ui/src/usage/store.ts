@@ -1,29 +1,15 @@
-// The meter's UI store: holds the host's snapshot, applies the `plan_usage` event, and runs
-// the cadence. A read is asked for on start, about every minute while the window is visible, on
-// becoming visible again when the numbers are over a minute old, and on Refresh. The host enforces
-// the 60 s floor; asking early just returns the current snapshot.
+// The meter's UI store: holds the host's snapshot and applies the `plan_usage` event. The host
+// reads the numbers on its own schedule; Refresh asks for a read now.
 
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { usageOps, type UsageSnapshot } from '../api/usage.ts';
-
-/** A little over the host's 60 s floor, so each tick is allowed to start a read. */
-export const POLL_MS = 62_000;
-/** Coming back to a visible window refreshes at once when the newest number is older than this. */
-export const STALE_ON_SHOW_MS = 60_000;
 
 type Listener = () => void;
 
 export interface UsageStoreDeps {
   api: Api;
   bus: EventBus;
-  /** Whether the window is visible now (document.visibilityState). */
-  visible?: () => boolean;
-  /** Calls `f` whenever the window's visibility changes; returns the way to stop listening. */
-  onVisibility?: (f: () => void) => () => void;
-  now?: () => number;
-  setInterval?: (f: () => void, ms: number) => unknown;
-  clearInterval?: (h: unknown) => void;
 }
 
 export class UsageStore {
@@ -33,8 +19,6 @@ export class UsageStore {
   private readonly ops: ReturnType<typeof usageOps>;
   private readonly deps: UsageStoreDeps;
   private off: (() => void) | undefined;
-  private offVisibility: (() => void) | undefined;
-  private timer: unknown;
   private started = false;
 
   constructor(deps: UsageStoreDeps) {
@@ -64,7 +48,7 @@ export class UsageStore {
     for (const l of [...this.listeners]) l();
   }
 
-  /** Begin: read the stored snapshot, ask for a read, listen for the event, start the timer. */
+  /** Begin: listen for the event and read the stored snapshot. */
   start(): void {
     if (this.started) return;
     this.started = true;
@@ -73,24 +57,10 @@ export class UsageStore {
       this.set(rest as unknown as UsageSnapshot);
     });
     void this.ops.get().then((s) => (this.snap ? undefined : this.set(s)), (e) => this.fail(e));
-    void this.refresh();
-    const every = this.deps.setInterval ?? ((f, ms) => setInterval(f, ms));
-    this.timer = every(() => {
-      if (this.deps.visible?.() ?? true) void this.refresh();
-    }, POLL_MS);
-    this.offVisibility = this.deps.onVisibility?.(() => {
-      if (!(this.deps.visible?.() ?? true)) return;
-      const at = this.snap?.reading?.fetchedAt;
-      if (at === undefined || (this.deps.now ?? Date.now)() - at > STALE_ON_SHOW_MS) void this.refresh();
-    });
   }
 
   stop(): void {
     this.off?.();
-    this.offVisibility?.();
-    this.offVisibility = undefined;
-    if (this.timer !== undefined) (this.deps.clearInterval ?? ((h) => clearInterval(h as ReturnType<typeof setInterval>)))(this.timer);
-    this.timer = undefined;
     this.started = false;
   }
 
@@ -114,16 +84,7 @@ const stores = new WeakMap<Api, UsageStore>();
 export function usageStoreFor(api: Api, bus: EventBus): UsageStore {
   let s = stores.get(api);
   if (!s) {
-    const doc = typeof document === 'undefined' ? undefined : document;
-    s = new UsageStore({
-      api,
-      bus,
-      visible: () => !doc || doc.visibilityState !== 'hidden',
-      onVisibility: (f) => {
-        doc?.addEventListener('visibilitychange', f);
-        return () => doc?.removeEventListener('visibilitychange', f);
-      },
-    });
+    s = new UsageStore({ api, bus });
     stores.set(api, s);
   }
   return s;

@@ -28,7 +28,7 @@ pub fn register(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_queue_action",
             format!(
-                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. more_week lets the whole piece of work the chat belongs to use weekPct of the Claude week (95 when not given), and only when the user said so. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
+                "Act on one chat waiting in the queue: top (push to the front of its line), up, down or cancel (give the waiting send back: typed text returns to the draft). hold parks a chat so it waits until released, and release lets it go on. resend is the way out for a chat whose messages sit Pending with no turn opening and nothing in the queue: it hands over again what the chat holds. more_week lets the whole piece of work the chat belongs to use weekPct of the Claude week (95 when not given, all of it when it has 95 already), and only when the user said so. Returns the fresh queue. Any chat in the line may be acted on, whoever it belongs to.{EXPLICIT}"
             ),
             obj(
                 json!({

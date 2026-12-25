@@ -6,7 +6,7 @@
 export type QueueActionArgs = { chatId: string, 
 /**
  * `top`, `up`, `down`, `move`, `hold`, `release`, `cancel`, `pause`, `stop`,
- * `start_anyway` or `resend`. `pause` tells a working chat to halt at its next boundary (and
+ * `start_anyway`, `more_week` or `resend`. `pause` tells a working chat to halt at its next boundary (and
  * parks a waiting one); `stop` takes down a working chat's worker at once (and ends a
  * waiting one's wait). Both stamp the acting profile on the target's transcript. `resend`
  * hands over again what a chat holds that nothing is moving: a message left "Pending" with
@@ -16,4 +16,9 @@ action: string,
 /**
  * For `move`: stand just before this waiting chat (at the end when given as none).
  */
-beforeChatId?: string, };
+beforeChatId?: string, 
+/**
+ * For `more_week`: the percent of the Claude week the chat's whole piece of work may use
+ * ([`crate::queue::MORE_WEEK_PCT`] when not given).
+ */
+weekPct?: number, };

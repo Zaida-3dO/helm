@@ -298,13 +298,12 @@ impl Actor {
         // nothing. A Start anyway lets exactly its own chat's one start through while they say
         // wait (the Go path spends it); it never reaches an interactive start, which is answered
         // in words instead of queueing.
-        let wait = if local.is_some()
-            || (self.start_anyway && class != queue::QueueClass::Interactive)
-        {
-            None
-        } else {
-            self.plan_wait(chat.model.as_deref(), Some(sid))
-        };
+        let wait =
+            if local.is_some() || (self.start_anyway && class != queue::QueueClass::Interactive) {
+                None
+            } else {
+                self.plan_wait(chat.model.as_deref(), Some(sid))
+            };
         let at_limit = self.working_chats() >= self.sh.cfg.limits.max_active;
         (
             class,
@@ -332,9 +331,11 @@ impl Actor {
             .db
             .snapshot(|tx| {
                 let who = crate::starter::who(tx, &self.chat_id, origin)?;
-                Ok::<_, rusqlite::Error>(
-                    helm_core::plan_limits::read_in(tx, now())?.may_start(who, model, now()),
-                )
+                Ok::<_, rusqlite::Error>(helm_core::plan_limits::read_in(tx, now())?.may_start(
+                    who,
+                    model,
+                    now(),
+                ))
             })
             .ok()
             .flatten()
@@ -403,7 +404,10 @@ impl Actor {
     /// The plain sentence a full plan window answers an interactive start with, in the
     /// transcript and (through the relay's own reply line) back to the speaker or Telegram.
     pub(super) fn claude_full_notice(&self) -> String {
-        crate::queue::claude_full_line(helm_core::plan_limits::claude_shut(&self.sh.db, now()), now())
+        crate::queue::claude_full_line(
+            helm_core::plan_limits::claude_shut(&self.sh.db, now()),
+            now(),
+        )
     }
 
     /// Note that this chat's turn is held at its start (keeping its place if it already was) or

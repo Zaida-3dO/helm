@@ -189,7 +189,7 @@ impl Actor {
             .snapshot(|t| {
                 let mut st = t.prepare(
                     "SELECT id FROM submissions
-                     WHERE chat_id = ?1 AND state = 'saved' ORDER BY created_at, id LIMIT 100",
+                     WHERE chat_id = ?1 AND state = 'saved' ORDER BY created_at, rowid LIMIT 100",
                 )?;
                 let rows = st.query_map([&chat], |r| r.get(0))?;
                 rows.collect::<rusqlite::Result<_>>()

@@ -3,7 +3,7 @@
 // message is in flight until Claude has read it or it has been put back to the composer.
 
 import type { Capabilities, ChatState, MessageRow, Submission } from '../api/types.ts';
-import { untilText } from '../queue/model.ts';
+import { claudeWait } from '../queue/model.ts';
 import { toolArgs, toolIdentity, toolLabel, toolStatus } from '../transcript/toolKinds.ts';
 
 export type InFlightState = 'pending' | 'sending' | 'uncertain' | 'failed';
@@ -21,7 +21,7 @@ export interface InFlightView {
 
 export type InFlightTone = 'muted' | 'amber' | 'error';
 
-export type InFlightAction = 'withdraw' | 'recover' | 'startAnyway' | 'resend';
+export type InFlightAction = 'withdraw' | 'recover' | 'startAnyway' | 'moreWeek' | 'resend';
 
 /** How long a saved message may sit on a chat that is doing nothing before Send again shows. */
 export const RESEND_AFTER_MS = 10_000;
@@ -31,9 +31,9 @@ export interface InFlightContext {
   /** What an unread message is waiting behind (`waitReason`, or a queue hold's line from
    * `holdLine`); defaults to the plain sentence. */
   reason?: string;
-  /** The chat's start is held by Claude's plan windows (`claudeHold`): each waiting message
-   * offers Start anyway. */
-  claudeHold?: boolean;
+  /** Which rule on Claude's limits holds the chat's start (`claudeHold`): each waiting message
+   * offers Start anyway, and at the week's share also more of the week. */
+  claudeHold?: string | null;
   /** The chat is doing nothing (idle, interrupted or stopped) and the time now: a saved message
    * that has waited this long on such a chat is not on its way, so it offers Send again. */
   quiet?: { now: number };
@@ -58,21 +58,17 @@ export function nextStepLine(reader?: Reader): string {
   return `${reader.name || 'The model'} reads it at its next step`;
 }
 
-/** The live state of a start the Claude plan windows hold: the one case Start anyway answers. */
-export function claudeHold(state: ChatState | null | undefined): boolean {
-  return state?.kind === 'queued' && state.reason === 'claude_capacity';
+/** Which rule on Claude's plan limits holds a start (`full`, `weekShare`, `pace`); null when none does. */
+export function claudeHold(state: ChatState | null | undefined): string | null {
+  return state?.kind === 'queued' && state.reason === 'claude_capacity' ? (state.why ?? 'full') : null;
 }
 
-/** The queued state's own waiting line, in plain English: a Claude hold names the allowance,
- *  how full it reads and when it opens; the app's chat limit says what it is. Any other wait
+/** The queued state's own waiting line, in plain English: a hold on Claude's limits says why and
+ *  when it ends; the app's chat limit says what it is. Any other wait
  *  (and a chat that is not queued) answers null and keeps the generic line. */
 export function holdLine(state: ChatState | null | undefined, now: number): string | null {
   if (state?.kind !== 'queued') return null;
-  if (state.reason === 'claude_capacity') {
-    const used = state.pct != null ? ` (${Math.round(state.pct)}% used)` : '';
-    const opens = state.until != null ? ` — opens again ${untilText(state.until, now)}` : '';
-    return `Waiting for Claude's plan allowance${used}${opens}`;
-  }
+  if (state.reason === 'claude_capacity') return claudeWait(state.why, state.until, now);
   if (state.reason === 'at_limit') return 'Waiting for a chat place — Helm is running all its chats at once';
   return null;
 }
@@ -159,6 +155,7 @@ export function inFlightView(pending: Submission[], ctx: InFlightContext): InFli
     if (state === 'uncertain' || state === 'failed') actions.push('recover');
     // A start the plan windows hold: the user may force this one send through.
     if (state === 'pending' && ctx.claudeHold) actions.push('startAnyway');
+    if (state === 'pending' && ctx.claudeHold === 'weekShare') actions.push('moreWeek');
     // A message that was saved but never handed over, on a chat with no turn coming and no wait
     // in the queue: the way out is to hand it over again.
     if (state === 'pending' && s.state === 'saved' && ctx.quiet && ctx.quiet.now - s.createdAt >= RESEND_AFTER_MS && !ctx.claudeHold && !ctx.held) actions.push('resend');

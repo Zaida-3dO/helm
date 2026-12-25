@@ -1350,6 +1350,8 @@ button.danger {
 
 .pill-btn {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: 4px;
   padding: 2px 5px;

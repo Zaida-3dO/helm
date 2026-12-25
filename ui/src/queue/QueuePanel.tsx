@@ -17,13 +17,13 @@ import type { QueueStore } from './store.ts';
 import { BuildQueueStore } from './store.ts';
 import { visibleLocal } from '../composer/modelEffort.ts';
 import { buildQueueOps } from './api.ts';
-import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, untilText, waitLine } from './model.ts';
+import { actionsFor, activeLine, activeWait, aheadOf, buildActionsFor, buildLine, buildStateLabel, CLASS_LABEL, claudeLine, showsProfile, waitLine } from './model.ts';
 import { modelDisplayName, snapshotVersion as modelNamesVersion, subscribe as subscribeModelNames } from '../state/modelNames.ts';
 import { Button, Dialog, dropBefore, PillTabs, toast, useDragReorder, type DragRowProps } from '../ui/index.ts';
 import { IconChevronDown, IconChevronUp, IconExternalLink, IconPause, IconPlay, IconStop, IconToTop, IconX } from '../ui/icons.tsx';
 import './queue.css';
 
-type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop';
+type MoveAction = 'top' | 'up' | 'down' | 'move' | 'hold' | 'release' | 'cancel' | 'pause' | 'stop' | 'more_week';
 
 function toastError(e: unknown): void {
   toast.show({ kind: 'error', text: String((e as Error)?.message ?? e) });
@@ -70,7 +70,6 @@ export function QueuePanel({
   const chatById = useMemo(() => new Map((chats ?? []).map((r) => [r.chatId, r])), [chats]);
   const summary = store.getSnapshot();
   const now = Date.now();
-  const claudeUntil = summary != null && summary.claudeFull && summary.claudeUntil != null ? untilText(summary.claudeUntil, now) : null;
   // The build queue is kept fresh by the host's own event: while the panel stands, any
   // change to the line (an action here, a chat status change there) arrives as one ping.
   const buildStore = useMemo(() => new BuildQueueStore(buildQueueOps(api)), [api]);
@@ -134,7 +133,7 @@ export function QueuePanel({
                 <>
                   <div className="queue-group" data-testid="queue-group-queued">Waiting · {summary.entries.length}</div>
                   <div className="queue-list waiting">
-                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} claudeUntil={claudeUntil} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)}
+                    {summary.entries.map((e, i) => <QueueRow key={e.chatId} entry={e} index={i} summary={summary} now={now} act={act} onOpen={onOpen} onClose={onClose} reorder={reorder} profiles={profiles} />)}
                   </div>
                 </>
               )}
@@ -223,7 +222,7 @@ function QueueRow({
   entry: e,
   index,
   summary,
-  claudeUntil,
+  now,
   act,
   onOpen,
   onClose,
@@ -233,7 +232,7 @@ function QueueRow({
   entry: QueueEntry;
   index: number;
   summary: QueueSummary;
-  claudeUntil: string | null;
+  now: number;
   act: (chatId: string, action: MoveAction, beforeChatId?: string | null) => void;
   onOpen: (chatId: string) => void;
   onClose: () => void;
@@ -257,12 +256,17 @@ function QueueRow({
         <span className="queue-title">{e.title}</span>
         <IconExternalLink size={13} />
       </button>
-      <span className="queue-line">{waitLine(e, ahead, e.reason === 'claude_capacity' ? claudeUntil : null, e.serverId ? serverName(e.serverId) : null)}</span>
+      <span className="queue-line">{waitLine(e, ahead, now, e.serverId ? serverName(e.serverId) : null)}</span>
       <span className="queue-chips">
         <ProfileChip profileId={e.profileId} profiles={profiles} />
         {e.class !== 'normal' && <span className="queue-class" title={`This start is from ${CLASS_LABEL[e.class] ?? e.class}`}>{e.class}</span>}
       </span>
       <div className="queue-actions">
+        {e.why === 'weekShare' && (
+          <Button variant="secondary" className="queue-btn" title="Let this work use more of Claude's week: 95%, then all of it" onClick={() => act(e.chatId, 'more_week')} data-testid="queue-more-week">
+            Allow more
+          </Button>
+        )}
         <Button variant="ghost" className="queue-btn" title="To top: push to the front of its line" onClick={() => act(e.chatId, 'top')} data-testid="queue-top">
           <IconToTop size={13} />
         </Button>

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { UsageSnapshot, UsageWindow } from '../api/usage.ts';
 import { askedLine, asOf, bars, type BarModel, compactTokensText, emptyTitle, localText, percentText, readLine, readNote, relativeFuture, shareText, tokensText, usdText, windowText } from './model.ts';
-import { POLL_MS, UsageStore } from './store.ts';
+import { UsageStore } from './store.ts';
 
 const NOW = Date.parse('2026-10-18T12:00:00Z');
 const win = (pct: number | undefined, resetsAt: number | undefined, at = NOW - 1000, source: UsageWindow['source'] = 'control'): UsageWindow => ({ pct, resetsAt, at, source });
@@ -95,73 +95,28 @@ test('relative times and ranges', () => {
   assert.equal(askedLine(null, NOW), null);
 });
 
-test('the store reads at start, applies the event, refreshes on its timer only while visible', async () => {
+test('the store reads the stored numbers at start, follows the event, and asks for a read only on Refresh', async () => {
   const calls: string[] = [];
   const bus = new EventBus();
-  let visible = true;
-  let tick: (() => void) | undefined;
   const api = (async (op: string) => {
     calls.push(op);
     return snap();
   }) as never;
-  assert.equal(POLL_MS, 62_000, 'a little over the host floor, so each tick may read');
-  let now = NOW;
-  let shown: (() => void) | undefined;
-  const store = new UsageStore({
-    api,
-    bus,
-    visible: () => visible,
-    now: () => now,
-    onVisibility: (f) => {
-      shown = f;
-      return () => {
-        shown = undefined;
-      };
-    },
-    setInterval: (f, ms) => {
-      assert.equal(ms, POLL_MS);
-      tick = f;
-      return 1;
-    },
-    clearInterval: () => {},
-  });
+  const store = new UsageStore({ api, bus });
   let changes = 0;
   store.subscribe(() => changes++);
   store.start();
   store.start();
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls.sort(), ['usage_get', 'usage_refresh'], 'start twice reads once');
+  assert.deepEqual(calls, ['usage_get'], 'start twice reads once');
   assert.equal(store.snapshot?.reading?.weekly?.pct, 56);
   bus.dispatch({ kind: 'plan_usage', ...snap({ weekly: win(60, NOW + 1) }) });
   assert.equal(store.snapshot?.reading?.weekly?.pct, 60, 'the event carries the new snapshot');
   assert.equal((store.snapshot as unknown as { kind?: string }).kind, undefined, 'the event tag is not kept');
-  calls.length = 0;
-  visible = false;
-  tick?.();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls, [], 'hidden: no read');
-  visible = true;
-  tick?.();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls, ['usage_refresh']);
-  assert.ok(changes >= 3);
-  // Becoming visible refreshes at once only when the newest number is over a minute old.
-  calls.length = 0;
-  now = NOW + 30_000;
-  shown?.();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls, [], 'fresh: nothing to ask');
-  now = NOW + 61_001;
-  visible = false;
-  shown?.();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls, [], 'still hidden: nothing to ask');
-  visible = true;
-  shown?.();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(calls, ['usage_refresh'], 'stale on show: ask');
+  await store.refresh();
+  assert.deepEqual(calls, ['usage_get', 'usage_refresh']);
+  assert.equal(changes, 3);
   store.stop();
-  assert.equal(shown, undefined, 'stopping stops listening');
 });
 
 test('a host failure is kept as the error, not thrown', async () => {
@@ -169,7 +124,7 @@ test('a host failure is kept as the error, not thrown', async () => {
   const api = (async () => {
     throw new Error('host gone');
   }) as never;
-  const store = new UsageStore({ api, bus, setInterval: () => 1, clearInterval: () => {} });
+  const store = new UsageStore({ api, bus });
   store.start();
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(store.error, 'host gone');

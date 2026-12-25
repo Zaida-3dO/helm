@@ -631,7 +631,7 @@ pub(crate) fn kept_back(rt: &ChatRuntime, chat_id: &str) -> bool {
                 "SELECT COALESCE(m.origin, ''), s.created_at FROM submissions s
                  LEFT JOIN submission_meta m ON m.submission_id = s.id
                  WHERE s.chat_id = ?1 AND s.state = 'saved'
-                 ORDER BY s.created_at, s.id LIMIT 1",
+                 ORDER BY s.created_at, s.rowid LIMIT 1",
                 [chat_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -720,7 +720,7 @@ fn waiting_first(rt: &ChatRuntime, chat_id: &str, provider: &str, at: i64) -> Op
                    AND COALESCE(c.provider, '') NOT IN ('', ?2, ?3)
                    AND c.status NOT IN ('starting', 'running', 'stopping')
                    AND s.created_at < ?4 AND s.created_at >= ?5
-                 ORDER BY s.created_at, s.id",
+                 ORDER BY s.created_at, s.rowid",
             )?;
             let rows = st.query_map(
                 params![
@@ -777,7 +777,7 @@ fn flush(rt: &ChatRuntime, card_only: bool) -> usize {
              LEFT JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.state = 'saved' AND c.archived = 0
                AND COALESCE(c.provider, '') <> ''
-             ORDER BY s.created_at, s.id",
+             ORDER BY s.created_at, s.rowid",
         )?;
         let rows = st.query_map([], |r| {
             Ok((

@@ -22,7 +22,6 @@ function ChatPane() {
   const [ac, setAc] = useState(false);
   // Whether agents may read the code editor's open file and selection (off by default).
   const [ide, setIde] = useState(false);
-  const [localTitles, setLocalTitles] = useState(true);
   // Whether Helm archives a chat that has sent its completed report and gone quiet (on by default).
   const [archiveFinished, setArchiveFinished] = useState(true);
   // Read live (and updated through the preference event this page dispatches on a change).
@@ -34,9 +33,6 @@ function ChatPane() {
   // The list as last saved, so a failed save can put the box and the window back.
   const savedSkills = useRef<string[]>([]);
   // The model background jobs ask, blank = the small default; same last-saved trick.
-  const [bgClaude, setBgClaude] = useState('');
-  const [bgLocal, setBgLocal] = useState('');
-  const savedBg = useRef<{ claude: string | null; local: string | null }>({ claude: null, local: null });
   // Tokens at which a quiet chat is asked to roll over into a fresh one (0 never asks);
   // blank shows the default.
   const [rollTokens, setRollTokens] = useState('');
@@ -60,20 +56,6 @@ function ChatPane() {
     void shell
       .api<unknown>('preference_get', { key: 'chatElements' })
       .then((v) => setEls(parseChatElements(v)))
-      .catch(() => undefined);
-    void shell
-      .api<unknown>('preference_get', { key: 'backgroundModel' })
-      .then((v) => {
-        const named = (x: unknown) => (typeof x === 'string' && x.trim() !== '' ? x.trim() : null);
-        const o = v && typeof v === 'object' ? (v as { claude?: unknown; local?: unknown }) : {};
-        savedBg.current = { claude: named(o.claude), local: named(o.local) };
-        setBgClaude(savedBg.current.claude ?? '');
-        setBgLocal(savedBg.current.local ?? '');
-      })
-      .catch(() => undefined);
-    void shell
-      .api<unknown>('preference_get', { key: 'titlesLocalViaClaude' })
-      .then((v) => setLocalTitles(v !== false))
       .catch(() => undefined);
     void shell
       .api<unknown>('preference_get', { key: 'archiveFinishedChats' })
@@ -117,23 +99,6 @@ function ChatPane() {
       savedSkills.current = before;
       setHiddenSkills(before.join('\n'));
       shell.bus.dispatch({ kind: 'preferences', changed: { hiddenSkills: before } });
-      saveError(err);
-    });
-  };
-  const saveBackgroundModel = () => {
-    const before = savedBg.current;
-    const named = (s: string) => (s.trim() !== '' ? s.trim() : null);
-    const next = { claude: named(bgClaude), local: named(bgLocal) };
-    if (next.claude === before.claude && next.local === before.local) return;
-    savedBg.current = next;
-    setBgClaude(next.claude ?? '');
-    setBgLocal(next.local ?? '');
-    // Blank for both restores the default, which is stored as no value at all.
-    const value = next.claude === null && next.local === null ? null : next;
-    void shell.api('preference', { key: 'backgroundModel', value }).catch((err: unknown) => {
-      savedBg.current = before;
-      setBgClaude(before.claude ?? '');
-      setBgLocal(before.local ?? '');
       saveError(err);
     });
   };
@@ -260,7 +225,7 @@ function ChatPane() {
       <SettingRow title="Stop one tool" description="Show a Stop button on a running tool, to end it without ending the whole turn." testId="setting-tool-stop">
         <Checkbox checked={sb.toolStop} onChange={(toolStop) => setSendBehavior({ toolStop })} />
       </SettingRow>
-      <SettingRow title="Autocomplete" description="Suggest the rest of the word you are typing; Tab accepts. Uses Claude Code's small model, at most 10 requests a minute.">
+      <SettingRow title="Autocomplete" description="Suggest the rest of the word you are typing; Tab accepts. Uses Claude's small model, or a loaded local model while Claude's limit is reached and for chats on a local model.">
         <Checkbox
           checked={ac}
           onChange={(on) => {
@@ -287,50 +252,6 @@ function ChatPane() {
             setIde(on);
             void shell.api('preference', { key: 'ideContext', value: on }).catch((err: unknown) => {
               setIde(!on);
-              saveError(err);
-            });
-          }}
-        />
-      </SettingRow>
-      <SettingRow
-        title="Background model"
-        description="The model quiet behind-the-scenes jobs ask: naming a chat, completing your sentence and, for Claude chats only, the idle check. Leave blank for the small built-in model. For chats that run on a local model server, name a model on that server; it is only used there, and with none named those chats get no completion, and their titles follow the setting below."
-        testId="setting-background-model"
-      >
-        <div style={{ display: 'grid', gap: 6, minWidth: 240 }}>
-          <TextInput
-            aria-label="Background model for Claude chats"
-            data-testid="settings-background-claude"
-            placeholder="Claude model, e.g. haiku"
-            spellCheck={false}
-            value={bgClaude}
-            onChange={(e) => setBgClaude(e.target.value)}
-            onBlur={saveBackgroundModel}
-          />
-          <TextInput
-            aria-label="Background model for chats on a local model server"
-            data-testid="settings-background-local"
-            placeholder="Local model, e.g. qwen2.5-coder-7b-instruct"
-            spellCheck={false}
-            value={bgLocal}
-            onChange={(e) => setBgLocal(e.target.value)}
-            onBlur={saveBackgroundModel}
-          />
-        </div>
-      </SettingRow>
-      <SettingRow
-        title="Titles for local chats may use Claude's background model (Haiku unless one is named in Background model)"
-        description="A chat on a local model server gets its automatic title and its Rename suggestions from Claude's background model (Haiku unless one is named in Background model) when no local background model is named above. Only the one message the title is made from (the first, or the first after a greeting) is sent. Turn it off to keep those words on this PC: such a chat is then named from the start of that message."
-        testId="setting-local-titles"
-      >
-        <Checkbox
-          checked={localTitles}
-          aria-label="Titles for local chats may use Claude's background model (Haiku unless one is named in Background model)"
-          data-testid="settings-local-titles"
-          onChange={(on) => {
-            setLocalTitles(on);
-            void shell.api('preference', { key: 'titlesLocalViaClaude', value: on }).catch((err: unknown) => {
-              setLocalTitles(!on);
               saveError(err);
             });
           }}

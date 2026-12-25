@@ -56,6 +56,7 @@ macro_rules! quiet_sql {
 pub(crate) use quiet_sql;
 
 mod actor;
+pub mod advice;
 pub mod archive;
 pub mod attachments;
 pub mod attention;

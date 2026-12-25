@@ -660,6 +660,11 @@ pub fn launch_contributors(
             profile_dir: profile_dir.to_path_buf(),
         });
         helm_skills::launch::set_lookup(lookup.clone());
+        // What one version of a model has to be told, in the chats on that version only.
+        a.register_section(Arc::new(helm_chats::advice::AdviceSection {
+            db: db.clone(),
+            profile_dir: profile_dir.to_path_buf(),
+        }));
         a.register_section(Arc::new(helm_relay::channel::ChannelSection {
             db: db.clone(),
             profile_dir: profile_dir.to_path_buf(),

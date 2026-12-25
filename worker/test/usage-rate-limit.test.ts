@@ -12,7 +12,7 @@ describe("planUsageFromRateLimit", () => {
     assert.deepEqual(l, {
       type: "plan_usage",
       source: "rate_limit_event",
-      windows: [{ kind: "five_hour", pct: 82, resetsAt: 1_792_296_000_000 }],
+      windows: [{ kind: "five_hour", pct: 82, resetsAt: 1_792_296_000_000, answered: null }],
       at: 5,
     });
   });
@@ -23,6 +23,21 @@ describe("planUsageFromRateLimit", () => {
     assert.equal(high?.windows[0].resetsAt, 1_792_296_000_000);
     const resetOnly = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "seven_day_opus", resetsAt: 1_792_296_000 } }, 1);
     assert.equal(resetOnly?.windows[0].pct, null);
+  });
+
+  test("the status says whether Claude took the request; a word it does not know says nothing", () => {
+    for (const [info, answered] of [
+      [{ status: "allowed" }, true],
+      [{ status: "allowed_warning" }, true],
+      [{ status: "rejected" }, false],
+      [{ status: "rejected", overageStatus: "rejected" }, false],
+      [{ status: "rejected", overageStatus: "allowed" }, true],
+      [{ status: "rejected", isUsingOverage: true }, true],
+      [{ status: "something_new" }, null],
+    ] as const) {
+      const l = planUsageFromRateLimit({ rate_limit_info: { rateLimitType: "five_hour", resetsAt: 1_792_296_000, ...info } }, 1);
+      assert.equal(l?.windows[0].answered, answered, JSON.stringify(info));
+    }
   });
 
   test("overage, unknown windows and empty events say nothing", () => {
@@ -49,6 +64,12 @@ describe("the Claude driver forwards rate_limit_event", () => {
       const second = (lines[1].windows as Array<Record<string, unknown>>)[0];
       assert.equal(second.kind, "seven_day");
       assert.equal(second.pct, null);
+      // The same process answers the meter, without a message.
+      const read = await s.host.request({ type: "read_usage" });
+      assert.equal(read.success, true);
+      const rateLimits = JSON.stringify(read.data);
+      assert.match(rateLimits, /82/);
+      assert.match(rateLimits, /56/);
     } finally {
       await s.done();
     }

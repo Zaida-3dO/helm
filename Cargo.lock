@@ -1802,7 +1802,6 @@ dependencies = [
  "helm-dictation",
  "helm-gatekeeper",
  "helm-github",
- "helm-governor",
  "helm-hosttools",
  "helm-imagegen",
  "helm-ipc",
@@ -1994,7 +1993,6 @@ version = "2.12.0"
 dependencies = [
  "helm-chats",
  "helm-core",
- "helm-governor",
  "helm-hosttools",
  "helm-ipc",
  "helm-projects",
@@ -2033,25 +2031,6 @@ version = "2.12.0"
 dependencies = [
  "helm-worktrees",
  "tempfile",
-]
-
-[[package]]
-name = "helm-governor"
-version = "2.12.0"
-dependencies = [
- "helm-chats",
- "helm-core",
- "helm-hosttools",
- "helm-ipc",
- "helm-usage",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

@@ -420,7 +420,8 @@ fn run_app(
                     worker_source,
                 )
                 .with_contributors(registrations::launch_contributors(&db))
-                .with_chat_token(chat_token),
+                .with_chat_token(chat_token)
+                .with_db(db.clone()),
             );
             let tauri::async_runtime::RuntimeHandle::Tokio(tokio_handle) =
                 tauri::async_runtime::handle();

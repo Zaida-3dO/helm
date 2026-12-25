@@ -990,11 +990,7 @@ mod tests {
         });
         let refresh = "Failed to refresh OAuth token: another Claude Code process is refreshing it";
         let rows: &[(&str, Option<Wait>, Option<&str>)] = &[
-            (
-                refresh,
-                full,
-                Some("Plan limit reached, resets at 01:13"),
-            ),
+            (refresh, full, Some("Plan limit reached, resets at 01:13")),
             (refresh, None, None),
             ("fetch failed", full, None),
         ];

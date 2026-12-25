@@ -1,7 +1,7 @@
 // AFK end to end in the real debug app with the fake claude
 // (fixtures/w7-afk.json): Settings → AFK saves strictly, the AFK switch opens and closes a span,
 // the composer's AFK pill shows while it is on and its Exit ends it, a chat that worked while away
-// gets one "While you were out" digest from Helm, and Settings →
+// gets one "While you were out" digest from Helm.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
 

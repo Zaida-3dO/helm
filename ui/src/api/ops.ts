@@ -196,6 +196,8 @@ export function chatOps(api: Api) {
     /** Start anyway: force this chat's one waiting send past the Claude plan hold (a per-chat
      *  one-shot on the host; it refuses a chat that does not wait on the plan windows). */
     startAnyway: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'start_anyway' }),
+    /** Let the piece of work this chat belongs to use more of Claude's week than its usual share. */
+    moreWeek: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'more_week' }),
     /** Send again: the host hands over once more what this chat holds that nothing is moving (a
      *  message left Pending with no turn opening and no wait in the queue). */
     sendAgain: (chatId: string) => api<QueueSummary>('queue_action', { chatId, action: 'resend' }),

@@ -108,11 +108,6 @@ pub const CHAT_ELEMENTS: PrefKey = PrefKey::classified("chatElements");
 pub const AUTOCOMPLETE: PrefKey = PrefKey::classified("autocomplete");
 /// The idle-chat check: `{enabled, delayMinutes, prompt}`, on with a 15 minute delay when missing.
 pub const TASK_TRIAGE: PrefKey = PrefKey::classified("taskTriage");
-/// The model background jobs ask: `{claude, local}` each a name or null; the small default when missing.
-pub const BACKGROUND_MODEL: PrefKey = PrefKey::classified("backgroundModel");
-/// Settings > Chat: whether the title of a chat on a local model server may be made by Claude's
-/// small model from that chat's first message alone (on when missing).
-pub const TITLES_LOCAL_VIA_CLAUDE: PrefKey = PrefKey::classified("titlesLocalViaClaude");
 /// Settings > General: the sidebar entries the user hides, by id.
 pub const HIDDEN_SIDEBAR_ITEMS: PrefKey = PrefKey::classified("hiddenSidebarItems");
 /// Settings > Chat: skill names hidden from the `/` menu, without a leading `$`.
@@ -146,7 +141,6 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     IDE_CONTEXT,
     SHOW_PERMISSION_MENU,
     MODEL_EFFORTS,
-    TITLES_LOCAL_VIA_CLAUDE,
     SCROLL_ON_SEND,
     DOUBLE_SHIFT,
     ARCHIVE_FINISHED_CHATS,
@@ -162,7 +156,6 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     CHAT_ELEMENTS,
     AUTOCOMPLETE,
     TASK_TRIAGE,
-    BACKGROUND_MODEL,
     HIDDEN_SIDEBAR_ITEMS,
     HIDDEN_SKILLS,
     LIBRARY_ON_ARRIVAL,
@@ -338,7 +331,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 })
             }
         }
-        "nativeMcp" | "mcpEnabled" | "ideContext" | "titlesLocalViaClaude" | "scrollOnSend"
+        "nativeMcp" | "mcpEnabled" | "ideContext" | "scrollOnSend"
         | "doubleShift" | "archiveFinishedChats" | "pauseAnimationsOnScroll"
         | "deviceRunFromOthers" | "updateWithoutAsking" | "libraryPrefetch"
         | "showPermissionMenu" => {
@@ -445,24 +438,6 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
             _ => Err(PrefError::Invalid {
                 key: k,
                 why: "is {enabled, delayMinutes (0 to 1440), prompt (text or null)}",
-            }),
-        },
-        "backgroundModel" => match value.as_object() {
-            Some(m)
-                if m.iter().all(|(k, v)| match k.as_str() {
-                    "claude" | "local" => {
-                        v.is_null()
-                            || v.as_str()
-                                .is_some_and(|s| !s.trim().is_empty() && s.len() <= 200)
-                    }
-                    _ => false,
-                }) =>
-            {
-                Ok(())
-            }
-            _ => Err(PrefError::Invalid {
-                key: k,
-                why: "is {claude (a name or null), local (a name or null)}",
             }),
         },
         "chatElements" => match value.as_object() {
@@ -1059,7 +1034,6 @@ mod tests {
             ),
             ("modelEfforts", json!({"p-1": {}}), json!({"": {}})),
             ("modelEfforts", json!({}), json!({"p-1": "high"})),
-            ("titlesLocalViaClaude", json!(false), json!("no")),
             ("scrollOnSend", json!(false), json!("no")),
             ("doubleShift", json!(false), json!("no")),
             ("archiveFinishedChats", json!(false), json!("no")),

@@ -79,11 +79,7 @@ fn t() -> T {
     reg.initializer("gatekeeper", crate::store::init);
     let db = Arc::new(Database::open(&dir.path().join("t.db"), &reg).unwrap());
     let fake = Arc::new(Fake::default());
-    let gate = StopGate::build(
-        db.clone(),
-        Arc::new(helm_ipc::NullSink),
-        fake.clone(),
-    );
+    let gate = StopGate::build(db.clone(), Arc::new(helm_ipc::NullSink), fake.clone());
     let chat = db
         .write(|tx| helm_chats::store::create_chat(tx, "C:/w", None, None, 1))
         .unwrap();
@@ -108,8 +104,13 @@ impl T {
         let row = json!({"weekly": pct.map(|p| json!({"pct": p, "resetsAt": now + 3_600_000, "at": now}))});
         self.db
             .write(|tx| {
-                tx.execute_batch("CREATE TABLE IF NOT EXISTS plan_usage(id INTEGER PRIMARY KEY, body TEXT)")?;
-                tx.execute("INSERT OR REPLACE INTO plan_usage(id, body) VALUES (1, ?1)", [row.to_string()])
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS plan_usage(id INTEGER PRIMARY KEY, body TEXT)",
+                )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO plan_usage(id, body) VALUES (1, ?1)",
+                    [row.to_string()],
+                )
             })
             .unwrap();
     }

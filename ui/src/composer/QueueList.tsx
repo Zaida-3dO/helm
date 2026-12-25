@@ -31,8 +31,8 @@ export interface QueueListProps {
   devOps?: RemoteChatOps;
   /** Why an unread message waits (`waitReason`, or a queue hold's `holdLine`). */
   reason?: string;
-  /** The chat's start is held by Claude's plan windows: the waiting rows offer Start anyway. */
-  claudeHold?: boolean;
+  /** Which rule on Claude's limits holds the chat's start (`claudeHold`). */
+  claudeHold?: string | null;
   /** The rows the transcript holds: a message with its own row there is not listed again. */
   rows?: readonly MessageRow[];
   /** The chat's model, so the waiting sentence names it instead of Claude on a local chat. */
@@ -95,6 +95,11 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
             Start anyway
           </button>
         )}
+        {!readOnly && !devOps && actions.includes('moreWeek') && (
+          <button type="button" className="pill-btn" data-testid="queue-more-week" title="Let this work use more of Claude's week: 95%, then all of it" onMouseDown={(e) => e.preventDefault()} onClick={() => void ops.moreWeek(chatId).catch(() => undefined)}>
+            Allow more
+          </button>
+        )}
         {/* A saved message nothing is handing over, on a chat that is doing nothing: the host
             hands the chat's saved messages over again (it does the same by itself after a
             while). Like Start anyway it runs on the chat's own PC. */}
@@ -120,7 +125,7 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
 
 /** The in-flight messages of a chat, ready to show; empty when none is. `now` is the clock the
  * list is read against: with it, a saved message on a chat that is doing nothing offers Send again. */
-export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: boolean, now?: number, reader?: Reader, held?: boolean): InFlightView[] {
+export function inFlightItems(pending: Submission[], thread: ThreadState | null, reason?: string | null, rows?: readonly MessageRow[], claudeHold?: string | null, now?: number, reader?: Reader, held?: boolean): InFlightView[] {
   const quiet = thread && now != null && !['starting', 'running', 'stopping'].includes(thread.status) ? { now } : undefined;
   return inFlightView(pending, { capabilities: thread?.capabilities ?? DEFAULT_CAPS, reason: reason ?? undefined, claudeHold, quiet, rows, reader, held });
 }

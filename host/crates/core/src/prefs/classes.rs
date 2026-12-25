@@ -152,8 +152,6 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("claudeWeekPct", DIRECT),
     ("globalHotkey", DIRECT),
     ("terminalShell", DIRECT),
-    ("backgroundModel", DIRECT),
-    ("titlesLocalViaClaude", DIRECT),
     ("ideContext", DIRECT),
     // Whether the composer shows the permission-mode menu (off by default).
     ("showPermissionMenu", DIRECT),

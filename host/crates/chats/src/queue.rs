@@ -32,6 +32,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use helm_core::db::Database;
+use helm_core::plan_limits::Who;
 use rusqlite::OptionalExtension;
 
 /// Why a start is held, as stored in `chat_dispatch_holds.reason` and mirrored on the chat
@@ -857,7 +858,8 @@ pub fn action(
     Ok(summary(db, rt))
 }
 
-/// The share of the Claude week a person's yes gives a piece of work, unless they name another.
+/// The share of the Claude week a person's yes gives a piece of work, unless they name another. A
+/// yes to work that has it already gives the whole week.
 pub const MORE_WEEK_PCT: u64 = 95;
 
 /// The person lets the piece of work this chat belongs to use `pct` of the Claude week. Whatever
@@ -867,12 +869,17 @@ pub fn more_week(
     chat_id: &str,
     pct: Option<u64>,
 ) -> Result<QueueSummary, helm_ipc::ApiError> {
-    let pct = pct.unwrap_or(MORE_WEEK_PCT);
-    if !(50..=100).contains(&pct) {
+    if pct.is_some_and(|p| !(50..=100).contains(&p)) {
         return Err(helm_ipc::ApiError::bad_args("weekPct is 50 to 100."));
     }
     rt.db()
-        .write(|tx| crate::starter::allow_week(tx, chat_id, Some(pct)))
+        .write(|tx| {
+            let more = match crate::starter::who(tx, chat_id, None)? {
+                Who::TheirWork { week_pct: Some(p) } if p >= MORE_WEEK_PCT => 100,
+                _ => MORE_WEEK_PCT,
+            };
+            crate::starter::allow_week(tx, chat_id, pct.unwrap_or(more))
+        })
         .map_err(|e| helm_ipc::ApiError::internal(e.to_string()))?;
     rt.look_again();
     Ok(summary(rt.db(), rt))

@@ -1303,7 +1303,7 @@ pub fn pending(tx: &Transaction<'_>, chat_id: &str) -> rusqlite::Result<Vec<Subm
     let mut st = tx.prepare(&format!(
         "{SUBMISSION_SELECT} WHERE s.chat_id = ?1
            AND s.state IN ('saved', 'dispatching', 'accepted', 'uncertain', 'rejected')
-         ORDER BY s.created_at, s.id LIMIT 100"
+         ORDER BY s.created_at, s.rowid LIMIT 100"
     ))?;
     let mut rows = st
         .query_map([chat_id], submission_from_row)?

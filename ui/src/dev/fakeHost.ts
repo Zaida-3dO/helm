@@ -132,27 +132,26 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
 
   // A small capacity queue for the dev host: held starts so the Queue panel has rows to show,
   // reorder and drag alike.
-  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean };
+  type FakeHold = { chatId: string; title: string; reason: string; class: string; serverId: string | null; since: number; top: boolean; why?: string };
   let fakeHolds: FakeHold[] = [
     { chatId: 'dev-queue-chat', title: 'Waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-2', title: 'Another waiting chat', reason: 'local_cap', class: 'normal', serverId: 'strata', since: 0, top: false },
     { chatId: 'dev-queue-chat-3', title: 'A parked chat', reason: 'manual', class: 'normal', serverId: null, since: 0, top: false },
-    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false },
+    { chatId: 'dev-queue-chat-4', title: 'Held by the plan limit', reason: 'claude_capacity', class: 'normal', serverId: null, since: 0, top: false, why: 'weekShare' },
   ];
   const fakeQueueList = () => ({
     active: [
       { chatId: 'dev-working-chat', title: 'A working chat', serverId: 'strata', since: Date.now() - 90_000 },
       { chatId: 'dev-working-chat-2', title: 'Another working chat with a much longer title than the first', serverId: null, since: Date.now() - 30_000 },
     ],
-    entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000 })),
+    entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000, ...(h.why ? { until: Date.now() + 3 * 24 * 60 * 60_000 } : {}) })),
     servers: [{ serverId: 'strata', working: 3, queued: fakeHolds.filter((h) => h.serverId === 'strata').length }],
     claudeQueued: fakeHolds.filter((h) => h.reason === 'claude_capacity').length,
-    claudeFull: true,
-    claudeUntil: Date.now() + 40 * 60_000,
+    claudeFull: false,
   });
   const fakeQueueAct = (chatId: string, action: string, beforeChatId?: string) => {
     if (action === 'cancel' || action === 'release') fakeHolds = fakeHolds.filter((h) => h.chatId !== chatId);
-    else if (action === 'start_anyway') {
+    else if (action === 'start_anyway' || action === 'more_week') {
       fakeHolds = fakeHolds.filter((h) => !(h.chatId === chatId && h.reason === 'claude_capacity'));
       // The chat's own hold lifts with its queue row, and one waiting send opens the turn.
       const c = chats.get(chatId);
@@ -980,7 +979,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/demo');
     c.chat.title = 'Seeded chat';
     seed(c, opts.seedRows);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', pct: 96, until: Date.now() + 40 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) {
       held.chatId = c.chat.id;
@@ -990,7 +989,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     const c = newChat('C:/Users/me/Documents/Coding/plan-limit');
     c.chat.title = 'Held by the plan limit';
     seed(c, 3);
-    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', pct: 96, until: Date.now() + 40 * 60_000 } };
+    c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) held.chatId = c.chat.id; // the same title already names it
   }

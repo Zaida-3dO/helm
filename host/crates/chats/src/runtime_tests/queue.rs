@@ -74,26 +74,8 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
         tick: Duration::from_millis(50),
         ..limits()
     });
-    let seed = |h: &H, pct: f64, reset_in: i64| -> i64 {
-        let now = helm_core::now_ms();
-        let body = json!({ "fiveHour": { "pct": pct, "at": now, "resetsAt": now + reset_in } });
-        h.db.write(move |tx| {
-            tx.execute_batch(
-                "CREATE TABLE IF NOT EXISTS plan_usage (\
-                     id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL, \
-                     updated_at INTEGER NOT NULL);",
-            )?;
-            tx.execute(
-                "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, ?2)",
-                rusqlite::params![body.to_string(), now],
-            )?;
-            Ok::<_, rusqlite::Error>(())
-        })
-        .unwrap();
-        now
-    };
     // A window that resets in four seconds: the wait is real but short.
-    let seed_at = seed(&h, 96.0, 4_000);
+    let seed_at = seed_window(&h, 99.0, 4_000);
     let chat = h.create().await;
     let (sid, _) = h.send(&chat, "hold me", "default").await;
     h.until("the start waits with the allowance as its reason", |h| {
@@ -117,7 +99,8 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
             .unwrap();
             s["kind"] == "queued"
                 && s["reason"] == "claude_capacity"
-                && s["pct"] == 96.0
+                && s["why"] == "full"
+                && s["pct"] == 99.0
                 && s["until"] == json!(seed_at + 4_000)
         },
     )
@@ -137,7 +120,7 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
         "the same send opens the turn once the window reopens"
     );
     // A window that will not reopen for an hour: an interactive send is answered, not held.
-    seed(&h, 96.0, 3_600_000);
+    seed_window(&h, 99.0, 3_600_000);
     let remote = h.create().await;
     host_send(
         &h.rt,
@@ -171,22 +154,8 @@ async fn a_used_up_plan_allowance_holds_a_start_and_the_reset_releases_it() {
 #[tokio::test(start_paused = true)]
 async fn start_anyway_opens_one_held_send_and_the_next_start_waits_again() {
     let mut h = harness();
-    let now = helm_core::now_ms();
     // A window that will not reopen for an hour: nothing releases on its own in this test.
-    let body = json!({ "weekly": { "pct": 95.0, "at": now, "resetsAt": now + 3_600_000 } });
-    h.db.write(move |tx| {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS plan_usage (\
-                 id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL, \
-                 updated_at INTEGER NOT NULL);",
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, ?2)",
-            rusqlite::params![body.to_string(), now],
-        )?;
-        Ok::<_, rusqlite::Error>(())
-    })
-    .unwrap();
+    let now = seed_window(&h, 99.0, 3_600_000);
     let chat = h.create().await;
     // A chat that waits on nothing cannot be forced through it.
     let idle = h.create().await;
@@ -267,23 +236,86 @@ async fn start_anyway_opens_one_held_send_and_the_next_start_waits_again() {
     .await;
 }
 
-/// Sets the Claude plan's five-hour window to `pct` used, resetting `reset_in` ms from now.
-fn seed_window(h: &H, pct: f64, reset_in: i64) {
-    let now = helm_core::now_ms();
-    let body = json!({ "fiveHour": { "pct": pct, "at": now, "resetsAt": now + reset_in } });
-    h.db.write(move |tx| {
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS plan_usage (\
-                 id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL, \
-                 updated_at INTEGER NOT NULL);",
-        )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, ?2)",
-            rusqlite::params![body.to_string(), now],
-        )?;
-        Ok::<_, rusqlite::Error>(())
+/// Work a person started stops at its share of the week, and their yes lets it go on; work that
+/// started by itself waits until the time gone by has caught up with what is used.
+#[tokio::test(start_paused = true)]
+async fn work_waits_at_its_share_of_the_week_and_a_yes_opens_it() {
+    const HOUR: i64 = 3_600_000;
+    let mut h = harness();
+    let state = |h: &H, chat: &str| {
+        serde_json::from_str::<Value>(
+            &h.col(&format!(
+                "SELECT COALESCE((SELECT state FROM chat_activity WHERE chat_id = '{chat}'), 'null')"
+            ))[0],
+        )
+        .unwrap()
+    };
+    let (theirs, own) = (h.create().await, h.create().await);
+    h.db.write(|tx| crate::starter::mark_person(tx, &theirs))
+        .unwrap();
+    // The week began four days ago: 91% is over a person's share, and far ahead of the clock.
+    seed_plan(
+        &h,
+        json!({ "weekly": { "pct": 91.0, "resetsAt": helm_core::now_ms() + 72 * HOUR } }),
+    );
+    for (chat, sid) in [(&theirs, "work-1"), (&own, "own-1")] {
+        crate::submit::host_send(
+            &h.rt,
+            crate::submit::HostSend {
+                chat_id: chat,
+                submission_id: sid,
+                text: "the next step",
+                origin: crate::types::SubmissionOrigin::App,
+                page: None,
+                kind: None,
+                wait: None,
+            },
+        )
+        .unwrap();
+    }
+    h.until("both wait, and the person's work says why", |h| {
+        state(h, &theirs)["why"] == "weekShare" && state(h, &own)["kind"] == "queued"
     })
+    .await;
+    let refused = h
+        .call(
+            "queue_action",
+            json!({"chatId": theirs, "action": "more_week", "weekPct": 20}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "bad_args");
+    h.call(
+        "queue_action",
+        json!({"chatId": theirs, "action": "more_week"}),
+    )
+    .await
     .unwrap();
+    let mut w = h.worker().await;
+    w.ready().await;
+    assert_eq!(w.expect("prompt").await["submissionId"], "work-1");
+    assert_eq!(
+        state(&h, &own)["kind"],
+        "queued",
+        "the yes was for the other work"
+    );
+
+    // Three days in, 45% is still ahead of the clock; at 40% the same work goes.
+    seed_plan(
+        &h,
+        json!({ "weekly": { "pct": 45.0, "resetsAt": helm_core::now_ms() + 96 * HOUR } }),
+    );
+    h.until("it waits for the clock", |h| {
+        state(h, &own)["why"] == "pace"
+    })
+    .await;
+    seed_plan(
+        &h,
+        json!({ "weekly": { "pct": 40.0, "resetsAt": helm_core::now_ms() + 96 * HOUR } }),
+    );
+    let mut w = h.worker().await;
+    w.ready().await;
+    assert_eq!(w.expect("prompt").await["submissionId"], "own-1");
 }
 
 /// A held start is not lost when Claude Code runs a turn of its own meanwhile and that turn ends
@@ -302,7 +334,7 @@ async fn a_held_start_survives_a_turn_the_cli_ran_by_itself_ending_at_the_limit(
     h.until("the first turn is over", |h| h.status(&chat) == "idle")
         .await;
     // A window that stays used up for the whole test, however loaded the machine is.
-    seed_window(&h, 96.0, 3_600_000);
+    seed_window(&h, 99.0, 3_600_000);
     let (sid, _) = h
         .send(&chat, "while the allowance is used up", "default")
         .await;

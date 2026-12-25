@@ -263,9 +263,10 @@ impl UsageService {
     pub fn refused(&self, error: &str, now: i64) {
         let said = crate::refusal::read(error, &chrono::Local::now());
         let mut st = self.lock();
-        let told = st.stored.refusals.iter().any(|r| {
-            r.window == said.window && r.model == said.model && now - r.at < MIN_GAP_MS
-        });
+        let told =
+            st.stored.refusals.iter().any(|r| {
+                r.window == said.window && r.model == said.model && now - r.at < MIN_GAP_MS
+            });
         if !told {
             store::refuse(&mut st.stored, said.window, said.model, said.until, now);
             store::save(&self.db, &st.stored, now);

@@ -3157,6 +3157,59 @@ impl LocalModels for LocalService {
         )
     }
 
+    fn small_job_model(&self, may_load: bool) -> Option<(String, String)> {
+        if self.unloaded() {
+            return None;
+        }
+        let st = self.settings();
+        let seen = self.chat_models_seen(&st);
+        let on: Vec<&Server> = st.servers.iter().filter(|s| s.enabled).collect();
+        let holds = routine::read_holds(
+            &self.http,
+            on.iter()
+                .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                .collect(),
+        );
+        let loaded = on.iter().find_map(|s| {
+            if !may_load && !self.busy_on(&s.id, "").is_empty() {
+                return None;
+            }
+            let model = routine::loaded(s.kind, holds.get(&s.id)?, seen.get(&s.id)?)?;
+            Some((s.id.clone(), model))
+        });
+        if loaded.is_some() || !may_load || self.picture_in_progress() {
+            return loaded;
+        }
+        // Nothing is loaded: the smallest one Helm starts itself that fits in what is free now.
+        let free = self
+            .gpu
+            .free_bytes()?
+            .saturating_sub(self.speech_reserve(&st));
+        let (_, server_id, model) = on
+            .iter()
+            .filter(|s| s.kind == LocalServerKind::Llamacpp && self.can_start(s))
+            .filter_map(|s| {
+                let need = llama::need_bytes(s, st.strata_need_gb);
+                Some((need, s.id.clone(), llama::expected_model(s)?))
+            })
+            .filter(|(need, _, _)| *need <= free)
+            .min_by_key(|(need, _, _)| *need)?;
+        let turn = LocalTurn {
+            chat_id: String::new(),
+            server_id: server_id.clone(),
+            model,
+            launched: None,
+            in_use: Vec::new(),
+        };
+        match self.prepare(&turn, &|_| {}) {
+            Ok(model) => Some((server_id, model)),
+            Err(e) => {
+                log::info!("no local model could be loaded for a small job: {e}");
+                None
+            }
+        }
+    }
+
     fn source_list(&self, source: ChatSource) -> Vec<String> {
         self.settings()
             .source_models

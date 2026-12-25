@@ -438,6 +438,7 @@ mod tests {
                 kind: "five_hour".into(),
                 pct: Some(30.0),
                 resets_at: Some(1_000_000),
+                answered: None,
             }]
         };
         assert!(
@@ -502,6 +503,7 @@ mod tests {
                 kind: "seven_day_sonnet".into(),
                 pct: Some(30.0),
                 resets_at: Some(20),
+                answered: None,
             }],
             200,
         );
@@ -538,12 +540,112 @@ mod tests {
                 kind: "seven_day".into(),
                 pct: Some(2.0),
                 resets_at: None,
+                answered: None,
             }],
             1_000 + STALE_AFTER_MS,
         );
         let r = reading(&s, 1_001 + STALE_AFTER_MS).unwrap();
         assert!(!r.stale);
         assert_eq!(r.source, UsageSource::RateLimitEvent);
+    }
+
+    /// What Claude refused stays shut until something shows it open again.
+    #[test]
+    fn a_refusal_holds_until_its_window_shows_open() {
+        const MIN: i64 = 60_000;
+        const T: i64 = 1_800_000_000_000;
+        const FIVE: i64 = T + 120 * MIN;
+        fn line(answered: bool, kind: &str) -> Passive {
+            Passive {
+                kind: kind.into(),
+                pct: None,
+                resets_at: Some(FIVE),
+                answered: Some(answered),
+            }
+        }
+        type Step = Box<dyn Fn(&mut StoredUsage)>;
+        let took = |kind: &'static str, after: i64| -> Step {
+            Box::new(move |s| {
+                apply_passive(s, &[line(true, kind)], T + after);
+            })
+        };
+        let figure = |pct: f64, resets: i64, after: i64| -> Step {
+            Box::new(move |s| {
+                apply_control(
+                    s,
+                    None,
+                    Some((Some(pct), Some(resets))),
+                    None,
+                    vec![],
+                    T + after,
+                )
+            })
+        };
+        // (what happens after the refusal, whether it still stands)
+        let rows: Vec<(&str, Step, bool)> = vec![
+            (
+                "an answer already on its way",
+                took("five_hour", 30_000),
+                true,
+            ),
+            ("an answer a minute later", took("five_hour", MIN), false),
+            (
+                "an answer about the other window",
+                took("seven_day", MIN),
+                false,
+            ),
+            (
+                "a low figure that may be old",
+                figure(20.0, FIVE, 10 * MIN),
+                true,
+            ),
+            (
+                "a low figure an hour later",
+                figure(20.0, FIVE, 60 * MIN),
+                false,
+            ),
+            (
+                "a high figure an hour later",
+                figure(97.0, FIVE, 60 * MIN),
+                true,
+            ),
+            (
+                "a window that began again",
+                figure(3.0, FIVE + 300 * MIN, 5 * MIN),
+                false,
+            ),
+        ];
+        for (what, step, stands) in rows {
+            let mut s = StoredUsage::default();
+            apply_passive(&mut s, &[line(false, "five_hour")], T);
+            assert_eq!(s.refusals.len(), 1);
+            assert_eq!(s.refusals[0].until, FIVE);
+            step(&mut s);
+            assert_eq!(!s.refusals.is_empty(), stands, "{what}");
+        }
+
+        // One model's own limit: another model's answer leaves it, its own answer ends it.
+        let mut s = StoredUsage::default();
+        apply_passive(&mut s, &[line(false, "seven_day_opus")], T);
+        apply_passive(&mut s, &[line(true, "five_hour")], T + 5 * MIN);
+        assert_eq!(s.refusals[0].model.as_deref(), Some("opus"));
+        apply_passive(&mut s, &[line(true, "seven_day_opus")], T + 5 * MIN);
+        assert!(s.refusals.is_empty());
+
+        // Until when: the time it named, else the window's own reset, else a while.
+        for (named, known, until) in [
+            (Some(FIVE), Some(FIVE + MIN), FIVE),
+            (None, Some(FIVE + MIN), FIVE + MIN),
+            (Some(T - MIN), None, T + UNKNOWN_RESET_MS),
+            (Some(T + 48 * 60 * MIN), None, T + UNKNOWN_RESET_MS),
+        ] {
+            let mut s = StoredUsage {
+                five_hour: Some(w(Some(80.0), known, T - MIN, UsageSource::Control)),
+                ..Default::default()
+            };
+            refuse(&mut s, Window::FiveHour, None, named, T);
+            assert_eq!(s.refusals[0].until, until, "{named:?} {known:?}");
+        }
     }
 
     #[test]

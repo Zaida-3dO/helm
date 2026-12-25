@@ -178,6 +178,8 @@ pub struct FakeSpawner {
     pub fail: Mutex<Option<String>>,
     /// The titles helper's answer, after `title_delay`.
     pub title: Mutex<Result<String, String>>,
+    /// Every autocomplete job.
+    pub drafts: Mutex<Vec<Value>>,
     /// Answers for tests that walk a chat through several naming runs: consumed front to back,
     /// and once empty the fixed `title` answer takes over.
     pub title_script: Mutex<std::collections::VecDeque<Result<String, String>>>,
@@ -246,6 +248,11 @@ impl Spawner for FakeSpawner {
     fn run_title_suggestions(&self, job: &Value) -> Result<Vec<String>, String> {
         self.run_title(job)
             .map(|t| t.lines().map(str::to_owned).collect())
+    }
+
+    fn run_autocomplete(&self, job: &Value) -> Result<String, String> {
+        self.drafts.lock().unwrap().push(job.clone());
+        Ok(" login".into())
     }
 
     fn run_triage(&self, job: &Value) -> Result<(bool, String), String> {
@@ -338,6 +345,7 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
         tx,
         fail: Mutex::new(None),
         title: Mutex::new(Err("no titles in this test".into())),
+        drafts: Mutex::default(),
         title_script: Mutex::new(std::collections::VecDeque::new()),
         title_delay: Mutex::new(Duration::ZERO),
         title_jobs: Mutex::new(Vec::new()),
@@ -753,6 +761,35 @@ pub fn attach_ops_host(h: &H) {
     });
 }
 
+/// Sets what the plan-usage meter last read, as it stores it.
+fn seed_plan(h: &H, body: Value) {
+    let now = helm_core::now_ms();
+    h.db.write(move |tx| {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS plan_usage (\
+                 id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL, \
+                 updated_at INTEGER NOT NULL);",
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, ?2)",
+            rusqlite::params![body.to_string(), now],
+        )?;
+        Ok::<_, rusqlite::Error>(())
+    })
+    .unwrap();
+}
+
+/// Sets the Claude plan's five-hour window to `pct` used, resetting `reset_in` ms from now.
+/// Answers the time it was set.
+fn seed_window(h: &H, pct: f64, reset_in: i64) -> i64 {
+    let now = helm_core::now_ms();
+    seed_plan(
+        h,
+        json!({ "fiveHour": { "pct": pct, "at": now, "resetsAt": now + reset_in } }),
+    );
+    now
+}
+
 /// One source's answer to `source_pick`: the source, then the model and effort it picks.
 type SourcePick = (crate::types::ChatSource, (String, Option<String>));
 
@@ -783,6 +820,8 @@ struct FakeLimits {
     card: Option<(String, crate::local::CardBusy)>,
     /// What `unloaded` answers.
     unloaded: bool,
+    /// What `small_job_model` answers.
+    small_job: Option<(String, String)>,
 }
 
 impl Default for FakeLimits {
@@ -792,6 +831,7 @@ impl Default for FakeLimits {
             ceiling: Some(65_536),
             card: None,
             unloaded: false,
+            small_job: None,
         }
     }
 }
@@ -860,6 +900,10 @@ impl crate::local::LocalModels for FakeLocal {
             .iter()
             .find(|(s, _)| *s == source)
             .map(|(_, pick)| pick.clone())
+    }
+
+    fn small_job_model(&self, _may_load: bool) -> Option<(String, String)> {
+        self.limits.lock().unwrap().small_job.clone()
     }
 
     fn unloaded(&self) -> bool {

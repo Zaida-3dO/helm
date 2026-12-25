@@ -338,7 +338,7 @@ fn repair_label_titles(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let mut st = tx.prepare(
             "SELECT c.id, c.title,
                     (SELECT s.text FROM submissions s WHERE s.chat_id = c.id
-                      ORDER BY s.created_at, s.id LIMIT 1)
+                      ORDER BY s.created_at, s.rowid LIMIT 1)
              FROM chats c JOIN chat_titles t ON t.chat_id = c.id
              WHERE t.state = 'generated'",
         )?;

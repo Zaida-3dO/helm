@@ -128,10 +128,10 @@ pub fn who(
     })
 }
 
-/// Let the piece of work this chat belongs to use `pct` of the week (the usual share with
-/// `None`). Answers how many chats that is. Allowing it is a person's word, so the work is
+/// Let the piece of work this chat belongs to use `pct` of the week. Answers how many chats that
+/// is. Allowing it is a person's word, so the work is
 /// theirs from here on.
-pub fn allow_week(tx: &Connection, chat_id: &str, pct: Option<u64>) -> rusqlite::Result<usize> {
+pub fn allow_week(tx: &Connection, chat_id: &str, pct: u64) -> rusqlite::Result<usize> {
     let mut work = vec![chat_id.to_owned()];
     let mut at = 0;
     while at < work.len() && work.len() < MAX_CHATS {
@@ -151,7 +151,7 @@ pub fn allow_week(tx: &Connection, chat_id: &str, pct: Option<u64>) -> rusqlite:
         }
         at += 1;
     }
-    let pct = pct.and_then(|p| i64::try_from(p).ok());
+    let pct = i64::try_from(pct).unwrap_or(100);
     let mut n = 0;
     for id in &work {
         n += tx.execute(
@@ -197,17 +197,19 @@ mod tests {
                 "INSERT INTO chat_succession(chat_id, predecessor_id) VALUES (?1, ?2)",
                 [&next, &sub],
             )?;
-            assert_eq!(who(&next, None)?, theirs, "through a sub-chat and a roll over");
+            assert_eq!(
+                who(&next, None)?,
+                theirs,
+                "through a sub-chat and a roll over"
+            );
 
             // A yes given in the last chat holds for the whole piece of work, and only for it.
-            assert_eq!(allow_week(tx, &next, Some(95))?, 3);
+            assert_eq!(allow_week(tx, &next, 95)?, 3);
             let more = Who::TheirWork { week_pct: Some(95) };
             assert_eq!((who(&lead, None)?, who(&next, None)?), (more, more));
             assert_eq!(who(&own, None)?, Who::Itself);
             inherit(tx, &lead, &once)?;
             assert_eq!(who(&once, None)?, more);
-            assert_eq!(allow_week(tx, &lead, None)?, 3);
-            assert_eq!(who(&sub, None)?, theirs);
 
             // Chats from before the value was kept are filled in the same way.
             tx.execute_batch(

@@ -1,5 +1,5 @@
 // Settings → Queue: how full the machine may run. The local-model working-chat cap (a global
-// default and a per-server override), the Claude allowance line where starts hold, and a
+// default and a per-server override), the share of Claude's week that work may use, and a
 // glance at what each server carries right now. The queue itself is worked in the sidebar's
 // Queue panel.
 
@@ -13,24 +13,30 @@ import { localModelsOps } from '../localmodels/api.ts';
 import { Button, Picker, TextInput, toast } from '../../ui/index.ts';
 
 const DEFAULT_CAP = 3;
-const DEFAULT_HOLD_PCT = 95;
+const DEFAULT_WEEK_PCT = 90;
 const CAP_MAX = 12;
 
 function num(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+/** 50% to 100% in steps of 5, with the saved value in the list whatever it is. */
+function weekOptions(current: number) {
+  const steps = Array.from({ length: 11 }, (_, i) => 50 + i * 5);
+  return [...new Set([...steps, current])].sort((a, b) => a - b).map((n) => ({ value: String(n), title: `${n}%` }));
+}
+
 export function QueueSettings() {
   const shell = useShell();
   const api = shell.api;
   const [cap, setCap] = useState<number>(DEFAULT_CAP);
-  const [holdPct, setHoldPct] = useState<number>(DEFAULT_HOLD_PCT);
+  const [weekPct, setWeekPct] = useState<number>(DEFAULT_WEEK_PCT);
   const [state, setState] = useState<LocalModelsState | null>(null);
   const [summary, setSummary] = useState<QueueSummary | null>(null);
 
   useEffect(() => {
     void api<unknown>('preference_get', { key: 'localChatCap' }).then((v) => setCap(num(v, DEFAULT_CAP))).catch(() => undefined);
-    void api<unknown>('preference_get', { key: 'claudeHoldPct' }).then((v) => setHoldPct(num(v, DEFAULT_HOLD_PCT))).catch(() => undefined);
+    void api<unknown>('preference_get', { key: 'claudeWeekPct' }).then((v) => setWeekPct(num(v, DEFAULT_WEEK_PCT))).catch(() => undefined);
     void localModelsOps(api).state().then(setState).catch(() => undefined);
     void queueOps(api).list().then(setSummary).catch(() => undefined);
   }, [api]);
@@ -71,10 +77,6 @@ export function QueueSettings() {
 
   return (
     <div className="queue-pane" data-testid="queue-settings">
-      <p>
-        Helm never turns a chat away: when there is no room for a turn to open, it queues the start and opens it when
-        a place frees. A chat in the middle of a turn is never interrupted.
-      </p>
       <div className="queue-setting" data-testid="queue-cap-default">
         <label htmlFor="queue-cap">Local model chats working at once</label>
         <TextInput
@@ -88,26 +90,10 @@ export function QueueSettings() {
             savePref('localChatCap', n, () => setCap(num(e.target.value, DEFAULT_CAP)));
           }}
         />
-        <p>At most this many of your chats work on one local model server at a time; the rest wait at their start. 0 switches the cap off.</p>
-      </div>
-      <div className="queue-setting" data-testid="queue-hold-pct">
-        <label htmlFor="queue-hold">Hold Claude starts at (percent used)</label>
-        <TextInput
-          id="queue-hold"
-          type="number"
-          inputMode="numeric"
-          value={String(holdPct)}
-          onChange={(e) => {
-            const n = Math.max(0, Math.min(100, Math.trunc(Number(e.target.value)) || 0));
-            setHoldPct(n);
-            savePref('claudeHoldPct', n, () => setHoldPct(num(e.target.value, DEFAULT_HOLD_PCT)));
-          }}
-        />
-        <p>A new Claude turn waits once the plan windows read at or over this; it opens by itself when the window resets. 0 switches the hold off.</p>
+        <p>On each server; the rest wait. 0 means no cap.</p>
       </div>
       {state && state.servers.length > 0 && (
         <div data-testid="queue-server-caps">
-          <p>A server can set its own cap instead of the default:</p>
           {state.servers.map((s) => (
             <div key={s.id} className="queue-server-cap" data-testid="queue-server-cap" data-server-id={s.id}>
               <span>{s.name}</span>
@@ -123,6 +109,21 @@ export function QueueSettings() {
           ))}
         </div>
       )}
+      <div className="queue-setting" data-testid="queue-week-pct">
+        <span>Work may use this much of Claude&apos;s week</span>
+        <Picker
+          value={String(weekPct)}
+          options={weekOptions(weekPct)}
+          onChange={(v) => {
+            const before = weekPct;
+            setWeekPct(Number(v));
+            savePref('claudeWeekPct', Number(v), () => setWeekPct(before));
+          }}
+          label="Share of Claude's week that work may use"
+          testId="queue-week-picker"
+        />
+        <p>The rest is kept for messages you type.</p>
+      </div>
       <div className="queue-setting">
         <span data-testid="queue-summary">
           {summary
@@ -136,7 +137,6 @@ export function QueueSettings() {
           Refresh
         </Button>
       </div>
-      <p>The queue line itself — who waits, in what order, and what to do about it — is the sidebar's Queue.</p>
     </div>
   );
 }

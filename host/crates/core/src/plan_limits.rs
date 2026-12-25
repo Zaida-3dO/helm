@@ -221,37 +221,39 @@ impl Plan {
                 pct: self.figure(r.window).map(|f| f.pct),
                 until: r.until,
             });
-        let by_figure = [Window::FiveHour, Window::Week].into_iter().filter_map(|window| {
-            let f = self.figure(window)?;
-            let wait = |why, until| {
-                Some(Wait {
-                    why,
-                    window,
-                    pct: Some(f.pct),
-                    until,
-                })
-            };
-            if f.pct >= FULL_PCT {
-                return wait(Why::Full, f.resets_at);
-            }
-            let share = match who {
-                Who::Person => return None,
-                Who::TheirWork { week_pct } => week_pct.unwrap_or(self.week_pct),
-                Who::Itself => self.week_pct,
-            };
-            if window == Window::Week && f.pct >= share as f64 {
-                return wait(Why::WeekShare, f.resets_at);
-            }
-            if who == Who::Itself && f.pct >= FREE_PCT {
-                // The moment the time gone by catches up with what is used.
-                let started = f.resets_at - window.length_ms();
-                let level = started + (window.length_ms() as f64 * f.pct / 100.0) as i64;
-                if level > now {
-                    return wait(Why::Pace, level.min(f.resets_at));
+        let by_figure = [Window::FiveHour, Window::Week]
+            .into_iter()
+            .filter_map(|window| {
+                let f = self.figure(window)?;
+                let wait = |why, until| {
+                    Some(Wait {
+                        why,
+                        window,
+                        pct: Some(f.pct),
+                        until,
+                    })
+                };
+                if f.pct >= FULL_PCT {
+                    return wait(Why::Full, f.resets_at);
                 }
-            }
-            None
-        });
+                let share = match who {
+                    Who::Person => return None,
+                    Who::TheirWork { week_pct } => week_pct.unwrap_or(self.week_pct),
+                    Who::Itself => self.week_pct,
+                };
+                if window == Window::Week && f.pct >= share as f64 {
+                    return wait(Why::WeekShare, f.resets_at);
+                }
+                if who == Who::Itself && f.pct >= FREE_PCT {
+                    // The moment the time gone by catches up with what is used.
+                    let started = f.resets_at - window.length_ms();
+                    let level = started + (window.length_ms() as f64 * f.pct / 100.0) as i64;
+                    if level > now {
+                        return wait(Why::Pace, level.min(f.resets_at));
+                    }
+                }
+                None
+            });
         refused.chain(by_figure).max_by_key(|w| w.until)
     }
 
@@ -399,10 +401,15 @@ mod tests {
         let all = plan(refusal(None, NOW + HOUR_MS));
         let w = all.shut(NOW).expect("shut for everyone");
         // The figure still reads low, because it runs behind: the refusal wins.
-        assert_eq!((w.why, w.until, w.pct), (Why::Full, NOW + HOUR_MS, Some(20.0)));
+        assert_eq!(
+            (w.why, w.until, w.pct),
+            (Why::Full, NOW + HOUR_MS, Some(20.0))
+        );
         assert!(all.shut(NOW + HOUR_MS).is_none(), "open again at the reset");
         let one = plan(refusal(Some("opus"), NOW + HOUR_MS));
-        assert!(one.may_start(Who::Person, Some("claude-Opus-9"), NOW).is_some());
+        assert!(one
+            .may_start(Who::Person, Some("claude-Opus-9"), NOW)
+            .is_some());
         assert!(one.may_start(Who::Person, Some("sonnet"), NOW).is_none());
         assert!(one.shut(NOW).is_none());
     }
@@ -425,9 +432,7 @@ mod tests {
         assert_eq!(plan.week_pct, DEFAULT_WEEK_PCT);
         db.write(|tx| crate::prefs::set(tx, crate::prefs::CLAUDE_WEEK_PCT, &json!(95)))
             .unwrap();
-        assert!(read(&db, NOW)
-            .may_start(Who::Itself, None, NOW)
-            .is_none());
+        assert!(read(&db, NOW).may_start(Who::Itself, None, NOW).is_none());
         // No meter, no row, or a row that does not parse: nothing is known, nothing is held.
         for body in [None, Some(json!("junk"))] {
             let (_d, db) = with_row(body);

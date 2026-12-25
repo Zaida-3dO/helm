@@ -2548,6 +2548,61 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
         .contains("script"));
 }
 
+/// The local model a small job asks: the loaded one while its server is free, one that is busy
+/// only for a job nobody waits for, and with none loaded the one Helm can start in the memory that
+/// is free. Nothing is unloaded for it.
+#[test]
+fn a_small_job_takes_the_loaded_model_or_one_that_fits() {
+    let r = rig();
+    let ollama = Arc::new(Mutex::new(OllamaState {
+        installed: vec![("qwen3:8b".into(), 5 * GB)],
+        loaded: vec!["qwen3:8b-helm-64k".into()],
+    }));
+    let o = fake_ollama(ollama.clone());
+    let llama_url = dead_url();
+    let mut setup = servers(&dead_url(), &o.base);
+    setup.servers.as_mut().unwrap()[0].auto_start = false;
+    setup
+        .servers
+        .as_mut()
+        .unwrap()
+        .push(llama_input(&llama_url, Some("C:/llama/llama-server.exe")));
+    r.svc().save(&setup).unwrap();
+    r.svc().catalogue(true);
+    let pick = |may_load| r.svc().small_job_model(may_load);
+    let loaded = Some(("ollama".to_owned(), "qwen3:8b-helm-64k".to_owned()));
+    assert_eq!((pick(false), pick(true)), (loaded.clone(), loaded.clone()));
+
+    busy_chat(&r.db, "c-busy", "Busy", "ollama", "qwen3:8b");
+    assert_eq!((pick(false), pick(true)), (None, loaded));
+
+    // Nothing loaded: 4 GB are free and it needs 8, then 20 are.
+    ollama.lock().unwrap().loaded.clear();
+    assert_eq!((pick(false), pick(true)), (None, None));
+    assert!(r.starter.calls().is_empty(), "nothing was started");
+    r.free.store(20 * GB, Ordering::SeqCst);
+    assert_eq!(pick(false), None, "a draft never loads one");
+    let addr = llama_url.trim_start_matches("http://").to_owned();
+    r.starter.arm_once(move || {
+        serve(
+            TcpListener::bind(&addr).unwrap(),
+            llama_route(0),
+            Arc::default(),
+        );
+    });
+    assert_eq!(
+        pick(true),
+        Some(("llama".to_owned(), LLAMA_MODEL.to_owned()))
+    );
+    assert_eq!(r.starter.calls().len(), 1);
+    // Up now, it is the loaded one.
+    r.svc().catalogue(true);
+    assert_eq!(
+        pick(false),
+        Some(("llama".to_owned(), LLAMA_MODEL.to_owned()))
+    );
+}
+
 /// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,
 /// starts it with its key, waits through its loading, records the process and refuses a model it
 /// does not serve; the memory check and an unload stop it only through that record; and one Helm

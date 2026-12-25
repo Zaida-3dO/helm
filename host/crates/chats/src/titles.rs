@@ -4,10 +4,8 @@
 //!   by a host send (another chat's message, a schedule, the phone); the lines Helm puts in front of
 //!   such a message — another chat's frame, the PC it was typed on, the Telegram and voice notes —
 //!   are skipped, so a title comes from the person's own words.
-//! - A chat on a local model server is named by its own local background model when one is chosen,
-//!   else by Claude's small model from the one message the title is made from (the first, or the
-//!   first after a greeting) alone, unless the person turned that off (the `titlesLocalViaClaude`
-//!   preference, on by default); with neither, the fallback stays.
+//! - The name is made by Claude's small model, or by a local one when Claude cannot
+//!   ([`crate::background`]); with neither, the fallback stays.
 //! - One state decides everything: a chat either *has a real title* (`generated`, or `manual`
 //!   after a rename by hand — both end the automatic naming for good) or *needs a title*, where
 //!   the first-line fallback is only a stand-in and a naming job waits parked (`greeting`,
@@ -23,8 +21,8 @@
 //! - A title job starts with the first submission of a fresh chat (still "New chat", no messages)
 //!   or of a fork, from either path, and on every later send while the chat still needs a title:
 //!   after a greeting that was parked, after a run that failed or timed out, after a run
-//!   whose answer was a label rather than a name, and after a `waiting` park — nothing could
-//!   name the chat then (the route was switched off), and the wait cost no attempt. A retry reads the conversation so far, not one
+//!   whose answer was a label rather than a name, and after a `waiting` park — no model could
+//!   be asked then, and the wait cost no attempt. A retry reads the conversation so far, not one
 //!   message: the first request that is more than a greeting, the latest one, and short excerpts
 //!   of the requests in between ([`retry_job`]). At most [`MAX_CONCURRENT`] helper runs at once
 //!   and [`MAX_JOBS`] jobs in all; a job past that fails at once and the fallback stays. The
@@ -48,6 +46,7 @@
 //!   chats, so the options follow the person's naming habits. When the helper cannot answer, the
 //!   answer is one name cut from the first message, with a plain note saying why.
 
+use crate::background::{Miss, Small};
 use crate::runtime::ChatRuntime;
 use crate::store;
 use crate::types::*;
@@ -309,21 +308,6 @@ pub fn start(rt: &ChatRuntime, chat_id: &str, job_body: Value) {
         set_job(rt, chat_id, Some("greeting"));
         return;
     }
-    let mut job_body = job_body;
-    // A local chat is named by its own local background model, else by Claude's small model from
-    // the one message the title is made from, the first or the first after a greeting (the person can
-    // switch that off); with neither the fallback stays.
-    if let Err(why) = crate::background::decorate_title(&rt.sh, chat_id, &mut job_body) {
-        // Nothing asked for this chat can name it right now (a local chat with no background
-        // model while the Claude route is switched off). Park a free `waiting` job: it costs
-        // the chat no attempt and says nothing at warning level, but the chat's next send
-        // asks again — and names the chat once the setting allows it. Leaving no job at all
-        // would stop the retrying for good; parking `failed` would warn on every send while
-        // the setting stands.
-        log::debug!("chat {chat_id}: no automatic title for now ({why}); a later send retries");
-        set_job(rt, chat_id, Some("waiting"));
-        return;
-    }
     set_job(rt, chat_id, Some("generating"));
     let rt = rt.clone();
     let chat = chat_id.to_owned();
@@ -342,46 +326,42 @@ pub fn start(rt: &ChatRuntime, chat_id: &str, job_body: Value) {
             return;
         }
         let permit = rt.sh.titles.slots.acquire().await;
-        let spawner = rt.sh.spawner.clone();
-        let route = route_note(&job_body);
         let started = std::time::Instant::now();
-        let out = tokio::time::timeout(
-            HOST_TIMEOUT,
-            tokio::task::spawn_blocking(move || spawner.run_title(&job_body)),
-        )
+        let (sh, id) = (rt.sh.clone(), chat.clone());
+        // Each model that is asked has its own time limit, and so has loading one.
+        let out = tokio::task::spawn_blocking(move || {
+            crate::background::ask(&sh, &id, Small::Title, job_body, |job| {
+                let title = screened(&sh.spawner.run_title(job)?);
+                // A label ("Title", "Conversation title") names nothing. The helper rejects its
+                // own labels; this also covers an answer that slipped through.
+                if title.is_empty() || is_placeholder_label(&title) {
+                    return Err("the answer was a label, not a name".into());
+                }
+                Ok((title, route_note(job)))
+            })
+        })
         .await;
         drop(permit);
         rt.sh.titles.jobs.fetch_sub(1, Ordering::SeqCst);
+        let took = started.elapsed().as_millis();
         match out {
-            Ok(Ok(Ok(answer))) => {
-                let title = screened(&answer);
-                if title.is_empty() || is_placeholder_label(&title) {
-                    // An answer that is only a label ("Title", "Conversation title") names
-                    // nothing: park the run as failed like any other miss and let the next
-                    // send try again. The helper rejects its own labels; this also covers an
-                    // older helper whose answer slipped through.
-                    log::warn!(
-                        "chat {chat}: no automatic title (the answer was a label, not a name, after {} ms, {route}); the fallback stays",
-                        started.elapsed().as_millis()
-                    );
-                    set_job(&rt, &chat, Some("failed"));
-                    return;
-                }
-                log::info!(
-                    "chat {chat}: title made in {} ms ({route})",
-                    started.elapsed().as_millis()
-                );
+            Ok(Ok((title, route))) => {
+                log::info!("chat {chat}: title made in {took} ms ({route})");
                 finish(&rt, &chat, &title)
+            }
+            // Park a free `waiting` job: no model was asked, so it costs the chat no attempt, and
+            // its next send asks again.
+            Ok(Err(Miss::NoModel(why))) => {
+                log::info!("chat {chat}: no automatic title for now ({why}); a later send retries");
+                update_job(&rt, &chat, Some("waiting"), -1);
             }
             other => {
                 let why = match other {
-                    Ok(Ok(Err(e))) => e,
-                    Err(_) => "timed out".into(),
+                    Ok(Err(miss)) => miss.why(),
                     _ => "the helper did not run".into(),
                 };
                 log::warn!(
-                    "chat {chat}: no automatic title ({why}, after {} ms, {route}); the fallback stays",
-                    started.elapsed().as_millis()
+                    "chat {chat}: no automatic title ({why}, after {took} ms); the fallback stays"
                 );
                 set_job(&rt, &chat, Some("failed"));
             }
@@ -664,39 +644,35 @@ pub async fn suggest(rt: &ChatRuntime, chat_id: &str) -> Result<Suggestions, hel
     body["profileTitles"] = json!(profile);
     body["timeoutMs"] = json!(SUGGEST_TIMEOUT.as_millis() as u64 - 2_000);
     let started = std::time::Instant::now();
-    let mut route = String::new();
-    let why = match crate::background::decorate_title(&rt.sh, chat_id, &mut body) {
-        Err(why) => why,
-        Ok(()) => {
-            route = route_note(&body);
-            let spawner = rt.sh.spawner.clone();
-            let r = tokio::time::timeout(
-                SUGGEST_TIMEOUT,
-                tokio::task::spawn_blocking(move || spawner.run_title_suggestions(&body)),
-            )
-            .await;
-            match r {
-                Ok(Ok(Ok(raw))) => match pick_suggestions(raw, &current) {
-                    list if list.is_empty() => "the model gave nothing new".to_owned(),
-                    titles => {
-                        log::info!(
-                            "chat {chat_id}: {} suggested names in {} ms ({route})",
-                            titles.len(),
-                            started.elapsed().as_millis()
-                        );
-                        return Ok(Suggestions { titles, note: None });
-                    }
-                },
-                Ok(Ok(Err(e))) => e,
-                Ok(Err(_)) => "the helper did not run".to_owned(),
-                Err(_) => "the model took too long".to_owned(),
-            }
+    let (sh, id, now_called) = (rt.sh.clone(), chat_id.to_owned(), current.clone());
+    let out = tokio::time::timeout(
+        SUGGEST_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            crate::background::ask(&sh, &id, Small::Title, body, |job| {
+                let list = pick_suggestions(sh.spawner.run_title_suggestions(job)?, &now_called);
+                if list.is_empty() {
+                    return Err("the model gave nothing new".to_owned());
+                }
+                Ok(list)
+            })
+        }),
+    )
+    .await;
+    let took = started.elapsed().as_millis();
+    let why = match out {
+        Ok(Ok(Ok(titles))) => {
+            log::info!(
+                "chat {chat_id}: {} suggested names in {took} ms",
+                titles.len()
+            );
+            return Ok(Suggestions { titles, note: None });
         }
+        Ok(Ok(Err(miss))) => miss.why(),
+        Ok(Err(_)) => "the helper did not run".to_owned(),
+        Err(_) => "the model took too long".to_owned(),
     };
     log::warn!(
-        "chat {chat_id}: no suggested names from the model ({why}, after {} ms{}); offering one from the first message",
-        started.elapsed().as_millis(),
-        if route.is_empty() { String::new() } else { format!(", {route}") }
+        "chat {chat_id}: no suggested names from the model ({why}, after {took} ms); offering one from the first message"
     );
     match suggestion_from_message(first, &current) {
         Some(title) => Ok(Suggestions {
@@ -948,9 +924,9 @@ pub(crate) fn retry_job(
 /// anything.
 fn substantive_texts(rt: &ChatRuntime, chat_id: &str, newest_first: bool) -> Vec<String> {
     let order = if newest_first {
-        "created_at DESC, id DESC"
+        "created_at DESC, rowid DESC"
     } else {
-        "created_at, id"
+        "created_at, rowid"
     };
     let mut out: Vec<String> = rt
         .db()

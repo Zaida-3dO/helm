@@ -155,6 +155,20 @@ pub(crate) fn resolve(
     None
 }
 
+/// The model that can chat which a server has loaded, as the server names it: `seen` is its
+/// last-seen list of models that can chat.
+pub(crate) fn loaded(kind: LocalServerKind, holds: &Holds, seen: &[String]) -> Option<String> {
+    match holds {
+        Holds::Models(names) => names.iter().find_map(|n| match (n.as_str(), seen) {
+            // Something is loaded, without saying what: the one model it lists.
+            ("*", [only]) => Some(only.clone()),
+            _ => seen.iter().any(|m| same(kind, n, m)).then(|| n.clone()),
+        }),
+        Holds::Serving => seen.first().cloned(),
+        Holds::Down | Holds::Unknown => None,
+    }
+}
+
 /// Ask each server what it holds, side by side, with the short timeout. Each entry is the
 /// server's id, kind and connection (`None`: it can't be reached as set up). Only reads that
 /// change nothing on the server.

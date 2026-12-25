@@ -155,7 +155,6 @@ const PET_KINDS: Kind = Kind::Choice(&["puffin", "crab", "lantern"]);
 const PET_SIZES: Kind = Kind::Choice(&["s", "m", "l"]);
 const ANY_OBJECT: Kind = Kind::AnyObject;
 const ID_512: Kind = Kind::Text { max: 512 };
-const NAME_OR_NULL: Kind = Kind::TextOrNull { max: 200 };
 const ZERO: Kind = Kind::Int {
     min: 0,
     max: 0,
@@ -601,18 +600,6 @@ fn table() -> Vec<Entry> {
             kind: Kind::Choice(&["pwsh", "powershell", "gitbash"]),
             default: || json!("pwsh"),
             about: "The shell the terminal dock runs: pwsh (PowerShell 7), powershell (Windows PowerShell) or gitbash.",
-        },
-        Entry {
-            key: "backgroundModel",
-            kind: Kind::Fields(&[("claude", &NAME_OR_NULL), ("local", &NAME_OR_NULL)]),
-            default: null,
-            about: "The model background jobs ask (titles, autocomplete, the idle check): {claude, local}, each a model name or null for the small default. They read the words of every chat.",
-        },
-        Entry {
-            key: "titlesLocalViaClaude",
-            kind: Kind::Bool,
-            default: || json!(true),
-            about: "Whether the title of a chat on a local model server may be made by Claude's background model (Haiku unless one is named in Background model). Only the one message the title is made from (the first, or the first after a greeting) is sent. Off, such a chat is named only by the local background model, or keeps the start of that message.",
         },
         Entry {
             key: "ideContext",

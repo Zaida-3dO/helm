@@ -500,6 +500,10 @@ pub(crate) fn pass(sh: &Arc<Shared>) {
             return;
         }
     }
+    // The check asks Claude: it waits for the reset, and the chats that are due wait with it.
+    if helm_core::plan_limits::claude_shut(&sh.db, now).is_some() {
+        return;
+    }
     let needs = live_needs(sh);
     let claimed = sh.db.write(|tx| {
         let s = settings(tx);
@@ -529,10 +533,9 @@ pub(crate) fn pass(sh: &Arc<Shared>) {
         }
         Ok::<_, rusqlite::Error>(Some((c.id, c.stamp, job)))
     });
-    let Ok(Some((chat, stamp, mut job))) = claimed else {
+    let Ok(Some((chat, stamp, job))) = claimed else {
         return;
     };
-    crate::background::decorate(sh, &chat, &mut job);
     {
         let mut g = sh.triage.lock().unwrap_or_else(|p| p.into_inner());
         g.running = true;

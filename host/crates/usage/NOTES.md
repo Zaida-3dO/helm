@@ -30,6 +30,10 @@ unless noted.
   as a percent.
 - **Unknown:** `utilization` appears only near a threshold, so most events carry a reset time and no
   number. The host never lets such a line wipe a number it holds for the same window.
+- `status` says whether Claude took the request: `allowed` and `allowed_warning` do, `rejected` does
+  not, unless the request went on paid extra usage (`isUsingOverage`, or `overageStatus` allowed).
+  **Not observed:** these words come from the SDK's types, no refused request was recorded. The error
+  text of the turn that ended at a limit is the second source, and any other word says nothing.
 - **Unknown:** whether a 1% reading arrives as `0.01` or `1`. The worker treats 1 or less as a
   fraction, so a true 1% would show as 100% until the next control read (at most 10 minutes later).
   The live check compares the meter with a second, direct run of the usage
@@ -44,8 +48,22 @@ only the meter says to sign in; chats go on with their token.
 
 ## Cadence
 
-On launch, every 10 minutes while the window is visible, and on Refresh; never more often than once
-per 60 s, enforced by the host. A reading is stale after 15 minutes.
+The host reads by itself: on launch and every 10 minutes. A failed read is tried again after 10
+minutes, then 20, 40 and 60, because failures come in unbroken spells of half an hour to a few hours
+and asking more often did not end one. Refresh reads at once, at most once per 60 s. A running Claude
+worker is asked first (`read_usage`), and the helper is started only when none answers.
+
+The figure itself can stand still for up to about an hour and then jump, so it never says that a
+limit was just reached. The refusal does.
+
+## Refusals
+
+- A refused turn shuts its window, for every chat it is about, until the reset time it names, else the
+  window's own reset, else for 30 minutes (`helm_core::plan_limits`). Nothing is sent to Claude then.
+- It opens early when Claude takes a request a minute or more after the refusal, when a figure carries
+  a new reset time, or when a figure read an hour or more after the refusal is under 90%.
+- `clock.rs` answers when a chat the limit stopped may go on, and has those chats looked at when a
+  window opens.
 
 ## Release builds
 

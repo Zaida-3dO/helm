@@ -143,8 +143,12 @@ async fn the_naming_keeps_trying_until_a_real_title_lands() {
     })
     .unwrap();
     h.send(&long, "and a final message", "steer").await;
-    h.until("long run 2 parked", |h| attempts_of(h, &long) == 2)
-        .await;
+    // The attempt is written before the helper is asked, so wait for the job itself.
+    h.until("long run 2 asked", |h| {
+        let jobs = h.spawner.title_jobs.lock().unwrap();
+        jobs.last().is_some_and(|j| j["latest"].is_string())
+    })
+    .await;
     let long_job = h
         .spawner
         .title_jobs
@@ -239,12 +243,12 @@ more detail",
     assert_eq!(h.spawner.title_jobs.lock().unwrap().len(), 1);
 }
 
-/// A background model set in preferences rides on the helper job: the `claude` name for a Claude
-/// chat, and for a chat on a local model server the `local` name resolved through that chat's own
-/// server (address and window on the job; the key travels too, and the process spawner moves it
-/// into the helper's environment). Nothing set leaves the job as it was.
+/// Titles and drafts ask Claude's small model, and a local one when Claude cannot: its limit is
+/// reached, or it made no title. A chat on a local server gives Claude the one message its title
+/// is made from and nothing else, and its draft never. With no model to ask, the title waits for
+/// the chat's next send, at no cost.
 #[tokio::test(start_paused = true)]
-async fn a_configured_background_model_rides_on_the_helper_job() {
+async fn small_jobs_ask_claude_and_fall_back_to_a_local_model() {
     let h = harness();
     *h.spawner.title.lock().unwrap() = Ok("Fix the login redirect".into());
     let local = Arc::new(FakeLocal {
@@ -260,204 +264,123 @@ async fn a_configured_background_model_rides_on_the_helper_job() {
         queue: Mutex::new(None),
     });
     h.rt.set_local_models(local.clone());
+    h.db.write(|tx| helm_core::prefs::set_generic(tx, "autocomplete", &json!({"enabled": true})))
+        .unwrap();
+    let on_local_server =
+        json!({"cwd": h.work.to_string_lossy(), "model": "local/ollama/qwen3-8b"});
+    let jobs = |h: &H| h.spawner.title_jobs.lock().unwrap().clone();
+    let is_local = |job: &Value| {
+        job["model"] == "small-one"
+            && job["localBaseUrl"] == "http://127.0.0.1:9"
+            && job["localKey"] == "sk-fake-local-key"
+            && job["localContextTokens"] == 65_536
+            && job["localMaxOutputTokens"] == 16_384
+    };
+    let is_claude = |job: &Value| job.get("model").is_none() && job.get("localBaseUrl").is_none();
+    let draft = |chat: &str| json!({"chatId": chat, "requestId": uuid::Uuid::new_v4().to_string(), "draft": "please fix the"});
 
-    // Nothing configured: the job is exactly what it was before this setting existed.
+    // Claude answers: its own small default, for both.
     let plain = h.create().await;
     h.send(&plain, "write the report on the q3 spend", "default")
         .await;
-    h.until("plain title job", |h| {
-        !h.spawner.title_jobs.lock().unwrap().is_empty()
+    h.until("a title from Claude", |h| {
+        title_of(h, &plain).1 == "generated/"
     })
     .await;
-    assert!(
-        h.spawner.title_jobs.lock().unwrap()[0]
-            .get("model")
-            .is_none(),
-        "an unset preference changes nothing"
-    );
+    assert!(is_claude(&jobs(&h)[0]));
+    h.call("autocomplete_suggest", draft(&plain)).await.unwrap();
+    assert!(is_claude(&h.spawner.drafts.lock().unwrap()[0]));
 
-    // A local chat with no local model chosen is named by Claude's small model from its first
-    // message alone (the `titlesLocalViaClaude` preference is on when missing): the job asks haiku,
-    // has no local route, and carries no other title and no later request.
+    // A local chat: its title from the first message alone, its draft not at all while no local
+    // model is ready.
     let made = h
-        .call(
-            "chat_create",
-            json!({"cwd": h.work.to_string_lossy(), "model": "local/ollama/qwen3-8b"}),
-        )
+        .call("chat_create", on_local_server.clone())
         .await
         .unwrap();
-    let unset_local = made["id"].as_str().unwrap().to_owned();
-    h.send(&unset_local, "private words for the local model", "default")
+    let chat = made["id"].as_str().unwrap().to_owned();
+    h.send(&chat, "private words for the local model", "default")
         .await;
-    h.until("local title via Claude", |h| {
-        h.spawner.title_jobs.lock().unwrap().len() >= 2
+    h.until("a local chat's title", |h| {
+        title_of(h, &chat).1 == "generated/"
     })
     .await;
-    let via = h.spawner.title_jobs.lock().unwrap()[1].clone();
-    assert_eq!(via["firstRequest"], "private words for the local model");
-    assert_eq!(via["model"], "haiku");
-    assert!(via.get("localBaseUrl").is_none() && via.get("localKey").is_none());
-    h.until("the first user row", |h| {
-        !h.col(&format!(
-            "SELECT id FROM messages WHERE chat_id = '{unset_local}' AND role = 'user'"
-        ))
-        .is_empty()
-    })
-    .await;
+    let job = jobs(&h)[1].clone();
+    assert!(is_claude(&job));
+    assert_eq!(job["firstRequest"], "private words for the local model");
     h.db.write(|tx| {
         tx.execute(
             "INSERT INTO messages(chat_id, source_key, role, text, timestamp) VALUES (?1, 'u2', 'user', 'a second, later request', ?2)",
-            rusqlite::params![unset_local, helm_core::now_ms() + 5],
+            rusqlite::params![chat, helm_core::now_ms() + 5],
         )
     })
     .unwrap();
     h.call(
         "chat_rename",
-        json!({"chatId": unset_local, "title": "Typed by hand, private"}),
+        json!({"chatId": chat, "title": "Typed by hand, private"}),
     )
     .await
     .unwrap();
     *h.spawner.title.lock().unwrap() = Ok("Private words for a local model".into());
     let s = h
-        .call("title_suggest", json!({"chatId": unset_local}))
+        .call("title_suggest", json!({"chatId": chat}))
         .await
         .unwrap();
     assert_eq!(s["title"], "Private words for a local model");
-    let suggest = h.spawner.title_jobs.lock().unwrap().last().unwrap().clone();
-    assert_eq!(suggest["suggest"], 3);
-    assert_eq!(suggest["model"], "haiku");
-    for k in [
-        "latest",
-        "siblingTitles",
-        "profileTitles",
-        "recent",
-        "currentTitle",
-    ] {
-        assert!(
-            suggest.get(k).is_none(),
-            "{k} stays off a local chat's job: {suggest}"
-        );
+    let job = jobs(&h).last().unwrap().clone();
+    assert_eq!(job["suggest"], 3);
+    for private in ["a second, later request", "Typed by hand", "q3 spend"] {
+        assert!(!job.to_string().contains(private), "{private}: {job}");
     }
-    assert!(!suggest.to_string().contains("a second, later request"));
-    assert!(!suggest.to_string().contains("Typed by hand"));
-    assert!(!suggest.to_string().contains("q3 spend"));
+    h.call("autocomplete_suggest", draft(&chat)).await.unwrap();
+    assert_eq!(h.spawner.drafts.lock().unwrap().len(), 1, "never to Claude");
 
-    *h.spawner.title.lock().unwrap() = Ok("Fix the login redirect".into());
-    // With the preference off a local chat's words never go to Claude: no job runs and the
-    // fallback title stays.
-    h.db.write(|tx| helm_core::prefs::set_generic(tx, "titlesLocalViaClaude", &json!(false)))
-        .unwrap();
-    let before = h.spawner.title_jobs.lock().unwrap().len();
-    let made = h
-        .call(
-            "chat_create",
-            json!({"cwd": h.work.to_string_lossy(), "model": "local/ollama/qwen3-8b"}),
-        )
-        .await
-        .unwrap();
-    let kept_local = made["id"].as_str().unwrap().to_owned();
-    h.send(&kept_local, "more private words", "default").await;
-    // The refusal parks a free `waiting` job: no run starts and no attempt is spent while the
-    // setting stands, but a later send asks again once a background model exists again.
-    h.until("local fallback", |h| {
-        title_of(h, &kept_local).1 == "fallback/waiting"
-    })
-    .await;
-    assert_eq!(attempts_of(&h, &kept_local), 0, "the wait costs no attempt");
-    assert_eq!(
-        h.spawner.title_jobs.lock().unwrap().len(),
-        before,
-        "no title job ran for the local chat"
-    );
-    h.until("the user row", |h| {
-        !h.col(&format!(
-            "SELECT id FROM messages WHERE chat_id = '{kept_local}' AND role = 'user'"
-        ))
-        .is_empty()
-    })
-    .await;
-    // The Rename dialog is answered at once, with the reason (the chat's own title is already the
-    // start of its first message, so there is no other name to offer).
-    let off = h
-        .call("title_suggest", json!({"chatId": kept_local}))
-        .await
-        .unwrap_err();
-    assert_eq!(off.code, "unavailable");
-    assert!(
-        off.message.contains("no background model is chosen"),
-        "{}",
-        off.message
-    );
-    assert_eq!(h.spawner.title_jobs.lock().unwrap().len(), before);
-
-    // The generic writer behind the `preference` op (the op itself lives in core, outside this
-    // crate's harness; the writer is the part that classifies and validates).
-    h.db.write(|tx| {
-        helm_core::prefs::set_generic(
-            tx,
-            "backgroundModel",
-            &json!({"claude": "qwen-turbo", "local": "qwen3-8b-helm-4k"}),
-        )
-    })
-    .unwrap();
-
-    let claude_chat = h.create().await;
-    h.send(&claude_chat, "rename the deploy script safely", "default")
+    // Claude's limit is reached and no local model is ready: nothing runs, the title waits.
+    seed_window(&h, 100.0, 3_600_000);
+    let before = jobs(&h).len();
+    let waits = h.create().await;
+    h.send(&waits, "rename the deploy script safely", "default")
         .await;
-    let made = h
-        .call(
-            "chat_create",
-            json!({"cwd": h.work.to_string_lossy(), "model": "local/ollama/qwen3-8b"}),
-        )
-        .await
-        .unwrap();
-    let local_chat = made["id"].as_str().unwrap().to_owned();
-    h.send(&local_chat, "summarise the notes on backups", "default")
-        .await;
-
-    // A local model that is chosen wins, whatever the preference says.
-    h.until("both title jobs", |h| {
-        h.spawner.title_jobs.lock().unwrap().len() >= before + 2
+    h.until("the title waits", |h| {
+        title_of(h, &waits).1 == "fallback/waiting"
     })
     .await;
-    let jobs = h.spawner.title_jobs.lock().unwrap().clone();
-    let job_for = |needle: &str| {
-        jobs.iter()
-            .find(|j| {
-                j["firstRequest"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .contains(needle)
-            })
-            .cloned()
-            .unwrap_or_else(|| panic!("no job for {needle}: {jobs:?}"))
-    };
-    let on_claude = job_for("rename the deploy script");
-    assert_eq!(on_claude["model"], "qwen-turbo");
-    assert!(
-        on_claude.get("localBaseUrl").is_none(),
-        "a Claude chat never gets the local route"
-    );
-    let on_local = job_for("summarise the notes on backups");
-    assert_eq!(on_local["model"], "qwen3-8b-helm-4k");
-    assert_eq!(on_local["localBaseUrl"], "http://127.0.0.1:9");
-    assert_eq!(on_local["localKey"], "sk-fake-local-key");
-    assert_eq!(on_local["localContextTokens"], 65_536);
-    assert_eq!(on_local["localMaxOutputTokens"], 16_384);
+    assert_eq!((attempts_of(&h, &waits), jobs(&h).len()), (0, before));
 
-    // The chat whose naming was refused is not left unnamed for good: with a background model
-    // chosen again, its next send takes up the parked `waiting` job and a real title lands.
-    let more = h.spawner.title_jobs.lock().unwrap().len();
-    h.send(&kept_local, "keep the notes tidy too", "steer")
+    // One is ready: it takes the waiting title at the next send, and the drafts of both chats.
+    local.limits.lock().unwrap().small_job = Some(("ollama".into(), "small-one".into()));
+    h.send(&waits, "and keep the old name working", "steer")
         .await;
-    h.until("the waiting job runs", |h| {
-        title_of(h, &kept_local).1 == "generated/"
+    h.until("the waiting title is made", |h| {
+        title_of(h, &waits).1 == "generated/"
     })
     .await;
-    assert!(
-        h.spawner.title_jobs.lock().unwrap().len() > more,
-        "the parked waiting job started on the next send"
-    );
+    assert!(is_local(jobs(&h).last().unwrap()));
+    tokio::time::advance(Duration::from_secs(10)).await;
+    for c in [&plain, &chat] {
+        h.call("autocomplete_suggest", draft(c)).await.unwrap();
+    }
+    let drafts = h.spawner.drafts.lock().unwrap().clone();
+    assert_eq!(drafts.len(), 3);
+    assert!(is_local(&drafts[1]) && is_local(&drafts[2]));
+
+    // Claude answers again but makes no title: the local model is asked next.
+    seed_window(&h, 2.0, 3_600_000);
+    h.spawner
+        .title_script
+        .lock()
+        .unwrap()
+        .push_back(Err("signed out".into()));
+    let before = jobs(&h).len();
+    let second = h.create().await;
+    h.send(&second, "tidy the notes on backups", "default")
+        .await;
+    h.until("the local model names it", |h| {
+        title_of(h, &second).1 == "generated/"
+    })
+    .await;
+    let tried = jobs(&h)[before..].to_vec();
+    assert_eq!(tried.len(), 2);
+    assert!(is_claude(&tried[0]) && is_local(&tried[1]));
 }
 
 /// A title job the burst cap stops before its helper ever ran costs the chat nothing: the

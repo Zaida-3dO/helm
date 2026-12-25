@@ -17,6 +17,11 @@ class: string,
  */
 serverId: string | null, 
 /**
+ * For a wait on Claude's allowance: which rule holds it (`full`, `weekShare` or `pace`) and
+ * when the wait ends, Unix ms.
+ */
+why?: string, until?: number, 
+/**
  * When the wait began, Unix ms.
  */
 since: number, 

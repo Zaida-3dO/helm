@@ -416,6 +416,8 @@ pub struct ProcessSpawner {
     staged: Mutex<Option<PathBuf>>,
     contributors: LaunchContributors,
     chat_token: Option<ChatTokenSource>,
+    /// Where the plan's limits are read, so no helper calls Claude while they are reached.
+    db: Option<Arc<Database>>,
     /// The chats whose last launch kept them to their listed host tools.
     restricted: RestrictedChats,
 }
@@ -436,6 +438,7 @@ impl ProcessSpawner {
             staged: Mutex::new(None),
             contributors: LaunchContributors::new(),
             chat_token: None,
+            db: None,
             restricted: RestrictedChats::default(),
         }
     }
@@ -443,6 +446,12 @@ impl ProcessSpawner {
     /// Where the saved Claude token comes from. Without one, Claude starts as they always have.
     pub fn with_chat_token(mut self, source: ChatTokenSource) -> Self {
         self.chat_token = Some(source);
+        self
+    }
+
+    /// The database the plan's limits are read from. Without one, helpers always run.
+    pub fn with_db(mut self, db: Arc<Database>) -> Self {
+        self.db = Some(db);
         self
     }
 
@@ -743,6 +752,14 @@ impl ProcessSpawner {
         timeout: Duration,
         cancel: Option<&AtomicBool>,
     ) -> Result<Value, String> {
+        let local = job.get("localKey").is_some();
+        let shut = || {
+            let db = self.db.as_ref()?;
+            helm_core::plan_limits::claude_shut(db, helm_core::now_ms())
+        };
+        if !local && shut().is_some() {
+            return Err("Claude's limit is reached".into());
+        }
         // The job's time limit includes any wait for a Claude Code update to end, and the pass is
         // held until the job is over: it starts Claude Code at a moment only the helper knows.
         let deadline = std::time::Instant::now() + timeout;
@@ -770,7 +787,6 @@ impl ProcessSpawner {
         if let Some(m) = job.get("model").and_then(Value::as_str) {
             job["model"] = Value::String(crate::catalogue::current_id(&self.profile_dir, m));
         }
-        let local = job.get("localKey").is_some();
         // A background job routed at a local model server carries that server's key. It travels
         // like a worker launch does: as one environment variable the helper reads once, never in
         // the job JSON on stdin.
@@ -1172,8 +1188,7 @@ impl ChatRuntime {
     pub fn plan_usage_now(&self, at_most: Duration) -> Option<Value> {
         /// Chats asked before giving up: the first is nearly always enough.
         const ASK: usize = 3;
-        let mut live: Vec<ActorHandle> =
-            self.sh.actors.lock().unwrap().values().cloned().collect();
+        let mut live: Vec<ActorHandle> = self.sh.actors.lock().unwrap().values().cloned().collect();
         // A busy chat has a process; an idle one may.
         live.sort_by_key(|h| !h.live.lock().unwrap().thread.status.is_busy());
         let each = at_most / ASK as u32;
@@ -1866,7 +1881,7 @@ impl ChatRuntime {
                     "SELECT s.chat_id, s.id, COALESCE(c.provider, '') <> '' FROM submissions s
                      JOIN chats c ON c.id = s.chat_id
                      WHERE s.state IN ('saved', 'queued') AND c.archived = 0
-                     ORDER BY s.chat_id, s.created_at, s.id",
+                     ORDER BY s.chat_id, s.created_at, s.rowid",
                 )?;
                 let rows = st.query_map([], |r| {
                     Ok((

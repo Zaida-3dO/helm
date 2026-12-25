@@ -5,7 +5,11 @@
 
 use rusqlite::Transaction;
 
-const SETTINGS: &[&str] = &["workflow_settings", "chat_workflow_modes", "governor_settings"];
+const SETTINGS: &[&str] = &[
+    "workflow_settings",
+    "chat_workflow_modes",
+    "governor_settings",
+];
 /// A table is listed after every table that refers to it.
 const RECORDS: &[&str] = &[
     "workflow_followups",

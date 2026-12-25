@@ -37,7 +37,7 @@ use crate::types::{
 };
 use helm_core::db::Database;
 use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
-use rusqlite::ToSql;
+use rusqlite::{OptionalExtension, ToSql};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -770,6 +770,34 @@ fn trim(out: &mut Value) {
     }
 }
 
+/// What the plan's rules say about the calling chat's own work: whose it is, the share of the week
+/// it may use, and, when its next turn would have to wait, why and until when.
+fn this_chat(db: &Database, chat_id: &str, now: i64) -> Value {
+    use helm_core::plan_limits::{read_in, Who};
+    db.snapshot(|tx| {
+        let model: Option<String> = tx
+            .query_row("SELECT model FROM chats WHERE id = ?1", [chat_id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        let who = helm_chats::starter::who(tx, chat_id, None)?;
+        let plan = read_in(tx, now)?;
+        let allowed = match who {
+            Who::TheirWork { week_pct: Some(p) } => p,
+            _ => plan.week_pct,
+        };
+        let wait = plan.may_start(who, model.as_deref(), now);
+        Ok::<_, rusqlite::Error>(json!({
+            "workOf": if who == Who::Itself { "nobody: it keeps pace with the clock" } else { "a person" },
+            "mayUseWeekPct": allowed,
+            "waitsFor": wait.map(|w| w.why.as_str()),
+            "waitsUntilMs": wait.map(|w| w.until),
+        }))
+    })
+    .unwrap_or(Value::Null)
+}
+
 /// The plan part of the answer, from the meter's snapshot: the two big windows as percent used and
 /// left, reset time, age and source, whether any window is at its limit right now, and — when the
 /// caller asked for a fresh reading — what that came down to. Nothing in here is a key.
@@ -1102,7 +1130,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     r.blocking(
         ToolSpec::read(
             "app_usage_summary",
-            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the usage meter's 5-hour and weekly windows: the percent of each used and left, when each resets, whether the plan is at its limit now, and each reading's age and where it came from. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). The longest lists are trimmed to keep answers small.",
+            "A digest of this machine's own usage records: tokens, turns (Claude Code subagents included) and the cost the binary reported, split by model, day and chat (the ten heaviest). Read-only and local. Period: range (today, morning, 24h, 7d, 30d, all; default 7d; today and morning follow this machine's clock), lastHours (a whole number of hours back, 1 to 744) or since/until (YYYY-MM-DD or an RFC 3339 time). chatId (or session, a Claude Code session id as chats report it) narrows the figures to one chat and adds chat: its token counts, the cost it reported, its estimated share of the plan's weekly limit as a percent, and its current context size in tokens and as a share of its model's window. tree: true widens a chat's numbers to its whole tree (its child chats, forks and chats sharing its session; Claude Code's own Agent-tool subagents are already inside each chat's records). plan: true adds the plan's 5-hour and weekly windows (percent used and left, reset time, age of the reading) and thisChat: the share of the week this chat's work may use, and why and until when its next turn would wait. fresh: true first asks Claude Code for a reading now (the meter reads at most once a minute), so the plan answer is not stale. Chats on local models are not in Claude's figures: they have their own local block (tokens, which cost nothing, and what the same tokens would have cost on a Claude model, as an estimate). The longest lists are trimmed to keep answers small.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1162,6 +1190,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     }),
                     Some((snap, outcome)) => plan_block(&snap, now, outcome),
                 };
+                out["plan"]["thisChat"] = this_chat(&db, &ctx.caller_chat_id, now);
                 trim(&mut out);
             }
             Ok(out)
@@ -1365,6 +1394,46 @@ mod tests {
             next_refresh_at: Some(66_000_000),
             asked_at: Some(65_000_000),
         }
+    }
+
+    /// A chat is told its own share of the week and what its next turn waits for: at 92% used, a
+    /// person's work waits for the reset, and goes on once that work was allowed more.
+    #[test]
+    fn a_chat_is_told_what_its_own_work_may_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        crate::register_migrations(&mut reg);
+        let db = Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap();
+        let now = 100 * DAY_MS;
+        let resets = now + DAY_MS;
+        let id = db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO plan_usage(id, body, updated_at) VALUES (1, ?1, 0)",
+                    [json!({"weekly": {"pct": 92.0, "resetsAt": resets, "at": now}}).to_string()],
+                )?;
+                helm_chats::store::create_chat(tx, "C:/w/proj", None, None, 1)
+            })
+            .unwrap();
+        let told = |allow: Option<u64>| {
+            db.write(|tx| match allow {
+                Some(pct) => helm_chats::starter::allow_week(tx, &id, pct).map(|_| ()),
+                None => helm_chats::starter::mark_person(tx, &id),
+            })
+            .unwrap();
+            let v = this_chat(&db, &id, now);
+            (
+                v["mayUseWeekPct"].as_u64(),
+                v["waitsFor"].as_str().map(str::to_owned),
+                v["waitsUntilMs"].as_i64(),
+            )
+        };
+        assert_eq!(
+            told(None),
+            (Some(90), Some("weekShare".into()), Some(resets))
+        );
+        assert_eq!(told(Some(95)), (Some(95), None, None));
     }
 
     /// The meter's windows as the tool shows them: percent used and left, reset, age, source, and

@@ -139,7 +139,11 @@ mod tests {
             let got = read(text, &now);
             assert_eq!(
                 (got.window, got.model.as_deref(), got.until),
-                (window, model, until.map(|t: DateTime<_>| t.timestamp_millis())),
+                (
+                    window,
+                    model,
+                    until.map(|t: DateTime<_>| t.timestamp_millis())
+                ),
                 "{text}"
             );
         }

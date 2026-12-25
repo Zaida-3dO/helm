@@ -311,6 +311,14 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// Blocking. The server and model a small job (a title, the rest of a sentence) can ask now: a
+    /// loaded one. With `may_load` a busy one counts too, and with none loaded Helm loads one it
+    /// starts itself, if that fits in the graphics memory free now; without it the model has to be
+    /// loaded and idle. The name is the one to ask the server for.
+    fn small_job_model(&self, _may_load: bool) -> Option<(String, String)> {
+        None
+    }
+
     /// The models `source` lists, in order, as saved (Claude ids and local ids as they are). Quick:
     /// no server is asked.
     fn source_list(&self, _source: crate::types::ChatSource) -> Vec<String> {
