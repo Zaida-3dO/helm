@@ -253,6 +253,22 @@ export async function openChat(page: Page, chatId: string): Promise<void> {
   await page.waitForSelector(tid("chat-view", `[data-chat-id="${chatId}"]`), { timeout: 15_000 });
 }
 
+/**
+ * Opens Settings on one pane, by the pane's id (its tab's `data-tab`), whichever group holds it.
+ * A check names the pane only, so moving a pane to another group breaks none of them.
+ */
+export async function openSettings(page: Page, pane: string): Promise<void> {
+  // The shortcut closes Settings again, so it is pressed only while Settings is closed.
+  if ((await page.locator(tid("settings")).count()) === 0) await page.keyboard.press("Control+Comma");
+  await page.waitForSelector(tid("settings-group"), { timeout: 15_000 });
+  const tab = page.locator(`.settings-tab[data-tab="${pane}"]`);
+  for (const group of await page.locator(tid("settings-group")).all()) {
+    await group.click();
+    if ((await tab.count()) > 0) return tab.click();
+  }
+  throw new Error(`Settings has no pane "${pane}"`);
+}
+
 export async function typeMessage(page: Page, text: string): Promise<void> {
   const box = page.locator(tid("composer"));
   await box.click();
@@ -296,6 +312,15 @@ export async function api(page: Page, op: string, args: Record<string, unknown>)
     [op, args] as const,
   );
 }
+
+/**
+ * Away mode on, started and ended only by the check (`afk_settings`): with its automatic triggers a
+ * run on a PC nobody has touched for half an hour goes away by itself in the middle of a step.
+ */
+export const AWAY_BY_HAND = {
+  enabled: true,
+  auto: { screenLock: false, sleep: false, unansweredMinutes: null, idleMinutes: null, end: "manual" },
+};
 
 /** Opens every folded work block so the rows inside are in the DOM again. */
 export async function unfoldAll(page: Page): Promise<void> {

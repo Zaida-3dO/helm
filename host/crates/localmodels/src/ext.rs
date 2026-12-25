@@ -622,7 +622,7 @@ mod tests {
         for k in ext.keys() {
             assert!(ext.describe(k).is_some(), "{k}");
         }
-        assert!(ext.describe("theme").is_none());
+        assert!(ext.describe("appearance").is_none());
         assert_eq!(read(CONTEXT), json!(65_536));
         assert_eq!(read(ENABLED), json!({"strata": true, "ollama": true}));
         assert_eq!(read(TOOLS), json!("lean"));
