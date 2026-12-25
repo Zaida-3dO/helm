@@ -1,4 +1,4 @@
-//! The meter at work in the app: its own schedule, a running chat asked before a new process is
+//! How the meter runs in the app: its own schedule, a running chat asked before a new process is
 //! started, and the chats told when a window opens.
 
 use crate::service::{parse_answer, ControlAnswer, PlanReader, UsageService};

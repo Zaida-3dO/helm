@@ -1174,7 +1174,7 @@ impl ChatRuntime {
         const ASK: usize = 3;
         let mut live: Vec<ActorHandle> =
             self.sh.actors.lock().unwrap().values().cloned().collect();
-        // A chat at work has a process; an idle one may.
+        // A busy chat has a process; an idle one may.
         live.sort_by_key(|h| !h.live.lock().unwrap().thread.status.is_busy());
         let each = at_most / ASK as u32;
         let mut asked = 0;
