@@ -183,7 +183,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
     });
   });
 
-  test("E5: a classified Bash call is denied once, re-run in the background, and the chip shows 1", async () => {
+  test("E5: a command Claude Code moves to the background is not refused, and the chip shows 1", async () => {
     await failShot("E5", async () => {
       await newChat(page(), folder());
       await send(page(), "[E5] run the tests");
@@ -191,8 +191,7 @@ describe("core scenarios end to end with the fake claude", { timeout: 15 * 60_00
       await page().waitForSelector(tid("background-chip", '[data-count="1"]'), { timeout: 10_000 });
       await waitStatus(page(), "idle");
       await unfoldAll(page());
-      const failed = await page().locator(tid("tool-card", '[data-tool="Bash"]')).count();
-      assert.ok(failed >= 2, "the denied call and the background re-run both show");
+      assert.equal(await page().locator(tid("tool-card", '[data-tool="Bash"]')).count(), 1, "one call, run once");
     });
   });
 

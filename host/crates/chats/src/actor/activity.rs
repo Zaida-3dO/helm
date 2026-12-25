@@ -352,6 +352,95 @@ impl Actor {
         self.set_local_ahead(if waiting { Some(ahead as i64) } else { None });
     }
 
+    /// The maintenance tick's question about a local chat with helpers: does their server still
+    /// answer? Claude Code tries a helper's request again for hours and says nothing about it, so
+    /// the server is asked while helpers run. One that has not answered for [`SERVER_DOWN`] ends
+    /// their work, and the chat is carried on as after any other failure.
+    pub(super) fn check_helpers_server(&mut self) {
+        let server = self
+            .launched_local
+            .as_ref()
+            .filter(|_| self.agents_running())
+            .map(|(server, _)| server.clone());
+        let (Some(server), Some(seam)) = (server, self.sh.local.get().cloned()) else {
+            self.helpers_server = Default::default();
+            return;
+        };
+        let down = {
+            let mut s = self.helpers_server.lock().unwrap();
+            if s.down_since.is_some_and(|t| t.elapsed() >= SERVER_DOWN) {
+                true
+            } else if std::mem::replace(&mut s.asking, true) {
+                return;
+            } else {
+                false
+            }
+        };
+        if down {
+            self.helpers_server = Default::default();
+            return self.server_failed();
+        }
+        let asked = Instant::now();
+        let seen = self.helpers_server.clone();
+        self.sh.handle.spawn_blocking(move || {
+            let answers = seam.answers(&server);
+            let mut s = seen.lock().unwrap();
+            s.asking = false;
+            s.down_since = match answers {
+                Some(false) => s.down_since.or(Some(asked)),
+                _ => None,
+            };
+        });
+    }
+
+    /// The local model server has failed for [`SERVER_DOWN`]: the turn, or the helpers that ran on
+    /// after it, ends as failed, and what comes next is [`crate::recovery`]'s.
+    pub(super) fn server_failed(&mut self) {
+        let status = self.status();
+        let quitting = self
+            .sh
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst);
+        let over = !status.is_busy();
+        if !(over || status == ChatStatus::Running)
+            || self.stopping.is_some()
+            || self.archived
+            || quitting
+        {
+            return;
+        }
+        let error = format!(
+            "{} {} minutes.",
+            crate::failure::SERVER_KEPT_FAILING,
+            SERVER_DOWN.as_secs() / 60
+        );
+        log::error!("chat {}: {error}", self.chat_id);
+        self.worker_error = Some(error.clone());
+        self.keep_all_unread();
+        if over {
+            // The chat's own turn had ended: it is carried on from there.
+            let id = self.chat_id.clone();
+            let run: Option<String> = self
+                .sh
+                .db
+                .snapshot(|t| {
+                    t.query_row(
+                        "SELECT max(id) FROM runs WHERE chat_id = ?1 AND started_at =
+                             (SELECT max(started_at) FROM runs WHERE chat_id = ?1)",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                })
+                .unwrap_or(None);
+            crate::recovery::failed(&self.sh, &id, &error, run.as_deref(), now());
+            self.set_status(ChatStatus::Interrupted, Some(&error));
+        } else {
+            self.end_run(Ended::failed(error));
+        }
+        self.emit_pending();
+        self.close_worker_now();
+    }
+
     /// How many other chats of ours have an open turn on this server whose request got there
     /// before this chat's. Counts Helm's own chats only: the server cannot tell whose request is
     /// whose. An unorderable pair is not counted (under-count beats a wrong number).

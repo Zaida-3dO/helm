@@ -22,6 +22,8 @@
 //! | [`timing`] | once / every N seconds / weekly next-run maths over an injectable timezone |
 //! | [`store`] | the tables, create / update / cancel, the claim, recovery |
 //! | [`scheduler`] | the 5 s tick, the prompt framing and the send |
+//! | `follow` | what became of a run after it was sent |
+//! | `next_model` | the model such a chat moves to when its own keeps failing |
 //! | [`script`] | the runs of schedules that are a program: its thread, what its exit code means |
 //! | [`check`] | running a program for a schedule: split, vetted, timed; the check of an end condition |
 //! | [`settings_key`] | the programs as a setting a chat may remove but only stages to set |
@@ -31,6 +33,8 @@
 
 pub mod bindings;
 pub mod check;
+mod follow;
+mod next_model;
 mod ops;
 pub mod scheduler;
 pub mod script;
@@ -102,6 +106,16 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         Some(rt) => {
             scheduler::recover(&db);
             script::recover(&svc);
+            rt.set_next_model(Arc::new(next_model::Lists {
+                svc: svc.clone(),
+                settings: {
+                    let rt = (*rt).clone();
+                    Box::new(move |source| {
+                        rt.local_models()
+                            .map_or_else(Vec::new, |l| l.source_list(source))
+                    })
+                },
+            }));
             scheduler::start(svc, (*rt).clone());
         }
         None => log::warn!("schedules: no chat runtime, so nothing will fire"),

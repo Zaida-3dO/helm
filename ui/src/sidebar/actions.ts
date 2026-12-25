@@ -129,10 +129,11 @@ export class SidebarActions {
   }
 
   async archive(row: ArchivableChat): Promise<void> {
-    const ok = await this.run(() => this.d.ops.archive(row.chatId).then(() => true));
-    if (!ok) return;
+    const chat = await this.run(() => this.d.ops.archive(row.chatId));
+    if (!chat) return;
     await this.d.data.refetch([row.chatId]);
-    this.archivedEntry(row);
+    if (chat.archived) this.archivedEntry(row);
+    else toast.show({ kind: 'info', text: 'Archiving once its helpers stop. Archive again to do it now.' });
   }
 
   /** Remember an archive so Ctrl+Z and the toast's Undo can revert it, and announce it. */

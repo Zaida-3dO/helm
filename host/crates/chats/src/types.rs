@@ -869,14 +869,6 @@ pub enum SendMode {
     Interrupt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum LongCommands {
-    Off,
-    Warn,
-    Redirect,
-}
-
 /// The resolved send behaviour (settings-schema `sendBehavior`): always the full
 /// object, with the defaults ([`crate::send_behavior::HOME_DEFAULTS`]) filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -886,7 +878,6 @@ pub struct SendBehavior {
     pub show_choices: bool,
     pub wait_limit_seconds: Option<u32>,
     pub tool_stop: bool,
-    pub long_commands: LongCommands,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -918,6 +909,20 @@ pub struct ThreadState {
     pub send_behavior: SendBehavior,
     #[ts(type = "number")]
     pub revision: i64,
+}
+
+impl ThreadState {
+    /// The chat is working: a turn is open, or a helper it started is still running. This is the
+    /// one answer for everything that counts work (the queue, a server's load, keep-awake).
+    pub fn working(&self) -> bool {
+        self.status.is_busy() || self.subagents_running > 0
+    }
+
+    /// The worker holds something that closing it would kill: a helper or a background command.
+    /// A command alone is not work of the chat's (a dev server runs for days).
+    pub fn holds_work(&self) -> bool {
+        self.subagents_running > 0 || !self.background_tasks.is_empty()
+    }
 }
 
 /// A turn end being checked, with when the check began.

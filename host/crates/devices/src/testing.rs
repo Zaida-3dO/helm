@@ -805,7 +805,9 @@ impl ChatPort for FakePort {
     }
 
     fn picture_pick(&self, a: PictureRefArgs) -> BoxFut<'_, PortResult<Value>> {
-        let answer = json!({ "chatId": a.chat_id, "galleryId": a.gallery_id, "index": a.index });
+        // As the real op answers: a cleared pick names no gallery either.
+        let gallery = a.index.and(a.gallery_id);
+        let answer = json!({ "chatId": a.chat_id, "galleryId": gallery, "index": a.index });
         self.st()
             .pictures
             .push(("picture_pick".into(), answer.clone()));

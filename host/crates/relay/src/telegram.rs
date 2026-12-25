@@ -497,10 +497,8 @@ pub fn delivered_text(text: &str, age_minutes: Option<i64>, sent: &[SentNote]) -
     }
 }
 
-/// The working line while Helm tries again a turn that a lost connection or a failing service
-/// cut short.
-pub const OUTAGE_RETRYING: &str =
-    "Claude could not be reached from the PC; Helm is trying again by itself.";
+/// The working line while Helm tries again a turn that failed.
+pub const RETRYING: &str = "That stopped before it was finished. Helm is trying again by itself.";
 /// How long a mirror keeps an exchange open while Helm retries its stopped turn by itself,
 /// before it gives the last word anyway (well over Helm's longest run of retries).
 pub const RETRY_HOLD_MS: i64 = 35 * 60_000;

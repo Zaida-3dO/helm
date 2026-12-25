@@ -149,7 +149,7 @@ pub(crate) fn has_waits(tx: &Transaction<'_>) -> rusqlite::Result<bool> {
 fn helpers_working_ids(tx: &Transaction<'_>) -> rusqlite::Result<String> {
     let waits = has_waits(tx)?;
     let mut sql = String::from(
-        "SELECT k.parent_chat_id FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.parent_chat_id IS NOT NULL UNION ALL SELECT k.created_by_chat FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.created_by_chat IS NOT NULL",
+        "SELECT k.parent_chat_id FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.parent_chat_id IS NOT NULL UNION ALL SELECT k.created_by_chat FROM chats k WHERE k.archived = 0 AND k.status IN ('starting', 'running', 'stopping') AND k.created_by_chat IS NOT NULL UNION ALL SELECT a.chat_id FROM chat_activity a WHERE a.helpers > 0",
     );
     if waits {
         sql.push_str(

@@ -49,7 +49,6 @@ pub const ACTOR_LINES: &[&str] = &[
     "compaction_start",
     "compaction_end",
     "notice",
-    "long_command",
     "worker_error",
     "chat_request",
     "chat_cancel",

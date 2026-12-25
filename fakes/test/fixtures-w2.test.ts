@@ -121,72 +121,45 @@ describe("fake claude lifecycle fixtures", () => {
     }
   });
 
-  test("long-command: a denied hook re-runs the command in the background and reports the background task", async () => {
-    const f = new Fake("long-command");
-    try {
-      f.init({ PreToolUse: [{ matcher: "Bash", hookCallbackIds: ["hk-1"] }] });
-      f.user("run the tests");
-      const h1 = await f.waitFor(hookCall);
-      assert.equal(((h1.request as Json).callback_id), "hk-1");
-      assert.deepEqual(((h1.request as Json).input as Json).tool_input, { command: "npm test" });
-      hookReply(f, h1, deny);
-      const h2 = await f.waitFor(hookCall, 5000, f.lines.indexOf(h1) + 1);
-      hookReply(f, h2, {});
-      await f.waitFor(isResult);
-      const denied = f.lines.find((l) => l.type === "user" && JSON.stringify(l).includes("hook error: run it in the background"));
-      assert.ok(denied, "the deny reason reaches the tool result");
-      const bg = f.lines.filter((l) => l.subtype === "background_tasks_changed").map((l) => (l.tasks as unknown[]).length);
-      assert.deepEqual(bg, [1, 0]);
-    } finally {
-      await f.end();
-    }
-  });
-
-  test("long-command: an allowed hook runs in the foreground", async () => {
-    const f = new Fake("long-command");
-    try {
-      f.init({ PreToolUse: [{ matcher: "Bash", hookCallbackIds: ["hk-1"] }] });
-      f.user("run the tests");
-      hookReply(f, await f.waitFor(hookCall), {});
-      await f.waitFor(isResult);
-      assert.match(textOf(f), /foreground/);
-      assert.equal(f.lines.filter(hookCall).length, 1);
-    } finally {
-      await f.end();
-    }
-  });
-
-  test("hooks: without a registered PreToolUse callback no hook_callback is sent", async () => {
-    const f = new Fake("long-command-rules");
-    try {
-      f.init();
-      f.user("go");
-      await f.waitFor(isResult);
-      assert.equal(f.lines.filter(hookCall).length, 0);
-    } finally {
-      await f.end();
-    }
-  });
-
-  test("long-command-rules: every call asks the hook, subagent calls carry their parent", async () => {
-    const f = new Fake("long-command-rules");
-    try {
-      f.init({ PreToolUse: [{ matcher: "Bash", hookCallbackIds: ["hk-1"] }] });
-      f.user("go");
-      let from = 0;
-      for (let i = 0; i < 7; i++) {
-        const h = await f.waitFor(hookCall, 5000, from);
-        from = f.lines.indexOf(h) + 1;
-        hookReply(f, h, {});
+  test("moved-command: each hook is sent when it is registered, and what it answers decides what happens", async () => {
+    for (const hooked of [true, false]) {
+      const f = new Fake("moved-command");
+      try {
+        const on = (id: string) => [{ matcher: "Bash", hookCallbackIds: [id] }];
+        f.init(hooked ? { PreToolUse: on("hk-pre"), PostToolUse: on("hk-post"), SubagentStop: [{ hookCallbackIds: ["hk-stop"] }] } : undefined);
+        f.user("run the tests");
+        const seen: unknown[] = [];
+        for (let i = 0, from = 0; hooked && i < 9; i++) {
+          const h = await f.waitFor(hookCall, 5000, from);
+          from = f.lines.indexOf(h) + 1;
+          const { callback_id, input } = h.request as { callback_id: string; input: Json };
+          seen.push([callback_id, input.hook_event_name, input.agent_id, input.tool_input, (input.tool_response as Json)?.backgroundTaskId]);
+          // The first stop is held until the moved command has ended.
+          if (i === 3) await f.waitFor((l) => l.subtype === "task_notification");
+          hookReply(f, h, i === 0 ? deny : i === 3 ? { decision: "block", reason: "the tests ended" } : {});
+        }
+        await f.waitFor(isResult);
+        const says = (text: string) => f.lines.some((l) => JSON.stringify(l).includes(text));
+        assert.equal(says("hook error: run it in the background"), hooked, "the deny reason reaches the tool result");
+        assert.equal(says("The helper reports: all tests pass"), hooked);
+        assert.ok(f.lines.some((l) => l.type === "assistant" && l.parent_tool_use_id === "a1"), "a sub-agent's records name its parent");
+        const [kill, npm, lint] = [{ command: "taskkill /F /IM node.exe" }, { command: "npm test" }, { command: "npm run lint" }];
+        const want = [
+          ["hk-pre", "PreToolUse", undefined, kill, undefined],
+          ["hk-pre", "PreToolUse", "helper_1", npm, undefined],
+          ["hk-post", "PostToolUse", "helper_1", npm, "bg_1"],
+          ["hk-stop", "SubagentStop", "helper_1", undefined, undefined],
+          ["hk-stop", "SubagentStop", "helper_1", undefined, undefined],
+          ["hk-post", "PostToolUse", "helper_2", lint, "bg_2"],
+          ["hk-post", "PostToolUse", "helper_2", lint, "bg_4"],
+          ["hk-stop", "SubagentStop", "helper_2", undefined, undefined],
+          ["hk-stop", "SubagentStop", "helper_2", undefined, undefined],
+        ];
+        assert.deepEqual(seen, hooked ? want : []);
+        assert.equal(f.lines.filter(hookCall).length, seen.length);
+      } finally {
+        await f.end();
       }
-      await f.waitFor(isResult);
-      const sub = f.lines.find((l) => l.type === "assistant" && l.parent_tool_use_id === "a1");
-      assert.ok(sub, "the subagent's Bash call names its parent");
-      f.user("again");
-      hookReply(f, await f.waitFor(hookCall, 5000, from), {});
-      await f.waitFor((l) => isResult(l) && f.lines.filter(isResult).length === 2);
-    } finally {
-      await f.end();
     }
   });
 

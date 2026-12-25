@@ -148,23 +148,32 @@ pub fn who(tx: &Connection, chat_id: &str, sid: Option<&str>, now: i64) -> rusql
             r.get::<_, bool>(1)?,
         ))
     };
-    let opener: Option<(SubmissionOrigin, bool)> = match sid {
-        Some(id) => tx.query_row(
-            "SELECT origin, repeats FROM submission_meta WHERE submission_id = ?1",
-            [id],
-            read,
-        ),
-        // Helm's own notes only carry on what came before them.
-        None => tx.query_row(
-            "SELECT m.origin, m.repeats FROM submissions s
+    let opened_by = match sid {
+        Some(id) => tx
+            .query_row(
+                "SELECT origin, repeats FROM submission_meta WHERE submission_id = ?1",
+                [id],
+                read,
+            )
+            .optional()?
+            // Helm's own notes only carry on what came before them.
+            .filter(|(o, _)| *o != SubmissionOrigin::App),
+        None => None,
+    };
+    let sid = sid.filter(|_| opened_by.is_some());
+    let opener: Option<(SubmissionOrigin, bool)> = match opened_by {
+        Some(it) => Some(it),
+        None => tx
+            .query_row(
+                "SELECT m.origin, m.repeats FROM submissions s
              JOIN submission_meta m ON m.submission_id = s.id
              WHERE s.chat_id = ?1 AND s.state NOT IN ('saved', 'rejected') AND m.origin != 'app'
              ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-            [chat_id],
-            read,
-        ),
-    }
-    .optional()?;
+                [chat_id],
+                read,
+            )
+            .optional()?,
+    };
     // A page's sends can repeat by themselves, so they count as the person's work, not as a
     // person waiting for an answer.
     if sid.is_some() && opener.is_some_and(|(o, _)| is_person(o) && o != SubmissionOrigin::Page) {
@@ -367,6 +376,16 @@ mod tests {
                 let id = write(tx, &lead, quiet, false)?;
                 assert_eq!(who(&lead, Some(&id))?, itself, "{quiet:?}");
             }
+            // Helm carrying a chat on is judged by what it carries on, not by its own note.
+            let cut = mk()?;
+            write(tx, &cut, Typed, false)?;
+            write(tx, &cut, Schedule, true)?;
+            let note = write(tx, &cut, App, false)?;
+            assert_eq!(
+                who(&cut, Some(&note))?,
+                itself,
+                "a repeating schedule's turn"
+            );
             for (origin, want) in [
                 (Telegram, Who::Person),
                 (Typed, Who::Person),

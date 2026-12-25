@@ -20,7 +20,7 @@ impl Actor {
                     self.launched_local.is_some(),
                 ))
         {
-            if self.status().is_busy() || self.agents_running() {
+            if self.status().is_busy() || self.holds_work() {
                 self.relaunch_on_idle = true;
             } else if let Some(l) = &self.link {
                 self.link_closing = true;
@@ -79,8 +79,6 @@ impl Actor {
                     .flatten()
             })
             .unwrap_or_default();
-        let sb = self.live.lock().unwrap().thread.send_behavior;
-        self.launched_long = Some(sb.long_commands);
         self.relaunch_on_idle = false;
         self.provider_switch_pending = false;
         // A chat on a local model starts the worker for the name its preparation answered (for
@@ -118,7 +116,6 @@ impl Actor {
             // The chat's own fast-mode pick, if it has one; the spawner falls back to the
             // runtime file's default.
             fast_mode: chat.fast_mode,
-            send_behavior: sb,
             host: crate::hostcalls::launch(
                 &self.sh,
                 &self.chat_id,
@@ -154,8 +151,8 @@ impl Actor {
         true
     }
 
-    /// The worker never started: nothing reached it, so its prompts are refused (not uncertain)
-    /// and the run fails with the reason, as a start that failed on the spot always did.
+    /// The worker never started: nothing reached it, so what it was given waits again, and the run
+    /// fails with the reason.
     pub(super) fn on_spawn_failed(&mut self, error: String) {
         log::error!("chat {}: {error}", self.chat_id);
         self.spawn_failed_at = Some(Instant::now());
@@ -171,23 +168,8 @@ impl Actor {
             live.has_worker = false;
             live.local_model = None;
         }
-        for (_, p) in std::mem::take(&mut self.pending) {
-            match p {
-                Pending::Prompt { submission_id } => {
-                    self.finish_carry(&submission_id, false);
-                    self.set_submission(&submission_id, SubmissionState::Rejected)
-                }
-                Pending::Withdraw { reply, .. } | Pending::ToolStop { reply } => {
-                    let _ = reply.send(Err(error.clone()));
-                }
-                Pending::Compact { reply } => {
-                    let _ = reply.send(Err(error.clone()));
-                }
-                Pending::Catalogue { reply } => {
-                    let _ = reply.send(false);
-                }
-                _ => {}
-            }
+        for submission_id in self.drop_requests(&error) {
+            self.finish_carry(&submission_id, false);
         }
         self.clear_timer(|t| matches!(t, Timer::Ack(_) | Timer::ModelAck(_)));
         self.fail_run(&error);
@@ -218,9 +200,7 @@ impl Actor {
             let err = str_of(&Value::Object(resp.clone()), "error")
                 .unwrap_or_else(|| "The worker could not start Claude Code.".into());
             self.fail_run(&err);
-            if let Some(l) = &self.link {
-                l.terminate();
-            }
+            self.close_worker_now();
             return;
         }
         if let Some(t) = self.timeline.as_mut() {
@@ -274,16 +254,44 @@ impl Actor {
         self.emit_thread();
     }
 
-    /// In-flight submissions (sent, or accepted but not yet read) cannot be known once their worker
-    /// is gone, and are never replayed.
-    pub(super) fn mark_in_flight_uncertain(&mut self) {
+    /// Every message this chat's worker was given and Claude has not read is saved again, for the
+    /// worker after it: Claude says when it reads one, so these were not read. Written before the
+    /// chat's status, so nobody sees it stopped while they still look on their way. A message the
+    /// person stopped before its turn began reads "not sent" instead, and so does everything in
+    /// an archived chat.
+    pub(super) fn keep_all_unread(&mut self) {
         let id = self.chat_id.clone();
+        let stopped = self.stopping.as_ref().is_some_and(|s| !s.switch);
+        let opener = self.turn_opener.clone().filter(|_| stopped);
+        let archived = self.archived;
         self.write(|t| {
             t.execute(
-                "UPDATE submissions SET state = 'uncertain' WHERE chat_id = ?1 AND state IN ('dispatching', 'accepted')",
-                [&id],
+                "UPDATE submissions
+                 SET state = CASE WHEN ?2 OR id = ?3 THEN 'uncertain' ELSE 'saved' END
+                 WHERE chat_id = ?1 AND state IN ('dispatching', 'accepted')",
+                rusqlite::params![id, archived, opener],
             )
         });
+    }
+
+    /// The same for one message the worker did not take or did not answer for.
+    pub(super) fn keep_unread(&mut self, sid: &str) {
+        let to = if self.archived { "uncertain" } else { "saved" };
+        self.write(|t| {
+            t.execute(
+                "UPDATE submissions SET state = ?1
+                 WHERE id = ?2 AND state IN ('dispatching', 'accepted')",
+                [to, sid],
+            )
+        });
+    }
+
+    /// End the worker process, and let nothing more go to it even if it outlives that.
+    pub(super) fn close_worker_now(&mut self) {
+        if let Some(l) = &self.link {
+            self.link_closing = true;
+            l.terminate();
+        }
     }
 
     /// Forget what was asked of a worker that will not answer any more, telling whoever waits
@@ -334,62 +342,50 @@ impl Actor {
         }
         for submission_id in self.drop_requests("the worker stopped") {
             self.finish_carry(&submission_id, false);
-            self.set_submission(&submission_id, SubmissionState::Uncertain);
         }
         self.timers.clear();
-        // A switch waiting on this turn's stop is over: the outage watch carries a crashed
-        // turn on in its own words, and a half-sent opener must not go out twice.
-        self.switch_restart = None;
+        // A switch waiting on this turn's stop is over.
+        let restart = self.switch_restart.take();
         self.switch_at_step = None;
         // A switch's own stop that the worker did not live through still carries the turn on
-        // (below), on a fresh worker: the stop was on purpose, so no outage watch will.
+        // (below), on a fresh worker: the stop was on purpose, so nothing else will.
         let carry = self.switch_continue.take();
-        // Whatever the worker had not settled is unknowable now, busy or not: a message left
-        // "accepted" by a worker that went away must not outlive it. A self-archive it was
-        // holding for the turn's end goes with it.
+        // A self-archive it was holding for the turn's end goes with it.
         crate::selfarchive::forget(&self.chat_id);
-        self.mark_in_flight_uncertain();
-        if self.status().is_busy() {
-            // A turn that was still waiting on its local model to be made ready dies with the
-            // run: nothing reached the server, so what was typed goes back to the draft, and an
-            // answer arriving later must not reopen the turn that just ended.
-            if let Some(p) = self.prepare.take() {
-                self.give_back(p.sid.into_iter().chain(p.held).collect());
-                self.clear_loading();
-            }
-            if let Some((sid, held)) = self.start_wait.take() {
-                self.give_back(std::iter::once(sid).chain(held).collect());
-            }
-            self.set_held_at_start(false);
-            let error = if self
-                .sh
-                .shutting_down
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+        self.keep_all_unread();
+        let quitting = self
+            .sh
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst);
+        // A turn still waiting for its place, or for its local model to be made ready, had not
+        // reached the worker that went away: it waits on, and starts a worker of its own.
+        let waits = self.run_id.is_none()
+            && self.stopping.is_none()
+            && !quitting
+            && (self.start_wait.is_some()
+                || self.prepare.as_ref().is_some_and(|p| p.sid.is_some()));
+        if self.status().is_busy() && !waits {
+            let error = if quitting {
                 helm_core::recovery::INTERRUPTED_ERROR.to_owned()
-            } else if self.stopping.is_some() {
-                // Stopped on purpose: never read as an outage to carry on from.
-                not_an_outage(self.worker_error.clone().unwrap_or(reason))
             } else {
                 self.worker_error.clone().unwrap_or(reason)
             };
-            // Written before the status, so no reader sees `interrupted` while they still look in
-            // flight (see `mark_in_flight_uncertain`).
-            self.mark_in_flight_uncertain();
             // A stop that closed a worker whose turn never began is a stop that worked.
             let closed_for_stop = self.stopping.as_ref().is_some_and(|s| s.close_worker);
-            self.end_run(Ended::worker_gone(error, self.archived || closed_for_stop));
+            self.end_run(
+                Ended::worker_gone(error, self.archived || closed_for_stop)
+                    .if_asked(self.stopping.is_some()),
+            );
             self.emit_pending();
             if let Some(s) = self.stopping.take() {
                 // Stopped on purpose, the worker killed: a roll over the chat asked for is
                 // dropped, as it is when the stop ends the turn quietly.
                 crate::rollover::turn_stopped(&self.chat_id);
-                let quitting = self
-                    .sh
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::SeqCst);
-                if let Some(kind) = carry.filter(|_| !self.archived && !self.retiring && !quitting)
-                {
+                let carries = !self.archived && !self.retiring && !quitting;
+                if let Some(sid) = restart.filter(|_| carries && s.switch) {
+                    self.open_again(&sid);
+                }
+                if let Some(kind) = carry.filter(|_| carries) {
                     self.carry_on(kind);
                 }
                 self.settle_dropped(s.resend);
@@ -433,30 +429,27 @@ impl Actor {
         {
             self.finished = true;
         }
+        if !quitting {
+            self.reopen_held_start();
+        }
         self.emit_thread();
     }
 
     /// The run failed before or outside a turn (spawn failure, refused get_state, model timeout).
     pub(super) fn fail_run(&mut self, error: &str) {
-        let id = self.chat_id.clone();
-        self.write(|t| {
-            t.execute(
-                "UPDATE submissions SET state = 'rejected' WHERE chat_id = ?1 AND state = 'saved'",
-                [&id],
-            )
-        });
+        self.keep_all_unread();
         if self.status().is_busy() {
-            self.end_run(Ended::failed(error));
+            self.end_run(Ended::failed(error).if_asked(self.stopping.is_some()));
         }
         self.emit_pending();
     }
 
     /// Whether a local chat's running worker was launched with another window than its server's
     /// last answer gives now. A window nobody knows now never counts, so a server that does not
-    /// say never restarts the worker on every turn; nor does a worker whose background agents are
-    /// still running (the next idle turn start looks again).
+    /// say never restarts the worker on every turn; nor does a worker whose background agents or
+    /// commands are still running (the next idle turn start looks again).
     pub(super) fn local_window_moved(&self) -> bool {
-        if self.agents_running() {
+        if self.holds_work() {
             return false;
         }
         let Some((server, model)) = self.launched_local.as_ref() else {
@@ -477,6 +470,33 @@ impl Actor {
             self.link_closing = true;
             l.send(&json!({"type": "shutdown"}));
         }
+    }
+
+    /// The call that started last, with its command: the one most likely to say what ended the
+    /// worker (a command of the agent's own, say).
+    pub(super) fn newest_tool(&self) -> Option<(String, String)> {
+        let t = self.tools.values().max_by_key(|t| t.started_at)?;
+        let command = serde_json::from_str::<Value>(&t.args)
+            .ok()
+            .and_then(|a| a.get("command").and_then(Value::as_str).map(str::to_owned))
+            .unwrap_or_else(|| t.args.clone());
+        Some((t.name.clone(), command))
+    }
+
+    /// What the other chats were running, newest first.
+    fn tools_elsewhere(&self) -> Vec<Value> {
+        let mut found: Vec<(i64, Value)> = Vec::new();
+        for (id, h) in self.sh.actors.lock().unwrap().iter() {
+            if *id == self.chat_id {
+                continue;
+            }
+            for t in &h.live.lock().unwrap().thread.live_tools {
+                let call = json!({"chatId": id, "tool": t.name, "what": t.summary, "startedAt": t.started_at});
+                found.push((t.started_at, call));
+            }
+        }
+        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        found.into_iter().take(20).map(|(_, v)| v).collect()
     }
 
     /// What is known about the worker that just exited, read before [`Self::on_exit`] clears it.
@@ -510,15 +530,16 @@ impl Actor {
         } else {
             None
         };
-        // The call that started last is the one most likely to say what ended the worker (a
-        // command of the agent's own, say).
-        let last_tool = self.tools.values().max_by_key(|t| t.started_at).map(|t| {
-            let command = serde_json::from_str::<Value>(&t.args)
-                .ok()
-                .and_then(|a| a.get("command").and_then(Value::as_str).map(str::to_owned))
-                .unwrap_or_else(|| t.args.clone());
-            (t.name.clone(), command)
+        // A worker whose Claude Code died first reports the turn's end before its own, which clears
+        // the calls: what that end cut off still says what was running.
+        let last_tool = self.newest_tool().or_else(|| {
+            let (at, tool) = self.tool_cut.clone()?;
+            (at.elapsed() < std::time::Duration::from_secs(10)).then_some(tool)
         });
+        let elsewhere = match host_reason {
+            None => self.tools_elsewhere(),
+            Some(_) => Vec::new(),
+        };
         // Claude had read the prompt that opened the turn (a turn it opened by itself has none).
         let prompt_read = self.turn_opener.as_deref().is_none_or(|sid| {
             self.submission(sid).is_some_and(|s| {
@@ -539,6 +560,7 @@ impl Actor {
             job_active,
             stderr,
             last_tool,
+            elsewhere,
             uptime_ms: self.worker_started.map(|t| t.elapsed().as_millis() as i64),
             model: self
                 .launched_local

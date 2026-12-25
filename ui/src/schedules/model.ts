@@ -127,10 +127,12 @@ const RUN_TEXT: Record<RunStatus, string> = {
   dispatching: 'Sending',
   checking: 'Running its program',
   nothingToDo: 'Nothing to do',
-  started: 'Sent',
-  failed: 'Not sent',
+  started: 'Working',
+  retrying: 'Trying again',
+  done: 'Finished',
+  failed: 'Failed',
   blocked: 'Chat unavailable',
-  uncertain: 'Unknown (Helm closed while sending)',
+  uncertain: 'Unknown',
 };
 
 /** What a run came to, in words. */

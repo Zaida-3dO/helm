@@ -98,7 +98,7 @@ pub(crate) enum Leaving {
 }
 
 /// The chat's turn has just ended and it is quiet: carry out a request it left, if the turn went
-/// well. `None` when it left none, is archived already, or is rolling over.
+/// well. `None` when it left none, is archived already, is rolling over or has helpers to wind up.
 pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) -> Option<Leaving> {
     let call = PENDING.lock().unwrap().remove(chat_id)?;
     if crate::rollover::rolling_over(chat_id) {
@@ -123,7 +123,9 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) -> Option<Leaving> {
     }
     let why = match sh.db.snapshot(|tx| problem(tx, chat_id, call.as_deref())) {
         Ok(None) => match crate::manage::chat_archive(&seam.ctx, json!({"chatId": chat_id})) {
-            Ok(_) => return Some(Leaving::Archived),
+            Ok(chat) if chat["archived"] == true => return Some(Leaving::Archived),
+            // Its helpers still work: it is asked to wind them up, and archived after that.
+            Ok(_) => return None,
             Err(e) => {
                 log::warn!("self-archive of {chat_id}: {}", e.message);
                 format!(

@@ -40,8 +40,8 @@ impl<R: PlanReader> PlanReader for LiveFirst<R> {
     }
 }
 
-/// When a chat stopped by the plan's limits may go on: the plan's rules, asked for the next turn
-/// Helm would open in it.
+/// When a chat stopped by the plan's limits may go on: the plan's rules, asked for the turn Helm
+/// would open in it next.
 struct Clock(Arc<UsageService>, ChatRuntime);
 
 impl LimitClock for Clock {
@@ -50,23 +50,33 @@ impl LimitClock for Clock {
     }
 
     fn opens_at(&self, chat_id: &str, now: i64) -> Option<i64> {
-        self.1
+        let at = self
+            .1
             .db()
-            .snapshot(|tx| {
-                let (provider, model): (Option<String>, Option<String>) = tx.query_row(
-                    "SELECT NULLIF(provider, ''), model FROM chats WHERE id = ?1",
-                    [chat_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
-                if provider.is_some() {
-                    return Ok(now); // moved to a local model since: nothing to wait for
-                }
-                let who = helm_chats::starter::who(tx, chat_id, None, now)?;
-                let wait = plan_limits::read_in(tx, now)?.may_start(who, model.as_deref(), now);
-                Ok::<_, rusqlite::Error>(wait.map_or(now, |w| w.until))
-            })
-            .ok()
+            .snapshot(|tx| opens_at(tx, chat_id, now))
+            // Not readable just now is no reason to give the chat up.
+            .unwrap_or_else(|e| {
+                log::warn!("chat {chat_id}: when it may go on could not be read: {e}");
+                now + LOOK_EVERY.as_millis() as i64
+            });
+        Some(at)
     }
+}
+
+/// `now` when the turn may start at once.
+fn opens_at(tx: &rusqlite::Transaction<'_>, chat_id: &str, now: i64) -> rusqlite::Result<i64> {
+    let (provider, model): (Option<String>, Option<String>) = tx.query_row(
+        "SELECT NULLIF(provider, ''), model FROM chats WHERE id = ?1",
+        [chat_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if provider.is_some() {
+        return Ok(now); // moved to a local model since: nothing to wait for
+    }
+    let next = helm_chats::recovery::goes_on_with(tx, chat_id)?;
+    let who = helm_chats::starter::who(tx, chat_id, next.as_deref(), now)?;
+    let wait = plan_limits::read_in(tx, now)?.may_start(who, model.as_deref(), now);
+    Ok(wait.map_or(now, |w| w.until))
 }
 
 /// Start the meter: it reads by itself from here on, and answers the chats.
@@ -94,4 +104,52 @@ pub fn start(runtime: &ChatRuntime, services: &helm_ipc::Services) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A stopped chat goes on when the plan lets its next turn start: a message the person typed
+    /// waits for a refusal only, work that is carried on keeps to its share of the week as well.
+    #[test]
+    fn a_stopped_chat_is_told_when_its_next_turn_may_start() {
+        const NOW: i64 = 1_000_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = helm_core::db::MigrationRegistry::new();
+        helm_chats::register_migrations(&mut reg);
+        crate::register_migrations(&mut reg);
+        let db = helm_core::db::Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap();
+        db.write(|tx| {
+            // (its message was read, the chat runs on a local model, what the plan says) -> when
+            let refused = json!({"refusals": [{"window": "fiveHour", "until": NOW + 50, "at": NOW}]});
+            let week = json!({"weekly": {"pct": 95.0, "at": NOW, "resetsAt": NOW + 900}});
+            let rows = [
+                (false, false, &refused, NOW + 50),
+                (true, false, &refused, NOW + 50),
+                (false, true, &refused, NOW),
+                (false, false, &week, NOW),
+                (true, false, &week, NOW + 900),
+            ];
+            for (i, (read, local, plan, want)) in rows.into_iter().enumerate() {
+                let chat = helm_chats::store::create_chat(tx, "C:/w", None, None, 1)?;
+                let state = if read { "delivered" } else { "saved" };
+                tx.execute_batch(&format!(
+                    "DELETE FROM plan_usage;
+                     INSERT INTO plan_usage(id, body, updated_at) VALUES (1, '{plan}', 1);
+                     UPDATE chats SET started_by = 'person', provider = '{}', model = 'opus' WHERE id = '{chat}';
+                     INSERT INTO runs(id, chat_id, status, started_at, ended_at) VALUES ('r{i}', '{chat}', 'error', 1, 2);
+                     INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('m{i}', '{chat}', 't', '{state}', 1);
+                     INSERT INTO submission_meta(submission_id, origin, run_id) VALUES ('m{i}', 'typed', 'r{i}');
+                     INSERT INTO chat_failures(chat_id, kind, error, run_id, began_at, last_at, state)
+                         VALUES ('{chat}', 'limit', 'x', 'r{i}', 2, 2, 'retrying');",
+                    if local { "local" } else { "" },
+                ))?;
+                assert_eq!(opens_at(tx, &chat, NOW)?, want, "row {i}");
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    }
 }

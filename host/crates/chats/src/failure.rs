@@ -6,7 +6,7 @@
 //! another model may help, and how loudly the person hears of it when nothing did. Everything
 //! that reacts to a failure asks here, so no two places read the same error differently.
 //!
-//! The retries themselves are run by [`crate::outage`].
+//! What Helm does about it is carried out by [`crate::recovery`].
 
 /// What an error is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -58,6 +58,11 @@ pub struct Plan {
     /// What the person can do about it, once Helm has stopped trying.
     pub advice: &'static str,
 }
+
+/// How the end of a turn whose local model server kept failing begins.
+pub(crate) const SERVER_KEPT_FAILING: &str = "The local model server kept failing for";
+/// The worker's answer to a message that reached it while it was closing.
+pub(crate) const WORKER_CLOSING: &str = "task is finishing";
 
 const SEC: i64 = 1_000;
 const MIN: i64 = 60 * SEC;
@@ -179,6 +184,30 @@ pub fn read(error: &str, local: bool) -> Fault {
     ]) {
         return Fault::TooLong;
     }
+    // What Helm says when it could not make a local model ready: a server or model that is not
+    // there any more needs another pick; anything else may be over in a while.
+    if local {
+        if any(&[
+            "is not set up any more",
+            "is switched off in settings",
+            "is serving (it serves",
+            "'s list (it serves",
+            "did not list its models",
+        ]) {
+            return Fault::ModelGone;
+        }
+        if any(&[
+            "did not answer",
+            "kept failing",
+            "could not be started",
+            "was not ready within",
+            "can't load",
+            "answered with an error",
+            "local models are unloaded",
+        ]) {
+            return Fault::LocalServer;
+        }
+    }
     // A refresh that lost a race with another program is a moment's trouble; any other sign-in
     // failure is a real sign-out.
     if e.contains("failed to refresh oauth token") {
@@ -193,6 +222,7 @@ pub fn read(error: &str, local: bool) -> Fault {
         "the worker stopped",
         "the worker process",
         "the worker sent a broken record",
+        "ended by a kill or timeout command",
     ]) {
         return Fault::WorkerExit;
     }
@@ -203,7 +233,7 @@ pub fn read(error: &str, local: bool) -> Fault {
         "did not confirm the message",
         "did not confirm the model",
         "did not take the message",
-        "task is finishing",
+        WORKER_CLOSING,
         "spawn e",
     ]) {
         return Fault::Start;
@@ -320,10 +350,15 @@ mod tests {
             ("Model 'claude-nova-1' not found", F::ModelGone, F::ModelGone),
             ("claude exited unexpectedly (code 143)", F::WorkerExit, F::WorkerExit),
             ("The worker process was ended from outside Helm (exit code 1).", F::WorkerExit, F::WorkerExit),
+            ("Claude Code was ended by a kill or timeout command in a Git Bash shell (exit code 143).", F::WorkerExit, F::WorkerExit),
             ("Helm could not start the worker: The directory name is invalid.", F::Start, F::Start),
             ("spawn ENAMETOOLONG", F::Start, F::Start),
             (crate::actor::ACK_TIMEOUT_ERROR, F::Start, F::Start),
             (crate::actor::MODEL_ACK_ERROR, F::Start, F::Start),
+            ("Desk server did not answer at http://127.0.0.1:8080. Is it running?", F::Unknown, F::LocalServer),
+            ("The local model server kept failing for 3 minutes.", F::Unknown, F::LocalServer),
+            ("Nova can't load while Orion is answering in Notes. Send again when it finishes.", F::Unknown, F::LocalServer),
+            ("Desk server is switched off in Settings > Local models.", F::Unknown, F::ModelGone),
             // A bare number is a status code only when the text says it came from the API.
             ("it took 500 steps", F::Unknown, F::Unknown),
             ("API Error: 15003 tokens", F::Unknown, F::Unknown),

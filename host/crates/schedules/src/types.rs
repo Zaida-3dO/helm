@@ -201,14 +201,18 @@ pub enum RunStatus {
     Checking,
     /// The program ran and there was nothing to send.
     NothingToDo,
-    /// Handed to the chat.
+    /// Handed to the chat, which has not finished with it.
     Started,
-    /// The send was refused or could not be made, or the program of a schedule with no message
-    /// did not work. Never retried.
+    /// The chat's turn failed, and Helm is trying it again.
+    Retrying,
+    /// The chat finished it.
+    Done,
+    /// It was not sent, the chat did not finish it, or the program of a schedule with no message
+    /// did not work: the error says why.
     Failed,
     /// The chat was gone or archived; the schedule paused itself.
     Blocked,
-    /// Helm closed during the send and cannot tell whether it landed. Never replayed.
+    /// Nobody can tell: Helm closed during the send (never replayed), or the chat was deleted.
     Uncertain,
 }
 
@@ -219,6 +223,8 @@ impl RunStatus {
             Self::Checking => "checking",
             Self::NothingToDo => "nothingToDo",
             Self::Started => "started",
+            Self::Retrying => "retrying",
+            Self::Done => "done",
             Self::Failed => "failed",
             Self::Blocked => "blocked",
             Self::Uncertain => "uncertain",
@@ -229,6 +235,8 @@ impl RunStatus {
             "checking" => Self::Checking,
             "nothingToDo" => Self::NothingToDo,
             "started" => Self::Started,
+            "retrying" => Self::Retrying,
+            "done" => Self::Done,
             "failed" => Self::Failed,
             "blocked" => Self::Blocked,
             "uncertain" => Self::Uncertain,

@@ -124,6 +124,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
             build_queue_remove,
         )
         .blocking("chat_retry_now", OpClass::Maintenance, chat_retry_now)
+        .blocking("failures_list", OpClass::Blocking, failures_list)
         .blocking("chat_rename", OpClass::Maintenance, chat_rename)
         .blocking("chat_summarize", OpClass::Blocking, chat_summarize)
         .async_op("title_suggest", title_suggest)
@@ -344,8 +345,14 @@ fn build_queue_remove(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
 /// words, when Helm is not carrying the chat on by itself.
 fn chat_retry_now(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatIdArgs = parse_args(args)?;
-    let scheduled = crate::outage::retry_now(&runtime(ctx)?, &a.chat_id)?;
+    let scheduled = crate::recovery::retry_now(&runtime(ctx)?, &a.chat_id)?;
     Ok(serde_json::json!({ "scheduled": scheduled }))
+}
+
+/// `failures_list {}` → `{failures}`: the latest failed turns and starts, and what became of them.
+fn failures_list(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    db.snapshot(crate::recovery::list).map_err(sql)
 }
 
 /// `attention_get`: the summary as it stands. Without a runtime (tests) it is
@@ -1255,6 +1262,7 @@ pub(crate) mod tests {
             ("build_queue_remove", OpClass::Maintenance),
             // A failed turn's retry, now.
             ("chat_retry_now", OpClass::Maintenance),
+            ("failures_list", OpClass::Blocking),
             // The hover card's on-demand summary.
             ("chat_summarize", OpClass::Blocking),
         ];

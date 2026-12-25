@@ -63,6 +63,8 @@ export interface ClaudeLaunch {
   pluginDirs?: string[];
   /** A file of agent definitions the CLI loads for this launch (`--agents`): Helm's own agents folder. */
   agentsFile?: string;
+  /** The rules every sub-agent is given as it starts. Absent: no rule is marked for them. */
+  helperRules?: string;
   /** Run on a local model server. Absent: a normal Claude chat. */
   local?: LocalLaunch;
 }
@@ -75,18 +77,11 @@ export interface LaunchLimits {
   shutdownGraceMs?: number;
 }
 
-/** Workers receive only these send-behaviour fields at launch. */
-export interface SendBehaviorLaunch {
-  longCommands?: "off" | "warn" | "redirect";
-  optIn?: boolean;
-}
-
 export interface Launch {
   chatId: string;
   harness?: "claude";
   cwd?: string;
   claude?: ClaudeLaunch;
-  sendBehavior?: SendBehaviorLaunch;
   /** Test-only overrides; production launches omit this. */
   limits?: LaunchLimits;
   /** Host tools to serve through the in-process `helm` MCP server. */

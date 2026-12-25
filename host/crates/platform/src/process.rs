@@ -46,6 +46,54 @@ pub fn process_stats() -> Option<ProcessStats> {
     None
 }
 
+/// Keep the number of the process that started this one from being given to another program.
+///
+/// Windows reuses process numbers, and a child keeps its parent's number after the parent has
+/// ended. A tool that ends "a process and everything it started" by number (Git Bash's `kill` and
+/// `timeout`) would then take this process, or what it runs, for the child of an unrelated
+/// command. The setup that starts the app after an update ends at once, so that is the usual case.
+/// A number is not reused while a handle to its process is open, so one is held until this process
+/// ends. Call it first thing, while the parent still runs. Answers the parent's number.
+#[cfg(windows)]
+pub fn keep_parent_number() -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let me = std::process::id();
+    let mut parent = None;
+    // SAFETY: the entry starts zeroed with its size set, and the snapshot is closed once read.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e) != 0;
+        while more && parent.is_none() {
+            if e.th32ProcessID == me {
+                parent = Some(e.th32ParentProcessID);
+            }
+            more = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    let parent = parent?;
+    // SAFETY: a plain open by number. The handle is left open on purpose: it is what holds the
+    // number, and Windows closes it when this process ends.
+    let held = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, parent) };
+    (!held.is_null()).then_some(parent)
+}
+
+/// Off Windows a process whose parent ends is given a new, lasting parent.
+#[cfg(not(windows))]
+pub fn keep_parent_number() -> Option<u32> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +104,7 @@ mod tests {
         let s = process_stats().expect("Windows can say");
         assert!(s.working_set_bytes > 0, "{}", s.working_set_bytes);
         assert!(s.handle_count > 0, "{}", s.handle_count);
+        assert!(keep_parent_number().is_some(), "the test runner is running");
     }
 
     #[cfg(not(windows))]

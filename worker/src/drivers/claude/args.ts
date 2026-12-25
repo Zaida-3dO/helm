@@ -3,6 +3,7 @@
 
 import { DEFAULT_EFFORT, isEffort, type ClaudeLaunch } from "../../protocol/types.ts";
 import { localPinnedEnv } from "./env.ts";
+import { SHELL_TIME_ENV } from "./longcmd.ts";
 
 /** The generation in a full Haiku id, after the family (`claude-haiku-4-5`) or before it in the older names (`claude-3-5-haiku-...`). */
 const HAIKU_GENERATION = /haiku-(\d{1,2})(?!\d)|(?:^|\D)(\d{1,2})(?:-\d{1,2})?-haiku/i;
@@ -61,7 +62,7 @@ export function disallowedTools(c: ClaudeLaunch, env: Record<string, string | un
 }
 
 export interface ArgOptions {
-  /** The long-command rule, appended to the main chat's instructions when the rule is on. */
+  /** The worker's own rules, appended to the main chat's instructions. */
   promptRule?: string;
   /**
    * A file holding the appended prompt (what `appendText` joins), passed to
@@ -139,11 +140,13 @@ export function buildClaudeArgs(c: ClaudeLaunch, opts: ArgOptions = {}): string[
   const extra = held.length > 0 ? { disabledMcpjsonServers: held } : {};
   // WebFetch checks each domain with a call to Anthropic's servers first; a local chat does not
   // send the sites it reads there (and the fetch would fail whenever that check cannot be reached).
-  // Its `env` block pins where the requests go (address, gateway mode, every model slot, other
-  // providers off) over anything a user or project settings file sets; the token is not in it.
+  // The `env` block wins over anything a user or project settings file sets. It pins how long a
+  // shell command may hold the chat up and, for a local chat, where the requests go (address,
+  // gateway mode, every model slot, other providers off); the token is not in it.
   const customEnv = custom.env && typeof custom.env === "object" && !Array.isArray(custom.env) ? custom.env : {};
-  const localSettings = c.local ? { skipWebFetchPreflight: true, env: { ...customEnv, ...localPinnedEnv(c.local), ...(opts.localExtraBody ? { CLAUDE_CODE_EXTRA_BODY: opts.localExtraBody } : {}) } } : {};
-  args.push("--settings", JSON.stringify({ ...custom, ...extra, ...localSettings, fastMode: c.fastMode === true }));
+  const localEnv = c.local ? { ...localPinnedEnv(c.local), ...(opts.localExtraBody ? { CLAUDE_CODE_EXTRA_BODY: opts.localExtraBody } : {}) } : {};
+  const local = c.local ? { skipWebFetchPreflight: true } : {};
+  args.push("--settings", JSON.stringify({ ...custom, ...extra, ...local, env: { ...customEnv, ...SHELL_TIME_ENV, ...localEnv }, fastMode: c.fastMode === true }));
   if (c.extraArgs) args.push(...c.extraArgs);
   return args;
 }

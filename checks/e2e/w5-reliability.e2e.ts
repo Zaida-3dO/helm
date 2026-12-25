@@ -4,8 +4,8 @@
 //   stopped answering, writes a diagnostic line and reloads it; the saved draft is still there.
 // - R2: a hard kill with one chat running and a follow-up it had not read yet, and a draft in
 //   another chat: after relaunch the running chat gets exactly one restart continuation (crash
-//   and quit alike), the follow-up the CLI had taken but not read reads as not delivered and is
-//   not resent on its own, the interrupted prompt is never resent, and the draft is intact.
+//   and quit alike), the follow-up the CLI had taken but not read goes again by itself, once,
+//   the interrupted prompt is never resent, and the draft is intact.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
 
@@ -116,7 +116,7 @@ describe("failure modes in the running app", { timeout: 10 * 60_000 }, () => {
     await until("the draft back in the composer", async () => (await composerText())?.includes("draft kept across a renderer crash"), 20_000);
   });
 
-  test("R2: after a hard kill, the running chat continues once; the message Claude had not read is shown as not delivered; the draft survives", async () => {
+  test("R2: after a hard kill, the running chat continues once; the message Claude had not read goes again; the draft survives", async () => {
     // A fresh launch, so R2 never depends on how R1 left the page.
     await killHard(app!);
     app = await launchApp(profile);
@@ -139,15 +139,22 @@ describe("failure modes in the running app", { timeout: 10 * 60_000 }, () => {
 
     app = await launchApp(profile);
     await openChat(page(), running);
-    // The continuation prompt is a user-side row; the unread message is never resent.
-    await until("the continuation", async () => (await userRows()).some((t) => t.includes("Helm was restarted")), 60_000);
+    // The continuation prompt is a user-side row. It joins the work of the turn that was cut off,
+    // which starts folded, so the groups are opened before each look.
+    await until(
+      "the continuation",
+      async () => {
+        await unfoldAll(page());
+        return (await userRows()).some((t) => t.includes("Helm was restarted"));
+      },
+      60_000,
+    );
     await waitStatus(page(), ["idle", "interrupted", "stopped"], 30_000);
     await page().waitForTimeout(2_000); // a second continuation or resend would land by now
     await unfoldAll(page());
     const users = await userRows();
     assert.equal(users.filter((t) => t.includes("Helm was restarted")).length, 1, `exactly one continuation: ${JSON.stringify(users)}`);
-    assert.equal(users.filter((t) => t.includes("unread across a crash")).length, 0, "the unread message is not resent");
-    await page().waitForSelector(tid("queue-item", '[data-state="uncertain"]'), { timeout: 10_000 });
+    assert.equal(users.filter((t) => t.includes("unread across a crash")).length, 1, "the unread message goes again, once");
     assert.equal(users.filter((t) => t.includes("[E8-run] keep working")).length, 1, "the interrupted prompt is not resent");
     await openChat(page(), other);
     await until("the draft in the other chat", async () => (await composerText())?.includes("draft across a crash"), 20_000);

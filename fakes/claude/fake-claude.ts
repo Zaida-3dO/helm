@@ -48,11 +48,12 @@
 //   { "text": s, "parent": toolUseId }      a subagent's text message: one assistant record with
 //                                           parent_tool_use_id and no partial stream, as the CLI sends
 //   { "backgroundTasks": [ { "taskId", "description", "type"? } ] }
-//   { "hook": { "toolUseId", "tool"?, "input", "callback"?, "agent"?, "cwd"? }, "as"?: name }
-//        a PreToolUse hook_callback for the first PreToolUse callback the client registered in
-//        initialize (or the one named by "callback", when the client registered it); with agent_id
-//        when "agent" is set. The client's answer is saved under "as". No registration: nothing
-//        is sent and "as" is saved as {"none": true}.
+//   { "hook": { "event"?, "toolUseId"?, "tool"?, "input"?, "response"?, "callback"?, "agent"?, "cwd"? }, "wait"?: false, "as"?: name }
+//        a hook_callback for the first callback the client registered in initialize for "event"
+//        (default PreToolUse; or the one named by "callback", when the client registered it); with
+//        agent_id when "agent" is set, and "response" as the tool_response. The client's answer is
+//        saved under "as"; with "wait": false the step goes on at once and {"request_id"} is saved
+//        instead, for a later "await". No registration: nothing is sent and "as" is {"none": true}.
 //   { "result": s, "isError"?: bool, "subtype"?: s }          end the turn
 //   { "modelCall": { "prompt"?: s }, "as"?: name }
 //        what Claude Code does on a local-model launch: one streaming Anthropic Messages request to
@@ -108,7 +109,8 @@ const ENV_ECHO = [
   "ENABLE_TOOL_SEARCH",
   "NO_PROXY",
   "API_TIMEOUT_MS",
-  "API_MAX_RETRIES",
+  "CLAUDE_STREAM_IDLE_TIMEOUT_MS",
+  "CLAUDE_CODE_RETRY_WATCHDOG",
 ];
 const env = Object.fromEntries(ENV_ECHO.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]]));
 // A sign-in token is a secret, so only its SHA-256 is logged: enough to tell which value arrived.
@@ -484,10 +486,13 @@ function shorthand(step: Step): boolean {
   return false;
 }
 
-function hookCallbackId(tool?: string): string | undefined {
+function registrations(event: string): Json[] {
   const hooks = (saved.init?.hooks ?? {}) as Json;
-  const pre = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as Json[]) : [];
-  for (const m of pre) {
+  return Array.isArray(hooks[event]) ? (hooks[event] as Json[]) : [];
+}
+
+function hookCallbackId(tool?: string, event = "PreToolUse"): string | undefined {
+  for (const m of registrations(event)) {
     if (tool !== undefined && !(typeof m.matcher === "string" && new RegExp(`^(?:${m.matcher})$`).test(tool))) continue;
     const ids = m.hookCallbackIds;
     if (Array.isArray(ids) && typeof ids[0] === "string") return ids[0];
@@ -495,10 +500,8 @@ function hookCallbackId(tool?: string): string | undefined {
   return undefined;
 }
 
-function registeredCallback(id: string): boolean {
-  const hooks = (saved.init?.hooks ?? {}) as Json;
-  const pre = Array.isArray(hooks.PreToolUse) ? (hooks.PreToolUse as Json[]) : [];
-  return pre.some((m) => Array.isArray(m.hookCallbackIds) && (m.hookCallbackIds as unknown[]).includes(id));
+function registeredCallback(id: string, event: string): boolean {
+  return registrations(event).some((m) => Array.isArray(m.hookCallbackIds) && (m.hookCallbackIds as unknown[]).includes(id));
 }
 
 function cond(c: Json): boolean {
@@ -597,7 +600,8 @@ async function run(steps: Step[]): Promise<boolean> {
     } else if (step.hook) {
       const h = fill(step.hook) as Json;
       const as = typeof step.as === "string" ? step.as : "hook";
-      const cb = typeof h.callback === "string" ? (registeredCallback(h.callback) ? h.callback : undefined) : hookCallbackId();
+      const event = typeof h.event === "string" ? h.event : "PreToolUse";
+      const cb = typeof h.callback === "string" ? (registeredCallback(h.callback, event) ? h.callback : undefined) : hookCallbackId(undefined, event);
       if (!cb) {
         saved[as] = { none: true };
         continue;
@@ -611,10 +615,9 @@ async function run(steps: Step[]): Promise<boolean> {
           callback_id: cb,
           input: {
             session_id: SESSION,
-            hook_event_name: "PreToolUse",
-            tool_name: h.tool ?? "Bash",
-            tool_input: h.input ?? {},
-            tool_use_id: h.toolUseId,
+            hook_event_name: event,
+            ...(h.toolUseId !== undefined ? { tool_name: h.tool ?? "Bash", tool_input: h.input ?? {}, tool_use_id: h.toolUseId } : {}),
+            ...(h.response !== undefined ? { tool_response: h.response } : {}),
             permission_mode: "default",
             ...(typeof h.agent === "string" ? { agent_id: h.agent } : {}),
             ...(typeof h.cwd === "string" ? { cwd: h.cwd } : {}),
@@ -622,7 +625,7 @@ async function run(steps: Step[]): Promise<boolean> {
           tool_use_id: h.toolUseId,
         },
       });
-      saved[as] = await awaitRecord({ type: "control_response", response: { request_id } }, Number(step.timeoutMs ?? 10_000));
+      saved[as] = step.wait === false ? { request_id } : await awaitRecord({ type: "control_response", response: { request_id } }, Number(step.timeoutMs ?? 10_000));
     } else if (step.modelCall) {
       const m = fill(step.modelCall) as Json;
       const done = await modelCall(typeof m.prompt === "string" ? m.prompt : "hello");

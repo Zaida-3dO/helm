@@ -285,12 +285,12 @@ test('a waiting message on a Claude hold offers Start anyway', () => {
   // (quiet: the time now, given only when the chat is idle, interrupted or stopped.)
   const waited = (extra: { state?: 'saved' | 'accepted'; createdAt: number }, ctx: { quiet?: { now: number }; claudeHold?: ClaudeHold; held?: boolean }) =>
     inFlightView([submission({ id: 'w1', mode: 'prompt', state: extra.state ?? 'saved', createdAt: extra.createdAt })], { capabilities: caps, ...ctx })[0]!.actions;
-  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS } }), ['resend']);
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS } }), ['withdraw', 'resend']);
   assert.deepEqual(waited({ createdAt: 1 }, { quiet: { now: RESEND_AFTER_MS } }), [], 'not yet');
   assert.deepEqual(waited({ createdAt: 0 }, {}), [], 'a chat that is working holds it for a turn that is coming');
   assert.deepEqual(waited({ createdAt: 0, state: 'accepted' }, { quiet: { now: RESEND_AFTER_MS } }), ['withdraw'], 'one Claude holds unread is withdrawn, not resent');
-  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, claudeHold: { why: 'full' } }), ['startAnyway'], 'a plan hold has its own button');
-  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, held: true }), [], 'a card hold or a picture wait keeps it back on purpose');
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, claudeHold: { why: 'full' } }), ['withdraw', 'startAnyway'], 'a plan hold has its own button');
+  assert.deepEqual(waited({ createdAt: 0 }, { quiet: { now: RESEND_AFTER_MS }, held: true }), ['withdraw'], 'a card hold or a picture wait keeps it back on purpose');
 });
 
 test('a send to a device that is away waits and is handed over exactly once, keeping its submission id', () => {

@@ -805,13 +805,13 @@ pub struct Claim {
     pub end_words: Option<String>,
 }
 
-/// Whether a chat should not be sent a scheduled prompt right now: a turn is running, or it still
-/// holds submissions that have not been delivered.
+/// Whether a chat should not be sent a scheduled prompt right now: a turn is running, or it is about
+/// to work by itself. A message left "not sent" there holds nothing back.
 fn chat_busy(tx: &Transaction<'_>, chat: &helm_chats::types::ChatRecord) -> Result<bool, SErr> {
     if chat.status.is_busy() {
         return Ok(true);
     }
-    Ok(!helm_chats::store::pending(tx, &chat.id)?.is_empty())
+    Ok(helm_chats::recovery::about_to_work(tx, &chat.id)?)
 }
 
 /// Claim up to [`MAX_CLAIMS_PER_TICK`] due occurrences, oldest first, in one transaction.

@@ -54,6 +54,7 @@ impl Actor {
             outcome,
             status,
             error,
+            failed,
         } = ended;
         crate::timeline::finish(
             &mut self.timeline,
@@ -62,6 +63,10 @@ impl Actor {
             None,
         );
         self.flush_rows(true);
+        // A worker that went away in the middle of a retry never says how it ended.
+        if let Some(attempt) = self.retrying {
+            self.end_retry(RetryState::Cancelled, attempt);
+        }
         let keys: Vec<String> = self.stream.keys().cloned().collect();
         for key in &keys {
             let id = self.chat_id.clone();
@@ -91,18 +96,45 @@ impl Actor {
                 )
             });
         }
+        if let Some(tool) = self.newest_tool() {
+            self.tool_cut = Some((Instant::now(), tool));
+        }
         self.tools.clear();
         let mut all = keys;
         all.extend(tool_keys);
         self.emit_rows(&all);
-        if let Some(run) = self.run_id.take() {
-            let rs = outcome.as_str();
+        let run = self.run_id.take();
+        let quitting = self
+            .sh
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst);
+        // When the app is quitting the next start carries the chat on.
+        let failed = failed && !quitting && !self.archived;
+        let over = !failed && !quitting && !status.is_busy();
+        if run.is_some() || over {
+            let (rs, id) = (outcome.as_str(), self.chat_id.clone());
+            let run = run.clone();
             self.write(|t| {
-                t.execute(
-                    "UPDATE runs SET status = ?1, ended_at = ?2 WHERE id = ?3",
-                    rusqlite::params![rs, now(), run],
-                )
+                if let Some(run) = run {
+                    t.execute(
+                        "UPDATE runs SET status = ?1, ended_at = ?2 WHERE id = ?3",
+                        rusqlite::params![rs, now(), run],
+                    )?;
+                }
+                if over {
+                    crate::recovery::settled(t, &id, outcome, now())?;
+                }
+                Ok(())
             });
+        }
+        if failed {
+            crate::recovery::failed(
+                &self.sh,
+                &self.chat_id,
+                error.as_deref().unwrap_or_default(),
+                run.as_deref(),
+                now(),
+            );
         }
         {
             let mut live = self.live.lock().unwrap();
@@ -111,7 +143,12 @@ impl Actor {
             live.thread.loading = None;
         }
         // Held cards went with them: no hold timer may fire for a card that no longer exists.
-        self.clear_timer(|t| matches!(t, Timer::GateDeadline(_) | Timer::StartReady));
+        self.clear_timer(|t| {
+            matches!(
+                t,
+                Timer::GateDeadline(_) | Timer::StartReady | Timer::ServerDown
+            )
+        });
         self.set_status(status, error.as_deref());
         self.save_binding();
         self.emit_thread();
@@ -159,9 +196,9 @@ impl Actor {
         crate::attention::publish(&self.sh);
     }
 
-    /// After a Stop: everything Claude had not read goes to it again right away — the first
-    /// message opens the next turn, the rest are steered in at its first boundary. Nothing is
-    /// held and nothing is dropped.
+    /// Everything saved and unsent goes to Claude, in order: the first message opens the next turn,
+    /// the rest are steered in at its first boundary. After a Stop, that is what Claude had not
+    /// read; nothing is held and nothing is dropped.
     pub(super) fn settle_dropped(&mut self, resend: bool) {
         let chat = self.chat_id.clone();
         if self.archived || !resend {
@@ -210,7 +247,7 @@ impl Actor {
         }
     }
 
-    /// The turn has settled or the last background agent ended: a relaunch held for this point
+    /// The turn has settled, or the last background agent or command ended: a relaunch held for this point
     /// runs once nothing is left running, and the idle-worker cap is applied.
     pub(super) fn on_quiet(&mut self) {
         self.on_quiet_after(false);
@@ -253,7 +290,7 @@ impl Actor {
             }
             return;
         }
-        if self.relaunch_on_idle && !self.agents_running() {
+        if self.relaunch_on_idle && !self.holds_work() {
             self.relaunch_worker();
         }
         // A chat that has grown past the roll-over setting is asked for a hand-off right here,
@@ -291,6 +328,9 @@ impl Actor {
         self.clear_timer(|t| matches!(t, Timer::StopDeadline | Timer::WaitLimit(_)));
         let stopping = self.stopping.take();
         let chat = self.chat_id.clone();
+        if stopping.is_none() && self.send_again_after_late_refusal(outcome, error.as_deref()) {
+            return; // the message that opens the next turn is still on its way
+        }
         let unanswered = self.taken_this_run(outcome);
         // Delivered and turn-opening submissions of this turn are complete.
         self.write(|t| {
@@ -340,15 +380,8 @@ impl Actor {
                 // sent again — the worker relaunches at this quiet point instead.
                 if let Some(sid) = self.switch_restart.take().filter(|_| carries) {
                     if cut {
-                        self.write(|t| {
-                            t.execute(
-                                "UPDATE submissions SET state = 'saved', mode = 'prompt' WHERE id = ?1",
-                                [&sid],
-                            )
-                        });
                         // The stopped turn may have read it already.
-                        self.read_before.insert(sid.clone());
-                        self.dispatch(&sid);
+                        self.open_again(&sid);
                     } else {
                         self.relaunch_on_idle = true;
                     }

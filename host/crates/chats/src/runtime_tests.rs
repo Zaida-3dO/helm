@@ -849,6 +849,8 @@ struct FakeLimits {
     card: Option<(String, crate::local::CardBusy)>,
     /// What `unloaded` answers.
     unloaded: bool,
+    /// What `answers` says of any server.
+    answers: Option<bool>,
     /// What `small_job_model` answers.
     small_job: Option<(String, String)>,
 }
@@ -860,6 +862,7 @@ impl Default for FakeLimits {
             ceiling: Some(65_536),
             card: None,
             unloaded: false,
+            answers: None,
             small_job: None,
         }
     }
@@ -938,6 +941,10 @@ impl crate::local::LocalModels for FakeLocal {
 
     fn small_job_model(&self, _may_load: bool) -> Option<(String, String)> {
         self.limits.lock().unwrap().small_job.clone()
+    }
+
+    fn answers(&self, _server_id: &str) -> Option<bool> {
+        self.limits.lock().unwrap().answers
     }
 
     fn unloaded(&self) -> bool {

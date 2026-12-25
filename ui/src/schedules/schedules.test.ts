@@ -178,11 +178,12 @@ test('the status line says when it runs or why it does not', () => {
   assert.match(statusText({ ...program, definition: { ...sent, destination: 'newChat' } }, NOW), /its last chat to start/);
   assert.deepEqual([needsApproval({ state: 'active', definition: { kind: 'script' } }), needsApproval({ state: 'paused', definition: { kind: 'script' } })], [true, false]);
   for (const [status, kind, message, text] of [
-    ['started', 'script', 'Go', 'Sent'],
+    ['started', 'script', 'Go', 'Working'],
+    ['done', 'prompt', 'Go', 'Finished'],
     ['nothingToDo', 'script', 'Go', 'Nothing to do'],
-    ['failed', 'script', 'Go', 'Not sent'],
+    ['failed', 'script', 'Go', 'Failed'],
     ['failed', 'script', '', 'Did not work'],
-    ['failed', 'prompt', 'Go', 'Not sent'],
+    ['failed', 'prompt', 'Go', 'Failed'],
   ] as const) {
     assert.equal(runText({ status }, { kind, message }), text, `${status} ${kind}`);
   }

@@ -147,6 +147,7 @@ impl Actor {
                     Some(s)
                 });
                 if let Some(mut full) = ended {
+                    crate::claimed::check_helper(&self.sh, &self.chat_id, &full, report.as_deref());
                     set_report(&mut full, report.as_deref(), ROW_REPORT_BYTES);
                     self.persist_subagent(&full);
                     self.emit_thread();
@@ -188,6 +189,32 @@ impl Actor {
     /// Background agents of this chat still running (they keep the worker busy).
     pub(super) fn agents_running(&self) -> bool {
         self.live.lock().unwrap().thread.subagents_running > 0
+    }
+
+    /// The worker holds agents or background commands that closing it would kill.
+    pub(super) fn holds_work(&self) -> bool {
+        self.live.lock().unwrap().thread.holds_work()
+    }
+
+    /// Keep the number of running agents beside the chat, for what reads chats from the database
+    /// (attention, the idle check, the restart that owes the chat a word). Helm closing ends the
+    /// agents too, and that restart must still find them, so nothing is written then.
+    pub(super) fn note_helpers(&self) {
+        use std::sync::atomic::Ordering;
+        let n = self.live.lock().unwrap().thread.subagents_running;
+        if self.sh.shutting_down.load(Ordering::SeqCst)
+            || self.helpers_noted.swap(n, Ordering::Relaxed) == n
+        {
+            return;
+        }
+        let id = self.chat_id.clone();
+        self.write(|t| {
+            t.execute(
+                "INSERT INTO chat_activity(chat_id, last_activity_at, helpers) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chat_id) DO UPDATE SET helpers = excluded.helpers",
+                rusqlite::params![id, now(), n],
+            )
+        });
     }
 
     /// The worker is gone: no agent of it can still be running.
@@ -243,6 +270,7 @@ mod tests {
         )
         .await;
         w.emit(json!({"type": "agent_start"})).await;
+        crate::runtime_tests::echo(&w, p["submissionId"].as_str().unwrap()).await;
         h.until("running", |h| h.status(&chat) == "running").await;
         (chat, w)
     }
@@ -286,6 +314,14 @@ mod tests {
         .await;
         assert_eq!(subagent_col(&h, "sa_0", ".report"), ["done early"]);
         assert_eq!(subagent_col(&h, "sa_0", ".name"), ["Echo alpha"]);
+        // A report naming a commit that was never made: the chat that started the agent is told.
+        crate::claimed::tests::make_repository(&h.work, "one");
+        w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "Done in commit 0123456789abcdef."}))
+            .await;
+        patiently(&h, "the missing commit was told", |h| {
+            h.col("SELECT COUNT(*) FROM submissions WHERE text LIKE '%\"agent 1\": commit 0123456789abcdef does not exist%'") == ["1"]
+        })
+        .await;
     }
 
     /// `H::until` allows two seconds; this test sends 30 events and is run under heavy load too.
@@ -297,6 +333,55 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    /// A chat whose helper still works is asked to wind it up before it is archived. The user can
+    /// archive again to do it at once, or write in the chat to keep it.
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_is_archived_once_its_helpers_have_wound_up() {
+        for how in ["helper ends", "archived again", "user writes"] {
+            let mut h = harness();
+            crate::runtime_tests::attach_ops_host(&h);
+            let (chat, mut w) = running(&mut h).await;
+            launch(&w, "sa_1").await;
+            w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+                .await;
+            h.until("idle", |h| h.status(&chat) == "idle").await;
+            let archive = json!({"chatId": chat});
+            let r = h.call("chat_archive", archive.clone()).await.unwrap();
+            assert_eq!(r["archived"], false, "{how}");
+            let ask = w.expect("prompt").await;
+            let text = ask["text"].as_str().unwrap();
+            assert!(
+                text.contains("1 helper is still working for you: \"Echo alpha\""),
+                "{text}"
+            );
+            crate::runtime_tests::ack(&w, &ask).await;
+            w.emit(json!({"type": "agent_start"})).await;
+            crate::runtime_tests::echo(&w, ask["submissionId"].as_str().unwrap()).await;
+            w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+                .await;
+            let archived = |h: &H| h.col("SELECT archived FROM chats") == ["1"];
+            h.until("asked", |h| h.status(&chat) == "idle").await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            assert!(!archived(&h), "{how}: the helper still works");
+            match how {
+                "helper ends" => {
+                    w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "saved"}))
+                        .await;
+                    patiently(&h, how, archived).await;
+                }
+                "archived again" => {
+                    let r = h.call("chat_archive", archive).await.unwrap();
+                    assert_eq!(r["archived"], true);
+                }
+                _ => {
+                    h.send(&chat, "stay, one more thing", "default").await;
+                    tokio::time::sleep(crate::windup::WAIT * 2).await;
+                    assert!(!archived(&h), "{how}");
+                }
+            }
+        }
     }
 
     fn subagent_col(h: &H, id: &str, path: &str) -> Vec<String> {
@@ -357,6 +442,16 @@ mod tests {
             .await;
         h.until("idle", |h| h.status(&chat) == "idle").await;
         assert_eq!(h.rt.live_thread(&chat).unwrap().subagents_running, 1);
+        // It still counts as working: for keep-awake, the working list, the idle check, and the
+        // word it is owed should Helm close now.
+        assert_eq!(h.rt.attention().unwrap().busy, 1);
+        assert_eq!(h.rt.active_chats().len(), 1);
+        assert_eq!(h.col(crate::schema::OWED_CONTINUATIONS), [chat.as_str()]);
+        let waits = h.db.snapshot(crate::triage::helpers_working_sql).unwrap();
+        assert_eq!(
+            h.col(&format!("SELECT c.id FROM chats c WHERE {waits}")),
+            [chat.as_str()]
+        );
 
         let report = "r".repeat(3000);
         w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": report, "durationMs": 4200, "tokens": 1500, "toolUses": 2}))
@@ -380,6 +475,8 @@ mod tests {
         );
         let t = h.rt.live_thread(&chat).unwrap();
         assert_eq!(t.subagents_running, 0);
+        assert_eq!(h.rt.attention().unwrap().busy, 0);
+        assert!(h.col(crate::schema::OWED_CONTINUATIONS).is_empty());
         let s = &t.subagents[0];
         assert_eq!(s.status, crate::types::SubagentStatus::Completed);
         assert_eq!(

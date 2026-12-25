@@ -292,6 +292,13 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// Blocking. Whether the server answers at all: `Some(false)` when it cannot be reached or
+    /// answers with an error of its own, `None` when nobody can tell. A server that is loading a
+    /// model answers. Asked only while helpers of a chat wait for it; it starts nothing.
+    fn answers(&self, _server_id: &str) -> Option<bool> {
+        None
+    }
+
     /// Whether no local model can answer now: they are unloaded, or the graphics card is held.
     fn unloaded(&self) -> bool {
         self.gpu_hold().is_some()

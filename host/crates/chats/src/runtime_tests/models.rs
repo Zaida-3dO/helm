@@ -185,7 +185,16 @@ async fn a_refused_model_moves_the_chat_to_the_newest_and_sends_the_message_once
         let more = w.no_command_for(Duration::from_millis(150)).await;
         assert!(more.is_none(), "{case}: each once, got {more:?}");
         if job {
-            continue;
+            // The second message was already on its way: it opened a turn on the old model and was
+            // refused in it. It goes again too, once, behind the first.
+            w.emit(json!({"type": "submission_delivered", "submissionId": second}))
+                .await;
+            refuse(w, "e2", OLD).await;
+            let p = w.expect("prompt").await;
+            assert_eq!(p["submissionId"], second.as_str(), "{case}");
+            assert_eq!(p["streamingBehavior"], "steer", "{case}");
+            ack(w, &p).await;
+            assert_eq!(h.status(&chat), "starting", "{case}: never looks finished");
         }
         w.emit(json!({"type": "agent_start"})).await;
         for sid in [&first, &second] {
@@ -588,10 +597,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     // nothing is stopped.
     let (sc, _, mut sw) = running_turn(&mut h).await;
     sw.emit(tool_start("ts1")).await;
-    h.until("the actor has the tool in hand", |h| {
-        tool_held(h, &sc, "ts1")
-    })
-    .await;
+    h.until("the actor has ts1 in hand", |h| tool_held(h, &sc, "ts1"))
+        .await;
     h.call(
         "chat_set_model",
         json!({"chatId": &sc, "model": "opus", "effort": "low"}),
@@ -623,10 +630,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     ack(&cw, &p).await;
     cw.emit(json!({"type": "agent_start"})).await;
     cw.emit(tool_start("tc1")).await;
-    h.until("the actor has the tool in hand", |h| {
-        tool_held(h, &cc, "tc1")
-    })
-    .await;
+    h.until("the actor has tc1 in hand", |h| tool_held(h, &cc, "tc1"))
+        .await;
     h.call(
         "chat_set_model",
         json!({"chatId": &cc, "model": "local/ollama/qwen3:8b"}),
@@ -706,10 +711,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
         ack(&xw, &p).await;
         xw.emit(json!({"type": "agent_start"})).await;
         xw.emit(tool_start("tx1")).await;
-        h.until("the actor has the tool in hand", |h| {
-            tool_held(h, &xc, "tx1")
-        })
-        .await;
+        h.until("the actor has tx1 in hand", |h| tool_held(h, &xc, "tx1"))
+            .await;
         h.call(
             "chat_set_model",
             json!({"chatId": &xc, "model": "local/ollama/qwen3:8b"}),
@@ -803,10 +806,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     ack(&ew, &p).await;
     ew.emit(json!({"type": "agent_start"})).await;
     ew.emit(tool_start("te1")).await;
-    h.until("the actor has the tool in hand", |h| {
-        tool_held(h, &ec, "te1")
-    })
-    .await;
+    h.until("the actor has te1 in hand", |h| tool_held(h, &ec, "te1"))
+        .await;
     h.call("chat_set_model", json!({"chatId": &ec, "effort": "max"}))
         .await
         .unwrap();
@@ -887,10 +888,8 @@ async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     ack(&aw, &p).await;
     aw.emit(json!({"type": "agent_start"})).await;
     aw.emit(tool_start("ta1")).await;
-    h.until("the actor has the tool in hand", |h| {
-        tool_held(h, &ac, "ta1")
-    })
-    .await;
+    h.until("the actor has ta1 in hand", |h| tool_held(h, &ac, "ta1"))
+        .await;
     for model in ["opus", "local/ollama/qwen3:8b"] {
         h.call("chat_set_model", json!({"chatId": &ac, "model": model}))
             .await
@@ -1386,6 +1385,60 @@ async fn an_automatic_chat_is_re_picked_per_message_and_waits_out_a_picture() {
         went,
         "the held send goes over when the preparation is refused"
     );
+    // Not the message of a chat that has just failed and waits for its next try: that one keeps
+    // to its own waits. A message sent to it since goes.
+    let failed = make(&h, "local/ollama/qwen3:8b").await;
+    let waits_on = |sid: &'static str, at: i64| {
+        let failed = &failed;
+        move |tx: &rusqlite::Transaction<'_>| {
+            insert_submission(
+                tx,
+                &NewSubmission {
+                    id: sid,
+                    chat_id: failed,
+                    text: "a message for the local model",
+                    mode: SubmissionMode::Prompt,
+                    state: SubmissionState::Saved,
+                    origin: SubmissionOrigin::Schedule,
+                    priority: None,
+                    kind: None,
+                    now: at,
+                },
+            )
+        }
+    };
+    h.db.write(waits_on("tried", 100)).unwrap();
+    h.db.write(|tx| {
+        tx.execute(
+            "UPDATE chats SET status = 'interrupted' WHERE id = ?1",
+            [&failed],
+        )?;
+        tx.execute(
+            "INSERT INTO chat_failures(chat_id, kind, error, began_at, last_at, state)
+             VALUES (?1, 'local-server', 'busy', 200, 200, 'retrying')",
+            [&failed],
+        )
+    })
+    .unwrap();
+    for state in ["retrying", "left"] {
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chat_failures SET state = ?1 WHERE chat_id = ?2",
+                [state, &failed],
+            )
+        })
+        .unwrap();
+        crate::submit::flush_held(&h.rt);
+        crate::submit::turn_ended_on_card(&h.rt);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(h.state("tried"), "saved", "{state}");
+    }
+    h.db.write(waits_on("sent-since", 300)).unwrap();
+    crate::submit::flush_held(&h.rt);
+    h.until("the later message goes", |h| {
+        h.state("sent-since") != "saved" || h.state("tried") != "saved"
+    })
+    .await;
     drop(others);
 }
 
@@ -1448,7 +1501,9 @@ async fn a_send_after_a_provider_switch_does_not_reach_the_old_worker_behind_its
         "SELECT text FROM messages WHERE chat_id = '{chat}' AND role = 'context' ORDER BY id"
     ));
     assert!(
-        notes.iter().any(|t| t.contains("agents were stopped")),
+        notes
+            .iter()
+            .any(|t| t.contains("Helpers and commands running in the background were stopped")),
         "{notes:?}"
     );
     old.exit().await;

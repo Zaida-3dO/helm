@@ -39,12 +39,12 @@ impl Actor {
             // provider cannot simply be retold to use the other: start a new worker,
             // which resumes the same session binding so the conversation carries
             // over — now when nothing runs, otherwise at the running turn's next step
-            // (or, with only background agents left, the next idle point). An
+            // (or, with only background work left, the next idle point). An
             // effort-only change is not a provider change: it falls through to the
             // live retelling below, where the worker turns the new effort into the
             // local model's thinking budget without a respawn.
-            if self.status().is_busy() || self.agents_running() {
-                if self.agents_running()
+            if self.status().is_busy() || self.holds_work() {
+                if self.holds_work()
                     || !self.turn_quiet()
                     || self.turn_opened_by.is_none()
                     || self.turn_acted
@@ -139,6 +139,8 @@ impl Actor {
             || self.stopping.is_some()
             || !self.tools.is_empty()
             || self.agents_running()
+            // A new provider needs a new worker, which would kill a command still running.
+            || (matches!(kind, StepSwitch::Provider) && self.holds_work())
         {
             return;
         }
@@ -278,8 +280,7 @@ impl Actor {
         // before the change can reach it. So that worker is closed, and everything goes to a new
         // one in its order. Not while something the chat started still runs in the old worker:
         // that would end with it.
-        let jobs = !self.live.lock().unwrap().thread.background_tasks.is_empty();
-        let restart = others().any(|(_, read)| !read) && !jobs && !self.agents_running();
+        let restart = others().any(|(_, read)| !read) && !self.holds_work();
         let again: Vec<String> = std::iter::once(sid.clone())
             .chain(
                 others()
@@ -306,8 +307,66 @@ impl Actor {
             }
             Ok(())
         });
-        self.read_before.extend(again.iter().cloned());
         self.opening = Some(sid);
+        for id in &again {
+            self.dispatch(id);
+        }
+        true
+    }
+
+    /// A message that was already on its way when Claude refused the chat's model opened its turn on
+    /// that model all the same, and was refused in its turn. The chat has moved on since, and the
+    /// message that opens its next turn is still to come: this one follows it, once.
+    pub(super) fn send_again_after_late_refusal(
+        &mut self,
+        outcome: TurnOutcome,
+        error: Option<&str>,
+    ) -> bool {
+        let late = error
+            .filter(|_| outcome == TurnOutcome::Error && !self.archived && self.link.is_some())
+            .and_then(crate::model_refusal::refused_by_turn)
+            .zip(self.left_model.as_deref())
+            .is_some_and(|(refused, left)| {
+                crate::model_refusal::replacement(left, refused).is_some()
+            });
+        if !late {
+            return false;
+        }
+        let read: Vec<String> = self
+            .sh
+            .db
+            .snapshot(|t| {
+                let mut st = t.prepare(
+                    "SELECT id FROM submissions WHERE chat_id = ?1 AND state = 'delivered'
+                     ORDER BY created_at, rowid",
+                )?;
+                let rows = st.query_map([&self.chat_id], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()
+            })
+            .unwrap_or_default();
+        let again: Vec<String> = read
+            .into_iter()
+            .filter(|id| !self.late_again.contains(id))
+            .collect();
+        if again.is_empty() {
+            return false;
+        }
+        log::info!(
+            "chat {}: {} message(s) had still gone to the model that was refused; sending them again",
+            self.chat_id,
+            again.len()
+        );
+        self.flush_rows(true);
+        self.write(|t| {
+            for id in &again {
+                t.execute(
+                    "UPDATE submissions SET state = 'saved', mode = 'steer' WHERE id = ?1",
+                    [id],
+                )?;
+            }
+            Ok(())
+        });
+        self.late_again.extend(again.iter().cloned());
         for id in &again {
             self.dispatch(id);
         }
@@ -336,6 +395,7 @@ impl Actor {
     /// Set the chat to `to` because Claude refused `from`, and tell the worker.
     pub(super) fn move_to_model(&mut self, from: &str, to: &str, resent: bool) {
         log::warn!("chat {}: {from} was refused, moving to {to}", self.chat_id);
+        self.left_model = Some(from.to_owned());
         let id = self.chat_id.clone();
         self.write(|t| {
             t.execute(

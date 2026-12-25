@@ -1767,6 +1767,24 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             json!({"chatId": "c1", "level": "high"}),
             Ok(json!({"level": "high", "own": true, "default": "low"})),
         ),
+        // "Edit this" on a picture, pressed again to let it go, and the count and pick the
+        // composer reads: all kept on the PC that makes the pictures. A pick of a picture is
+        // answered with that picture, a cleared one with nulls.
+        (
+            "picture_pick_reference",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": 1}),
+            Ok(json!({"chatId": "c1", "galleryId": "g-1", "index": 1})),
+        ),
+        (
+            "picture_pick_reference",
+            json!({"chatId": "c1", "galleryId": "g-1", "index": null}),
+            Ok(json!({"chatId": "c1", "galleryId": null, "index": null})),
+        ),
+        (
+            "picture_count_get",
+            json!({"chatId": "c1"}),
+            Ok(json!({"chatId": "c1", "count": 4, "min": 1, "max": 6, "reference": null})),
+        ),
         // A picture chat's "More like this" starts its round there.
         (
             "picture_variations",
@@ -3046,6 +3064,42 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
     };
     assert_eq!(seen("panel-1", None).await.unwrap()["mime"], "image/png");
     assert_eq!(seen("c-other", None).await.unwrap_err().code, "not_found");
+
+    // "Edit this" from another PC lands in this PC's own store: the pick is the one the chat's
+    // next round reads, a picture that is not in the chat is refused, and letting go clears it.
+    let made = dir.path().join("made.png");
+    std::fs::write(&made, &png).unwrap();
+    let round = json!({ "picture": { "prompt": "a red fox", "count": 1, "files": [made] } });
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO messages (chat_id, source_key, role, text, details, timestamp)
+             VALUES ('panel-1', 'round-1', 'toolResult', '{\"galleryId\":\"g-1\"}', ?1, 1)",
+            [round.to_string()],
+        )
+    })
+    .unwrap();
+    for (gallery, index, want) in [
+        ("g-1", Some(0), Ok(json!({"galleryId": "g-1", "index": 0}))),
+        ("g-1", Some(7), Err("not_found")),
+        ("g-other", Some(0), Err("not_found")),
+        ("g-1", None, Ok(json!(null))),
+    ] {
+        let got = port
+            .picture_pick(helm_devices::wire::PictureRefArgs {
+                chat_id: "panel-1".to_owned(),
+                gallery_id: Some(gallery.to_owned()),
+                index,
+            })
+            .await;
+        match want {
+            Ok(reference) => {
+                got.unwrap();
+                let now = port.picture_count_get("panel-1".to_owned()).await.unwrap();
+                assert_eq!(now["reference"], reference, "{gallery} {index:?}");
+            }
+            Err(code) => assert_eq!(got.unwrap_err().code, code, "{gallery} {index:?}"),
+        }
+    }
 
     // Anything bigger than a frame is read in chunks from where the last one ended: a picture
     // of two megabytes in the chat's project folder arrives whole and in order, and the same

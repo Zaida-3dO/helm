@@ -1,6 +1,6 @@
 // A trail for a process that ended without warning. A shell command that could take down Helm or
 // every chat's worker leaves one line in the worker's log. It never blocks: refusing a kill by
-// name is the long-command rule's job (longcmd.ts).
+// name is another check's job (killbyname.ts).
 
 import type { Json } from "../../protocol/types.ts";
 

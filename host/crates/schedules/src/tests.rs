@@ -39,6 +39,15 @@ fn sql(db: &Database, q: &str, p: &[&dyn rusqlite::ToSql]) {
     db.write(|tx| tx.execute(q, p).map(|_| ())).unwrap();
 }
 
+/// The message in the chat, as a real send leaves it: the recording sender keeps none.
+fn stored(db: &Database, chat: &str, id: &str) {
+    sql(
+        db,
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES (?1, ?2, 't', 'complete', 1)",
+        &[&id, &chat],
+    );
+}
+
 fn interval(secs: u64) -> Timing {
     Timing::Interval {
         seconds: secs,
@@ -329,13 +338,49 @@ fn undelivered_submissions_also_make_the_chat_busy() {
         "INSERT INTO submissions(id, chat_id, text, mode, state, created_at) VALUES ('u1', ?1, 'x', 'prompt', 'saved', 1)",
         &[&c],
     );
-    assert!(claim(&db, T0 + 10 * MIN).0.is_empty());
-    sql(
-        &db,
-        "UPDATE submissions SET state = 'delivered' WHERE id = 'u1'",
-        &[],
-    );
-    assert_eq!(claim(&db, T0 + 10 * MIN).0.len(), 1);
+    // A failed chat that Helm is about to try again is busy too; one left to the person is not,
+    // and neither is one with a message nobody will send.
+    let fail = |state: &str| {
+        sql(&db, "DELETE FROM chat_failures", &[]);
+        sql(
+            &db,
+            "INSERT INTO chat_failures(chat_id, kind, error, began_at, last_at, next_at, state)
+             VALUES (?1, 'service', 'x', 1, 1, 2, ?2)",
+            &[&c, &state],
+        );
+    };
+    for (i, (status, message, failure, claimed)) in [
+        ("idle", "saved", None, 0),
+        ("interrupted", "saved", Some("retrying"), 0),
+        ("interrupted", "delivered", Some("retrying"), 0),
+        ("interrupted", "saved", Some("left"), 1),
+        ("idle", "uncertain", None, 1),
+        ("idle", "delivered", None, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sql(&db, "DELETE FROM chat_failures", &[]);
+        if let Some(state) = failure {
+            fail(state);
+        }
+        sql(
+            &db,
+            "UPDATE chats SET status = ?2 WHERE id = ?1",
+            &[&c, &status],
+        );
+        sql(
+            &db,
+            "UPDATE submissions SET state = ?1 WHERE id = 'u1'",
+            &[&message],
+        );
+        let at = T0 + (10 + i as i64 * 10) * MIN;
+        assert_eq!(
+            claim(&db, at).0.len(),
+            claimed,
+            "{status} {message} {failure:?}"
+        );
+    }
 }
 
 #[test]
@@ -634,6 +679,7 @@ fn a_tick_sends_the_framed_prompt_once_records_it_and_tells_the_pane() {
     assert_eq!(runs(&db, &s.id)[0].status, RunStatus::Started);
     assert_eq!(sink.kinds(), ["schedules"]);
     // Nothing due: nothing sent, no event.
+    stored(&db, &c, &sent[0].1);
     assert_eq!(scheduler::tick(&svc, &send, T0 + MIN + 5_000), 0);
     assert_eq!(send.0.lock().unwrap().len(), 1);
     assert_eq!(sink.kinds().len(), 1);
@@ -1093,6 +1139,7 @@ fn a_busy_or_capacity_refusal_gives_the_slot_back_and_the_next_tick_retries() {
             let sent = send.0.lock().unwrap().clone();
             assert_eq!(sent.len(), 2);
             assert_eq!(sent[0].1, sent[1].1, "{code}: the same submission id");
+            stored(&db, &c, &sent[0].1);
             assert_eq!(runs(&db, &s.id)[0].status, RunStatus::Started);
         }
     }
@@ -2700,4 +2747,115 @@ fn programs_run_beside_each_other_and_off_the_tick() {
     }
     assert!(done());
     assert_eq!(send.peak.load(std::sync::atomic::Ordering::SeqCst), 3);
+}
+
+/// A chat a schedule started moves along that schedule's own models, any other chat nobody sits in
+/// front of along the list in Settings; a chat the person uses, or one a schedule only writes into,
+/// keeps its model unless a list is meant for it.
+#[test]
+fn a_failing_chat_moves_to_the_next_model_of_its_list_that_can_run() {
+    use helm_chats::failure::Fault;
+    use helm_chats::seams::NextModel;
+    use helm_chats::types::ChatSource;
+    let (_d, db) = temp();
+    let (mut service, _sink) = svc(&db);
+    service.can_run = Some(Arc::new(|_, m: &str| m != "down"));
+    let lists = crate::next_model::Lists {
+        svc: Arc::new(service),
+        settings: Box::new(|source| match source {
+            ChatSource::Telegram | ChatSource::Schedules => vec!["set-1".into(), "set-2".into()],
+            _ => Vec::new(),
+        }),
+    };
+    let own = r#"{"title":"t","message":"m","timing":{"kind":"interval","seconds":3600},"kind":"prompt","destination":"newChat","chatId":"","models":[{"model":"one"},{"model":"down"},{"model":"two"}]}"#;
+    let plain = own.replace(r#"{"model":"one"},{"model":"down"},{"model":"two"}"#, "");
+    // (the last message, the schedule that sent it, did that start the chat, tried) -> the next model
+    let rows = [
+        ("schedule", Some(own), true, vec!["one"], Some("two")),
+        ("schedule", Some(own), true, vec!["one", "two"], None),
+        (
+            "schedule",
+            Some(plain.as_str()),
+            true,
+            vec!["set-1"],
+            Some("set-2"),
+        ),
+        ("schedule", Some(own), false, vec!["mine"], Some("set-1")),
+        ("telegram", None, false, vec!["x"], Some("set-1")),
+        ("speaker", None, false, vec!["x"], None),
+        ("typed", None, false, vec!["x"], None),
+    ];
+    for (i, (origin, schedule, started, tried, want)) in rows.into_iter().enumerate() {
+        let c = chat(&db);
+        // Helm's own note comes last and says nothing about where the chat came from.
+        for (n, from) in [origin, "app"].into_iter().enumerate() {
+            let id = format!("m{i}-{n}");
+            sql(
+                &db,
+                "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES (?1, ?2, 't', 'complete', 5)",
+                &[&id, &c],
+            );
+            sql(
+                &db,
+                "INSERT INTO submission_meta(submission_id, origin) VALUES (?1, ?2)",
+                &[&id, &from],
+            );
+        }
+        if let Some(definition) = schedule {
+            let id = format!("s{i}");
+            sql(
+                &db,
+                "INSERT INTO schedules(id, request_key, definition, state, revision, created_at)
+                 VALUES (?1, ?1, ?2, 'active', 1, 1)",
+                &[&id, &definition],
+            );
+            sql(
+                &db,
+                "INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id, started_chat)
+                 VALUES (?1, 1, 1, 'started', ?2, 'x', ?3)",
+                &[&id, &c, &started],
+            );
+        }
+        let tried: Vec<String> = tried.into_iter().map(str::to_owned).collect();
+        assert_eq!(
+            lists.after(&c, &tried, Fault::Service).as_deref(),
+            want,
+            "row {i}"
+        );
+    }
+}
+
+/// A restart cuts a run's turn short and Helm carries the chat on: the run stays open until that is
+/// over, and ends as it did. One whose message was deleted ends too.
+#[test]
+fn a_run_cut_short_by_a_restart_is_followed_through_the_turn_that_carries_it_on() {
+    let (_d, db) = temp();
+    let c = chat(&db);
+    let s = make(&db, &c, interval(60));
+    let one = |sql_text: &str| {
+        db.write(|tx| tx.execute_batch(sql_text)).unwrap();
+    };
+    one(&format!(
+        "INSERT INTO submissions(id, chat_id, text, state, created_at) VALUES ('m', '{c}', 't', 'complete', 1);
+         INSERT INTO runs(id, chat_id, status, started_at, ended_at) VALUES ('r1', '{c}', 'interrupted', 10, 20);
+         INSERT INTO submission_meta(submission_id, origin, run_id) VALUES ('m', 'schedule', 'r1');
+         INSERT INTO schedule_runs(schedule_id, scheduled_at, started_at, status, chat_id, submission_id)
+             VALUES ('{0}', 5, 5, 'started', '{c}', 'm');
+         INSERT INTO restart_continuations(chat_id, created_at) VALUES ('{c}', 21);",
+        s.id
+    ));
+    let status = || {
+        db.write(crate::follow::runs).unwrap();
+        runs(&db, &s.id)[0].status
+    };
+    assert_eq!(status(), RunStatus::Started, "Helm still owes it a turn");
+    one(&format!(
+        "DELETE FROM restart_continuations;
+         INSERT INTO runs(id, chat_id, status, started_at) VALUES ('r2', '{c}', 'running', 30);"
+    ));
+    assert_eq!(status(), RunStatus::Started, "carried on");
+    one("UPDATE runs SET status = 'complete', ended_at = 40 WHERE id = 'r2'");
+    assert_eq!(status(), RunStatus::Done);
+    one("UPDATE schedule_runs SET status = 'started'; DELETE FROM submissions WHERE id = 'm'");
+    assert_eq!(status(), RunStatus::Uncertain, "its message was deleted");
 }

@@ -11,7 +11,7 @@ fn timeline_file(h: &H) -> String {
 }
 
 /// One line per turn-opening send, written at its first output, with the worker's marks.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cold_send_logs_its_timeline_at_the_first_output() {
     let mut h = harness();
     let chat = h.create().await;
@@ -63,7 +63,7 @@ async fn a_cold_send_logs_its_timeline_at_the_first_output() {
 }
 
 /// A send whose turn ends with no output still gets its line, marked as such; a warm worker says so.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_without_output_is_logged_at_its_end_and_warm_sends_say_so() {
     let mut h = harness();
     let chat = h.create().await;
@@ -109,7 +109,7 @@ async fn save_draft(h: &H, chat: &str, text: &str) {
 }
 
 /// Typing in an idle chat starts its worker with `get_state` only; the send then goes straight out.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_prewarms_the_worker_and_the_send_reuses_it() {
     let mut h = harness();
     let chat = h.create().await;
@@ -154,7 +154,7 @@ async fn typing_prewarms_the_worker_and_the_send_reuses_it() {
 }
 
 /// No pre-warm for archived or side chats, chats with a turn running, or at the idle-worker cap.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prewarm_skips_archived_side_and_busy_chats_and_respects_the_cap() {
     let mut h = harness();
     let archived = h.create().await;
@@ -232,7 +232,7 @@ impl crate::runtime::Spawner for GatedSpawner {
 
 /// The worker start runs off the actor: while it blocks, the chat still answers its commands. A
 /// start that failed is not retried by typing for a while.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_worker_start_does_not_block_the_chat() {
     let dir = tempfile::tempdir().unwrap();
     let profile = helm_core::profile::Profile::open(&dir.path().join("prof")).unwrap();
@@ -271,11 +271,11 @@ async fn a_slow_worker_start_does_not_block_the_chat() {
             .has_worker
     };
     rt.prewarm(&chat);
-    for n in 0..200 {
+    for _ in 0..200 {
         if spawner.calls() == 1 {
             break;
         }
-        crate::runtime_tests::poll_wait(n).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(spawner.calls(), 1);
     // The start is still blocked; the actor answers anyway.
@@ -290,11 +290,11 @@ async fn a_slow_worker_start_does_not_block_the_chat() {
     .await;
     assert!(matches!(answered, Ok(Ok(false))), "{answered:?}");
     release.send(()).unwrap();
-    for n in 0..200 {
+    for _ in 0..200 {
         if !has_worker(&rt) {
             break;
         }
-        crate::runtime_tests::poll_wait(n).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!has_worker(&rt), "the failed start was taken back");
     rt.prewarm(&chat);
@@ -343,7 +343,7 @@ fn delta(mid: &str, text: &str) -> serde_json::Value {
 
 /// The UI gets every tick's text; the database gets it at most every `stream_db`, catches up
 /// when the stream goes quiet, and has the whole message at `message_end`.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streaming_rows_reach_the_database_at_most_every_interval() {
     let mut h = harness_with(Limits {
         flush: Duration::from_millis(20),
@@ -377,7 +377,7 @@ async fn streaming_rows_reach_the_database_at_most_every_interval() {
 }
 
 /// A message's first delta is sent at once, even right after a tick has gone by.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_messages_first_words_go_out_without_waiting_for_the_tick() {
     let mut h = harness_with(Limits {
         flush: Duration::from_secs(10),
@@ -418,7 +418,7 @@ fn title_state(h: &H, chat: &str) -> (String, String) {
 }
 
 /// A title job waits for the first turn to settle, so its claude never competes with the chat's.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_title_job_waits_for_the_first_turn_to_settle() {
     let mut h = harness_with(Limits {
         title_wait: Duration::from_secs(5),
@@ -453,7 +453,7 @@ async fn the_title_job_waits_for_the_first_turn_to_settle() {
 }
 
 /// "Hello" is never titled; the next, substantive message is.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_greeting_is_not_titled_and_the_next_message_is() {
     let h = harness();
     *h.spawner.title.lock().unwrap() = Ok("Refactor the config parser".into());
@@ -578,7 +578,7 @@ fn the_chat(h: &H) -> String {
 
 /// A settled chat whose background agents still run is not idle. The idle-worker cap
 /// leaves its worker alone and quit lists it; once the last agent ends, the cap applies.
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn running_agents_keep_their_worker_from_the_idle_cap_and_show_at_quit() {
     let mut h = harness_with(Limits {
         max_idle_workers: 0,
@@ -602,36 +602,10 @@ async fn running_agents_keep_their_worker_from_the_idle_cap_and_show_at_quit() {
     assert!(h.rt.running_titles().is_empty());
 }
 
-/// A send-behaviour relaunch waits for running agents, then happens.
-#[tokio::test(start_paused = true)]
-async fn a_relaunch_waits_for_running_agents() {
-    let mut h = harness();
-    let mut w = running(&mut h).await;
-    let chat = the_chat(&h);
-    launch_agent(&w, "sa_1").await;
-    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
-        .await;
-    h.until("chat idle", |h| h.status(&chat) == "idle").await;
-    let sb = crate::types::SendBehavior {
-        long_commands: crate::types::LongCommands::Off,
-        ..crate::send_behavior::HOME_DEFAULTS
-    };
-    assert_ne!(sb, crate::send_behavior::HOME_DEFAULTS);
-    let _ = crate::runtime::enqueue(&h.rt.actor(&chat).tx, crate::actor::Cmd::SendBehavior(sb));
-    assert_eq!(
-        w.no_command_for(Duration::from_millis(300)).await,
-        None,
-        "no relaunch while the agent runs"
-    );
-    w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "done", "durationMs": 10}))
-        .await;
-    w.expect("shutdown").await;
-}
-
 /// A turn's opening writes (status, run, user row, 'dispatching', fork carry) are one transaction:
 /// between the send and the prompt line reaching a warm worker the actor makes exactly one.
 /// (The count is the actor's own `dispatch`, so unrelated timers cannot disturb it.)
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turns_opening_writes_are_one_transaction() {
     let mut h = harness();
     let mut w = running(&mut h).await;

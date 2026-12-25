@@ -93,6 +93,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_knowledge", Class::Denied(LOCAL)),
     ("app_list_attention", Class::Allowed),
     ("app_list_chats", Class::Allowed),
+    ("app_list_failures", Class::Denied(LOCAL)),
     ("app_list_feedback", Class::Denied(LOCAL)),
     ("app_list_forwards", Class::Denied(PORTS)),
     ("app_list_knowledge", Class::Denied(LOCAL)),

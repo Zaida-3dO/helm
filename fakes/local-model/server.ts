@@ -56,6 +56,8 @@ export interface ReplyScript {
   thinking?: string;
   /** A tool call after the text; ends the message with stop_reason "tool_use". */
   toolUse?: { name: string; input: Json };
+  /** How long the model "thinks" before the first word (default 0). */
+  delayMs?: number;
   inputTokens?: number;
   outputTokens?: number;
 }
@@ -213,6 +215,7 @@ export async function startFakeLocalModel(opts: FakeLocalModelOptions = {}): Pro
           const r = typeof reply === "function" ? reply(body ?? {}) : reply;
           return typeof r === "string" ? { text: r } : r;
         })();
+        if (script.delayMs) await new Promise((r) => setTimeout(r, script.delayMs));
         return body?.stream === true ? streamMessage(res, entry, name, script) : send(res, entry, 200, plainMessage(name, script));
       }
 

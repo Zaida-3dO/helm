@@ -273,15 +273,21 @@ const LEGACY_SKINS: [(&str, &str); 7] = [
     ("wikipedia", "encyclopedia"),
 ];
 
-/// A stored value written before a rename, moved to its current form; anything else passes
-/// through. Applied when a value is read and when one is written, so a chosen skin never resets.
-fn migrate_legacy(key: &str, value: Value) -> Value {
+/// A stored value written before a rename, moved to its current form, or without a part Helm no
+/// longer has; anything else passes through. Applied when a value is read and when one is written,
+/// so a chosen skin never resets.
+fn migrate_legacy(key: &str, mut value: Value) -> Value {
     if key == "interfaceTheme" {
         if let Some(new) = value
             .as_str()
             .and_then(|s| LEGACY_SKINS.iter().find(|(old, _)| *old == s))
         {
             return Value::String(new.1.to_string());
+        }
+    }
+    if key == "sendBehavior" {
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("longCommands");
         }
     }
     value
@@ -862,7 +868,7 @@ fn validate_name_list(
     }
 }
 
-/// `sendBehavior` holds a subset of its five keys; unknown keys are refused.
+/// `sendBehavior` holds a subset of its four keys; unknown keys are refused.
 fn validate_send_behavior(value: &Value) -> Result<(), PrefError> {
     let bad = |why: &'static str| PrefError::Invalid {
         key: "sendBehavior",
@@ -880,7 +886,6 @@ fn validate_send_behavior(value: &Value) -> Result<(), PrefError> {
             "waitLimitSeconds" => {
                 v.is_null() || v.as_u64().is_some_and(|n| (5..=3600).contains(&n))
             }
-            "longCommands" => matches!(v.as_str(), Some("off" | "warn" | "redirect")),
             _ => return Err(bad("has an unknown key")),
         };
         if !ok {
@@ -1268,7 +1273,6 @@ mod tests {
             json!({"mode": "sideways"}),
             json!({"waitLimitSeconds": 4}),
             json!({"waitLimitSeconds": 3601}),
-            json!({"longCommands": "loud"}),
             json!({"toolStop": "yes"}),
             json!({"colour": "red"}),
             json!([1]),
@@ -1276,9 +1280,15 @@ mod tests {
             let r = db.write(|tx| set_generic(tx, "sendBehavior", &bad));
             assert!(matches!(r, Err(PrefError::Invalid { .. })), "{bad}");
         }
-        assert!(db
-            .write(|tx| set_generic(tx, "sendBehavior", &json!({"waitLimitSeconds": 5})))
-            .is_ok());
+        // A field Helm no longer has is left out, not an error, so an older profile can still save.
+        let older = json!({"waitLimitSeconds": 5, "longCommands": "warn"});
+        db.write(|tx| set_generic(tx, "sendBehavior", &older))
+            .unwrap();
+        assert_eq!(
+            db.snapshot(|tx| Ok::<_, rusqlite::Error>(read(tx, "sendBehavior")))
+                .unwrap(),
+            Some(json!({"waitLimitSeconds": 5}))
+        );
     }
 
     #[test]

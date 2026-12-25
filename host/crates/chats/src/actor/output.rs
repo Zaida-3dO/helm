@@ -215,6 +215,16 @@ impl Actor {
                     RetryState::Retrying
                 };
                 self.mark_retry(state, attempt);
+                self.retrying = Some(attempt);
+                if self.launched_local.is_some() {
+                    // A busy server is worth any wait: the chat keeps its place there.
+                    let status = v.get("errorStatus").and_then(Value::as_u64);
+                    if matches!(status, Some(429 | 503 | 529)) {
+                        self.clear_timer(|t| *t == Timer::ServerDown);
+                    } else if !self.timers.iter().any(|(_, t)| *t == Timer::ServerDown) {
+                        self.add_timer(SERVER_DOWN, Timer::ServerDown);
+                    }
+                }
                 let id = self.chat_id.clone();
                 self.write(|t| {
                     t.execute(
@@ -232,11 +242,10 @@ impl Actor {
                     Some("cancelled") => RetryState::Cancelled,
                     _ => RetryState::Failed,
                 };
-                self.mark_retry(state, attempt);
-                let id = self.chat_id.clone();
-                self.write(|t| {
-                    t.execute("DELETE FROM chat_retry_markers WHERE chat_id = ?1", [&id])
-                });
+                self.end_retry(state, attempt);
+                if state != RetryState::Retried {
+                    self.clear_timer(|t| *t == Timer::ServerDown);
+                }
             }
             "agent_settled" => {
                 let outcome = match str_of(&v, "outcome") {
@@ -295,7 +304,15 @@ impl Actor {
                 if let Some(sid) = str_of(&v, "submissionId") {
                     let sub = self
                         .submission(&sid)
-                        .filter(|s| s.state == SubmissionState::Accepted);
+                        // Read after all, though its answer never came or Helm had given it up.
+                        .filter(|s| {
+                            matches!(
+                                s.state,
+                                SubmissionState::Accepted
+                                    | SubmissionState::Dispatching
+                                    | SubmissionState::Saved
+                            )
+                        });
                     if let Some(sub) = sub {
                         self.set_submission(&sid, SubmissionState::Delivered);
                         self.stay_for_message();
@@ -307,13 +324,14 @@ impl Actor {
             }
             "submission_cancelled" => {
                 // Claude dropped a message it never read, outside a Stop or a withdrawal: it is
-                // not coming, so it must neither keep the chat running nor read as delivered.
+                // not coming, so it must neither keep the chat running nor read as delivered. It
+                // waits again, and goes once this turn is over.
                 if let Some(sid) = str_of(&v, "submissionId") {
                     let accepted = self
                         .submission(&sid)
                         .is_some_and(|s| s.state == SubmissionState::Accepted);
                     if accepted && self.stopping.is_none() {
-                        self.set_submission(&sid, SubmissionState::Uncertain);
+                        self.keep_unread(&sid);
                         self.clear_timer(|t| *t == Timer::WaitLimit(sid.clone()));
                         self.emit_pending();
                     }
@@ -324,8 +342,15 @@ impl Actor {
                     .get("tasks")
                     .and_then(|t| serde_json::from_value(t.clone()).ok())
                     .unwrap_or_default();
+                let ended = tasks.is_empty() && {
+                    let live = self.live.lock().unwrap();
+                    !live.thread.background_tasks.is_empty()
+                };
                 self.live.lock().unwrap().thread.background_tasks = tasks;
                 self.emit_thread();
+                if ended && self.relaunch_on_idle && !self.agents_running() {
+                    self.on_quiet();
+                }
             }
             "subagent_start" | "subagent_step" | "subagent_end" => {
                 self.on_subagent(kind, &v);
@@ -392,9 +417,6 @@ impl Actor {
                     helm_skills::triggers::mark_tool_notes(&self.chat_id, agent, &keys);
                 }
             }
-            "long_command" => {
-                log::info!("chat {}: long command {}", self.chat_id, v);
-            }
             "shell_changes" => self.on_shell_changes(&v),
             "worker_error" => {
                 self.worker_error = str_of(&v, "error");
@@ -448,21 +470,18 @@ impl Actor {
                         t.prompt = r.get("timing").cloned();
                     }
                 }
-                let state = if ok {
-                    SubmissionState::Accepted
-                } else if r.get("uncertain") == Some(&json!(true)) {
-                    SubmissionState::Uncertain
-                } else {
-                    SubmissionState::Rejected
-                };
-                self.finish_carry(&submission_id, state == SubmissionState::Accepted);
+                self.finish_carry(&submission_id, ok);
                 // Delivery may already have been reported for a turn-opening prompt.
                 let cur = self.submission(&submission_id).map(|s| s.state);
-                if cur != Some(SubmissionState::Delivered) {
-                    self.set_submission(&submission_id, state);
+                if !ok {
+                    self.keep_unread(&submission_id);
+                } else if cur != Some(SubmissionState::Delivered) {
+                    self.set_submission(&submission_id, SubmissionState::Accepted);
                 }
-                if state == SubmissionState::Accepted {
+                if ok {
                     self.arm_wait_limit(&submission_id);
+                } else if self.goes_to_a_new_worker(&submission_id, &r) {
+                    return;
                 } else if self.status() == ChatStatus::Starting && !ok {
                     let err = str_of(&Value::Object(r.clone()), "error")
                         .unwrap_or_else(|| "Claude Code did not take the message.".into());
@@ -475,6 +494,7 @@ impl Actor {
                         )
                     });
                     self.emit_rows(&[key]);
+                    self.keep_all_unread();
                     self.end_run(Ended::failed(err));
                 }
                 self.emit_pending();

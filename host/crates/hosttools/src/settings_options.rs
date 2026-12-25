@@ -141,7 +141,6 @@ const ROLLOVER_TOKENS: Kind = Kind::Int {
 const ROLLOVER_SIZE: Kind = Kind::Either(&[&ZERO, &ROLLOVER_TOKENS]);
 const SEND_MODE: Kind = Kind::Choice(&["asap", "interrupt"]);
 const WAIT_LIMIT: Kind = Kind::IntOrNull { min: 5, max: 3600 };
-const LONG_COMMANDS: Kind = Kind::Choice(&["off", "warn", "redirect"]);
 
 fn table() -> Vec<Entry> {
     vec![
@@ -403,12 +402,11 @@ fn table() -> Vec<Entry> {
                 ("showChoices", &BOOL),
                 ("waitLimitSeconds", &WAIT_LIMIT),
                 ("toolStop", &BOOL),
-                ("longCommands", &LONG_COMMANDS),
             ]),
             default: || {
-                json!({"mode": "asap", "showChoices": true, "waitLimitSeconds": 30, "toolStop": true, "longCommands": "redirect"})
+                json!({"mode": "asap", "showChoices": true, "waitLimitSeconds": 30, "toolStop": true})
             },
-            about: "How the user's own messages reach a running agent: mode asap sends at the next safe point and interrupt stops the agent first; showChoices offers the choice when a message is sent mid-turn; waitLimitSeconds (5 to 3600, or null for no limit) is how long a message waits; toolStop shows a per-tool Stop; longCommands (off, warn or redirect) says what happens to a shell command that runs long. Send only the fields to change: the others keep their values.",
+            about: "How the user's own messages reach a running agent: mode asap sends at the next safe point and interrupt stops the agent first; showChoices offers the choice when a message is sent mid-turn; waitLimitSeconds (5 to 3600, or null for no limit) is how long a message waits; toolStop shows a per-tool Stop. Send only the fields to change: the others keep their values.",
         },
         Entry {
             key: "responseVerbosity",

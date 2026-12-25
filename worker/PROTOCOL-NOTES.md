@@ -109,7 +109,7 @@ steering and tool control" for why it is delivery and not the acknowledgement.
   `cancelled`. A failed request shows up as a synthetic assistant message, projected as an
   `error` row.
 - **Other CLI control requests:** `hook_callback` goes to the hooks below,
-  the rule-notes hook (see "Rule notes") or the long-command guard when its
+  the rule-notes hook (see "Rule notes") or the shell hooks (see "Long commands") when its
   callback id is the one registered in `initialize` (see "Delivery, steering and tool control"),
   and is answered empty otherwise; `elicitation` declined; anything else answered with an error.
 
@@ -174,7 +174,7 @@ tools, hooks and stream-json, with a different place to send its requests.
   `ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU}_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` (all the local model,
   so the small-model jobs and sub-agents stay local, whatever the user set for Claude), `CLAUDE_CODE_MAX_CONTEXT_TOKENS` and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` when
   known, `MAX_THINKING_TOKENS`, `CLAUDE_CODE_USE_GATEWAY=1`, `ENABLE_TOOL_SEARCH=false`,
-  `API_TIMEOUT_MS=3600000` and `API_MAX_RETRIES=6` (below, under queueing), and the
+  `API_TIMEOUT_MS`, `CLAUDE_STREAM_IDLE_TIMEOUT_MS` and `CLAUDE_CODE_RETRY_WATCHDOG` (below, under queueing), and the
   loopback names added to `NO_PROXY`, so a proxy variable never carries local traffic (or the key) off
   the machine. `--model` is the server's model name, and `--settings` gains `skipWebFetchPreflight` and
   an `env` block (below).
@@ -218,15 +218,28 @@ nothing left the machine, and no real model or server was involved):
   does on Anthropic's API. Requests are plain `POST /v1/messages` with `Authorization: Bearer <local key>`
   and `anthropic-version: 2023-06-01`; no `x-api-key`, no other path, and no call to Anthropic.
 - **A slow first token does not time out.** With the fake holding the response for 130 s (a model being
-  loaded), Claude Code waited and completed the turn from a single request. Its API timeout defaults to
-  ten minutes and it retries twice (`API_TIMEOUT_MS`, `API_MAX_RETRIES`).
-- **Queueing.** A Strata-type server answers one request at a time: with other work on the machine, a
-  request can sit unanswered at the server for many minutes while the rest of Helm shows the chat
-  waiting there. The default ten-minute clock would end the turn mid-queue (a real long queue was seen
-  to end exactly that way), so local launches pin `API_TIMEOUT_MS=3600000` (one hour per attempt) and
-  `API_MAX_RETRIES=6`. Not yet checked against a real server holding a request that long; the pins are
-  read by the SDK's client, which the fake host exercises only at the default. (The host separately
-  keeps such a chat out of its own "no output for a while" flag while the queue wait lasts.)
+  loaded), Claude Code waited and completed the turn from a single request.
+- **Queueing.** A server that has the graphics card busy leaves a request unanswered, or answers that it
+  is busy, for as long as that takes. Observed on 2.1.358 with the real binary against a scripted server,
+  for a chat's own requests and a sub-agent's:
+
+  | The server | With Claude Code's own limits | With the launch's |
+  |---|---|---|
+  | says nothing, before the answer starts | cut at 300 s and asked again, losing its place | one request, answered after 700 s |
+  | goes silent in the middle of an answer | cut at 300 s; the turn ends "success" with half a text | the rest arrives after 700 s |
+  | answers 529 or 429 | fails after ten tries, about 180 s (tried with 529) | keeps trying (300 tries); the waits grow to about five minutes and `Retry-After` is ignored |
+  | answers 503, or refuses the connection | fails after ten tries, about 180 s (tried with refused connections) | keeps trying, at most 40 s apart |
+
+  The launch pins `CLAUDE_STREAM_IDLE_TIMEOUT_MS=1800000` (the most Claude Code allows, so 30 minutes of
+  silence should be the longest wait on one request; 700 s is the longest tried), `CLAUDE_CODE_RETRY_WATCHDOG=1`, and
+  `API_TIMEOUT_MS=3600000`, without which a request is dropped at 600 s whatever the other two say.
+  `API_MAX_RETRIES` changed nothing. A request that is held keeps its place; one answered 529 may come
+  back minutes after the card is free, so a server should hold a request, or answer 503.
+  The other side of that: 500 and 401 are retried the same way, so a server that is broken or gone no longer
+  ends the turn by itself for hours. 400 and 404 still end it at once.
+  While it waits for the next try Claude Code repeats the `api_retry` record of the same attempt every 30 s,
+  counting down; the translator opens one retry per attempt. (The host separately keeps such a chat out of
+  its own "no output for a while" flag while the queue wait lasts.)
 - `total_cost_usd` in the result line is a non-zero estimate for a model Claude Code does not know;
   the host ignores it for local chats.
 - Not observed (needs a long chat or a real server): what `CLAUDE_CODE_MAX_CONTEXT_TOKENS` does to
@@ -336,11 +349,46 @@ Probed once, with a made-up Opus id:
 - **The same message uuid again** is never run a second time. In the same process it is only echoed;
   after `--resume` in a new one it is echoed and reported `completed`, with no turn and no `result`.
 
-## Delivery, steering and tool control
+### Long commands (claude.exe 2.1.358, 2026-12-25)
 
-**Launch.** `sendBehavior {longCommands: "off"|"warn"|"redirect", optIn: bool}`. When the level is
-not `off`, the worker appends its own short "Long commands" rule to `appendSystemPrompt` and
-registers the PreToolUse hook in `initialize`.
+Observed with the real binary against a scripted server on loopback (a scratch config folder, no
+sign-in). `worker/test/live/claude-live.test.ts` repeats the main path.
+
+- **Two time limits do the moving.** `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS`, both `10000`:
+  any foreground `Bash` or `PowerShell` call still running after ten seconds is moved to the
+  background, a sub-agent's too, a bare `sleep` too. A call that asks for less is moved at that time.
+  A call that asks for more is still moved at ten seconds, and the time it asked for becomes its time
+  in the background; otherwise that is 30 minutes (two hours at most), after which it is stopped and
+  the agent is told. They are pinned in the `--settings` `env` block, which wins over a user's settings file.
+- **What the agent reads** is Claude Code's own: "Command did not complete within its 10s timeout and
+  was moved to the background… You will be notified when it completes… do not start a second copy
+  while it runs." A chat that has ended its turn is woken by a new turn with the outcome (exit code
+  included); one still working gets it at its next step.
+- **A background sub-agent** may end its turn on a running command: the command goes on, the sub-agent is
+  woken with the outcome, and its parent hears twice (waiting, then finished).
+- **A sub-agent its parent waits for** (`run_in_background: false`, and by default every sub-agent
+  started by another) loses the command: it is ended with the sub-agent's final answer, as the text it
+  reads says. Moving the sub-agent itself to the background later does not save the command.
+  Its `PostToolUse` record tells: `tool_response {backgroundTaskId, backgroundEndsWithFinalResponse: true}`.
+- **So its end is held** (`worker/src/drivers/claude/longcmd.ts`). A `PostToolUse` note says it may end its
+  turn to wait; the `SubagentStop` hook is not answered until `task_notification` arrives, and then with
+  `{decision: "block", reason}`: the sub-agent takes another step with the outcome and its report reaches
+  the parent. Answering `{}` at that point still loses the result. A command it started in the background
+  on purpose is left to Claude Code. A Stop, or stopping the sub-agent, ends the hold at once.
+- **A command that ends while the sub-agent writes its last words** is lost the same way: the sub-agent is
+  told of it only at its next step, and there is none. So its end is answered with the outcome too, unless
+  a step of it (a tool result with its `parent_tool_use_id`) has come since the command ended.
+- **A sub-agent that takes no step for ten minutes is stopped**, held or not, and its command with it (seen
+  at 600 s with a 12-minute command). `CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS=10800000` (three hours, pinned
+  with the two limits) lifts that: a 13-minute command's outcome reached the parent, for a sub-agent and
+  for one started by another. The cost: a sub-agent stuck in some other way is no longer stopped after ten
+  minutes either; a model connection that goes silent still is, by the stream limits. Letting go of the
+  hold every eight minutes with "still running" worked too, but costs a model step each time and Claude
+  Code overrides a stop hook after eight blocks in a row, which would lose a command of over an hour.
+- **The files a moved command changes** after it was moved are not in `shell_changes`, as for any
+  background command.
+
+## Delivery, steering and tool control
 
 **Acknowledgement and delivery.**
 - A prompt is acknowledged (`{success:true, data:{submissionId, state:"accepted"}}`) on lifecycle
@@ -379,7 +427,6 @@ registers the PreToolUse hook in `initialize`.
 | `submission_cancelled` | `submissionId`: Claude dropped a message it had not read, on its own (not through a Stop or a withdrawal, whose answers carry it) |
 | `background_tasks` | `tasks: [{id, title, command?, kind:"shell"\|"agent", startedAt}]`, the full list each time |
 | `shell_changes` | `toolCallId, paths` (absolute, forward slashes; at most 200): the files a Bash call changed, from a git comparison before and after it; sent after the call's `tool_execution_end`, only when there are some |
-| `long_command` | `toolCallId, action:"denied"\|"reminded"\|"escaped", reason` |
 | `tool_execution_start` | adds `stoppable: false` |
 | `tool_execution_update` | `toolCallId, stoppable: true` once the call is a foreground task that `stop_task` can end |
 | `compaction_start` | — (also sent when the CLI compacts on its own: the translator reads a `system` record `{subtype:"status", status:"compacting"}` as the start. That trigger has not yet been seen from a live CLI, so an automatic compaction may show no start; a real automatic compaction still ends with its `compact_boundary`, which sends `compaction_end` either way) |
@@ -387,13 +434,9 @@ registers the PreToolUse hook in `initialize`.
 `deliver_now`, `withdraw`, `stop_tool` and `compact` are refused, like `prompt`, until `get_state`
 has been answered.
 
-**Long-command rule.** The classifier and the deny-once policy are in
-`worker/src/drivers/claude/longcmd.ts`; the hook answers as in the observations above. Choices made
-here: the test and build script names also include `lint`; `-v` is not treated as a
-version flag (it means verbose to most test runners); a `timeout N cmd` prefix is looked through,
-and Windows `timeout /t N` counts as a sleep; `bash -c`, `cmd /c` and `powershell -Command`
-strings are parsed as nested commands. Subagent calls are recognised by the hook input's
-`agent_id`, or by a tool call id the worker saw in a subagent's assistant record.
+**Kill by name.** A PreToolUse hook on `Bash` and `PowerShell` refuses a command that ends every Node or
+Claude Code process by its name, in any chat and any sub-agent (`worker/src/drivers/claude/killbyname.ts`).
+A command that cannot be parsed is let through.
 
 **Native tools.** `--disallowedTools` names the seven tools in the observations above.
 
@@ -506,7 +549,7 @@ chat's own agent) are always allowed and never counted. For a sub-agent:
 - Past 130% of either limit: with `subagentHardStop`, `permissionDecision: "deny"` with the same
   instruction (the sub-agent's reply is the way out); without it, the reminder continues.
 - Only when limits apply, the chat's own agent's instructions get one paragraph saying so (and to ask sub-agents for short
-  reports), appended with the long-command rule.
+  reports).
 Not verified against a live CLI: that a sub-agent sees a PreToolUse `additionalContext` note (it is
 documented for hooks in general; the fake CLI does not model sub-agent hooks).
 
@@ -559,6 +602,19 @@ host tools for it.
 No answer within `limits.ruleNoteTimeoutMs` (1.5 s): the call is let through and a warning is
 logged; rule notes only inform, they never hold work up. A `stop` refuses that one call; the same
 call sent again goes through (the refusal is spent for the context).
+
+## Rules for sub-agents
+
+A sub-agent gets none of the chat's appended prompt, so none of its rules. When rules are marked
+`helpers: true` the launch carries them as one text, `claude.helperRules`, and `initialize` takes
+`hooks.SubagentStart = [{hookCallbackIds:["helm-helper-rules"]}]`. As each sub-agent starts, the CLI
+sends `hook_callback` with `input.hook_event_name: "SubagentStart"`, `agent_id` and `agent_type`; the
+worker answers `{hookSpecificOutput:{hookEventName:"SubagentStart", additionalContext}}`.
+
+Observed on claude 2.1.358 against a local fake server: the text is in the sub-agent's first request
+(as `SubagentStart hook additional context: ...`), for a foreground and a background sub-agent, and
+never in the chat's own requests. Past 10,000 characters the CLI saves the text to a file and shows
+only its first 2 KB, so the host keeps it under 9,000.
 
 ## Turn-end (Stop) hook
 

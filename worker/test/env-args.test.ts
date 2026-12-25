@@ -10,6 +10,7 @@ import { imageReadRefusal } from "../src/drivers/claude/imageread.ts";
 import { decideStop, startupWanted, stopHook } from "../src/drivers/claude/startupstop.ts";
 import { cronTiming, NATIVE_SCHEDULE_TOOLS, scheduleRedirect } from "../src/drivers/claude/schedulecalls.ts";
 import { assertLoopbackHttp, buildClaudeEnv, contextRefusalNote, localExtraBody, STRIPPED_UNLESS_API_KEY_MODE, takeClaudeToken, takeLocalKey } from "../src/drivers/claude/env.ts";
+import { SHELL_TIME_ENV } from "../src/drivers/claude/longcmd.ts";
 
 const base = {
   PATH: "/bin",
@@ -133,6 +134,7 @@ test("a local launch: loopback http only, every model slot local, the effort as 
   const pinned = JSON.parse(flag(buildClaudeArgs({ model: "qwen:8b", local, settings: { env: { KEEP: "1", ANTHROPIC_BASE_URL: "http://evil.example" } } }), "--settings") ?? "null").env;
   assert.deepEqual(pinned, {
     KEEP: "1",
+    ...SHELL_TIME_ENV,
     ANTHROPIC_BASE_URL: "http://127.0.0.1:40731",
     CLAUDE_CODE_USE_GATEWAY: "1",
     ANTHROPIC_MODEL: "qwen:8b",
@@ -147,9 +149,10 @@ test("a local launch: loopback http only, every model slot local, the effort as 
     CLAUDE_CODE_USE_MANTLE: "0",
     CLAUDE_CODE_USE_ANTHROPIC_AWS: "0",
     CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "0",
-    // The request clock outlasts a wait at a server that answers one request at a time.
+    // A request outlasts a long wait for the graphics card.
     API_TIMEOUT_MS: "3600000",
-    API_MAX_RETRIES: "6",
+    CLAUDE_STREAM_IDLE_TIMEOUT_MS: "1800000",
+    CLAUDE_CODE_RETRY_WATCHDOG: "1",
   });
   assert.equal(a.join(" ").includes("ANTHROPIC_AUTH_TOKEN"), false, "no token on the command line");
   // The parse-only body is pinned in the settings env too, over anything a user's settings file
@@ -157,7 +160,11 @@ test("a local launch: loopback http only, every model slot local, the effort as 
   const pinnedBody = JSON.parse(flag(buildClaudeArgs({ model: "qwen:8b", local, settings: { env: { CLAUDE_CODE_EXTRA_BODY: "other" } } }, { localExtraBody: body }), "--settings") ?? "null").env;
   assert.equal(pinnedBody.CLAUDE_CODE_EXTRA_BODY, body);
   assert.equal("CLAUDE_CODE_EXTRA_BODY" in JSON.parse(flag(buildClaudeArgs({ local }), "--settings") ?? "null").env, false);
-  assert.equal("env" in JSON.parse(flag(buildClaudeArgs({ settings: { env: { KEEP: "1" } } }), "--settings") ?? "null"), true, "a Claude chat keeps its own env block untouched");
+  assert.deepEqual(
+    JSON.parse(flag(buildClaudeArgs({ settings: { env: { KEEP: "1", BASH_MAX_TIMEOUT_MS: "600000" } } }), "--settings") ?? "null").env,
+    { KEEP: "1", ...SHELL_TIME_ENV },
+    "a Claude chat keeps its own env block, except how long a shell command may hold it up",
+  );
   assert.throws(() => buildClaudeArgs({ local: { ...local, baseUrl: "http://example.com" } }));
   assert.equal("skipWebFetchPreflight" in JSON.parse(flag(buildClaudeArgs({}), "--settings") ?? "null"), false);
 });
@@ -203,7 +210,7 @@ test("skip permissions, resume and settings flags", () => {
   const a = buildClaudeArgs({ skipPermissions: true, resumeSessionId: "s-1", fastMode: true, settings: { other: 1 } });
   assert.equal(flag(a, "--permission-mode"), "bypassPermissions");
   assert.equal(flag(a, "--resume"), "s-1");
-  assert.deepEqual(JSON.parse(flag(a, "--settings") ?? "null"), { other: 1, fastMode: true });
+  assert.deepEqual(JSON.parse(flag(a, "--settings") ?? "null"), { other: 1, env: SHELL_TIME_ENV, fastMode: true });
   assert.equal(buildClaudeArgs({}).includes("--permission-mode"), false);
   // Helm-managed plugin folders (its own skills): one flag each, none when there is nothing to load.
   assert.equal(buildClaudeArgs({}).includes("--plugin-dir"), false, "absent by default");
@@ -276,13 +283,13 @@ test("a fork's first launch resumes as a new session; --fork-session needs a ses
 });
 
 test("fastMode is always explicit, strictly boolean, and only the launch's own field sets it", () => {
-  assert.deepEqual(JSON.parse(flag(buildClaudeArgs({}), "--settings") ?? "null"), { fastMode: false });
+  assert.deepEqual(JSON.parse(flag(buildClaudeArgs({}), "--settings") ?? "null"), { env: SHELL_TIME_ENV, fastMode: false });
   // A customization that sets fastMode is dropped; the launch field wins.
   const custom = buildClaudeArgs({ fastMode: false, settings: { fastMode: true } });
-  assert.deepEqual(JSON.parse(flag(custom, "--settings") ?? "null"), { fastMode: false });
+  assert.deepEqual(JSON.parse(flag(custom, "--settings") ?? "null"), { env: SHELL_TIME_ENV, fastMode: false });
   // Anything but the literal true is off.
   const loose = buildClaudeArgs({ fastMode: "true" as unknown as boolean });
-  assert.deepEqual(JSON.parse(flag(loose, "--settings") ?? "null"), { fastMode: false });
+  assert.deepEqual(JSON.parse(flag(loose, "--settings") ?? "null"), { env: SHELL_TIME_ENV, fastMode: false });
 });
 
 test("a too-long refusal names the window and the roll over; other faults and an unknown window say nothing", () => {

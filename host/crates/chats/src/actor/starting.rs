@@ -173,7 +173,7 @@ impl Actor {
         let mut waiters = Vec::new();
         for h in handles {
             let l = h.live.lock().unwrap();
-            if !l.thread.status.is_busy() || l.server_id.as_deref() != Some(server) {
+            if !l.thread.working() || l.server_id.as_deref() != Some(server) {
                 continue;
             }
             match l.held_at_start {
@@ -216,7 +216,7 @@ impl Actor {
         waiters
     }
 
-    /// How many of our chats have a turn open right now, not counting this one.
+    /// How many of our chats are working right now, not counting this one.
     pub(super) fn working_chats(&self) -> usize {
         self.sh
             .actors
@@ -227,7 +227,7 @@ impl Actor {
             .filter(|(_, h)| {
                 // A chat held at its start is waiting, not working.
                 let l = h.live.lock().unwrap();
-                l.thread.status.is_busy() && l.held_at_start.is_none()
+                l.thread.working() && l.held_at_start.is_none()
             })
             .count()
     }
@@ -614,7 +614,7 @@ impl Actor {
             }
             (Err(why), Some(sid)) => {
                 let ids = std::iter::once(sid).chain(p.held).collect::<Vec<_>>();
-                self.refuse_local(&ids, &why);
+                self.not_made_ready(ids, &why);
             }
             (Err(_), None) => {
                 // A warm-up's failure stays quiet — but quiet is not a stuck line: what it
@@ -624,6 +624,22 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// The model could not be made ready. What the person typed goes back to their draft: they are
+    /// looking at it. Anything else (a schedule, another chat, the phone) has nobody to send it
+    /// again, so it stays, and the chat is tried again as after any other failure.
+    fn not_made_ready(&mut self, ids: Vec<String>, why: &str) {
+        let (typed, kept): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| {
+            self.submission(id)
+                .is_none_or(|s| s.origin == SubmissionOrigin::Typed)
+        });
+        if kept.is_empty() {
+            return self.refuse_local(&typed, why);
+        }
+        self.give_back(typed);
+        self.end_run(Ended::failed(why));
+        self.emit_pending();
     }
 
     /// No turn starts: say why in the transcript, put the typed text back in the draft and leave

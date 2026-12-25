@@ -200,6 +200,10 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     const edits = tg!.sent.slice(mark).filter((x) => x.method === "editMessageText").length;
     const sends = tg!.sent.slice(mark).filter((x) => x.method === "sendMessage" && (x.text ?? "").startsWith("Working")).length;
     assert.ok(sends <= 1, `the status is edited in place, not re-sent (${sends} sends, ${edits} edits)`);
+    // The steer was not read before the stop, so it opens the next turn: wait for its answer, or it
+    // would arrive in the middle of the next step. The long command never answers the stop, so that
+    // turn runs in a new process, where the fake says this.
+    await until("the answer to the steer", () => (phone().includes("Continued after restart.") ? true : undefined));
   });
 
   test("T4: Settings → Hub, a fresh chat, a forwarded message and the Telegram badge", async () => {

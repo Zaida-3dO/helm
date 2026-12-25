@@ -26,7 +26,6 @@ export interface StartOpts {
   claude?: Json;
   limits?: Json;
   env?: Record<string, string | undefined>;
-  sendBehavior?: Json;
   /** Extra top-level launch fields (hostTools, chatToolsDirectory, ...). */
   launch?: Json;
 }
@@ -50,7 +49,6 @@ export function startWithFixture(name: string, opts: StartOpts = {}): Started {
     harness: "claude",
     claude: { command: process.execPath, commandArgs: [FAKE_CLAUDE, fixturePath], ...(opts.claude ?? {}) },
     limits,
-    ...(opts.sendBehavior ? { sendBehavior: opts.sendBehavior } : {}),
     ...(opts.launch ?? {}),
   };
   const host = new FakeHost({

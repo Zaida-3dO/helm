@@ -1,6 +1,6 @@
 //! The real staged worker, started the way the host starts it, driving the fake claude.
 
-use helm_workers::launch::{claude_launch, ClaudeRuntime, Launch, LaunchSendBehavior, TestClaude};
+use helm_workers::launch::{claude_launch, ClaudeRuntime, Launch, TestClaude};
 use helm_workers::node::{resolve_node, NodeLookup};
 use helm_workers::{spawn, stage, SpawnSpec, WorkerOutput, MAX_RECORD_BYTES};
 use serde_json::json;
@@ -32,10 +32,6 @@ async fn the_staged_worker_answers_get_state_through_the_fake_claude() {
         harness: "claude",
         cwd: cwd.path().to_string_lossy().into_owned(),
         claude: claude_launch(&ClaudeRuntime::default(), Some(&test), None, None, None),
-        send_behavior: LaunchSendBehavior {
-            long_commands: "redirect".into(),
-            opt_in: false,
-        },
         limits: None,
         host_tools: None,
         chat_tools_directory: None,

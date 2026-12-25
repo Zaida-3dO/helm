@@ -71,21 +71,24 @@ impl Actor {
         // A message ends any hold on the last turn's finish: that is written and announced first,
         // exactly as it would have been, and the judge's late verdict then finds nothing.
         self.release_stop_hold(true);
-        let priority: Option<String> = self
+        // Handed over before, so Claude may have seen it: it goes again under a new id (Claude Code
+        // never runs a message id twice) and keeps its place in the conversation.
+        let (priority, again): (Option<String>, bool) = self
             .sh
             .db
             .snapshot(|t| {
                 use rusqlite::OptionalExtension;
                 t.query_row(
-                    "SELECT priority FROM submission_meta WHERE submission_id = ?1",
+                    "SELECT priority, run_id IS NOT NULL FROM submission_meta
+                     WHERE submission_id = ?1",
                     [sid],
-                    |r| r.get::<_, Option<String>>(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
             })
             .ok()
             .flatten()
-            .flatten();
+            .unwrap_or_default();
         if self.start_wait.is_some() && !self.status().is_busy() {
             // A wait always belongs to a chat that shows as starting: the tick that reopens it
             // visits busy chats only. One left behind by a turn that ended some other way would
@@ -162,15 +165,15 @@ impl Actor {
             return;
         }
         if !busy && self.provider_switch_pending && self.link.is_some() && !self.link_closing {
-            // The model changed provider while background agents kept the old worker alive. This
+            // The model changed provider while background work kept the old worker alive. This
             // message opens a turn, and the old worker would answer it on the wrong provider (for
-            // a switch to a local model, under the user's own sign-in): so the agents are stopped
+            // a switch to a local model, under the user's own sign-in): so that work is stopped
             // now, with a notice, and the message goes to a fresh worker. A switch made while the
-            // message only waited on its model's preparation stopped no agents, so says nothing.
-            if self.agents_running() {
+            // message only waited on its model's preparation stopped nothing, so says nothing.
+            if self.holds_work() {
                 self.context_row(
                     ContextKind::Notice,
-                    "Background agents were stopped to switch this chat to its new model.",
+                    "Helpers and commands running in the background were stopped to switch this chat to its new model.",
                 );
             }
             self.relaunch_worker();
@@ -260,9 +263,7 @@ impl Actor {
                 tool_call_id: None,
                 status: "saved",
                 // A message sent again keeps its place, above what its first try left behind.
-                timestamp: self
-                    .read_before
-                    .contains(sid)
+                timestamp: again
                     .then(|| self.row_time(&format!("u:{sid}")))
                     .flatten()
                     .unwrap_or_else(now),
@@ -322,7 +323,7 @@ impl Actor {
             self.emit_rows(std::slice::from_ref(&row.source_key));
         }
         let mut cmd = json!({"type": "prompt", "submissionId": sid, "text": sub.text});
-        if self.read_before.remove(sid) {
+        if again {
             cmd["again"] = json!(true);
         }
         let context: Option<String> = self
@@ -436,6 +437,72 @@ impl Actor {
             self.add_timer(lim, Timer::StartReady);
         }
         self.emit_pending();
+    }
+
+    /// The worker was closing when the message that opens a turn reached it (a Stop it did not
+    /// answer, say): nothing went wrong, so a new worker takes the message now. Once for each
+    /// message; false when the refusal is some other one.
+    pub(super) fn goes_to_a_new_worker(
+        &mut self,
+        sid: &str,
+        answer: &serde_json::Map<String, Value>,
+    ) -> bool {
+        let closing = answer
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|e| e.starts_with(crate::failure::WORKER_CLOSING));
+        if !closing
+            || self.status() != ChatStatus::Starting
+            || self.stopping.is_some()
+            || self.archived
+            || self.refused_closing.as_deref() == Some(sid)
+        {
+            return false;
+        }
+        self.refused_closing = Some(sid.to_owned());
+        self.link_closing = true;
+        self.opening = Some(sid.to_owned());
+        self.dispatch(sid);
+        true
+    }
+
+    /// Whether messages sent before `sid` still wait in this chat, which is doing nothing: they go
+    /// first. Not what is kept back on purpose (for the graphics card, say).
+    pub(super) fn others_wait(&self, sid: &str) -> bool {
+        if self.status().is_busy()
+            || self.link_closing
+            || self.prepare.is_some()
+            || self.start_wait.is_some()
+            || self.saved_sends() < 2
+        {
+            return false;
+        }
+        let rt = crate::runtime::ChatRuntime {
+            sh: self.sh.clone(),
+        };
+        self.submission(sid)
+            .is_some_and(|s| s.state == SubmissionState::Saved)
+            && !crate::submit::kept_back(&rt, &self.chat_id)
+            && !crate::submit::card_taken(&rt, &self.chat_id)
+    }
+
+    /// Everything saved and unsent goes now, in order, if nothing is under way.
+    pub(super) fn hand_over(&mut self) {
+        if self.status().is_busy() || self.prepare.is_some() || self.start_wait.is_some() {
+            return;
+        }
+        self.settle_dropped(true);
+    }
+
+    /// Send the message that opened a turn once more, to open the next one.
+    pub(super) fn open_again(&mut self, sid: &str) {
+        self.write(|t| {
+            t.execute(
+                "UPDATE submissions SET state = 'saved', mode = 'prompt' WHERE id = ?1",
+                [sid],
+            )
+        });
+        self.dispatch(sid);
     }
 
     /// Put the text of typed submissions that were never sent back in the draft, and their images
@@ -601,6 +668,11 @@ impl Actor {
             sh: self.sh.clone(),
         };
         if crate::submit::kept_back(&rt, &self.chat_id) {
+            return;
+        }
+        // The chat stopped on a failure: when to try again is decided there.
+        let owned = |t: &rusqlite::Transaction<'_>| crate::recovery::owns(t, &self.chat_id);
+        if auto && self.sh.db.snapshot(owned).unwrap_or(false) {
             return;
         }
         let before = self.saved_sends();

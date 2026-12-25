@@ -10,7 +10,7 @@ export interface PinnedPage {
   profileId: string;
   path: string;
   title: string;
-  /** The chat the page's messages go to. */
+  /** The chat the page's messages go to: after a roll over, the one that took over. */
   chatId: string | null;
   pinnedAt: number;
   /** Its place in a hand-reordered list; null while the list keeps the plain newest-first order. */
@@ -49,6 +49,8 @@ export interface PageStatus {
   changed: boolean;
   missing: boolean;
   error: string | null;
+  /** The page's pins on this PC as they are now (none for a page brought across from another). */
+  pins: PinnedPage[];
 }
 
 export function pageOps(api: Api) {

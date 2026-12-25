@@ -312,7 +312,7 @@ pub enum Decision {
 /// True when every chat-wide condition of the rule holds for this chat: kinds, people, PCs and
 /// the dates. These gate everything; a rule that fails them is hidden even where it otherwise
 /// would fire (`otherwise` does not rescue it).
-fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
+pub(crate) fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
     if !when.kinds.is_empty() && !facts.in_kinds(&when.kinds) {
         return false;
     }

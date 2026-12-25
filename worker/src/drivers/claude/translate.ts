@@ -601,8 +601,10 @@ export class StreamTranslator {
         return true;
       }
       case "api_retry": {
-        if (this.retry) this.resolveRetry("retried");
         const attempt = Number(rec.attempt ?? 1);
+        // During a long wait Claude Code repeats the record of the same try as a countdown.
+        if (this.retry?.attempt === attempt) return true;
+        if (this.retry) this.resolveRetry("retried");
         this.retry = { attempt };
         this.h.emit({
           type: "auto_retry_start",

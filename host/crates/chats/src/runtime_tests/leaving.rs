@@ -638,7 +638,8 @@ async fn a_chat_archiving_itself_waits_for_the_other_calls_of_its_step() {
 
 /// What else can happen between a chat archiving itself and its turn's end. A roll over asked for
 /// in the same turn wins, whichever came first. A message the chat reads meanwhile is answered and
-/// the chat stays, and so it does when it changes its mind. An archive that fails says so.
+/// the chat stays, and so it does when it changes its mind. An archive that fails says so. A
+/// helper that still runs is wound up first.
 #[tokio::test(start_paused = true)]
 async fn a_chat_on_its_way_out_can_still_be_kept() {
     let mut h = harness();
@@ -655,6 +656,7 @@ async fn a_chat_on_its_way_out_can_still_be_kept() {
         ),
         ("changed mind", "before", None),
         ("changed mind, as text", "never", None),
+        ("helper", "before", None),
         ("no archive", "before", Some(kept)),
     ] {
         let label = format!("{event}, archives itself {archives}");
@@ -689,6 +691,10 @@ async fn a_chat_on_its_way_out_can_still_be_kept() {
                 let args = json!({"chatId": chat, "archived": archived});
                 let r = worker_call(&h, &w, &chat, "tc_stay", "app_set_chat_archived", args).await;
                 assert_eq!(r["ok"], !text, "{label}: {r}");
+            }
+            "helper" => {
+                w.emit(json!({"type": "subagent_start", "toolCallId": "sa_1", "agentType": "coder", "name": "The parser", "description": "The parser", "assignment": "Write it.", "startedAt": 1}))
+                    .await
             }
             _ => {
                 h.db.write(|tx| {
@@ -729,6 +735,26 @@ async fn a_chat_on_its_way_out_can_still_be_kept() {
             );
             let _successor = h.worker().await;
             assert!(h.col(&notices).is_empty(), "{label}");
+            continue;
+        }
+        if event == "helper" {
+            let ask = w.expect("prompt").await;
+            let text = ask["text"].as_str().unwrap();
+            assert!(text.contains("still working for you"), "{label}: {text}");
+            ack(&w, &ask).await;
+            w.emit(json!({"type": "agent_start"})).await;
+            echo(&w, ask["submissionId"].as_str().unwrap()).await;
+            w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
+                .await;
+            h.until(&label, |h| h.status(&chat) == "idle").await;
+            assert_eq!(
+                h.col(&archived),
+                ["0"],
+                "{label}: not before the helper ends"
+            );
+            w.emit(json!({"type": "subagent_end", "toolCallId": "sa_1", "status": "completed", "report": "saved"}))
+                .await;
+            h.until(&label, |h| h.col(&archived) == ["1"]).await;
             continue;
         }
         h.until(&label, |h| h.status(&chat) == "idle").await;

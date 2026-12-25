@@ -217,6 +217,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [when, setWhen] = useState<WhenDraft>(() => emptyWhen(rule));
+  const [helpers, setHelpers] = useState(rule?.helpers === true);
 
   const load = () => {
     if (!rule) return;
@@ -228,6 +229,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
         setText(r.text);
         setRevision(r.rule.revision);
         setWhen(emptyWhen(r.rule));
+        setHelpers(r.rule.helpers === true);
         setStale(false);
         setError(null);
         setLoaded(true);
@@ -249,6 +251,7 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
           text,
           ...(revision ? { revision } : {}),
           always: when.show === 'full',
+          helpers,
           when: buildWhen(when),
         });
       } catch (e) {
@@ -436,8 +439,18 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
             </div>
           </>
         )}
+        <Checkbox
+          label="Helpers follow it too"
+          checked={helpers}
+          disabled={!loaded}
+          onChange={() => setHelpers((h) => !h)}
+          data-testid="knowledge-rule-helpers"
+        />
+        <div className="setting-desc">
+          A helper is an agent a chat starts for one job. It starts without the chat's rules, except the ones ticked here, so tick the ones about safety.
+        </div>
         <div className="setting-desc" data-testid="knowledge-rule-when-note">
-          A change to a rule reaches an open chat on its next message. A When that watches tools, commands or folders only takes hold at that chat's next start.
+          A change to a rule reaches an open chat on its next message. The tick for helpers, and a When that watches tools, commands or folders, only take hold at that chat's next start.
         </div>
       </div>
       <div className="kn-actions">

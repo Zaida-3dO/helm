@@ -1,6 +1,8 @@
 // The page bridge's wire rules, as plain functions: what a frame may send, how big, and how a
 // message from a page is worded when it reaches a chat. No DOM here, so the rules are testable.
 
+import type { ChatStack } from '../api/generated/ChatStack.ts';
+
 export const MARK = 'helm-page-v1';
 /** Requests a page may have waiting at once. */
 export const MAX_PENDING = 8;
@@ -149,6 +151,23 @@ export function checkLink(payload: unknown): Checked<string> {
   if (url.username || url.password) return { ok: false, error: 'The link is not valid.' };
   if (OWN_HOST.test(url.hostname)) return { ok: false, error: 'The link is not valid.' };
   return { ok: true, value: url.href };
+}
+
+/** Where a page's message goes, or why it cannot go and which archived chat restoring would fix it. */
+export type SendTarget = { ok: true; chatId: string } | { ok: false; error: string; restore?: string };
+
+/**
+ * The chat a page's message goes to: the newest session of the linked chat's roll-over stack that
+ * is not archived. `canRelink` says the page's menu can point it at the chat in view instead.
+ */
+export function sendTarget(stack: Pick<ChatStack, 'latestId' | 'sessions'> | null, canRelink: boolean): SendTarget {
+  if (!stack) return { ok: false, error: 'This page has no chat to write to. Open a chat and try again.' };
+  const open = stack.sessions.filter((s) => !s.archived).at(-1);
+  if (open) return { ok: true, chatId: open.id };
+  const title = stack.sessions.find((s) => s.id === stack.latestId)?.title;
+  const name = title ? `The chat this page writes to, "${title}",` : 'The chat this page writes to';
+  const how = canRelink ? 'Restore it, or choose "Send its messages to this chat" in the page\'s menu.' : 'Restore it and try again.';
+  return { ok: false, error: `${name} is archived. ${how}`, restore: stack.latestId };
 }
 
 /** A `setState` request: the state and the revision it was last saved at. */

@@ -45,6 +45,8 @@ pub struct RuleEntry {
     /// The header says `always: true`: the launch carries the whole rule into a chat's prompt,
     /// however long it is. False for a rule too large to load, whose header is never read.
     pub always: bool,
+    /// The header says `helpers: true`: every helper a chat starts gets the rule too.
+    pub helpers: bool,
     /// The trigger keys as the header declares them; all empty for a rule with no trigger.
     /// Empty here as well for a rule too large to load.
     pub when: RuleWhen,
@@ -82,8 +84,8 @@ pub fn file_name_of(path: &str) -> io::Result<String> {
     Ok(name.to_owned())
 }
 
-/// A rule file's optional header: a `---` line, lines such as `summary: ...` and `always: true`,
-/// trigger keys like `folders: …` or `commands: …`, and a closing `---` line. A file without one
+/// A rule file's optional header: a `---` line, lines such as `summary: ...`, `always: true` and
+/// `helpers: true`, trigger keys like `folders: …` or `commands: …`, and a closing `---` line. A file without one
 /// is all text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Front {
@@ -91,6 +93,8 @@ pub struct Front {
     pub summary: Option<String>,
     /// The launch carries the whole rule, however long it is.
     pub always: bool,
+    /// The rule is also meant for the helpers a chat starts, which see none of its other rules.
+    pub helpers: bool,
     /// When the rule reaches a chat and what a matching call does to it. Empty means no trigger:
     /// the rule reaches every chat, as it always has.
     pub when: RuleWhen,
@@ -476,6 +480,7 @@ pub fn split_front(text: &str) -> (Front, &str) {
         match k.trim() {
             "summary" if !v.is_empty() => f.summary = Some(v.chars().take(200).collect()),
             "always" => f.always = v.eq_ignore_ascii_case("true"),
+            "helpers" => f.helpers = v.eq_ignore_ascii_case("true"),
             key if TRIGGER_KEYS.contains(&key) => read_trigger_line(&mut f.when, key, v),
             _ => {}
         }
@@ -577,6 +582,7 @@ fn entry(path: &Path, file: &str) -> Option<(RuleEntry, Option<String>)> {
                 revision: String::new(),
                 too_large: true,
                 always: false,
+                helpers: false,
                 when: RuleWhen::default(),
                 when_summary: String::new(),
             },
@@ -600,6 +606,7 @@ fn entry(path: &Path, file: &str) -> Option<(RuleEntry, Option<String>)> {
             too_large: false,
             when_summary,
             always: front.always,
+            helpers: front.helpers,
             when: front.when,
         },
         Some(text),
@@ -671,10 +678,30 @@ fn new_file_name(root: &Path, title: &str) -> io::Result<String> {
     Err(invalid("too many rules with that title"))
 }
 
+/// The header's yes-or-no lines a write may change; `None` leaves that one as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// `always: true`, see [`Front::always`].
+    pub always: Option<bool>,
+    /// `helpers: true`, see [`Front::helpers`].
+    pub helpers: Option<bool>,
+}
+
+impl Marks {
+    /// The marks a tool call's arguments name.
+    pub fn of(args: &serde_json::Value) -> Self {
+        let mark = |key: &str| args.get(key).and_then(serde_json::Value::as_bool);
+        Self {
+            always: mark("always"),
+            helpers: mark("helpers"),
+        }
+    }
+}
+
 /// Write a rule: a new file named from the title (`path` absent), or the file at `path` (which
 /// must exist) replaced. `expected_revision`, when given, must match the file's current revision,
-/// else `AlreadyExists` says it changed since it was read. `always`, when given, sets or clears
-/// the header's `always: true` line (a rewrite without it keeps the flag as it is). `when`, when
+/// else `AlreadyExists` says it changed since it was read. `marks` sets or clears the header's
+/// yes-or-no lines (one left out keeps its line as it is). `when`, when
 /// given, rewrites every trigger key to match it — an all-empty `RuleWhen` clears the trigger
 /// keys, and unknown header lines survive either way (a rewrite without `when` leaves them alone).
 /// `max_text` caps the text.
@@ -685,7 +712,7 @@ pub fn write(
     title: &str,
     text: &str,
     expected_revision: Option<&str>,
-    always: Option<bool>,
+    marks: Marks,
     when: Option<&RuleWhen>,
     max_text: usize,
 ) -> io::Result<RuleEntry> {
@@ -719,11 +746,13 @@ pub fn write(
     if body.len() as u64 > MAX_RULE_FILE {
         return Err(invalid("the rule is too large"));
     }
-    // A rewritten rule keeps its header (its summary, whether it is always carried); `always`
-    // sets or clears the flag and `when` rewrites the trigger keys, neither disturbing the rest.
+    // A rewritten rule keeps its header (its summary, whether it is always carried); `marks` sets
+    // or clears single lines and `when` rewrites the trigger keys, neither disturbing the rest.
     let mut changes: Vec<(&str, Option<String>)> = Vec::new();
-    if let Some(a) = always {
-        changes.push(("always", a.then(|| "true".to_owned())));
+    for (key, mark) in [("always", marks.always), ("helpers", marks.helpers)] {
+        if let Some(on) = mark {
+            changes.push((key, on.then(|| "true".to_owned())));
+        }
     }
     if let Some(w) = when {
         for (k, v) in w.header_changes() {
@@ -895,7 +924,7 @@ mod tests {
             "Kill by PID",
             "Never kill by name.",
             None,
-            None,
+            Marks::default(),
             Some(&w),
             4096,
         )
@@ -921,7 +950,10 @@ mod tests {
             "Kill by PID",
             "Reworded.",
             None,
-            Some(true),
+            Marks {
+                always: Some(true),
+                ..Default::default()
+            },
             None,
             4096,
         )
@@ -935,7 +967,7 @@ mod tests {
             "Kill by PID",
             "Reworded.",
             Some(&e.revision),
-            None,
+            Marks::default(),
             Some(&RuleWhen::default()),
             4096,
         )
@@ -944,6 +976,29 @@ mod tests {
         assert!(front.always, "always is not a trigger key");
         assert!(front.when.is_empty());
 
+        // The mark for helpers is a line of its own: set, kept by a rewrite, cleared.
+        let write_marks = |helpers: Option<bool>| {
+            let marks = Marks {
+                helpers,
+                ..Default::default()
+            };
+            write(
+                &root,
+                Some(&e.path),
+                "Kill by PID",
+                "Reworded.",
+                None,
+                marks,
+                None,
+                4096,
+            )
+            .unwrap()
+        };
+        assert!(write_marks(Some(true)).helpers);
+        let kept = write_marks(None);
+        assert!(kept.helpers && kept.always);
+        assert!(!write_marks(Some(false)).helpers);
+
         // The header disappears once its last known line goes.
         let e = write(
             &root,
@@ -951,7 +1006,10 @@ mod tests {
             "Kill by PID",
             "Reworded.",
             None,
-            Some(false),
+            Marks {
+                always: Some(false),
+                ..Default::default()
+            },
             None,
             4096,
         )
@@ -973,7 +1031,7 @@ mod tests {
             "T",
             "new body",
             None,
-            None,
+            Marks::default(),
             Some(&RuleWhen::default()),
             4096,
         )

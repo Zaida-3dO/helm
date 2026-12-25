@@ -21,7 +21,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '../api/client.ts';
 import type { Api } from '../api/client.ts';
-import type { ChatRecord } from '../api/types.ts';
+import type { ChatStack } from '../api/generated/ChatStack.ts';
 import { Button, ConfirmDialog, ContextMenu, toast } from '../ui/index.ts';
 import type { ConfirmSpec, MenuItem } from '../ui/index.ts';
 import { IconMore, IconRefresh, IconX } from '../ui/icons.tsx';
@@ -31,13 +31,14 @@ import type { PageRemote } from './open.ts';
 import { PageBridge } from './bridge.ts';
 import { HandoffDialog } from './HandoffDialog.tsx';
 import type { HandoffRequest } from './HandoffDialog.tsx';
-import { allowSend, checkHandoff, checkLink, checkState, composeHandoff, overviewFallback, pageSandbox } from './protocol.ts';
+import { allowSend, checkHandoff, checkLink, checkState, composeHandoff, overviewFallback, pageSandbox, sendTarget } from './protocol.ts';
 import { pageTheme } from './theme.ts';
 import './pages.css';
 
 /** How often an open, shown page looks at its file. */
 export const WATCH_MS = 1500;
-const BUSY = 'This app cannot request that action right now.';
+const OPENING = 'This page is still opening. Try again in a moment.';
+const LINK_WAITING = 'Answer the question about the last link first, then try again.';
 
 /** A page's send: straight into the chat, stored with origin `page` and the card words, so the
  * transcript draws it as a page card and never touches the composer's draft. */
@@ -73,6 +74,11 @@ export interface PageFrameProps {
   onTitle?: (title: string) => void;
 }
 
+/** The pin whose chat the page writes to: the first one linked to a chat, else any. */
+function linkedPin(pins: PinnedPage[]): PinnedPage | null {
+  return pins.find((p) => p.chatId) ?? pins[0] ?? null;
+}
+
 function words(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -91,7 +97,7 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
   const [unreadable, setUnreadable] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [confirm, setConfirm] = useState<ConfirmSpec | null>(null);
-  const [linkedName, setLinkedName] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ text: string; restore?: string } | null>(null);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
 
@@ -108,6 +114,9 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
   pinRef.current = pin;
   chatRef.current = chatId;
   sessionRef.current = session;
+  const canLinkHere = Boolean(!remote && pin && chatId && pin.chatId !== chatId);
+  const relinkRef = useRef(canLinkHere);
+  relinkRef.current = canLinkHere;
 
   useEffect(() => {
     if (visible) setShown(true);
@@ -129,7 +138,8 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
         opened = s;
         stored.current = { state: s.state ?? null, revision: s.stateRevision };
         revisionRef.current = s.revision;
-        setPin(s.pins.find((p) => p.chatId) ?? s.pins[0] ?? null);
+        setPin(linkedPin(s.pins));
+        setRefused(null);
         setBlocked(false);
         setRuntimeError(null);
         setGone(false);
@@ -156,6 +166,8 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
         if (cancelled) return;
         setGone(s.missing);
         setUnreadable(s.error);
+        // A page's pin can change while it is open: its chat rolls over, or an agent links another.
+        if (!remote) setPin((cur) => (JSON.stringify(cur) === JSON.stringify(linkedPin(s.pins)) ? cur : linkedPin(s.pins)));
         if (s.revision !== revisionRef.current) {
           revisionRef.current = s.revision;
           setFrameRev((r) => r + 1);
@@ -170,23 +182,8 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
       cancelled = true;
       clearInterval(timer);
     };
-  }, [ops, session, visible]);
+  }, [ops, remote, session, visible]);
 
-  // Which chat the page's messages go to: the pin's, else the chat the tab was opened beside.
-  const targetChat = pin?.chatId ?? chatId;
-  useEffect(() => {
-    setLinkedName(null);
-    if (!targetChat) return;
-    let cancelled = false;
-    api<{ chat: ChatRecord }>('chat_get', { chatId: targetChat })
-      .then((r) => !cancelled && setLinkedName(r.chat.archived ? null : r.chat.title || 'this chat'))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [api, targetChat]);
-  const nameRef = useRef<string | null>(null);
-  nameRef.current = linkedName;
   // This frame's recent sendMessage times, for the throttle; the clock, not a stateful count.
   const sendTimes = useRef<number[]>([]);
 
@@ -194,7 +191,7 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
   const ask = useCallback(
     (request: HandoffRequest, perform: () => Promise<unknown>) =>
       new Promise<unknown>((resolve, reject) => {
-        if (pendingRef.current) return reject(new Error(BUSY));
+        if (pendingRef.current) return reject(new Error(LINK_WAITING));
         const done = () => {
           pendingRef.current = null;
           setPending(null);
@@ -220,7 +217,7 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
   const handle = useCallback(
     async (method: string, payload: unknown): Promise<unknown> => {
       const s = sessionRef.current;
-      if (!s) throw new Error(BUSY);
+      if (!s) throw new Error(OPENING);
       if (method === 'setState') {
         const c = checkState(payload);
         if (!c.ok) throw new Error(c.error);
@@ -231,18 +228,30 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
       if (method === 'sendMessage') {
         const c = checkHandoff(payload);
         if (!c.ok) throw new Error(c.error);
-        const target = pinRef.current?.chatId ?? chatRef.current;
-        if (!target || !nameRef.current) throw new Error(BUSY);
+        // The pin's chat, else the chat in view. The host is asked at every send where that chat
+        // carries on, so a page left open across a roll over still reaches the right one.
+        const linked = pinRef.current?.chatId ?? chatRef.current;
+        const notSent = (e: unknown): never => {
+          setRefused({ text: `This page's message was not sent. ${words(e)}` });
+          throw e;
+        };
+        const stack = linked ? await api<ChatStack>('chat_stack', { chatId: linked }).catch(notSent) : null;
+        const target = sendTarget(stack, Boolean(relinkRef.current));
+        if (!target.ok) {
+          setRefused({ text: target.error, restore: target.restore });
+          throw new Error(target.error);
+        }
         // A page starts a turn with every send, so a runaway script must not: this frame's send
         // times are kept and a send that comes too fast or too often is refused.
         const gate = allowSend(sendTimes.current, Date.now());
         sendTimes.current = gate.kept;
-        if (!gate.ok) throw new Error('This page is sending too fast.');
+        if (!gate.ok) throw new Error('This page is sending too fast. Wait a little and try again.');
         // Straight into the chat: the card names the page and the agent is told the page wrote
         // it, so there is nothing to confirm first. The overview summarises the page's own
         // words, not the line naming the page.
         const text = composeHandoff(c.value, s.title);
-        await sendPageMessage(api, target, text, c.value.title ?? s.title, c.value.overview ?? overviewFallback(c.value.text));
+        await sendPageMessage(api, target.chatId, text, c.value.title ?? s.title, c.value.overview ?? overviewFallback(c.value.text)).catch(notSent);
+        setRefused(null);
         return { action: 'sent' };
       }
       if (method === 'openLink') {
@@ -349,9 +358,17 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
     if (!pin || !chatId) return;
     ops
       .linkChat(pin.id, chatId)
-      .then(() => setPin({ ...pin, chatId }))
+      .then(() => {
+        setPin({ ...pin, chatId });
+        setRefused(null);
+      })
       .catch((e: unknown) => toast.show({ kind: 'error', text: words(e) }));
   };
+
+  const restoreChat = (id: string) =>
+    api('chat_restore', { chatId: id })
+      .then(() => setRefused(null))
+      .catch((e: unknown) => toast.show({ kind: 'error', text: words(e) }));
 
   const resetStorage = () =>
     setConfirm({
@@ -391,7 +408,6 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
     );
   }
 
-  const canLinkHere = Boolean(!remote && pin && chatId && pin.chatId !== chatId);
   const menuItems: MenuItem[] = [
     // Pinning belongs to the PC that holds the page.
     ...(remote ? [] : [{ id: 'pin', label: pin ? 'Remove from Pages' : 'Add to Pages', onSelect: togglePin }]),
@@ -438,6 +454,19 @@ export function PageFrame({ api, path, remote, chatId, visible, onTitle }: PageF
       )}
       {gone && <div className="pg-notice">The page file is gone. This is the last copy that was read.</div>}
       {unreadable && !gone && <div className="pg-notice">The page file changed but cannot be read yet: {unreadable}</div>}
+      {refused && (
+        <div className="pg-error" role="alert" data-testid="page-send-refused">
+          <span>{refused.text}</span>
+          {refused.restore && (
+            <Button variant="secondary" onClick={() => void restoreChat(refused.restore!)}>
+              Restore chat
+            </Button>
+          )}
+          <Button variant="icon" label="Dismiss" onClick={() => setRefused(null)}>
+            <IconX size={12} />
+          </Button>
+        </div>
+      )}
       {runtimeError && (
         <div className="pg-error" role="alert" data-testid="page-runtime-error">
           <span>{runtimeError}</span>
