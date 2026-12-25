@@ -35,8 +35,8 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await send(page(), "first question for the fork");
       await waitStatus(page(), "idle");
       await page().waitForSelector(tid("transcript-row", '[data-role="assistant"]'), { timeout: 20_000 });
-      // The automatic title may replace the fallback a moment after the turn ends: the fork is
-      // named after whatever the source is called when the fork is made.
+      // The automatic title may replace the fallback a moment after the turn ends, on either side of
+      // the click: the fork is named after whatever the source is called when it is made.
       const before = ((await api(page(), "chat_list", {})) as Chat[]).find((c) => c.id === source)?.title;
       assert.ok(before, "the source has a title");
       await page().locator(tid("transcript-row", '[data-role="assistant"]')).last().locator('[data-action="fork-from-here"]').click();
@@ -50,8 +50,9 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       );
       await waitRowText(page(), "first question for the fork");
       await waitRowText(page(), "Forked from");
-      const forks = (await api(page(), "chat_list", {})) as Chat[];
-      assert.ok(forks.some((c) => c.title === `Fork · ${before}`), `titled Fork · ${before}`);
+      const chats = (await api(page(), "chat_list", {})) as Chat[];
+      const names = [before, chats.find((c) => c.id === source)?.title].map((t) => `Fork · ${t}`);
+      assert.ok(chats.some((c) => names.includes(c.title)), `titled ${names.join(" or ")}`);
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");

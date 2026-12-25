@@ -594,8 +594,10 @@
   padding: 0;
 }
 
+/* Short of room, the start of the path goes first: the file and its nearest folders stay whole. */
 .fv-crumbs {
   display: flex;
+  justify-content: flex-end;
   align-items: center;
   min-width: 0;
   overflow: hidden;
@@ -605,8 +607,8 @@
 
 .fv-crumb-wrap {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  min-width: 0;
 }
 
 .fv-crumb {

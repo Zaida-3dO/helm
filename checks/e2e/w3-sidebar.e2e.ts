@@ -166,7 +166,7 @@ describe("sidebar: Agent Standup sync, groups and nesting", { timeout: 10 * 60_0
       await page().waitForFunction(() => [...document.querySelectorAll('[data-testid="tasks-drawer-section"] h4')].some((h) => h.textContent?.includes("20 of 25")), null, { timeout: 15_000 });
 
       // Ctrl+K: the Board group finds the task and choosing it opens its drawer.
-      await page().click(tid("tasks-drawer-close"));
+      await page().click(tid("place-back"));
       await page().keyboard.press("Control+K");
       await page().waitForSelector(tid("search-dialog"), { timeout: 10_000 });
       await page().fill(tid("search-input"), "merge queue");

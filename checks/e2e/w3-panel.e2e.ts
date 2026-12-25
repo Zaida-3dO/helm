@@ -212,8 +212,10 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       await page().waitForSelector(tid("chat-view"), { state: "hidden", timeout: 5_000 });
       assert.equal(await shown(tid("topbar")), true, "narrow is not full screen");
       await page().click(tid("place-close"));
+      await place.waitFor({ state: "detached", timeout: 5_000 });
+      assert.equal(await shown(`${tid("side-panel")} [role="tablist"]`), true, "the files that were open are back");
+      await page().click('[aria-label="Close side panel"]');
       await page().waitForSelector(tid("chat-view"), { state: "visible", timeout: 5_000 });
-      assert.equal(await place.count(), 0);
     } finally {
       await shot(page(), OUT, "w3-panel-place");
       await page().setViewportSize({ width: 1366, height: 800 });

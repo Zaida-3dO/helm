@@ -260,7 +260,7 @@ describe("visual check and the host probes", { timeout: 15 * 60_000 }, () => {
     });
   });
 
-  test("V8 and C4: a background completion raises the badge and no in-window notice; reading the chat clears it; keep-awake follows", async () => {
+  test("V8 and C4: a background completion raises no badge and no in-window notice; a chat marked unread counts until it is read; keep-awake follows", async () => {
     await step("V8", async () => {
       // Only what this chat raises counts: earlier steps left badge probes of their own.
       const before = probes("badge").length;
@@ -269,15 +269,18 @@ describe("visual check and the host probes", { timeout: 15 * 60_000 }, () => {
       // Move away before it finishes, so the completion lands in a background chat.
       await newChat(page(), scratchDir("helm-w3v-chat-"));
       const end0 = Date.now() + 30_000;
-      const done = () => probes("toast").some((p) => p.chatId === bg) && probes("badge").slice(before).some((p) => Number(p.count) >= 1);
-      while (Date.now() < end0 && !done()) await new Promise((r) => setTimeout(r, 200));
-      const badges = probes("badge").slice(before).map((p) => Number(p.count));
-      assert.ok(badges.some((c) => c >= 1), `badge reached 1 (${badges})`);
+      while (Date.now() < end0 && !probes("toast").some((p) => p.chatId === bg)) await new Promise((r) => setTimeout(r, 200));
+      const badges = () => probes("badge").slice(before).map((p) => Number(p.count));
+      assert.ok(badges().every((c) => c === 0), `finishing alone asks for nobody (${badges()})`);
       // The in-window completion stack is gone: the flags are the one place a chat asks for you.
       assert.equal(await page().locator(tid("toast", "[data-chat-id]")).count(), 0, "no in-window completion notice");
       // Windows notifications are opt-in, so the probe says the toast was not shown.
       const toast = probes("toast").find((p) => p.chatId === bg);
       assert.ok(toast && toast.shown === false && toast.mode === "off", `toasts are off by default (${JSON.stringify(toast)})`);
+      await api(page(), "unread_mark", { chatId: bg });
+      const end1 = Date.now() + 10_000;
+      while (Date.now() < end1 && badges().at(-1) !== 1) await new Promise((r) => setTimeout(r, 200));
+      assert.equal(badges().at(-1), 1, "a chat marked unread is counted");
       await openChat(page(), bg);
       const end = Date.now() + 10_000;
       while (Date.now() < end && Number(probes("badge").at(-1)?.count) !== 0) await new Promise((r) => setTimeout(r, 200));
