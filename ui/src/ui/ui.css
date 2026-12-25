@@ -940,13 +940,22 @@ button.ui-toast-text:hover:not(:disabled) {
 .ui-toast-x {
   flex: none;
 }
-/* The notices' place: top right of the chat, below the top bar and never over the side panel. App
-   measures where the chat area starts into --toast-top. */
+/* The notices' place: top right of the chat, below the top bar and an open ask card, and never over
+   the side panel. App measures where the chat area starts into --toast-top; the card and the panel
+   beside the chat are anchors. */
+.ask {
+  anchor-name: --ask-card;
+}
+.side-panel {
+  anchor-name: --side-panel;
+}
 .ui-toast-slot {
   position: absolute;
   z-index: var(--z-toast);
   top: calc(var(--toast-top, var(--topbar-height)) + 10px);
+  top: calc(max(var(--toast-top, var(--topbar-height)), anchor(--ask-card bottom, 0px)) + 10px);
   right: 16px;
+  right: calc(anchor(--side-panel left, 0px) + 16px);
   width: calc(380 * var(--ui-unit));
   max-width: calc(100% - 32px);
   display: flex;
@@ -982,9 +991,20 @@ body:has(.shell-main > .ui-toast-slot):has(> .ui-backdrop:not(.clear)) > .ui-bac
   padding-bottom: 100px;
 }
 
-/* Beside or over the chat, the side panel keeps its header clear of the notices. */
-.shell-main:has(> .shell-body > .side-panel) > .ui-toast-slot {
+/* A tall ask card leaves them room, so they stand under its buttons and not on them. */
+.shell-main:has(> .ui-toast-slot) .ask-over {
+  max-height: max(calc(240 * var(--ui-unit)), calc(100% - 312 * var(--ui-unit)));
+}
+/* With no chat beside the panel they stand on it, under its header. */
+.shell-main:has(> .shell-body > .side-panel.maximized) > .ui-toast-slot {
+  right: 16px;
   margin-top: calc(52 * var(--ui-unit));
+}
+@media (max-width: 999px) {
+  .shell-main:has(> .shell-body > .side-panel) > .ui-toast-slot {
+    right: 16px;
+    margin-top: calc(52 * var(--ui-unit));
+  }
 }
 
 /* Settings rows. */

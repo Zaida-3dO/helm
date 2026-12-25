@@ -81,7 +81,7 @@ export function MessageRefs({ refs }: { refs: MessageRef[] | undefined }) {
         }
         if (chatRefOpens(chats, r.target)) {
           return (
-            <button key={`${r.target}-${i}`} type="button" className="msg-ref msg-ref-chat" data-kind="chat" title={`Open ${r.name}`} onClick={() => shell.select(r.target)}>
+            <button key={`${r.target}-${i}`} type="button" className="msg-ref msg-ref-chat" data-kind="chat" title={`Open ${r.name}`} onClick={() => shell.chooseChat(r.target)}>
               {body}
             </button>
           );
@@ -90,7 +90,7 @@ export function MessageRefs({ refs }: { refs: MessageRef[] | undefined }) {
         const live = successors.has(r.target) ? successors.get(r.target) : undefined;
         if (live) {
           return (
-            <button key={`${r.target}-${i}`} type="button" className="msg-ref msg-ref-chat" data-kind="chat" data-follow={live} title={`Open ${r.name}, which carries on in the chat's current session`} onClick={() => shell.select(live)}>
+            <button key={`${r.target}-${i}`} type="button" className="msg-ref msg-ref-chat" data-kind="chat" data-follow={live} title={`Open ${r.name}, which carries on in the chat's current session`} onClick={() => shell.chooseChat(live)}>
               {body}
               <span className="msg-ref-note">rolled over</span>
             </button>

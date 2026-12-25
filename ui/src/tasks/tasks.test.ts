@@ -5,6 +5,7 @@ import type { BoardEntry, FleetAssignment } from '../api/board.ts';
 import { boardSource } from '../search/boardSource.ts';
 import { itemContextBlock, MAX_CONTEXT_BYTES, mentionsItem, withItemContext } from './context.ts';
 import { columnCount, groupFleet, holdersFor, itemIdPrefix, mergeEntries, normaliseBoardQuery, safeHttpUrl } from './model.ts';
+import { openTasks, tasksShownFor, tasksStoreFor } from './open.ts';
 import { BoardReader } from './reader.ts';
 import { TasksStore, visibleProjects } from './store.ts';
 
@@ -389,4 +390,16 @@ test('the Board group searches attach-only, puts an id lookup first, caches, and
   const failedAt = s.reads.length;
   await assert.rejects(broken.run('merge two', signal), /error \(500\)/);
   assert.equal(s.reads.length, failedAt);
+});
+
+test('opening Tasks for a chat on another PC tells the view whose board it shows, and back again', () => {
+  const { api } = scripted(() => section([], 0));
+  const seen: (string | undefined)[] = [];
+  const off = tasksShownFor.subscribe(() => seen.push(tasksShownFor.get()));
+  openTasks(api, undefined, 'far');
+  openTasks(api);
+  off();
+  openTasks(api, undefined, 'far');
+  assert.deepEqual(seen, ['far', undefined]);
+  assert.notEqual(tasksStoreFor(api, 'far'), tasksStoreFor(api), 'each board has its own store');
 });

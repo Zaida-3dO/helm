@@ -253,6 +253,17 @@ test('a place shows over the documents, one at a time, and a document opened fro
   m.openPlace('queue');
   m.toggle('c1');
   assert.deepEqual([m.place, m.visible('c1')], [null, true]);
+  // Full screen is the document's own: a place does not start in it, and one that is in it keeps it
+  // for the next place and on the way back from a document.
+  m.setMaximized(true);
+  m.openPlace('tasks');
+  assert.equal(m.maximized, false);
+  m.setMaximized(true);
+  m.openPlace('pages');
+  assert.equal(m.maximized, true);
+  m.open('file', 'e', {}, { intent: 'user' }, 'c1');
+  m.back();
+  assert.deepEqual([m.place, m.maximized], ['pages', true]);
 });
 
 test('closing a tab falls back to a more recently used slot', () => {

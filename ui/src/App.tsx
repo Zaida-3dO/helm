@@ -72,16 +72,17 @@ import { Delight } from './delight/index.tsx'; // celebrations, the first-run in
 /**
  * Open a chat window by id. A session that rolled over points at where the chat moved: the
  * stack's newest session opens instead — one window spans the whole stack — and a message to
- * land on is taken along, since a jump resolves to any session of the stack.
+ * land on is taken along, since a jump resolves to any session of the stack. `show` is the shell's
+ * `chooseChat` when a person opens it, and `select` when Helm moves there by itself.
  */
-async function openChatWindow(ops: ChatOps, shell: ShellController, chatId: string, messageId?: string): Promise<void> {
+async function openChatWindow(ops: ChatOps, show: ShellController['chooseChat'], chatId: string, messageId?: string): Promise<void> {
   let target = chatId;
   try {
     if ((await ops.get(chatId)).chat.stackId !== null) target = openTarget(chatId, (await ops.stack(chatId)).latestId);
   } catch {
     // The id we were given still opens; ChatView reports what it cannot load.
   }
-  shell.select(target, messageId ? { messageId } : {});
+  show(target, messageId ? { messageId } : {});
 }
 
 export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers: Flushers }) {
@@ -126,13 +127,13 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           saveDraft: (id, text, revision) => ops.saveDraft(id, text, revision),
         });
         if (d.kind === 'select') {
-          void carried.then(() => openChatWindow(ops, shell, d.chatId, d.messageId));
+          void carried.then(() => openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId));
           return;
         }
         toast.show({
           kind: 'info',
           text: d.title ? `New chat started: ${d.title}` : 'A new chat is ready',
-          action: { label: 'Open', run: () => void openChatWindow(ops, shell, d.chatId) },
+          action: { label: 'Open', run: () => void openChatWindow(ops, shell.chooseChat, d.chatId) },
         });
       }),
     [bus, ops, shell, flushers],
@@ -158,7 +159,7 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           return 'That chat no longer exists.';
         }
         // A rolled-over session's link opens the window the chat lives in now, at the message it names.
-        await openChatWindow(ops, shell, req.chatId, req.messageId !== undefined ? String(req.messageId) : undefined);
+        await openChatWindow(ops, shell.chooseChat, req.chatId, req.messageId !== undefined ? String(req.messageId) : undefined);
         return true;
       }),
     [ops, shell],
@@ -345,7 +346,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />
         <RuntimeNotices bus={shell.bus} /> {/* Claude Code was updated, or a saved model is gone */}
-        <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.select} /> {/* a chat changed settings */}
+        <SettingsNotices api={shell.api} bus={shell.bus} onOpenChat={shell.chooseChat} /> {/* a chat changed settings */}
       </main>
       <ShellShortcuts />
       <SettingsDialog />

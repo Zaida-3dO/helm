@@ -27,7 +27,7 @@ export function useItemRefs(chatIds: readonly string[]): ReadonlyMap<string, Ite
 export function useOpenItem() {
   const shell = useShell();
   return (itemId: string) =>
-    void openItem(shell.api, (id) => shell.select(id), itemId).then((err) => {
+    void openItem(shell.api, (id) => shell.chooseChat(id), itemId).then((err) => {
       if (err) toast.show({ kind: 'error', text: err });
     });
 }
@@ -112,7 +112,7 @@ export function ItemPickerHost() {
   const close = () => itemPicker.show(null);
   const pick = (chatId: string) => {
     close();
-    shell.select(chatId);
+    shell.chooseChat(chatId);
   };
   const ops = itemLinkOps(shell.api);
   return (

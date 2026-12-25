@@ -65,8 +65,9 @@ test('a chat picked by hand brings back a panel that fills the window; other sel
   shell.chooseChat('c4');
   assert.equal(panelStore.model.maximized, false, 'the chat already selected counts too');
   panelStore.model.setMaximized(true);
-  shell.chooseChat('c5');
+  shell.chooseChat('c5', { messageId: 'm1' });
   assert.equal(shell.selection.chatId, 'c5');
+  assert.deepEqual(shell.takeFocus('c5'), { chatId: 'c5', messageId: 'm1' });
   assert.equal(panelStore.model.maximized, false);
 });
 

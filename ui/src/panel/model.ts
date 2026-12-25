@@ -218,7 +218,9 @@ export class PanelModel {
     this.place = null;
   }
 
+  /** Only a place that is already in full screen hands it on: a document's full screen is its own. */
   openPlace(place: PlaceId): void {
+    if (!this.place) this.maximized = false;
     this.place = place;
     this.from = null;
   }
@@ -226,7 +228,9 @@ export class PanelModel {
   /** From a document to the place it was opened from. The document stays open behind the panel's key. */
   back(): void {
     if (!this.from) return;
+    const full = this.maximized;
     this.openPlace(this.from);
+    this.maximized = full;
     this.hidden = true;
   }
 

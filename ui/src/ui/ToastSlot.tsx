@@ -1,6 +1,6 @@
 // The notices on screen: top right of the main area, below the top bar.
 
-import { useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { SettingsText } from '../settings/SettingsText.tsx';
 import { Button } from './controls.tsx';
 import { IconArchive, IconCheck, IconSliders } from './icons.tsx';
@@ -15,13 +15,19 @@ function glyph(t: LiveToast): ReactNode {
 
 export function ToastSlotView() {
   const { shown, more } = useSyncExternalStore(toast.subscribe, toast.view);
+  const slot = useRef<HTMLDivElement>(null);
+  // A notice that goes takes the keyboard's focus with it without a word, so whether the notices are
+  // still held is looked at again each time they change.
+  useEffect(() => {
+    if (!slot.current?.matches(':hover, :focus-within')) toast.hold(false);
+  }, [shown]);
   if (shown.length === 0) return null;
   const close = (t: LiveToast, then?: () => void) => () => {
     toast.dismiss(t.id);
     then?.();
   };
   return (
-    <div className="ui-toast-slot" data-testid="toast-slot" aria-live="polite" onPointerEnter={() => toast.hold(true)} onPointerLeave={() => toast.hold(false)} onFocus={() => toast.hold(true)} onBlur={() => toast.hold(false)}>
+    <div ref={slot} className="ui-toast-slot" data-testid="toast-slot" aria-live="polite" onPointerEnter={() => toast.hold(true)} onPointerLeave={() => toast.hold(false)} onFocus={() => toast.hold(true)} onBlur={() => toast.hold(false)}>
       {shown.map((t) => (
         <Toast
           key={t.id}

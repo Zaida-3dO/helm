@@ -75,7 +75,7 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
     setRenaming(title);
   };
   const fork = () => {
-    if (chat) shell.ops.fork(chat.id).then((c) => shell.select(c.id)).catch(err);
+    if (chat) shell.ops.fork(chat.id).then((c) => shell.chooseChat(c.id)).catch(err);
   };
   // The chat shortcuts the bar advertises. Hints read the live chord. Forking or
   // renaming behind an open dialog would surprise, so the shortcuts wait for it to close.

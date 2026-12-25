@@ -51,7 +51,8 @@ function OpenPlace({ id, icon, count, actions, inside, tools, bare, testId, chil
     };
   }, []);
 
-  // Escape, while the keyboard is in the place: one level up, then out of full screen, then closed.
+  // Escape, while the keyboard is in the place or it fills the window: one level up, then out of full
+  // screen, then closed.
   useLayer(
     'panel',
     true,
@@ -60,7 +61,7 @@ function OpenPlace({ id, icon, count, actions, inside, tools, bare, testId, chil
       else if (full) setFull(false);
       else close();
     },
-    () => Boolean(box.current?.contains(document.activeElement)),
+    () => full || Boolean(box.current?.contains(document.activeElement)),
   );
 
   const name = PLACES[id];

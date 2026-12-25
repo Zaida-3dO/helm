@@ -589,7 +589,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
         sendingRef.current = true;
         setSending(true);
         try {
-          if (cmd === 'fork') shell.select((await ops.fork(chat.id)).id);
+          if (cmd === 'fork') shell.chooseChat((await ops.fork(chat.id)).id);
           else if (cmd === 'pin') await shell.api('chat_organize', { chatId: chat.id, pinned: !chat.pinned });
           else if (chat.archived) await ops.restore(chat.id);
           else await side.archive({ chatId: chat.id, title: chat.title });

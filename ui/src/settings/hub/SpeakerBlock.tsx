@@ -186,7 +186,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
             variant="secondary"
             disabled={busy}
             onClick={() => {
-              shell.select(t.chatId);
+              shell.chooseChat(t.chatId);
               shell.closeDialog(SETTINGS_DIALOG);
             }}
           >
@@ -325,7 +325,7 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
               variant="secondary"
               disabled={busy}
               onClick={() => {
-                shell.select(k.chatId);
+                shell.chooseChat(k.chatId);
                 shell.closeDialog(SETTINGS_DIALOG);
               }}
             >

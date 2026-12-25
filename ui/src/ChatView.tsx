@@ -178,7 +178,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   useEffect(
     () =>
       registerMessageAction({
-        ...forkAction(ops, (id) => shell.select(id), (m) => setNotice(`Could not fork: ${m}`)),
+        ...forkAction(ops, (id) => shell.chooseChat(id), (m) => setNotice(`Could not fork: ${m}`)),
         icon: IconFork,
         order: 10,
       }),

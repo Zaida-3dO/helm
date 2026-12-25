@@ -40,7 +40,7 @@ function iconFor(b: Pick<ActionButton, 'seedId'>): ComponentType<IconProps> {
 export function ActionRow({ chatId }: ActionRowProps) {
   const shell = useShell();
   const api = shell.api;
-  const onSelectChat = useCallback((id: string) => shell.select(id), [shell]);
+  const onSelectChat = useCallback((id: string) => shell.chooseChat(id), [shell]);
   const [set, setSet] = useState<ActionSet | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sending, setSending] = useState<string | null>(null);

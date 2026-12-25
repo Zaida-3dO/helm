@@ -31,8 +31,15 @@ export function tasksStoreFor(api: Api, remoteChatId?: string | null): TasksStor
 
 /** The mirrored chat whose board Tasks shows; none for this PC's own. */
 let shownFor: string | undefined;
+const watchers = new Set<() => void>();
 
-export const tasksShownFor = (): string | undefined => shownFor;
+export const tasksShownFor = {
+  get: (): string | undefined => shownFor,
+  subscribe: (l: () => void): (() => void) => {
+    watchers.add(l);
+    return () => void watchers.delete(l);
+  },
+};
 
 /**
  * Open Tasks, on one item or on the whole board. With a mirrored chat's id it reads that chat's
@@ -43,5 +50,6 @@ export function openTasks(api: Api, itemId?: string, remoteChatId?: string | nul
   const store = tasksStoreFor(api, shownFor);
   if (itemId) store.openDrawer(itemId);
   else store.closeDrawer();
+  for (const l of [...watchers]) l();
   panelStore.openPlace('tasks');
 }

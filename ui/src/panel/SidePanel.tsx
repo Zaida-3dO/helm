@@ -85,8 +85,9 @@ export function SidePanel({ api, chatId }: SidePanelProps) {
   // Ctrl+Shift+I toggles the panel, through the shared key registry.
   useBinding({ id: 'panel.toggle', title: 'Toggle side panel', defaultKeys: 'Ctrl+Shift+I', run: togglePanel });
 
-  // Escape leaves full screen (a "panel" layer: menus, popovers and dialogs go first).
-  useLayer('panel', maximized, () => panelStore.update((mm) => mm.setMaximized(false)));
+  // Escape leaves full screen (a "panel" layer: menus, popovers and dialogs go first). An open place
+  // has its own.
+  useLayer('panel', maximized && !m.place, () => panelStore.update((mm) => mm.setMaximized(false)));
   // Escape pressed inside the panel never reaches the composer's Stop: swallowed while focus is in it.
   const asideRef = useRef<HTMLElement>(null);
   useLayer('panel', visible, () => true, () => Boolean(asideRef.current?.contains(document.activeElement)));

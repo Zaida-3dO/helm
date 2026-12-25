@@ -3,7 +3,8 @@
 // open dialog; it is plain TypeScript so its rules are tested under node:test.
 //
 // `selection` is persisted in the `selection` preference and restored at launch.
-// Opening a chat from the tray, a toast, the hotkey or a search hit all go through `select`.
+// A chat the person opens (a row, the tray, a notice, a search hit) goes through `chooseChat`; one
+// Helm moves to by itself, through `select`.
 
 import { createContext, createElement, useContext, useSyncExternalStore, type ReactNode } from 'react';
 import type { Api } from '../api/client.ts';
@@ -120,13 +121,13 @@ export class ShellController {
   };
 
   /**
-   * The user picked a chat by hand (a sidebar row, a task's chat): show it, and make room if the
-   * side panel covers it. This runs for the chat already selected too, which
+   * The user picked a chat by hand (a sidebar row, a search hit, a notice's Open): show it, and make
+   * room if the side panel covers it. This runs for the chat already selected too, which
    * `select` treats as no change. Selections the app makes itself go through `select` and leave the
    * panel as it is.
    */
-  chooseChat = (chatId: string): void => {
-    this.select(chatId);
+  chooseChat = (chatId: string, opts: SelectOptions = {}): void => {
+    this.select(chatId, opts);
     panelStore.revealChat();
   };
 

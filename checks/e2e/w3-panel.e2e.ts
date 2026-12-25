@@ -216,6 +216,19 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       assert.equal(await shown(`${tid("side-panel")} [role="tablist"]`), true, "the files that were open are back");
       await page().click('[aria-label="Close side panel"]');
       await page().waitForSelector(tid("chat-view"), { state: "visible", timeout: 5_000 });
+
+      // A chat the person picks in Search takes the room back, the one that is open already too.
+      await api(page(), "chat_rename", { chatId, title: "Lantern repairs" });
+      await page().setViewportSize({ width: 1366, height: 800 });
+      await page().click(tid("nav-attention"));
+      await place.waitFor({ timeout: 5_000 });
+      await page().setViewportSize({ width: 900, height: 700 });
+      await page().waitForSelector(tid("chat-view"), { state: "hidden", timeout: 5_000 });
+      await page().keyboard.press("Control+K");
+      await page().fill(tid("search-input"), "lantern");
+      await page().waitForSelector(tid("search-hit", '[data-group="chats"]'), { timeout: 15_000 });
+      await page().keyboard.press("Enter");
+      await page().waitForSelector(tid("chat-view"), { state: "visible", timeout: 5_000 });
     } finally {
       await shot(page(), OUT, "w3-panel-place");
       await page().setViewportSize({ width: 1366, height: 800 });

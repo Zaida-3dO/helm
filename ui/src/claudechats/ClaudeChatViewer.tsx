@@ -48,7 +48,7 @@ export function ClaudeChatViewer() {
       .then((f) => {
         setBusy(false);
         closeForGood();
-        shell.select(f.chatId);
+        shell.chooseChat(f.chatId);
       })
       .catch((e) => {
         setBusy(false);

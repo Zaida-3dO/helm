@@ -8,13 +8,14 @@ import { TasksView } from './TasksView.tsx';
 import './tasks.css';
 
 export function TasksPlace() {
-  return usePlaceOpen('tasks') ? <OpenTasks /> : null;
+  const shownFor = useSyncExternalStore(tasksShownFor.subscribe, tasksShownFor.get);
+  // Another PC's board is another view: nothing of the last one stays on screen.
+  return usePlaceOpen('tasks') ? <OpenTasks key={shownFor ?? ''} remoteChatId={shownFor} /> : null;
 }
 
 const never = () => () => undefined;
 
-function OpenTasks() {
-  const remoteChatId = tasksShownFor();
+function OpenTasks({ remoteChatId }: { remoteChatId: string | undefined }) {
   const store = tasksStoreFor(useShell().api, remoteChatId);
   const s = useSyncExternalStore(store.subscribe, store.snapshot);
   const drawer = store.drawer;

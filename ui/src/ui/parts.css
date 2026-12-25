@@ -194,25 +194,42 @@ button.ui-item-open:focus-visible::after {
   color: var(--muted);
   font-size: var(--type-sm);
 }
+/* What gives way and the actions share one cell, so nothing moves when they change places. */
+.ui-item-end:has(> .gives-way) {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+}
+.ui-item-end > .gives-way,
+.ui-item-end > .gives-way + .ui-item-actions {
+  grid-area: 1 / 1;
+}
+/* Out of sight, the actions can still be reached with Tab. */
 .ui-item-actions {
   position: relative;
   z-index: 1;
-  display: none;
+  display: flex;
   gap: var(--space-1);
+  opacity: 0;
 }
 .ui-item:hover .ui-item-actions,
 .ui-item:focus-within .ui-item-actions,
 .ui-item-actions:has([aria-expanded='true']) {
-  display: flex;
+  opacity: 1;
 }
-.ui-item:hover .ui-item-meta.gives-way,
-.ui-item:focus-within .ui-item-meta.gives-way,
-.ui-item-meta:has(+ .ui-item-actions [aria-expanded='true']) {
-  display: none;
+.ui-item:hover .gives-way,
+.ui-item:focus-within .gives-way,
+.gives-way:has(+ .ui-item-actions [aria-expanded='true']) {
+  opacity: 0;
 }
+/* Without a pointer to hover with, both show, side by side. */
 @media (hover: none) {
-  .ui-item-actions {
+  .ui-item-end:has(> .gives-way) {
     display: flex;
+  }
+  .ui-item .ui-item-end > .gives-way,
+  .ui-item .ui-item-actions {
+    opacity: 1;
   }
 }
 /* Anything of the item's own under its text can be pressed too. */
