@@ -337,7 +337,6 @@ button.danger {
   color: var(--accent);
 }
 
-.row-turn-time,
 .row-skill-chip {
   font-size: 10px;
   padding: 0 6px;
@@ -518,6 +517,18 @@ button.danger {
 
 .error-row {
   color: var(--error);
+}
+.error-raw {
+  max-height: 12em;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--surface-alt);
+  color: var(--secondary);
+  font-size: var(--type-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .retry-failed {

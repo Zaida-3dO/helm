@@ -160,7 +160,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         const item = byKey.get(k);
         if (!item) return null;
         if (item.kind === 'row') return (
-            <Row row={item.row} ctx={ctx} final={item.final} afterTool={item.afterTool} indent={item.indent} afterFold={item.afterFold} beforeTool={item.beforeTool} noticeLive={item.noticeLive} recap={item.recap} turnMs={item.turnMs} skills={skills.get(item.row.id)} />
+            <Row row={item.row} ctx={ctx} final={item.final} afterTool={item.afterTool} indent={item.indent} afterFold={item.afterFold} beforeTool={item.beforeTool} noticeLive={item.noticeLive} recap={item.recap} skills={skills.get(item.row.id)} />
           );
         if (item.kind === 'divider') return <SessionDivider title={item.title} rolledOverAt={item.rolledOverAt} />;
         if (item.kind === 'agents') return <AgentGroup rows={item.rows} flags={item.flags} ctx={ctx} />;
@@ -169,7 +169,8 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         return (
           <FoldRow
             tools={item.tools}
-            elapsedMs={item.elapsedMs}
+            elapsedMs={ctx.elements?.turnTime === 'hidden' ? 0 : item.elapsedMs}
+            rules={item.rules}
             failed={item.failed}
             open={item.open}
             live={item.live}

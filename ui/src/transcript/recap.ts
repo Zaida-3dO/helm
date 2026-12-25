@@ -1,11 +1,12 @@
 // The recap under a settled turn's final reply, worked out from the rows alone (no model call): how
-// long the turn took, how many checklist steps got done, how many files it edited and which
-// pictures it showed. A turn gets one when it kept a checklist or took three or more tool steps.
+// much of its checklist got done, how many files it edited and which pictures it showed. A turn gets
+// one when it kept a checklist, or edited or showed something in three or more tool steps. How long
+// it took and in how many steps is the work group's line to say.
 
 import type { MessageRow } from '../api/types.ts';
 import type { SlotContext } from './slots.ts';
 import { galleryRef } from './cards.ts';
-import { stepsDone, turnChecklist } from './checklist.ts';
+import { turnChecklist } from './checklist.ts';
 import type { Todo } from './todos.ts';
 import { toolKind, toolStatus, toolTarget } from './toolKinds.ts';
 
@@ -13,19 +14,16 @@ import { toolKind, toolStatus, toolTarget } from './toolKinds.ts';
 export const RECAP_MIN_STEPS = 3;
 
 export interface Recap {
-  elapsedMs: number;
   /** The checklist as the turn left it, with its unfinished steps. */
   checklist: Todo[] | null;
-  /** Tool calls the turn made. */
-  toolSteps: number;
   /** Different files the turn edited. */
   files: number;
   /** The picture galleries the turn showed, in order. */
   galleries: { galleryId: string; count: number }[];
 }
 
-/** The recap for one turn's rows (everything after its opening message) and the time worked on them, or null when it is too small to need one. */
-export function buildRecap(work: readonly MessageRow[], elapsedMs: number): Recap | null {
+/** The recap for one turn's rows (everything after its opening message), or null when it is too small to need one or has nothing to say. */
+export function buildRecap(work: readonly MessageRow[]): Recap | null {
   const tools = work.filter((r) => r.role === 'toolResult');
   const checklist = turnChecklist(work);
   if (!checklist && tools.length < RECAP_MIN_STEPS) return null;
@@ -38,10 +36,9 @@ export function buildRecap(work: readonly MessageRow[], elapsedMs: number): Reca
     const g = galleryRef(r);
     if (g) galleries.push(g);
   }
+  if (!checklist && edited.size === 0 && galleries.length === 0) return null;
   return {
-    elapsedMs,
     checklist,
-    toolSteps: tools.length,
     files: edited.size,
     galleries,
   };
@@ -50,12 +47,6 @@ export function buildRecap(work: readonly MessageRow[], elapsedMs: number): Reca
 /** How many pictures the turn showed. */
 export function pictureCount(recap: Pick<Recap, 'galleries'>): number {
   return recap.galleries.reduce((n, g) => n + g.count, 0);
-}
-
-/** The steps the recap reports: "5 of 6 steps" for a checklist, else the tool calls made. */
-export function stepsLabel(recap: Pick<Recap, 'checklist' | 'toolSteps'>): string {
-  if (recap.checklist) return `${stepsDone(recap.checklist)} of ${recap.checklist.length} steps`;
-  return `${recap.toolSteps} ${recap.toolSteps === 1 ? 'step' : 'steps'}`;
 }
 
 /** The chat that holds a recap's pictures: the session that wrote the reply, not the window's chat. */

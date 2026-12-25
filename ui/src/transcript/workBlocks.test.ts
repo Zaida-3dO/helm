@@ -237,6 +237,8 @@ test('foldLabel says how long the work took and in how many steps, and live what
     [{ tools: 1, elapsedMs: 0 }, '1 step'],
     [{ tools: 0, elapsedMs: 12_000 }, 'Thought for 12 s'],
     [{ tools: 0, elapsedMs: 0 }, 'Thought'],
+    [{ tools: 0, elapsedMs: 4000, rules: 1 }, 'Helm added a rule'],
+    [{ tools: 2, elapsedMs: 4000, rules: 1 }, 'Worked for 4 s · 2 steps'],
     [{ tools: 4, elapsedMs: 20_000, working: 'Reading the config' }, 'Reading the config · 4 steps'],
   ];
   for (const [g, want] of cases) assert.equal(foldLabel(g), want);
@@ -518,18 +520,20 @@ test('a gallery or board never folds, and a settled turn with a checklist or thr
   assert.equal(recap?.files, 2);
   assert.deepEqual(recap?.galleries, [{ galleryId: 'g1', count: 3 }]);
   assert.equal(recap?.checklist?.filter((t) => t.state === 'completed').length, 2);
-  assert.equal(recap && recapLine(recap), 'Done in 2 min · 2 of 3 steps · 2 files edited · 3 pictures');
+  assert.equal(recap && recapLine(recap), '2 of 3 done · 2 files edited · 3 pictures');
   // Only the final reply carries it, and not while the turn is still running.
   assert.equal(items.filter((i) => i.kind === 'row' && i.recap).length, 1);
   assert.equal(layout(rows, true).some((i) => i.kind === 'row' && i.recap), false);
-  // Without a checklist it takes three tool steps.
-  const bare = (n: number) => [
+  const fold = items.find((i) => i.kind === 'fold');
+  assert.equal(fold?.kind === 'fold' && foldLabel(fold), 'Worked for 2 min · 6 steps', 'every call of the turn counts, the cards too');
+  // Without a checklist it takes three tool steps, and something to tell of them.
+  const bare = (n: number, toolName = 'Edit') => [
     row({ id: 1, role: 'user', timestamp: 0 }),
-    ...Array.from({ length: n }, (_, i) => row({ id: 2 + i, role: 'toolResult', toolName: 'Read', timestamp: 1000 * (i + 1) })),
+    ...Array.from({ length: n }, (_, i) => row({ id: 2 + i, role: 'toolResult', toolName, timestamp: 1000 * (i + 1) })),
     row({ id: 20, role: 'assistant', text: 'ok', timestamp: 9000 }),
   ];
   const hasRecap = (rs: MessageRow[]) => layout(rs, false).some((i) => i.kind === 'row' && i.recap !== undefined);
-  assert.deepEqual([hasRecap(bare(2)), hasRecap(bare(3))], [false, true]);
+  assert.deepEqual([hasRecap(bare(2)), hasRecap(bare(3)), hasRecap(bare(3, 'Read'))], [false, true, false]);
 });
 
 test('a page read across a roll-over stack gets one divider naming the older session', () => {

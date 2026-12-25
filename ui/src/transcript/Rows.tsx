@@ -2,7 +2,7 @@
 // context rows, and error/retry rows. Every row carries the stable `transcript-row` hook with its
 // status and role.
 
-import { memo, useState } from 'react';
+import { memo, useState, type ReactNode } from 'react';
 import type { MessageRow } from '../api/types.ts';
 import { EditMessage, type EditState } from './EditMessage.tsx';
 import { boardRef, forwardRef, galleryRef, panelRef, progressText, sentRef, type ForwardRef } from './cards.ts';
@@ -192,7 +192,7 @@ function AssistantBody({ row, ctx, hideText }: { row: MessageRow; ctx: RowContex
   );
 }
 
-export const Row = memo(function Row({ row, ctx, final, afterTool, indent, afterFold, beforeTool, noticeLive, recap, turnMs, skills }: { row: MessageRow; ctx: RowContext; turnMs?: number; skills?: string } & RowFlags) {
+export const Row = memo(function Row({ row, ctx, final, afterTool, indent, afterFold, beforeTool, noticeLive, recap, skills }: { row: MessageRow; ctx: RowContext; skills?: string } & RowFlags) {
   const retry = row.details?.retry;
   const rowMenu = useRowMenu(row, slotContext(row, ctx));
   const error = row.status === 'error' ? errorWords(row.details?.errorMessage, ctx.localModel ? 'The model' : 'Claude') : null;
@@ -258,7 +258,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     if (gallery || board) {
       return (
         <div className={`row row-card${place}`} {...common}>
-          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} round={row.details?.picture} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} />}
+          {gallery ? <GalleryCard chatId={row.chatId} galleryId={gallery.galleryId} remote={!!ctx.remoteDevice} round={row.details?.picture} /> : <OptionBoardCard chatId={row.chatId} boardId={board!.boardId} remote={!!ctx.remoteDevice} />}
         </div>
       );
     }
@@ -330,15 +330,13 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
         hideText={row.status === 'error' && !!row.text && row.text === row.details?.errorMessage}
       />
       {error && (
-        <div className="error-row" data-testid="error-row" title={error.raw}>
-          <Glyph name="alert" size={14} />
-          <SettingsText text={error.text} />
+        <ErrorLine {...error}>
           {ctx.onTryAgain && row.id === ctx.latestAssistantId && !ctx.running && !isSignInError(row.details?.errorMessage) && (
             <Button small onClick={ctx.onTryAgain} data-testid="error-try-again">
               Try again
             </Button>
           )}
-        </div>
+        </ErrorLine>
       )}
       {row.status === 'error' && ctx.canSignIn !== false && isSignInError(row.details?.errorMessage) && <SignInAgain />}
       {row.status === 'interrupted' && (
@@ -362,9 +360,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
       <ReplyActions
         row={row}
         sctx={slotContext(row, ctx, recap !== undefined)}
-        turnMs={turnMs}
         skills={skills}
-        showTurnTime={ctx.elements?.turnTime !== 'hidden'}
         showTokens={ctx.elements?.tokens !== 'hidden'}
       />
       {recap && <RecapCard recap={recap} row={row} ctx={slotContext(row, ctx, true)} />}
@@ -386,6 +382,30 @@ export function ProgressLine({ text, pinned }: { text: string; pinned?: boolean 
   );
 }
 
+/** What went wrong, in one line. Where a sentence stands in for the raw error, "Details" shows that. */
+function ErrorLine({ text, raw, children }: { text: string; raw?: string; children?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div className="error-row" data-testid="error-row">
+        <Glyph name="alert" size={14} />
+        <SettingsText text={text} />
+        {children}
+        {raw && (
+          <Button small variant="text" aria-expanded={open} data-testid="error-details" onClick={() => setOpen((o) => !o)}>
+            Details
+          </Button>
+        )}
+      </div>
+      {open && raw && (
+        <pre className="error-raw mono" data-testid="error-raw">
+          {raw}
+        </pre>
+      )}
+    </>
+  );
+}
+
 /** Helm's nudges to carry on, as one quiet line where they fired. */
 export function NudgeLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
   return (
@@ -397,8 +417,8 @@ export function NudgeLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }
 
 /** The turn's one work group: what it holds, how many calls failed inside it, and while the turn
  *  runs, a short line naming what the agent is doing now — the transcript's working indicator. */
-export function FoldRow({ tools, elapsedMs, failed, open, live, working, onToggle }: { tools: number; elapsedMs: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
-  const label = foldLabel({ tools, elapsedMs, ...(live ? { working: working || 'Working' } : {}) });
+export function FoldRow({ tools, elapsedMs, rules, failed, open, live, working, onToggle }: { tools: number; elapsedMs: number; rules: number; failed: number; open: boolean; live: boolean; working: string; onToggle: () => void }) {
+  const label = foldLabel({ tools, elapsedMs, rules, ...(live ? { working: working || 'Working' } : {}) });
   return (
     <div className={`row row-fold${open ? ' open' : ''}${live ? ' live' : ''}`} data-testid="work-fold-live" data-live={live ? 'true' : undefined}>
       <button

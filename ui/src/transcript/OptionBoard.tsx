@@ -31,17 +31,23 @@ function PictureTile({ chatId, board, index, selected, disabled, onPick, onOpen 
       </button>
       <span className="ob-tile-label">{option.label}</span>
       {option.detail && <span className="ob-tile-detail">{option.detail}</span>}
-      {(selected || !board.answer) && (
-        <Button small variant={selected ? 'primary' : 'secondary'} aria-pressed={selected} disabled={disabled} data-testid="option-choose" onClick={onPick}>
-          {selected && <IconCheck size={14} />}
-          {selected ? 'Chosen' : 'Choose this'}
-        </Button>
-      )}
+      {board.answer
+        ? selected && (
+            <span className="ob-tile-chosen" data-testid="option-choose">
+              <IconCheck size={14} /> Chosen
+            </span>
+          )
+        : (
+          <Button small variant={selected ? 'primary' : 'secondary'} aria-pressed={selected} disabled={disabled} data-testid="option-choose" onClick={onPick}>
+            {selected && <IconCheck size={14} />}
+            {selected ? 'Chosen' : 'Choose this'}
+          </Button>
+        )}
     </div>
   );
 }
 
-export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: string }) {
+export function OptionBoardCard({ chatId, boardId, remote = false }: { chatId: string; boardId: string; remote?: boolean }) {
   const { api } = useShell();
   const ops = useMemo(() => cardOps(api), [api]);
   const [fetched, setFetched] = useState<Fetched>({ state: 'loading' });
@@ -188,7 +194,7 @@ export function OptionBoardCard({ chatId, boardId }: { chatId: string; boardId: 
           {error}
         </div>
       )}
-      {viewing !== null && <ShownViewer chatId={chatId} galleryId={boardId} pictures={pictures} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />}
+      {viewing !== null && <ShownViewer chatId={chatId} galleryId={boardId} pictures={pictures} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} remote={remote} />}
     </div>
   );
 }

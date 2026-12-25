@@ -14,14 +14,14 @@ import { WheelMark } from '../ui/status/index.ts';
 import { Button } from '../ui/controls.tsx';
 import { useLayer } from '../ui/hooks.ts';
 import { toolKind, toolLabel, toolStatus, toolTarget, toolVerb } from './toolKinds.ts';
-import { formatElapsed, plainElapsed } from './workBlocks.ts';
+import { formatElapsed } from './workBlocks.ts';
 import { SubagentRosterChip } from './subagents/SubagentRoster.tsx';
 import { newestTurn, turnChecklist } from './checklist.ts';
 import { LiveChecklist } from './LiveChecklist.tsx';
 import { useShell } from '../shell/context.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
 import { isPictureModelId } from '../state/localModel.ts';
-import { backgroundShells, dockActivity, dockShown, dockState, finishedCount, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
+import { backgroundShells, dockActivity, dockShown, dockState, finishedWords, finishedTurn, turnClockText, type FinishedTurn } from './dockModel.ts';
 import '../ask/ask.css';
 import '../composer/dock.css';
 import './activityDock.css';
@@ -258,7 +258,7 @@ function firstLine(s: string | null): string {
 }
 
 /**
- * What stays after a turn ends: a check, "Finished", how long it worked, a count, and Details,
+ * What stays after a turn ends: a check, "Finished", its time or the files it edited, and Details,
  * which lists the tool calls the turn made. It stays for the chat, so a reopened chat shows it too.
  */
 function FinishedLine({ turn }: { turn: FinishedTurn }) {
@@ -277,18 +277,16 @@ function FinishedLine({ turn }: { turn: FinishedTurn }) {
     document.addEventListener('mousedown', away);
     return () => document.removeEventListener('mousedown', away);
   }, [details]);
-  const count = finishedCount(turn);
+  const words = finishedWords(turn);
   return (
     <div className="activity-dock settled" data-testid="activity-dock" data-state="finished" ref={root}>
       <div className="dock-row">
         <IconCheck size={15} />
         <span className="dock-row-text">
           <b>Finished</b>
-          {turn.elapsedMs >= 1000 && <span className="muted"> in {plainElapsed(turn.elapsedMs)}</span>}
-          {count && (
+          {words && (
             <span className="muted" data-testid="finished-count">
-              {' '}
-              · {count}
+              {words}
             </span>
           )}
         </span>

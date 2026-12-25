@@ -55,8 +55,6 @@ export interface RowFlags {
   noticeLive?: boolean;
   /** On a settled turn's final reply: the recap drawn under it. */
   recap?: Recap;
-  /** On the reply of a turn with folded work and no recap: how long the agent worked. */
-  turnMs?: number;
 }
 
 export type Item =
@@ -70,8 +68,10 @@ export type Item =
       elapsedMs: number;
       /** How many of the grouped tool calls failed. */
       failed: number;
-      /** The tool calls in the group. */
+      /** The tool calls of the whole turn, the ones drawn above the group too. */
       tools: number;
+      /** The rules Helm added, when the group holds nothing else. */
+      rules: number;
       /** The reader has opened this group, so its rows follow the header. */
       open: boolean;
       /** The turn is still running: the header carries the working line. */
@@ -98,7 +98,8 @@ export function revealKey(turnKey: string): string {
 }
 
 /** The group header's words: how long the agent worked and in how many steps; live, what it is doing now. */
-export function foldLabel(g: { tools: number; elapsedMs: number; working?: string }): string {
+export function foldLabel(g: { tools: number; elapsedMs: number; rules?: number; working?: string }): string {
+  if (!g.working && g.tools === 0 && g.rules) return g.rules === 1 ? 'Helm added a rule' : `Helm added ${g.rules} rules`;
   const parts: string[] = [];
   if (g.working) parts.push(g.working);
   else if (g.elapsedMs >= 1000) parts.push(`${g.tools > 0 ? 'Worked' : 'Thought'} for ${plainElapsed(g.elapsedMs)}`);
@@ -222,7 +223,7 @@ const recaps = new WeakMap<MessageRow, { rows: number; recap: Recap | null }>();
 function recapFor(reply: MessageRow, work: MessageRow[]): Recap | null {
   const kept = recaps.get(reply);
   if (kept && kept.rows === work.length) return kept.recap;
-  const recap = reply.status === 'complete' ? buildRecap(work, workedMs(work)) : null;
+  const recap = reply.status === 'complete' ? buildRecap(work) : null;
   recaps.set(reply, { rows: work.length, recap });
   return recap;
 }
@@ -399,7 +400,6 @@ export function layout(
         kind: 'row',
         row: r,
         ...(recap && j === reply ? { recap } : {}),
-        ...(settled && hasWork && !recap && j === reply ? { turnMs: elapsedMs } : {}),
         // Live, the reply being written after the last tool already wears its final look, so
         // settling changes nothing about it.
         final: j === reply && hadTools,
@@ -419,7 +419,8 @@ export function layout(
         rows: grp,
         elapsedMs,
         failed: grp.filter((r) => r.role === 'toolResult' && toolStatus(r) === 'failed').length,
-        tools: grp.filter((r) => !isBlank(r) && r.role === 'toolResult').length,
+        tools: work.filter((r) => r.role === 'toolResult').length,
+        rules: grp.every((r) => isBlank(r) || r.role === 'context') ? grp.filter((r) => r.role === 'context').length : 0,
         open: groupOpen,
         live: !settled,
         working,

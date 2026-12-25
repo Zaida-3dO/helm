@@ -1,5 +1,5 @@
-// The recap under a settled turn's final reply: how long it took, the steps done, the files edited
-// and the pictures shown, all worked out from the turn's rows (recap.ts). The checklist's last
+// The recap under a settled turn's final reply: the steps done, the files edited and
+// the pictures shown, all worked out from the turn's rows (recap.ts). The checklist's last
 // state sits behind a toggle with its unfinished steps marked; the edited-files card comes from the
 // side panel through a recap section; the turn's galleries show as thumbnails that open full size.
 
@@ -35,7 +35,7 @@ export function RecapCard({ recap, row, ctx }: { recap: Recap; row: MessageRow; 
   const sections = recapSectionsFor();
   const checklist = recap.checklist;
   return (
-    <div className="recap-card" data-testid="recap-card" data-steps={checklist?.length ?? recap.toolSteps} data-files={recap.files} data-pictures={pictureCount(recap)}>
+    <div className="recap-card" data-testid="recap-card" data-steps={checklist?.length ?? 0} data-files={recap.files} data-pictures={pictureCount(recap)}>
       <div className="rc-head">
         <span className="rc-tick" aria-hidden="true">
           <IconCheck size={13} />

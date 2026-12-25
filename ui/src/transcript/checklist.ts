@@ -53,7 +53,7 @@ export function turnChecklist(work: readonly MessageRow[]): Todo[] | null {
   return whole;
 }
 
-/** How many steps are done, for "5 of 6 steps". */
+/** How many steps are done, for "5 of 6 done". */
 export function stepsDone(todos: readonly Todo[]): number {
   return todos.filter((t) => t.state === 'completed').length;
 }

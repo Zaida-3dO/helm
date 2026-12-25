@@ -3,7 +3,8 @@
 import type { MessageRow, ThreadState } from '../api/types.ts';
 import { isLocalModelId, isPictureModelId, localWaitLabel, localWorkingLabel, pictureWorkingLabel } from '../state/localModel.ts';
 import { toolKind, toolStatus, toolTarget } from './toolKinds.ts';
-import { formatElapsed } from './workBlocks.ts';
+import { filesEdited } from './recapText.ts';
+import { formatElapsed, plainElapsed } from './workBlocks.ts';
 
 /**
  * The dock's right-hand clock. It times the whole turn, while the step line beside the status has its
@@ -80,6 +81,8 @@ export interface FinishedTurn {
   tools: MessageRow[];
   /** How many different files they changed. */
   edits: number;
+  /** The turn has a work group in the transcript, whose line says how long it took. */
+  worked: boolean;
 }
 
 /**
@@ -102,14 +105,14 @@ export function finishedTurn(rows: readonly MessageRow[], runEndedAt: number | n
   return {
     elapsedMs: Math.max(0, (runEndedAt !== null && runEndedAt >= lastRow ? runEndedAt : lastRow) - start),
     tools,
-    edits: new Set(tools.filter((r) => toolKind(r.toolName) === 'edit').map((r) => toolTarget(r) ?? `row:${r.id}`)).size,
+    edits: new Set(tools.filter((r) => toolKind(r.toolName) === 'edit' && toolStatus(r) !== 'failed').map((r) => toolTarget(r) ?? `row:${r.id}`)).size,
+    worked: tools.length > 0 || work.some((r) => r.role === 'assistant' && !r.text.trim() && r.thinking.trim() !== ''),
   };
 }
 
-/** The settled line's count: "3 done", or "2 files edited" when the turn changed files. */
-export function finishedCount(t: Pick<FinishedTurn, 'tools' | 'edits'>): string | null {
-  if (t.edits > 0) return `${t.edits} ${t.edits === 1 ? 'file' : 'files'} changed`;
-  return t.tools.length > 0 ? `${t.tools.length} done` : null;
+/** What the settled line says after "Finished": the time, unless the work group says it, and the files edited. */
+export function finishedWords(t: Pick<FinishedTurn, 'elapsedMs' | 'edits' | 'worked'>): string {
+  return `${!t.worked && t.elapsedMs >= 1000 ? ` in ${plainElapsed(t.elapsedMs)}` : ''}${t.edits > 0 ? ` · ${filesEdited(t.edits)}` : ''}`;
 }
 
 export interface DockActivity {

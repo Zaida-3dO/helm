@@ -106,7 +106,10 @@ test('a long message is cut, and an error reads as a sentence with its code kept
     ['API Error: 529 {"type":"overloaded_error"}', 'Claude is busy right now', true],
     ['fetch failed: ECONNRESET', 'Claude could not be reached', true],
     ['Claude Code process exited with code 1', 'Claude stopped with an error', true],
-    ['The model server is not running. Start it in Settings.', 'The model server is not running. Start it in Settings.', false],
+    ['Request failed with status code 502', 'Claude had a problem on its side', true],
+    ['spawn tool.exe ENOENT', 'Claude stopped with an error', true],
+    // A sentence stands, whatever numbers and names are in it.
+    ...['The model server is not running. Start it in Settings.', 'There is not enough disk space: 512 MB free.', 'The folder C:\\work\\my_project is gone. Pick another folder.', 'The run was stopped at 10:30, after 500 steps.'].map((t): [string, string, boolean] => [t, t, false]),
   ];
   for (const [message, text, kept] of cases) assert.deepEqual(errorWords(message, 'Claude'), kept ? { text, raw: message } : { text }, message);
 });

@@ -4,6 +4,10 @@
   margin-top: 6px;
 }
 
+/* A control this tall leaves its name at the top. */
+.setting-row:has(.colours-control) {
+  align-items: flex-start;
+}
 /* Colours: swatches and a hue slider for each of the two, the tint choice, more contrast and reset. */
 .colours-control {
   display: flex;
