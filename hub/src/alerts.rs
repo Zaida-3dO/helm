@@ -909,7 +909,7 @@ impl Telegram {
             loop {
                 every.tick().await;
                 me.tick_alerts(now_ms()).await;
-                if n % 1800 == 0 {
+                if n.is_multiple_of(1800) {
                     let _ = store.sweep(now_ms());
                 }
                 n = n.wrapping_add(1);
@@ -926,19 +926,19 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 /// The bot, and the caller's number when it may post alerts.
-fn may_alert(state: &AppState, headers: &HeaderMap) -> Result<(Arc<Telegram>, i64), Response> {
-    let client = client_of(state, headers).ok_or_else(unauthorized)?;
+fn may_alert(state: &AppState, headers: &HeaderMap) -> Result<(Arc<Telegram>, i64), Box<Response>> {
+    let client = client_of(state, headers).ok_or_else(|| Box::new(unauthorized()))?;
     if !client.has(Scope::Alert) {
-        return Err(refused(
+        return Err(Box::new(refused(
             StatusCode::FORBIDDEN,
             "only an alert token may post alerts",
-        ));
+        )));
     }
     let bot = state.telegram.clone().ok_or_else(|| {
-        refused(
+        Box::new(refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "the Telegram bot is off on this hub; nothing was sent",
-        )
+        ))
     })?;
     Ok((bot, client.id))
 }
@@ -963,7 +963,7 @@ async fn post_alert(
 ) -> Response {
     let (bot, client) = match may_alert(&state, &headers) {
         Ok(ok) => ok,
-        Err(no) => return no,
+        Err(no) => return *no,
     };
     let ask = serde_json::from_slice::<Value>(&body)
         .map_err(|_| "the body is not JSON".to_owned())
@@ -981,6 +981,6 @@ async fn delete_alert(
 ) -> Response {
     match may_alert(&state, &headers) {
         Ok((bot, client)) => answer("withdraw", bot.withdraw_alert(client, &id).await),
-        Err(no) => no,
+        Err(no) => *no,
     }
 }

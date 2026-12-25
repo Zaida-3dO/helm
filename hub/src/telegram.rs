@@ -2483,8 +2483,8 @@ impl Bridge {
         eprintln!("telegram: a recording was not transcribed: {}", e.why);
         let why = match e.kind {
             SttFailure::ReadTimeout => "it took too long",
-            SttFailure::Status(_) => "the part of me that listens has a fault",
-            _ => "the part of me that listens isn't answering",
+            SttFailure::Status(_) => "the transcriber has a fault",
+            _ => "the transcriber isn't answering",
         };
         match self
             .stt_health

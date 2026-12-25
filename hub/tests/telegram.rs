@@ -1235,7 +1235,7 @@ async fn recordings_go_with_their_transcript_and_the_recording_attached() {
     }
     // Transcribed or not, the recording goes as a file beside its text; a server that is down or
     // errs gets a plain reply. (fields, what the server hears, the text, the reply)
-    const UNHEARD: &str = "the part of me that listens isn't answering";
+    const UNHEARD: &str = "the transcriber isn't answering";
     const HTTP_500: &str = "the speech-to-text server answered HTTP 500: model not loaded";
     const DOWN: &str = "the speech-to-text server could not be reached: Connection refused";
     let unheard = "[Voice note] (not transcribed: transcription was unavailable)";
@@ -1479,7 +1479,7 @@ async fn passing_stt_trouble_is_retried_once_and_a_standing_outage_names_its_sta
         assert_eq!(sent.len(), 1, "{kind:?}: {sent:?}");
         let why = match kind {
             SttFailure::ReadTimeout => "it took too long",
-            _ => "the part of me that listens has a fault",
+            _ => "the transcriber has a fault",
         };
         if kind.is_transient() {
             // Trouble that should pass: the recording is held and the chat is promised a later
