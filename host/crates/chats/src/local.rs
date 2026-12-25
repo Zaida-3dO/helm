@@ -311,6 +311,13 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// Blocking. Whether a chat on this local model could work now, by the rules of
+    /// [`Self::source_pick`]: its server answers or is one Helm starts, the model is on it, and
+    /// local models are not [`Self::unloaded`]. Asking never starts a server or loads a model.
+    fn can_run(&self, model: &str) -> bool {
+        !self.unloaded() && split(model).is_some_and(|(server, _)| self.available(server))
+    }
+
     /// The models `source` lists, in order, as saved (Claude ids and local ids as they are). Quick:
     /// no server is asked.
     fn source_list(&self, _source: crate::types::ChatSource) -> Vec<String> {

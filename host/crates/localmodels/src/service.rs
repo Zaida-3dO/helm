@@ -3138,23 +3138,15 @@ impl LocalModels for LocalService {
 
     fn source_pick(&self, source: ChatSource) -> Option<(String, Option<String>)> {
         let st = self.settings();
-        let seen = self.chat_models_seen(&st);
-        routine::resolve(
-            self.unloaded(),
-            st.source_models.get(source),
-            &st.servers,
-            &seen,
-            &|s| self.can_start(s),
-            &|targets| {
-                routine::read_holds(
-                    &self.http,
-                    targets
-                        .iter()
-                        .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
-                        .collect(),
-                )
-            },
-        )
+        self.pick(&st, st.source_models.get(source))
+    }
+
+    fn can_run(&self, model: &str) -> bool {
+        let one = settings::SourceEntry {
+            model: model.to_owned(),
+            effort: None,
+        };
+        self.pick(&self.settings(), &[one]).is_some()
     }
 
     fn source_list(&self, source: ChatSource) -> Vec<String> {
@@ -3221,6 +3213,30 @@ impl LocalModels for LocalService {
 }
 
 impl LocalService {
+    /// The entry of a model list a new chat opens on now (see [`routine::resolve`]).
+    fn pick(
+        &self,
+        st: &LocalSettings,
+        list: &[settings::SourceEntry],
+    ) -> Option<(String, Option<String>)> {
+        routine::resolve(
+            self.unloaded(),
+            list,
+            &st.servers,
+            &self.chat_models_seen(st),
+            &|s| self.can_start(s),
+            &|targets| {
+                routine::read_holds(
+                    &self.http,
+                    targets
+                        .iter()
+                        .map(|s| (s.id.clone(), s.kind, self.conn(s).ok()))
+                        .collect(),
+                )
+            },
+        )
+    }
+
     /// Unload every idle local text model on the graphics card before a picture with
     /// `image_model`, through the same path a model switch uses to make room, and say what
     /// happened in one sentence per model, naming the image model and saying plainly when

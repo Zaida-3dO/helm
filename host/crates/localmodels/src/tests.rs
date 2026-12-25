@@ -1609,6 +1609,7 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
         })
         .unwrap();
     assert_eq!(r.svc().source_pick(ChatSource::Telegram), None);
+    assert!(!r.svc().can_run("local/ollama/qwen3:8b"));
     assert_eq!(
         (o.total(), s.total()),
         before,
@@ -3005,6 +3006,16 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
     );
     assert!(ollama.lock().unwrap().loaded.is_empty());
     assert!(r.starter.calls().is_empty(), "nothing started");
+
+    // One model at a time, by the same rules: on its server, or not.
+    for (id, can) in [
+        ("local/ollama/qwen3:8b", true),
+        ("local/ollama/gone", false),
+        ("local/strata/qwen-flash", false),
+        ("local/nowhere/qwen3:8b", false),
+    ] {
+        assert_eq!(r.svc().can_run(id), can, "{id}");
+    }
 
     // Known missing: only against a list the server gave.
     assert!(r.svc().missing("ollama", "gone"));
