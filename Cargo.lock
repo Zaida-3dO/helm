@@ -2259,6 +2259,7 @@ name = "helm-platform"
 version = "2.12.0"
 dependencies = [
  "keyring",
+ "libc",
  "log",
  "tempfile",
  "thiserror 2.0.21",

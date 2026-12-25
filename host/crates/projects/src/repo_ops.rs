@@ -6,9 +6,9 @@
 //! | `repo_update` | maintenance | `{repoId, expectedRevision, remoteUrl?, addLocations?, removeLocationIds?, remove?, protectedBases?}` → the entry |
 //! | `repo_snapshot` | blocking | `{}` → `{repositories}`: the list as a change to it is filed for Undo |
 //! | `repo_set_worktrees` | maintenance | `{repoId, allowed}` → the entry (the user's switch; no tool calls it) |
-//! | `repo_set_push_guard` | maintenance | `{repoId, on}` → the entry; an entry whose clones cannot all take the hook says why in `pushGuardProblem` |
+//! | `repo_set_push_guard` | maintenance | `{repoId, on}` → the entry; an entry whose clones cannot all take the hook says why in `pushGuardProblem`, and one with worktrees that are not under the root lists them in `worktreesOutside` |
 //! | `repo_register` | maintenance | `{chatId, repoId?}` → `{result, repoId, checkout, remoteUrl}` |
-//! | `worktree_status` | maintenance | `{chatId}` → where the chat is, what the repository allows, who else is there |
+//! | `worktree_status` | maintenance | `{chatId}` → where the chat is, what the repository allows, who else is there, which of its worktrees are not under the root |
 //! | `worktree_remove` | heavy | `{path}` → `{removed, reason?}`: only merged, clean, unused worktrees |
 //! | `worktree_config` | maintenance | `{root?}` → `{root}` (`root: ""` goes back to the default) |
 //!
@@ -26,7 +26,7 @@ use helm_ipc::{ApiError, OpClass, OpCtx, OpRegistry};
 use helm_worktrees::{config, git::Git, offlist, pushhook, remove, rules};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn register_ops(reg: &mut OpRegistry) {
     reg.blocking("repo_list", OpClass::Maintenance, repo_list)
@@ -117,12 +117,42 @@ fn push_guard_problem(e: &Entry) -> Option<String> {
     })
 }
 
-fn entry_value(e: &Entry) -> Result<Value, ApiError> {
+fn entry_value(e: &Entry, root: &Path) -> Result<Value, ApiError> {
     let mut v = to_value(e)?;
     if let Some(p) = push_guard_problem(e) {
         v["pushGuardProblem"] = json!(p);
     }
+    let outside = worktrees_outside(e, root);
+    if !outside.is_empty() {
+        v["worktreesOutside"] = json!({"root": root.to_string_lossy(), "paths": outside});
+    }
     Ok(v)
+}
+
+/// The worktrees of the entry's clones that are not under the worktree root.
+fn worktrees_outside(e: &Entry, root: &Path) -> Vec<String> {
+    let clones = e.locations.iter().map(|l| l.path.as_str());
+    clones.flat_map(|c| outside(c, root)).collect()
+}
+
+fn outside(clone: &str, root: &Path) -> Vec<String> {
+    config::worktrees_outside(Path::new(clone), root)
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Name the worktrees that are not under the root in a chat's status, when there are any.
+fn add_outside(status: &mut Value, outside: &[String]) {
+    if !outside.is_empty() {
+        status["worktreesOutsideRoot"] = json!(outside.iter().take(20).collect::<Vec<_>>());
+        status["worktreesOutsideRootTruncated"] = json!(outside.len() > 20);
+    }
+}
+
+fn worktree_root(db: &Database) -> Result<PathBuf, ApiError> {
+    db.snapshot(repos::root)
+        .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 fn chat_folder(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<String, Refusal> {
@@ -195,7 +225,11 @@ pub(crate) fn repo_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         Ok::<_, Refusal>((out, page))
     })?;
     refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
-    let page: Vec<Value> = page.iter().map(entry_value).collect::<Result<_, _>>()?;
+    let root = worktree_root(&db)?;
+    let page: Vec<Value> = page
+        .iter()
+        .map(|e| entry_value(e, &root))
+        .collect::<Result<_, _>>()?;
     out["entries"] = json!(page);
     Ok(out)
 }
@@ -260,7 +294,7 @@ pub(crate) fn repo_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }
     }
     refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
-    entry_value(&entry)
+    entry_value(&entry, &worktree_root(&db)?)
 }
 
 /// The whole repository list as a picture, for the host tools to read before and after a chat's
@@ -288,7 +322,7 @@ pub(crate) fn repo_set_worktrees(ctx: &OpCtx, args: Value) -> Result<Value, ApiE
     let entry =
         db.write(|tx| repos::set_worktrees(tx, &a.repo_id, a.allowed, helm_core::now_ms()))?;
     refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
-    entry_value(&entry)
+    entry_value(&entry, &worktree_root(&db)?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,7 +337,7 @@ pub(crate) fn repo_set_push_guard(ctx: &OpCtx, args: Value) -> Result<Value, Api
     let db = ctx.services.need::<Database>()?;
     let entry = db.write(|tx| repos::set_push_guard(tx, &a.repo_id, a.on, helm_core::now_ms()))?;
     refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
-    entry_value(&entry)
+    entry_value(&entry, &worktree_root(&db)?)
 }
 
 #[derive(Debug, Deserialize)]
@@ -402,6 +436,7 @@ pub(crate) fn worktree_status(ctx: &OpCtx, args: Value) -> Result<Value, ApiErro
             out["repo"] = Value::Null;
             out["registerable"] = json!(config::is_clone_root(path));
             out["worktrees"] = json!("allowed");
+            add_outside(&mut out, &outside(anchor.as_deref().unwrap_or(&folder), &root));
             return Ok::<_, Refusal>(out);
         };
         let entry = repos::get(tx, &repo_id)?;
@@ -436,6 +471,7 @@ pub(crate) fn worktree_status(ctx: &OpCtx, args: Value) -> Result<Value, ApiErro
         }
         out["freeCheckouts"] = json!(free.iter().take(20).collect::<Vec<_>>());
         out["freeCheckoutsTruncated"] = json!(free.len() > 20);
+        add_outside(&mut out, &worktrees_outside(&entry, &root));
         Ok(out)
     })?;
     let mut out = out;
@@ -489,9 +525,7 @@ pub(crate) fn worktree_config(ctx: &OpCtx, args: Value) -> Result<Value, ApiErro
     let a: ConfigArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
     let root = match a.root {
-        None => db
-            .snapshot(repos::root)
-            .map_err(|e| ApiError::internal(e.to_string()))?,
+        None => worktree_root(&db)?,
         Some(r) => {
             let r = r.trim().to_owned();
             db.write(|tx| repos::set_root(tx, (!r.is_empty()).then_some(r.as_str())))?

@@ -36,7 +36,7 @@ mod claude_run;
 pub mod scan;
 
 use helm_core::db::Database;
-use helm_core::lifecycle::{QuitCoordinator, QuitOutcome, Shell, Workers};
+use helm_core::lifecycle::{AppControl, QuitCoordinator, QuitOutcome, Shell, Workers};
 use helm_core::prefs::{self, PrefKey};
 use helm_core::profile::Profile;
 use helm_ipc::{ApiError, AppEvent, EventSink, OpClass, OpCtx, OpRegistry, Services};
@@ -313,7 +313,32 @@ fn update_prepare(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
         "version": found.version,
         "busy": running.iter().take(BUSY_SHOWN).collect::<Vec<_>>(),
         "busyTotal": running.len(),
+        "takesLonger": svc.db.is_wasteful().unwrap_or(false),
     }))
+}
+
+/// Give the database's empty pages back to the disk when there are many. This is the one moment
+/// nobody waits for a write: the drafts are saved, the chats have stopped, and Helm is about to
+/// close. The window goes first, as it would have. Whether that happened; it never keeps the
+/// update from going on.
+async fn give_space_back(db: Arc<Database>, shell: &Arc<dyn AppControl>) -> bool {
+    if !db.is_wasteful().unwrap_or(false) {
+        return false;
+    }
+    shell.hide_main();
+    let path = db.path().to_owned();
+    let size = || std::fs::metadata(&path).map_or(0, |m| m.len()) / 1_000_000;
+    let (before, began) = (size(), std::time::Instant::now());
+    match tokio::task::spawn_blocking(move || db.rewrite()).await {
+        Ok(Ok(())) => log::info!(
+            "database written again without its empty pages: {before} MB before, {} MB now, {} s",
+            size(),
+            began.elapsed().as_secs()
+        ),
+        Ok(Err(e)) => log::warn!("database not written again: {e}"),
+        Err(e) => log::warn!("database not written again: {e}"),
+    }
+    true
 }
 
 async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
@@ -331,13 +356,20 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
     {
         QuitOutcome::Quit { ui_saved, drained } => {
             log::info!("restarting to update (ui saved: {ui_saved}, workers drained: {drained})");
+            let hidden = give_space_back(svc.db.clone(), &shell).await;
+            let call_off = || {
+                quit.abort();
+                if hidden {
+                    shell.show_main();
+                }
+            };
             let profile = ctx.services.get::<Profile>();
             let diag = profile.as_ref().map(|p| p.path("diagnostics"));
             // Check once more as late as possible.
             let (found, path) = match svc.candidate() {
                 Ok(c) => c,
                 Err(e) => {
-                    quit.abort();
+                    call_off();
                     return Err(e);
                 }
             };
@@ -361,7 +393,7 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
                     if let Some(d) = &diag {
                         helm_core::trail::clear_update_resume(d);
                     }
-                    quit.abort();
+                    call_off();
                     return Err(ApiError::internal(e.to_string()));
                 }
             };
@@ -399,16 +431,22 @@ async fn update_install(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
 mod tests {
     use super::*;
     use helm_core::db::MigrationRegistry;
-    use helm_core::lifecycle::{AppControl, WorkerDrain};
+    use helm_core::lifecycle::WorkerDrain;
     use helm_ipc::RecordingSink;
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-    struct FakeShell(AtomicI32);
+    /// The exit code plus 100, and what was asked of the window.
+    #[derive(Default)]
+    struct FakeShell(AtomicI32, Mutex<Vec<&'static str>>);
     impl AppControl for FakeShell {
-        fn show_main(&self) {}
-        fn hide_main(&self) {}
+        fn show_main(&self) {
+            self.1.lock().unwrap().push("show");
+        }
+        fn hide_main(&self) {
+            self.1.lock().unwrap().push("hide");
+        }
         fn exit(&self, code: i32) {
             self.0.store(code + 100, Ordering::SeqCst);
         }
@@ -430,7 +468,7 @@ mod tests {
         let profile = Arc::new(Profile::open(&dir.path().join("prof")).unwrap());
         let db = Arc::new(Database::open(&profile.db_path(), &MigrationRegistry::new()).unwrap());
         let sink = Arc::new(RecordingSink::default());
-        let shell = Arc::new(FakeShell(AtomicI32::new(0)));
+        let shell = Arc::new(FakeShell::default());
         let launched: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let l2 = launched.clone();
         let quit = Arc::new(QuitCoordinator::new());
@@ -440,7 +478,7 @@ mod tests {
             Version::parse("0.3.0").unwrap(),
         ));
         let mut s = Services::new();
-        s.insert(db);
+        s.insert(db.clone());
         s.insert(profile.clone());
         s.insert(svc.clone());
         s.insert(quit.clone());
@@ -512,6 +550,7 @@ mod tests {
         let prep = update_prepare(&ctx, Value::Null).unwrap();
         assert_eq!(prep["busy"].as_array().unwrap().len(), 4);
         assert_eq!(prep["busyTotal"], 6);
+        assert_eq!(prep["takesLonger"], false);
 
         // Only a plausible chat id is kept as the one that asked.
         for (args, want) in [
@@ -543,6 +582,25 @@ mod tests {
         };
         let diag = profile.path("diagnostics");
 
+        // With a lot of empty pages in the database, the window closes and the file is written
+        // again before the setup starts; the window is back when the setup does not start.
+        db.write(|tx| {
+            tx.execute_batch(
+                "CREATE TABLE big(b BLOB);
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 220)
+                 INSERT INTO big SELECT zeroblob(1048576) FROM n;
+                 DROP TABLE big;",
+            )
+        })
+        .unwrap();
+        let prep = update_prepare(&ctx, Value::Null).unwrap();
+        assert_eq!(prep["takesLonger"], true);
+        refuse.store(true, Ordering::SeqCst);
+        confirm(Value::Null).await.unwrap_err();
+        assert_eq!(*shell.1.lock().unwrap(), ["hide", "show"]);
+        assert!(std::fs::metadata(db.path()).unwrap().len() < 10_000_000);
+        assert!(!db.is_wasteful().unwrap());
+
         // The setup does not start: an error, the quit is called off, no resume record is left
         // and no watchdog is started.
         refuse.store(true, Ordering::SeqCst);
@@ -566,6 +624,11 @@ mod tests {
             vec![setups.join("Helm_0.3.1_x64-setup.exe")]
         );
         assert_eq!(shell.0.load(Ordering::SeqCst), 100);
+        assert_eq!(
+            shell.1.lock().unwrap().len(),
+            2,
+            "nothing more to give back"
+        );
         // The relaunch note is left behind with the setup's process id: the launcher's update
         // rule brings Helm back once that process is gone, even if the setup failed.
         let pending = helm_core::trail::read_update_pending(&profile.path("diagnostics"))

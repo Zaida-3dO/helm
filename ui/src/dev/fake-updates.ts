@@ -33,7 +33,7 @@ export function updatesFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
       case 'update_prepare': {
         if (!source) throw new ApiError('conflict', 'No update folder is chosen.');
         const titles = ['Fix the login bug', 'Write the migration', 'Review the PR', 'Tidy the sidebar', 'Draft release notes', 'Profile startup'];
-        const p: UpdatePrepare = { version: '0.3.1', busy: titles.slice(0, 4).map((t) => `${t} (C:/Users/me/demo)`), busyTotal: titles.length };
+        const p: UpdatePrepare = { version: '0.3.1', busy: titles.slice(0, 4).map((t) => `${t} (C:/Users/me/demo)`), busyTotal: titles.length, takesLonger: true };
         return p;
       }
       case 'update_install':

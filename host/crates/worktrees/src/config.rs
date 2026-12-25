@@ -1,7 +1,9 @@
 //! Facts read straight from a checkout's `.git` folder, without starting git: the remote it was
-//! cloned from, its default branch, and whether it is a real clone (not a linked worktree).
+//! cloned from, its default branch, whether it is a real clone (not a linked worktree), and the
+//! worktrees made from it that are not where worktrees go.
 
-use std::path::Path;
+use crate::{offlist, rules};
+use std::path::{Path, PathBuf};
 
 /// A GitHub repository, as host/owner/name. Only github.com is recognised for now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,35 @@ pub fn default_branch(dir: &Path) -> Option<String> {
     (!b.is_empty() && b.len() <= 200 && !b.chars().any(char::is_control)).then(|| b.to_owned())
 }
 
+/// The clone's worktrees that are not under `root`, in name order. Left out are those whose folder
+/// is gone and the ones Claude Code makes for its own helpers, in a `.claude/worktrees` folder.
+pub fn worktrees_outside(clone: &Path, root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(clone.join(".git").join("worktrees")) else {
+        return Vec::new();
+    };
+    let root = root.to_string_lossy();
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|e| {
+            // `gitdir` names the worktree's own `.git` file, in full or from this folder.
+            let text = std::fs::read_to_string(e.path().join("gitdir")).ok()?;
+            let named = Path::new(text.trim()).parent()?;
+            let folder = if named.is_absolute() {
+                named.components().collect()
+            } else {
+                PathBuf::from(offlist::plain_canonical(&e.path().join(named)))
+            };
+            let key = rules::path_key(folder.to_string_lossy());
+            (folder.is_dir()
+                && !key.contains("/.claude/worktrees/")
+                && !rules::is_within(&key, &root))
+            .then_some(folder)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +187,42 @@ mod tests {
             Some("git@github.com:o/n.git")
         );
         assert_eq!(default_branch(d.path()).as_deref(), Some("trunk"));
+        // Its worktrees: only the ones that are still there and not where worktrees go.
+        assert!(worktrees_outside(d.path(), d.path()).is_empty());
+        let root = d.path().join("w");
+        for (name, folder, there) in [
+            ("in-place", "w/repo/in-place", true),
+            ("beside", "beside", true),
+            ("like-the-root", "w2/repo/x", true),
+            ("gone", "gone", false),
+            ("helper", ".claude/worktrees/helper", true),
+        ] {
+            let admin = git.join("worktrees").join(name);
+            std::fs::create_dir_all(&admin).unwrap();
+            let folder = d.path().join(folder);
+            if there {
+                std::fs::create_dir_all(&folder).unwrap();
+            }
+            let text = format!("{}/.git\n", folder.to_string_lossy().replace('\\', "/"));
+            std::fs::write(admin.join("gitdir"), text).unwrap();
+        }
+        std::fs::create_dir_all(git.join("worktrees/no-gitdir")).unwrap();
+        assert_eq!(
+            worktrees_outside(d.path(), &root),
+            [
+                d.path().join("beside"),
+                d.path().join("w2").join("repo").join("x")
+            ]
+        );
+        // Named from the admin folder, as git does with relative worktree paths on.
+        std::fs::write(
+            git.join("worktrees/beside/gitdir"),
+            "../../../beside/.git\n",
+        )
+        .unwrap();
+        assert!(worktrees_outside(d.path(), &root)
+            .iter()
+            .any(|p| p.ends_with("beside") && p.is_absolute()));
         // A linked worktree has a .git file: not a clone root.
         let w = tempfile::tempdir().unwrap();
         std::fs::write(w.path().join(".git"), "gitdir: x").unwrap();

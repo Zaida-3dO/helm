@@ -72,7 +72,7 @@ pub fn register(reg: &mut MigrationRegistry) {
         .one_time("chats-origin-user-is-typed", origin_user_is_typed)
         .one_time("chats-titles-label-repair", repair_label_titles)
         .recovery_capture("chats-restart-capture", capture_continuations)
-        .recovery_step("chats-retry-leftovers", cancel_retry_leftovers)
+        .recovery_capture("chats-retry-leftovers", cancel_retry_leftovers)
         .recovery_step("chats-stall-reset", reset_stalls)
         .recovery_step("chats-stop-holds-clear", clear_stop_holds)
         .recovery_step("chats-auto-holds-clear", clear_auto_holds)
@@ -690,9 +690,12 @@ fn triage_tries(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 
 fn cancel_retry_leftovers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
-         WHERE details IS NOT NULL AND json_valid(details)
-           AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+        &format!(
+            "UPDATE messages SET details = json_set(details, '$.retry.state', 'cancelled')
+             WHERE chat_id IN ({}) AND details IS NOT NULL AND json_valid(details)
+               AND json_extract(details, '$.retry.state') IN ('retrying', 'waiting')",
+            helm_core::recovery::WORKING_CHATS
+        ),
         [],
     )?;
     Ok(())

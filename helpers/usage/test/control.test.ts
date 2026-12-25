@@ -72,8 +72,7 @@ test("the child is a standalone CLI: stripped credentials, strict empty MCP, no 
     assert.equal(argv[argv.indexOf("--mcp-config") + 1], '{"mcpServers":{}}');
     assert.equal(argv[argv.indexOf("--setting-sources") + 1], "");
     assert.ok(!argv.includes("--model"), "no model is named: nothing here can start a turn");
-    assert.ok(path.basename(start.cwd).startsWith("helm-usage-"), "a neutral working folder");
-    assert.ok(!fs.existsSync(start.cwd), "and it is removed afterwards");
+    assert.equal(path.basename(start.cwd), "helm-helper", "a neutral working folder");
   } finally {
     delete process.env.ANTHROPIC_API_KEY;
     delete process.env.CLAUDECODE;

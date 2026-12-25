@@ -551,7 +551,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
     .async_tool(
         ToolSpec::read(
             "app_worktree_status",
-            "Where this chat is working and whether another worktree is needed: its repository and checkout, whether agents may create worktrees there, other chats in the same checkout, free checkouts of the same repository, and the path rules for new worktrees. Answered from Helm's own records.",
+            "Where this chat is working and whether another worktree is needed: its repository and checkout, whether agents may create worktrees there, other chats in the same checkout, free checkouts of the same repository, the path rules for new worktrees, and any worktrees of the repository that are not where worktrees go. Answered from Helm's own records.",
             obj(json!({}), &[]),
         )
         .guidelines("Stay in this chat's own checkout. Create a worktree only when the checkout has uncommitted changes you did not make or another chat is working in it, and only if the status says worktrees are allowed. When they are off and the checkout is busy, do not work around it: name a free checkout if the status lists one, tell the user, and stop. Put new worktrees under worktreeRoot as suggestedPath describes, with a name of lowercase letters, digits and hyphens (at most 32 characters). Never remove a worktree you did not make or whose work is not merged.")

@@ -4,12 +4,12 @@
 //!
 //! 0. registered capture steps run first, while running chats still read as running (
 //!    restart-continuation capture);
-//! 1. chats that were `running`, `starting`, `stopping` or `importing` become `interrupted`, with
+//! 1. streaming messages of the chats that had work in hand become `interrupted`;
+//! 2. chats that were `running`, `starting`, `stopping` or `importing` become `interrupted`, with
 //!    an explanatory error;
-//! 2. open runs (no `ended_at`) are interrupted;
-//! 3. in-flight submissions (`dispatching`, and `accepted` ones the harness may not have read)
+//! 3. open runs (no `ended_at`) are interrupted;
+//! 4. in-flight submissions (`dispatching`, and `accepted` ones the harness may not have read)
 //!    become `uncertain`, never to be resent automatically;
-//! 4. streaming messages become `interrupted`;
 //! 5. retry markers are cleared;
 //! 6. every registered feature recovery step runs (finishing or rolling back its intents).
 //!
@@ -17,7 +17,15 @@
 //! count as in flight. `saved` submissions stay saved: a message that was never handed over is
 //! delivered at the next start.
 
-use crate::db::{Database, MigrationRegistry};
+use crate::db::{timed, Database, MigrationRegistry};
+
+/// SQL for the chats that had work in hand when Helm ended: the only ones that can hold a
+/// half-written message. True until recovery rewrites their status, so it serves capture steps and
+/// the first updates below. It keeps a start from reading every message ever stored.
+pub const WORKING_CHATS: &str =
+    "SELECT id FROM chats WHERE status IN ('running', 'starting', 'stopping', 'importing')
+     UNION SELECT chat_id FROM runs WHERE ended_at IS NULL
+     UNION SELECT chat_id FROM chat_retry_markers";
 
 pub const INTERRUPTED_ERROR: &str = "Helm closed while this chat was working.";
 
@@ -34,8 +42,15 @@ pub fn run(db: &Database, registry: &MigrationRegistry) -> rusqlite::Result<Reco
     let now = crate::now_ms();
     db.write(|tx| {
         for step in &registry.capture {
-            (step.run)(tx)?;
+            timed(step.name, || (step.run)(tx))?;
         }
+        let messages = tx.execute(
+            &format!(
+                "UPDATE messages SET status = 'interrupted'
+                 WHERE status = 'streaming' AND chat_id IN ({WORKING_CHATS})"
+            ),
+            [],
+        )?;
         let chats = tx.execute(
             "UPDATE chats SET status = 'interrupted', error = ?1, updated_at = ?2 \
              WHERE status IN ('running', 'starting', 'stopping', 'importing')",
@@ -49,13 +64,9 @@ pub fn run(db: &Database, registry: &MigrationRegistry) -> rusqlite::Result<Reco
             "UPDATE submissions SET state = 'uncertain' WHERE state IN ('dispatching', 'accepted')",
             [],
         )?;
-        let messages = tx.execute(
-            "UPDATE messages SET status = 'interrupted' WHERE status = 'streaming'",
-            [],
-        )?;
         let retry_markers = tx.execute("DELETE FROM chat_retry_markers", [])?;
         for step in &registry.recovery {
-            (step.run)(tx)?;
+            timed(step.name, || (step.run)(tx))?;
         }
         if chats + runs + submissions + messages > 0 {
             crate::revisions::bump_global(tx)?;

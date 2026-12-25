@@ -195,6 +195,7 @@ export class FakeHost {
       await this.exited;
       clearTimeout(t);
     }
-    fs.rmSync(this.dir, { recursive: true, force: true });
+    // What the worker started may hold the folder a moment longer than the worker itself.
+    fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 }

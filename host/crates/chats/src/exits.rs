@@ -308,7 +308,12 @@ impl ExitLog {
         if let Err(e) = append(&self.dir, &line) {
             log::warn!("worker exit not logged: {e}");
         }
-        log::warn!(
+        log::log!(
+            if f.code == Some(0) && !crash {
+                log::Level::Info
+            } else {
+                log::Level::Warn
+            },
             "chat {}: worker exited ({}): {shown}",
             f.chat_id,
             f.code.map_or("no code".to_owned(), |c| c.to_string())

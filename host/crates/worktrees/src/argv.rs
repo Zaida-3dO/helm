@@ -1,10 +1,10 @@
 //! Reading a git command line the way git does, far enough to tell a worktree command from
-//! everything else. Only `worktree add` and `worktree remove` are recognised; every other command
+//! everything else. Only `worktree add`, `move` and `remove` are recognised; every other command
 //! line is "not ours" and is passed to the real git untouched.
 //!
 //! Not handled, on purpose: git aliases (`git wt add` when `alias.wt` is `worktree`) and
-//! autocorrected spellings. An unknown global option makes the parser look for `worktree add` or
-//! `worktree remove` anywhere in the arguments (fail closed).
+//! autocorrected spellings. An unknown global option makes the parser look for one of those
+//! pairs anywhere in the arguments (fail closed).
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,10 @@ pub enum Command {
     Other,
     WorktreeAdd {
         path: Option<String>,
+    },
+    WorktreeMove {
+        from: Option<String>,
+        to: Option<String>,
     },
     WorktreeRemove {
         path: Option<String>,
@@ -67,12 +71,15 @@ const FLAGS: &[&str] = &[
 /// `worktree add` options that take a value in the next argument.
 const ADD_WITH_VALUE: &[&str] = &["-b", "-B", "--reason"];
 
-fn first_positional(args: &[String], with_value: &[&str]) -> Option<String> {
+/// The arguments that are not options, in order.
+fn positionals(args: &[String], with_value: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
         if a == "--" {
-            return args.get(i + 1).cloned();
+            out.extend_from_slice(&args[i + 1..]);
+            break;
         }
         if with_value.contains(&a.as_str()) {
             i += 2;
@@ -82,21 +89,30 @@ fn first_positional(args: &[String], with_value: &[&str]) -> Option<String> {
             i += 1;
             continue;
         }
-        return Some(a.clone());
+        out.push(a.clone());
+        i += 1;
     }
-    None
+    out
 }
 
 fn command_from(verb: &str, rest: &[String]) -> Command {
     if verb != "worktree" {
         return Command::Other;
     }
+    let paths = |with_value| positionals(&rest[1..], with_value).into_iter();
     match rest.first().map(String::as_str) {
         Some("add") => Command::WorktreeAdd {
-            path: first_positional(&rest[1..], ADD_WITH_VALUE),
+            path: paths(ADD_WITH_VALUE).next(),
         },
+        Some("move") => {
+            let mut paths = paths(&[]);
+            Command::WorktreeMove {
+                from: paths.next(),
+                to: paths.next(),
+            }
+        }
         Some("remove" | "rm") => Command::WorktreeRemove {
-            path: first_positional(&rest[1..], &[]),
+            path: paths(&[]).next(),
         },
         _ => Command::Other,
     }
@@ -144,7 +160,9 @@ pub fn parse(args: &[String]) -> Parsed {
     }
     let command = if unknown {
         args.windows(2)
-            .position(|w| w[0] == "worktree" && matches!(w[1].as_str(), "add" | "remove" | "rm"))
+            .position(|w| {
+                w[0] == "worktree" && matches!(w[1].as_str(), "add" | "move" | "remove" | "rm")
+            })
             .map(|p| command_from("worktree", &args[p + 1..]))
             .unwrap_or(Command::Other)
     } else {
@@ -169,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn only_worktree_add_and_remove_are_recognised() {
+    fn only_worktree_add_move_and_remove_are_recognised() {
         use Command::*;
         let add = |path: Option<&str>| WorktreeAdd {
             path: path.map(Into::into),
@@ -177,7 +195,17 @@ mod tests {
         let rm = |path: Option<&str>| WorktreeRemove {
             path: path.map(Into::into),
         };
+        let mv = |from: Option<&str>, to: Option<&str>| WorktreeMove {
+            from: from.map(Into::into),
+            to: to.map(Into::into),
+        };
         for (line, want) in [
+            (
+                "worktree move C:/w/x ../y",
+                mv(Some("C:/w/x"), Some("../y")),
+            ),
+            ("worktree move -f -f x -- y", mv(Some("x"), Some("y"))),
+            ("worktree move x", mv(Some("x"), None)),
             ("status", Other),
             ("", Other),
             ("worktree list", Other),

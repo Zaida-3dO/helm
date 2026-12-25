@@ -357,7 +357,7 @@ test('short aside notes fold into the group with their thinking; shape decides, 
 test('in a local chat, working notes (text in the same response as the next tool calls) fold with the work; the last text and a question always show; a Claude chat keeps them', () => {
   // A note whose response stopped to run tool calls, as the host saves it.
   const working = (id: number, text: string, tools = ['Bash'], extra: Partial<MessageRow> = {}) =>
-    row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name, args: '{}', truncated: false })) }, ...extra });
+    row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'tool_use', tools: tools.map((name, k) => ({ id: `c${id}-${k}`, name })) }, ...extra });
   const call = (id: number, status: 'complete' | 'streaming' = 'complete') => row({ id, role: 'toolResult', toolName: 'Bash', status, timestamp: id * 1000 });
   const ask = (id: number) => row({ id, role: 'user', text: 'go', timestamp: id * 1000 });
   const reply = (id: number, text = 'Done: the build is green.') => row({ id, role: 'assistant', text, timestamp: id * 1000, details: { stopReason: 'end_turn' } });
