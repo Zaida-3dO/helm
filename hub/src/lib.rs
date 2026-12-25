@@ -25,7 +25,6 @@ pub mod relay;
 pub mod remote;
 pub mod secrets;
 pub mod server;
-pub mod share;
 pub mod speaker;
 pub mod speaker_http;
 pub mod store;

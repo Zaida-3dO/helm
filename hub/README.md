@@ -886,7 +886,6 @@ What is being typed in an answer survives every refresh.
 ```
 helm-hub serve                       # HUB_DB, HUB_BIND, HUB_TOKENS, HUB_LEGACY_PERSON, HUB_ALLOW_MUTATE, HUB_TELEGRAM_*, HUB_VOICE*, HUB_WAKE*, HUB_WATCHDOG_SECS
 helm-hub import <dir> --source S [--prune] [--retag]   # S: the source tag the imported memories carry (required)
-helm-hub share-existing [--dry-run] [--keep ID,ID] [--list FILE] [--revert]   # the one-off private -> shared move (below)
 helm-hub person|client|pair ...      # people, machines and pairing codes (see above)
 ```
 
@@ -922,25 +921,6 @@ using the same tag for the same folder. `--prune` then removes the memories of t
 only that source) whose files are gone or whose `name` changed. Memories written by agents, or
 imported under another source, are never touched. A file that failed to import keeps its old
 memory, and a run that finds no memory files prunes nothing (an unmounted folder looks empty).
-
-### Moving existing private memories to shared
-
-Memories written before sharing was the default are private to their owner, and importing a folder
-again does not change a memory's visibility, so one source can end up mixed. `helm-hub
-share-existing` moves them in one reversible step, at the redeploy:
-
-1. `helm-hub share-existing --dry-run` lists every private, owned memory (id, name, source, title)
-   and changes nothing. Read it: the hub does not record whether a memory was made private on
-   purpose or only by default, so any you want to keep private go in `--keep`.
-2. `helm-hub share-existing --keep 12,40` backs the database up next to it
-   (`hub.db.before-share-<time>.bak`), moves the rest (and their search copies) to shared, writes
-   the moved ids to `share-existing-<time>.txt` beside the database (or the `--list` file) and
-   records them in the `visibility_flips` table.
-3. `helm-hub share-existing --revert` puts the latest run back to private. A memory someone has
-   changed since stays as it is.
-
-Notes and sessions that a PC indexes are not touched: their visibility is the source's own setting
-on that PC and arrives with its next index pass.
 
 ## Build, test, run
 

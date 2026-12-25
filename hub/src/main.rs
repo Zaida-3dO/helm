@@ -35,12 +35,6 @@ USAGE:
                                        this source's memories whose files are gone;
                                        a folder keeps the source it was first imported
                                        under unless --retag is given
-  helm-hub share-existing [--dry-run] [--keep ID,ID] [--list FILE] [--revert]
-                                       the one-off move of memories that were private by
-                                       default to shared: --dry-run lists them and changes
-                                       nothing; a run backs the database up first, writes the
-                                       ids it moved to a file and records them; --keep leaves
-                                       those ids private; --revert undoes the latest run
 {}
   helm-hub --version
 
@@ -137,7 +131,6 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         None | Some("serve") => serve(),
         Some("import") => import(&args[1..]),
-        Some("share-existing") => share_existing(&args[1..]),
         Some(c) if admin::is_admin_command(c) => admin_command(&args),
         Some("--version") | Some("-V") => {
             println!("helm-hub {}", env!("CARGO_PKG_VERSION"));
@@ -263,143 +256,6 @@ fn import(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("import failed: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn share_existing(args: &[String]) -> ExitCode {
-    use helm_hub::share;
-    let args = match share::parse_args(args) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!(
-                "{e}
-
-{}",
-                usage()
-            );
-            return ExitCode::from(2);
-        }
-    };
-    let db = db_path();
-    let mut store = match Store::open(&db) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("cannot open the database: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let now = now_ms();
-    if args.dry_run {
-        match (
-            share::plan(store.conn(), &args.keep),
-            share::cutoff(store.conn()),
-        ) {
-            (Ok(plan), Ok(cutoff)) => {
-                if let Some(c) = cutoff {
-                    println!(
-                        "an earlier run stands: only memories last changed before {c} are looked at"
-                    );
-                }
-                println!(
-                    "{} private memories would move to shared (id, name, source, title):",
-                    plan.flip.len()
-                );
-                for r in &plan.flip {
-                    println!("  {}", r.line());
-                }
-                if !plan.secret.is_empty() {
-                    println!(
-                        "{} stay private because they look like they hold a credential:",
-                        plan.secret.len()
-                    );
-                    for r in &plan.secret {
-                        println!("  {}", r.line());
-                    }
-                }
-                println!("nothing was changed; --keep <ids> leaves memories private");
-                return ExitCode::SUCCESS;
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                eprintln!("cannot read the memories: {e}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    let backup = match share::backup(store.conn(), &db, now) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("the backup failed, so nothing was changed: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    println!("backup of the database: {}", backup.display());
-    if args.revert {
-        return match share::revert(store.conn_mut(), now) {
-            Ok(Some((batch, ids))) => {
-                println!(
-                    "put {} memories of batch {batch} back to private",
-                    ids.len()
-                );
-                ExitCode::SUCCESS
-            }
-            Ok(None) => {
-                println!("no earlier run is left to undo");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("the undo failed: {e}");
-                ExitCode::FAILURE
-            }
-        };
-    }
-    match share::share(store.conn_mut(), &args.keep, now) {
-        Ok(done) => {
-            let list = args.list.unwrap_or_else(|| share::list_path(&db, now));
-            let mut text: String = done
-                .moved
-                .iter()
-                .map(|r| {
-                    format!(
-                        "{}
-",
-                        r.line()
-                    )
-                })
-                .collect();
-            for r in &done.secret {
-                text.push_str(&format!(
-                    "skipped: looks like a secret	{}
-",
-                    r.line()
-                ));
-            }
-            if let Err(e) = std::fs::write(&list, text) {
-                eprintln!(
-                    "the move stands (batch {}), but the list of moved ids could not be written: {e}; \
-                     `helm-hub share-existing --revert` still undoes it",
-                    done.batch
-                );
-                return ExitCode::FAILURE;
-            }
-            println!(
-                "moved {} memories to shared (batch {}); the list is in {}",
-                done.moved.len(),
-                done.batch,
-                list.display()
-            );
-            if !done.secret.is_empty() {
-                println!(
-                    "{} memories look like they hold a credential and stay private (listed as skipped)",
-                    done.secret.len()
-                );
-            }
-            println!("`helm-hub share-existing --revert` undoes it");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("the move failed and nothing was changed: {e}");
             ExitCode::FAILURE
         }
     }
