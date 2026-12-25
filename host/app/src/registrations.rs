@@ -217,8 +217,6 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         extensions.push(helm_chats::runtime_ext::settings_extension(
             profile.dir.clone(),
         ));
-        // A chat's edits to the repository list, which Undo puts back.
-        extensions.push(helm_projects::repo_undo::settings_extension(&profile.dir));
         // A chat's edits to the rules and skills, which Undo puts back.
         extensions.push(helm_skills::undo::settings_extension(&profile.dir));
     }

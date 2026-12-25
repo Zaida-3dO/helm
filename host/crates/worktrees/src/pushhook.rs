@@ -10,6 +10,7 @@
 //! The file carries a marker line. Helm writes, rewrites and removes only a file with that line;
 //! a repository with a `pre-push` of its own, or with `core.hooksPath` set, is left as it is.
 
+use crate::config::is_clone_root;
 use crate::git::Git;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,8 @@ const MARKER: &str = "# Installed by Helm: Settings, Runtime, Repositories.";
 pub enum Guard {
     On,
     Off,
+    /// There is no clone in the folder (any more), so nothing to guard.
+    NoClone,
     /// The clone's hooks are its owner's, so the guard cannot be put there; why, for a person.
     Theirs(&'static str),
 }
@@ -41,13 +44,14 @@ fn script(branches: &[String]) -> String {
     format!(
         r#"#!/bin/sh
 {MARKER}
-# An agent's push to a protected branch is refused; your own pushes pass. Switch it off there.
+# An agent's push to a protected branch is refused; your own pushes pass. Switch it off there, or
+# delete this file: nothing else needs it.
 [ -n "$CLAUDECODE" ] && [ "$HELM_ALLOW_PUSH" != 1 ] || exit 0
 while read -r _ _ ref _; do
   case "$ref" in
     {})
       echo "Helm: agents do not push to ${{ref#refs/heads/}} here. Push a branch of your own and open a pull request." >&2
-      echo "If the user asked for this push, run it again with HELM_ALLOW_PUSH=1 in front." >&2
+      echo "If the user asked for this push, run it again with HELM_ALLOW_PUSH=1 in front (in PowerShell: \$env:HELM_ALLOW_PUSH=1; git push ...)." >&2
       exit 1 ;;
   esac
 done
@@ -59,6 +63,9 @@ exit 0
 
 /// What the clone has now, from its hook file alone.
 pub fn guard(clone: &Path) -> Guard {
+    if !is_clone_root(clone) {
+        return Guard::NoClone;
+    }
     match std::fs::read(file(clone)) {
         Ok(b) if String::from_utf8_lossy(&b).contains(MARKER) => Guard::On,
         Ok(_) => Guard::Theirs(OWN_HOOK),
@@ -69,7 +76,7 @@ pub fn guard(clone: &Path) -> Guard {
 /// Put the guard for `branches` in the clone, or bring it up to date.
 pub fn install(git: &Git, clone: &Path, branches: &[String]) -> std::io::Result<Guard> {
     let have = guard(clone);
-    if matches!(have, Guard::Theirs(_)) {
+    if matches!(have, Guard::Theirs(_) | Guard::NoClone) {
         return Ok(have);
     }
     if git
@@ -155,6 +162,10 @@ mod tests {
         run(&clone, &["worktree", "add", "-q", "-b", "work", &tree_path]);
 
         let bases = ["main".to_owned(), "release/1".to_owned(), "a'b".to_owned()];
+        // Nothing is made where a clone used to be: git could not clone there again.
+        let gone = d.path().join("gone");
+        assert_eq!(install(&git, &gone, &bases).unwrap(), Guard::NoClone);
+        assert!(!gone.exists());
         assert_eq!(guard(&clone), Guard::Off);
         assert_eq!(install(&git, &clone, &bases).unwrap(), Guard::On);
         assert_eq!(guard(&clone), Guard::On);
@@ -170,7 +181,12 @@ mod tests {
         ] {
             let (went, said) = push(&git, dir, agent, allow, refspec);
             assert_eq!(went, goes, "{refspec} agent {agent} allow {allow}: {said}");
-            assert_eq!(said.contains("HELM_ALLOW_PUSH=1"), !goes, "{said}");
+            for how in [
+                "with HELM_ALLOW_PUSH=1 in front",
+                "$env:HELM_ALLOW_PUSH=1; git push",
+            ] {
+                assert_eq!(said.contains(how), !goes, "{said}");
+            }
         }
 
         // Brought up to date in place, then taken out.
