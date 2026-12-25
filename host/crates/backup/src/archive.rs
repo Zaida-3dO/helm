@@ -18,10 +18,11 @@ pub const CREDENTIALS_DIR: &str = "credentials";
 
 /// Top-level profile folders Helm rebuilds on its own: per-run staging, caches and transient editor
 /// selections. They are not worth carrying, and a restore must not put old copies back.
-const REBUILT_DIRS: [&str; 6] = [
+const REBUILT_DIRS: [&str; 7] = [
     "runtime",
     "agent-bin",
     "workers",
+    "workers-old",
     "thumbs",
     "catalogue",
     "ide-context",
