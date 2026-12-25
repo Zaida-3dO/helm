@@ -156,7 +156,11 @@ test("live: model and effort changes made during a tool call reach the real CLI'
 });
 
 test("live: a command over ten seconds is moved to the background, and whoever ran it gets its outcome (nothing spent)", { skip: !live, timeout: 240_000 }, async () => {
-  const say = (body: Json) => JSON.stringify(((body.messages as Json[] | undefined) ?? []).at(-1)?.content ?? "");
+  // What a request adds since the step before it: a tool's result and a hook's note can be two messages.
+  const added = (body: Json) => {
+    const msgs = (body.messages as Json[] | undefined) ?? [];
+    return JSON.stringify(msgs.slice(msgs.findLastIndex((m) => m.role === "assistant") + 1));
+  };
   const step = (body: Json) => ((body.messages as Json[] | undefined) ?? []).filter((m) => m.role === "assistant").length;
   const isHelper = (body: Json) => JSON.stringify((body.messages as Json[] | undefined)?.[0] ?? "").includes("HELPER JOB");
   const command = (text: string) => ({ toolUse: { name: "Bash", input: { command: `sleep 14; echo ${text}`, timeout: 600_000, description: "A slow command" } } });
@@ -179,7 +183,7 @@ test("live: a command over ten seconds is moved to the background, and whoever r
     assert.equal((await host.request({ type: "prompt", submissionId: randomUUID(), text: "Go." }, 60_000)).success, true);
     await host.waitFor(() => assistants(host).some((m) => m.content.some((c) => c.text === "All done.")), 90_000, 0);
     const asked = fake.messages().map((m) => m.body ?? {}).filter((b) => Array.isArray(b.tools) && b.tools.length > 0);
-    const [helper, own] = [asked.filter(isHelper).map(say), asked.filter((b) => !isHelper(b)).map(say)];
+    const [helper, own] = [asked.filter(isHelper).map(added), asked.filter((b) => !isHelper(b)).map(added)];
     for (const moved of [helper[1], own[2]]) assert.match(moved ?? "", /moved to the background[^]*do not start a second copy/);
     assert.match(helper[1] ?? "", /Helm: to wait for this command, end your turn/);
     assert.match(helper[2] ?? "", /completed[^]*Carry on with its result/);
