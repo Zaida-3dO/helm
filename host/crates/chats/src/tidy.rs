@@ -254,6 +254,15 @@ mod tests {
         assert_eq!(state(), before, "a log that cannot be read");
 
         std::fs::write(&log, lines.join("\n") + "\n").unwrap();
+        // A write that fails part-way (a full disk) leaves the chat as it was; the next try works.
+        let on_messages = |sql: &str| db.write(|tx| tx.execute_batch(sql)).unwrap();
+        on_messages(
+            "CREATE TRIGGER full BEFORE UPDATE ON messages
+             BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END;",
+        );
+        assert!(slim(&db, &sessions, &chat).is_err());
+        assert_eq!(state(), before, "a disk that filled up");
+        on_messages("DROP TRIGGER full;");
         for _ in 0..2 {
             slim(&db, &sessions, &chat).unwrap();
             for ((id, raw, text, thinking, details), (was, (_, copy, goes))) in
