@@ -339,8 +339,8 @@ fn update_settings(ctx: &ToolCtx, a: Value) -> ToolResult {
                 };
                 applied.insert(k.clone(), entry);
                 if let Some(id) = id {
-                    recorded
-                        .push(json!({"changeId": id, "key": k, "before": before, "after": after}));
+                    recorded.push(json!({"changeId": id, "key": k,
+                        "name": crate::settings_allow::name(k), "before": before, "after": after}));
                 }
             }
             Ok(Err(why)) => {
@@ -633,7 +633,8 @@ fn announce(
         let list: Vec<Value> = undoable
             .iter()
             .map(|a| {
-                json!({"changeId": a.change_id, "key": a.key, "before": a.before, "after": a.after})
+                json!({"changeId": a.change_id, "key": a.key, "name": crate::settings_allow::name(&a.key),
+                    "before": a.before, "after": a.after})
             })
             .collect();
         events.emit(
@@ -705,7 +706,8 @@ pub fn record_external_change(
             .with("chatId", chat)
             .with(
                 "changes",
-                json!([{"changeId": id, "key": key, "before": before, "after": after}]),
+                json!([{"changeId": id, "key": key, "name": crate::settings_allow::name(key),
+                    "before": before, "after": after}]),
             ),
     );
     Ok(id)

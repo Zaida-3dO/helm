@@ -2,12 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { noticeFrom } from './settingsToast.ts';
 
-test('an external_settings event becomes one notice; many keys are summarised; malformed events show nothing', () => {
-  const one = noticeFrom({ kind: 'external_settings', chatId: 'c1', changes: [{ changeId: 4, key: 'theme', before: null, after: 'dark' }] });
-  assert.deepEqual(one, { chatId: 'c1', changeIds: [4], text: 'A chat changed a setting: theme' });
-  const n = noticeFrom({ chatId: 'c', changes: ['a', 'b', 'c', 'd', 'e'].map((key, i) => ({ changeId: i, key })) });
-  assert.equal(n?.text, 'A chat changed 5 settings: a, b, c and 2 more');
-  assert.equal(noticeFrom({ chatId: 'c', changes: [{ changeId: 1, key: 'mcpUnencryptedServers' }] })?.text, 'A chat changed a setting: plain http for an MCP server');
-  assert.equal(noticeFrom({ chatId: 'c', changes: [{ changeId: 1, key: 'weekShare' }] })?.text, "A chat let some work use more of Claude's week");
-  for (const bad of [{ chatId: 'c', changes: [] }, { changes: [{ changeId: 1, key: 'x' }] }, null]) assert.equal(noticeFrom(bad), null);
+test('a settings notice names what changed and to what; many are listed; malformed events show nothing', () => {
+  const change = (key: string, name: string, after?: unknown) => ({ changeId: 4, key, name, before: null, after });
+  const said = (...changes: unknown[]) => noticeFrom({ kind: 'external_settings', chatId: 'c1', changes })?.text;
+  for (const [c, text] of [
+    [change('sounds', 'Sounds', false), 'A chat turned Sounds off'],
+    [change('updateSource', 'Update folder', 'D:\\builds'), 'A chat set Update folder to D:\\builds'],
+    [change('stallMinutes', 'Minutes before a chat may be stuck', 20), 'A chat set Minutes before a chat may be stuck to 20'],
+    [change('knowledge', 'Knowledge', { judge: true }), 'A chat changed Knowledge'],
+    [change('weekShare', 'Share of the week', 'more'), "A chat let some work use more of Claude's week"],
+  ] as const) {
+    assert.equal(said(c), text);
+  }
+  assert.equal(said(...['a', 'b', 'c', 'd', 'e'].map((k) => change(k, k.toUpperCase()))), 'A chat changed 5 settings: A, B, C and 2 more');
+  assert.deepEqual(noticeFrom({ chatId: 'c1', changes: [change('x', 'X')] })?.changeIds, [4]);
+  for (const bad of [{ chatId: 'c', changes: [] }, { changes: [change('x', 'X')] }, null]) assert.equal(noticeFrom(bad), null);
 });

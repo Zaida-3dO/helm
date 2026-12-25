@@ -141,6 +141,51 @@ pub const CREDENTIALS: &[(&str, &str, &str)] = &[
     ("hub", "Hub", "the hub connection's token"),
 ];
 
+/// The names a key does not spell out for itself.
+const NAMES: &[(&str, &str)] = &[
+    ("agentSettingsAll", "Repository tools without asking"),
+    ("claudeExecutable", "Claude Code program"),
+    ("claudeWeekPct", "Claude week limit"),
+    ("deleteProfile", "Remove a profile"),
+    ("deviceRunFromOthers", "Running chats from other PCs"),
+    ("ideContext", "Editor context"),
+    ("localServers", "Local model servers"),
+    ("localSpeechReserveGb", "Graphics memory kept for speech"),
+    ("mcpEnabled", "MCP servers"),
+    ("mcpUnencryptedServers", "Plain http for an MCP server"),
+    ("nativeMcp", "Claude Code\u{2019}s own MCP servers"),
+    ("newChatPermissionMode", "Permissions in new chats"),
+    ("rolloverTokens", "Roll over size"),
+    ("rolloverTokensByModel", "Roll over size by model"),
+    ("skipPermissions", "Chats run without permission checks"),
+    ("stallMinutes", "Minutes before a chat may be stuck"),
+    ("updateSource", "Update folder"),
+    ("updateWithoutAsking", "Update Helm without asking"),
+    ("vaults", "Obsidian vaults"),
+    ("weekShare", "Share of Claude\u{2019}s week"),
+    ("workmode", "How chats work"),
+];
+
+/// The name a setting goes by wherever a person reads it: one of [`NAMES`], else its key as
+/// words (`sendBehavior` is "Send behavior").
+pub fn name(key: &str) -> String {
+    if let Some((_, name)) = NAMES.iter().find(|(k, _)| *k == key) {
+        return (*name).to_owned();
+    }
+    let mut out = String::with_capacity(key.len() + 4);
+    for c in key.chars() {
+        if out.is_empty() {
+            out.extend(c.to_uppercase());
+        } else if c.is_uppercase() {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out.replace("Mcp", "MCP").replace(" mcp", " MCP")
+}
+
 /// Read-only facts listed beside the settings: they report, they are not set. What they report
 /// is changed through the setting they come from, which their own text names.
 pub const READ_ONLY: &[&str] = &["hubConnection", "devices"];

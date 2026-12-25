@@ -901,6 +901,11 @@ button.ui-chip-main:hover {
   width: 4px;
   background: var(--t);
 }
+/* Something changed behind the reader's back: outlined, so it is not missed. */
+.ui-toast[data-tone='accent'] {
+  border-color: var(--t);
+  background: linear-gradient(var(--t-bg), var(--t-bg)), var(--surface);
+}
 @keyframes ui-notice-in {
   from {
     opacity: 0;
