@@ -120,20 +120,11 @@ pub const CLAUDE_TOKEN_ENV: &str = "HELM_CLAUDE_TOKEN";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LaunchSendBehavior {
-    /// `off`, `warn` or `redirect`.
-    pub long_commands: String,
-    pub opt_in: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Launch {
     pub chat_id: String,
     pub harness: &'static str,
     pub cwd: String,
     pub claude: ClaudeLaunch,
-    pub send_behavior: LaunchSendBehavior,
     /// Test-only worker limits; production launches omit them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limits: Option<Value>,
@@ -484,10 +475,6 @@ mod tests {
             harness: "claude",
             cwd: "C:/w".into(),
             claude: claude_launch(&rt, Some(&test), Some("opus".into()), None, None),
-            send_behavior: LaunchSendBehavior {
-                long_commands: "redirect".into(),
-                opt_in: false,
-            },
             limits: None,
             host_tools: None,
             chat_tools_directory: None,
@@ -496,7 +483,6 @@ mod tests {
         assert_eq!(v["claude"]["command"], "node.exe");
         assert_eq!(v["claude"]["commandArgs"][0], "fake.ts");
         assert_eq!(v["claude"]["skipPermissions"], true);
-        assert_eq!(v["sendBehavior"]["longCommands"], "redirect");
         assert_eq!(
             v["claude"]["fastMode"], true,
             "fast mode rides the launch explicitly, whatever the default is"

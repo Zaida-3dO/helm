@@ -399,9 +399,6 @@ impl Actor {
                     helm_skills::triggers::mark_tool_notes(&self.chat_id, agent, &keys);
                 }
             }
-            "long_command" => {
-                log::info!("chat {}: long command {}", self.chat_id, v);
-            }
             "shell_changes" => self.on_shell_changes(&v),
             "worker_error" => {
                 self.worker_error = str_of(&v, "error");

@@ -2,49 +2,6 @@
 
 use super::*;
 
-/// A new long-command setting relaunches an idle worker at once and a
-/// running one at its next idle point.
-#[tokio::test(start_paused = true)]
-async fn a_long_command_change_relaunches_workers_when_idle() {
-    let mut h = harness();
-    let (chat, _, mut w) = running_turn(&mut h).await;
-    h.db.write(|tx| {
-        helm_core::prefs::set_generic(tx, "sendBehavior", &json!({"longCommands": "off"}))
-    })
-    .unwrap();
-    h.rt.apply_send_behavior();
-    assert!(
-        w.no_command_for(Duration::from_millis(200)).await.is_none(),
-        "a running worker is not interrupted"
-    );
-    w.emit(json!({"type": "agent_settled", "outcome": "complete"}))
-        .await;
-    w.expect("shutdown").await;
-    w.exit().await;
-    h.until("idle", |h| h.status(&chat) == "idle").await;
-    // The next send launches with the new setting.
-    h.send(&chat, "again", "default").await;
-    let w2 = h.worker().await;
-    assert_eq!(
-        w2.req.send_behavior.long_commands,
-        crate::types::LongCommands::Off
-    );
-    // An idle worker relaunches at once.
-    let mut w2 = w2;
-    w2.ready().await;
-    let p = w2.expect("prompt").await;
-    ack(&w2, &p).await;
-    w2.emit(json!({"type": "agent_settled", "outcome": "complete"}))
-        .await;
-    h.until("idle again", |h| h.status(&chat) == "idle").await;
-    h.db.write(|tx| {
-        helm_core::prefs::set_generic(tx, "sendBehavior", &json!({"longCommands": "warn"}))
-    })
-    .unwrap();
-    h.rt.apply_send_behavior();
-    w2.expect("shutdown").await;
-}
-
 /// Entering the web search key, flipping "Offer in Claude chats" or forgetting the key reaches a
 /// chat that is already running at its next turn: an idle worker closes when the next send opens
 /// a turn and the fresh worker lists the tool again, resuming the same session; a working chat is

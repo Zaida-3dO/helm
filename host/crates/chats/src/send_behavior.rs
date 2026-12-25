@@ -1,15 +1,14 @@
 //! Send behaviour (settings-schema `sendBehavior`).
 //!
-//! Helm's defaults are [`HOME_DEFAULTS`]: asap, a 30 s wait limit,
-//! long commands redirected, per-tool Stop shown when supported. Everything that is measured
-//! "against the defaults" (what gets stored, and whether a chat counts as opted in) is measured
-//! against these, so a profile that never touched the setting behaves the default way.
+//! Helm's defaults are [`HOME_DEFAULTS`]: asap, a 30 s wait limit, per-tool Stop shown when
+//! supported. What gets stored is measured against these, so a profile that never touched the
+//! setting behaves the default way.
 //!
 //! Storage: the `sendBehavior` preference holds only the keys that differ from the defaults. The
 //! generic `preference` op validates it with [`helm_core::prefs::validate`] (unknown keys and bad
 //! values are refused); a stored value that cannot be read resolves to the defaults.
 
-use crate::types::{LongCommands, SendBehavior, SendMode};
+use crate::types::{SendBehavior, SendMode};
 use serde_json::{Map, Value};
 
 /// Helm's default send behaviour. The one place the defaults are written down.
@@ -18,7 +17,6 @@ pub const HOME_DEFAULTS: SendBehavior = SendBehavior {
     show_choices: true,
     wait_limit_seconds: Some(30),
     tool_stop: true,
-    long_commands: LongCommands::Redirect,
 };
 
 /// The full setting from the stored diff. Anything unreadable (not an object, a key of the wrong
@@ -50,12 +48,6 @@ pub fn resolve(stored: Option<&Value>) -> SendBehavior {
     if let Some(v) = m.get("toolStop").and_then(Value::as_bool) {
         out.tool_stop = v;
     }
-    if let Some(v) = m
-        .get("longCommands")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-    {
-        out.long_commands = v;
-    }
     out
 }
 
@@ -73,12 +65,6 @@ pub fn diff(sb: &SendBehavior) -> Value {
     Value::Object(out)
 }
 
-/// A chat counts as opted in when any field differs from the defaults. The
-/// worker receives `{longCommands, optIn}` at launch.
-pub fn opt_in(sb: &SendBehavior) -> bool {
-    *sb != HOME_DEFAULTS
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,10 +75,8 @@ mod tests {
         let sb = resolve(None);
         assert_eq!(sb.mode, SendMode::Asap);
         assert_eq!(sb.wait_limit_seconds, Some(30));
-        assert_eq!(sb.long_commands, LongCommands::Redirect);
         assert!(sb.tool_stop);
         assert!(sb.show_choices);
-        assert!(!opt_in(&sb));
         assert_eq!(diff(&sb), json!({}));
     }
 
@@ -103,8 +87,7 @@ mod tests {
         ));
         assert_eq!(sb.mode, SendMode::Interrupt);
         assert_eq!(sb.wait_limit_seconds, None);
-        assert_eq!(sb.long_commands, LongCommands::Redirect);
-        assert!(opt_in(&sb));
+        assert!(sb.tool_stop);
         assert_eq!(
             diff(&sb),
             json!({"mode": "interrupt", "waitLimitSeconds": null})
@@ -128,7 +111,6 @@ mod tests {
             show_choices: false,
             wait_limit_seconds: None,
             tool_stop: false,
-            long_commands: LongCommands::Off,
         };
         helm_core::prefs::validate(helm_core::prefs::SEND_BEHAVIOR, &diff(&sb)).unwrap();
         assert_eq!(resolve(Some(&diff(&sb))), sb);

@@ -828,14 +828,6 @@ pub enum SendMode {
     Interrupt,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum LongCommands {
-    Off,
-    Warn,
-    Redirect,
-}
-
 /// The resolved send behaviour (settings-schema `sendBehavior`): always the full
 /// object, with the defaults ([`crate::send_behavior::HOME_DEFAULTS`]) filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -845,7 +837,6 @@ pub struct SendBehavior {
     pub show_choices: bool,
     pub wait_limit_seconds: Option<u32>,
     pub tool_stop: bool,
-    pub long_commands: LongCommands,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

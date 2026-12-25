@@ -79,8 +79,6 @@ impl Actor {
                     .flatten()
             })
             .unwrap_or_default();
-        let sb = self.live.lock().unwrap().thread.send_behavior;
-        self.launched_long = Some(sb.long_commands);
         self.relaunch_on_idle = false;
         self.provider_switch_pending = false;
         // A chat on a local model starts the worker for the name its preparation answered (for
@@ -118,7 +116,6 @@ impl Actor {
             // The chat's own fast-mode pick, if it has one; the spawner falls back to the
             // runtime file's default.
             fast_mode: chat.fast_mode,
-            send_behavior: sb,
             host: crate::hostcalls::launch(
                 &self.sh,
                 &self.chat_id,
