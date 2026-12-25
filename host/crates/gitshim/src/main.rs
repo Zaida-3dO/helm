@@ -4,8 +4,8 @@
 //! every command to the real git unchanged, with three exceptions:
 //!
 //! - `git worktree add` in a repository on the "off" list is refused;
-//! - `git worktree add` anywhere else than `<root>/<repository>/<name>` is refused, with the right
-//!   path to use. A repository that itself lies in the temp folder (a test's) and the
+//! - `git worktree add` or `move` to anywhere else than `<root>/<repository>/<name>` is refused,
+//!   with the right path to use. A repository that itself lies in the temp folder (a test's) and the
 //!   `.claude/worktrees` folders Claude Code makes for its helpers are left alone;
 //! - `git worktree remove` in a repository on the "off" list is refused while the worktree still
 //!   holds links (junctions or symlinks), because a recursive delete could follow one into a
@@ -116,15 +116,15 @@ fn folded(p: &Path) -> PathBuf {
     out
 }
 
-/// Why `git worktree add <path>` may not run, when that is not where worktrees go. `clone` is the
-/// repository's own folder.
-fn misplaced(parsed: &argv::Parsed, clone: &str, path: &str) -> Option<String> {
+/// Why `git worktree <verb>` may not put a worktree at `target`, when that is not where they go.
+/// `clone` is the repository's own folder.
+fn misplaced(verb: &str, clone: &str, target: &Path) -> Option<String> {
     if std::env::var_os("HELM_WORKTREE_ANYWHERE").is_some_and(|v| v == "1") {
         return None;
     }
     let root = std::env::var_os("HELM_WORKTREE_ROOT").filter(|r| !r.is_empty())?;
     let root = PathBuf::from(root);
-    let target = folded(&acting_in(parsed).join(path));
+    let target = folded(target);
     let key = rules::path_key(target.to_string_lossy());
     let below_root = key.strip_prefix(&format!("{}/", rules::path_key(root.to_string_lossy())));
     let temp = offlist::plain_canonical(&std::env::temp_dir());
@@ -145,7 +145,7 @@ fn misplaced(parsed: &argv::Parsed, clone: &str, path: &str) -> Option<String> {
         .unwrap_or_else(|| "<name>".into());
     let right = root.join(rules::repo_short(&repo)).join(name);
     Some(format!(
-        "Git worktrees go in {}, and {} is not there. Use {} instead. If the user asked for this other place, run your command again with HELM_WORKTREE_ANYWHERE=1 set: `HELM_WORKTREE_ANYWHERE=1 git worktree add ...` in bash, `$env:HELM_WORKTREE_ANYWHERE=1; git worktree add ...` in PowerShell.",
+        "Git worktrees go in {}, and {} is not there. Use {} instead. If the user asked for this other place, run your command again with HELM_WORKTREE_ANYWHERE=1 set: `HELM_WORKTREE_ANYWHERE=1 git worktree {verb} ...` in bash, `$env:HELM_WORKTREE_ANYWHERE=1; git worktree {verb} ...` in PowerShell.",
         root.join("<repository>").join("<name>").display(),
         target.display(),
         right.display()
@@ -184,7 +184,23 @@ fn main() -> ExitCode {
             let why = path
                 .as_ref()
                 .zip(folders.last())
-                .and_then(|(path, clone)| misplaced(&parsed, clone, path));
+                .and_then(|(path, clone)| misplaced("add", clone, &acting_in(&parsed).join(path)));
+            if let Some(why) = why {
+                return refuse(&why);
+            }
+        }
+        Command::WorktreeMove {
+            from: Some(from),
+            to: Some(to),
+        } => {
+            let mut target = acting_in(&parsed).join(to);
+            // Into a folder that exists, git puts it under its own name.
+            if target.is_dir() {
+                target.extend(Path::new(from).file_name());
+            }
+            let why = folders
+                .last()
+                .and_then(|clone| misplaced("move", clone, &target));
             if let Some(why) = why {
                 return refuse(&why);
             }

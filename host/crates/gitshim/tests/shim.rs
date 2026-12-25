@@ -192,4 +192,34 @@ fn a_worktree_goes_in_the_folder_for_worktrees() {
             assert!(said.contains("HELM_WORKTREE_ANYWHERE=1 git"), "{said}");
         }
     }
+    // Moving one is held to the same place. (folder to move to, let through)
+    let (moved, group, outside) = (at("w/some-clone/m"), at("w/some-clone"), at("."));
+    let mut from = in_place.clone();
+    for (to, through) in [
+        (&beside, false),
+        (&outside, false),
+        (&moved, true),
+        // Into a folder that exists it keeps its name, so this is where it already is.
+        (&group, true),
+    ] {
+        let o = stand_in(&clone, &real)
+            .env("TMP", &temp)
+            .env("TEMP", &temp)
+            .env("TMPDIR", &temp)
+            .env("HELM_WORKTREE_ROOT", &root)
+            .args(["worktree", "move", &from, to])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(
+            said.contains("Git worktrees go in"),
+            !through,
+            "{to}: {said}"
+        );
+        if to == &moved {
+            assert!(o.status.success(), "{said}");
+            from = moved.clone();
+        }
+        assert!(Path::new(&from).is_dir(), "{to}: {said}");
+    }
 }
