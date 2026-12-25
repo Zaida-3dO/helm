@@ -1,20 +1,10 @@
-// The quiet facts at the end of a reply's action row: the turn time and the token chip.
+// The quiet facts around a message: its time, the tokens it added, the context the chat holds.
 
 import type { MessageRow } from '../api/types.ts';
-import { opensTurn, type Item } from './workBlocks.ts';
+import { opensTurn } from './workBlocks.ts';
 import { toolArgs } from './toolKinds.ts';
 
 type Usage = NonNullable<MessageRow['details']['usage']>;
-
-/** "less than a second", "12s", "2m 14s", "1h 3m". Rounds like "Worked for" so the two agree. */
-export function formatTurnTime(ms: number): string {
-  if (ms < 1000) return 'less than a second';
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
-}
 
 /** Tokens this reply added: everything except input read back from the cache. */
 export function newTokens(u: Usage): number {
@@ -205,56 +195,9 @@ export function tokenChip(u: Usage): { text: string; title: string } {
 }
 
 /**
- * The turn time shown in a reply's action row: on the last reply of a turn whose work folded,
- * from the turn's first work output to that reply. A turn with nothing folded shows no time.
- */
-export function turnTimes(items: Item[]): Map<number, number> {
-  const out = new Map<number, number>();
-  let firstTs: number | null = null;
-  let lastTs: number | null = null;
-  let reply: number | null = null;
-  let hadFold = false;
-  const close = () => {
-    if (hadFold && reply !== null && firstTs !== null && lastTs !== null) out.set(reply, lastTs - firstTs);
-    firstTs = null;
-    lastTs = null;
-    reply = null;
-    hadFold = false;
-  };
-  // Items arrive in visual order, and a group can sit above an older note of the same turn: the
-  // span is the least and greatest timestamp seen, not first and last seen.
-  const note = (ts: number) => {
-    if (firstTs === null || ts < firstTs) firstTs = ts;
-    if (lastTs === null || ts > lastTs) lastTs = ts;
-  };
-  for (const it of items) {
-    // The note summary tile's rows are the fold's own rows, which the loop already counts.
-    if (it.kind === 'agents' || it.kind === 'notes') continue;
-    // A divider between the sessions of a roll-over stack ends the turn above it.
-    if (it.kind === 'divider') {
-      close();
-      continue;
-    }
-    if (it.kind === 'fold') {
-      hadFold = true;
-      for (const r of it.rows) note(r.timestamp);
-      continue;
-    }
-    const r = it.row;
-    if (opensTurn(r)) close();
-    else {
-      note(r.timestamp);
-      if (r.role === 'assistant' && r.text.trim()) reply = r.id;
-    }
-  }
-  close();
-  return out;
-}
-
-/**
  * The skills a turn used, on the turn's last reply: `personal:`, `project:` and `helm:` skills
  * alike, as the names the Skill tool was called with, one per line. Only a reply with text carries
- * them, and only a message from the person starts a new turn (see `opensTurn`).
+ * them (see `opensTurn`).
  */
 export function skillsByReply(rows: readonly MessageRow[]): Map<number, string> {
   const out = new Map<number, string>();

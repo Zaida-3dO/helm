@@ -1,17 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agoText, compactCount, contextSize, contextVerdict, messageTimeFull, messageTimeLabel, messageTimeShort, contextTokens, formatTurnTime, isTooLargeRefusal, newTokens, parseRolloverTokens, tokenChip, turnTimes, skillsByReply, chatRefOpens, chatChipTarget, ROLL_OVER_TOKENS, type ChatContextReading } from './rowMeta.ts';
+import { agoText, compactCount, contextSize, contextVerdict, messageTimeFull, messageTimeLabel, messageTimeShort, contextTokens, isTooLargeRefusal, newTokens, parseRolloverTokens, tokenChip, skillsByReply, chatRefOpens, chatChipTarget, ROLL_OVER_TOKENS, type ChatContextReading } from './rowMeta.ts';
 
 const usage = { inputTokens: 1200, outputTokens: 300, cacheReadTokens: 40_000, cacheWriteTokens: 500, costUsd: 0 };
-
-test('turn time reads in seconds, minutes and hours', () => {
-  assert.equal(formatTurnTime(400), 'less than a second');
-  assert.equal(formatTurnTime(12_400), '12s');
-  // Rounded like formatElapsed, so a 3.6 s turn reads "4s" in both places.
-  assert.equal(formatTurnTime(3_600), '4s');
-  assert.equal(formatTurnTime(134_000), '2m 14s');
-  assert.equal(formatTurnTime(3_780_000), '1h 3m');
-});
 
 test('the token chip leaves out input read from the cache', () => {
   assert.equal(newTokens(usage), 2000);
@@ -25,25 +16,6 @@ test('compact counts', () => {
   assert.equal(compactCount(1250), '1.3k');
   assert.equal(compactCount(12_400), '12k');
   assert.equal(compactCount(3_400_000), '3.4M');
-});
-
-test('the turn time sits on the last reply of a turn whose work folded', async () => {
-  const { layout } = await import('./workBlocks.ts');
-  const { row } = await import('../dev/fixtures.ts');
-  const rows = [
-    row({ id: 1, role: 'user', timestamp: 0 }),
-    row({ id: 2, role: 'assistant', text: 'let me look', timestamp: 5_000 }),
-    row({ id: 3, role: 'toolResult', toolName: 'Read', timestamp: 6_000 }),
-    row({ id: 4, role: 'assistant', text: 'done', timestamp: 20_000 }),
-    row({ id: 5, role: 'user', text: 'Hello', timestamp: 30_000 }),
-    row({ id: 6, role: 'assistant', text: 'Hi', timestamp: 60_000 }),
-  ];
-  const times = turnTimes(layout(rows, false));
-  assert.deepEqual([...times], [[4, 15_000]]);
-  // A message from another chat in the middle of a turn does not end it: the span runs to the reply.
-  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat' }, timestamp: 8_000 });
-  const mid = [rows[0]!, rows[1]!, peer, row({ id: 4, role: 'toolResult', toolName: 'Read', timestamp: 9_000 }), row({ id: 5, role: 'assistant', text: 'done', timestamp: 40_000 })];
-  assert.deepEqual([...turnTimes(layout(mid, false))], [[5, 35_000]]);
 });
 
 test('the context size is the newest reply that reports usage: input plus cache reads and writes', async () => {
@@ -218,7 +190,7 @@ test('the skills of a turn sit on its last reply, once each; chat chips open onl
   ];
   assert.deepEqual([...skillsByReply(rows)], [[6, 'personal:spanish-trainer\nhelm:review']]);
   // A message from another chat mid-turn keeps the turn's skills together on its reply.
-  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat' } });
+  const peer = row({ id: 3, role: 'user', text: '[Message from another chat: "Boss" (chat-9)]\nSent by another Helm chat.\n\nHi.', details: { origin: 'other_chat', mode: 'steer' } });
   assert.deepEqual([...skillsByReply([rows[0]!, rows[1]!, peer, skill(4, 'helm:review'), row({ id: 5, role: 'assistant', text: 'ok' })])], [[5, 'personal:spanish-trainer\nhelm:review']]);
   assert.equal(chatRefOpens([], 'x'), true, 'a list that has not loaded says nothing');
   assert.equal(chatRefOpens([{ id: 'a' }], 'a'), true);

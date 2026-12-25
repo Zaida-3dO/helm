@@ -344,6 +344,11 @@ impl Actor {
                     self.context_row(ContextKind::Notice, &text);
                 }
             }
+            "rule_stopped" => {
+                if let Some(text) = str_of(&v, "text") {
+                    self.context_row(ContextKind::RuleStop, &text);
+                }
+            }
             "rules_shown" => {
                 // A tool call went out with a rule note beside it. Taking this line here also
                 // means the skills registry never sees it, so record the acknowledged notes here:

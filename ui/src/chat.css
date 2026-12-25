@@ -116,310 +116,178 @@ button.danger {
   margin: 0 auto 0 max(0px, calc((100% - var(--chat-column)) / 2 * var(--column-factor)));
 }
 
+/* A message. The person's own sit on the right; another chat, a schedule, someone else and Helm on
+ * the left. The row's tone colours the bubble and its sender line. */
 .row-user {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   /* The hover actions sit in this bottom space (bottom: 0); the padding is theirs, not extra air. */
   padding: 6px 0 26px;
-  font-size: 14px;
-  line-height: 1.7;
+}
+.row-user.from-them,
+.row-user.from-them .bubble {
+  align-items: flex-start;
 }
 
-.row-user .bubble,
+.bubble,
 .queue-bubble {
-  background: var(--surface-alt);
-  border: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
-  border-radius: 16px 16px 4px 16px;
+  max-width: min(calc(620 * var(--ui-unit)), 90%);
   padding: 10px 15px;
-  max-width: min(620px, 90%);
+  border: 1px solid var(--t-line);
+  border-radius: var(--radius-dialog) var(--radius-dialog) var(--radius-sm) var(--radius-dialog);
+  background: var(--t-bg);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+.from-them .bubble {
+  border-radius: var(--radius-sm) var(--radius-dialog) var(--radius-dialog) var(--radius-dialog);
+}
+
+/* A message this chat sent to another, in the agent's own row. */
+.said-by-me {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 6px 0;
+}
+.bubble.is-link {
+  cursor: var(--cursor-pointer);
+}
+.bubble.is-link:hover {
+  border-color: var(--t);
+}
+
+/* A long message shows its first lines, fading out, until "Show all". */
+.bubble-cut {
+  max-height: 9.6em;
+  overflow: hidden;
+  mask-image: linear-gradient(black 60%, transparent);
+}
+.bubble-more {
+  display: block;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--type-sm);
+  font-weight: 600;
+  color: var(--t);
+  cursor: var(--cursor-pointer);
+}
+.bubble-more:hover {
+  text-decoration: underline;
+}
+
+/* Who sent it, from where and when. */
+.sender-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-bottom: 5px;
+  padding: 0 4px;
+  font-size: var(--type-sm);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sender-line .ui-icon {
+  flex: none;
+  color: var(--t);
+}
+.sender-line b,
+.sender-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--t, var(--accent));
+}
+.sender-line .num {
+  font-variant-numeric: tabular-nums;
+}
+.sender-name {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.sender-name:hover {
+  text-decoration: underline;
+}
+
+.schedule-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+}
+.schedule-facts dt {
+  color: var(--muted);
+}
+.schedule-facts dd {
+  margin: 0;
+}
 
 .row-meta {
-  font-size: 12px;
+  font-size: var(--type-sm);
   margin-top: 2px;
 }
 
-/* A message from another agent or the app, in the transcript as a compact card: a head naming
- * the sender (linked to the sending chat when one did) and one line of digest, collapsed to two
- * lines; the whole text the agent received opens behind the chevron. */
-.note-card {
-  border-left: 3px solid var(--accent-line);
-}
-.note-card-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
+/* Helm's note to the agent: one quiet line where it came, no bubble, so it reads as a mark in the
+ * timeline rather than as a message. A click opens the full text. */
+.helm-line {
   min-width: 0;
-}
-.note-card-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.note-card-glyph {
-  flex: none;
-  color: var(--muted);
-}
-.note-card-toggle {
-  display: inline-flex;
-  align-items: center;
-  background: none;
-  border: 0;
-  padding: 2px;
-  color: inherit;
-  cursor: pointer;
-}
-.note-card-chevron {
-  transition: transform 0.15s ease;
-}
-.note-card.open .note-card-chevron {
-  transform: rotate(90deg);
-}
-.note-card-from {
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  font-weight: 600;
-  color: inherit;
-  text-decoration: underline dashed;
-  cursor: pointer;
-}
-/* The one-line digest under the head; it stays visible when the card opens. */
-.note-card-digest {
-  font-size: 13px;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The digest stays first when the card is open, separated from the full text by a rule, so
-   opening a card never loses the line that says what it is. */
-.note-card-summary {
-  font-size: 13px;
-  margin-top: 2px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--line);
-}
-.note-card-body {
-  margin-top: 6px;
-  font-size: 13px;
-}
-.note-card.open .note-card-body {
-  border-top: 1px solid var(--line);
-  padding-top: 4px;
-}
-/* The small tag beside the sender's name: what the message between chats was for. */
-.note-card-kind {
-  flex: none;
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 0 4px;
-}
-.note-card-note {
-  font-size: 12px;
-  margin-top: 6px;
-}
-
-/* The summary tile for the delivered notes a closed work group holds, sitting just above its
- * header: one quiet line each — sender, kind tag, first sentence. Same left rule as the cards it
- * stands in for, so it reads as part of the same grammar. It is a .row, so it sits in the same
- * column as the cards around it: only its top and bottom margins are its own, and its one track
- * may shrink below its content, so a long sender name ends in an ellipsis instead of widening the
- * tile past the pane's edge. */
-.notes-tile {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
-  margin-top: 6px;
-  margin-bottom: 2px;
-  padding: 7px 8px 8px 10px;
-  border-left: 3px solid var(--accent-line);
-}
-.notes-tile-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  font-size: 12px;
-}
-.notes-tile-glyph {
-  flex: none;
-  color: var(--muted);
-}
-.notes-tile-sender {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 600;
-}
-.notes-tile-digest {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.notes-tile-more {
-  font-size: 11px;
-  margin-top: 2px;
-}
-
-/* Helm's nudge to the agent to carry on: one quiet line where it fired, no card and no rule, so it
- * reads as a mark in the timeline rather than as a message. A click opens the full text. */
-.row-nudge {
   /* More room below, so it does not read as the heading of the reply under it. */
-  padding: 2px 0 12px;
-}
-.nudge-line {
-  min-width: 0;
-  font-size: 12px;
+  padding-bottom: 8px;
+  font-size: var(--type-sm);
   color: var(--muted);
 }
-.nudge-line-head {
+.helm-line-head {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
   gap: 5px;
   max-width: 100%;
   min-width: 0;
   padding: 2px 4px 2px 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: none;
   font: inherit;
   color: inherit;
   text-align: left;
   cursor: var(--cursor-pointer);
 }
-.nudge-line-head:hover:not(:disabled) {
+.helm-line-head:hover:not(:disabled) {
   background: none;
   color: var(--secondary);
 }
-.nudge-line-chevron {
+.helm-line-chevron {
   flex: none;
   transition: transform 0.15s ease;
 }
-.nudge-line.open .nudge-line-chevron {
+.helm-line.open .helm-line-chevron {
   transform: rotate(90deg);
 }
-.nudge-line-text {
+.helm-line-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nudge-line-count {
-  flex: none;
-  font-weight: 600;
-}
-.nudge-line-body {
+.helm-line-body {
   margin: 4px 0 6px 5px;
   padding-left: 11px;
   border-left: 1px solid var(--line);
   color: var(--secondary);
 }
-.nudge-line-message + .nudge-line-message {
+.helm-line-message + .helm-line-message {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--line);
-}
-
-/* What a finished app_send_message looks like on the sender's side: who it went to (linked), the
- * kind tag, and the first line of the message. The same left-rule language as the note card reads
- * back at you that you get. */
-.sent-card {
-  border-left: 3px solid var(--accent-line);
-}
-.sent-card-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  min-width: 0;
-}
-.sent-card-glyph {
-  flex: none;
-  color: var(--muted);
-}
-.sent-card-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.sent-card-line {
-  font-size: 13px;
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A message a page wrote: the page's card. Collapsed it shows the page's name and a summary;
- * it expands to the whole text the agent received. */
-.page-card {
-  border-left: 3px solid var(--accent-line);
-}
-.page-card-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-.page-card-overview {
-  white-space: pre-wrap;
-  font-size: 13px;
-}
-.page-card-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 6px;
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  font-size: 12px;
-  color: inherit;
-  cursor: pointer;
-}
-.page-card-chevron {
-  transition: transform 0.15s ease;
-}
-.page-card.open .page-card-chevron {
-  transform: rotate(90deg);
-}
-.page-card-note {
-  font-size: 12px;
-  margin-top: 6px;
-}
-
-/* Where a message came from, above its bubble (a Telegram message). */
-.row-origin {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  margin-bottom: 4px;
-}
-
-.row-user {
-  position: relative;
 }
 
 /* The reply's action row: a quiet flex row that appears on hover or keyboard focus. Its space is
@@ -507,6 +375,11 @@ button.danger {
   color: var(--muted);
   opacity: 0;
   transition: opacity 120ms var(--ease-out-soft);
+}
+
+.from-them .row-user-actions {
+  right: auto;
+  left: 0;
 }
 
 .row-user:hover .row-user-actions,
@@ -1414,7 +1287,7 @@ button.danger {
     margin-right: 12px;
   }
 
-  .row-user .bubble {
+  .bubble {
     max-width: 92%;
   }
 }

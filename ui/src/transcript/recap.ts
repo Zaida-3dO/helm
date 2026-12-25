@@ -24,8 +24,8 @@ export interface Recap {
   galleries: { galleryId: string; count: number }[];
 }
 
-/** The recap for one turn's rows (everything after the user's message), or null when it is too small to need one. */
-export function buildRecap(work: readonly MessageRow[]): Recap | null {
+/** The recap for one turn's rows (everything after its opening message) and the time worked on them, or null when it is too small to need one. */
+export function buildRecap(work: readonly MessageRow[], elapsedMs: number): Recap | null {
   const tools = work.filter((r) => r.role === 'toolResult');
   const checklist = turnChecklist(work);
   if (!checklist && tools.length < RECAP_MIN_STEPS) return null;
@@ -39,7 +39,7 @@ export function buildRecap(work: readonly MessageRow[]): Recap | null {
     if (g) galleries.push(g);
   }
   return {
-    elapsedMs: work.length > 1 ? Math.max(0, work[work.length - 1]!.timestamp - work[0]!.timestamp) : 0,
+    elapsedMs,
     checklist,
     toolSteps: tools.length,
     files: edited.size,

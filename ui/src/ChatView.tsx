@@ -6,6 +6,7 @@ import type { ChatOps } from './api/ops.ts';
 import { remoteChatOps } from './api/devices.ts';
 import type { MessageRow } from './api/types.ts';
 import { HOME_SEND_BEHAVIOR } from './api/types.ts';
+import { NO_DRAFT_REVISION } from './actions/send.ts';
 import { FlagNote } from './attention/index.ts';
 import { Composer, isBusy } from './composer/Composer.tsx';
 import { useRemoteChat } from './devices/hooks.ts';
@@ -381,6 +382,9 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
         setEditing(null);
       },
       onCancelEdit: () => setEditing(null),
+      onTryAgain: chat?.archived
+        ? undefined
+        : () => void ops.send(chatId, crypto.randomUUID(), 'Your last turn stopped on an error. Try again.', 'default', NO_DRAFT_REVISION, { origin: 'action' }).catch((e: unknown) => setNotice(e instanceof Error ? e.message : String(e))),
       onForward: remoteOn ? forwardHere : undefined,
       canStopTool: (row: MessageRow) =>
         behavior.toolStop && Boolean(thread?.capabilities.stopTool) && Boolean(row.details?.stoppable) && row.status === 'streaming',
@@ -395,7 +399,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
       openCards,
       setCardOpen,
     }),
-    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, remoteOn, forwardHere, openCards, setCardOpen],
+    [behavior.toolStop, thread?.capabilities.stopTool, thread?.stopCheck, stopTool, chatId, latestAssistantId, busy, interactionOpen, editing, ops, elements, mentionRepo, remote?.state.deviceName, chat?.model, chat?.archived, remoteOn, forwardHere, openCards, setCardOpen],
   );
 
   // Escape while the chat works stops the turn; whatever it had not read goes back to it at

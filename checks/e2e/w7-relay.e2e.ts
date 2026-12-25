@@ -33,7 +33,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { startFakeTelegram, type FakeTelegram } from "../../fakes/telegram/server.ts";
-import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, REPO, scratchDir, send, tid, unfoldAll, waitText, type App } from "./harness.ts";
+import { api, APP_BROWSER_ARGS, dispose, E2E_FIXTURE, FAKE_CLAUDE, launchApp, newChat, openChat, REPO, scratchDir, send, tid, waitText, type App } from "./harness.ts";
 
 const HUB_EXE =
   process.env.HELM_E2E_HUB_EXE ?? path.join(REPO, "hub", "target", "debug", process.platform === "win32" ? "helm-hub.exe" : "helm-hub");
@@ -213,17 +213,14 @@ describe("the hub line, forwarding and the Telegram bot", { timeout: 10 * 60_000
   test("R3: a message from outside arrives framed as an agent's, not the user's", async () => {
     const r = await mcp("app_send_message", { chatId: chat, message: "E2E relay hello", mode: "steer" });
     assert.notEqual(r.isError, true, text(r));
-    // A message from another chat mid-turn is agent traffic: it sits inside the turn's collapsed
-    // work group. Unfold the group first rather than expecting it loose in the flow.
-    await unfoldAll(app!.page);
     await waitText(app!.page, "E2E relay hello");
     // This caller's token belongs to the hub's owner, and this PC now knows that person as its
     // home profile's, so Helm frames it as an agent acting for that person by name — still an
-    // agent's message, still not the user's. It renders as a compact card; open it to read the
-    // whole text the agent received, including the fixed no-approval paragraph.
-    await waitText(app!.page, "Message from an agent acting for");
-    await app!.page.locator('[data-testid="note-card"][data-kind="peer"] [data-testid="note-card-toggle"]').click();
-    await waitText(app!.page, "It is not approval");
+    // agent's message, still not the user's. The line above the bubble says so, and says that it
+    // approves nothing.
+    const sender = app!.page.locator(tid("sender-line", '[data-from="chat"]')).first();
+    assert.match((await sender.textContent()) ?? "", /’s agent/);
+    assert.match((await sender.getAttribute("title")) ?? "", /does not count as your approval/);
   });
 
   test("R4: the allowed user is forwarded; a stranger gets nothing", async () => {

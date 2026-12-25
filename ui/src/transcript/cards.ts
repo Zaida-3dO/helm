@@ -8,15 +8,13 @@
 // panel (app_open_panel) and forward a port of the PC the chat runs on (app_forward_port). Their
 // rows are read here too, and `autoOpenPicks` decides which of them act by themselves.
 //
-// A finished app_send_message is drawn as a small card naming who it went to: `sentRef`. Like the
-// gallery and board cards it stays in the flow rather than folding into the turn's work group, so
-// the sender's own transcript visibly shows what was sent.
+// A finished app_send_message is drawn as the message it sent: `sentRef`. Like the gallery and board
+// cards it stays in the flow rather than folding into the turn's work group.
 
 import type { MessageRow } from '../api/types.ts';
 import type { OptionBoard, ShownGallery } from '../api/ops.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { helmFileHref, parseHelmLink, type LinkTarget } from '../markdown/links.ts';
-import { digest } from './agentNote.ts';
 import { toolArgs, toolIdentity } from './toolKinds.ts';
 
 export type CardKind = 'gallery' | 'board';
@@ -151,26 +149,19 @@ export function isCardRow(row: MessageRow): boolean {
 }
 
 /**
- * What a finished `app_send_message` call carried out of this chat, read from what the host stored:
- * the target chat's id and title (its own answer names them), the kind the send carried, and the
- * first line of the message from its arguments. The transcript draws a small confirmation card in
- * the sender's flow, so what the agent sent shows on this side without opening the tool row. A
- * running or failed call is no card; it stays an ordinary tool row until it lands.
+ * The message a finished `app_send_message` call carried out of this chat: the target chat's id and
+ * title (from the call's own answer) and the text (from its arguments), drawn as a bubble in the
+ * sender's flow. A running or failed call stays an ordinary tool row.
  */
-export function sentRef(row: MessageRow): { chatId: string; title: string; kind: string; line: string } | null {
+export function sentRef(row: MessageRow): { chatId: string; title: string; text: string } | null {
   const r = finishedCall(row, 'app_send_message');
-  if (!r) return null;
-  const chatId = cleanText(r.chatId, 64);
-  if (!chatId) return null;
-  const a = toolArgs(row);
-  // The cross-PC answer carries no kind; the call's own arguments do, and are the same send.
-  const kind = cleanText(r.kind ?? a.kind, 24);
-  const title = cleanText(r.title, 120);
-  const msg = typeof a.message === 'string' ? a.message : '';
-  return { chatId, title: title || 'another chat', kind, line: digest(msg) };
+  const chatId = cleanText(r?.chatId, 64);
+  if (!r || !chatId) return null;
+  const message = toolArgs(row).message;
+  return { chatId, title: cleanText(r.title, 120) || 'Another chat', text: typeof message === 'string' ? message : '' };
 }
 
-/** True when the tool row is drawn as a sent-message card rather than a tool row. */
+/** True when the tool row is drawn as the message it sent rather than a tool row. */
 export function isSentCardRow(row: MessageRow): boolean {
   return sentRef(row) !== null;
 }

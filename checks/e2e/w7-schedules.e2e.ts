@@ -74,10 +74,10 @@ async function sendMessage(text: string): Promise<void> {
   await page().locator(tid("send")).dispatchEvent("click");
 }
 
-/** Counts the compact schedule cards in the open chat (a prompt never shows as a full bubble). */
+/** Counts the messages a schedule sent in the open chat. */
 const scheduledCards = () =>
   page().evaluate(
-    () => [...document.querySelectorAll('[data-testid="note-card"][data-kind="schedule"]')].length,
+    () => [...document.querySelectorAll('[data-testid="sender-line"][data-from="schedule"]')].length,
   );
 
 let chatA = "";
@@ -290,8 +290,8 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
       assert.equal(await scheduledCards(), 1);
       assert.equal((await runsOf(checkIn!.id)).length, 1);
     });
-    // The card's collapsed head names the schedule by its title.
-    assert.match((await page().textContent(tid("note-card", '[data-kind="schedule"]'))) ?? "", /30-minute check-in/);
+    // The line above the message names the schedule by its title.
+    assert.match((await page().textContent(tid("sender-line", '[data-from="schedule"]'))) ?? "", /30-minute check-in/);
     assert.deepEqual(await app.cspViolations(), []);
 
     // What was stored is a schedule-origin submission under the slot's own id, never the user's.

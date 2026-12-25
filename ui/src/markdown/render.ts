@@ -242,6 +242,31 @@ const mathBlock: TokenizerAndRendererExtension = {
   },
 };
 
+/** The formatting tags a chat app such as Telegram takes. Only a pair closed in the same text counts. */
+const FORMAT_TAG = /^<(b|strong|i|em|u|s|code)>([\s\S]*?\S[\s\S]*?)<\/\1>/i;
+const FORMAT_ELEMENT: Record<string, string> = { b: 'strong', i: 'em' };
+
+/** `<b>bold</b>` reads as bold: agents write these tags for messages that also go to a phone. */
+const formatTag: TokenizerAndRendererExtension = {
+  name: 'formatTag',
+  level: 'inline',
+  start(src: string) {
+    const at = src.search(/<(?:b|strong|i|em|u|s|code)>/i);
+    return at < 0 ? undefined : at;
+  },
+  tokenizer(src: string) {
+    const m = FORMAT_TAG.exec(src);
+    if (!m) return undefined;
+    const tag = (m[1] as string).toLowerCase();
+    const text = m[2] as string;
+    return { type: 'formatTag', raw: m[0], tag: FORMAT_ELEMENT[tag] ?? tag, text, tokens: tag === 'code' ? [] : this.lexer.inlineTokens(text) };
+  },
+  renderer(token) {
+    const t = token as unknown as { tag: string; text: string; tokens: Token[] };
+    return `<${t.tag}>${t.tag === 'code' ? escapeHtml(t.text) : this.parser.parseInline(t.tokens)}</${t.tag}>`;
+  },
+};
+
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
 /** `owner/repo#12` (and a bare `#12` when the chat's repository is known) become links to the pull request page. */
@@ -290,7 +315,7 @@ const prMention: TokenizerAndRendererExtension = {
 };
 
 md.use({
-  extensions: [wikilink, pathref, prMention, mathBlock, mathInline],
+  extensions: [wikilink, formatTag, pathref, prMention, mathBlock, mathInline],
   renderer: {
     // Raw HTML becomes an inert marker. <br> is the one tag agents lean on in table cells.
     html(token: Tokens.HTML | Tokens.Tag) {

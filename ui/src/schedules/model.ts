@@ -86,6 +86,16 @@ export function relativeFuture(at: number, now: number): string {
   return `in ${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+/** The next run beside a schedule's name in a chat: "next run 18:00", "next run tomorrow", or why there is none. */
+export function nextRunWords(s: Pick<Schedule, 'state' | 'nextRunAt'>, now: number): string {
+  if (s.state !== 'active') return { paused: 'paused', completed: 'finished', cancelled: 'cancelled' }[s.state];
+  if (s.nextRunAt === null || s.nextRunAt <= now) return '';
+  const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((day(s.nextRunAt) - day(now)) / 86_400_000);
+  if (days === 0) return `next run ${clockOf(s.nextRunAt)}`;
+  return days === 1 ? 'next run tomorrow' : `next run ${dateTimeText(s.nextRunAt)}`;
+}
+
 /** The status line of a schedule: when it next runs, or why it will not. */
 export function statusText(s: Pick<Schedule, 'state' | 'nextRunAt' | 'endedReason'>, now: number): string {
   switch (s.state) {

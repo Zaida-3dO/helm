@@ -1,58 +1,40 @@
-// Turn work blocks. A turn opens only at a message the person sent (typed, voice, Telegram or an
-// action button): a steer they read mid-turn stays inside the running turn, and nothing else ever
-// splits one — messages from other chats, saved schedules and notes the app wrote for the agent
-// keep the current turn going, exactly as the agent experiences them.
+// Turn work blocks. A turn opens at a message that starts the agent working: the person's (typed,
+// voice, Telegram, an action button), another chat's, a schedule's or Helm's news that woke the
+// chat. A message read while the agent works (a steer) stays inside the running turn.
 //
-// A turn shows as: the person's message, then every message meant for the reader, in order — notes
-// the agent wrote to the reader, the person's own mid-turn steers, relayed user actions, the
-// subagent cards, errors, interruptions, retries, context rows, the cards an agent puts in the
-// chat (a gallery of pictures, an option board), Helm's nudges to carry on — and the turn's final
-// reply with its recap.
-// Under all of that sits ONE collapsed work group holding the turn's whole working life: every
-// tool call (failed calls fold like passed ones), the blank messages tool calls are saved under,
-// thinking blocks with no text of their own, the compact cards of messages from other chats,
-// schedules or the app, the agent's short aside notes ("(Correct)") with their thinking, and, in a
+// A turn shows as: its opening message, then everything meant for the reader, in order: notes the
+// agent wrote, messages that arrived mid-turn, subagent cards, errors, interruptions, retries,
+// context rows, the cards an agent puts in the chat (pictures, an option board, a message it sent),
+// Helm's nudges to carry on, and the turn's final reply with its recap.
+// Under all of that sits ONE collapsed work group holding the turn's whole working life: every tool
+// call (failed calls fold like passed ones), thinking blocks with no text of their own, the rules
+// Helm added to a call, the agent's short aside notes ("(Correct)") with their thinking, and, in a
 // chat on a local model, its working notes: text written in the same response as the tool calls
 // after it ("Reading the config next:"), which is the agent working out loud. The turn's last text
 // never folds, whatever it is, and neither does a note that leads into a question for the person.
-// Those internal rows gathered from between the visible messages all fold into that one group,
-// wherever they arrived, so the reader sees the thread of what was said without a row of loose
-// tool calls breaking it up. A note's own thinking stays with its row, folded by its own toggle:
-// collapsed, but always reachable.
-// Consecutive Agent calls are drawn as one group of cards.
+// A note's own thinking stays with its row, folded by its own toggle. Consecutive Agent calls are
+// drawn as one group of cards.
 //
 // Live, that bottom group is the working indicator: its header names what the agent is doing now
-// and counts the work folded under it, and the transcript does not jump at settle — only the
-// header's "what it is doing now" word changes.
+// and counts the work folded under it. The transcript does not jump at settle: only the header's
+// words change.
 //
 // A declared progress line (an app_progress call) sits under that group as the turn's newest
 // visible thing. A newer line, a real agent message or the reply folds the old one into the group
-// as a thought-style row; when the person speaks mid-turn, the line that was current at that
-// moment stays in the flow above their message, as the mark of where the agent was.
-//
-// While the work group is closed and it holds delivered notes (messages from other chats, saved
-// schedules or the app), a compact summary tile sits just above the group header, however many
-// there are: one quiet line each — who sent it, what for, and the first sentence. The reader
-// sees that news arrived without unfolding the turn's work; opening the group still shows the full
-// cards, and then the tile steps aside. This holds mid-turn as much as after it settles: a steer
-// or a schedule note landing while the agent works is never invisible.
+// as a thought-style row; when a message arrives mid-turn, the line that was current at that moment
+// stays in the flow above it, as the mark of where the agent was.
 //
 // A nudge from Helm ("Carry on without asking") is one quiet line where it fired, so the reader
 // sees which reply it answered. Nudges with nothing visible between them share one line with a
-// count. A nudge another chat sent is a message like any other and folds as one.
+// count, and they keep the turn going.
 //
-// The chat's first message is never folded, whoever sent it: an opener written by another chat, a
-// schedule or the app stands in the flow as its card, so the reader can always see what the chat
-// was asked to do. Only the first one: later messages of that kind fold as above.
-//
-// A row with nothing to show — the empty message each tool call is saved under — is never drawn at
+// A row with nothing to show (the empty message each tool call is saved under) is never drawn at
 // all, closed or opened: hidden tool activity takes no space rather than leaving an empty gap.
 
 import type { MessageRow } from '../api/types.ts';
 import { isCardRow, isSentCardRow, progressText } from './cards.ts';
 import { buildRecap, type Recap } from './recap.ts';
-import { agentNote } from './agentNote.ts';
-import { isHelmNote, isQuietReply, isUserAction } from './origin.ts';
+import { isHelmNote, isQuietReply } from './sender.ts';
 import { isAgentRow } from './subagents/model.ts';
 import { toolStatus } from './toolKinds.ts';
 import { ESTIMATE, estimateHeight, type EstimateInput } from './virtual.ts';
@@ -73,6 +55,8 @@ export interface RowFlags {
   noticeLive?: boolean;
   /** On a settled turn's final reply: the recap drawn under it. */
   recap?: Recap;
+  /** On the reply of a turn with folded work and no recap: how long the agent worked. */
+  turnMs?: number;
 }
 
 export type Item =
@@ -82,16 +66,12 @@ export type Item =
       key: string;
       turnKey: string;
       rows: MessageRow[];
-      /** The run's own span, first output to last. */
+      /** How long the agent worked on the turn, without the time it sat idle. */
       elapsedMs: number;
       /** How many of the grouped tool calls failed. */
       failed: number;
-      /** What the group holds, counted for its label. */
+      /** The tool calls in the group. */
       tools: number;
-      thoughts: number;
-      /** A local chat's working notes folded into the group: written text, not thinking. */
-      notes: number;
-      messages: number;
       /** The reader has opened this group, so its rows follow the header. */
       open: boolean;
       /** The turn is still running: the header carries the working line. */
@@ -101,9 +81,6 @@ export type Item =
     }
   // Agent calls that follow one another, drawn as one header over a grid of subagent cards.
   | { kind: 'agents'; key: string; rows: MessageRow[]; flags: RowFlags[] }
-  // The delivered notes folded in a closed work group, summarised above its header: one short line
-  // each, so incoming messages are never invisible behind the fold. Absent while the group is open.
-  | { kind: 'notes'; key: string; turnKey: string; rows: MessageRow[] }
   // Helm's nudges to carry on, one line where they fired; `rows` are the ones that share it, oldest
   // first, and `row` is the first of them.
   | { kind: 'nudges'; key: string; row: MessageRow; rows: MessageRow[] }
@@ -120,37 +97,24 @@ export function revealKey(turnKey: string): string {
   return `turn:${turnKey}`;
 }
 
-/** The group header's words: what it holds, how long it took, and (live) what it is doing now. */
-export function foldLabel(g: { tools: number; thoughts: number; notes?: number; messages: number; elapsedMs: number; working?: string }): string {
+/** The group header's words: how long the agent worked and in how many steps; live, what it is doing now. */
+export function foldLabel(g: { tools: number; elapsedMs: number; working?: string }): string {
   const parts: string[] = [];
-  const notes = g.notes ?? 0;
   if (g.working) parts.push(g.working);
-  if (g.tools > 0) parts.push(`${g.tools} tool call${g.tools === 1 ? '' : 's'}`);
-  if (g.thoughts > 0) parts.push(`${g.thoughts} thought${g.thoughts === 1 ? '' : 's'}`);
-  if (notes > 0) parts.push(`${notes} note${notes === 1 ? '' : 's'}`);
-  if (g.messages > 0) parts.push(`${g.messages} message${g.messages === 1 ? '' : 's'}`);
-  if (g.elapsedMs > 0) parts.push(`worked for ${formatElapsed(g.elapsedMs)}`);
+  else if (g.elapsedMs >= 1000) parts.push(`${g.tools > 0 ? 'Worked' : 'Thought'} for ${plainElapsed(g.elapsedMs)}`);
+  else if (g.tools === 0) parts.push('Thought');
+  if (g.tools > 0) parts.push(`${g.tools} step${g.tools === 1 ? '' : 's'}`);
   return parts.join(' · ');
 }
 
-/**
- * Only a message from the person opens a turn (typed, voice, Telegram, or a click on a page's
- * button). A steer they read mid-turn belongs to the running turn, and an agent's or the app's
- * message never opens one: it keeps the turn it landed in, the way it reads to the agent.
- */
+/** A message that starts the agent working. A steer joins the running turn, and Helm's nudge carries the turn before it on. */
 export function opensTurn(r: MessageRow): boolean {
-  if (r.role !== 'user' || r.details?.mode === 'steer') return false;
-  return !isHelmNote(r) && !agentNote(r);
+  return r.role === 'user' && r.details?.mode !== 'steer' && !isHelmNote(r) && !isHelmNudge(r);
 }
 
 /** A nudge Helm itself sent (the working mode telling the agent to carry on), not one another chat wrote. */
 export function isHelmNudge(r: MessageRow): boolean {
   return r.role === 'user' && r.details?.origin === 'app' && r.details.kind === 'nudge';
-}
-
-/** What a nudge says, without the bracketed line start that tells the agent who wrote it. */
-export function nudgeText(r: MessageRow): string {
-  return r.text.replace(/^\[Helm\b[^\]\n]*\]\s*/, '').trim();
 }
 
 /** A notice row: what a refusal or a give-back leaves in the transcript (the default kind). */
@@ -226,30 +190,30 @@ function isWorkingNote(r: MessageRow): boolean {
 /**
  * A row that belongs in the turn's work group rather than standing in the flow on its own: tool
  * calls (passed and failed alike), the blank messages tool calls are saved under, thinking blocks
- * with no text of their own, short aside notes, and the compact cards of messages that came from
- * another chat, a schedule or the app (a local chat's working notes join them in `layout`). The
- * person's own rows (a typed or action-button send, Telegram, a mid-turn steer, a relayed user
- * action), Helm's own nudges, gallery and option cards, the card an app_send_message call shows on
- * this side, subagent calls, notes, context rows, stopped calls and failures stay visible.
+ * with no text of their own, short aside notes, and the rules Helm added to a message or a call (a
+ * local chat's working notes join them in `layout`). Every message, the cards an agent puts in the
+ * chat, subagent calls, notes, the other context rows, stopped calls and failures stay visible.
  */
 function groupable(r: MessageRow): boolean {
-  if (r.role === 'user') return !!agentNote(r) && !isHelmNote(r) && !isUserAction(r) && !isHelmNudge(r);
+  if (r.role === 'context') return r.details?.contextKind === 'rules';
   if (r.role === 'toolResult') return r.status !== 'interrupted' && !isCardRow(r) && !isSentCardRow(r) && !isAgentRow(r);
   if (r.role === 'assistant') return !alwaysShown(r) && !isQuietReply(r) && (isBlank(r) || (!!r.thinking.trim() && !isNote(r)) || isStubNote(r));
   return false;
 }
 
 /**
- * The chat's first message when it did not come from the person (another chat, a schedule or the
- * app wrote it): the first message row, provided the agent had not yet answered or worked. Null
- * when the person opened the chat, or when this page does not begin at the chat's start.
+ * How long the agent worked over these rows: the time between them, leaving out what follows a
+ * finished answer, when the chat sat idle until something woke it.
  */
-function chatOpener(rows: MessageRow[]): MessageRow | undefined {
+export function workedMs(rows: readonly MessageRow[]): number {
+  let ms = 0;
+  let prev: MessageRow | undefined;
   for (const r of rows) {
-    if (r.role === 'assistant' || r.role === 'toolResult') return undefined;
-    if (r.role === 'user') return groupable(r) ? r : undefined;
+    const idle = prev?.role === 'assistant' && prev.details?.stopReason === 'end_turn' && prev.text.trim() !== '';
+    if (prev && !idle) ms += Math.max(0, r.timestamp - prev.timestamp);
+    prev = r;
   }
-  return undefined;
+  return ms;
 }
 
 const recaps = new WeakMap<MessageRow, { rows: number; recap: Recap | null }>();
@@ -258,7 +222,7 @@ const recaps = new WeakMap<MessageRow, { rows: number; recap: Recap | null }>();
 function recapFor(reply: MessageRow, work: MessageRow[]): Recap | null {
   const kept = recaps.get(reply);
   if (kept && kept.rows === work.length) return kept.recap;
-  const recap = reply.status === 'complete' ? buildRecap(work) : null;
+  const recap = reply.status === 'complete' ? buildRecap(work, workedMs(work)) : null;
   recaps.set(reply, { rows: work.length, recap });
   return recap;
 }
@@ -303,9 +267,7 @@ function groupAgents(items: Item[]): Item[] {
  * Lay out rows as items. `live` says whether the newest turn is still running; `expanded` lists
  * the group keys the reader has opened (a turn's `revealKey` opens its group); `dividers` names
  * the older session at each roll-over boundary (keyed by that session's id) so the meeting of two
- * sessions gets a divider row. `startsChat` says the rows begin at the chat's own beginning (no
- * older page is waiting to load), so its first message, if it did not come from the person, is
- * kept out of the work group. `local` says the chat runs on a local model now: its working notes
+ * sessions gets a divider row. `local` says the chat runs on a local model now: its working notes
  * fold with the work. A Claude chat keeps them in the flow, where they are sparse milestones.
  */
 export function layout(
@@ -313,13 +275,10 @@ export function layout(
   live: boolean,
   expanded: ReadonlySet<string> = new Set(),
   dividers: ReadonlyMap<string, { title: string; rolledOverAt: number }> = new Map(),
-  startsChat = true,
   local = false,
 ): Item[] {
   const items: Item[] = [];
-  const opener = startsChat ? chatOpener(rows) : undefined;
-  const localNote = (r: MessageRow): boolean => local && isWorkingNote(r);
-  const folds = (r: MessageRow): boolean => r !== opener && (groupable(r) || localNote(r));
+  const folds = (r: MessageRow): boolean => groupable(r) || (local && isWorkingNote(r));
   let i = 0;
   // A page read across a roll-over stack: where the rows change session, put up a divider naming
   // the older session the reader meets going up.
@@ -338,8 +297,7 @@ export function layout(
     lastChatId = r.chatId;
   };
   while (i < rows.length) {
-    // Rows before the first message from the person (a chat started by another chat or a
-    // schedule, or a page that starts mid-turn) make a turn of their own with no opener row.
+    // Rows before the first opening message (a page that starts mid-turn) make a turn of their own.
     const user = opensTurn(rows[i]!) ? rows[i] : undefined;
     const first = rows[i]!;
     boundary(first);
@@ -376,7 +334,7 @@ export function layout(
       if (progressText(r)) {
         latestProg = j;
         lastUnpinned = j;
-      } else if (r.role === 'user' && !folds(r) && !isHelmNote(r) && !isHelmNudge(r) && lastUnpinned >= 0) {
+      } else if (r.role === 'user' && !isHelmNote(r) && !isHelmNudge(r) && lastUnpinned >= 0) {
         pinned.add(lastUnpinned);
         lastUnpinned = -1;
       } else if (isNote(r) && !isStubNote(r) && !isQuietReply(r)) {
@@ -403,6 +361,7 @@ export function layout(
     const groupKey = hasWork ? `cg:${turnKey}:${work[group[0]!]!.id}` : '';
     const groupOpen = hasWork && (revealed || expanded.has(groupKey));
     const recap = settled && reply >= 0 ? recapFor(work[reply]!, work) : null;
+    const elapsedMs = hasWork ? workedMs(work) : 0;
     // Live, the group's header is the working indicator: a few words on the newest internal row.
     let working = '';
     if (!settled && hasWork) {
@@ -440,6 +399,7 @@ export function layout(
         kind: 'row',
         row: r,
         ...(recap && j === reply ? { recap } : {}),
+        ...(settled && hasWork && !recap && j === reply ? { turnMs: elapsedMs } : {}),
         // Live, the reply being written after the last tool already wears its final look, so
         // settling changes nothing about it.
         final: j === reply && hadTools,
@@ -452,25 +412,14 @@ export function layout(
     }
     if (hasWork) {
       const grp = group.map((j) => work[j]!);
-      // A closed group holding delivered notes gets a summary tile above its header, live or
-      // settled: who sent what, one line each. Opened, the full cards follow below and no tile is
-      // needed; opened turns never get one. (Every user row in the group is such a note — see
-      // `groupable`.)
-      const noteRows = grp.filter((r) => r.role === 'user');
-      if (!groupOpen && noteRows.length > 0) {
-        items.push({ kind: 'notes', key: `nt:${turnKey}:${noteRows[0]!.id}`, turnKey, rows: noteRows });
-      }
       items.push({
         kind: 'fold',
         key: groupKey,
         turnKey,
         rows: grp,
-        elapsedMs: Math.max(0, grp[grp.length - 1]!.timestamp - grp[0]!.timestamp),
+        elapsedMs,
         failed: grp.filter((r) => r.role === 'toolResult' && toolStatus(r) === 'failed').length,
         tools: grp.filter((r) => !isBlank(r) && r.role === 'toolResult').length,
-        thoughts: grp.filter((r) => !isBlank(r) && r.role === 'assistant' && r.thinking.trim() !== '' && !localNote(r)).length,
-        notes: grp.filter((r) => !isBlank(r) && localNote(r)).length,
-        messages: grp.filter((r) => !isBlank(r) && r.role === 'user').length,
         open: groupOpen,
         live: !settled,
         working,
@@ -524,6 +473,15 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+/** "40 s", "2 min", "1 h 5 min": a finished stretch of work, no finer than anyone reads. */
+export function plainElapsed(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+
 const estimates = new WeakMap<MessageRow, number>();
 
 /**
@@ -534,8 +492,6 @@ export function estimateItem(item: Item | undefined): number {
   if (!item) return ESTIMATE;
   if (item.kind === 'fold') return estimateHeight({ kind: 'fold', chars: 0, lines: 0 });
   if (item.kind === 'divider') return 34;
-  // One quiet line per note (three at most shown, the rest folded into a "+N more" line).
-  if (item.kind === 'notes') return 16 + 26 * Math.min(item.rows.length, 3);
   if (item.kind === 'nudges') return 28;
   // A single muted line, capped short by the tool.
   if (item.kind === 'progress') return 36;

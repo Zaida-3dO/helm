@@ -104,12 +104,7 @@ export function QueueItem({ item, ops, chatId, readOnly = false, devOps }: { ite
           </button>
         )}
       </div>
-      <div className="queue-bubble" data-page={s.pageTitle || undefined}>
-        {s.pageTitle && (
-          <div className="queue-page-head" data-testid="queue-page-card">
-            From page: {s.pageTitle}
-          </div>
-        )}
+      <div className="queue-bubble" data-tone="accent" data-page={s.pageTitle || undefined}>
         <span className="queue-text">{s.pageTitle ? s.pageOverview || s.text : s.text}</span>
         <MessageImages chatId={chatId} images={s.images} />
         <MessageRefs refs={s.refs} />

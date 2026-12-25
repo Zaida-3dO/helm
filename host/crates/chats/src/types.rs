@@ -1003,6 +1003,8 @@ pub enum ContextKind {
     /// Rules arrived with this message that the chat did not have at its start, or stopped
     /// applying; or a tool call went out with a rule note beside it.
     Rules,
+    /// A rule refused a tool call once.
+    RuleStop,
 }
 
 /// The `details` bag of a message row. Every field is optional and absent when unset.

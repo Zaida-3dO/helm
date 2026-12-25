@@ -375,31 +375,41 @@ pub fn at_launch(when: &RuleWhen, always: bool, len_chars: usize, facts: &Facts)
 /// launch; any matching moment dimension (a named tool, command, folder or machine) fires the
 /// rule — that is what lets one rule name both several commands and several tools.
 pub fn fires(when: &RuleWhen, facts: &Facts, m: &Moment) -> bool {
+    reason(when, facts, m).is_some()
+}
+
+/// What in this call a rule fires on, as the end of "because this chat ...": "ran git commit".
+/// None when it does not fire.
+fn reason(when: &RuleWhen, facts: &Facts, m: &Moment) -> Option<String> {
     if !chat_gate(when, facts) || !when.has_moment() {
-        return false;
+        return None;
     }
-    let tools = when
-        .tools
+    let used = [Some(&m.tool), m.inner.as_ref()]
+        .into_iter()
+        .flatten()
+        .find(|t| when.tools.iter().any(|p| glob_match(p, t)));
+    if let Some(tool) = used {
+        let short = tool.rsplit_once("__").map_or(tool.as_str(), |(_, t)| t);
+        return Some(format!("used {short}"));
+    }
+    if let Some(cmd) = m.command.as_deref() {
+        if let Some(c) = when.commands.iter().find(|c| command_match(c, cmd)) {
+            return Some(format!("ran {c}"));
+        }
+    }
+    let folder = when
+        .folders
         .iter()
-        .any(|p| glob_match(p, &m.tool) || m.inner.as_ref().is_some_and(|i| glob_match(p, i)));
-    if tools {
-        return true;
+        .find(|f| m.paths.iter().any(|p| inside(p, Path::new(f))));
+    if let Some(f) = folder {
+        return Some(format!("worked in {f}"));
     }
-    let commands = m
-        .command
-        .as_deref()
-        .is_some_and(|cmd| when.commands.iter().any(|c| command_match(c, cmd)));
-    if commands {
-        return true;
-    }
-    when.folders.iter().any(|f| {
-        let folder = Path::new(f);
-        m.paths.iter().any(|p| inside(p, folder))
-    }) || when.hosts.iter().any(|h| {
+    let host = when.hosts.iter().find(|h| {
         let want = h.to_lowercase();
         let hit = |t: &str| words(t).any(|w| w == want);
         m.command.as_deref().is_some_and(hit) || m.paths.iter().any(|p| hit(&p.to_string_lossy()))
-    })
+    });
+    host.map(|h| format!("worked on {h}"))
 }
 
 /// True when `inner` is `outer` or sits inside it, compared as text (lower case, forward
@@ -1003,15 +1013,23 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
     if !req.epoch.is_empty() {
         with_sent(|s| s.set_epoch(chat_id, &req.epoch));
     }
+    let by = if agent == "root" {
+        "this chat"
+    } else {
+        "a helper"
+    };
+    // What the transcript says of each rule: its title, who it went to and why.
+    let mut rows: Vec<String> = Vec::new();
     let (stop, context, shown) = {
         let mut stop = None;
         let mut picked: Vec<(String, String, String)> = Vec::new(); // key, revision, whole text
         let launched = with_sent(|s| s.launch_map(chat_id).unwrap_or_default());
         for (_, rules) in crate::launch::rule_groups(profile_dir, &who) {
             for r in rules {
-                if !r.front.when.has_moment() || !fires(&r.front.when, &facts, &moment) {
+                let Some(why) = reason(&r.front.when, &facts, &moment) else {
                     continue;
-                }
+                };
+                let row = format!("{}, because {by} {why}", r.entry.title);
                 // Only a rule the prompt carried whole needs no note: a line shown at launch is
                 // just the topic, and when the call fires the chat must still get the full text,
                 // once.
@@ -1024,15 +1042,16 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
                 if r.front.when.before.as_deref() == Some("stop") {
                     // Only one refusal per call: spend a turn only while none is spent yet.
                     if stop.is_none() && with_sent(|s| s.take_stop_turn(chat_id, &agent, &r.key)) {
-                        stop = Some(format!(
-                            "Refused by the rule \"{}\": {}",
-                            r.entry.title, r.body
+                        stop = Some((
+                            format!("Refused by the rule \"{}\": {}", r.entry.title, r.body),
+                            row,
                         ));
                     }
                     continue;
                 }
                 let seen = with_sent(|s| s.is_sent(chat_id, &agent, &r.key, &r.entry.revision));
                 if !seen {
+                    rows.push(row);
                     picked.push((
                         r.key.clone(),
                         r.entry.revision.clone(),
@@ -1046,11 +1065,18 @@ pub fn check_rule_call(profile_dir: &Path, chat_id: &str, req: &RuleCheck) -> se
         (stop, context, shown)
     };
     let mut line = serde_json::json!({"type": "rule_verdict", "id": req.id});
-    if let Some(reason) = stop {
-        line["stop"] = serde_json::Value::String(reason);
+    if let Some((refusal, row)) = stop {
+        line["stop"] = refusal.into();
+        line["row"] = format!("A rule stopped a call: {row}").into();
         return line;
     }
     if !context.is_empty() {
+        line["row"] = format!(
+            "{} added: {}",
+            if rows.len() == 1 { "Rule" } else { "Rules" },
+            rows.join("; ")
+        )
+        .into();
         line["context"] = serde_json::Value::String(context);
         line["shown"] = serde_json::json!(shown);
     }
@@ -1782,6 +1808,10 @@ mod tests {
         let v1 = verdict("n1");
         assert_eq!(v1["id"], "n1");
         assert!(v1["context"].is_string(), "the note rides back: {v1}");
+        assert_eq!(
+            v1["row"],
+            "Rule added: Read carefully, because this chat used Read"
+        );
 
         // The name-kill Bash call (hook n2): the one-time refusal travels through the same shape.
         let bash = serde_json::json!({
@@ -1800,6 +1830,10 @@ mod tests {
         let v2 = verdict("n2");
         assert_eq!(v2["id"], "n2");
         assert!(v2["stop"].is_string(), "the refusal travels: {v2}");
+        assert_eq!(
+            v2["row"],
+            "A rule stopped a call: Kill by pid only, because this chat ran taskkill"
+        );
 
         // The acknowledgement ride of the first note (shown keys, as the worker answers): a repeat
         // call then comes back empty, so nothing rides twice.

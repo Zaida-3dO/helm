@@ -363,8 +363,21 @@ test('no attack vector yields an unlisted element, an event handler or a live sc
 test('raw HTML shows as an inert, escaped marker', () => {
   const block = renderToHtml('<div onclick="x()">hi</div>');
   assert.match(block, /<pre class="md-raw-html"><code>&lt;div onclick=&quot;x\(\)&quot;&gt;hi&lt;\/div&gt;<\/code><\/pre>/);
-  const inline = renderToHtml('a <b>bold</b> b');
-  assert.match(inline, /<code class="md-raw-html">&lt;b&gt;<\/code>bold/);
+  const inline = renderToHtml('a <kbd>key</kbd> b');
+  assert.match(inline, /<code class="md-raw-html">&lt;kbd&gt;<\/code>key/);
+});
+
+test('a closed pair of formatting tags draws as formatting; anything else stays a marker', () => {
+  const cases: [string, RegExp][] = [
+    ['<b>Tested:</b> three files', /<p><strong>Tested:<\/strong> three files<\/p>/],
+    ['<b>a <i>b</i> `x + y`</b>', /<strong>a <em>b<\/em> <code>x \+ y<\/code><\/strong>/],
+    ['<code>x &lt; <b>y</b></code>', /<code>x &amp;lt; &lt;b&gt;y&lt;\/b&gt;<\/code>/],
+    ['<b><img src=x onerror=alert(1)></b>', /<strong><code class="md-raw-html">&lt;img src=x onerror=alert\(1\)&gt;<\/code><\/strong>/],
+    ['<b>never closed', /<code class="md-raw-html">&lt;b&gt;<\/code>never closed/],
+    ['<b onclick="x()">no</b>', /<code class="md-raw-html">&lt;b onclick/],
+    ['`<b>x</b>`', /<code>&lt;b&gt;x&lt;\/b&gt;<\/code>/],
+  ];
+  for (const [text, want] of cases) assert.match(renderToHtml(text), want, text);
 });
 
 test('<br> survives and HTML comments vanish', () => {

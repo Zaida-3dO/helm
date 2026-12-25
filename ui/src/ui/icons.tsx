@@ -277,6 +277,7 @@ export const IconBrowseFolder = kitIcon(FolderSearch, 'folder-search');
 
 // Sidebar rows and menus.
 /** The muted mark (bell-off 11) and "Mute chat". */
+export const IconBell = kitIcon(Bell, 'bell');
 export const IconMute = kitIcon(BellOff, 'bell-off');
 export const IconUnmute = kitIcon(Bell, 'bell');
 export const IconUnread = kitIcon(MessageSquareDot, 'message-square-dot');

@@ -349,14 +349,15 @@ test("rule notes ride matching tool calls only when the launch asks: note, stop 
     assert.deepEqual(c1.input, { file_path: "C:/work/repo/src/a.rs" }, "the input rides whole");
     assert.equal(c1.cwd, "C:/work/repo");
     assert.ok(c1.agentId === undefined, "a root call names no agent");
-    s.host.send({ type: "rule_verdict", id: String(c1.id), context: "[Helm rule]\n### Keep notes\nAlways end with the folder.", shown: [{ key: "everyone/keep-notes.md", revision: "rev1" }] });
+    s.host.send({ type: "rule_verdict", id: String(c1.id), context: "[Helm rule]\n### Keep notes\nAlways end with the folder.", row: "Rule added: Keep notes, because this chat used Read", shown: [{ key: "everyone/keep-notes.md", revision: "rev1" }] });
     const shown = await s.host.waitFor((e) => e.type === "rules_shown", 5000, 0);
     assert.deepEqual(shown.keys, [{ key: "everyone/keep-notes.md", revision: "rev1" }], "the note is confirmed, which spends it");
     assert.equal(shown.agentId, "root");
-    assert.match(String(shown.text), /keep-notes/, "the transcript line names the rule");
+    assert.equal(shown.text, "Rule added: Keep notes, because this chat used Read", "the transcript line is the host's");
     const c2 = await check();
     assert.equal(c2.tool, "Bash");
-    s.host.send({ type: "rule_verdict", id: String(c2.id), stop: "Refused by the rule \"Kill by PID\": name the process id." });
+    s.host.send({ type: "rule_verdict", id: String(c2.id), stop: "Refused by the rule \"Kill by PID\": name the process id.", row: "A rule stopped a call: Kill by PID, because this chat ran taskkill" });
+    assert.match(String((await s.host.waitForType("rule_stopped", 5000, 0)).text), /^A rule stopped a call: Kill by PID/);
     await check(); // The third identical call gets no answer: past the short timeout it goes through.
     await s.host.waitForType("agent_settled", 8000, 0);
     await prompt(s.host, "more");

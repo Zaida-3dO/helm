@@ -233,7 +233,7 @@ describe("Telegram messages into chats, and the turn mirrored back", { timeout: 
     await page.locator(tid("hub-telegram-chat")).getByRole("button", { name: /^Open / }).click();
     await page.waitForSelector(tid("chat-view", `[data-chat-id="${fresh.id}"]`), { timeout: 15_000 });
     const user = rows(page, "user").first();
-    await user.locator(tid("row-origin", '[data-origin="telegram"]')).waitFor({ timeout: 15_000 });
+    await user.locator(tid("sender-line", '[data-from="telegram"]')).waitFor({ timeout: 15_000 });
     const shown = String(await user.locator(".bubble").textContent());
     assert.match(shown, /from the shared bot/);
     assert.doesNotMatch(shown, /Sent from Telegram|\/helm/, "the note for the agent and the routing command stay hidden");

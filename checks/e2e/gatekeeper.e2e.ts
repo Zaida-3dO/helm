@@ -254,17 +254,8 @@ describe("The working mode: the chip, the nudged stop, the counted blocker and t
       await waitText(page2(), "Shall I go ahead with the next step?", 60_000);
       assert.ok(await lineSeen, "the checking line shows while the stop is judged");
 
-      // The answer is a nudge from Helm, and the chat carries on with the default. The nudge is a
-      // note from Helm: a card of its own while the turn runs, a line in the notes tile once the
-      // turn's work is folded, so it is looked for in either.
-      await page2().waitForFunction(
-        (t) =>
-          [...document.querySelectorAll('[data-testid="note-card"], [data-testid="notes-tile-row"], [data-testid="transcript-row"]')].some((r) =>
-            (r.textContent ?? "").includes(t),
-          ),
-        "Carry on without asking",
-        { timeout: 60_000 },
-      );
+      // The answer is a nudge from Helm, one quiet line, and the chat carries on with the default.
+      await page2().locator(tid("helm-line")).filter({ hasText: "Carry on without asking" }).first().waitFor({ timeout: 60_000 });
       await waitText(page2(), "All finished. Done.", 60_000);
       assert.equal(await needsYou2(chat), false, "a nudged stop is not counted against the chat");
       assert.equal(await page2().locator(tid("stop-row")).count(), 0, "a nudge writes no stop row");
