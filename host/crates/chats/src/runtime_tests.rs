@@ -197,9 +197,15 @@ pub struct FakeSpawner {
     /// The picture prompt helper's answer, and the jobs it was given.
     pub picture_prompt: Mutex<Result<Value, String>>,
     pub picture_prompt_jobs: Mutex<Vec<Value>>,
+    /// The lock an update of Claude Code takes, this test's own.
+    pub gate: Arc<helm_workers::claude_gate::Gate>,
 }
 
 impl Spawner for FakeSpawner {
+    fn last_held(&self) -> Option<std::time::Instant> {
+        self.gate.last_held()
+    }
+
     fn spawn(&self, req: &SpawnRequest) -> Result<Spawned, String> {
         if let Some(e) = self.fail.lock().unwrap().clone() {
             return Err(e);
@@ -349,6 +355,7 @@ pub fn harness_with_services(limits: Limits, extra: impl FnOnce(&mut Services)) 
         restricted: RestrictedChats::default(),
         picture_prompt: Mutex::new(Err("no picture prompt helper in this test".into())),
         picture_prompt_jobs: Mutex::new(Vec::new()),
+        gate: Arc::default(),
     });
     let rt = ChatRuntime::new(
         db.clone(),
@@ -476,16 +483,23 @@ impl H {
         (sid, r)
     }
 
-    /// The next worker the chat starts. The wait is wide on purpose: a full lib suite runs
-    /// every test's actor task on its own two-thread runtime, and with the machine saturated
-    /// (several test binaries at once, say) a task can wait tens of seconds for its first
-    /// slice of CPU. The wait has to outlast that scheduling, since it is not the test's logic
-    /// that is slow; a test that expects no worker checks for that itself.
-    pub async fn worker(&mut self) -> FakeWorker {
-        tokio::time::timeout(Duration::from_secs(60), self.workers.recv())
-            .await
-            .expect("a worker was spawned")
-            .unwrap()
+    /// The next worker a chat starts, waited for as [`H::until`] waits. A test that expects no
+    /// worker checks for that itself.
+    #[track_caller]
+    pub fn worker(&mut self) -> impl std::future::Future<Output = FakeWorker> + '_ {
+        let at = std::panic::Location::caller();
+        async move {
+            for n in 0..6_000 {
+                if let Ok(w) = self.workers.try_recv() {
+                    return w;
+                }
+                poll_wait(n).await;
+            }
+            panic!(
+                "no worker started, waited for at {at}; the chats: {:#?}",
+                self.col("SELECT status || ' ' || COALESCE(provider, '') || ' ' || COALESCE(model, '') || ' ' || COALESCE(error, '') || ' ' || COALESCE((SELECT group_concat(state || ' ' || mode || ' ' || substr(text, 1, 30), ', ') FROM submissions s WHERE s.chat_id = chats.id), '') FROM chats")
+            );
+        }
     }
 
     pub fn col(&self, sql: &str) -> Vec<String> {
@@ -834,7 +848,8 @@ impl crate::local::LocalModels for FakeLocal {
         progress(&format!("Loading {}…", turn.model));
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
-            let _ = g.recv_timeout(Duration::from_secs(5));
+            // Until the test lets it go, or ends.
+            let _ = g.recv();
             if let Some(held) = self.held_outcome.lock().unwrap().take() {
                 return held;
             }
