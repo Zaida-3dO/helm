@@ -9,8 +9,11 @@
 //!   schedule instead of making a second one.
 //! - A schedule can end itself: at an end time, after a number of runs, when a condition in words
 //!   is met (the chat that did the run decides and calls the end tool), or when a check program
-//!   exits with 0. The program makes Helm start something, so a chat never sets it directly: the
-//!   answer names the exact app_stage_settings call and the user approves it on one card.
+//!   exits with 0.
+//! - A schedule can run a program instead of a prompt, and start its chat only when the program
+//!   says there is something to do. Either program makes Helm start something, so a chat never sets
+//!   one directly: the answer names the exact app_stage_settings call and the user approves it on
+//!   one card. A schedule whose own program is not approved yet waits, and says so.
 //! - The prompt a schedule sends later is framed as not typed by the user, and goes in as a
 //!   schedule-origin send (see the schedules crate); it cannot spend the user's consent.
 
@@ -19,6 +22,19 @@ use crate::spec::ToolSpec;
 use serde_json::{json, Map, Value};
 
 const EXPLICIT: &str = " Act only when the user explicitly asked; report what changed.";
+
+const SCRIPT: &str = "For kind script: a program and its arguments, run with no shell in the chat's or project's folder, 10 minutes at most. Exit code 0: nothing to do. 10: the message is sent with what it printed. Anything else: it is broken, and the message is sent saying so (with no message, the user gets one note). It is not saved here: the answer is the app_stage_settings call that asks the user to approve it, and the schedule waits until then.";
+
+fn models_schema(about: &str) -> Value {
+    json!({
+        "type": "array",
+        "description": about,
+        "items": {
+            "type": ["string", "object"],
+            "description": "A model id (sonnet, local/<server>/<model>), or {model, effort}."
+        }
+    })
+}
 
 fn timing_schema() -> Value {
     json!({
@@ -75,34 +91,62 @@ fn end_fields(a: &Value, clearable: bool) -> Result<Map<String, Value>, ToolErro
         }
         Some(_) => return Err(refuse("endWords must be text.")),
     }
-    // Removing a check program is a chat's own to do; setting one is staged (see `stage_script`).
-    if clearable && a.get("endScript") == Some(&Value::Null) {
-        out.insert("endScript".into(), Value::Null);
+    // Removing a program is a chat's own to do; setting one is staged (see `stage_programs`).
+    for k in PROGRAMS {
+        if clearable && a.get(k) == Some(&Value::Null) {
+            out.insert(k.into(), Value::Null);
+        }
     }
     Ok(out)
 }
 
-/// The program a chat wants as a schedule's check, if it passed one.
-fn wanted_script(a: &Value) -> Result<Option<String>, ToolError> {
-    match a.get("endScript") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(c)) if !c.trim().is_empty() => Ok(Some(c.trim().to_owned())),
-        Some(_) => Err(refuse(
-            "endScript is a program and its arguments, as one line of text (null removes it).",
-        )),
+/// The fields that name a program Helm would start.
+const PROGRAMS: [&str; 2] = ["script", "endScript"];
+
+/// The programs a chat asked for, by field.
+fn wanted_programs(a: &Value) -> Result<Map<String, Value>, ToolError> {
+    let mut out = Map::new();
+    for k in PROGRAMS {
+        match a.get(k) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(c)) if !c.trim().is_empty() => {
+                out.insert(k.into(), json!(c.trim()));
+            }
+            Some(_) => {
+                return Err(refuse(format!(
+                    "{k} is a program and its arguments, as one line of text (null removes it)."
+                )))
+            }
+        }
     }
+    Ok(out)
 }
 
-/// What to tell the chat about a check program it asked for: it is not saved; the next call is.
-fn stage_script(id: &str, script: &str) -> Value {
+/// What to tell the chat about the programs it asked for: they are not saved; the next call is.
+fn stage_programs(id: &str, programs: Map<String, Value>) -> Value {
     json!({
         "saved": false,
-        "why": "A check program makes Helm start a program, so it is not saved until the user approves it on one card.",
+        "why": "Helm would start a program, so it is not saved until the user approves it on one card. A schedule of kind script waits until then.",
         "nextCall": {
             "tool": "app_stage_settings",
-            "changes": {"scheduleEndScripts": {id: script}}
+            "changes": {"schedulePrograms": {id: programs}}
         }
     })
+}
+
+/// The list of models as the schedule ops take it: a plain id stands for `{model}`.
+fn models(a: &Value) -> Result<Option<Value>, ToolError> {
+    let Some(v) = a.get("models").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let list = v
+        .as_array()
+        .ok_or_else(|| refuse("models is a list of model ids, first choice first."))?;
+    let entry = |m: &Value| match m {
+        Value::String(id) => json!({ "model": id }),
+        other => other.clone(),
+    };
+    Ok(Some(list.iter().map(entry).collect()))
 }
 
 fn refuse(m: impl Into<String>) -> ToolError {
@@ -197,7 +241,13 @@ fn summary(s: &Value) -> Value {
         "state": s["state"],
         "revision": s["revision"],
     });
+    if d["kind"] == "script" && d["script"].is_null() && s["state"] == "active" {
+        out["waitingFor"] =
+            json!("its program, which the user approves once it is staged with app_stage_settings (schedulePrograms)");
+    }
     for (k, from) in [
+        ("models", &d["models"]),
+        ("script", &d["script"]),
         ("endAt", &d["endAt"]),
         ("maxRuns", &d["maxRuns"]),
         ("endWords", &d["endWords"]),
@@ -255,20 +305,32 @@ async fn list(ctx: ToolCtx, a: Value) -> ToolResult {
 async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     let str_of = |k: &str| a.get(k).and_then(Value::as_str);
     let title = str_of("title").ok_or_else(|| refuse("title is required."))?;
-    let message = str_of("message").ok_or_else(|| refuse("message is required."))?;
+    let kind = str_of("kind").unwrap_or("prompt");
+    let message = match str_of("message") {
+        Some(m) => m,
+        None if kind == "script" => "",
+        None => return Err(refuse("message is required.")),
+    };
     screen_label("The title", title)?;
     let t = timing(
         a.get("timing")
             .ok_or_else(|| refuse("timing is required."))?,
     )?;
-    let kind = str_of("kind").unwrap_or("prompt");
     let destination = str_of("destination").unwrap_or("chat");
-    if !["prompt", "reminder"].contains(&kind) || !["chat", "newChat"].contains(&destination) {
+    if !["prompt", "reminder", "script"].contains(&kind)
+        || !["chat", "newChat"].contains(&destination)
+    {
         return Err(refuse(
-            "kind is prompt or reminder; destination is chat or newChat.",
+            "kind is prompt, reminder or script; destination is chat or newChat.",
         ));
     }
-    let new_chat = kind == "prompt" && destination == "newChat";
+    let programs = wanted_programs(&a)?;
+    if (kind == "script") != programs.contains_key("script") {
+        return Err(refuse(
+            "script is the program of a schedule of kind script: pass both or neither.",
+        ));
+    }
+    let new_chat = kind != "reminder" && destination == "newChat";
     // A prompt goes into the chat named, or this one. A reminder may link a chat to open from it.
     let chat = if new_chat {
         ""
@@ -289,15 +351,17 @@ async fn create(ctx: ToolCtx, a: Value) -> ToolResult {
     if let Some(o) = args.as_object_mut() {
         o.extend(end_fields(&a, false)?);
     }
-    let script = wanted_script(&a)?;
+    if let Some(m) = models(&a)? {
+        args["models"] = m;
+    }
     // A prompt that lands somewhere other than this chat says which chat made it.
-    if kind == "prompt" && (new_chat || chat != ctx.caller_chat_id) {
+    if kind != "reminder" && (new_chat || chat != ctx.caller_chat_id) {
         args["createdByChat"] = json!(ctx.caller_chat_id);
     }
     let s = ctx.op("schedule_create", args).await?;
     let mut out = json!({"created": summary(&s)});
-    if let (Some(c), Some(id)) = (script, s["id"].as_str()) {
-        out["endScript"] = stage_script(id, &c);
+    if let (false, Some(id)) = (programs.is_empty(), s["id"].as_str()) {
+        out["program"] = stage_programs(id, programs);
     }
     Ok(out)
 }
@@ -336,20 +400,25 @@ async fn update(ctx: ToolCtx, a: Value) -> ToolResult {
         args.insert("timing".into(), timing(t)?);
     }
     args.extend(end_fields(&a, true)?);
-    let script = wanted_script(&a)?;
+    if let Some(m) = models(&a)? {
+        args.insert("models".into(), m);
+    }
+    let programs = wanted_programs(&a)?;
     if args.len() == 2 {
-        // Only a check program: nothing to save here, the answer is the call that asks for it.
-        if let Some(c) = script {
-            return Ok(json!({"unchanged": summary(&current), "endScript": stage_script(&id, &c)}));
+        // Only a program: nothing to save here, the answer is the call that asks for it.
+        if !programs.is_empty() {
+            return Ok(
+                json!({"unchanged": summary(&current), "program": stage_programs(&id, programs)}),
+            );
         }
         return Err(refuse(
-            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, paused, endAt, maxRuns, endWords or endScript.",
+            "Nothing to change: pass title, message, timing, kind, destination, chatId, projectId, models, script, paused, endAt, maxRuns, endWords or endScript.",
         ));
     }
     let s = ctx.op("schedule_update", Value::Object(args)).await?;
     let mut out = json!({"updated": summary(&s)});
-    if let Some(c) = script {
-        out["endScript"] = stage_script(&id, &c);
+    if !programs.is_empty() {
+        out["program"] = stage_programs(&id, programs);
     }
     Ok(out)
 }
@@ -391,24 +460,26 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_create_schedule",
             format!(
-                "Create a schedule that, once, every so often or on chosen weekdays, sends a saved message into a chat (or into a fresh chat in a project), or shows it to the user as a reminder note. It runs only while Helm is open and awake. The chat defaults to this one.{EXPLICIT}"
+                "Create a schedule that, once, every so often, or on chosen weekdays or days of the month, sends a saved message into a chat (or into a fresh chat in a project), shows it to the user as a reminder note, or runs a program. It runs only while Helm is open and awake. The chat defaults to this one.{EXPLICIT}"
             ),
             json!({
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "A short name, at most 160 characters."},
-                    "message": {"type": "string", "description": "What to send, at most 8000 bytes."},
+                    "message": {"type": "string", "description": "What to send, at most 8000 bytes. Optional for a script."},
                     "timing": timing_schema(),
-                    "kind": {"type": "string", "enum": ["prompt", "reminder"], "description": "prompt (default) sends the message to a chat; reminder shows it to the user as a note in Helm and sends nothing."},
-                    "destination": {"type": "string", "enum": ["chat", "newChat"], "description": "For a prompt: chat (default) sends into chatId; newChat starts a fresh chat in projectId for each run, so it can repeat at most hourly."},
+                    "kind": {"type": "string", "enum": ["prompt", "reminder", "script"], "description": "prompt (default) sends the message to a chat; reminder shows it to the user as a note in Helm and sends nothing; script runs the program in script and sends the message only when it finds something to do, so checking uses no model."},
+                    "script": {"type": "string", "description": SCRIPT},
+                    "destination": {"type": "string", "enum": ["chat", "newChat"], "description": "chat (default) sends into chatId; newChat starts a fresh chat in projectId for each run, so a prompt can repeat at most hourly."},
                     "chatId": {"type": "string", "description": "The chat to send into; defaults to this chat. For a reminder, the chat to open from the note."},
                     "projectId": {"type": "string", "description": "The folder project a newChat destination starts its chats in."},
+                    "models": models_schema("The models a newChat destination opens on, first choice first (at most 4): each run takes the first that can run then. Default: the user's list for schedules."),
                     "endAt": {"type": ["string", "integer"], "description": "When the schedule finishes by itself: an ISO 8601 time with an offset, or Unix milliseconds. A run due after it does not happen."},
                     "maxRuns": {"type": "integer", "minimum": 1, "description": "Finish after this many runs have started."},
                     "endWords": {"type": "string", "description": "A condition in plain words. Each run's chat is told to judge it at the end of its turn and to call the end action when it is met. Not for reminders."},
-                    "endScript": {"type": "string", "description": "A program and its arguments that Helm runs before each due run and after each run; exit code 0 finishes the schedule. It is not saved here: the answer is the app_stage_settings call that asks the user to approve it."}
+                    "endScript": {"type": "string", "description": "A program and its arguments that Helm runs before each due run and after each run; exit code 0 finishes the schedule. Staged for approval, as script is."}
                 },
-                "required": ["title", "message", "timing"],
+                "required": ["title", "timing"],
                 "additionalProperties": false
             }),
         )
@@ -420,7 +491,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
         ToolSpec::write(
             "app_update_schedule",
             format!(
-                "Change a schedule's name, message, timing, kind, destination or chat, or pause (paused: true) or resume (paused: false) it, or change how it ends by itself (endAt, maxRuns, endWords, endScript). A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
+                "Change a schedule's name, message, timing, kind, destination, chat, models or program, or pause (paused: true) or resume (paused: false) it, or change how it ends by itself (endAt, maxRuns, endWords, endScript). A new time on a finished schedule leaves it paused until resumed.{EXPLICIT}"
             ),
             json!({
                 "type": "object",
@@ -429,7 +500,9 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                     "title": {"type": "string"},
                     "message": {"type": "string"},
                     "timing": timing_schema(),
-                    "kind": {"type": "string", "enum": ["prompt", "reminder"]},
+                    "kind": {"type": "string", "enum": ["prompt", "reminder", "script"]},
+                    "script": {"type": ["string", "null"], "description": "The program of a script schedule. A new one is staged for the user to approve (the answer names the call); null removes it, and the schedule waits for one."},
+                    "models": models_schema("The models a newChat destination opens on, first choice first; [] goes back to the user's list for schedules."),
                     "destination": {"type": "string", "enum": ["chat", "newChat"]},
                     "chatId": {"type": "string"},
                     "projectId": {"type": "string"},
@@ -681,14 +754,48 @@ mod tests {
             a.get("endScript").is_none(),
             "a program is not saved through the tool"
         );
-        let next = &c["endScript"]["nextCall"];
-        assert_eq!(c["endScript"]["saved"], false);
+        let next = &c["program"]["nextCall"];
+        assert_eq!(c["program"]["saved"], false);
         assert_eq!(next["tool"], "app_stage_settings");
-        assert_eq!(next["changes"]["scheduleEndScripts"]["s1"], "node check.js");
+        assert_eq!(
+            next["changes"]["schedulePrograms"]["s1"],
+            json!({"endScript": "node check.js"})
+        );
+        // A schedule that is a program: the program is staged the same way, with the check on the
+        // same card; the message may be left out; models go as ids or with an effort.
+        let c = call(
+            &fake,
+            "app_create_schedule",
+            json!({
+                "title": "T", "timing": {"kind": "monthly", "hour": 9, "minute": 0, "days": [1]},
+                "kind": "script", "script": " python new_mail.py ", "endScript": "node check.js",
+                "destination": "newChat", "projectId": "p",
+                "models": ["opus", {"model": "local/box/small", "effort": "low"}]
+            }),
+        )
+        .await
+        .unwrap();
+        let (_, a) = last(&fake);
+        assert!(a.get("script").is_none() && a.get("endScript").is_none());
+        assert_eq!(
+            (a["kind"].as_str(), a["message"].as_str()),
+            (Some("script"), Some(""))
+        );
+        assert_eq!(
+            a["models"],
+            json!([{"model": "opus"}, {"model": "local/box/small", "effort": "low"}])
+        );
+        assert_eq!(
+            c["program"]["nextCall"]["changes"]["schedulePrograms"]["s1"],
+            json!({"script": "python new_mail.py", "endScript": "node check.js"})
+        );
         for bad in [
             json!({"maxRuns": 0}),
             json!({"endWords": 4}),
             json!({"endAt": "soon"}),
+            json!({"kind": "script"}),
+            json!({"script": "node a.js"}),
+            json!({"models": "opus"}),
         ] {
             assert!(call(&fake, "app_create_schedule", make(bad)).await.is_err());
         }
@@ -702,7 +809,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            only["endScript"]["nextCall"]["changes"]["scheduleEndScripts"]["s1"],
+            only["program"]["nextCall"]["changes"]["schedulePrograms"]["s1"]["endScript"],
             "node x.js"
         );
         assert_eq!(
