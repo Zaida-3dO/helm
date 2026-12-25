@@ -48,6 +48,7 @@
       "../../worker/package.json": "worker/package.json",
       "../../worker/src/": "worker/src/",
       "../../helpers/package.json": "helpers/package.json",
+      "../../helpers/folder.ts": "helpers/folder.ts",
       "../../helpers/usage/src/": "helpers/usage/src/",
       "../../helpers/titles/src/": "helpers/titles/src/",
       "../../helpers/triage/src/": "helpers/triage/src/",

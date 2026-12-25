@@ -8,6 +8,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod leftovers;
 mod pet;
 mod petworld;
 mod pref_rules;
@@ -557,6 +558,7 @@ fn run_app(
                 let (runtime, profile) = (runtime.clone(), profile.clone());
                 std::thread::spawn(move || helm_chats::tidy::run(&runtime, &profile));
             }
+            std::thread::spawn(leftovers::clear);
             // The always-on launcher: its files, its copy, its logon entry, started or stopped
             // to match the switch in Settings -> Hub.
             helm_launcher::start_at_launch(profile.clone(), platform.keychain.clone());

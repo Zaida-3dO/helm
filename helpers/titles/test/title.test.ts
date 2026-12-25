@@ -162,14 +162,14 @@ test("a picture follow-up becomes one full prompt and a mode, through the entry 
   assert.deepEqual(JSON.parse(out.stdout.trim()), { prompt: "a red fox in snow at night", mode: "edit" });
 });
 
-test("claude runs in a fresh empty folder with no setting sources, removed afterwards", async () => {
+test("claude runs in the one lasting helper folder, with no setting sources", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-titles-"));
   const record = path.join(dir, "seen.json");
   const script = path.join(dir, "fake.mjs");
   fs.writeFileSync(
     script,
     `import fs from "node:fs";
-fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ cwd: process.cwd(), entries: fs.readdirSync(process.cwd()), argv: process.argv.slice(2) }));
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));
 process.stdin.resume();
 process.stdin.on("end", () => {
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Plan the release" }) + "\\n");
@@ -178,18 +178,16 @@ process.stdin.on("end", () => {
   );
   const r = await makeTitle({ firstRequest: "plan it", command: process.execPath, commandArgs: [script] });
   assert.deepEqual(r, { title: "Plan the release" });
-  const seen = JSON.parse(fs.readFileSync(record, "utf8")) as { cwd: string; entries: string[]; argv: string[] };
+  const seen = JSON.parse(fs.readFileSync(record, "utf8")) as { cwd: string; argv: string[] };
   assert.notEqual(path.resolve(seen.cwd), path.resolve(process.cwd()));
-  assert.ok(path.basename(seen.cwd).startsWith("helm-title-"), seen.cwd);
-  assert.deepEqual(seen.entries, [], "the folder is empty");
+  assert.equal(path.basename(seen.cwd), "helm-helper", seen.cwd);
   const i = seen.argv.indexOf("--setting-sources");
   assert.ok(i >= 0, JSON.stringify(seen.argv));
   assert.equal(seen.argv[i + 1], "", "no settings files load");
   const t = seen.argv.indexOf("--tools");
   assert.ok(t >= 0 && seen.argv[t + 1] === "", "the model gets no tools");
   assert.ok(seen.argv.includes("--strict-mcp-config"), "no MCP servers load");
-  for (let n = 0; n < 50 && fs.existsSync(seen.cwd); n++) await new Promise((res) => setTimeout(res, 20));
-  assert.equal(fs.existsSync(seen.cwd), false, "the folder is removed");
+  assert.ok(fs.existsSync(seen.cwd), "and it stays");
 });
 
 test("a configured model is asked by name, and a local job keeps to the loopback server", async () => {
@@ -273,21 +271,6 @@ process.stdin.on("end", () => {
   assert.ok("error" in off && /this machine/.test((off as { error: string }).error), JSON.stringify(off));
   const nameless = await makeTitle({ firstRequest: "plan it", command: process.execPath, commandArgs: [script], localBaseUrl: "http://127.0.0.1:19999" });
   assert.ok("error" in nameless && /model name/.test((nameless as { error: string }).error), JSON.stringify(nameless));
-});
-
-test("the empty folder is removed when claude exits without a title too", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-titles-"));
-  const record = path.join(dir, "cwds.txt");
-  const script = path.join(dir, "fake.mjs");
-  fs.writeFileSync(script, `import fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(record)}, process.cwd() + "|");\nprocess.exit(1);\n`);
-  const r = await makeTitle({ firstRequest: "plan it", command: process.execPath, commandArgs: [script] });
-  assert.ok("error" in r);
-  const cwds = fs.readFileSync(record, "utf8").split("|").filter(Boolean);
-  assert.equal(cwds.length, 2, "one attempt and one retry");
-  for (const c of cwds) {
-    for (let n = 0; n < 50 && fs.existsSync(c); n++) await new Promise((res) => setTimeout(res, 20));
-    assert.equal(fs.existsSync(c), false, `${c} is removed`);
-  }
 });
 
 test("a saved Claude token is the child's sign-in for a Claude job only, and never on the command line", async () => {
