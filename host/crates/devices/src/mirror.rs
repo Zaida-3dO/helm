@@ -20,6 +20,7 @@
 //! The ops the window uses for these chats are answered in [`crate::route`].
 
 use crate::identity;
+use crate::joined::JoinedProjects;
 use crate::link::{DeviceLink, Rpc};
 use crate::wire::Frame;
 use crate::wire::{PeerDevice, PersonInfo, Push, WireError};
@@ -74,6 +75,7 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              path        TEXT NOT NULL DEFAULT '',
              folder_id   TEXT NOT NULL DEFAULT '',
              pinned      INTEGER NOT NULL DEFAULT 0,
+             shared_id   TEXT NOT NULL DEFAULT '',
              PRIMARY KEY (device_uid, project_id)
          );
          CREATE TABLE IF NOT EXISTS mirror_chats (
@@ -132,6 +134,11 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     );
     let _ = tx.execute(
         "ALTER TABLE mirror_projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    // And from before a board said which project of the task board it is.
+    let _ = tx.execute(
+        "ALTER TABLE mirror_projects ADD COLUMN shared_id TEXT NOT NULL DEFAULT ''",
         [],
     );
     Ok(())
@@ -784,8 +791,8 @@ impl Inner {
                     continue;
                 }
                 tx.execute(
-                    "INSERT OR REPLACE INTO mirror_projects(device_uid, project_id, name, colour, kind, path, folder_id, pinned)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT OR REPLACE INTO mirror_projects(device_uid, project_id, name, colour, kind, path, folder_id, pinned, shared_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         device,
                         s("id"),
@@ -794,7 +801,8 @@ impl Inner {
                         s("kind"),
                         s("path"),
                         s("folderId"),
-                        p.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+                        p.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                        s("sharedId")
                     ],
                 )?;
             }
@@ -1954,25 +1962,61 @@ fn project_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-/// The projects another device last said it has.
+/// The projects another device last said it has, each with the id a list of every PC's chats
+/// shows it under (`shownId`).
 pub fn mirror_projects(conn: &Connection, device: &str) -> rusqlite::Result<Vec<Value>> {
+    let joined = JoinedProjects::load(conn)?;
     let mut q = conn.prepare(
         "SELECT project_id, name, colour, kind, path, folder_id, pinned FROM mirror_projects
          WHERE device_uid = ?1 ORDER BY name",
     )?;
     let rows = q.query_map([device], project_json)?;
-    rows.collect()
+    rows.map(|p| {
+        let mut p = p?;
+        let shown = joined
+            .shown(device, p["id"].as_str().unwrap_or_default())
+            .to_owned();
+        p["shownId"] = json!(shown);
+        Ok(p)
+    })
+    .collect()
 }
 
-/// Every project of every device held here, for the all-devices view. Project ids are the
-/// other PCs' own ids, so one per device and never doubling.
-pub fn mirror_projects_all(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+/// The projects only other devices have, for the list of every PC's chats: one entry each, with
+/// the device whose id it carries (`deviceUid`). What this PC has too is left out, since the list
+/// draws this PC's own.
+pub fn projects_elsewhere(
+    conn: &Connection,
+    joined: &JoinedProjects,
+) -> rusqlite::Result<Vec<Value>> {
     let mut q = conn.prepare(
-        "SELECT project_id, name, colour, kind, path, folder_id, pinned FROM mirror_projects
-         ORDER BY name",
+        "SELECT project_id, name, colour, kind, path, folder_id, pinned, device_uid
+         FROM mirror_projects ORDER BY name",
     )?;
-    let rows = q.query_map([], project_json)?;
-    rows.collect()
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(7)?, project_json(r)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (device, mut p) = row?;
+        let id = p["id"].as_str().unwrap_or_default();
+        if joined.is_here(&device, id) || joined.shown(&device, id) != id {
+            continue;
+        }
+        let folder = p["folderId"].as_str().unwrap_or_default();
+        p["folderId"] = json!(joined.shown(&device, folder));
+        p["deviceUid"] = json!(device);
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// Put another device's chat under the projects a list of every PC's chats shows.
+pub fn file_under_shown(chat: &mut Value, joined: &JoinedProjects) {
+    let device = chat["hostDeviceId"].as_str().unwrap_or_default().to_owned();
+    for k in ["boardId", "projectId"] {
+        if let Some(id) = chat[k].as_str() {
+            chat[k] = json!(joined.shown(&device, id));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

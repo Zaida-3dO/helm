@@ -14,6 +14,7 @@
 //! An unconfirmed send is never sent again by this code: the person decides. Errors carry the
 //! codes `reconnecting`, `offline`, `not_allowed` and `unconfirmed`.
 
+use crate::joined::JoinedProjects;
 use crate::mirror::{chat_value, local_page, staged_dir, Mirror, PAGE_ROWS, UNCONFIRMED};
 use crate::serve::confirm_options;
 use crate::wire::{
@@ -160,6 +161,10 @@ impl Mirror {
             muted,
         } = new;
         self.check_live(device)?;
+        // Not listed there (yet) under any id: that PC says so itself.
+        let project_id = self
+            .project_there(device, project_id)
+            .unwrap_or_else(|_| project_id.to_owned());
         let mut args = json!({ "personId": person_id, "projectId": project_id });
         if let Some(m) = model {
             args["model"] = json!(m);
@@ -731,6 +736,32 @@ impl Mirror {
             .await?;
         self.patch_record(chat_id, patch);
         self.chat_json(chat_id)
+    }
+
+    /// A placement as the device that runs the chat knows it: its own id for the project.
+    fn organize_args(&self, device: &str, mut args: Value) -> Result<Value, ApiError> {
+        if let Some(shown) = args["groupProjectId"].as_str() {
+            args["groupProjectId"] = json!(self.project_there(device, shown)?);
+        }
+        Ok(args)
+    }
+
+    /// A device's own id for a project shown here.
+    fn project_there(&self, device: &str, shown: &str) -> Result<String, ApiError> {
+        let joined = self
+            .inner
+            .db
+            .snapshot(|tx| JoinedProjects::load(tx))
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        joined
+            .there(device, shown)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                ApiError::new(
+                    "refused",
+                    format!("{} doesn't have that project.", self.device_name(device)),
+                )
+            })
     }
 
     /// Patch this PC's copy after the device that runs the chat accepted a move, pin, nest or
@@ -1981,6 +2012,7 @@ impl RemoteChats for Mirror {
             if op == "chat_organize" {
                 m.check_live(&device)?;
                 let act = m.acting(&chat_id)?;
+                let args = m.organize_args(&device, args)?;
                 let rows = m
                     .ask_as(&device, "organize", args, "that change", &[act])
                     .await?;

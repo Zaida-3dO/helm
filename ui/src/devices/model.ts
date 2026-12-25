@@ -1,4 +1,4 @@
-// Devices as plain data: which computer the sidebar shows, how a computer reads in the menu, and
+// Devices as plain data: the household's computers in order, how one reads in a picker, and
 // how another computer's chat records become the rows and projects the sidebar draws. No React,
 // so the rules are tested under node:test.
 
@@ -6,54 +6,34 @@ import type { ProjectNode, SidebarRow } from '../api/projects.ts';
 import { isLocalModelId } from '../state/localModel.ts';
 import { rowAttention } from '../sidebar/status.ts';
 import { lastSeenMs } from '../profiles/model.ts';
-import { ALL_DEVICES, type DeviceInfo, type DevicesList, type RemoteChatRecord, type RemoteProject } from './api.ts';
+import type { DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
 
-/**
- * The computer whose chats show: the stored choice when that computer is still on the hub, else
- * this PC. `null` while the list has not been read (or cannot be): the sidebar then shows this PC.
- */
-export function resolveSelected(stored: string | null, list: DevicesList | null): string | null {
-  if (!list) return null;
-  if (stored === ALL_DEVICES) return list.devices.some((d) => d.uid !== list.self) ? ALL_DEVICES : list.self;
-  return stored !== null && list.devices.some((d) => d.uid === stored) ? stored : list.self;
+/** The other computers of the household, A to Z. */
+export function otherDevices(list: DevicesList | null): DeviceInfo[] {
+  return (list?.devices ?? []).filter((d) => d.uid !== list!.self).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }
 
-/** The selected computer when it is not this one and not "every computer". */
-export function remoteDevice(list: DevicesList | null, selected: string | null): DeviceInfo | null {
-  if (!list || selected === null || selected === list.self || selected === ALL_DEVICES) return null;
-  return list.devices.find((d) => d.uid === selected) ?? null;
-}
-
-/** The toggle only appears when there is another computer to switch to. */
-export function showToggle(list: DevicesList | null): boolean {
-  return !!list && list.devices.some((d) => d.uid !== list.self);
+/** The other computer a profile's new chats start on; null for this one, and when the one that was
+ *  picked has left the household. */
+export function newChatDevice(list: DevicesList | null, pcs: Readonly<Record<string, string>>, profileId: string | null): DeviceInfo | null {
+  const uid = profileId === null ? undefined : pcs[profileId];
+  return otherDevices(list).find((d) => d.uid === uid) ?? null;
 }
 
 /** This PC first, then the others A to Z. */
 export function menuOrder(list: DevicesList): DeviceInfo[] {
-  const mine = list.devices.filter((d) => d.uid === list.self);
-  const others = list.devices.filter((d) => d.uid !== list.self).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-  return [...mine, ...others];
+  return [...list.devices.filter((d) => d.uid === list.self), ...otherDevices(list)];
 }
 
-/** "offline since 14:02" for a computer that is off, "online" otherwise. */
-export function stateText(d: Pick<DeviceInfo, 'online' | 'lastSeenAt' | 'isSelf'>, now: number): string {
-  if (d.online || d.isSelf) return 'online';
+/** The line under a computer in a picker: "This PC", "Off since 14:02", or why it takes no chats. */
+export function stateText(d: Pick<DeviceInfo, 'online' | 'lastSeenAt' | 'isSelf' | 'run'>, now: number): string | null {
+  if (d.isSelf) return 'This PC';
+  if (d.online) return d.run ? null : "Doesn't run chats for other PCs";
   const seen = lastSeenMs(d.lastSeenAt);
-  if (seen === null) return 'offline';
+  if (seen === null) return 'Off';
   const sameDay = new Date(seen).toDateString() === new Date(now).toDateString();
   const when = new Date(seen);
-  return `offline since ${sameDay ? when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : when.toLocaleDateString()}`;
-}
-
-/** The menu line for a computer: "Name · this PC" or its name. */
-export function menuLabel(d: DeviceInfo): string {
-  return d.isSelf ? `${d.name} · this PC` : d.name;
-}
-
-/** The note under the Projects / Activity switch while another computer's chats show. */
-export function scopeNote(d: DeviceInfo, now: number): string {
-  return `Chats on ${d.name} · ${stateText(d, now)}`;
+  return `Off since ${sameDay ? when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : when.toLocaleDateString()}`;
 }
 
 /** A project node for the sidebar from another computer's project list. */
@@ -140,7 +120,7 @@ export function remoteShareChoices(device: DeviceInfo, chat: RemoteChatRecord): 
     .map((p) => ({ id: p.personId, name: p.person, shared: shared.has(p.personId) }));
 }
 
-/** The other computer's groups to draw: those that hold a chat in the current view, hold the open
+/** The groups only other computers have, as far as they are drawn: those that hold a chat in the current view, hold the open
  *  chat, or are pinned boards — the same rule as for this PC's own groups: a board pinned over
  *  there keeps its place here while empty (a pinned folder does not; a folder is only ever where
  *  chats run). What finally shows is still the sidebar's own decision, so an empty pinned board
@@ -158,29 +138,26 @@ export function shownRemoteGroups(projects: readonly ProjectNode[], rows: readon
 }
 
 /**
- * The rows and projects for another computer's chats. A chat whose project the computer did not
- * list gets one made from the name the chat carries, so no chat is left without a group — the
- * same for the board it shows under. Those made groups are named in `unlisted`: that computer
- * leaves out a board that is closed, archived or off its task board, so nothing is known of
- * the folder of one, and it takes no new chat.
+ * The rows and projects for the other computers' chats. A chat whose project no computer listed
+ * gets one made from the name the chat carries, so no chat is left without a group — the same for
+ * the board it shows under. Such a group has no entry in `owners`: a computer leaves out a board
+ * that is closed, archived or off its task board, so nothing is known of its folder, and it takes
+ * no new chat.
  */
-export function remoteList(chats: readonly RemoteChatRecord[], projects: readonly RemoteProject[]): { rows: SidebarRow[]; projects: ProjectNode[]; unlisted: ReadonlySet<string> } {
+export function remoteList(chats: readonly RemoteChatRecord[], projects: readonly RemoteProject[]): { rows: SidebarRow[]; projects: ProjectNode[]; owners: ReadonlyMap<string, string> } {
   const parents = new Set(chats.map((c) => c.parentChatId).filter((p): p is string => !!p));
   const rows = chats.map((c) => remoteRow(c, parents.has(c.id)));
   const known = new Map(projects.map((p) => [p.id, p]));
-  const unlisted = new Set<string>();
   for (const c of chats) {
     if (!known.has(c.projectId)) {
       known.set(c.projectId, { id: c.projectId, name: c.projectName ?? 'Chats', colour: c.projectColour ?? null, kind: 'folder' });
-      unlisted.add(c.projectId);
     }
     if (c.boardId && !known.has(c.boardId)) {
       known.set(c.boardId, { id: c.boardId, name: c.boardName ?? 'Boards', colour: c.boardColour ?? null, kind: 'board' });
-      unlisted.add(c.boardId);
     }
   }
   const counts = new Map<string, number>();
   for (const r of rows) if (!r.archived) counts.set(r.groupProjectId, (counts.get(r.groupProjectId) ?? 0) + 1);
   const nodes = [...known.values()].map((p) => remoteProject(p, counts.get(p.id) ?? 0));
-  return { rows, projects: nodes, unlisted };
+  return { rows, projects: nodes, owners: new Map(projects.flatMap((p) => (p.deviceUid ? [[p.id, p.deviceUid] as const] : []))) };
 }

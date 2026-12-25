@@ -1751,6 +1751,12 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             json!({"chatId": "c1", "pinned": true, "parentChatId": null}),
             Ok(json!([])),
         ),
+        // A project the other PC does not have is no place for a chat that runs there.
+        (
+            "chat_organize",
+            json!({"chatId": "c1", "groupProjectId": "only-here"}),
+            Err("Desk doesn't have that project."),
+        ),
         // The composer and chat view: each travels to the PC that runs the chat.
         (
             "chat_set_permission_mode",
@@ -3272,8 +3278,8 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
              CREATE TABLE project_pins (
                  project_id TEXT NOT NULL, profile_id TEXT NOT NULL, sort INTEGER,
                  pinned_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, profile_id));
-             CREATE TABLE board_projects (project_id TEXT PRIMARY KEY, stale INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO board_projects(project_id) VALUES ('brd-1');
+             CREATE TABLE board_projects (project_id TEXT PRIMARY KEY, board_project_id TEXT NOT NULL DEFAULT '', stale INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO board_projects(project_id, board_project_id) VALUES ('brd-1', 'shared-1');
              INSERT INTO project_local(project_id, primary_folder_project_id, revision)
              VALUES ('brd-1', 'proj-w', 4);
              INSERT INTO projects (id, kind, name, path, color, created_at)
@@ -3481,6 +3487,9 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
     assert_eq!(folder_of("brd-1"), Some(("proj-w".to_owned(), true)));
     assert_eq!(folder_of("brd-2"), Some((String::new(), true)));
     assert_eq!(folder_of("proj-w"), Some((String::new(), false)));
+    // A board carries the id every PC knows it by.
+    let board = hello.projects.iter().find(|p| p.id == "brd-1").unwrap();
+    assert_eq!(board.shared_id, "shared-1");
     // The ask names the asking person's profile (none for a person with no profile here), and the
     // projects op files the pin or takes it off for that profile alone.
     for (person, on, profile) in [

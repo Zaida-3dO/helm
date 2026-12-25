@@ -9,6 +9,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { Button, Checkbox, SettingRow, TextInput } from '../../ui/index.ts';
 import { openForward, useForwards, useHostedForwards } from '../../devices/RemoteChatBar.tsx';
+import { useDevices } from '../../devices/hooks.ts';
+import { newChatDevice } from '../../devices/model.ts';
+import { PcPicker } from '../../devices/PcPicker.tsx';
+import { useProfiles } from '../../profiles/index.ts';
 import { devicesOps, RUN_FROM_OTHERS_KEY, type DeviceRow } from './api.ts';
 import { forwardRows, hostedRows, nameOk, NAME_MAX, otherDevices, peopleLine, presence } from './model.ts';
 import './devices.css';
@@ -29,6 +33,9 @@ export function DevicesPane() {
   const [now, setNow] = useState(() => Date.now());
   const forwards = useForwards();
   const hosted = useHostedForwards();
+  const { store: devStore, snap: dev } = useDevices(shell.api, shell.bus);
+  const { snap: prof } = useProfiles(shell.api, shell.bus);
+  const profileId = prof.view?.activeId ?? prof.view?.homeId ?? null;
 
   const loadSelf = useCallback(
     () =>
@@ -125,6 +132,18 @@ export function DevicesPane() {
       >
         <Checkbox checked={runFromOthers} aria-label="Let other devices use chats on this PC" data-testid="device-run-switch" onChange={setRun} />
       </SettingRow>
+      {others.length > 0 && profileId !== null && (
+        <SettingRow title="New chats start on" description="For your profile, on this PC. While the PC you pick is off, new chats start here.">
+          <PcPicker
+            list={dev.list}
+            value={newChatDevice(dev.list, dev.newChatPcs, profileId)?.uid ?? dev.list?.self ?? ''}
+            onChange={(uid) => void devStore.setNewChatPc(profileId, uid === dev.list?.self ? null : uid).catch((e: unknown) => setError(errorText(e)))}
+            heading="New chats start on"
+            anyPc
+            testId="device-new-chats"
+          />
+        </SettingRow>
+      )}
       {error && (
         <div className="ui-field-error" role="alert" data-testid="devices-error">
           {error}

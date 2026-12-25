@@ -21,11 +21,10 @@ import { queueOps } from '../queue/api.ts';
 import { queueCount } from '../queue/model.ts';
 import { ProfileDisc } from '../profiles/Disc.tsx';
 import { ProfileItem, moveChatToProfile, profileChoices, rowsForProfile, shareChatWith, shareChoices, sharedFrom, useProfiles } from '../profiles/index.ts';
-import { ALL_DEVICES, type DeviceInfo } from '../devices/api.ts';
+import type { DeviceInfo } from '../devices/api.ts';
 import { remoteChatOps } from '../api/devices.ts';
-import { DeviceToggle } from '../devices/DeviceToggle.tsx';
 import { useDevices, useRemoteList } from '../devices/hooks.ts';
-import { remoteProfileChoices, remoteShareChoices, scopeNote, shownRemoteGroups } from '../devices/model.ts';
+import { otherDevices, remoteProfileChoices, remoteShareChoices, shownRemoteGroups } from '../devices/model.ts';
 import { useSelection, useShell } from '../shell/context.ts';
 import { ConfirmDialog, ContextMenu, projectColour, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
@@ -48,6 +47,7 @@ import {
   IconEdit,
   IconFlag,
   IconGrip,
+  IconMonitor,
   IconMore,
   IconMute,
   IconPause,
@@ -154,41 +154,37 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       ? 'archivedActivity'
       : 'archivedProjects'
     : view;
-  // Another device's chats: read through the mirror for the active profile, drawn by the same
-  // tree. "All devices" mixes them with this PC's own rows; the person filter is the profile
-  // picker above — a named profile sees that person's chats, no profile sees everyone's.
+  // The chats the profile's other PCs run, read from this PC's copy of them and drawn in the same
+  // tree: a board both have is one group, and a project only another PC has is a group of its own.
   const { store: devStore, snap: dev } = useDevices(api, bus);
-  const remote = dev.remote;
-  const allDevices = dev.allDevices;
-  const { snap: other, loadMore: loadMoreRemote } = useRemoteList(api, bus, remote?.uid ?? (allDevices ? ALL_DEVICES : null), activeProfile, archived);
+  const selfUid = otherDevices(dev.list).length > 0 ? dev.list!.self : null;
+  const { snap: other, loadMore: loadMoreRemote } = useRemoteList(api, bus, selfUid, activeProfile, archived);
   // A chat this PC runs is listed once, even when this PC's copy of the list holds it too.
   const shownRows = useMemo(() => {
-    if (remote) return other.rows;
-    if (!allDevices) return localRows;
+    if (other.rows.length === 0) return localRows;
     const mine = new Set(localRows.map((r) => r.chatId));
     return [...localRows, ...other.rows.filter((r) => !mine.has(r.chatId))];
-  }, [remote, allDevices, other.rows, localRows]);
-  // Another device's groups collapse on this screen only: its projects are not ours to change.
+  }, [other.rows, localRows]);
+  // A project only other PCs have collapses on this screen only: it is not ours to change.
   const [remoteShut, setRemoteShut] = useState<ReadonlySet<string>>(() => new Set());
-  const remoteProjectIds = useMemo(() => new Set(other.projects.map((p) => p.id)), [other.projects]);
-  // Only the groups that computer listed can be changed there: one it did not list (a board that is
-  // closed or off its task board) is known from a chat alone, with no folder to ask about.
-  const remoteListedIds = useMemo(() => new Set(other.projects.filter((p) => !other.unlisted.has(p.id)).map((p) => p.id)), [other.projects, other.unlisted]);
-  const shutRemote = (list: ProjectNode[]) => list.map((p) => (remoteShut.has(p.id) ? { ...p, collapsed: true } : p));
-  // A group of another PC is drawn by the same rule as one here: it holds a chat in the current
-  // view (or the open chat), or it is a pinned board — a board pinned over there keeps its place
-  // here while empty, exactly as it does on its own PC.
+  const remoteProjects = useMemo(() => {
+    const mine = new Set(snap.projects.map((p) => p.id));
+    return other.projects.filter((p) => !mine.has(p.id));
+  }, [snap.projects, other.projects]);
+  const remoteProjectIds = useMemo(() => new Set(remoteProjects.map((p) => p.id)), [remoteProjects]);
+  // Such a project is drawn by the same rule as one here: it holds a chat in the current view (or
+  // the open chat), or it is a pinned board.
   const shownProjects = useMemo(() => {
-    if (remote) return shutRemote(shownRemoteGroups(other.projects, other.rows, selected));
-    if (allDevices) {
-      const mine = new Set(snap.projects.map((p) => p.id));
-      return [...snap.projects, ...shutRemote(shownRemoteGroups(other.projects, shownRows, selected).filter((p) => !mine.has(p.id)))];
-    }
-    return snap.projects;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remote, allDevices, other.projects, shownRows, selected, remoteShut, snap.projects]);
-  // A row or group that runs on another computer: read here, changed there.
-  // One object per (name, online) so a row's props stay equal between renders and ChatRow's memo holds.
+    if (other.rows.length === 0 && remoteProjects.length === 0) return snap.projects;
+    const more = new Map<string, number>();
+    for (const r of other.rows) if (!r.archived) more.set(r.groupProjectId, (more.get(r.groupProjectId) ?? 0) + 1);
+    return [
+      ...snap.projects.map((p) => (more.has(p.id) ? { ...p, chatCount: p.chatCount + more.get(p.id)! } : p)),
+      ...shownRemoteGroups(remoteProjects, shownRows, selected).map((p) => (remoteShut.has(p.id) ? { ...p, collapsed: true } : p)),
+    ];
+  }, [other.rows, remoteProjects, shownRows, selected, remoteShut, snap.projects]);
+  // The PC a chat runs on when that is not this one. One object per (name, online) so a row's
+  // props stay equal between renders and ChatRow's memo holds.
   const remoteTags = useRef(new Map<string, { name: string; online: boolean }>());
   const tagOf = (name: string, online: boolean) => {
     const key = `${online ? 1 : 0}${name}`;
@@ -196,12 +192,14 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     if (!t) remoteTags.current.set(key, (t = { name, online }));
     return t;
   };
-  const remoteOfRow = (chatId: string): { name: string; online: boolean } | null => {
-    if (remote) return tagOf(remote.name, remote.online);
+  const deviceOfRow = (chatId: string): DeviceInfo | null => {
     const uid = other.hosts.get(chatId);
-    if (!uid) return null;
-    const d = dev.list?.devices.find((x) => x.uid === uid);
-    return d ? tagOf(d.name, d.online) : tagOf('Another device', false);
+    return uid ? (dev.list?.devices.find((x) => x.uid === uid) ?? null) : null;
+  };
+  const remoteOfRow = (chatId: string): { name: string; online: boolean } | null => {
+    if (!other.hosts.get(chatId)) return null;
+    const d = deviceOfRow(chatId);
+    return d ? tagOf(d.name, d.online) : tagOf('Another PC', false);
   };
   // Chats that run on other PCs keep their board-item links and their flags there: read both
   // from the PCs that run them (mirror reads, allowed even while that PC's switch is off).
@@ -368,10 +366,10 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         flagged: flaggedIds,
         asks: asksIds,
         finished: finishedIds,
-        closed: remote ? undefined : snap.closed,
+        closed: snap.closed,
         itemLinks: currentView === 'activity' ? undefined : { refs: allItemRefs, collapsed: collapsedItems },
       }),
-    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, asksIds, finishedIds, snap.closed, allItemRefs, collapsedItems, remote],
+    [shownProjects, shownRows, listView, currentView, compact, expandedNow, selected, keptShut, flaggedIds, asksIds, finishedIds, snap.closed, allItemRefs, collapsedItems],
   );
   useEffect(() => setVisibleOrder(visibleChatOrder(items)), [items]);
   const projectsById = useMemo(() => new Map(shownProjects.map((p) => [p.id, p])), [shownProjects]);
@@ -384,13 +382,16 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
   }, [items]);
 
   // a project's "+" and New chat open the new-chat page in that project; nothing is
-  // created until the first send.
-  const newChatIn = (p: ProjectNode) => openNewChat({ projectId: p.id });
+  // created until the first send. One in a project only another PC has starts there.
+  const newChatIn = (p: ProjectNode) => {
+    const owner = remoteProjectIds.has(p.id) ? other.owners.get(p.id) : undefined;
+    openNewChat({ projectId: p.id, ...(owner ? { device: { uid: owner, name: dev.list?.devices.find((d) => d.uid === owner)?.name ?? 'Another PC' } } : {}) });
+  };
 
   // The nav's New chat: the new-chat page, in the open chat's project when one is open.
   const navNewChat = () => {
-    const projectId = remote ? undefined : selectedLocalRow?.groupProjectId;
-    openNewChat(projectId ? { projectId } : {});
+    const projectId = selectedRow?.groupProjectId;
+    openNewChat(projectId && !remoteProjectIds.has(projectId) ? { projectId } : {});
   };
 
   // The chat's own expanded state rides on its record (the row carries it, and a `chat`
@@ -427,13 +428,6 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     void act.reorderProject(p, dir < 0 ? sibs[to]!.id : (sibs[to + 1]?.id ?? null));
   };
   const promptRename = (row: SidebarRow) => setPrompt({ title: 'Rename chat', label: 'Title', value: row.title, suggestFor: row.chatId, onSave: (t) => act.renameChat(row, t) });
-  // The device a chat runs on, for the menu's profile and sharing choices.
-  const deviceOfRow = (chatId: string): DeviceInfo | null => {
-    if (remote && remoteOfRow(chatId)) return remote;
-    const uid = other.hosts.get(chatId);
-    if (!uid) return null;
-    return dev.list?.devices.find((x) => x.uid === uid) ?? null;
-  };
   // Depth helpers over whichever row list a chat sits in (ours, or one device's copy).
   const nesting = (list: readonly SidebarRow[], row: SidebarRow) => {
     const siblings = list.filter((r) => r.groupProjectId === row.groupProjectId && r.archived === row.archived);
@@ -456,18 +450,22 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     return { siblings, depthOf, heightOf };
   };
   const remoteFail = (e: unknown) => setError(String((e as Error)?.message ?? e));
-  // A project of the other PC shown: pin it there, or give its board one of that PC's folders.
+  // A project only another PC has: pin it there, or give its board one of that PC's folders.
   const pinRemoteProject = (uid: string, p: ProjectNode) => void devStore.ops.setProject({ deviceUid: uid, projectId: p.id, pinned: !p.pinned }).catch(remoteFail);
-  const chooseRemoteFolder = (uid: string, p: ProjectNode, x: number, y: number) => {
-    const folders = other.projects.filter((f) => f.kind === 'folder' && !!f.path);
-    const items: MenuItem[] = folders.length
-      ? folders.map((f) => ({
-          id: f.id,
-          label: <span title={f.path ?? undefined}>{f.name}</span>,
-          onSelect: () => void devStore.ops.setProject({ deviceUid: uid, projectId: p.id, folderProjectId: f.id }).catch(remoteFail),
-        }))
-      : [{ id: 'none', label: `${remote?.name ?? 'That PC'} has no folders to choose from`, disabled: true }];
-    openMenu(x, y, items, `Folder for ${p.name}`);
+  const chooseRemoteFolder = async (uid: string, p: ProjectNode, x: number, y: number) => {
+    try {
+      const folders = (await devStore.ops.projects(uid)).filter((f) => f.kind === 'folder' && !!f.path);
+      const items: MenuItem[] = folders.length
+        ? folders.map((f) => ({
+            id: f.id,
+            label: <span title={f.path}>{f.name}</span>,
+            onSelect: () => void devStore.ops.setProject({ deviceUid: uid, projectId: p.id, folderProjectId: f.id }).catch(remoteFail),
+          }))
+        : [{ id: 'none', label: `${dev.list?.devices.find((d) => d.uid === uid)?.name ?? 'That PC'} has no folders to choose from`, disabled: true }];
+      openMenu(x, y, items, `Folder for ${p.name}`);
+    } catch (e) {
+      remoteFail(e);
+    }
   };
   const rowMenuItems = (row: SidebarRow): MenuItem[] => {
     // A chat on another device: the same menu, carried across the wire. The ops route through
@@ -477,9 +475,11 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     if (device) {
       const record = other.chats.get(row.chatId);
       if (!record) return withChatIcons([{ id: 'rename', label: 'Rename chat…', onSelect: () => promptRename(row) }]);
-      const { siblings, depthOf, heightOf } = nesting(other.rows, row);
+      const { siblings, depthOf, heightOf } = nesting(other.rows.filter((r) => other.hosts.get(r.chatId) === device.uid), row);
+      // The projects that PC may have: this PC's, which it finds its own copy of, and its own.
+      const projects = [...snap.projects, ...remoteProjects.filter((p) => (other.owners.get(p.id) ?? device.uid) === device.uid)];
       items = withChatIcons(chatMenuItems(
-        { row, projects: other.projects, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: archived ? 'archived' : currentView, profiles: remoteProfileChoices(device, record), shares: remoteShareChoices(device, record) },
+        { row, projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: archived ? 'archived' : currentView, profiles: remoteProfileChoices(device, record), shares: remoteShareChoices(device, record) },
         {
           fork: () => void act.fork(row),
           rename: () => promptRename(row),
@@ -671,16 +671,16 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       if (header) {
         const p = projectsById.get(header.dataset.projectId ?? '');
         if (!p) return null;
-        // A chat may only move onto a group that runs where the chat runs.
+        // A project only another PC has takes no chat that runs here.
         const moving = dragRef.current?.src;
-        if (moving?.kind === 'chat' && (hostOf(moving.chatId) === null) !== !remoteProjectIds.has(p.id)) return null;
+        if (moving?.kind === 'chat' && hostOf(moving.chatId) === null && remoteProjectIds.has(p.id)) return null;
         return { kind: 'header', projectId: p.id, parentId: p.parentId, pinned: p.pinned, lowerHalf: lowerOf(header), board: p.kind === 'board' };
       }
       if (chat) {
         const row = rowById(chat.dataset.chatId ?? '');
         if (!row) return null;
         const moving = dragRef.current?.src;
-        const rows = remote ? other.rows : [...data.getSnapshot().rows, ...other.rows];
+        const rows = [...data.getSnapshot().rows, ...other.rows];
         const mine = moving?.kind === 'chat' ? moving.chatId : null;
         const sameDevice = !mine || hostOf(mine) === hostOf(row.chatId);
         return {
@@ -758,19 +758,15 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     };
   }, [drag !== null, act, data, projectsById, other.rows, other.hosts]);
 
-  const paging = remote
-    ? { loading: other.loading, complete: !other.more, error: other.error, started: true }
-    : allDevices
-      ? {
-          loading: snap.paging[pagingView].loading || other.loading,
-          complete: snap.paging[pagingView].complete && !other.more,
-          error: snap.paging[pagingView].error ?? other.error,
-          started: true,
-        }
-      : snap.paging[pagingView];
+  const own = snap.paging[pagingView];
+  const paging = {
+    loading: own.loading || other.loading,
+    complete: own.complete && !other.more,
+    error: own.error ?? other.error,
+    started: own.started || selfUid !== null,
+  };
   const loadMoreChats = () => {
-    if (remote) return loadMoreRemote();
-    if (allDevices) loadMoreRemote();
+    if (selfUid !== null) loadMoreRemote();
     void data.page(pagingView);
   };
   const switchView = (v: 'projects' | 'activity') => {
@@ -838,7 +834,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         onNewChat={navNewChat}
         onSearch={openSearch}
         onOpenChat={onChoose}
-        remoteChatId={selected && (remote || other.hosts.has(selected)) ? selected : null}
+        remoteChatId={selected && other.hosts.has(selected) ? selected : null}
         profileId={activeProfile}
       />
       {(error ?? snap.error) && (
@@ -865,18 +861,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
             Activity
           </button>
         </div>
-        <DeviceToggle api={api} bus={bus} onError={setError} />
       </div>
-      {remote && (
-        <div className="sb-device-note" data-testid="device-scope-note" data-online={remote.online ? 'true' : 'false'}>
-          {scopeNote(remote, now)}
-        </div>
-      )}
-      {allDevices && (
-        <div className="sb-device-note" data-testid="device-scope-note" data-online="true">
-          Chats on all your PCs — the profile above decides whose
-        </div>
-      )}
       <div
         className="sb-list"
         ref={listRef}
@@ -915,15 +900,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         </div>
         {items.length === 0 && !paging.loading && (
           <div className="sb-empty">
-            {remote
-              ? remote.online
-                ? `No chats on ${remote.name} for this profile`
-                : `${remote.name} is offline and no copy of its chats is held here`
-              : archived
-                ? 'No archived chats'
-                : currentView === 'activity'
-                  ? 'No recent activity'
-                  : 'Add your first project'}
+            {archived ? 'No archived chats' : currentView === 'activity' ? 'No recent activity' : 'Add your first project'}
           </div>
         )}
         {(!paging.complete || paging.error) && paging.started && (
@@ -959,7 +936,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} />}
       {confirm && <ConfirmDialog spec={confirm} onClose={() => setConfirm(null)} />}
       {cost && <CostDialog api={api} target={cost} onClose={() => setCost(null)} />}
-      {flaggedOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={remote?.name} ops={ops} onOpen={onChoose} />}
+      {flaggedOpen && <AttentionInbox summary={scopedAttention} remote={remoteInbox} remoteName={(id) => remoteOfRow(id)?.name} ops={ops} onOpen={onChoose} />}
       {queueOpen && <QueuePanel store={queueStore} api={api} bus={bus} projects={snap.projects} currentProjectId={selectedLocalRow?.groupProjectId ?? null} profiles={prof.view ?? null} chats={snap.rows} onOpen={onChoose} />}
       <ItemPickerHost />
       {preview && !menu && !drag && (
@@ -1027,7 +1004,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
             if (collapse && selected && projectsHolding(projectsById, selectedRow?.groupProjectId).has(p.id)) {
               setKeptShut((k) => ({ chat: selected, ids: new Set(k.chat === selected ? k.ids : []).add(p.id) }));
             }
-            if (remote || remoteProjectIds.has(p.id)) {
+            if (remoteProjectIds.has(p.id)) {
               setRemoteShut((s) => {
                 const n = new Set(s);
                 if (collapse) n.add(p.id);
@@ -1036,12 +1013,12 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
               });
             } else if (p.collapsed !== collapse) void act.updateProject(p, { collapsed: collapse });
           }}
-          readOnly={!!remote || remoteProjectIds.has(p.id)}
-          remoteActs={!!remote && remoteListedIds.has(p.id)}
-          onPin={() => (remote && remoteProjectIds.has(p.id) ? pinRemoteProject(remote.uid, p) : void act.updateProject(p, { pinned: !p.pinned }))}
+          readOnly={remoteProjectIds.has(p.id)}
+          remoteActs={remoteProjectIds.has(p.id) && other.owners.has(p.id)}
+          onPin={() => (remoteProjectIds.has(p.id) ? pinRemoteProject(other.owners.get(p.id)!, p) : void act.updateProject(p, { pinned: !p.pinned }))}
           onMove={(dir) => moveProject(p, dir)}
           onNew={() => newChatIn(p)}
-          onSetFolder={(x, y) => (remote && remoteProjectIds.has(p.id) ? chooseRemoteFolder(remote.uid, p, x, y) : openPrimaryFolder(p.id))}
+          onSetFolder={(x, y) => (remoteProjectIds.has(p.id) ? void chooseRemoteFolder(other.owners.get(p.id)!, p, x, y) : openPrimaryFolder(p.id))}
           onRestore={() => void act.restoreProject(p)}
           onMenu={(x, y) => openMenu(x, y, projectMenu(p), `Options for ${p.name}`)}
           onPointerDown={(e) => startDrag(e, { kind: 'project', projectId: p.id, parentId: p.parentId, pinned: p.pinned }, p.name)}
@@ -1142,10 +1119,10 @@ function GroupHeader({
   item: Extract<ListItem, { kind: 'header' }>;
   current: boolean;
   dragging: boolean;
-  /** Another device's project: it collapses here, and has no menu. */
+  /** A project only another PC has: it collapses here, and has no menu. */
   readOnly: boolean;
-  /** A project of the one other device shown: pinning it, starting a chat in it and choosing the
-   *  folder a board starts in are asked of that device. */
+  /** One that PC listed: pinning it, starting a chat in it and choosing the folder a board starts
+   *  in are asked of that PC. */
   remoteActs: boolean;
   onToggle: () => void;
   onPin: () => void;
@@ -1426,7 +1403,17 @@ function ChatRow({
       </span>
     );
   }
-  rightMarks.archive = <span className="sb-archive-slot" aria-hidden="true" />;
+  // Where a chat runs, when that is another PC: left of the button's slot, so no button covers it.
+  rightMarks.archive = (
+    <>
+      {remote && (
+        <span className="sb-pc" data-testid="chat-pc" role="img" aria-label={`Runs on ${remote.name}`} title={remote.online ? `Runs on ${remote.name}` : `Runs on ${remote.name}, which is off`}>
+          <IconMonitor size={12} />
+        </span>
+      )}
+      <span className="sb-archive-slot" aria-hidden="true" />
+    </>
+  );
   if (flagged || status)
     rightMarks.marks = (
       <Marks>

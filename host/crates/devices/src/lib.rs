@@ -92,6 +92,7 @@
 pub mod devices_view_key;
 pub mod host;
 pub mod identity;
+pub mod joined;
 pub mod link;
 pub mod mirror;
 mod ops;

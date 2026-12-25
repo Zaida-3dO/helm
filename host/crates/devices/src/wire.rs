@@ -1355,6 +1355,10 @@ pub struct ProjectInfo {
     pub folder_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The task board's own id for a board: the one thing about it that is the same on every PC.
+    /// Empty for a folder, and from a version that did not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_id: String,
 }
 
 /// One of this device's profiles, as another device lists it. A chat can be labelled with one

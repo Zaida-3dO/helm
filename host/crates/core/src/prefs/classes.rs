@@ -128,9 +128,6 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // The last effort each person picked for each model (`{profileId: {model: effort}}`): a chat
     // switched to that model, or the model made the default, starts at it.
     ("modelEfforts", DIRECT),
-    // The device whose chats New creates and the sidebar toggle shows (a device uid); unset is
-    // this device.
-    ("selectedDevice", Internal),
     // Tuning that a chat changes itself.
     // The share of the Claude week that work a person started may use.
     ("claudeWeekPct", DIRECT),
@@ -147,6 +144,8 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     ("githubPrView", DIRECT),
     // Whether other devices may run chats on this PC (on when missing).
     ("deviceRunFromOthers", DIRECT),
+    // The PC each profile's new chats start on (`{profileId: device uid}`); this PC when missing.
+    ("newChatPc", DIRECT),
     // What other people in the household may see of this install's chats; all off by default.
     ("householdSharing", DIRECT),
     // Context size at which an idle chat is asked to roll over into a fresh one (0 = never).
@@ -271,7 +270,7 @@ mod tests {
         let count =
             |want: fn(&PrefClass) -> bool| CLASSIFIED.iter().filter(|(_, c)| want(c)).count();
         assert_eq!(count(|c| matches!(c, Setting(Access::Approval(_)))), 4);
-        assert_eq!(count(|c| *c == Internal), 6);
+        assert_eq!(count(|c| *c == Internal), 5);
         for (k, c) in CLASSIFIED {
             if let Setting(Access::Approval(why)) = c {
                 assert!(why.ends_with('.') && why.len() <= Access::MAX_REASON, "{k}");

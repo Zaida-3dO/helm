@@ -12,137 +12,91 @@
   flex-direction: column;
 }
 
+/* The one place in the app with decorative colour: a soft glow of the two colours. */
 .nc-center {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  padding: 0 0 18px;
+  padding: 24px 0 12vh;
+  background:
+    radial-gradient(700px 380px at 50% 34%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 70%),
+    radial-gradient(500px 300px at 78% 90%, color-mix(in srgb, var(--accent-2) 7%, transparent), transparent 70%);
 }
 
-/* The intro sits in the same column as the composer dock below it (same offset, width and
-   gutters), so the heading, the picker and the box share one centre line at every window width.
-   Auto margins top and bottom centre it in the space above the box: auto margins (unlike a centred
-   justify) collapse to nothing in a short window, so the top of the block stays reachable. */
+/* Auto margins top and bottom centre the column; unlike a centred justify they collapse to nothing
+   in a short window, so its top stays reachable. */
 .nc-column {
-  margin-top: auto;
-  margin-bottom: auto;
+  margin: auto;
   width: 100%;
-  max-width: calc(var(--chat-column) + 2 * 33px);
-  margin-left: var(--nc-offset);
-  margin-right: auto;
-  padding: 0 33px;
+  max-width: min(calc(var(--chat-column) + 2 * 24px), 100%);
+  padding: 0 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
 }
 
-.nc-perch {
-  width: 260px;
-  height: 64px;
-  flex: none;
-}
-
 .nc-title {
-  margin: 0 0 18px;
-  font-size: 27px;
-  font-weight: 480;
-  letter-spacing: -0.8px;
+  margin: 18px 0 20px;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text);
   text-align: center;
 }
 
-.nc-card {
-  width: min(440px, 100%);
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-alt);
-}
-
-.nc-project .ui-picker-trigger {
+.nc-row-pills {
   width: 100%;
-  max-width: none;
-  justify-content: space-between;
-  text-align: left;
-  border-color: transparent;
-  background: transparent;
-  font-size: 13px;
-  font-weight: 500;
-}
-.nc-project .ui-picker-trigger:hover {
-  background: var(--hover);
-}
-
-.nc-place {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  gap: 8px;
   min-width: 0;
-  padding: 5px 8px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--secondary);
+  margin-bottom: 10px;
 }
-
-.nc-folder {
+.nc-row-pills .nc-pill {
+  height: 32px;
+  min-width: 0;
+  max-width: 320px;
+}
+.nc-pill .ui-picker-value,
+.pc-pill .ui-picker-value {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 7px;
   min-width: 0;
-  max-width: 100%;
-  padding: 1px 3px;
-  margin-left: -3px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: var(--cursor-pointer, pointer);
 }
-.nc-folder:hover,
-.nc-folder[aria-expanded='true'] {
-  background: var(--hover);
-  color: var(--text);
-}
-.nc-folder-path {
+.nc-pill-name,
+.pc-pill-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.nc-chevron {
+.nc-dot {
   flex: none;
-  font-size: 11px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
 }
 
-.nc-copy {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
+.nc-note {
+  width: 100%;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+.nc-link,
+.nc-change-folder {
   padding: 0;
   border: 0;
-  border-radius: 4px;
   background: transparent;
-  color: var(--secondary);
+  font: inherit;
+  color: var(--accent);
   cursor: var(--cursor-pointer, pointer);
 }
-.nc-copy:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-.nc-copy[data-copied] {
-  color: var(--accent);
-  transition: color 160ms ease-out;
-}
-
-.nc-hint {
-  flex: none;
-  white-space: nowrap;
-  color: var(--muted);
+.nc-link:hover,
+.nc-change-folder:hover {
+  text-decoration: underline;
 }
 
 .nc-menu-folder {
@@ -159,25 +113,11 @@
   color: var(--secondary);
 }
 
-.nc-page {
-  --column-factor: var(--shell-column-factor, 0.75);
-  /* How far the column sits from the left edge: a little left of centre, as the chat's column is,
-     so nothing jumps sideways when the first message is sent. The intro and the dock both use it. */
-  --nc-gutter: 76px;
-  --nc-offset: max(0px, calc((100% - var(--chat-column) - var(--nc-gutter)) / 2 * var(--column-factor) + 5px));
-}
-@media (max-width: 1000px) {
-  .nc-page {
-    --nc-gutter: 50px;
-  }
-}
-
-/* The box sits where it will sit in the chat, so it does not jump sideways when the first message is sent. */
+/* The composer sits under the row until the first message; then the chat has its own at the bottom. */
 .nc-dock {
-  flex: none;
   width: 100%;
-  margin-left: var(--nc-offset);
-  margin-right: auto;
+  margin: 0;
+  padding: 0;
 }
 
 /* Add project and Primary folder… dialogs. */
@@ -219,14 +159,18 @@
   color: var(--error);
 }
 
-/* The project picker's "Show completed" toggle, between the list and the key hints. */
-.nc-completed {
+/* What the project picker holds under its list. */
+.nc-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 6px 12px 2px;
   border-top: 1px solid var(--line);
   margin-top: 4px;
   font-size: calc(11 * var(--ui-unit));
   color: var(--secondary);
 }
-.nc-completed + .ui-picker-hints {
+.nc-footer + .ui-picker-hints {
   margin-top: 4px;
 }
