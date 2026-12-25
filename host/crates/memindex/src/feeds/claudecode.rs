@@ -50,17 +50,18 @@ impl ClaudeCodeFeed {
 
     /// The folder patterns the other Claude Code sources claim, whether or not they are switched
     /// on: a person's sessions never fall back to the first source when theirs is paused.
-    fn claimed_elsewhere(&self) -> Vec<String> {
-        let all = self.env.db.snapshot(store::sources).unwrap_or_default();
-        all.into_iter()
+    fn claimed_elsewhere(&self) -> Result<Vec<String>, String> {
+        let all = self.env.db.snapshot(store::sources).map_err(unread)?;
+        Ok(all
+            .into_iter()
             .filter(|s| s.kind == Kind::ClaudeCode && s.id != self.src.id)
             .flat_map(|s| s.include)
-            .collect()
+            .collect())
     }
 }
 
 /// Every Claude Code session id a Helm chat has used.
-pub fn helm_sessions(env: &Env) -> HashSet<String> {
+pub fn helm_sessions(env: &Env) -> Result<HashSet<String>, String> {
     // The sessions chats ran turns in, and the ones that are bound but have not finished a turn.
     let mut ids: HashSet<String> = env
         .db
@@ -71,15 +72,21 @@ pub fn helm_sessions(env: &Env) -> HashSet<String> {
             let ids = st.query_map([], |r| r.get(0))?;
             ids.collect::<rusqlite::Result<_>>()
         })
-        .unwrap_or_default();
+        .map_err(unread)?;
     let Ok(rd) = std::fs::read_dir(&env.sessions) else {
-        return ids;
+        return Ok(ids);
     };
     ids.extend(rd.flatten().filter_map(|e| {
         let name = e.file_name().into_string().ok()?;
         ClaudeBinding::load(&env.sessions, name.strip_suffix(".claude.json")?)?.native_session_id
     }));
-    ids
+    Ok(ids)
+}
+
+/// Without knowing whose sessions are whose there is no listing: taking them all for this source's
+/// would index Helm's own chats twice.
+fn unread(e: rusqlite::Error) -> String {
+    format!("Helm's own chats: {e}")
 }
 
 impl Feed for ClaudeCodeFeed {
@@ -91,8 +98,8 @@ impl Feed for ClaudeCodeFeed {
                 note: Some("Claude Code's records were not found on this PC.".into()),
             });
         };
-        let own = helm_sessions(&self.env);
-        let claimed = self.claimed_elsewhere();
+        let own = helm_sessions(&self.env)?;
+        let claimed = self.claimed_elsewhere()?;
         let titles = self
             .env
             .desktop_sessions
