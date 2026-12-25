@@ -10,11 +10,16 @@ import { parseSendShortcut } from '../../hosttools/sendShortcut.ts';
 import { useScrollOnSend } from '../../composer/scrollOnSend.ts';
 import { useDoubleShift } from '../../panel/quickopen/doubleShift.ts';
 import type { SendShortcut } from '../../composer/keymap.ts';
-import { ROLL_OVER_TOKENS } from '../../transcript/rowMeta.ts';
+import { compactCount, parseRolloverSize, ROLL_OVER_TOKENS } from '../../transcript/rowMeta.ts';
 import { registerSettingsPane } from '../registry.ts';
 import { ELEMENTS, isShown, parseChatElements, type ChatElements } from './elements.ts';
 import { LONG_COMMANDS, parseSendBehavior, SEND_MODES, sendBehaviorDiff, WAIT_LIMITS, waitLimitLabel, type LongCommands, type SendMode } from './sendBehavior.ts';
 import { parseNameList } from '../applied.ts';
+import { RolloverByModel } from './RolloverByModel.tsx';
+import './chat.css';
+
+/** A stored roll-over size as its box shows it; none stored is the default. */
+const sizeText = (tokens: number | null) => compactCount(tokens ?? ROLL_OVER_TOKENS);
 
 function ChatPane() {
   const shell = useShell();
@@ -37,8 +42,7 @@ function ChatPane() {
   const [bgClaude, setBgClaude] = useState('');
   const [bgLocal, setBgLocal] = useState('');
   const savedBg = useRef<{ claude: string | null; local: string | null }>({ claude: null, local: null });
-  // Tokens at which a quiet chat is asked to roll over into a fresh one (0 never asks);
-  // blank shows the default.
+  // The size a chat rolls over at, as typed.
   const [rollTokens, setRollTokens] = useState('');
   const savedRoll = useRef<number | null>(null);
   useEffect(() => {
@@ -91,7 +95,7 @@ function ChatPane() {
       .api<unknown>('preference_get', { key: 'rolloverTokens' })
       .then((v) => {
         savedRoll.current = typeof v === 'number' ? v : null;
-        setRollTokens(String(savedRoll.current ?? ROLL_OVER_TOKENS));
+        setRollTokens(sizeText(savedRoll.current));
       })
       .catch(() => undefined);
   }, [shell]);
@@ -139,18 +143,16 @@ function ChatPane() {
   };
   const saveRolloverTokens = () => {
     const before = savedRoll.current;
-    const shown = before ?? ROLL_OVER_TOKENS;
-    const n = Number(rollTokens.trim());
-    if (!Number.isInteger(n) || n < 0 || n > 2_000_000) return setRollTokens(String(shown));
-    if (n === shown) return setRollTokens(String(shown));
+    const n = parseRolloverSize(rollTokens);
+    if (n === null || n === (before ?? ROLL_OVER_TOKENS)) return setRollTokens(sizeText(before));
     savedRoll.current = n;
-    setRollTokens(String(n));
+    setRollTokens(sizeText(n));
     shell.bus.dispatch({ kind: 'preferences', changed: { rolloverTokens: n } });
     // The default is stored as no value at all, so the host's own default stays the truth.
     const value = n === ROLL_OVER_TOKENS ? null : n;
     void shell.api('preference', { key: 'rolloverTokens', value }).catch((err: unknown) => {
       savedRoll.current = before;
-      setRollTokens(String(before ?? ROLL_OVER_TOKENS));
+      setRollTokens(sizeText(before));
       shell.bus.dispatch({ kind: 'preferences', changed: { rolloverTokens: before } });
       saveError(err);
     });
@@ -338,19 +340,19 @@ function ChatPane() {
       </SettingRow>
       <SettingRow
         title="Roll a chat over by itself"
-        description="Tokens of context at which Helm rolls a chat over when its turn ends: its agent writes a hand-off, the new chat carries on, the old one archives, and a note in the old chat says so. 0 never does. The context line offers the same button at this size."
+        description="The size, in tokens, at which a chat hands its work to a fresh one. 0: never. The gauge beside a chat's message box sets another size for that chat."
         testId="setting-rollover-tokens"
       >
         <TextInput
-          aria-label="Ask a chat to roll over at this many tokens"
+          aria-label="Roll a chat over at"
           data-testid="settings-rollover-tokens"
-          placeholder="300000 (0 = never)"
           spellCheck={false}
           value={rollTokens}
           onChange={(e) => setRollTokens(e.target.value)}
           onBlur={saveRolloverTokens}
         />
       </SettingRow>
+      <RolloverByModel />
       <SettingRow
         title="Archive finished chats"
         description="A chat that has sent its completed report to the chat that started it, and has then been quiet for ten minutes, is archived, with a note in the chat. Chats that are waiting on anything, pinned chats and the chat you have open are left alone."

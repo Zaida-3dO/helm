@@ -87,6 +87,9 @@ export function chatOps(api: Api) {
      *  again). Applies when the chat's worker next starts. */
     setFastMode: (chatId: string, on: boolean | null) =>
       api<ChatRecord>('chat_set_fast_mode', { chatId, on }),
+    /** The size this chat rolls over at, in tokens: 0 is never, `null` follows the usual size. */
+    setRollover: (chatId: string, tokens: number | null) =>
+      api<ChatRecord>('chat_set_rollover', { chatId, tokens }),
     /** The chat's open-item state (opened transcript cards, row expanded): fields merge one at
      *  a time, last write wins, so the sidebar and the transcript never erase each other. */
     setSidebarState: (chatId: string, state: SidebarState | null) =>

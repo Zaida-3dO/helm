@@ -616,6 +616,16 @@ pub struct FastModeArgs {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RolloverSizeArgs {
+    pub chat_id: String,
+    /// The chat's own roll-over size, 0 for never; `null` drops it so the chat follows that PC's
+    /// usual size.
+    #[serde(default)]
+    pub tokens: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SidebarStateArgs {
     pub chat_id: String,
     /// The chat's whole open-item state, replaced in one write; `null` resets it. The shape
@@ -980,6 +990,8 @@ pub enum Op {
     /// The composer's lightning toggle: the chat's own fast-mode pick, set on the PC that runs
     /// the chat.
     SetFastMode(FastModeArgs),
+    /// The size the chat rolls over at, set on the PC that runs the chat.
+    SetRollover(RolloverSizeArgs),
     /// The chat's open-item state (opened cards, row expanded), set on the PC that runs
     /// the chat so every PC viewing it shows the same.
     SetSidebarState(SidebarStateArgs),
@@ -991,6 +1003,8 @@ pub enum Op {
     RollOver(RollOverArgs),
     /// What the chat has used, read from the PC that runs it. A read: no switch needed.
     Cost(ChatIdArgs),
+    /// What the chat holds and the size it rolls over at. A read too.
+    Context(ChatIdArgs),
     ExportMarkdown(ChatIdArgs),
     Organize(OrganizeArgs),
     MarkUnread(ChatIdArgs),
@@ -1149,6 +1163,7 @@ impl Op {
             "create" => Op::Create(args(a)?),
             "set_model" => Op::SetModel(args(a)?),
             "set_fast_mode" => Op::SetFastMode(args(a)?),
+            "set_rollover" => Op::SetRollover(args(a)?),
             "set_sidebar_state" => Op::SetSidebarState(args(a)?),
             "rename" => Op::Rename(args(a)?),
             "archive" => Op::Archive(args(a)?),
@@ -1157,6 +1172,7 @@ impl Op {
             "compact" => Op::Compact(args(a)?),
             "roll_over" => Op::RollOver(args(a)?),
             "cost" => Op::Cost(args(a)?),
+            "context" => Op::Context(args(a)?),
             "export_markdown" => Op::ExportMarkdown(args(a)?),
             "organize" => Op::Organize(args(a)?),
             "mark_unread" => Op::MarkUnread(args(a)?),
@@ -1258,6 +1274,7 @@ impl Op {
                 | Op::Create(_)
                 | Op::SetModel(_)
                 | Op::SetFastMode(_)
+                | Op::SetRollover(_)
                 | Op::SetSidebarState(_)
                 | Op::Rename(_)
                 | Op::Archive(_)
@@ -1569,6 +1586,12 @@ mod tests {
             ),
             ("set_fast_mode", json!({"chatId": "c1"}), Some(true)),
             ("set_fast_mode", json!({"chatId": "c1", "on": "yes"}), None),
+            (
+                "set_rollover",
+                json!({"chatId": "c1", "tokens": 400_000}),
+                Some(true),
+            ),
+            ("set_rollover", json!({"chatId": "c1", "tokens": "x"}), None),
             (
                 "side_resolve",
                 json!({"chatId": "c1", "action": "discard"}),

@@ -4840,6 +4840,21 @@ mod tests {
             h.col(&format!("SELECT title FROM chats WHERE id = '{a}'")),
             ["Renamed"]
         );
+        // Its own roll-over size: held within what the chat can have, 0 for never, null for the
+        // usual one again. (asked, stored, rolls over at)
+        for (asked, own, at) in [
+            (json!(400_000), json!(400_000), json!(400_000)),
+            (json!(1), json!(50_000), json!(50_000)),
+            (json!(0), json!(0), nil.clone()),
+            (nil.clone(), nil.clone(), json!(300_000)),
+        ] {
+            let args = json!({"chatId": a, "rolloverTokens": asked});
+            let res = call(&h, &t, &b, "app_update_chat", args).await;
+            assert_eq!(res["result"]["rolloverTokens"], own, "{asked}: {res}");
+            assert_eq!(res["result"]["rollover"]["at"], at, "{asked}: {res}");
+        }
+        let args = json!({"chatId": a, "rolloverTokens": "big"});
+        assert_eq!(call(&h, &t, &b, "app_update_chat", args).await["ok"], false);
         // Whose chat it is and who else sees it: any chat names any profile, and each goes to the
         // profile op as asked.
         let profiles = [

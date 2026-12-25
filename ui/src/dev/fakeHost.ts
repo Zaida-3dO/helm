@@ -1250,6 +1250,27 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       return c.chat;
     },
 
+    chat_set_rollover: (a) => {
+      const c = find(a.chatId);
+      c.chat = { ...c.chat, rolloverTokens: (a.tokens as number | null) ?? undefined, revision: rev() };
+      emitChat(c);
+      return c.chat;
+    },
+    // What the chat holds and where it rolls over (`?context=290000` fills every chat that far).
+    chat_context: (a) => {
+      const c = find(a.chatId);
+      const tokens = Number(new URLSearchParams(globalThis.location?.search ?? '').get('context')) || (c.rows.length ? 52_000 : null);
+      const byModel = (prefs.get('rolloverTokensByModel') ?? {}) as Record<string, number>;
+      const usual = byModel[c.chat.model ?? 'default'] ?? (prefs.get('rolloverTokens') as number | null | undefined) ?? 300_000;
+      const own = c.chat.rolloverTokens ?? null;
+      return {
+        contextTokens: tokens,
+        windowTokens: 1_000_000,
+        windowPct: tokens && tokens / 10_000,
+        rollover: { at: (own ?? usual) || null, own, usual, min: tokens ? 60_412 : 50_000, max: 967_000 },
+      };
+    },
+
     // The chat's open-item state (opened cards, row expanded): merged field by field and
     // emitted back as the fresh record, as the host's chat_set_sidebar_state does.
     chat_set_sidebar_state: (a) => {
