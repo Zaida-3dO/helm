@@ -914,7 +914,7 @@ impl crate::pictures::Pictures for FakePictures {
         );
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
-            let _ = g.recv_timeout(Duration::from_secs(5));
+            let _ = g.recv();
         }
         let fail = self.fail.lock().unwrap().clone();
         let part = *self.part.lock().unwrap();

@@ -341,7 +341,7 @@ export function RuntimePane() {
         <section className="rt-section" data-testid="runtime-repos">
           <h3>Repositories</h3>
           <p className="rt-help">
-            The git clones of your projects. With worktrees off, chats are stopped from making one there; they pick it up when they next start. With the main branch guarded, agents push branches and open pull requests, and your own pushes go through as always. Both guard against accidents; neither is a lock.
+            The git clones of your projects. With worktrees off, chats are stopped from making one there; they pick it up when they next start. With the main branch guarded, agents push branches and open pull requests, and your own pushes go through as always; leave it off for a repository that uses Git LFS, which needs the same git hook. Both guard against accidents; neither is a lock.
           </p>
           {repos.map((r) => (
             <SettingRow key={r.repoId} title={r.repoId} description={<RepoLines repo={r} />}>

@@ -51,12 +51,9 @@ pub fn register_ops(reg: &mut OpRegistry) {
 /// Bring what the list says onto the disk: the off list and the push guards. Chats that are
 /// already running keep the `PATH` they started with; a chat picks up a change of the off list when its worker next starts (workers are not retired here, since an
 /// idle chat may still have sub-agents working in the background).
-fn refresh_files(ctx: &OpCtx, db: &Database) {
+pub(crate) fn refresh_files(db: &Database, profile_dir: &Path) {
     refresh_push_guards(db);
-    let Ok(profile) = ctx.services.need::<Profile>() else {
-        return;
-    };
-    let file = profile.dir.join(offlist::FILE_NAME);
+    let file = profile_dir.join(offlist::FILE_NAME);
     let lines = db.snapshot(repos::off_lines).unwrap_or_default();
     if let Err(e) = offlist::write(&file, &lines) {
         log::warn!("the worktree off list was not written: {e}");
@@ -66,7 +63,7 @@ fn refresh_files(ctx: &OpCtx, db: &Database) {
 /// Put the push guard in every clone of a repository that has it on, brought up to date with the
 /// protected branches, and take it out where it was switched off. A repository nobody chose for is
 /// not touched: another profile on this PC may guard it.
-pub(crate) fn refresh_push_guards(db: &Database) {
+fn refresh_push_guards(db: &Database) {
     let chosen = db.snapshot(|tx| {
         let mut out: Vec<(bool, Entry)> = Vec::new();
         for id in repos::all_ids(tx)? {
@@ -108,11 +105,15 @@ fn push_guard_problem(e: &Entry) -> Option<String> {
     }
     e.locations.iter().find_map(|l| {
         let why = match pushhook::guard(Path::new(&l.path)) {
-            pushhook::Guard::On => return None,
+            pushhook::Guard::On | pushhook::Guard::NoClone => return None,
             pushhook::Guard::Theirs(why) => why,
             pushhook::Guard::Off => "Its hooks folder could not take the hook, or its git hooks are kept in another folder (core.hooksPath).",
         };
-        Some(format!("Not guarded in {}. {why}", l.path))
+        // The row names the one checkout already.
+        Some(match e.locations.len() {
+            1 => format!("Not guarded: {why}"),
+            _ => format!("Not guarded in {}: {why}", l.path),
+        })
     })
 }
 
@@ -223,7 +224,7 @@ pub(crate) fn repo_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         }
         Ok::<_, Refusal>((out, page))
     })?;
-    refresh_files(ctx, &db);
+    refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
     let root = worktree_root(&db)?;
     let page: Vec<Value> = page
         .iter()
@@ -292,7 +293,7 @@ pub(crate) fn repo_update(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
             log::warn!("the push guard was not taken out of {path}: {e}");
         }
     }
-    refresh_files(ctx, &db);
+    refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
     entry_value(&entry, &worktree_root(&db)?)
 }
 
@@ -320,7 +321,7 @@ pub(crate) fn repo_set_worktrees(ctx: &OpCtx, args: Value) -> Result<Value, ApiE
     let db = ctx.services.need::<Database>()?;
     let entry =
         db.write(|tx| repos::set_worktrees(tx, &a.repo_id, a.allowed, helm_core::now_ms()))?;
-    refresh_files(ctx, &db);
+    refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
     entry_value(&entry, &worktree_root(&db)?)
 }
 
@@ -335,7 +336,7 @@ pub(crate) fn repo_set_push_guard(ctx: &OpCtx, args: Value) -> Result<Value, Api
     let a: SetPushGuardArgs = parse_args(args)?;
     let db = ctx.services.need::<Database>()?;
     let entry = db.write(|tx| repos::set_push_guard(tx, &a.repo_id, a.on, helm_core::now_ms()))?;
-    refresh_files(ctx, &db);
+    refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
     entry_value(&entry, &worktree_root(&db)?)
 }
 
@@ -380,7 +381,7 @@ pub(crate) fn repo_register(ctx: &OpCtx, args: Value) -> Result<Value, ApiError>
             "remoteUrl": entry.remote_url,
         }))
     })?;
-    refresh_files(ctx, &db);
+    refresh_files(&db, &ctx.services.need::<Profile>()?.dir);
     Ok(out)
 }
 
