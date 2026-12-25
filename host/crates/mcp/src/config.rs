@@ -160,6 +160,7 @@ impl McpStore {
     pub fn load(&self) -> Result<Vec<McpServer>, StoreError> {
         read_file(&self.path)
     }
+
     pub fn snapshot(&self) -> Result<McpEditorSnapshot, StoreError> {
         let servers = self.load()?;
         Ok(McpEditorSnapshot {

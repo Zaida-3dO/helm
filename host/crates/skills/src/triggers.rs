@@ -1134,10 +1134,12 @@ pub fn register_worker_lines(l: &mut helm_hosttools::lines::WorkerLines, profile
                 return;
             };
             let mut verdict = check_rule_call(&dir, &chat, &check);
+            let mut hold = None;
             // A save that no rule stopped is read before it goes through. That takes longer than a
             // rule check, so the worker is told how long to wait.
             if verdict.get("stop").is_none() {
                 if let Some(entry) = crate::judge::entry_of(&check.tool, &check.input) {
+                    let until = std::time::Instant::now() + crate::judge::WORKER_WAIT;
                     let wait = crate::judge::WORKER_WAIT.as_millis() as u64;
                     b.0.send_to_worker(
                         &chat,
@@ -1146,11 +1148,19 @@ pub fn register_worker_lines(l: &mut helm_hosttools::lines::WorkerLines, profile
                     let who = crate::launch::who(&chat);
                     if let Some(held) = crate::judge::review(&services, &dir, &chat, &who, &entry) {
                         verdict = serde_json::json!({"type": "rule_verdict", "id": check.id, "stop": held.reason, "row": held.row});
+                        hold = Some((held, until));
                     }
                 }
             }
-            if !b.0.send_to_worker(&chat, &verdict) {
+            let sent = b.0.send_to_worker(&chat, &verdict);
+            if !sent {
                 log::debug!("chat {chat}: a rule verdict found no worker (it ended first)");
+            }
+            // The worker had stopped waiting and let the save through: nothing was held.
+            if let Some((held, until)) = hold {
+                if !sent || std::time::Instant::now() >= until {
+                    crate::judge::forget(&held);
+                }
             }
         };
         match tokio::runtime::Handle::try_current() {

@@ -103,23 +103,24 @@ fn all() -> impl Iterator<Item = (String, &'static str)> {
 }
 
 /// Bring copies nobody edited up to the current text. A removed example stays removed.
-fn refresh(root: &Path) -> io::Result<()> {
+fn refresh(root: &Path, before: &[(&str, &str)]) -> io::Result<()> {
     for (rel, text) in all() {
         let path = root.join(&rel);
         let Ok(have) = std::fs::read(&path) else {
             continue;
         };
-        if have != text.as_bytes() && shipped_before(&rel, &have) {
+        if have != text.as_bytes() && is_one_of(before, &rel, &have) {
             helm_core::privfs::write_atomic(&path, text.as_bytes())?;
         }
     }
     Ok(())
 }
 
-fn shipped_before(rel: &str, bytes: &[u8]) -> bool {
+/// Whether `bytes` is one of the recorded texts of `rel`, whatever its line ends.
+fn is_one_of(before: &[(&str, &str)], rel: &str, bytes: &[u8]) -> bool {
     let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
     let hash = hex::encode(Sha256::digest(text.as_bytes()));
-    SHIPPED_BEFORE.iter().any(|(r, h)| *r == rel && *h == hash)
+    before.iter().any(|(r, h)| *r == rel && *h == hash)
 }
 
 /// Whether `rel` (a path inside a layer, like `agents/coder.md`) holds exactly the text Helm ships
@@ -164,7 +165,7 @@ fn try_seed(profile: &Path) -> io::Result<()> {
     let mut agents = offered(&record, "agents");
     let mut skills = offered(&record, "skills");
     let before = (agents.len(), skills.len());
-    refresh(&root)?;
+    refresh(&root, SHIPPED_BEFORE)?;
 
     for (name, text) in AGENTS {
         if agents.contains(*name) {
@@ -207,7 +208,17 @@ mod tests {
         std::fs::create_dir_all(root.join("agents")).unwrap();
         let edited = root.join("agents/coder.md");
         std::fs::write(&edited, "Mine.").unwrap();
-        refresh(root).unwrap();
+        // An earlier text, on disk with Windows line ends.
+        let old = root.join("agents/reviewer.md");
+        std::fs::write(&old, "Review.\r\nOnce.\r\n").unwrap();
+        let hash = hex::encode(Sha256::digest(b"Review.\nOnce.\n"));
+        let before = [
+            ("agents/reviewer.md", hash.as_str()),
+            ("agents/planner.md", hash.as_str()),
+        ];
+        refresh(root, &before).unwrap();
+        let (_, now) = AGENTS.iter().find(|(n, _)| *n == "reviewer").unwrap();
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), *now);
         assert_eq!(std::fs::read_to_string(&edited).unwrap(), "Mine.");
         assert!(!root.join("agents/planner.md").exists());
         // Every recorded earlier text belongs to an example that still ships, and is not its
@@ -216,6 +227,5 @@ mod tests {
             let (_, now) = all().find(|(r, _)| r == rel).expect(rel);
             assert_ne!(*hash, hex::encode(Sha256::digest(now.as_bytes())), "{rel}");
         }
-        assert!(!shipped_before("agents/coder.md", b"Mine."));
     }
 }

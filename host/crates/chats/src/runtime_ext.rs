@@ -192,7 +192,7 @@ impl SettingsExtension for RuntimeKeys {
             FAST_MODE => "Claude Code's fast mode: faster output from the same model. This is the default new chats start with; a chat can set its own pick with the composer's lightning toggle.",
             WORKTREE_TOOLS => "Let Claude Code's own worktree tools (EnterWorktree, ExitWorktree) through to chats.",
             SCHEDULE_TOOLS => "Let Claude Code's own schedule tools be offered; each call is redirected to Helm's schedules.",
-            HIDDEN_SKILLS => "Claude Code's own skills left out of the list every chat reads at its start, to keep that start small; the person can still type one as a command. \"claude.ai\" stands for the skills that come with the Claude account. A value replaces the whole list. Leave workflow-authoring out of it: hiding that one makes a chat's start larger.",
+            HIDDEN_SKILLS => "Claude Code's own skills left out of the list every chat reads at its start, to keep that start small; the person can still type one as a command. \"claude.ai\" stands for the skills that come with the Claude account: those are not loaded at all, not even when typed, until \"claude.ai\" is taken off the list. A value replaces the whole list. Leave workflow-authoring out of it: hiding that one makes a chat's start larger.",
             SKIP_PERMISSIONS => "Launch chats with permissions bypassed (true) or asking (false).",
             HARD_STOP => "Refuse a sub-agent's tool calls past the hard limit (otherwise it is only told).",
             SOFT_TURNS => "Turns before a sub-agent is told to hand off; the hard stop comes 30% later.",

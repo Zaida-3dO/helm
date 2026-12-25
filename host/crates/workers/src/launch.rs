@@ -208,7 +208,7 @@ pub struct ClaudeRuntime {
     pub low_priority: bool,
     /// Claude Code's own skills left out of the list a chat reads at its start (the person can
     /// still type one as a command). [`CLAUDE_AI_SKILLS`] stands for all those that come with the
-    /// Claude account. A missing key means [`QUIET_SKILLS`].
+    /// Claude account; those are not brought in at all, so they cannot be typed either. A missing key means [`QUIET_SKILLS`].
     #[serde(default = "quiet_skills")]
     pub hidden_claude_skills: Vec<String>,
 }

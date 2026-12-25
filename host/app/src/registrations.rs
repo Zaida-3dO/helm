@@ -5,6 +5,7 @@
 //! it takes part in. Nothing else in the app changes (`host/README.md`).
 
 use helm_core::db::MigrationRegistry;
+use helm_gatekeeper::route::{Caps, Limiter};
 use helm_ipc::{EventSink, OpRegistry, Services};
 use std::sync::Arc;
 
@@ -260,7 +261,10 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
         // What a chat is about to save for later chats is read first, by the same short-lived
         // helper that judges its questions.
         services.insert(Arc::new(helm_skills::judge::ReaderHandle(Arc::new(
-            SaveReader(rt),
+            SaveReader {
+                rt,
+                limits: std::sync::Mutex::new(Limiter::with_caps(SAVE_READER_CAPS)),
+            },
         ))));
     }
     services.insert(Arc::new(allow_kinds()));
@@ -600,12 +604,23 @@ pub fn allow_kinds() -> helm_consent::AllowKinds {
 }
 
 /// Reads what a chat is about to save, through the chat runtime.
-struct SaveReader(Arc<helm_chats::ChatRuntime>);
+struct SaveReader {
+    rt: Arc<helm_chats::ChatRuntime>,
+    limits: std::sync::Mutex<Limiter>,
+}
+
+/// How much reading saves may cost: as much as the question judge, except that none waits its turn,
+/// because a call is waiting on each. Past it the plain checks decide.
+const SAVE_READER_CAPS: Caps = Caps {
+    running: 2,
+    waiting: 0,
+    per_hour: 60,
+};
 
 impl helm_skills::judge::Reader for SaveReader {
     fn may_read(&self, chat_id: &str) -> bool {
         // A chat that cannot be looked up is not read either.
-        self.0
+        self.rt
             .db()
             .snapshot(|tx| helm_chats::on_local_model(tx, chat_id))
             .is_ok_and(|local| local == Some(false))
@@ -613,16 +628,27 @@ impl helm_skills::judge::Reader for SaveReader {
 
     fn ask(&self, job: &serde_json::Value) -> Result<serde_json::Value, String> {
         // While the plan's limit is reached no helper can answer, so none is started.
-        if helm_core::plan_limits::claude_shut(self.0.db(), helm_core::now_ms()).is_some() {
+        if helm_core::plan_limits::claude_shut(self.rt.db(), helm_core::now_ms()).is_some() {
             return Err("Claude is at its limit".into());
         }
-        self.0.spawner().run_gatekeeper(job)
+        let limits = || self.limits.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = limits()
+            .admit(helm_core::now_ms())
+            .map_err(|_| "enough saves are being read")?;
+        let answer = self.rt.spawner().run_gatekeeper(job);
+        let mut limits = limits();
+        limits.release(slot);
+        // The helper's own failure comes back as an answer that names it.
+        if answer.as_ref().map_or(true, |a| a.get("error").is_some()) {
+            limits.note_failure(helm_core::now_ms());
+        }
+        answer
     }
 
     fn said(&self, chat_id: &str) -> Vec<String> {
         // The person's own words: a message from another chat or from Helm is not theirs.
         const OWN: [&str; 5] = ["typed", "answer", "remote", "telegram", "voice"];
-        self.0
+        self.rt
             .db()
             .snapshot(|tx| helm_chats::triage::recent_turns(tx, chat_id))
             .unwrap_or_default()

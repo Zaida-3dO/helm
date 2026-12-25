@@ -27,8 +27,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How long the reader may take; the worker is told to wait a little longer ([`WORKER_WAIT`]).
+/// How long the whole of a reading may take, a wait for an update of Claude Code included; the
+/// worker is told to wait a little longer ([`WORKER_WAIT`]).
 pub const READER_BUDGET: Duration = Duration::from_secs(20);
+/// The part of it the model has; the rest is the helper's own start.
+const MODEL_BUDGET: Duration = Duration::from_secs(17);
 /// How long the worker holds the call for the answer.
 pub const WORKER_WAIT: Duration = Duration::from_secs(30);
 /// A save sent again within this time is the same save.
@@ -454,7 +457,8 @@ pub fn review(
             "said": r.0.said(chat_id),
             "saved": saved,
             "findings": found,
-            "timeoutMs": READER_BUDGET.as_millis() as u64,
+            "timeoutMs": MODEL_BUDGET.as_millis() as u64,
+            "wholeMs": READER_BUDGET.as_millis() as u64,
         }))
     });
     let answer = answer.and_then(|a| a.ok()).unwrap_or_default();

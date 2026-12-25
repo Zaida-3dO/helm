@@ -723,7 +723,12 @@ impl Spawner for ProcessSpawner {
         if self.closing.load(Ordering::SeqCst) {
             return Err("Helm is quitting".into());
         }
-        self.run_helper_job("gatekeeper", job, GATEKEEPER_TIMEOUT, Some(&self.closing))
+        // A job somebody waits on names a shorter limit for the whole of it.
+        let whole = job.get("wholeMs").and_then(Value::as_u64);
+        let limit = whole.map_or(GATEKEEPER_TIMEOUT, |ms| {
+            Duration::from_millis(ms).min(GATEKEEPER_TIMEOUT)
+        });
+        self.run_helper_job("gatekeeper", job, limit, Some(&self.closing))
     }
 
     fn run_translate(&self, job: &Value) -> Result<Value, String> {
