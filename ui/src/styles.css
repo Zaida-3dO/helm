@@ -1291,6 +1291,12 @@ dd {
     transparent
   );
 }
+/* Close to the title they act on, and to the bar's edge. */
+.history-arrows {
+  flex: none;
+  display: flex;
+  margin: 0 -4px 0 -8px;
+}
 .crumbs {
   display: flex;
   align-items: center;

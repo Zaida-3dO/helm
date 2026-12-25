@@ -60,6 +60,7 @@ import { chatMcpNoticeText } from './settings/mcp/readiness.ts';
 import { SIDE_CHAT_KIND, setSideChatOps } from './sidechat/index.tsx';
 import { sideChatAnchor } from './sidechat/anchor.ts';
 import { anchorSession } from './transcript/session.ts';
+import { readingRow } from './transcript/readingRow.ts';
 // Settings → Chat registers itself.
 import './settings/chat/index.tsx';
 import { parseChatElements, type ChatElements } from './settings/chat/elements.ts';
@@ -83,6 +84,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   const [notice, setNotice] = useState<string | null>(null);
   const [mcpNotice, setMcpNotice] = useState<string | null>(null);
   const [jumpTo, setJumpTo] = useState<number | null>(null);
+  const [scrollSignal, setScrollSignal] = useState(0);
   const [editing, setEditing] = useState<EditState | null>(null);
   const [rollConfirm, setRollConfirm] = useState<ConfirmSpec | null>(null);
   const setTextRef = useRef<(text: string) => void>(() => undefined);
@@ -226,6 +228,7 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     const take = () => {
       const f = shell.takeFocus(chatId);
       if (!f) return;
+      if (f.messageId === null) return setScrollSignal((n) => n + 1);
       const rowId = Number(f.messageId);
       if (Number.isFinite(rowId)) void jumpAround(rowId).catch(() => undefined);
     };
@@ -429,6 +432,15 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   );
 
   const transcriptBox = useRef<HTMLDivElement>(null);
+  // Back returns the reader to the message they were on.
+  const hasNewer = view.hasNewer;
+  useEffect(() => {
+    const read = () => readingRow(transcriptBox.current, !hasNewer);
+    shell.readingAt = read;
+    return () => {
+      if (shell.readingAt === read) shell.readingAt = null;
+    };
+  }, [shell, hasNewer]);
   // Ctrl+A then Ctrl+C copies the whole chat, not just the rows that are mounted.
   const wholeChat = useWholeChat(transcriptBox, (before) => ops.page(chatId, { ...(before ? { before } : {}), stack: true }), (text) => setNotice(text));
   // Find in chat: the host searches the whole history; a match in a row that is not
@@ -459,7 +471,6 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
     [],
   );
   // Sending a message from this chat's composer scrolls to it (the composer decides, by its setting).
-  const [scrollSignal, setScrollSignal] = useState(0);
   useEffect(() => onComposerSent(chatId, () => setScrollSignal((n) => n + 1)), [chatId]);
   const [autocompleteOn, setAutocompleteOn] = useState(false);
   useEffect(() => {

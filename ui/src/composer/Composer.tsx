@@ -20,7 +20,8 @@ import { useGpuHold } from './GpuHold.tsx';
 import { ContextStatus, ContextStatusRemote } from './ContextStatus.tsx';
 import { useShell } from '../shell/context.ts';
 import { addRef, dropLandsIn, parseFileDrop, pathName, REF_KIND_LABEL, roomLeft, type AttachedRef } from './refs.ts';
-import { messageExcerpt, messageLink, onReply, replyFile, type ReplyTarget } from './reply.ts';
+import { chatHref } from '../markdown/links.ts';
+import { messageExcerpt, onReply, replyFile, type ReplyTarget } from './reply.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { PictureCount, PictureReference } from './PictureCount.tsx';
@@ -311,7 +312,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     async (t: ReplyTarget) => {
       editor.current?.focus();
       setError(null);
-      const target = messageLink(t);
+      const target = chatHref(t.sessionId, t.rowId);
       // The same message twice is one reply, also while the first click is still on its way.
       if (replying.current.has(target) || refsRef.current.some((r) => r.target === target)) return;
       if (roomLeft(attachedRef.current.length, refsRef.current.length) === 0) {

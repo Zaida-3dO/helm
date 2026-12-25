@@ -13,6 +13,7 @@
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { panelStore, togglePanel } from '../panel/index.ts';
+import { HistoryArrows } from './HistoryArrows.tsx';
 import { ShowSidebar } from './ShowSidebar.tsx';
 import { useSelection, useShell } from '../shell/context.ts';
 import { Button, layers, TextInput, toast, useBinding, useHint } from '../ui/index.ts';
@@ -129,6 +130,7 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
   return (
     <header ref={barRef} className="topbar" data-testid="topbar" data-tier={tier} data-shed={shed ? 'true' : undefined} {...dragHandlers()}>
       <ShowSidebar />
+      <HistoryArrows />
       <nav className="crumbs" aria-label="Chat">
         {renaming !== null ? (
           <span className="crumb-rename-wrap">

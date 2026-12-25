@@ -179,6 +179,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `allow-picture` | The picture Helm took of what an Allow card approves (a browser step's control), loaded from the chat's own stored pictures | the card carries a picture and runs on this PC |
 | `tool-allow-state` / `skill-chip` | An Allow request tool row's chip (`data-state` `waiting` `allowed` `refused`), and a skill chip in a reply's action row (one per skill the turn used) | |
 | `shell` / `topbar` / `topbar-title` / `panel-toggle` | App frame and top bar | `panel-toggle`: `aria-pressed` |
+| `history-back` / `history-forward` | The arrows before the chat title: back and forward through the chats and messages opened in this window | disabled when there is nowhere to go |
 | `topbar-local-status` | The top bar's wording for a busy chat on a local model server (queued behind other work, or being answered) | `data-ahead` (count ahead, 0 when unknown) |
 | `settings` / `settings-pane` / `appearance` / `theme` / `motion` / `sound-level` | Settings dialog, a pane, the Appearance pane's colour-mode control, its Theme skin picker, its Motion and flair picker (Quiet / Standard / Maximal) and its Sound level picker | `settings-pane`: `data-pane` = pane id; the tab bar is two rows — groups are `settings-group[data-group]` buttons (`.settings-group-tab`), panes of the chosen group are `.settings-tab[data-tab]`; `appearance` segments are `[data-value]` (`system` `light` `dark`) |
 | `settings-link` | The name of a Settings page inside a notice or an error, which opens that page | `data-page` = the page id |
@@ -370,7 +371,7 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | `es-body` / `es-details` / `es-own-original` | A message shown in Spanish: its body (the message's text, with weak words marked), the English fold under a summary, and the card on the reader's own bubble showing what they typed | `es-body`: `data-mode` (`full` `summary` `own` `ownSpanish`) |
 | `es-word` / `es-fix` / `es-gloss` | A marked word of a message shown in Spanish (dotted underline; hover shows its meaning), a word of the reader's own Spanish that was put right (wavy underline) and the hover card | `es-word`: `data-lemma`, `data-key`, `data-gloss`; `es-fix`: `data-written`, `data-fixed` |
 | `es-wrap` / `es-pending` / `es-note` | A message kept in English while Spanish is on the way: its wrapper, the wheel in its corner while the Spanish is made, and the small ES mark that says why there is none | `es-wrap`: `data-es-note` (`pending` `waiting` `failed`) |
-| `row-menu` | The menu a right-click on a message opens (Show original, Translate again, Copy Spanish, Translate all, Show in Spanish) | |
+| `row-menu` | The menu a right-click on a message opens (Copy link; for a chat with Spanish on, also Show original, Translate again, Copy Spanish, Translate all, Show in Spanish) | |
 | `es-span` / `es-span-pending` / `es-span-text` / `es-span-reason` | The card under a selection after Translate: the card, the wheel while it is made, the translation and the reason when there is none | `es-span`: `data-state` (`pending` `ready` `waiting` `failed`) |
 
 ## Settings: Spanish

@@ -47,6 +47,11 @@ export function parseChatLink(href: string): { chatId: string; messageId?: numbe
   return m[2] === undefined ? { chatId } : { chatId, messageId: Number(m[2]) };
 }
 
+/** The link that opens a chat, at one message when it names one: {@link parseChatLink} reads it back. */
+export function chatHref(chatId: string, messageId?: number): string {
+  return `helm://chats/${chatId}${messageId === undefined ? '' : `/messages/${messageId}`}`;
+}
+
 /** The panel views a `helm://panel/<view>` link may show. */
 export const PANEL_VIEWS = ['changes', 'files', 'tasks'] as const;
 export type PanelView = (typeof PANEL_VIEWS)[number];

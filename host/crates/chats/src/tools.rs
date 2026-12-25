@@ -2652,7 +2652,7 @@ By default the list covers your own profile's chats, including chats shared with
             ),
         )
         .guidelines(
-            "At most one of query, aroundMessageId, afterMessageId and beforeMessageId. query answers hits with snippets; a chat another PC runs is searched in this PC's copy only. A chat on another PC is read from this PC's copy of it, and from the PC that runs it for pages the copy lacks.
+            "At most one of query, aroundMessageId, afterMessageId and beforeMessageId. A link helm://chats/<id>/messages/<n> names a chat and one of its messages: pass them as chatId and aroundMessageId. query answers hits with snippets; a chat another PC runs is searched in this PC's copy only. A chat on another PC is read from this PC's copy of it, and from the PC that runs it for pages the copy lacks.
 A rolled-over chat is a stack of sessions: its chat fields name the stack (stackId, latestSessionId, previousSessionId, nextSessionId); an archived session also answers followTo — the session the chat continues in, whose messages you should read there.",
         ),
         read_chat,
