@@ -180,11 +180,6 @@ export function optionMessage(board: Pick<OptionBoard, 'question' | 'options'>, 
   return `${q}: ${picked.join(', ')}`;
 }
 
-/** What the answered board says it chose. */
-export function chosenText(answer: NonNullable<OptionBoard['answer']>): string {
-  return answer.other ? `Other: ${answer.other}` : answer.labels.join(', ');
-}
-
 /** The key a number on the keyboard picks: 1 to 9, as an option index; null for anything else. */
 export function optionForKey(key: string, count: number): number | null {
   if (!/^[1-9]$/.test(key)) return null;

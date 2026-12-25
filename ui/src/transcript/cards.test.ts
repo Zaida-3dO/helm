@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { autoOpenPicks, boardRef, cardKind, chosenText, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
+import { autoOpenPicks, boardRef, cardKind, forwardRef, galleryRef, isSentCardRow, optionForKey, optionMessage, panelRef, roundColumns, roundKey, roundProgress, roundTiles, sentRef } from './cards.ts';
 import type { PictureRound } from '../api/generated/index.ts';
 import { stepImage } from './messageImages.ts';
 import { swipeStep, wheelStep, WHEEL_COOLDOWN_MS } from './swipe.ts';
@@ -75,8 +75,6 @@ test('a choice goes out as "<question>: <choice>", with a picked tile\'s detail,
   assert.equal(optionMessage(board, ['Red']), 'Which colour?: Red (warm)');
   assert.equal(optionMessage(board, ['Blue', 'Red']), 'Which colour?: Blue, Red (warm)');
   assert.equal(optionMessage(board, [], ' teal, please '), 'Which colour?: teal, please');
-  assert.equal(chosenText({ labels: ['Red', 'Blue'], other: null, answeredAt: 1 }), 'Red, Blue');
-  assert.equal(chosenText({ labels: [], other: 'teal', answeredAt: 1 }), 'Other: teal');
   assert.deepEqual(['1', '2', '3', '0', 'a', '10'].map((k) => optionForKey(k, 2)), [0, 1, null, null, null, null]);
 });
 

@@ -7,6 +7,8 @@ import { peekShownThumb, useShownImage } from './shownImages.ts';
 
 export interface ShownPicture {
   name: string;
+  /** Its place in the stored set, when not every item there has a picture. */
+  index?: number;
   width?: number;
   height?: number;
   /** Whether the file the picture came from is known (see the right-click menu). */
@@ -31,9 +33,10 @@ export function ShownViewer({
   /** The chat runs on another PC: its files are there, so the menu offers only Copy image. */
   remote?: boolean;
 }) {
-  const full = useShownImage(chatId, galleryId, index, false);
-  const thumb = peekShownThumb(chatId, galleryId, index);
-  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height, file: { target: { chatId, galleryId, index: i }, hasFile: p.hasFile, copyOnly: remote } })), [chatId, galleryId, pictures, remote]);
+  const at = pictures[index]?.index ?? index;
+  const full = useShownImage(chatId, galleryId, at, false);
+  const thumb = peekShownThumb(chatId, galleryId, at);
+  const images = useMemo(() => pictures.map((p, i) => ({ key: `${galleryId}/${i}`, name: p.name, width: p.width, height: p.height, file: { target: { chatId, galleryId, index: p.index ?? i }, hasFile: p.hasFile, copyOnly: remote } })), [chatId, galleryId, pictures, remote]);
   return (
     <ImageViewer
       images={images}
