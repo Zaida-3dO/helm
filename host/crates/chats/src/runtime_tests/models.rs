@@ -568,6 +568,9 @@ async fn a_model_change_while_only_a_queue_wait_runs_restarts_the_turn_now() {
 #[tokio::test(start_paused = true)]
 async fn a_model_or_effort_change_mid_turn_takes_effect_at_the_next_step() {
     let mut h = harness();
+    // Chats of the earlier cases are left in mid-turn: they hold nobody up.
+    h.db.write(|tx| helm_core::prefs::set_generic(tx, "localChatCap", &json!(0)))
+        .unwrap();
     let local = Arc::new(FakeLocal {
         turns: Mutex::new(Vec::new()),
         outcome: Mutex::new(Ok("qwen3:8b-helm-64k".into())),

@@ -130,6 +130,18 @@ impl Actor {
                         if let Some(src) = v.get("toolSource").filter(|s| s.is_object()) {
                             d["toolSource"] = src.clone();
                         }
+                        // What a failure of this call would lose, read when the chat archives
+                        // itself.
+                        if let Some(effect) = self.sh.host.get().and_then(|h| {
+                            crate::selfarchive::Effect::of(
+                                h.tools.registry(),
+                                &name,
+                                &d["toolSource"],
+                                v.get("args").unwrap_or(&Value::Null),
+                            )
+                        }) {
+                            d["effect"] = json!(effect);
+                        }
                         // Stored with the row so every later view of this call can show it too.
                         if !summary.is_empty() {
                             d["toolSummary"] = json!(&summary);
@@ -303,6 +315,7 @@ impl Actor {
                         });
                     if let Some(sub) = sub {
                         self.set_submission(&sid, SubmissionState::Delivered);
+                        self.stay_for_message();
                         self.clear_timer(|t| *t == Timer::WaitLimit(sid.clone()));
                         self.emit_pending();
                         self.log_steer_read(&sub);

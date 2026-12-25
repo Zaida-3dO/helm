@@ -367,6 +367,12 @@ pub(crate) fn settles_next(chat_id: &str) -> bool {
     in_flight(chat_id) || CASCADED.lock().unwrap().contains_key(chat_id)
 }
 
+/// Whether this chat is rolling over: it asked to in the turn that is open, or the roll over is
+/// under way. The roll over archives it at its end.
+pub(crate) fn rolling_over(chat_id: &str) -> bool {
+    in_flight(chat_id) || PENDING.lock().unwrap().contains_key(chat_id)
+}
+
 /// Whether a roll over of this chat is under way.
 fn in_flight(chat_id: &str) -> bool {
     IN_FLIGHT.lock().unwrap().contains(chat_id)

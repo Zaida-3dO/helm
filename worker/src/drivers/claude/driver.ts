@@ -237,7 +237,7 @@ export class ClaudeDriver implements Driver {
   /** A send-now interrupt is in flight: the turn ends superseded, not stopped by the user. */
   private superseding = false;
   /** The chat archived itself, and the interrupt that ends its turn is on its way: that turn is finished, not cut short. */
-  private selfEnding = false;
+  private selfEnding: { finishedBy: string | undefined } | undefined;
   private compacting: { boundary: boolean } | undefined;
   /** The CLI began a compaction of its own (not our /compact) and has not reported the boundary yet. */
   private autoCompacting = false;
@@ -281,9 +281,9 @@ export class ClaudeDriver implements Driver {
         streaming: () => this.translator.streaming,
         failed: (id) => this.failedTools.has(id),
       },
-      () => {
+      (finishedBy) => {
         if (!this.turnOpen) return;
-        this.selfEnding = true;
+        this.selfEnding = { finishedBy };
         this.control({ subtype: "interrupt" }, this.limits.controlTimeoutMs).catch((e: Error) => this.deps.diag(`self-archive interrupt failed: ${e.message}`));
       },
     );
@@ -789,6 +789,7 @@ export class ClaudeDriver implements Driver {
   private deliverSub(sub: Submission): void {
     if (sub.delivered || sub.dropped) return;
     sub.delivered = true;
+    this.selfArchive.clear();
     this.openTurnIfNeeded();
     this.ch.emit({ type: "message_start", message: { id: sub.id, role: "user", content: [] } });
     this.ch.emit({ type: "message_end", message: { id: sub.id, role: "user", content: [{ type: "text", text: sub.text }], status: "complete", submissionId: sub.id } });
@@ -982,10 +983,10 @@ export class ClaudeDriver implements Driver {
   private onResult(rec: Json): void {
     const wasStopping = this.stopping;
     const superseded = this.superseding && !wasStopping;
-    const selfEnded = this.selfEnding && !wasStopping && !superseded;
+    const selfEnded = wasStopping || superseded ? undefined : this.selfEnding;
     this.superseding = false;
-    this.selfEnding = false;
-    const outcome = this.translator.onResult(rec, wasStopping || superseded ? "stopped" : selfEnded ? "finished" : undefined);
+    this.selfEnding = undefined;
+    const outcome = this.translator.onResult(rec, wasStopping || superseded ? "stopped" : selfEnded);
     clearTimeout(this.stopTimer);
     this.stopping = false;
     this.interactions.dismissAll();

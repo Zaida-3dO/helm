@@ -21,6 +21,8 @@ impl Actor {
         self.release_stop_hold(true);
         self.last_output = Instant::now();
         self.stop_ended = false;
+        // A request to archive the chat was made for the end of the turn before.
+        crate::selfarchive::forget(&self.chat_id);
         let run = uuid::Uuid::new_v4().to_string();
         self.run_id = Some(run.clone());
         run
@@ -257,13 +259,18 @@ impl Actor {
         if self.status().is_busy() {
             return;
         }
-        // A self-archive held for this turn's end: carried out if the step went well, dropped
-        // when the turn was stopped on purpose.
+        // A self-archive held for this turn's end: carried out if the turn went well, dropped
+        // when it was stopped on purpose or a message is waiting to be answered.
         if stopped {
             crate::selfarchive::forget(&self.chat_id);
+        } else if self.message_waiting().unwrap_or(false) {
+            self.stay_for_message();
         } else {
             match crate::selfarchive::on_turn_end(&self.sh, &self.chat_id) {
-                Some(Leaving::Archived) => return, // the archive closes the worker
+                Some(Leaving::Archived) => {
+                    self.notify_parent_left();
+                    return; // the archive closes the worker
+                }
                 Some(Leaving::StaysOpen) if self.status() == ChatStatus::Idle => {
                     self.complete_turn();
                     self.notify_parent_unreported();
@@ -297,6 +304,13 @@ impl Actor {
             sh: self.sh.clone(),
         }
         .retire_idle_over_cap();
+    }
+
+    /// A message reached the chat while it was closing: it is answered, and the chat stays open.
+    pub(super) fn stay_for_message(&mut self) {
+        if crate::selfarchive::forget(&self.chat_id) {
+            self.context_row(ContextKind::Notice, crate::selfarchive::STAYS_FOR_MESSAGE);
+        }
     }
 
     /// A sign-in style failure while a Claude plan window reads used up is the limit, not a
@@ -399,6 +413,7 @@ impl Actor {
             None => {
                 if outcome == TurnOutcome::Complete && unread_steers > 0 {
                     // An unread steer opens the CLI's next turn by itself; keep the chat running.
+                    self.stay_for_message();
                     self.flush();
                     return;
                 }

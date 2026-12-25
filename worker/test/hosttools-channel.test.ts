@@ -187,10 +187,10 @@ test("a self-archive with archivePending asks to end the turn, naming the call t
 test("a self-archive ends the turn only once the rest of its step has returned, and not at all if one call failed", async () => {
   const { SelfArchiveHold } = await import("../src/drivers/claude/selfarchive.ts");
   const state = { open: new Set<string>(), streaming: false, failed: new Set<string>() };
-  let ended = 0;
+  const ended: (string | undefined)[] = [];
   const hold = new SelfArchiveHold(
     { open: () => state.open, stepOf: () => ["send", "archive"], streaming: () => state.streaming, failed: (id) => state.failed.has(id) },
-    () => ended++,
+    (call) => ended.push(call),
     { settleMs: 5, graceMs: 60 },
   );
   const pause = (ms = 25) => new Promise((r) => setTimeout(r, ms));
@@ -198,44 +198,44 @@ test("a self-archive ends the turn only once the rest of its step has returned, 
   state.open = new Set(["send", "archive"]);
   hold.request("archive");
   await pause();
-  assert.equal(ended, 0, "the hand-off is still running");
+  assert.equal(ended.length, 0, "the hand-off is still running");
   state.open = new Set(["archive"]);
   hold.check();
   await pause();
-  assert.equal(ended, 1, "ended once it returned");
+  assert.equal(ended.length, 1, "ended once it returned");
   // A message still being written may yet name more calls.
   state.streaming = true;
   hold.request("archive");
   await pause();
-  assert.equal(ended, 1);
+  assert.equal(ended.length, 1);
   state.streaming = false;
   hold.check();
   await pause();
-  assert.equal(ended, 2);
+  assert.equal(ended.length, 2);
   // A call of the step failed: the turn carries on so the chat reads the error.
   state.failed.add("send");
   hold.request("archive");
   await pause();
-  assert.equal(ended, 2, "no interrupt after a failure");
+  assert.equal(ended.length, 2, "no interrupt after a failure");
   state.failed.clear();
   // The archive call not seen running yet: wait for it, but not for ever.
   state.open = new Set();
   hold.request("archive");
   await pause();
-  assert.equal(ended, 2, "its step is not known yet");
+  assert.equal(ended.length, 2, "its step is not known yet");
   await pause(60);
-  assert.equal(ended, 3, "ended after the grace");
+  assert.equal(ended.length, 3, "ended after the grace");
   // A call that never names itself cannot be waited for: ended as before.
   hold.request(undefined);
-  assert.equal(ended, 4);
-  // A turn that ends first drops the request.
+  assert.deepEqual(ended, ["archive", "archive", "archive", undefined], "each names the call that asked, when it is known");
+  // A turn that ends first drops the request, and so does a message to answer.
   state.open = new Set(["send", "archive"]);
   hold.request("archive");
   hold.clear();
   state.open = new Set(["archive"]);
   hold.check();
   await pause();
-  assert.equal(ended, 4);
+  assert.equal(ended.length, 4);
 });
 
 test("attribution: hook records match calls by tool and input; unmatched calls count as a child's", async () => {

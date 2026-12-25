@@ -190,23 +190,11 @@ impl Actor {
         {
             return false;
         }
-        let chat = self.chat_id.clone();
-        let waiting: i64 = self
-            .sh
-            .db
-            .snapshot(|t| {
-                t.query_row(
-                    "SELECT count(*) FROM submissions
-                     WHERE chat_id = ?1 AND state IN ('saved', 'dispatching')",
-                    [&chat],
-                    |r| r.get(0),
-                )
-            })
-            // A chat that cannot be read is not judged: it finishes as it always did.
-            .unwrap_or(1);
-        if waiting > 0 {
+        // A chat that cannot be read is not judged: it finishes as it always did.
+        if self.message_waiting().unwrap_or(true) {
             return false;
         }
+        let chat = self.chat_id.clone();
         let ended_at = now();
         let end = crate::seams::TurnEnd {
             run_id: run_id.clone(),
@@ -229,6 +217,18 @@ impl Actor {
         self.add_timer(self.sh.cfg.limits.stop_deadline, Timer::StopCheck);
         self.emit_thread();
         true
+    }
+
+    /// Whether a message to the chat has not reached the worker yet.
+    pub(super) fn message_waiting(&self) -> rusqlite::Result<bool> {
+        self.sh.db.snapshot(|t| {
+            t.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions
+                 WHERE chat_id = ?1 AND state IN ('saved', 'dispatching'))",
+                [&self.chat_id],
+                |r| r.get(0),
+            )
+        })
     }
 
     /// End the hold on the last turn's finish, whichever way it ended: the verdict, the
