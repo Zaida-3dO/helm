@@ -2388,13 +2388,25 @@ async fn wait_idle(ctx: &ToolCtx, id: &str, deadline: Duration) -> Result<bool, 
 }
 
 /// What a chat is told when it archives itself, and what the tool's own text says.
-const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked, and every message or board write of the turn went through. Otherwise the chat stays open and a notice names the call, so you can fix it and archive again.";
+const SELF_ARCHIVE_NOTE: &str = "This chat is archived once your turn is over, and only if every other tool call of this step has returned and worked, and every message, new chat or board write of the turn went through. Otherwise the chat stays open and a notice names the call, so you can fix it and archive again.";
+/// What a chat that is rolling over is told when it archives itself.
+const ROLL_OVER_ARCHIVES_NOTE: &str = "This chat is rolling over, which archives it at the end. Write the hand-off as your last reply.";
 
 async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
     let id = chat_id_arg(&a)?;
-    // Left out, it means what the tool is for: archive.
-    let archived = a.get("archived").and_then(Value::as_bool).unwrap_or(true);
+    let archived = match a.get("archived") {
+        // Left out, it means what the tool is for: archive.
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(refuse(
+                "archived is true (archive) or false (restore), without quotes.",
+            ))
+        }
+    };
     if !archived {
+        // A chat that asked to be archived when its turn ends has changed its mind.
+        crate::selfarchive::forget(&id);
         // Only a chat of this PC: a chat that runs on another device is restored there.
         meta(&ctx, &id)?;
         ctx.op("chat_restore", json!({"chatId": id})).await?;
@@ -2404,6 +2416,10 @@ async fn set_archived(ctx: ToolCtx, a: Value) -> ToolResult {
         // Self-archive: nothing is archived now. The worker ends the turn once the step's other
         // calls have returned, and the chat is archived when the turn is over if they all worked.
         let mut m = meta(&ctx, &id)?;
+        if crate::rollover::rolling_over(&id) {
+            m["note"] = json!(ROLL_OVER_ARCHIVES_NOTE);
+            return Ok(m);
+        }
         crate::selfarchive::request(&id, ctx.tool_call_id.as_deref());
         m["archivePending"] = json!(true);
         m["note"] = json!(SELF_ARCHIVE_NOTE);
@@ -2718,7 +2734,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_set_chat_archived",
-            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself is held, not done at once: your turn ends after every other tool call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked and every message or board write of the turn went through. Otherwise the chat stays open, and a notice names the call and its error, so you can fix it and archive again.{EXPLICIT}"),
+            format!("Archive or restore a chat. A working chat is archived at once and stopped in the background (stopFirst is accepted and not needed). Archiving this chat itself is held, not done at once: your turn ends after every other tool call of the same step has returned, and the chat is archived once the turn is over, only if all of those calls worked and every message, new chat or board write of the turn went through. Otherwise the chat stays open, and a notice names the call and its error, so you can fix it and archive again.{EXPLICIT}"),
             obj(
                 json!({"chatId": id, "archived": {"type": "boolean", "description": "false restores; left out, archives."}, "stopFirst": {"type": "boolean"}}),
                 &["chatId"],

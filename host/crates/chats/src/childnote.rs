@@ -23,6 +23,24 @@ pub enum Unfinished {
     NoReport,
 }
 
+/// Whether the child has written to `parent` at or after `since`.
+fn child_wrote(
+    tx: &Transaction<'_>,
+    parent: &str,
+    child: &str,
+    since: i64,
+) -> rusqlite::Result<bool> {
+    // A message from the child sits in the parent's inbox with the child's id in its frame.
+    tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 AND m.origin = 'other_chat' AND s.created_at >= ?2
+               AND instr(s.text, '(' || ?3 || ')') > 0)",
+        rusqlite::params![parent, since, child],
+        |r| r.get(0),
+    )
+}
+
 /// Whether the child has written to `parent` since the last message the child received.
 fn child_reported(tx: &Transaction<'_>, parent: &str, child: &str) -> rusqlite::Result<bool> {
     // The last message the child received, whoever sent it.
@@ -31,15 +49,34 @@ fn child_reported(tx: &Transaction<'_>, parent: &str, child: &str) -> rusqlite::
         [child],
         |r| r.get(0),
     )?;
-    // A message from the child sits in the parent's inbox with the child's id in its frame.
+    child_wrote(tx, parent, child, last_in)
+}
+
+/// The child's parent, unless it is archived or gone.
+fn live_parent(tx: &Transaction<'_>, child: &str) -> rusqlite::Result<Option<String>> {
     tx.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
-             WHERE s.chat_id = ?1 AND m.origin = 'other_chat' AND s.created_at >= ?2
-               AND instr(s.text, '(' || ?3 || ')') > 0)",
-        rusqlite::params![parent, last_in, child],
+        "SELECT p.id FROM chats c JOIN chats p ON p.id = c.parent_chat_id
+         WHERE c.id = ?1 AND p.archived = 0",
+        [child],
         |r| r.get(0),
     )
+    .optional()
+}
+
+/// The parent to tell when a child archived itself and never wrote to it. `None` when the parent
+/// waits for the child: that wait tells it.
+pub fn left_without_a_word(tx: &Transaction<'_>, child: &str) -> rusqlite::Result<Option<String>> {
+    let Some(parent) = live_parent(tx, child)? else {
+        return Ok(None);
+    };
+    let waits = crate::triage::has_waits(tx)?
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_waits
+             WHERE chat_id = ?1 AND state = 'open' AND instr(target, ?2) > 0)",
+            [&parent, child],
+            |r| r.get(0),
+        )?;
+    Ok((!waits && !child_wrote(tx, &parent, child, 0)?).then_some(parent))
 }
 
 /// Whether the wait `parent` declared on `child` has nothing to add when the child's turn ends:
@@ -59,27 +96,14 @@ pub fn unreported_turn(
     tx: &Transaction<'_>,
     child: &str,
 ) -> rusqlite::Result<Option<(String, Unfinished)>> {
-    let row: Option<(Option<String>, bool)> = tx
-        .query_row(
-            "SELECT parent_chat_id, archived FROM chats WHERE id = ?1",
-            [child],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let archived: Option<bool> = tx
+        .query_row("SELECT archived FROM chats WHERE id = ?1", [child], |r| {
+            r.get(0)
+        })
         .optional()?;
-    let Some((Some(parent), false)) = row else {
+    let Some(parent) = live_parent(tx, child)?.filter(|_| archived == Some(false)) else {
         return Ok(None);
     };
-    let parent_live: bool = tx
-        .query_row(
-            "SELECT archived = 0 FROM chats WHERE id = ?1",
-            [&parent],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(false);
-    if !parent_live {
-        return Ok(None);
-    }
     if child_reported(tx, &parent, child)? {
         return Ok(None);
     }
@@ -200,6 +224,14 @@ pub fn note_text(title: &str, why: Unfinished) -> String {
     )
 }
 
+/// The note the parent gets when its child archived itself and never wrote to it.
+pub fn left_note(title: &str) -> String {
+    format!(
+        "Helm noticed: your subchat \"{title}\" archived itself without reporting to you. Read its \
+         last reply if you still need the result."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +329,9 @@ mod tests {
                     w
                 });
             assert_eq!(got, want, "{name}");
+            // A child that archives itself leaves a note only when its parent never heard from it.
+            let left = db.snapshot(|tx| left_without_a_word(tx, "kid")).unwrap();
+            assert_eq!(left.is_some(), !heard && !parent_archived, "{name}: left");
             // A watch on that child adds nothing when the parent already has one message about
             // the turn (the child's own report, or the note that it ended unfinished).
             let redundant = db.snapshot(|tx| watch_redundant(tx, "par", "kid")).unwrap();

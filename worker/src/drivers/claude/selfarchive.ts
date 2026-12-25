@@ -32,10 +32,10 @@ export class SelfArchiveHold {
   private graceTimer: NodeJS.Timeout | undefined;
 
   private readonly view: StepView;
-  private readonly endTurn: () => void;
+  private readonly endTurn: (toolCallId: string | undefined) => void;
   private readonly o: HoldOptions;
 
-  constructor(view: StepView, endTurn: () => void, o: HoldOptions = {}) {
+  constructor(view: StepView, endTurn: (toolCallId: string | undefined) => void, o: HoldOptions = {}) {
     this.view = view;
     this.endTurn = endTurn;
     this.o = o;
@@ -45,7 +45,7 @@ export class SelfArchiveHold {
   request(toolCallId: string | undefined): void {
     this.clear();
     // Without the call's id there is no telling which calls are its own: end the turn as it always did.
-    if (!toolCallId) return this.endTurn();
+    if (!toolCallId) return this.endTurn(undefined);
     this.call = toolCallId;
     this.graceTimer = setTimeout(() => {
       this.graceOver = true;
@@ -67,7 +67,7 @@ export class SelfArchiveHold {
     this.settleTimer.unref();
   }
 
-  /** The turn ended, or the worker is going: nothing is held any more. */
+  /** The turn ended, the chat read a message it has to answer first, or the worker is going: nothing is held any more. */
   clear(): void {
     this.call = undefined;
     this.seen = false;
@@ -92,6 +92,6 @@ export class SelfArchiveHold {
     this.clear();
     // A call of the step failed: the turn goes on, so the chat reads the error itself.
     if (this.view.stepOf(id).some((c) => c !== id && this.view.failed(c))) return;
-    this.endTurn();
+    this.endTurn(id);
   }
 }
