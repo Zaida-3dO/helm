@@ -105,8 +105,8 @@ use crate::voice::{
     MAX_AI_OPTIONS, MAX_ES_FRAME, MAX_ES_SPAN_CHARS, MAX_STATUS_CHARS,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
@@ -439,6 +439,8 @@ pub struct DeviceClaim {
     pub telegram: bool,
     pub voice: bool,
     pub speaker: bool,
+    /// It takes that person's Telegram only while none of their own PCs can.
+    pub stand_in: bool,
 }
 
 /// The channels a person's messages are routed over.
@@ -582,6 +584,10 @@ pub struct Line {
     /// said. Only meaningful while the line is up: a new connection starts with none, like
     /// `sharing`.
     claims: Mutex<HashMap<i64, (bool, bool, bool)>>,
+    /// Whose Telegram this PC takes only while none of their own PCs can, from the same frame.
+    stand_ins: Mutex<HashSet<i64>>,
+    /// When the last connection ended, in Unix ms; 0 never.
+    down_since: AtomicI64,
     upstream: mpsc::UnboundedSender<RawUpstream>,
     /// Told `true` when a connection attaches and `false` when the current one ends (the
     /// household's device list follows it).
@@ -625,6 +631,8 @@ impl Line {
                 activity: AtomicU64::new(0),
                 sharing: Mutex::new(Sharing::default()),
                 claims: Mutex::new(HashMap::new()),
+                stand_ins: Mutex::new(HashSet::new()),
+                down_since: AtomicI64::new(0),
                 upstream,
                 on_change: Mutex::new(None),
                 up: tokio::sync::Notify::new(),
@@ -696,6 +704,25 @@ impl Line {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clear();
+        self.set_stand_ins(HashSet::new());
+    }
+
+    /// Replace whose Telegram this line stands in for, from the same `device` frame.
+    pub fn set_stand_ins(&self, people: HashSet<i64>) {
+        *self.stand_ins.lock().unwrap_or_else(|p| p.into_inner()) = people;
+    }
+
+    /// Whether this line offered to take `person`'s Telegram while none of their own PCs can.
+    pub fn stands_in_for(&self, person_id: i64) -> bool {
+        self.stand_ins
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&person_id)
+    }
+
+    /// When the last connection ended, in Unix ms; 0 when none has.
+    pub fn down_since(&self) -> i64 {
+        self.down_since.load(Ordering::SeqCst)
     }
 
     /// Whether this line's last `device` frame claimed `person`, and with which flags.
@@ -774,6 +801,8 @@ impl Line {
                 return;
             }
             g.conn = None;
+            self.down_since
+                .store(crate::telegram::now_ms(), Ordering::SeqCst);
             self.set_sharing(Sharing::default());
             self.reset_claims();
             let ids: Vec<String> = g
@@ -1255,6 +1284,10 @@ impl Line {
                                             .unwrap_or(false),
                                         speaker: p
                                             .get("speaker")
+                                            .and_then(Value::as_bool)
+                                            .unwrap_or(false),
+                                        stand_in: p
+                                            .get("standIn")
                                             .and_then(Value::as_bool)
                                             .unwrap_or(false),
                                     })
@@ -2470,12 +2503,14 @@ mod tests {
                         telegram: true,
                         voice: false,
                         speaker: true,
+                        stand_in: false,
                     },
                     DeviceClaim {
                         person_id: "3".into(),
                         telegram: false,
                         voice: false,
                         speaker: false,
+                        stand_in: false,
                     },
                 ],
             }
@@ -2517,6 +2552,7 @@ mod tests {
                     telegram: false,
                     voice: true,
                     speaker: false,
+                    stand_in: false,
                 }],
             }
         );

@@ -164,9 +164,11 @@ impl ChatPort for ChannelPort {
                 let tg = crate::people::telegram_paths(&self.profile_dir, &profile_id);
                 let vo = crate::people::voice_paths(&self.profile_dir, &profile_id);
                 let sp = crate::speaker::paths(&self.profile_dir, &profile_id);
+                let tg = telegram::load_file(&tg.policy);
                 DevicePerson {
                     person_id,
-                    telegram: telegram::takes_telegram(&telegram::load_file(&tg.policy), is_home),
+                    telegram: telegram::takes_telegram(&tg, is_home),
+                    stand_in: telegram::stands_in(&tg, is_home),
                     voice: voice::takes_voice(&voice::load_file(&vo.policy), is_home),
                     speaker: crate::speaker::takes_speaker(
                         &crate::speaker::load_file(&sp.policy),

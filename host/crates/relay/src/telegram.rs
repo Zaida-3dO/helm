@@ -191,6 +191,12 @@ pub fn takes_telegram(f: &PolicyFile, is_home: bool) -> bool {
         .unwrap_or_else(|| helm_profiles::store::channel_default(is_home))
 }
 
+/// Whether this PC takes its person's Telegram only while none of their own PCs is on: every
+/// profile that is not the home one, until its switch says on (always) or off (never).
+pub fn stands_in(f: &PolicyFile, is_home: bool) -> bool {
+    f.take_telegram.is_none() && !is_home
+}
+
 /// The saved settings, or the defaults when none are saved (or the file is unreadable).
 pub fn load_file(path: &Path) -> PolicyFile {
     helm_core::privfs::read_capped(path, 4 * 1024)
@@ -886,6 +892,20 @@ mod tests {
         };
         save_policy(&p, set.clone()).unwrap();
         assert_eq!(load_file(&p), set);
+        // (the switch, a home profile) to (takes it, steps in for them)
+        for (switch, home, want) in [
+            (None, true, (true, false)),
+            (None, false, (false, true)),
+            (Some(true), false, (true, false)),
+            (Some(false), false, (false, false)),
+            (Some(false), true, (false, false)),
+        ] {
+            let f = PolicyFile {
+                take_telegram: switch,
+                ..PolicyFile::default()
+            };
+            assert_eq!((takes_telegram(&f, home), stands_in(&f, home)), want);
+        }
         assert_eq!(load_policy(&p), set.check().unwrap());
         assert!(!load_away_alerts(&p));
         for (hours, tokens) in [(0, 50_000), (721, 50_000), (6, 9_999), (6, 5_000_001)] {

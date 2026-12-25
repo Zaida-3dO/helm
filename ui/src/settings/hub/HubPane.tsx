@@ -531,7 +531,7 @@ export function HubPane() {
         <SettingRow
           testId="hub-telegram-take"
           title="Take my Telegram on this PC"
-          description="Off, this PC never receives this person's Telegram, even while it is the only one up. On, it joins the PCs that may carry it. The PC of the home profile takes it unless you switch it off."
+          description="On, this PC may carry it at any time; the home profile's PC does until you switch it off. For anyone else it steps in only while none of their own PCs is on, until you switch it off here."
         >
           <Checkbox
             checked={tg.takeTelegram}

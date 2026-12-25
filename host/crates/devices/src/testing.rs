@@ -320,6 +320,7 @@ impl FakePort {
                 telegram: *telegram,
                 voice: *voice,
                 speaker: *speaker,
+                stand_in: false,
             })
             .collect();
     }

@@ -1218,6 +1218,7 @@ fn side(
                 telegram: *telegram,
                 voice: *voice,
                 speaker: *speaker,
+                stand_in: false,
             })
             .collect(),
     }));
@@ -4227,6 +4228,7 @@ async fn the_copy_holds_every_chat_of_the_pc_whoever_the_laptop_acts_for() {
                 telegram: false,
                 voice: false,
                 speaker: false,
+                stand_in: false,
             })
             .collect(),
     }));

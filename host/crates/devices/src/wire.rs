@@ -118,6 +118,8 @@ pub struct DevicePerson {
     pub voice: bool,
     /// Whether this PC takes that person's room speaker (a Home Assistant voice satellite).
     pub speaker: bool,
+    /// Whether this PC takes that person's Telegram while none of their own PCs is on.
+    pub stand_in: bool,
 }
 
 /// A hub person as the hub names them: the id and the stored name.

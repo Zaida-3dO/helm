@@ -29,7 +29,7 @@ use crate::server::AppState;
 use crate::stt::SttHealth;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::mpsc;
 
@@ -42,6 +42,10 @@ use tokio::sync::mpsc;
 /// and the asking PC can retry shortly. Only a `tg_file` frame may be that big at all; any
 /// other type over the ordinary limit ends its line before it is parsed (`relay::oversize`).
 const MAX_FILE_UPLOADS: usize = 2;
+
+/// How long none of a person's PCs has been up before another household PC takes their Telegram:
+/// long enough that a restart or a dropped line does not hand a conversation to another PC.
+const STAND_IN_AFTER_MS: i64 = 2 * 60_000;
 
 #[derive(Clone)]
 struct Slot {
@@ -73,6 +77,9 @@ pub struct Lines {
     /// there. Second only to a stored pin when [`Lines::route_for`] picks; a client that is no
     /// longer a candidate (line down, no longer acts for them, channel off) simply never wins.
     sticky: Mutex<HashMap<(i64, Channel), i64>>,
+    /// When the hub started, in Unix ms, and [`STAND_IN_AFTER_MS`] (a test shortens it).
+    started_at: i64,
+    stand_in_after: AtomicI64,
     /// The Telegram bot, while it runs, so a profile's `tg_link` / `tg_unlink` / `tg_status` can
     /// be answered on the line that asked (see `telegram.rs`).
     telegram: Mutex<Option<Weak<crate::telegram::Telegram>>>,
@@ -145,6 +152,8 @@ impl Lines {
                 speech: Mutex::new(None),
                 state: Mutex::new(None),
                 sticky: Mutex::new(HashMap::new()),
+                started_at: crate::telegram::now_ms(),
+                stand_in_after: AtomicI64::new(STAND_IN_AFTER_MS),
                 file_uploads: Arc::new(tokio::sync::Semaphore::new(MAX_FILE_UPLOADS)),
                 html: AtomicBool::new(false),
             },
@@ -611,9 +620,11 @@ impl Lines {
         channel: Channel,
         generation: u64,
     ) -> Option<Arc<Line>> {
-        self.candidates_for(person_id, channel)
+        // A PC that stood in finishes what it was given, also once the person's own is back.
+        self.candidate_views(person_id, channel)
             .into_iter()
-            .map(|(_, _, line)| line)
+            .chain(self.stand_in_views(person_id, channel))
+            .map(|(_, _, _, line)| line)
             .find(|line| line.generation() == Some(generation))
     }
 
@@ -651,6 +662,14 @@ impl Lines {
     /// Remember that `client_id` placed `person_id`'s last message on `channel`, so the next
     /// one goes to the same machine while it stays a candidate.
     fn note_sticky(&self, person_id: i64, channel: Channel, client_id: i64) {
+        // A PC that only stood in is not where the conversation stays.
+        if channel == Channel::Telegram
+            && self
+                .get(client_id)
+                .is_some_and(|l| l.stands_in_for(person_id))
+        {
+            return;
+        }
         self.sticky
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -732,6 +751,10 @@ impl Lines {
     /// is a candidate; the PC that placed the person's last message there, if it is one; the
     /// person's own PCs, most recently active first; then any candidate, most recently active
     /// first.
+    ///
+    /// With no candidate at all, a person's Telegram goes to a household PC that offered to stand
+    /// in for them, once theirs has been away a while ([`Lines::stand_in_due`]). It stops being one
+    /// the moment their own PC is up, so their next message goes there.
     pub fn route_for(&self, person_id: i64, channel: Channel) -> Option<Arc<Line>> {
         let Ok(reg) = self.registry.lock() else {
             return None;
@@ -773,7 +796,7 @@ impl Lines {
     /// Every line that is a candidate for `person_id` on `channel`: client id, the machine's
     /// own person (its home person), and the line. See [`Lines::route_for`] for the rules.
     pub fn candidates_for(&self, person_id: i64, channel: Channel) -> Vec<(i64, i64, Arc<Line>)> {
-        self.candidate_views(person_id, channel)
+        self.takers(person_id, channel)
             .into_iter()
             .map(|(id, home, _, line)| (id, home, line))
             .collect()
@@ -781,7 +804,7 @@ impl Lines {
 
     /// The machine names of every candidate line for `person_id` on `channel`.
     pub fn candidate_names(&self, person_id: i64, channel: Channel) -> Vec<String> {
-        self.candidate_views(person_id, channel)
+        self.takers(person_id, channel)
             .into_iter()
             .map(|(_, _, machine, _)| machine)
             .collect()
@@ -794,10 +817,82 @@ impl Lines {
         person_id: i64,
         channel: Channel,
     ) -> Vec<(i64, String, Arc<Line>)> {
-        self.candidate_views(person_id, channel)
+        self.takers(person_id, channel)
             .into_iter()
             .map(|(client_id, _, machine, line)| (client_id, machine, line))
             .collect()
+    }
+
+    /// The lines that take the person's `channel` now: the candidates, else the PCs standing in.
+    fn takers(&self, person_id: i64, channel: Channel) -> Vec<(i64, i64, String, Arc<Line>)> {
+        let own = self.candidate_views(person_id, channel);
+        if !own.is_empty() {
+            return own;
+        }
+        let spare = self.stand_in_views(person_id, channel);
+        if spare.is_empty() || !self.stand_in_due(person_id, crate::telegram::now_ms()) {
+            return Vec::new();
+        }
+        spare
+    }
+
+    /// Lines that are up and offered to take the person's Telegram while none of their own can.
+    fn stand_in_views(
+        &self,
+        person_id: i64,
+        channel: Channel,
+    ) -> Vec<(i64, i64, String, Arc<Line>)> {
+        if channel != Channel::Telegram {
+            return Vec::new();
+        }
+        let offered: Vec<(i64, i64, String, Arc<Line>)> = self
+            .lock()
+            .iter()
+            .filter(|(_, s)| s.line.is_up() && s.line.stands_in_for(person_id))
+            .map(|(id, s)| (*id, s.person_id, s.machine.clone(), s.line.clone()))
+            .collect();
+        let Ok(reg) = self.registry.lock() else {
+            return Vec::new();
+        };
+        offered
+            .into_iter()
+            .filter(|(id, _, _, _)| reg.may_act_for(*id, person_id))
+            .collect()
+    }
+
+    /// Whether another PC should take the person's Telegram now: theirs have been away for a
+    /// while, and none of them is on and only needs Helm started (the hub asks for that first; a
+    /// start that did not bring Helm up counts as away).
+    fn stand_in_due(&self, person_id: i64, now: i64) -> bool {
+        let away = self
+            .lock()
+            .values()
+            .filter(|s| s.person_id == person_id)
+            .map(|s| s.line.down_since())
+            .max()
+            .unwrap_or(0)
+            .max(self.started_at);
+        if now - away < self.stand_in_after.load(Ordering::SeqCst) {
+            return false;
+        }
+        let own: Vec<(i64, String)> = {
+            let Ok(reg) = self.registry.lock() else {
+                return false;
+            };
+            reg.relay_machines()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|c| c.person_id == person_id)
+                .map(|c| (c.id, c.machine))
+                .collect()
+        };
+        !own.iter().any(|(id, name)| {
+            let m = self.launchers.machine(*id, name, false);
+            match m.awaiting {
+                Some(asked) => now - asked < launcher::LAUNCH_WINDOW_MS,
+                None => m.launcher.is_some_and(|l| !l.helm_running),
+            }
+        })
     }
 
     fn candidate_views(
@@ -1592,6 +1687,37 @@ mod tests {
                 .contains("may not send or change messages"),
             "{msg_refused}"
         );
+        // A PC that only offered to stand in takes her Telegram once her own has been away a
+        // while, keeps what it was given when hers is back, and never becomes where she talks.
+        lines.sticky.lock().unwrap().clear();
+        assert!(lline.receive(
+            gl,
+            &json!({"type": "device", "uid": "uid-laptop", "name": "Laptop", "run": true,
+                    "people": [{"personId": bea.to_string(), "standIn": true}]})
+            .to_string()
+        ));
+        wait_until(|| lline.stands_in_for(bea)).await;
+        pick(bea, Channel::Telegram, "desk");
+        dline.detach(dline.generation().unwrap());
+        pick(bea, Channel::Telegram, "none");
+        lines.stand_in_after.store(0, Ordering::SeqCst);
+        pick(bea, Channel::Telegram, "laptop");
+        pick(bea, Channel::Voice, "none");
+        assert!(route.send(&json!({"type": "telegram", "id": "m11", "text": "hi"})));
+        assert_eq!(wait_frames(&mut rx_l2, "telegram").await[0]["id"], "m11");
+        while up.try_recv().is_ok() {}
+        assert!(lline.receive(
+            gl,
+            &json!({"type": "telegram_ack", "id": "m11", "personId": bea.to_string()}).to_string()
+        ));
+        assert_eq!(
+            up.recv().await.unwrap(),
+            (bea, laptop, Upstream::TelegramAck("m11".into()))
+        );
+        let (tx_d3, _rx_d3) = mpsc::unbounded_channel();
+        dline.attach(tx_d3);
+        pick(bea, Channel::Telegram, "desk");
+        assert!(route.holds(gl), "the laptop still finishes its answer");
         // No PC acts for a stranger, however it is named.
         assert!(lines.route_for(404, Channel::Telegram).is_none());
     }

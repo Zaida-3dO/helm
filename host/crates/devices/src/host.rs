@@ -884,6 +884,7 @@ impl ChatPort for HostPort {
                 telegram: home,
                 voice: home,
                 speaker: home,
+                stand_in: false,
                 person_id,
             });
         }

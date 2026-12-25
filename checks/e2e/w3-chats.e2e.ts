@@ -70,7 +70,7 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       assert.ok(link.includes(source), `a link to the message: ${link}`);
       await page().locator(tid("history-forward")).click();
       await shows(fork);
-      await send(page(), link);
+      await send(page(), `[that message](${link})`);
       await waitStatus(page(), "idle");
       await page().locator(tid("transcript-row", '[data-role="user"]')).last().locator("a").first().click();
       await shows(source);
