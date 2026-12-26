@@ -1496,6 +1496,21 @@ fn chats_nest_five_levels_with_their_subtree_and_refuse_a_sixth_and_cycles() {
             },
         )
     };
+    let far = db
+        .snapshot(|tx| {
+            Ok::<_, rusqlite::Error>((
+                crate::store::chat_elsewhere(tx, "far-kid")?,
+                crate::store::chat_elsewhere(tx, &a)?,
+            ))
+        })
+        .unwrap();
+    let kid = far.0.unwrap();
+    assert_eq!(
+        (kid.parent.as_deref(), kid.project, kid.archived),
+        (Some("far"), row(&db, &a).group_project_id, false),
+        "its project is the one it is shown under here"
+    );
+    assert!(far.1.is_none(), "a chat here is not elsewhere");
     nest(&a, Some("far-kid")).unwrap();
     let at = row(&db, &a);
     assert_eq!(

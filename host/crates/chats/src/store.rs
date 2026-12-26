@@ -301,6 +301,18 @@ impl Boards {
         }
     }
 
+    /// A chat that runs on another PC, from this PC's copy.
+    pub fn chat_elsewhere(
+        &self,
+        tx: &Transaction<'_>,
+        chat_id: &str,
+    ) -> rusqlite::Result<Option<crate::seams::ChatElsewhere>> {
+        match &self.0 {
+            Some(g) => g.0.chat_elsewhere(tx, chat_id),
+            None => Ok(None),
+        }
+    }
+
     /// Put the chat on the board (its `chat_groups` row). False when nothing was written: the id is
     /// not an open board, the chat is a side chat, or there are no boards.
     pub fn put_on_board(

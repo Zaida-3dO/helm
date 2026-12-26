@@ -1572,19 +1572,30 @@ async fn send_to_mirror_chat(
     }))
 }
 
-/// How deep `id` already is: 0 for a top-level chat.
-fn depth(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
-    let mut d = 0;
-    let mut cur = id.to_owned();
-    while let Some(p) = tx
+/// The chat `id` is nested under, wherever the two of them run.
+fn parent_of(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Result<Option<String>> {
+    let own = tx
         .query_row(
-            "SELECT parent_chat_id FROM chats WHERE id = ?1",
-            [&cur],
+            concat!(
+                "SELECT ",
+                crate::parent_id_sql!(),
+                " FROM chats c WHERE c.id = ?1"
+            ),
+            [id],
             |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?
-        .flatten()
-    {
+        .optional()?;
+    match own {
+        Some(parent) => Ok(parent),
+        None => Ok(boards.chat_elsewhere(tx, id)?.and_then(|c| c.parent)),
+    }
+}
+
+/// How deep `id` already is: 0 for a top-level chat.
+fn depth(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Result<usize> {
+    let mut d = 0;
+    let mut cur = id.to_owned();
+    while let Some(p) = parent_of(tx, boards, &cur)? {
         d += 1;
         if d > 8 {
             break;
@@ -1608,7 +1619,7 @@ fn chat_row(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<ChatRow>>
 }
 
 /// Whether `chat` can be a parent on `board`: an unarchived chat shown on that board. It may run
-/// in another folder (a worktree, say); only the board has to match.
+/// in another folder (a worktree, say) or on another PC; only the board has to match.
 fn parent_on(
     tx: &Transaction<'_>,
     boards: &Boards,
@@ -1617,7 +1628,10 @@ fn parent_on(
 ) -> rusqlite::Result<bool> {
     Ok(match chat_row(tx, chat)? {
         Some((_, false, None)) => boards.chat_board(tx, chat)?.as_deref() == Some(board),
-        _ => false,
+        Some(_) => false,
+        None => boards
+            .chat_elsewhere(tx, chat)?
+            .is_some_and(|c| !c.archived && c.project == board),
     })
 }
 
@@ -1777,11 +1791,11 @@ fn place(
         Some(mut p) => {
             let mut found = None;
             for _ in 0..=MAX_DEPTH {
-                if depth(tx, &p)? < MAX_DEPTH {
+                if depth(tx, boards, &p)? < MAX_DEPTH {
                     found = Some(p);
                     break;
                 }
-                match chat_row(tx, &p)?.and_then(|(up, _, _)| up) {
+                match parent_of(tx, boards, &p)? {
                     Some(up) if parent_on(tx, boards, &up, &board.id)? => p = up,
                     _ => break,
                 }
@@ -1940,7 +1954,15 @@ async fn create_chat_on_device(
     // a word when a parent was asked for.
     let asked = matches!(parent, Some(Some(_)));
     let mut not_nested = None;
-    if let Some(p) = parent.unwrap_or_else(|| Some(ctx.caller_chat_id.clone())) {
+    let parent = match parent {
+        Some(p) => p,
+        None => Some(
+            db(&ctx)?
+                .snapshot(|tx| acting_chat(tx, &ctx.caller_chat_id))
+                .map_err(|e| ToolError::maybe(e.to_string()))?,
+        ),
+    };
+    if let Some(p) = parent {
         if let Err(e) = remote
             .chat_op("chat_organize", json!({ "chatId": id, "parentChatId": p }))
             .await
@@ -2153,10 +2175,8 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
             params![ctx.caller_chat_id, id],
         )?;
         if let Some(p) = &placed.parent {
-            tx.execute(
-                "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
-                params![p, id],
-            )?;
+            let here = chat_row(tx, p)?.is_some();
+            crate::store::set_parent(tx, &id, Some(p), here)?;
         }
         Ok::<_, rusqlite::Error>(())
     })
@@ -4211,6 +4231,23 @@ mod tests {
             far.organized.lock().unwrap().as_slice(),
             [json!({"chatId": MADE_CHAT, "parentChatId": a})]
         );
+        // A side chat is not in the sidebar: what it starts goes under the chat it came from.
+        let side = h.create().await;
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET side_source_id = ?1 WHERE id = ?2",
+                [&a, &side],
+            )
+        })
+        .unwrap();
+        let there = json!({"message": "Go.", "device": "laptop", "projectId": "brd-far"});
+        let r = call(&h, &t, &side, "app_create_chat", there).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            far.organized.lock().unwrap().pop().unwrap()["parentChatId"],
+            json!(a)
+        );
+        far.sends.lock().unwrap().clear();
         // A folder of this PC is refused before anything moves; without a projectId there is
         // nothing to start it on; an unknown name refuses with the names that do exist.
         let r = call(
@@ -4268,6 +4305,8 @@ mod tests {
     struct FakeBoards {
         boards: Mutex<Vec<BoardSummary>>,
         groups: Mutex<std::collections::HashMap<String, String>>,
+        /// The chats another PC runs.
+        far: Mutex<std::collections::HashMap<String, crate::seams::ChatElsewhere>>,
         /// The default board's id, while the test names one.
         default: Mutex<Option<String>>,
         /// The waits `app_create_chat` asked for: the creating chat and the new one.
@@ -4313,6 +4352,14 @@ mod tests {
     }
 
     impl crate::seams::ProjectGate for FakeBoards {
+        fn chat_elsewhere(
+            &self,
+            _tx: &Transaction<'_>,
+            chat: &str,
+        ) -> rusqlite::Result<Option<crate::seams::ChatElsewhere>> {
+            Ok(self.far.lock().unwrap().get(chat).cloned())
+        }
+
         fn default_board(&self, _tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
             Ok(self.default.lock().unwrap().clone())
         }
@@ -4710,6 +4757,47 @@ mod tests {
             (&named, &c3),
         ] {
             assert_eq!(&made(chat, "c.parent_chat_id"), parent);
+        }
+        // The parent may run on another PC. The levels above it there count, and so do those of a
+        // chat here that is nested under one there.
+        const FAR: [&str; 4] = [
+            "0f0f0f0f-0000-0000-0000-000000000001",
+            "0f0f0f0f-0000-0000-0000-000000000002",
+            "0f0f0f0f-0000-0000-0000-000000000003",
+            "0f0f0f0f-0000-0000-0000-000000000004",
+        ];
+        for (i, (project, archived)) in [
+            ("b-home", false),
+            ("b-home", false),
+            ("b-other", false),
+            ("b-home", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fake.far.lock().unwrap().insert(
+                FAR[i].into(),
+                crate::seams::ChatElsewhere {
+                    parent: (i == 1).then(|| FAR[0].to_owned()),
+                    project: project.into(),
+                    archived,
+                },
+            );
+        }
+        let under = |id: &str| made(id, crate::parent_id_sql!());
+        let f1 = id(create(&h, &t, &a, json!({"parentChatId": FAR[1]})).await);
+        assert_eq!(under(&f1), FAR[1]);
+        assert_eq!(made(&f1, "c.parent_chat_id"), "NULL", "not a chat here");
+        let f2 = id(create(&h, &t, &f1, json!({})).await);
+        let f3 = id(create(&h, &t, &f2, json!({})).await);
+        let f4 = id(create(&h, &t, &f3, json!({})).await);
+        assert_eq!((under(&f3), under(&f4)), (f2.clone(), f2));
+        for far in &FAR[2..] {
+            let r = create(&h, &t, &a, json!({"parentChatId": far})).await;
+            assert!(
+                r["error"].as_str().unwrap().contains("on the same board"),
+                "{r}"
+            );
         }
         // A chat belongs to its maker's profile, whichever the sidebar shows.
         h.db.write(|tx| tx.execute("UPDATE chats SET profile_id = 'p-sam' WHERE id = ?1", [&c1]))

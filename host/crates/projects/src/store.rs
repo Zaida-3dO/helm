@@ -1373,6 +1373,20 @@ fn chat_link(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<ChatLink
     }))
 }
 
+/// A chat of another PC, for the chats crate; `None` for one that runs here or is not known.
+pub fn chat_elsewhere(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<helm_chats::seams::ChatElsewhere>> {
+    Ok(chat_link(tx, id)?
+        .filter(|l| !l.here)
+        .map(|l| helm_chats::seams::ChatElsewhere {
+            parent: l.parent,
+            project: l.group,
+            archived: l.archived,
+        }))
+}
+
 /// Ancestors of a chat that it is drawn under: same group and same archived state, nearest first,
 /// cut at a cycle and at `limit`.
 fn chat_ancestors(tx: &Transaction<'_>, id: &str, limit: usize) -> rusqlite::Result<Vec<String>> {

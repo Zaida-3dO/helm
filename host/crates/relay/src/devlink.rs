@@ -526,6 +526,7 @@ pub fn attach(dispatcher: &Arc<helm_ipc::Dispatcher>) {
             dispatcher.ctx().events.clone(),
             rt.handle().clone(),
             services.get::<helm_devices::PeopleSync>(),
+            services.get::<helm_chats::clock::Clock>(),
         );
         let up = mirror.clone();
         link.on_up(move || up.line_up());

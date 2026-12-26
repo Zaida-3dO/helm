@@ -4,6 +4,7 @@
 //! hears back, and every refusal. Time is paused, so the 250 ms batching and the hub's 30 second
 //! timeout cost nothing. No network, no database.
 
+use helm_chats::clock::Clock;
 use helm_chats::remote::{RemoteSlot, Routes};
 use helm_chats::types::{
     ChatEvent, Interaction, InteractionAttention as Att, InteractionMethod as Meth,
@@ -1176,6 +1177,7 @@ struct Side {
     db: Arc<Database>,
     sink: Arc<RecordingSink>,
     link: Arc<MemLink>,
+    clock: Arc<Clock>,
     _dir: tempfile::TempDir,
 }
 
@@ -1200,12 +1202,14 @@ fn side(
         link.set_people(act_for.iter().map(|(p, _, _, _)| (*p).to_owned()).collect());
     }
     let sink = Arc::new(RecordingSink::default());
+    let clock = Arc::new(Clock::new(0));
     let mirror = Mirror::new(
         db.clone(),
         link.clone(),
         sink.clone(),
         tokio::runtime::Handle::current(),
         people,
+        Some(clock.clone()),
     );
     link.send(Frame::Device(DeviceFrame {
         uid: uid.to_owned(),
@@ -1227,6 +1231,7 @@ fn side(
         db,
         sink,
         link,
+        clock,
         _dir: dir,
     }
 }
@@ -2848,6 +2853,33 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
     );
     host.observe(&refresh());
     until(|| rows_of(&b, "c1") == vec![(6, "hello again".to_owned())]).await;
+
+    // A chat there is carried on in a new one: the chat here that was nested under it goes along,
+    // at a newer revision, or the other PCs would keep the old place.
+    b.db.write(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE chat_parents_elsewhere (chat_id TEXT PRIMARY KEY, parent_chat_id TEXT NOT NULL);
+             INSERT INTO chat_parents_elsewhere VALUES ('kid', 'c1');",
+        )
+    })
+    .unwrap();
+    let before = b.clock.current();
+    port.add_chat("c1-next", "First, carried on", 11);
+    if let Some(c) = port.st().chats.iter_mut().find(|c| c.id() == "c1-next") {
+        c.0.insert("prevSessionId".into(), json!("c1"));
+    }
+    host.observe(&AppEvent::new("sidebar").with("chatIds", json!(["c1-next"])));
+    until(|| b.clock.current() > before).await;
+    let parent: String =
+        b.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT parent_chat_id FROM chat_parents_elsewhere",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(parent, "c1-next");
 }
 
 /// The hello on the production port, through the real op dispatcher: the catalogue op is

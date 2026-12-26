@@ -24,6 +24,7 @@ use crate::joined::JoinedProjects;
 use crate::link::{DeviceLink, Rpc};
 use crate::wire::Frame;
 use crate::wire::{PeerDevice, PersonInfo, Push, WireError};
+use helm_chats::clock::Clock;
 use helm_core::db::Database;
 use helm_ipc::{AppEvent, EventSink};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -238,6 +239,8 @@ pub(crate) struct Inner {
     events: Arc<dyn EventSink>,
     handle: Handle,
     people: Option<Arc<PeopleSync>>,
+    /// Gives a chat here a newer revision when another PC's news changes it.
+    clock: Option<Arc<Clock>>,
     pub(crate) self_uid: String,
     st: Mutex<State>,
     work: mpsc::UnboundedSender<Work>,
@@ -258,6 +261,7 @@ impl Mirror {
         events: Arc<dyn EventSink>,
         handle: Handle,
         people: Option<Arc<PeopleSync>>,
+        clock: Option<Arc<Clock>>,
     ) -> Mirror {
         let self_uid = db
             .write(identity::ensure)
@@ -284,6 +288,7 @@ impl Mirror {
             events,
             handle: handle.clone(),
             people,
+            clock,
             self_uid,
             st: Mutex::new(st),
             work,
@@ -1227,6 +1232,10 @@ impl Inner {
         match stored {
             Ok((ids, changed, followed)) => {
                 if !followed.is_empty() {
+                    // The other PCs' copies of these chats take only a newer revision.
+                    if let Some(c) = &self.clock {
+                        c.next();
+                    }
                     self.emit(AppEvent::new("sidebar").with("chatIds", json!(followed)));
                 }
                 {
