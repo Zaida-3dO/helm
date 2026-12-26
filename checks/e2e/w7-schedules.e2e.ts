@@ -63,8 +63,16 @@ const runsOf = async (id: string): Promise<Run[]> => ((await api(page(), "schedu
 
 async function openSchedulesPane(): Promise<void> {
   if ((await page().locator(tid("schedules-pane")).count()) > 0) return;
-  // The Schedules tile opens the list in the main area.
-  await page().click(tid("nav-schedules"));
+  // The Schedules tile opens the list in the main area. The tile row keeps as many views as fit and
+  // holds the rest in a More menu; with Health the seventh view, Schedules sits in More at the
+  // default sidebar width, so pick it there when it is not a tile on the row.
+  const tile = page().locator(tid("nav-schedules"));
+  if (await tile.isVisible().catch(() => false)) {
+    await tile.click();
+  } else {
+    await page().click(tid("tile-more"));
+    await page().locator(`${tid("tile-more-menu")} [data-item="schedules"]`).click();
+  }
   await page().waitForSelector(tid("schedules-pane"), { timeout: 20_000 });
 }
 
