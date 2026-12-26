@@ -1,4 +1,4 @@
-// The queue store for the sidebar chip and the panel: the host has no push event for the
+// The queue store for the sidebar and the Queue place: the host has no push event for the
 // queue, so the store re-reads `queue_list` on a timer while someone is looking, and right
 // after every action. Nothing works against a guess: between reads the last answer stands.
 // The build queue store below needs no timer: the host publishes `build_queue_changed`
@@ -51,8 +51,8 @@ export class QueueStore {
   }
 
   /** One move; the host answers with the fresh queue, so the store takes it directly. */
-  async act(chatId: string, action: QueueAction, beforeChatId?: string | null): Promise<void> {
-    const s = await this.ops.act(chatId, action, beforeChatId);
+  async act(chatId: string, action: QueueAction, more: { beforeChatId?: string | null; weekPct?: number } = {}): Promise<void> {
+    const s = await this.ops.act(chatId, action, more.beforeChatId, more.weekPct);
     this.summary = s;
     this.emit();
   }

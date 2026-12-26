@@ -1,239 +1,100 @@
-/* The queue panel rows: chats working, then chats waiting, and the build queue. */
+/* The Queue place: what a row starts with, the line on Claude's limits, and the form that adds a build. */
 
-.queue-empty {
-  color: var(--muted);
-  padding: 8px 2px;
-}
-
-/* A row stands in its section's columns. */
-.queue-row {
+/* A waiting row's place in the line, which is the handle to drag it by. */
+.q-place {
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  gap: 2px 8px;
-  align-items: center;
-  padding: 6px 2px;
-  border-bottom: 1px solid var(--line);
-}
-
-/* One set of columns for a whole section, so its rows line up: the title takes the spare room,
-   the others are as wide as their longest entry. */
-.queue-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(40%) auto auto;
-  column-gap: 12px;
-}
-
-/* A working chat: one line — title, where it runs, its tags, and the controls at the right hand. */
-.queue-row.chat-row {
-  grid-template-areas: "open line chips actions";
-}
-
-/* A waiting chat: why it waits goes under the title, so the title keeps the width. */
-.queue-list.waiting {
-  grid-template-columns: minmax(0, 1fr) auto auto;
-}
-
-.queue-row.waiting-row {
-  grid-template-areas:
-    "open chips actions"
-    "line chips actions";
-}
-
-/* The reason and its end are the point of the row: they wrap rather than being cut. */
-.queue-row.waiting-row .queue-line {
-  white-space: normal;
-}
-
-/* A build: title, what it works on, its state and the controls. */
-.queue-list.build {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto auto;
-}
-
-.queue-row.build-queue-row {
-  grid-template-areas: "open line class actions";
-}
-
-.queue-actions {
-  justify-content: flex-end;
-}
-
-/* The group headers: chats working, then chats waiting. */
-.queue-group {
-  margin: 10px 2px 2px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.queue-chips {
-  grid-area: chips;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-/* A chat belonging to another profile: its name, so it is clear whose chat a row is. */
-.queue-tag {
-  color: var(--muted);
-  font-size: 11px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 1px 6px;
-  background: var(--hover);
-}
-
-.queue-open {
-  grid-area: open;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 6px;
-  min-width: 0;
-  background: none;
-  border: none;
-  color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-  text-align: left;
-  padding: 0;
-}
-
-.queue-open:hover:not(:disabled) {
-  background: none;
-}
-
-.queue-open svg {
   flex: none;
-}
-
-.queue-open:hover .queue-title {
-  text-decoration: underline;
-}
-
-.queue-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.queue-line {
-  grid-area: line;
+  width: calc(20 * var(--ui-unit));
+  place-items: center;
   color: var(--muted);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--type-sm);
+  font-weight: 600;
 }
-
-/* A working chat queued at its model server: the chat list's own queue mark, before the words. */
-.queue-line .queue-wait {
-  margin-right: 6px;
-  vertical-align: -1px;
+.q-place > * {
+  grid-area: 1 / 1;
 }
-
-.queue-class {
-  grid-area: class;
-  color: var(--muted);
-  font-size: 11px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 1px 6px;
+.q-place svg {
+  opacity: 0;
 }
-
-.queue-actions {
-  grid-area: actions;
-  display: inline-flex;
-  gap: 4px;
-  flex-wrap: wrap;
+.q-row[data-drag] {
+  cursor: grab;
 }
-
-/* The panel's two tabs: the chat queue and the build queue. */
-.queue-tabs {
-  margin: 8px 0 10px;
+.q-row[data-drag]:hover .q-place svg,
+.q-row[data-dragging] .q-place svg {
+  opacity: 1;
 }
-
-/* The Build queue's add form: a title and model on the first line, the brief below,
-   and the board item id on the last. */
-.build-queue-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 10px;
+.q-row[data-drag]:hover .q-place span,
+.q-row[data-dragging] .q-place span {
+  opacity: 0;
 }
-
-.build-queue-form-row {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.build-queue-form-row .ui-input:first-child {
-  flex: 1 1 220px;
-  min-width: 0;
-}
-
-.build-queue-model {
-  max-width: 220px;
-}
-
-/* A build row's title when there is no chat to open yet. */
-.queue-title-plain {
-  grid-area: open;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* A row under drag: lifted off the list, following the pointer, text not selectable. */
-.queue-row.drag-live {
+.q-row[data-dragging] {
   position: relative;
   z-index: 2;
-  background: var(--hover);
-  border-radius: 6px;
-  border-bottom-color: transparent;
-  opacity: 0.95;
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--elev-2);
   cursor: grabbing;
   user-select: none;
 }
 
-.queue-btn {
-  padding: 2px 8px;
-  font-size: 12px;
+.q-more-week {
+  margin-top: var(--space-3);
 }
 
-.queue-foot {
-  display: block;
-  margin-top: 12px;
+.q-limit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  margin-bottom: var(--space-7);
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--t-line);
+  border-radius: var(--radius-card);
+  background: var(--t-bg);
+}
+.q-limit svg {
+  flex: none;
+  color: var(--t);
+}
+.q-limit span {
   color: var(--muted);
-  font-size: 12px;
 }
 
-/* Settings → Queue rows. */
+/* The one button of the tools row, at its right end. */
+.q-tools-end {
+  margin-left: auto;
+}
 
+.q-add {
+  display: flex;
+  max-width: calc(560 * var(--ui-unit));
+  flex-direction: column;
+  gap: var(--space-7);
+}
+.q-add-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(calc(200 * var(--ui-unit)), 1fr));
+  gap: var(--space-6);
+}
+.q-add-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-4);
+}
+
+/* Settings → Queue. */
 .queue-pane {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-7);
 }
-
 .queue-pane p {
   margin: 0;
   color: var(--muted);
 }
-
-.queue-setting {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
+.queue-setting,
 .queue-server-cap {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-5);
+  flex-wrap: wrap;
 }

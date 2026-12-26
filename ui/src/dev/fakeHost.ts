@@ -152,10 +152,11 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     entries: fakeHolds.map((h) => ({ ...h, since: Date.now() - 60_000, ...(h.why ? { until: Date.now() + 3 * 24 * 60 * 60_000 } : {}) })),
     servers: [{ serverId: 'strata', working: 3, queued: fakeHolds.filter((h) => h.serverId === 'strata').length }],
     claudeQueued: fakeHolds.filter((h) => h.reason === 'claude_capacity').length,
-    claudeFull: false,
+    claudeFull: true,
+    claudeUntil: Date.now() + 3 * 60 * 60_000,
   });
   const fakeQueueAct = (chatId: string, action: string, beforeChatId?: string) => {
-    if (action === 'cancel' || action === 'release') fakeHolds = fakeHolds.filter((h) => h.chatId !== chatId);
+    if (action === 'cancel' || action === 'stop') fakeHolds = fakeHolds.filter((h) => h.chatId !== chatId);
     else if (action === 'start_anyway' || action === 'more_week') {
       fakeHolds = fakeHolds.filter((h) => !(h.chatId === chatId && h.reason === 'claude_capacity'));
       // The chat's own hold lifts with its queue row, and one waiting send opens the turn.
@@ -173,8 +174,8 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
       }
     }
     else if (action === 'hold') fakeHolds = fakeHolds.map((h) => (h.chatId === chatId ? { ...h, reason: 'manual', serverId: null } : h));
-    else if (action === 'release') fakeHolds = fakeHolds.map((h) => (h.chatId === chatId ? { ...h, reason: 'local_cap' } : h));
-    else if (action === 'top') fakeHolds = fakeHolds.map((h) => (h.chatId === chatId ? { ...h, top: true } : h));
+    else if (action === 'release') fakeHolds = fakeHolds.map((h) => (h.chatId === chatId ? { ...h, reason: 'local_cap', serverId: 'strata' } : h));
+    else if (action === 'top') fakeHolds = [...fakeHolds.filter((h) => h.chatId === chatId).map((h) => ({ ...h, top: true })), ...fakeHolds.filter((h) => h.chatId !== chatId)];
     else if (action === 'move') {
       const at = fakeHolds.findIndex((h) => h.chatId === chatId);
       if (at >= 0) {
@@ -219,6 +220,7 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
         const moved = fakeBuilds.splice(at, 1)[0]!;
         const anchor = typeof a.beforeId === 'string' ? fakeBuilds.findIndex((b) => b.id === a.beforeId) : -1;
         fakeBuilds.splice(anchor >= 0 ? anchor : fakeBuilds.length, 0, moved);
+        fakeBuilds.forEach((b, n) => (b.position = n));
       }
     } else {
       const b = fakeBuilds.find((x) => x.id === String(a.id));

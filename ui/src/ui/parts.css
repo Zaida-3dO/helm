@@ -424,6 +424,21 @@ button.ui-card:hover:not(:disabled) {
   font-size: var(--type-sm);
   font-weight: 600;
 }
+/* A picker in a field is drawn as wide as the inputs around it. */
+.ui-field > .ui-picker-trigger {
+  width: 100%;
+  max-width: none;
+  height: var(--h-md);
+  padding: 0 var(--space-5);
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: inherit;
+  font-size: inherit;
+}
+.ui-field > .ui-picker-trigger > .ui-picker-value {
+  flex: 1;
+  text-align: left;
+}
 .ui-field-note {
   color: var(--muted);
   font-size: var(--type-sm);
