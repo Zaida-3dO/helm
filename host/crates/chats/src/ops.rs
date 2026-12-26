@@ -826,8 +826,9 @@ fn create_with_pick(
         .or_else(|| picked.as_ref().map(|(m, _)| m.clone()))
         .or(default_model);
     // A local model whose server is gone or switched off, or that its server no longer lists, is
-    // replaced by the one that stands in for it. With none, a chat that asked for no particular model starts on Claude's own
-    // default instead of being refused. The same guard covers the pick.
+    // replaced by the one that stands in for it. With none, a chat that asked for no particular
+    // model starts on Claude's own default instead of being refused. The same guard covers the
+    // pick.
     model = model.map(|m| still_there(ctx, m));
     if a.model.is_none() && model.as_deref().is_some_and(|m| !default_usable(ctx, m)) {
         model = None;
