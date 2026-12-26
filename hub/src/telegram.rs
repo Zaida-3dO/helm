@@ -109,7 +109,7 @@ use crate::images;
 use crate::launcher::{LaunchOutcome, Plan, Reason, WakeOutcome};
 use crate::lines::{Lines, PersonRoute, PersonUpstream};
 use crate::registry::{new_code, normalize_code};
-use crate::relay::{valid_ask_id, Channel, Line, Route, Upstream, OFFLINE};
+use crate::relay::{valid_ask_id, Channel, Line, Route, Upstream};
 use crate::stt::{blocking, retry_transcribing, SttFailure, SttHealed, SttHealth, STT_RETRY_AFTER};
 use crate::tgapi::Poller;
 use crate::tgformat::{is_parse_error, render, render_pieces, Format, Rendered};
@@ -214,6 +214,7 @@ pub const SLOW_AFTER: Duration = Duration::from_secs(30);
 /// Sent once to a chat whose voice note is still being transcribed; removed when it is done.
 pub const STILL_TRANSCRIBING: &str = "Still transcribing your voice note…";
 pub const TAP_SENT: &str = "Sent to Helm";
+pub const STOP_OFFLINE: &str = "Helm isn't connected, so I couldn't stop anything.";
 pub const TAP_OFFLINE: &str = "Helm isn't open, so nothing was sent. Tap again when it is.";
 pub const TAP_STALE: &str = "This question is already closed.";
 /// The `/pc` answers.
@@ -1677,26 +1678,66 @@ impl Bridge {
         let sent = match out.picture {
             None => self.send_text(chat, out.text, extra).await?,
             Some(p) => {
-                let chat = chat.to_string();
-                let caption = cut(&render(out.text.trim()).plain, MAX_CAPTION);
-                let mut fields = vec![("chat_id", chat)];
-                if !caption.is_empty() {
-                    fields.push(("caption", caption));
+                let shown = render(out.text.trim());
+                // A caption is short. A longer text follows the picture as its own message, which
+                // then carries the buzz and the button.
+                if shown.plain.chars().count() <= MAX_CAPTION {
+                    self.send_picture(chat, p, &shown, &extra).await?
+                } else {
+                    let quiet = json!({ "disable_notification": true });
+                    self.send_picture(chat, p, &render(""), &quiet).await?;
+                    // The picture has gone, so this is never "nothing went".
+                    let text = self.send_text(chat, out.text, extra).await;
+                    text.map_err(|e| ApiError { code: None, ..e })?
                 }
-                for (k, v) in extra.as_object().into_iter().flatten() {
-                    fields.push((k.as_str(), v.to_string()));
-                }
-                let fields: Vec<(&str, &str)> =
-                    fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                let file = (p.name.as_str(), p.mime.as_str(), p.bytes.clone());
-                let sent = self.api.upload(p.method(), &fields, file).await?;
-                self.saw(&sent);
-                sent
             }
         };
         let id = sent.get("message_id").and_then(Value::as_i64);
         // It went; only its number is missing, and 0 matches no message.
         Ok((chat, id.unwrap_or(0)))
+    }
+
+    /// One picture with `caption` under it. A photo Telegram refuses for its shape goes as a file,
+    /// and markup it cannot read goes as bare words.
+    async fn send_picture(
+        &self,
+        chat: i64,
+        p: &Picture,
+        caption: &Rendered,
+        extra: &Value,
+    ) -> Result<Value, ApiError> {
+        let mut method = p.method();
+        let mut html = self.format == Format::Html;
+        loop {
+            let mut fields = vec![("chat_id", chat.to_string())];
+            if !caption.plain.is_empty() {
+                if html {
+                    fields.push(("caption", caption.html.clone()));
+                    fields.push(("parse_mode", "HTML".to_owned()));
+                } else {
+                    fields.push(("caption", caption.plain.clone()));
+                }
+            }
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                fields.push((k.as_str(), v.to_string()));
+            }
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let file = (p.name.as_str(), p.mime.as_str(), p.bytes.clone());
+            match self.api.upload(method, &fields, file).await {
+                Ok(sent) => {
+                    self.saw(&sent);
+                    return Ok(sent);
+                }
+                Err(e) if html && is_parse_error(&e.description) => html = false,
+                Err(e)
+                    if method == "sendPhoto"
+                        && e.description.contains("PHOTO_INVALID_DIMENSIONS") =>
+                {
+                    method = "sendDocument";
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Change what an alert's message says, in silence.
@@ -1842,7 +1883,7 @@ impl Bridge {
                 let mut frame = json!({ "type": "telegram_stop" });
                 self.tag(&mut frame);
                 let sent = self.line.send(&frame);
-                let text = if sent { "Stopping." } else { OFFLINE };
+                let text = if sent { "Stopping." } else { STOP_OFFLINE };
                 self.reply(chat, text).await;
                 return Handled::Command;
             }

@@ -10,7 +10,7 @@ use helm_hub::launcher::Launchers;
 use helm_hub::lines::Lines;
 use helm_hub::mcp::Options;
 use helm_hub::registry::Registry;
-use helm_hub::relay::{Channel, Line, Route, Upstream, OFFLINE};
+use helm_hub::relay::{Channel, Line, Route, Upstream};
 use helm_hub::server::{router, AppState};
 use helm_hub::store::Store;
 use helm_hub::stt::{SttError, SttFailure, SttFuture, SttHealed, SttHealth};
@@ -19,7 +19,7 @@ use helm_hub::telegram::{
     ApiFuture, Bridge, Files, Handled, HttpFiles, HttpVoice, PollLimits, Receive, SttConfig,
     Telegram, TelegramApi, TelegramConfig, Voice, VoiceFuture, FILES_OFF, HELLO, IMAGE_FAILED,
     JOIN_LIMIT, JOIN_WINDOW, LONG_PART, MAX_JOINED, POLL_SECONDS, QUEUED, STILL_TRANSCRIBING,
-    STT_DOWN, STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT, TAP_STALE, TEXT_ONLY, VOICE_OFF,
+    STOP_OFFLINE, STT_DOWN, STT_DOWN_AFTER, TAP_OFFLINE, TAP_SENT, TAP_STALE, TEXT_ONLY, VOICE_OFF,
 };
 use helm_hub::tgformat::Format;
 use helm_hub::tggroups::{
@@ -796,7 +796,7 @@ async fn stop_goes_down_the_line_or_answers_offline() {
     e.bridge
         .on_update(&update(OWNER, "/stop", T0 / 1000), T0)
         .await;
-    assert_eq!(e.api.sent_texts(), vec![OFFLINE]);
+    assert_eq!(e.api.sent_texts(), vec![STOP_OFFLINE]);
     let mut rx = line_up(&e);
     e.bridge
         .on_update(&update(OWNER, "/stop@helm_test_bot", T0 / 1000), T0)

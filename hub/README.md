@@ -521,13 +521,13 @@ Content-Type: application/json
 |---|---|
 | `id` | The sender's own name for this alert, 120 characters at most. Required |
 | `to` | A person's name, or `everyone` with a linked Telegram account. Required |
-| `level` | `wake`, `today`, `soon` or `note`, below. Required |
-| `text` | What to say, with the markup the bot keeps (`<b>`, `<i>` and so on). Required unless there is a picture |
+| `level` | `wake`, `today`, `soon`, `note` or `over`, below. Required |
+| `text` | What to say, with the markup the bot keeps (`<b>`, `<i>` and so on). Required unless there is a picture or the level is `over` |
 | `onto`, `again` | The `id` of the earlier alert this one is about, and a short text for the reply under it |
 | `buzz` | `true`: the phone buzzes whatever the level |
-| `topic` | What it is about, for Helm: a reminder's title, a sensor's name |
+| `topic` | What it is about, for Helm: a reminder's title, a sensor's name. Required with `over`, which names what has stopped |
 | `bot` | The number of the bot the sender means. When the hub speaks through another one it refuses, so nobody hears from one household in two chats |
-| `picture` | `{name, mediaType, data}`, `data` in base64, about 20 MB at most. A JPEG, PNG or WebP up to 10 MB is shown as a photo; anything else goes as a file |
+| `picture` | `{name, mediaType, data}`, `data` in base64, about 20 MB at most. A JPEG, PNG or WebP up to 10 MB is shown as a photo; anything else, or a shape Telegram will not show, goes as a file. A text too long for its caption follows as its own message |
 
 | Level | How it arrives |
 |---|---|
@@ -535,6 +535,7 @@ Content-Type: application/json
 | `today` | A new message that buzzes |
 | `soon` | Helm puts it on its own list of open things. With no Helm to take it within a minute, a silent message |
 | `note` | Helm keeps it for its next digest. With no Helm to take it within a minute, a silent message |
+| `over` | Never a message: Helm takes the line for that `topic` off its list. Offered every minute until a PC takes it, for a week |
 
 - **The answer** is `{id, state, people: [{person, state, messageId}]}`, within about 8 seconds. `sent`:
   on the phone. `kept`: the hub has it and sees that it arrives. `failed`: it did not go, for certain.
@@ -543,14 +544,15 @@ Content-Type: application/json
   know, 409 is an alert this hub cannot send (another bot, no linked account), 503 a hub with no bot.
 - **Said once.** The `id` is stored before anything is sent. The same `id` again sends nothing and
   answers with what became of the first.
-- **No answer?** `DELETE /alert/<id>` takes the alert back, or says that it has gone; after it the
-  `id` can no longer be sent. A sender with another way to reach people uses it only when this
+- **No answer?** `DELETE /alert/<id>` says what became of the alert, and takes back one that did not
+  go; after it an `id` the hub never had can no longer be sent. One a PC has been offered stays `kept`. A sender with another way to reach people uses it only when this
   answers `withdrawn` or `failed`, or when the hub cannot be reached at all.
 - **Still true.** With `onto`, the earlier message is edited in silence while it is the newest in the
   chat. Otherwise a short reply (`again`, else the first line) goes under it, never the whole text again.
+  A `wake` alert onto one somebody is already on goes out once, as `today`.
 - **To Helm.** A PC whose `device` frame says `alerts: true` gets `telegram_alert {id, personId, level,
-  text, topic, onto, sentAt, sent, messageId}`: with `sent` false to put a `soon` or `note` alert on
-  its list, answered with `telegram_alert_ack {id}`, and with `sent` true to know what went to the phone.
+  text, topic, picture, onto, sentAt, sent, messageId}`: with `sent` false to put a `soon` or `note`
+  alert on its list (or take an `over` one off), answered with `telegram_alert_ack {id}`, and with `sent` true to know what went to the phone.
 
 Alerts are kept in the hub's database for 30 days.
 

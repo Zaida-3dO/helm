@@ -13,10 +13,14 @@
 //! | `soon` | Helm puts it on its own list of open things; with no Helm to take it, a silent message |
 //! | `note` | Helm keeps it for its next digest; with no Helm to take it, a silent message |
 //!
+//! A fifth word, `over`, says that what an alert with the same topic was about has stopped: Helm
+//! takes its line off the list. It is never a message, and is offered until a PC takes it.
+//!
 //! **Said once.** The sender names each alert, and the name is stored before anything is sent:
-//! the same name again only answers what became of the first. `DELETE /alert/<id>` takes an alert
-//! back, or says that it has gone. A sender that got no answer asks that first and sends the text
-//! another way only when the hub says it did not go. One case stays open, as with any message: the
+//! the same name again only answers what became of the first. `DELETE /alert/<id>` says what became
+//! of an alert, and one that did not go is taken back with it. One a PC has been offered stays with
+//! the hub, which sends it itself if no PC takes it. A sender that got no answer asks that first and
+//! sends the text another way only when the hub says it did not go. One case stays open: the
 //! Bot API took it and its answer was lost. That is told as `unknown`, and the sender decides.
 //!
 //! **Still true.** An alert about something already told names the earlier one in `onto`. While
@@ -56,6 +60,8 @@ pub const WAKE_REPEATS: i64 = 3;
 /// A silent message that could not go is tried this often, this many times.
 const RETRY_EVERY_MS: i64 = 60_000;
 const RETRIES: i64 = 30;
+/// An `over` is offered to a PC this often for a week.
+const OVER_TRIES: i64 = 7 * 24 * 60;
 /// What a person was told goes with their next message for this long, and this many at most.
 const TOLD_FOR_MS: i64 = 48 * 3_600_000;
 const TOLD_MAX: i64 = 10;
@@ -80,6 +86,7 @@ pub enum Level {
     Today,
     Soon,
     Note,
+    Over,
 }
 
 impl Level {
@@ -89,6 +96,7 @@ impl Level {
             "today" => Level::Today,
             "soon" => Level::Soon,
             "note" => Level::Note,
+            "over" => Level::Over,
             _ => return None,
         })
     }
@@ -99,6 +107,7 @@ impl Level {
             Level::Today => "today",
             Level::Soon => "soon",
             Level::Note => "note",
+            Level::Over => "over",
         }
     }
 
@@ -200,6 +209,10 @@ pub struct Row {
     pub at: i64,
     /// Repeats of a `wake` alert, or tries of a silent message.
     pub tries: i64,
+    /// The name of the picture that went with it.
+    pub picture: Option<String>,
+    /// Somebody tapped that they are on it.
+    pub over: bool,
 }
 
 const SCHEMA: &str = "
@@ -211,6 +224,7 @@ CREATE TABLE IF NOT EXISTS alerts (
     level    TEXT NOT NULL,
     text     TEXT NOT NULL,
     topic    TEXT,
+    picture  TEXT,
     standing TEXT NOT NULL,
     chat     INTEGER,
     message  INTEGER,
@@ -223,10 +237,11 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS alerts_due ON alerts (due) WHERE due IS NOT NULL;
 CREATE INDEX IF NOT EXISTS alerts_told ON alerts (person, told, at);
+CREATE TABLE IF NOT EXISTS alert_repeats (alert INTEGER NOT NULL, message INTEGER NOT NULL);
 ";
 
 const COLUMNS: &str =
-    "key, client, id, person, level, text, topic, standing, chat, message, at, tries";
+    "key, client, id, person, level, text, topic, standing, chat, message, at, tries, picture, over";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -242,6 +257,8 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         message: r.get(9)?,
         at: r.get(10)?,
         tries: r.get(11)?,
+        picture: r.get(12)?,
+        over: r.get(13)?,
     })
 }
 
@@ -313,8 +330,8 @@ impl AlertStore {
             return Ok(Err(held));
         }
         tx.execute(
-            "INSERT INTO alerts (client, id, person, level, text, topic, standing, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'sending', ?7)",
+            "INSERT INTO alerts (client, id, person, level, text, topic, standing, at, picture)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'sending', ?7, ?8)",
             params![
                 client,
                 ask.id,
@@ -322,7 +339,8 @@ impl AlertStore {
                 ask.level.label(),
                 ask.text,
                 ask.topic,
-                at
+                at,
+                ask.picture.as_ref().map(|p| &p.name)
             ],
         )?;
         let new = tx.query_row(
@@ -363,12 +381,13 @@ impl AlertStore {
         Ok(())
     }
 
-    /// Take back an alert that has not gone, and keep its name from being used later.
+    /// Take back an alert that did not go, and keep its name from being used later. One a PC was
+    /// offered may be on its list already, so it stays.
     fn withdraw(&self, client: i64, id: &str, at: i64) -> Stored<()> {
         let db = self.db();
         db.execute(
             "UPDATE alerts SET standing = 'withdrawn', due = NULL
-             WHERE client = ?1 AND id = ?2 AND standing IN ('offered', 'failed')",
+             WHERE client = ?1 AND id = ?2 AND standing = 'failed'",
             params![client, id],
         )?;
         db.execute(
@@ -388,6 +407,9 @@ impl AlertStore {
             let next = match (r.level, r.standing) {
                 (Level::Wake, Standing::Sent) if r.tries + 1 < WAKE_REPEATS => {
                     Some(now + WAKE_EVERY_MS)
+                }
+                (Level::Over, Standing::Offered) if r.tries + 1 < OVER_TRIES => {
+                    Some(now + RETRY_EVERY_MS)
                 }
                 _ => None,
             };
@@ -422,23 +444,55 @@ impl AlertStore {
         Ok(all)
     }
 
-    /// What `person` was told since they last wrote, oldest first.
-    pub fn untold(&self, person: i64, now: i64) -> Stored<Vec<Row>> {
-        let mut rows = self.select(
-            "WHERE person = ?1 AND told = 0 AND standing IN ('sent', 'unknown') AND at >= ?2
-             ORDER BY at DESC, key DESC LIMIT ?3",
-            params![person, now - TOLD_FOR_MS, TOLD_MAX],
+    /// A repeat went as `message`: its button has to be taken off with the first one's.
+    fn repeated(&self, key: i64, message: i64) -> Stored<()> {
+        self.db().execute(
+            "INSERT INTO alert_repeats (alert, message) VALUES (?1, ?2)",
+            [key, message],
         )?;
-        rows.reverse();
+        Ok(())
+    }
+
+    fn repeats(&self, key: i64) -> Stored<Vec<i64>> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT message FROM alert_repeats WHERE alert = ?1")?;
+        let messages = q.query_map([key], |r| r.get(0))?.collect();
+        messages
+    }
+
+    /// A `wake` alert that goes out as one for `today`.
+    fn lower(&self, key: i64) -> Stored<()> {
+        self.db()
+            .execute("UPDATE alerts SET level = 'today' WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
+    /// What `person` was told since they last wrote, oldest first. Pictures have their own count,
+    /// so a run of them never pushes a reminder out.
+    pub fn untold(&self, person: i64, now: i64) -> Stored<Vec<Row>> {
+        let mut rows = Vec::new();
+        for pictures in [false, true] {
+            rows.extend(self.select(
+                "WHERE person = ?1 AND told = 0 AND standing IN ('sent', 'unknown') AND at >= ?2
+                   AND (picture IS NOT NULL) = ?4
+                 ORDER BY at DESC, key DESC LIMIT ?3",
+                params![person, now - TOLD_FOR_MS, TOLD_MAX, pictures],
+            )?);
+        }
+        rows.sort_by_key(|r| (r.at, r.key));
         Ok(rows)
     }
 
-    /// Helm has these with a message of the person's: they do not go again.
+    /// Helm has these with a message of the person's: they do not go again, and neither does an
+    /// older one of the same kind that the count left out.
     pub fn told(&self, keys: &[i64]) -> Stored<()> {
         let db = self.db();
         for k in keys {
             db.execute(
-                "UPDATE alerts SET told = 1 WHERE key = ?1 AND told = 0",
+                "UPDATE alerts SET told = 1
+                 WHERE told = 0 AND standing IN ('sent', 'unknown') AND key <= ?1
+                   AND (person, picture IS NULL) =
+                       (SELECT person, picture IS NULL FROM alerts WHERE key = ?1)",
                 [k],
             )?;
         }
@@ -446,8 +500,12 @@ impl AlertStore {
     }
 
     fn sweep(&self, now: i64) -> Stored<()> {
-        self.db()
-            .execute("DELETE FROM alerts WHERE at < ?1", [now - KEEP_MS])?;
+        let db = self.db();
+        db.execute("DELETE FROM alerts WHERE at < ?1", [now - KEEP_MS])?;
+        db.execute(
+            "DELETE FROM alert_repeats WHERE alert NOT IN (SELECT key FROM alerts)",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -456,7 +514,7 @@ impl Row {
     /// What Helm is told of an alert the person has seen.
     pub fn said(&self) -> Value {
         json!({ "text": self.text, "level": self.level.label(), "topic": self.topic,
-                "sentAt": self.at })
+                "picture": self.picture, "sentAt": self.at })
     }
 
     /// The first line, bare, for a repeat.
@@ -526,7 +584,7 @@ impl Ask {
             return Err(format!("id is longer than {MAX_ID} characters"));
         }
         let level = text("level").unwrap_or_default();
-        let level = Level::parse(&level).ok_or("level must be wake, today, soon or note")?;
+        let level = Level::parse(&level).ok_or("level must be wake, today, soon, note or over")?;
         let picture = match v.get("picture") {
             None | Some(Value::Null) => None,
             Some(p) => {
@@ -545,7 +603,11 @@ impl Ask {
             }
         };
         let said = text("text").unwrap_or_default();
-        if said.is_empty() && picture.is_none() {
+        if level == Level::Over {
+            if text("topic").is_none() {
+                return Err("topic is missing: say what is over".into());
+            }
+        } else if said.is_empty() && picture.is_none() {
             return Err("text is missing".into());
         }
         if said.chars().count() > MAX_TEXT - 100 {
@@ -706,6 +768,22 @@ impl Telegram {
             let rows = store.named(row.client, onto).ok()?;
             rows.into_iter().find(|r| r.person == row.person)
         });
+        let mut row = row;
+        // Somebody has been on this one already: said once more, it wakes nobody again.
+        if row.level == Level::Wake && earlier.as_ref().is_some_and(|e| e.over) {
+            row.level = Level::Today;
+            let _ = store.lower(row.key);
+        }
+        if row.level == Level::Over {
+            let due = Some(now_ms() + RETRY_EVERY_MS);
+            if store
+                .step(row.key, Standing::Sending, Standing::Offered, due)
+                .unwrap_or(false)
+            {
+                self.to_helm(&row, None, false);
+            }
+            return;
+        }
         if !row.level.buzzes() && !ask.buzz && ask.picture.is_none() {
             // Stored before it is offered, so an answer that comes at once finds it.
             let due = Some(now_ms() + TAKE_WITHIN_MS);
@@ -798,7 +876,8 @@ impl Telegram {
             l.send(&json!({
                 "type": "telegram_alert", "id": row.key.to_string(),
                 "personId": row.person.to_string(), "level": row.level.label(),
-                "text": row.text, "topic": row.topic, "onto": onto.map(|o| o.key.to_string()),
+                "text": row.text, "topic": row.topic, "picture": row.picture,
+                "onto": onto.map(|o| o.key.to_string()),
                 "sentAt": row.at, "sent": sent, "messageId": row.message,
             }))
         })
@@ -846,10 +925,19 @@ impl Telegram {
         }
         let name = self.person_name(person).unwrap_or("Someone".into());
         for m in messages {
-            // An edit without a keyboard takes the button away.
-            let text = format!("{}\n\n→ {name} is on it", m.level.dress(&m.text));
-            let target = self.bridge_for_person(m.person).zip(m.chat).zip(m.message);
-            if let Some(((bridge, chat), message)) = target {
+            let Some((bridge, chat)) = self.bridge_for_person(m.person).zip(m.chat) else {
+                continue;
+            };
+            let closed = |said: &str| format!("{}\n\n→ {name} is on it", m.level.dress(said));
+            let mut shown: Vec<(i64, String)> = m
+                .message
+                .map(|n| (n, closed(&m.text)))
+                .into_iter()
+                .collect();
+            let repeats = store.repeats(m.key).unwrap_or_default();
+            shown.extend(repeats.into_iter().map(|n| (n, closed(&m.headline()))));
+            for (message, text) in shown {
+                // An edit without a keyboard takes the button away.
                 if let Err(e) = bridge.edit_alert(chat, message, &text).await {
                     eprintln!("alerts: closing one failed: {}", e.description);
                 }
@@ -875,9 +963,17 @@ impl Telegram {
                         button: Some(on_it_button(row.key)),
                         picture: None,
                     };
-                    if let Err(e) = bridge.send_alert(out).await {
-                        eprintln!("alerts: a repeat did not go: {}", e.description);
+                    match bridge.send_alert(out).await {
+                        Ok((_, message)) => {
+                            if let Err(e) = store.repeated(row.key, message) {
+                                eprintln!("alerts: {e}");
+                            }
+                        }
+                        Err(e) => eprintln!("alerts: a repeat did not go: {}", e.description),
                     }
+                }
+                Standing::Offered if row.level == Level::Over => {
+                    self.to_helm(&row, None, false);
                 }
                 Standing::Offered => {
                     let moved = store.step(row.key, Standing::Offered, Standing::Sending, None);

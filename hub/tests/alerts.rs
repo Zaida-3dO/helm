@@ -36,6 +36,8 @@ enum Mood {
     Loses,
     /// It takes longer than a sender waits, then answers.
     Slow,
+    /// It will not show a picture of that shape as a photo.
+    Shape,
 }
 
 struct Api {
@@ -64,6 +66,7 @@ impl Api {
             (_, Mood::Refuses) if sends => fail(Some(403), "Forbidden"),
             (_, Mood::Away) if sends => fail(None, "the Bot API could not be reached"),
             (_, Mood::Loses) if sends => fail(None, "stalled while waiting for the answer"),
+            ("sendPhoto", Mood::Shape) => fail(Some(400), "Bad Request: PHOTO_INVALID_DIMENSIONS"),
             _ => Ok(json!({ "message_id": id })),
         };
         Box::pin(async move {
@@ -388,6 +391,28 @@ async fn each_level_disturbs_as_much_as_it_should_and_says_a_thing_once() {
             ("sendDocument", "b.jpg image/heic 3", true)
         ]
     );
+    // The caption keeps its markup; one too long for a caption follows as its own message.
+    let long = "x".repeat(1100);
+    let mut bold = picture("image/jpeg");
+    bold["text"] = json!("<b>Beach</b>");
+    h.post(post("p3", "note", bold)).await;
+    assert_eq!(h.api.calls.lock().unwrap()[0].1["caption"], "<b>Beach</b>");
+    h.api.said();
+    let mut wordy = picture("image/jpeg");
+    wordy["text"] = json!(long);
+    h.post(post("p4", "note", wordy)).await;
+    assert!(h.api.calls.lock().unwrap()[0].1["caption"].is_null());
+    let sent: Vec<(String, String)> = h.api.said().into_iter().map(|s| (s.0, s.2)).collect();
+    assert_eq!(sent[1], ("sendMessage".to_owned(), long));
+    assert_eq!((sent.len(), sent[0].0.as_str()), (2, "sendPhoto"));
+    // A shape Telegram will not show goes as a file.
+    h.api.mood(Mood::Shape);
+    assert_eq!(
+        h.state_of(post("p5", "note", picture("image/jpeg"))).await,
+        "sent"
+    );
+    let sent: Vec<String> = h.api.said().into_iter().map(|s| s.0).collect();
+    assert_eq!(sent, ["sendPhoto", "sendDocument"]);
 }
 
 #[tokio::test]
@@ -452,9 +477,34 @@ async fn a_leak_wakes_everyone_until_someone_is_on_it() {
         said.iter().all(|s| s.2.ends_with("→ Bea is on it")),
         "{said:?}"
     );
-    assert_eq!(chats(said), both("editMessageText"));
+    // Bea's repeat loses its button with the two first messages.
+    let mut closed = both("editMessageText");
+    closed.push(("editMessageText".to_owned(), BEA, false));
+    assert_eq!(chats(said), closed);
     h.bot.on_update(&tap(92), now_ms()).await;
     h.bot.tick_alerts(soon + 2 * WAKE_EVERY_MS).await;
+    assert_eq!(h.api.said(), vec![]);
+
+    // Said again after somebody was on it: once, with no button and no repeats.
+    let mut again = leak("l2b");
+    again["onto"] = json!("l2");
+    again["again"] = json!("Still wet");
+    again["buzz"] = json!(true);
+    h.post(again).await;
+    assert!(h
+        .api
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| c.1["reply_markup"].is_null()));
+    let said = h.api.said();
+    assert!(
+        said.iter().all(|s| s.2 == "⚠️ <b>Still wet</b>"),
+        "{said:?}"
+    );
+    assert_eq!(chats(said), both("sendMessage"));
+    h.bot.tick_alerts(now_ms() + 2 * WAKE_EVERY_MS).await;
     assert_eq!(h.api.said(), vec![]);
 
     // Somebody who unlinked their phone is left out, not counted as one it failed for.
@@ -499,22 +549,39 @@ async fn helm_keeps_what_can_wait_and_learns_what_was_said() {
     assert_eq!(offered.len(), 3);
     assert_eq!(offered[0]["sent"], json!(false));
     assert_eq!(offered[0]["topic"], json!("dishwasher"));
-    // The first is taken, the second taken back, the third left: only the third is sent, late.
+    // The first is taken; the others are left, and go late. Taking back one a PC was offered
+    // does not stop it: it may be on that PC's list already.
     let ack =
         helm_hub::relay::Upstream::TelegramAlertAck(offered[0]["id"].as_str().unwrap().into());
     h.bot.on_upstream(h.ann, 0, ack).await;
     assert_eq!(h.withdraw("s1").await, "kept");
-    assert_eq!(h.withdraw("s2").await, "withdrawn");
+    assert_eq!(h.withdraw("s2").await, "kept");
     assert_eq!(h.api.said(), vec![]);
     h.api.mood(Mood::Away);
     let mut now = now_ms() + TAKE_WITHIN_MS + 1000;
     h.bot.tick_alerts(now).await;
-    assert_eq!(h.api.said().len(), 1, "the network is down");
+    assert_eq!(h.api.said().len(), 2, "the network is down");
     h.api.mood(Mood::Fine);
     now += TAKE_WITHIN_MS + 1000;
     h.bot.tick_alerts(now).await;
     h.bot.tick_alerts(now + TAKE_WITHIN_MS).await;
-    assert_eq!(h.api.said().len(), 1, "it went once the network was back");
+    assert_eq!(h.api.said().len(), 2, "they went once the network was back");
+
+    // Word that something is over is never a message: it is offered until a PC takes it.
+    let over = json!({ "id": "o", "to": "Ann", "level": "over", "topic": "dishwasher" });
+    frames(&mut pc, "telegram_alert");
+    assert_eq!(h.state_of(over).await, "kept");
+    let first = frames(&mut pc, "telegram_alert");
+    assert_eq!(first[0]["level"], json!("over"));
+    now = now_ms() + TAKE_WITHIN_MS + 1000;
+    h.bot.tick_alerts(now).await;
+    let second = frames(&mut pc, "telegram_alert");
+    assert_eq!(second.len(), 1, "offered again");
+    let ack = helm_hub::relay::Upstream::TelegramAlertAck(second[0]["id"].as_str().unwrap().into());
+    h.bot.on_upstream(h.ann, 0, ack).await;
+    h.bot.tick_alerts(now + 2 * TAKE_WITHIN_MS).await;
+    assert_eq!(frames(&mut pc, "telegram_alert"), Vec::<Value>::new());
+    assert_eq!(h.api.said(), vec![]);
 
     // Ann's next message carries what she was told; once Helm has it, the one after does not.
     h.post(
@@ -526,6 +593,14 @@ async fn helm_keeps_what_can_wait_and_learns_what_was_said() {
         (&word["sent"], &word["topic"]),
         (&json!(true), &json!("cat"))
     );
+    // A run of pictures does not push what was said out of what Helm is told.
+    for n in 0..12 {
+        h.post(
+            json!({ "id": format!("ph{n}"), "to": "Ann", "level": "note",
+            "picture": { "name": "a.jpg", "mediaType": "image/jpeg", "data": "AAAA" } }),
+        )
+        .await;
+    }
     let mut sent = vec![];
     for (n, text) in [(60, "done"), (61, "thanks")] {
         h.hears(ANN, n, text).await;
@@ -535,12 +610,16 @@ async fn helm_keeps_what_can_wait_and_learns_what_was_said() {
         h.bot.on_upstream(h.ann, 0, ack).await;
         sent.push(f["alerts"].clone());
     }
-    let topics: Vec<&Value> = sent[0]
+    let (pictures, said): (Vec<&Value>, Vec<&Value>) = sent[0]
         .as_array()
         .unwrap()
         .iter()
-        .map(|a| &a["topic"])
-        .collect();
-    assert_eq!(topics, vec!["dishwasher", "dishwasher", "cat"]);
+        .partition(|a| a["picture"] == "a.jpg");
+    let topics: Vec<&Value> = said.iter().map(|a| &a["topic"]).collect();
+    assert_eq!(pictures.len(), 10);
+    assert_eq!(
+        topics,
+        vec!["dishwasher", "dishwasher", "dishwasher", "cat"]
+    );
     assert_eq!(sent[1], Value::Null);
 }
