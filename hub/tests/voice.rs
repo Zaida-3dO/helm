@@ -31,6 +31,8 @@ const TABLET: &str = "tablet-token-0123456789abcdefghi";
 const FORWARDER: &str = "forwarder-token-0123456789abcdef";
 const NOTES: &str = "notes-token-0123456789abcdefghij";
 const NOBODY: &str = "not-a-token-0123456789abcdefgh";
+/// The phone app's own token: the `phone` scope, which reaches the voice routes and nothing else.
+const PHONE_APP: &str = "phone-app-token-0123456789abcdef";
 
 struct Opts {
     voice: bool,
@@ -132,13 +134,13 @@ impl Hub {
     }
 }
 
-/// One hub with a relay token, two phones (voice tokens of the same person), a telegram
-/// forwarder and a memory client.
+/// One hub with a relay token, two phones (voice tokens of the same person), the phone app's
+/// token, a telegram forwarder and a memory client.
 async fn start(o: Opts) -> Hub {
     let registry = Registry::from_legacy_spec(
         &format!(
             "helm-line:{LINE}:relay, phone:{PHONE}:voice, tablet:{TABLET}:voice, \
-             forwarder:{FORWARDER}:telegram, notes:{NOTES}:rw"
+             phone-app:{PHONE_APP}:phone, forwarder:{FORWARDER}:telegram, notes:{NOTES}:rw"
         ),
         "owner",
     )
@@ -455,15 +457,22 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
         ),
     ];
     for (method, target, ctype, body, allowed) in &routes {
-        for (token, want) in [
+        for (n, (token, want)) in [
             (None, 401),
             (Some(NOBODY), 401),
             (Some(LINE), 403),
             (Some(NOTES), 403),
             (Some(FORWARDER), 403),
             (Some(PHONE), *allowed),
-        ] {
-            let r = http(&hub, method, target, token, ctype, body).await;
+            // The phone app's token reaches the voice routes through the phone scope.
+            (Some(PHONE_APP), *allowed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Each caller brings its own turn id, so two callers never meet as an `already`.
+            let target = target.replace("turn-0001", &format!("turn-01{n}"));
+            let r = http(&hub, method, &target, token, ctype, body).await;
             assert_eq!(r.status, want, "{method} {target} with {token:?}");
             if want == 401 {
                 let head = r.head.to_ascii_lowercase();
@@ -484,10 +493,15 @@ async fn every_voice_route_needs_a_voice_token_and_other_routes_refuse_it() {
         assert_eq!(connect(&hub, "/voice/live", token).await.err(), Some(want));
     }
     assert!(connect(&hub, "/voice/live", Some(PHONE)).await.is_ok());
+    assert!(connect(&hub, "/voice/live", Some(PHONE_APP)).await.is_ok());
 
     // And a voice token opens nothing else: not the line, not the memory surface, not the
-    // Telegram forwarder's endpoint.
+    // Telegram forwarder's endpoint. The phone app's token opens nothing else either.
     assert_eq!(connect(&hub, "/relay", Some(PHONE)).await.err(), Some(403));
+    assert_eq!(
+        connect(&hub, "/relay", Some(PHONE_APP)).await.err(),
+        Some(403)
+    );
     for (target, body, want) in [
         (
             "/mcp",

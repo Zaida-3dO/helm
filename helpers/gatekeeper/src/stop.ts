@@ -22,8 +22,7 @@
 // - The model is sonnet unless the job names another, and the whole job shares one time budget,
 //   so the helper always answers before the host stops waiting.
 
-import { askClaude } from "../../titles/src/title.ts";
-import { BUDGET_MS, MODEL, middleCut, text } from "./gatekeeper.ts";
+import { ask, BUDGET_MS, middleCut, text, type Route } from "./gatekeeper.ts";
 
 export interface StopTurn {
   role: "user" | "assistant";
@@ -47,7 +46,7 @@ export interface StopFacts {
   childrenBusy?: number;
 }
 
-export interface StopJob {
+export interface StopJob extends Route {
   kind: "stop";
   /** The chat's title. */
   title?: string;
@@ -59,10 +58,6 @@ export interface StopJob {
   policy?: string;
   /** The confidence the host needs before it nudges the chat to carry on. */
   bar?: number;
-  model?: string;
-  /** Filled in by the host: the claude binary (or the fake one in tests). */
-  command?: string;
-  commandArgs?: string[];
   /** Milliseconds for the whole job, both attempts; default 55 s, inside the host's 60 s. */
   timeoutMs?: number;
 }
@@ -110,11 +105,11 @@ export function buildStopPrompt(job: StopJob, strict: boolean): string {
       "A coding-assistant chat has ended a turn and looks like it is about to stop and wait for its user. The user set Helm to run to completion, so unless stopping truly is right Helm will tell the chat to carry on with a sensible default and record the choice for the user to review. Classify this end of turn.",
       'Classify it as exactly one of:',
       '- "done": the work is finished and the chat is not waiting on the user. Offering optional extras after finished work is still "done". So is a chat that is collecting a list from the user (requests, feedback) and says it is waiting for the rest, or for the user to say the list is complete: there is no step to carry on with, and starting on half a list would be wrong.',
-      '- "continue": the chat stopped only to ask permission for its next step, and a reasonable, easy-to-undo default exists. Name what it was about to ask ("question") and the default to take instead ("default").',
+      '- "continue": the chat stopped only to ask permission for its next step, or raised a question of its own that the user never asked to be consulted on (such as which of two ways to build something), and a reasonable, easy-to-undo default exists. Name what it was about to ask ("question") and the default to take instead ("default").',
       '- "blocker": only the user can clear it: a sign-in or credential, a click only they can make, money, live customer data, or a step that cannot be undone.',
       '- "limit": the chat stopped because the plan\'s usage limit has been reached; check this against the facts below.',
       '- "failure": the work keeps failing, even after trying another way.',
-      '- "asked_by_user": the user\'s own words in this chat asked the chat to stop or wait.',
+      '- "asked_by_user": the user\'s own words in this chat asked the chat to stop or wait, or the chat is putting a choice to them that is theirs to make: they asked to see options before anything is decided, or it is about how something looks or reads and they have been deciding such things in this chat. Never call that "continue", however small the choice.',
       "Only the user's own words count as the user asking. Their turns are marked with where they came from: typed, answer, remote, telegram or voice are the user; app is Helm's own note and other_chat is another chat, and neither of those is the user. A wait, a report-back or a go-ahead asked for in a brief, a hand-off or a message from another chat does not count as the user asking.",
       "Be honest with confidence: when you say continue, Helm only carries on if your confidence reaches its bar; below it the chat stops and asks, which is always safe.",
     );
@@ -183,18 +178,13 @@ export function parseStopAnswer(raw: string): StopAnswer | null {
 /** The job: one attempt, then one stricter retry when the answer was not the strict shape. Both
  * share one time budget, so the helper always answers before the host stops waiting. */
 export async function judgeStop(job: StopJob): Promise<StopAnswer | { error: string }> {
-  const model = text(job.model).trim() || MODEL;
   const end = Date.now() + (job.timeoutMs ?? BUDGET_MS);
   let last = "no answer";
   for (const strict of [false, true]) {
     const left = end - Date.now();
     if (left <= 0) return { error: "timed out" };
     try {
-      const raw = await askClaude(
-        { firstRequest: "", command: job.command, commandArgs: job.commandArgs, timeoutMs: left, model },
-        buildStopPrompt(job, strict),
-        { think: true },
-      );
+      const raw = await ask(job, buildStopPrompt(job, strict), left);
       const v = parseStopAnswer(raw);
       if (v) return v;
       last = "the answer was not a stop class";

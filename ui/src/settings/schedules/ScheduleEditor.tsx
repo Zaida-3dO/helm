@@ -66,6 +66,12 @@ export interface SavePatch {
   end: EndFields;
 }
 
+/** The project a new-chat schedule picks by default: one named "Schedules" when there is one,
+ * else the first of the list. Saving still refuses a new-chat schedule with no project, so this
+ * only saves the pick; nothing here creates a project. */
+const defaultProject = (projects: ProjectChoice[]): ProjectChoice | undefined =>
+  projects.find((p) => p.name.trim().toLowerCase() === 'schedules') ?? projects[0];
+
 export function ScheduleEditor({
   start,
   chats,
@@ -86,7 +92,7 @@ export function ScheduleEditor({
   const [chatId, setChatId] = useState<string | null>(start.chatId);
   const [kind, setKind] = useState<ScheduleKind>(start.kind ?? 'prompt');
   const [destination, setDestination] = useState<Destination>(start.destination ?? 'chat');
-  const [projectId, setProjectId] = useState<string | null>(start.projectId ?? projects[0]?.id ?? null);
+  const [projectId, setProjectId] = useState<string | null>(start.projectId ?? defaultProject(projects)?.id ?? null);
   const [draft, setDraft] = useState<Draft>(() => (start.timing ? timingToDraft(start.timing, now) : defaultDraft(now)));
   const [end, setEnd] = useState<EndDraft>(() => endToDraft(start.schedule?.definition ?? null));
   const [models, setModels] = useState<ModelChoice[]>(start.schedule?.definition.models ?? []);

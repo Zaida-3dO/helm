@@ -6,6 +6,7 @@
 //! | [`settings`] | the `local_model_settings` record, the loopback address rule, strict saves |
 //! | [`net`] | requests to a server: loopback only, no proxy, short timeouts |
 //! | [`servers`] | what Helm asks of Ollama, of Strata and of a llama.cpp server |
+//! | [`card`] | the optional service that shares out the graphics card between models, pictures and other programs |
 //! | [`gpu`] | free graphics memory from `nvidia-smi` |
 //! | [`service`] | the service: keys, catalogue, test, the check and loading before a turn |
 //! | [`starter`] | starting a Strata install or a llama.cpp server that is not running, when its settings allow it, and stopping it on an unload |
@@ -30,7 +31,8 @@
 //! minutes and most of the graphics card), and stopped only through the process Helm recorded
 //! starting. The one exception is deliberate: when Helm
 //! starts with local models unloaded, it unloads them once more, because a restart task may have
-//! relaunched a server at boot. The game watch reads only the list of process names. In debug
+//! relaunched a server at boot. The graphics-card service is not a model server: a local chat's turn,
+//! a picture or an unload asks it, and none of that starts it. The game watch reads only the list of process names. In debug
 //! builds `HELM_TEST_LOCAL_SERVERS` is `off` (no server is ever contacted) or a loopback address
 //! that every server uses instead (a fake); release builds ignore it, and with it in effect no
 //! real Strata is ever launched or stopped, no scheduled task is touched, and the start-up unload
@@ -40,6 +42,7 @@
 //! to nothing but that server and the chat worker it launches.
 
 pub mod bindings;
+pub mod card;
 pub mod ext;
 pub mod games;
 pub mod gpu;
@@ -112,18 +115,20 @@ pub fn register_services(services: &mut Services, events: &Arc<dyn EventSink>) {
         &profile.hash,
         platform.keychain.clone(),
     );
-    let svc = Arc::new(
-        LocalService::new(
-            db,
-            creds,
-            events.clone(),
-            Arc::new(gpu::NvidiaSmi),
-            profile.path("catalogue").join("local.json"),
-        )
-        .with_starter(std::sync::Arc::new(starter::ProcessStarter))
-        .with_task(Arc::new(task::Schtasks))
-        .with_scripts(Arc::new(scripts::Shell)),
-    );
+    let mut svc = LocalService::new(
+        db,
+        creds,
+        events.clone(),
+        Arc::new(gpu::NvidiaSmi),
+        profile.path("catalogue").join("local.json"),
+    )
+    .with_starter(std::sync::Arc::new(starter::ProcessStarter))
+    .with_task(Arc::new(task::Schtasks))
+    .with_scripts(Arc::new(scripts::Shell));
+    if service::test_override().is_none() {
+        svc = svc.with_card(card::Card::at(card::ADDRESS));
+    }
+    let svc = Arc::new(svc);
     if let Some(rt) = services.get::<ChatRuntime>() {
         rt.set_local_models(svc.clone());
     }
@@ -159,6 +164,10 @@ impl ChatControl for RuntimeChats {
 
     fn stop_limit(&self) -> std::time::Duration {
         self.rt.limits().stop + std::time::Duration::from_secs(5)
+    }
+
+    fn card_wait(&self, chat_id: &str, why: Option<&str>) {
+        self.rt.card_wait(chat_id, why);
     }
 
     /// A GPU hold has ended: hand the messages that waited for the card over to their chats.

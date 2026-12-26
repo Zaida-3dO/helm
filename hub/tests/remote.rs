@@ -141,6 +141,7 @@ async fn only_a_remote_token_uses_the_page_and_it_reaches_nothing_else() {
     let line = h.add("Sam", "desk", "relay");
     let fwd = h.add("Sam", "fwd", "telegram");
     let voice = h.add("Sam", "voicephone", "voice");
+    let app = h.add("Sam", "helm-app", "phone");
     // The page itself holds no secret, so it opens without a token; every response is hardened.
     for path in ["/remote", "/remote/app.js", "/remote/app.css"] {
         let (status, headers, body) =
@@ -180,6 +181,8 @@ async fn only_a_remote_token_uses_the_page_and_it_reaches_nothing_else() {
         (Some(voice.as_str()), StatusCode::FORBIDDEN),
         (Some(phone.as_str()), StatusCode::OK),
         (Some(laptop.as_str()), StatusCode::OK),
+        // The phone app's token reaches the page through the phone scope.
+        (Some(app.as_str()), StatusCode::OK),
     ] {
         let (status, _, text) = send(&h.app, api(token, &body)).await;
         assert_eq!(status, want, "{token:?}");

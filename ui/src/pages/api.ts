@@ -15,6 +15,10 @@ export interface PinnedPage {
   pinnedAt: number;
   /** Its place in a hand-reordered list; null while the list keeps the plain newest-first order. */
   position?: number | null;
+  /** When its file last changed, in Unix ms; null when it cannot be read. */
+  changedAt?: number | null;
+  /** When it was last on screen; 0 when it never was. */
+  seenAt?: number;
 }
 
 /** An open page: the address to load, the channel it speaks on, and what it saved last. */
@@ -84,7 +88,7 @@ export function pageOps(api: Api) {
     /** A page from another PC, brought across and opened here; answers as `open` does. */
     openRemote: (deviceUid: string, pageId: string) => api<PageSession>('devices_page_open', { deviceUid, pageId }),
     list: (profileId?: string | null) => api<{ pages: PinnedPage[] }>('page_list', profileId ? { profileId } : {}),
-    /** The bundle's own favicon as a data URL, or null; for the Pages list row icon. */
+    /** The bundle's own favicon as a data URL, or null; for its card's cover. */
     icon: (path: string) => api<{ icon: string | null }>('page_icon', { path }),
   };
 }

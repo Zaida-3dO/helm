@@ -1,21 +1,22 @@
-// The Library's one store per app: the hub's status for the tile's count, the albums, the list the
-// grid shows for the chosen filter, the selection and the drawer. It outlives the tab, so closing
-// and reopening the Library keeps the filter and what was read. Changes go through the host,
-// which answers with an undo token; the Undo notice is shown once per token, whether the answer or
-// the host's own notice event arrives first.
+// The Library's one store per app: the hub's status for the sidebar's count, the albums with their
+// covers, the newest from the phone, the open list with what is chosen in it, and the item whose
+// details show. It outlives the place, so closing and reopening the Library keeps where it was.
+// Changes go through the host, which answers with an undo token; the Undo notice is shown once per
+// token, whether the answer or the host's own notice event arrives first.
 
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import { profilesOps, type HubPerson } from '../api/profiles.ts';
 import { panelStore } from '../panel/registry.ts';
 import { toast } from '../ui/toasts.ts';
-import { LIBRARY_EVENTS, libraryOps, libraryUnavailable, type LibraryAlbum, type LibraryArrivedEvent, type LibraryItem, type LibraryNoticeEvent, type LibraryOps, type LibraryScope, type LibraryStatus, type LibraryUpdateArgs } from './api.ts';
-import { DEFAULT_FILTER, NO_SELECTION, PAGE_SIZE, clickSelect, listArgs, pruneSelection, selectAll, stepSelect, type LibraryFilter, type Selection } from './model.ts';
-
-export const LIBRARY_KIND = 'library';
+import { LIBRARY_EVENTS, libraryOps, libraryUnavailable, type LibraryAlbum, type LibraryAlbums, type LibraryArrivedEvent, type LibraryItem, type LibraryNoticeEvent, type LibraryOps, type LibraryScope, type LibraryStatus, type LibraryUpdateArgs } from './api.ts';
+import { ALL_ALBUMS, DEFAULT_FILTER, INBOX, NO_SELECTION, PAGE_SIZE, choose, countWords, listArgs, pruneSelection, selectAll, showsGrid, stepSelect, type LibraryFilter, type Selection } from './model.ts';
 
 /** How long an Undo notice stays: long enough to read what changed and change one's mind. */
 export const UNDO_MS = 8_000;
+
+/** How many of the newest from the phone the overview reads: a full-screen row of them. */
+const RECENT = 6;
 
 /** At most this many pages are read again after a change, so the grid keeps what was scrolled to. */
 const MAX_REREAD_PAGES = 10;
@@ -27,6 +28,12 @@ export interface LibraryState {
   /** False when the host has no Library at all. */
   available: boolean;
   albums: LibraryAlbum[];
+  all: LibraryAlbums['all'] | null;
+  chats: LibraryAlbums['chats'] | null;
+  /** The newest from the phone, for the overview. */
+  recent: LibraryItem[];
+  /** The albums and the newest have been read once. */
+  started: boolean;
   filter: LibraryFilter;
   items: LibraryItem[];
   cursor: string | null;
@@ -37,8 +44,10 @@ export interface LibraryState {
   /** Items that arrived in the last read after a change: they ease in at the top. */
   fresh: ReadonlySet<string>;
   selection: Selection;
-  /** The details drawer is wanted (it shows while exactly one item is selected). */
-  drawer: boolean;
+  /** The item whose details show. */
+  details: string | null;
+  /** Files being added: how many are done, of how many. */
+  adding: { done: number; of: number } | null;
   size: TileSize;
   people: HubPerson[];
 }
@@ -87,6 +96,10 @@ export class LibraryStore {
     status: null,
     available: true,
     albums: [],
+    all: null,
+    chats: null,
+    recent: [],
+    started: false,
     filter: DEFAULT_FILTER,
     items: [],
     cursor: null,
@@ -95,7 +108,8 @@ export class LibraryStore {
     error: null,
     fresh: new Set(),
     selection: NO_SELECTION,
-    drawer: true,
+    details: null,
+    adding: null,
     size: readSize(),
     people: [],
   };
@@ -166,12 +180,19 @@ export class LibraryStore {
     }
   }
 
+  /** What the overview and the side list show: the albums with their covers, and the newest from the phone. */
   async refreshAlbums(): Promise<void> {
+    const { person } = this.s.filter;
+    const args = listArgs({ album: INBOX, query: '', person }, null, RECENT);
     try {
-      const r = await this.ops.albums();
-      this.set({ albums: r.albums ?? [] });
-    } catch {
-      // the rail keeps what it had
+      const [a, r] = await Promise.all([this.ops.albums(args.person), this.ops.list(args)]);
+      if (person !== this.s.filter.person) return;
+      this.set({ albums: a.albums ?? [], all: a.all ?? null, chats: a.chats ?? null, recent: r.items ?? [], started: true, ...(showsGrid(this.s.filter) ? {} : { error: null }) });
+    } catch (e) {
+      if (person !== this.s.filter.person) return;
+      if (libraryUnavailable(e)) this.set({ available: false, started: true });
+      // An open list reports its own failure; what was read before stays.
+      else if (!showsGrid(this.s.filter)) this.set({ error: words(e), started: true });
     }
   }
 
@@ -230,12 +251,12 @@ export class LibraryStore {
     }
   }
 
-  /** The Library tab came into view: read everything and clear the tile's count. */
+  /** The Library came into view: read everything and clear the tile's count. */
   show(): void {
     this.shown = true;
     void this.refreshStatus();
     void this.refreshAlbums();
-    void this.load(this.s.loaded);
+    if (showsGrid(this.s.filter)) void this.load(this.s.loaded);
     void this.loadPeople();
     this.markSeen();
   }
@@ -256,12 +277,24 @@ export class LibraryStore {
       return;
     }
     this.markSeen();
-    await Promise.all([this.refreshStatus(), this.refreshAlbums(), this.load(true)]);
+    await Promise.all([this.refreshStatus(), this.refreshAlbums(), showsGrid(this.s.filter) ? this.load(true) : undefined]);
   }
 
   setFilter(patch: Partial<LibraryFilter>): void {
-    this.set({ filter: { ...this.s.filter, ...patch }, selection: NO_SELECTION, fresh: new Set() });
-    void this.load();
+    const person = this.s.filter.person;
+    this.set({ filter: { ...this.s.filter, ...patch }, items: [], cursor: null, loaded: false, error: null, selection: NO_SELECTION, details: null, fresh: new Set() });
+    if (this.s.filter.person !== person) void this.refreshAlbums();
+    if (showsGrid(this.s.filter)) void this.load();
+    // A read still under way for the last list must not land on the overview.
+    else this.gen++;
+  }
+
+  openList(album: string): void {
+    this.setFilter({ album, query: '' });
+  }
+
+  openOverview(): void {
+    this.setFilter({ album: null, query: '' });
   }
 
   setSize(size: TileSize): void {
@@ -277,17 +310,13 @@ export class LibraryStore {
     return order ?? this.s.items.map((i) => i.id);
   }
 
-  click(id: string, mods: { ctrl?: boolean; shift?: boolean }, order?: readonly string[]): void {
-    this.set({ selection: clickSelect(this.s.selection, this.order(order), id, mods), ...(mods.ctrl || mods.shift ? {} : { drawer: true }) });
+  /** The item's tick, or a Ctrl or Shift click on it. */
+  choose(id: string, run: boolean, order?: readonly string[]): void {
+    this.set({ selection: choose(this.s.selection, this.order(order), id, run) });
   }
 
   step(to: string, shift: boolean, order?: readonly string[]): void {
     this.set({ selection: stepSelect(this.s.selection, this.order(order), to, shift) });
-  }
-
-  /** Select one item and show its details (a right-click on an unselected tile, a search hit). */
-  selectOne(id: string): void {
-    this.set({ selection: { ids: [id], anchor: id, focus: id } });
   }
 
   selectAll(order?: readonly string[]): void {
@@ -298,23 +327,19 @@ export class LibraryStore {
     this.set({ selection: NO_SELECTION });
   }
 
-  closeDrawer(): void {
-    this.set({ drawer: false });
+  showDetails(id: string | null): void {
+    this.set({ details: id });
   }
 
-  openDrawer(): void {
-    this.set({ drawer: true });
-  }
-
-  selectedItems(): LibraryItem[] {
-    const ids = new Set(this.s.selection.ids);
-    return this.s.items.filter((i) => ids.has(i.id));
+  item(id: string | null): LibraryItem | undefined {
+    return id ? (this.s.items.find((i) => i.id === id) ?? this.s.recent.find((i) => i.id === id)) : undefined;
   }
 
   /** Put the answered items in place at once, before the host's change event reads again. */
   private replace(items: LibraryItem[]): void {
     const by = new Map(items.map((i) => [i.id, i]));
-    this.set({ items: this.s.items.map((i) => by.get(i.id) ?? i) });
+    const put = (list: LibraryItem[]) => list.map((i) => by.get(i.id) ?? i);
+    this.set({ items: put(this.s.items), recent: put(this.s.recent) });
   }
 
   private fail(what: string, e: unknown): void {
@@ -349,10 +374,58 @@ export class LibraryStore {
       const r = await this.ops.remove([...ids]);
       const gone = new Set(ids);
       const items = this.s.items.filter((i) => !gone.has(i.id));
-      this.set({ items, selection: pruneSelection(this.s.selection, items.map((i) => i.id)) });
+      this.set({
+        items,
+        recent: this.s.recent.filter((i) => !gone.has(i.id)),
+        details: this.s.details && gone.has(this.s.details) ? null : this.s.details,
+        selection: pruneSelection(this.s.selection, items.map((i) => i.id)),
+      });
       offerUndo(this.ops, ids.length === 1 ? 'Removed from the Library' : `Removed ${ids.length} items from the Library`, r.undoToken);
     } catch (e) {
       this.fail('remove them', e);
+    }
+  }
+
+  /**
+   * Add files of this computer, one at a time so the count moves, to the open album when it can hold
+   * them. One that cannot be added does not stop the rest.
+   */
+  async add(paths: readonly string[]): Promise<void> {
+    if (paths.length === 0 || this.s.adding) return;
+    const album = this.s.albums.find((a) => a.id === this.s.filter.album && a.builtin === null);
+    const ids: string[] = [];
+    let failed: unknown;
+    let lost = 0;
+    for (const [done, path] of paths.entries()) {
+      this.set({ adding: { done, of: paths.length } });
+      try {
+        const r = await this.ops.add([path], album?.id);
+        ids.push(...(r.items ?? []).flatMap((i) => (i.id ? [i.id] : [])));
+      } catch (e) {
+        failed = e;
+        lost++;
+      }
+    }
+    this.set({ adding: null });
+    if (lost > 0) this.fail(lost === paths.length && lost === 1 ? 'add it' : `add ${lost} of ${paths.length}`, failed);
+    if (lost < paths.length) {
+      toast.show({
+        kind: 'info',
+        text: `Added ${countWords(paths.length - lost)} to ${album ? album.name : 'the Library'}`,
+        ...(ids.length > 0 ? { action: { label: 'Undo', run: () => void this.remove(ids) } } : {}),
+      });
+      // On the overview nothing would show them: they are in the list of everything.
+      if (!showsGrid(this.s.filter)) this.openList(ALL_ALBUMS);
+      else void this.load(true);
+      void this.refreshAlbums();
+    }
+  }
+
+  async pickAndAdd(): Promise<void> {
+    try {
+      await this.add((await this.ops.pickFiles()).paths);
+    } catch (e) {
+      this.fail('open the file picker', e);
     }
   }
 
@@ -373,9 +446,9 @@ export class LibraryStore {
       const r = await this.ops.albumUpdate({ albumId, ...patch });
       if (patch.delete) {
         this.set({ albums: this.s.albums.filter((a) => a.id !== albumId) });
-        if (this.s.filter.album === albumId) this.setFilter({ album: DEFAULT_FILTER.album });
+        if (this.s.filter.album === albumId) this.openOverview();
       } else {
-        this.set({ albums: this.s.albums.map((a) => (a.id === albumId ? r.album : a)) });
+        this.set({ albums: this.s.albums.map((a) => (a.id === albumId ? { ...a, ...r.album } : a)) });
       }
       offerUndo(this.ops, text, r.undoToken);
     } catch (e) {

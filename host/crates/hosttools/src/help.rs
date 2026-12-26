@@ -108,6 +108,11 @@ pub const SHIPPED: &[Shipped] = &[
     },
     Shipped {
         namespace: "helm",
+        name: "computer",
+        text: include_str!("../help/helm/computer.md"),
+    },
+    Shipped {
+        namespace: "helm",
         name: "claude-limits",
         text: include_str!("../help/helm/claude-limits.md"),
     },

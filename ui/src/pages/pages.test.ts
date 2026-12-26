@@ -18,7 +18,7 @@ import {
 } from './protocol.ts';
 import { buildTheme, plainValue, THEME_VARIABLES } from './theme.ts';
 import { remoteTabKey, validPagePath, validRemote } from './open.ts';
-import { mergePages, tileLetter } from './list.ts';
+import { coverKind, groupPages, isFresh, mergePages } from './list.ts';
 import type { PinnedPage, RemotePages } from './api.ts';
 import type { DeviceInfo, DevicesList } from '../devices/api.ts';
 
@@ -350,17 +350,27 @@ test('one Pages list: this PC first, other PCs as plain rows with a detail, dedu
   assert.deepEqual(shape(m5.rows), ['a1@attic', 'b1@Desk PC', 'c1@Laptop'], 'names order regardless of case, like the device menu');
 });
 
-test('the letter tile stands in when a page has no icon of its own', () => {
-  const rows: Array<[string, string]> = [
-    ['Plan', 'P'],
-    ['  planting calendar', 'P'],
-    ['Budget 2026', 'B'],
-    ['', ''],
-    ['   ', ''],
-    ['éclair', 'É'],
-    ['\u{1f680} launch', '\u{1f680}'],
+test('pages sit under their chat’s project, else the one whose folder holds the file; the rest come last', () => {
+  const page = (id: string, path: string, chatId: string | null = null, extra = {}) => ({ id, profileId: '', path, title: id, chatId, pinnedAt: 1, ...extra });
+  const projects = [
+    { id: 'garden', name: 'Garden planner', colour: 'green', path: 'C:\\Work\\garden' },
+    { id: 'shed', name: 'Shed', colour: null, path: 'C:/Work/garden/shed/' },
+    { id: 'site', name: 'Recipe site', colour: 'orange', path: null },
   ];
-  for (const [title, want] of rows) assert.equal(tileLetter(title), want, JSON.stringify(title));
+  const chats = [{ id: 'c1', title: '', projectId: 'site' }];
+  const groups = groupPages([page('loose', 'D:\\x.html'), page('byChat', 'C:\\Work\\garden\\a.html', 'c1'), page('deep', '\\\\?\\C:\\Work\\garden\\shed\\b.html', 'gone'), page('near', 'c:\\work\\GARDEN\\c.html'), page('beside', 'C:\\Work\\garden2\\d.html')], chats, projects);
+  assert.deepEqual(
+    groups.map((g) => [g.name, g.cards.map((c) => c.page.id).join(',')]),
+    [
+      ['Recipe site', 'byChat'],
+      ['Shed', 'deep'],
+      ['Garden planner', 'near'],
+      ['Other pages', 'loose,beside'],
+    ],
+  );
+  assert.deepEqual([groups[0]!.cards[0]!.chat, groups[1]!.cards[0]!.chat], [{ id: 'c1', title: 'Untitled chat' }, null]);
+  assert.deepEqual(['Planting calendar', 'Visitors this month', 'Front page choices', 'Shed drawing'].map(coverKind), ['calendar', 'chart', 'tiles', 'lines']);
+  assert.deepEqual([{ changedAt: 5, seenAt: 3 }, { changedAt: 3, seenAt: 5 }, { changedAt: null, seenAt: 0 }, {}].map((x) => isFresh(page('p', 'C:\\p.html', null, x))), [true, false, false, false]);
 });
 
 test('a page from another PC keeps its own tab key and survives a restore only whole', () => {

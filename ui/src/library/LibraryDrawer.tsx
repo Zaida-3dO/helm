@@ -1,17 +1,15 @@
-// The Library's details drawer for the one selected item: its preview (a click opens the viewer for
-// a picture), the caption edited in place, its albums as chips (remove one, or add to another),
-// who owns it and who sees it by default, where it came from, its size, type and dates, and the
-// actions: Open (the viewer for a picture, the default app for a file), Show in folder, Send to
-// chat and Delete. Opening and showing a file go through the host, which fetches the original to
-// this computer first when it is not here yet.
+// The details of one item: its picture (tapping it enlarges), the caption edited in place, its
+// albums, who it is shown to, where it came from, its size and dates, and what can be done with it.
+// Opening and showing a file go through the host, which fetches the original to this computer first
+// when it is not here yet.
 
 import { useEffect, useRef, useState } from 'react';
 import { Button, Chip, Segmented, TextArea, useLayer } from '../ui/index.ts';
-import { IconPlus, IconX } from '../ui/icons.tsx';
+import { IconChat, IconFolderOpen, IconPlus, IconTrash, IconX } from '../ui/icons.tsx';
 import type { LibraryItem } from './api.ts';
-import { ItemFace } from './LibraryGrid.tsx';
 import { albumTitle, expiryLine, formatBytes, isPicture, sourceText, toMs } from './model.ts';
 import { AlbumPicker } from './pickers.tsx';
+import { ItemFace } from './Picture.tsx';
 import type { LibraryState, LibraryStore } from './store.ts';
 
 const CAPTION_MAX = 300;
@@ -66,32 +64,33 @@ export function LibraryDrawer({
   s,
   item,
   now,
-  onOpen,
+  onEnlarge,
   onSendToChat,
 }: {
   store: LibraryStore;
   s: LibraryState;
   item: LibraryItem;
   now: number;
-  onOpen: (item: LibraryItem) => void;
+  onEnlarge: () => void;
   onSendToChat: (anchor: HTMLElement) => void;
 }) {
   const addRef = useRef<HTMLButtonElement>(null);
-  const sendRef = useRef<HTMLButtonElement>(null);
   const [adding, setAdding] = useState(false);
   const picture = isPicture(item.mime);
   const expires = expiryLine(item.expiresAt, now);
   const dims = item.width && item.height ? ` · ${item.width} × ${item.height} px` : '';
   const owner = item.mine ? 'You' : item.owner.name;
+  const open = () => (picture ? onEnlarge() : void store.openFile(item.id));
+  useLayer('panel', true, () => store.showDetails(null));
   return (
     <aside className="lib-drawer" aria-label="Item details" data-testid="library-drawer" data-item-id={item.id}>
       <header className="lib-drawer-head">
         <h3 title={item.name}>{item.name}</h3>
-        <Button variant="icon" label="Close details" data-testid="library-drawer-close" onClick={() => store.closeDrawer()}>
-          <IconX size={14} />
+        <Button variant="icon" label="Close details" data-testid="library-drawer-close" onClick={() => store.showDetails(null)}>
+          <IconX size={15} />
         </Button>
       </header>
-      <button type="button" className="lib-drawer-preview" data-testid="library-drawer-preview" aria-label={picture ? 'View picture' : `Open ${item.name}`} onClick={() => onOpen(item)}>
+      <button type="button" className="lib-drawer-preview" data-testid="library-drawer-preview" aria-label={picture ? 'Enlarge' : `Open ${item.name}`} data-picture={picture || undefined} onClick={open}>
         <ItemFace item={item} />
       </button>
       <CaptionField key={item.id} store={store} item={item} />
@@ -101,13 +100,13 @@ export function LibraryDrawer({
             {albumTitle(a)}
           </Chip>
         ))}
-        <button ref={addRef} type="button" className="lib-chip-add" data-testid="library-drawer-add-album" onClick={() => setAdding(true)}>
-          <IconPlus size={12} />
+        <Button ref={addRef} variant="text" small data-testid="library-drawer-add-album" onClick={() => setAdding(true)}>
+          <IconPlus size={13} />
           {item.albums.length === 0 ? 'Add to an album' : 'Add'}
-        </button>
+        </Button>
       </div>
       <dl className="lib-facts">
-        <dt>Owner</dt>
+        <dt>Whose</dt>
         <dd data-testid="library-drawer-owner">{owner}</dd>
         <dt>Shown to</dt>
         <dd>
@@ -137,25 +136,26 @@ export function LibraryDrawer({
         <dd>{when(item.createdAt)}</dd>
         {expires && (
           <>
-            <dt>Expires</dt>
-            <dd data-testid="library-drawer-expires">{expires}. Add it to an album to keep it.</dd>
+            <dt>Kept</dt>
+            <dd data-testid="library-drawer-expires">{expires}. Put it in an album to keep it.</dd>
           </>
         )}
-        <dt>Here</dt>
-        <dd>{item.local ? 'On this computer' : 'Fetched from the hub when opened'}</dd>
+        <dt>Copy here</dt>
+        <dd>{item.local ? 'Yes' : 'When you open it'}</dd>
       </dl>
       <div className="lib-drawer-actions">
-        <Button variant="primary" data-testid="library-drawer-open" onClick={() => onOpen(item)}>
-          Open
+        <Button variant="primary" small data-testid="library-drawer-open" onClick={open}>
+          {picture ? 'Enlarge' : 'Open'}
         </Button>
-        <Button variant="secondary" data-testid="library-drawer-reveal" onClick={() => void store.reveal(item.id)}>
-          Show in folder
+        <Button small data-testid="library-drawer-send" onClick={(e) => onSendToChat(e.currentTarget)}>
+          <IconChat size={14} />
+          Put in a chat
         </Button>
-        <Button ref={sendRef} variant="secondary" data-testid="library-drawer-send" onClick={() => sendRef.current && onSendToChat(sendRef.current)}>
-          Send to chat…
+        <Button variant="icon" label="Show in folder" data-testid="library-drawer-reveal" onClick={() => void store.reveal(item.id)}>
+          <IconFolderOpen size={15} />
         </Button>
-        <Button variant="text" danger data-testid="library-drawer-delete" onClick={() => void store.remove([item.id])}>
-          Delete
+        <Button variant="icon" label="Delete" className="ui-btn-icon-danger" data-testid="library-drawer-delete" onClick={() => void store.remove([item.id])}>
+          <IconTrash size={15} />
         </Button>
       </div>
       {adding && (

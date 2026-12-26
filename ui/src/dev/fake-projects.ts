@@ -63,10 +63,10 @@ export function projectsFakeOps(opts: { seedBoard?: boolean } = { seedBoard: tru
     for (const p of [
       node('f-helm', 'helm', { path: 'C:/Users/me/Documents/Coding/helm' }),
       node('f-notes', 'notes', { path: 'C:/Users/me/Documents/notes' }),
-      { ...board('b-helm', 'Helm'), primaryFolderProjectId: 'f-helm' },
-      board('b-site', 'Client Website'),
+      { ...board('b-helm', 'Helm'), primaryFolderProjectId: 'f-helm', colour: 'green' },
+      { ...board('b-site', 'Client Website'), colour: 'orange' },
       board('b-launch', 'Launch checklist', true),
-      { ...board('b-life', 'Life Admin'), primaryFolderProjectId: 'f-notes' },
+      { ...board('b-life', 'Life Admin'), primaryFolderProjectId: 'f-notes', colour: 'purple' },
       board('b-inbox', 'Inbox'),
       node('f-w3', 'Release 3', { parentId: 'b-helm', parentSource: 'local', colour: 'teal' }),
       node('f-side', 'Sidebar', { parentId: 'f-w3', parentSource: 'local' }),

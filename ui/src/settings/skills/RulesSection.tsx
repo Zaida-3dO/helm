@@ -48,6 +48,7 @@ interface WhenDraft {
   tools: string[];
   commands: string[];
   kinds: string[];
+  sources: string[];
   people: string[];
   from: string;
   until: string;
@@ -67,6 +68,7 @@ const emptyWhen = (rule: RuleRow | null): WhenDraft => {
     tools: [...(w?.tools ?? [])],
     commands: [...(w?.commands ?? [])],
     kinds: [...(w?.kinds ?? [])],
+    sources: [...(w?.sources ?? [])],
     people: [...(w?.people ?? [])],
     from: w?.from ?? '',
     until: w?.until ?? '',
@@ -99,6 +101,7 @@ function buildWhen(d: WhenDraft): RuleWhen {
     tools: [],
     commands: [],
     kinds: [],
+    sources: [],
     people: [],
     from: null,
     until: null,
@@ -116,6 +119,7 @@ function buildWhen(d: WhenDraft): RuleWhen {
     tools: cleanList(d.tools),
     commands: cleanList(d.commands),
     kinds: d.kinds,
+    sources: d.sources,
     people: d.people,
     from: d.from || null,
     until: d.until || null,
@@ -390,6 +394,30 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
                 />
               ))}
             </div>
+            <div className="kn-field">
+              <span className="kn-label">Where the chat came in</span>
+              {(
+                [
+                  ['app', 'The app'],
+                  ['telegram', 'Telegram'],
+                  ['speakers', 'Speakers'],
+                  ['voice', 'The voice line'],
+                  ['schedules', 'A schedule'],
+                ] as const
+              ).map(([v, label]) => (
+                <Checkbox
+                  key={v}
+                  label={label}
+                  checked={when.sources.includes(v)}
+                  disabled={!loaded}
+                  onChange={() => set('sources', toggle(when.sources, v))}
+                  data-testid={`knowledge-rule-when-source-${v}`}
+                />
+              ))}
+              <div className="setting-desc">
+                The door its first message took — a chat a schedule starts carries it on through the chats it continues into.
+              </div>
+            </div>
             {options.some((o) => o.key !== 'everyone') && (
               <div className="kn-field">
                 <span className="kn-label">People whose chats it reaches</span>
@@ -507,6 +535,7 @@ const DECISION_LABEL: Record<RulePreviewRow['decision'], string> = { full: 'Whol
 function PreviewPanel({ ops, layer, options, busy }: { ops: KnowledgeOps; layer: string; options: LayerOption[]; busy: boolean }) {
   const [folder, setFolder] = useState('');
   const [kind, setKind] = useState('');
+  const [source, setSource] = useState('');
   const [person, setPerson] = useState('');
   const [tool, setTool] = useState('');
   const [command, setCommand] = useState('');
@@ -520,6 +549,7 @@ function PreviewPanel({ ops, layer, options, busy }: { ops: KnowledgeOps; layer:
         layer,
         ...(folder.trim() ? { folder: folder.trim() } : {}),
         ...(kind ? { kind } : {}),
+        ...(source ? { source } : {}),
         ...(person ? { person } : {}),
         ...(tool.trim() ? { tool: tool.trim() } : {}),
         ...(command.trim() ? { command: command.trim() } : {}),
@@ -537,6 +567,14 @@ function PreviewPanel({ ops, layer, options, busy }: { ops: KnowledgeOps; layer:
           <option value="coding">Coding</option>
           <option value="orchestrating">Orchestrating</option>
           <option value="household">Household</option>
+        </select>
+        <select aria-label="Where the chat came in" value={source} onChange={(e) => setSource(e.target.value)} data-testid="knowledge-rules-preview-source">
+          <option value="">Any way in</option>
+          <option value="app">The app</option>
+          <option value="telegram">Telegram</option>
+          <option value="speakers">Speakers</option>
+          <option value="voice">The voice line</option>
+          <option value="schedules">A schedule</option>
         </select>
         {options.some((o) => o.key !== 'everyone') && (
           <select aria-label="Preview person" value={person} onChange={(e) => setPerson(e.target.value)} data-testid="knowledge-rules-preview-person">

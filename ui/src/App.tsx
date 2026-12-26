@@ -64,8 +64,10 @@ import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './transcript/copyLink.ts'; // Copy link in the message menu
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
+import { installPointTalk } from './composer/pointTalk.ts';
 import { IconPickerHost } from './projects/index.ts';
 import { SchedulesPlace } from './schedules/SchedulesPlace.tsx';
+import { HealthPlace } from './health/HealthPlace.tsx';
 import { FrameStats } from './perf/index.ts'; // the frame-stats overlay (Mod+Shift+P)
 import { ErrorBoundary } from './safety/ErrorBoundary.tsx';
 import { Delight } from './delight/index.tsx'; // celebrations, the first-run intro, the pet's settings
@@ -249,6 +251,7 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
   // The one Escape router and the one shortcut dispatcher (ui/layers.ts, ui/keys.ts).
   useEffect(() => layers.install(document), []);
   useEffect(() => keys.install(window), []);
+  useEffect(() => installPointTalk(shell), [shell]);
   useEffect(
     () =>
       shell.registerCommand('settings.toggle', {
@@ -342,6 +345,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
         <TasksPlace />
         <LibraryPlace />
         <SchedulesPlace />
+        <HealthPlace />
         <SavedDueNotice /> {/* the one notice for saved items that came due */}
         {/* Toasts sit in the main area, below the tag strip, so they never cover the title or the project chips. */}
         <ToastSlotView />

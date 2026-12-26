@@ -6,34 +6,9 @@ import type { Api } from './client.ts';
 
 export type BoardColumnId = 'backlog' | 'in_progress' | 'waiting' | 'completed';
 export const BOARD_COLUMNS: readonly BoardColumnId[] = ['backlog', 'in_progress', 'waiting', 'completed'];
-export const COLUMN_TITLE: Record<BoardColumnId, string> = {
-  backlog: 'Backlog',
-  in_progress: 'In progress',
-  waiting: 'Waiting',
-  completed: 'Completed',
-};
-
 export interface BoardLinkChip {
   key: string;
   url: string;
-}
-
-export interface BoardHolder {
-  holderId: string;
-  holderType?: string;
-  displayName: string;
-  role: string;
-  roleCustom?: string | null;
-  liveness?: string;
-  lastActive?: string;
-}
-
-/** A live assignment from the fleet read: a holder plus where the work runs. */
-export interface FleetAssignment extends BoardHolder {
-  id?: string;
-  itemId: string;
-  machine?: string;
-  branch?: string | null;
 }
 
 export interface BoardCardItem {
@@ -46,15 +21,18 @@ export interface BoardCardItem {
   area?: string;
   repo?: string | null;
   blockedReason?: string | null;
+  /** What a blocked task waits for. */
+  blockedOnType?: 'person' | 'external_process' | 'time' | null;
   pauseReason?: string | null;
   links?: BoardLinkChip[];
+  /** ISO 8601, the last change. */
+  updatedAt?: string;
+  project?: { id: string; title: string } | null;
 }
 
 export interface BoardEntry {
   item: BoardCardItem;
   column: BoardColumnId;
-  assignments: BoardHolder[];
-  subtasks: { total: number; done: number } | null;
 }
 
 export interface BoardSection {
@@ -74,15 +52,14 @@ export interface BoardProjectRow {
   headline?: string | null;
   total?: number | null;
   finished?: number | null;
+  /** ISO 8601, the newest change under the project. */
+  lastActivity?: string | null;
+  /** How many of its tasks are in each state. */
+  counts?: Record<string, number> | null;
 }
 
 export interface ProjectsRead {
   projects: BoardProjectRow[];
-  complete: boolean;
-}
-
-export interface FleetRead {
-  assignments: FleetAssignment[];
   complete: boolean;
 }
 
@@ -169,8 +146,6 @@ export type ReadParams =
   | { action: 'artifacts'; id: string; limit?: number; cursor?: string }
   | { action: 'loops'; id: string; limit?: number; cursor?: string; includeClosed?: boolean }
   | { action: 'loop'; id: string; loopId: string }
-  | { action: 'fleet' }
-  | { action: 'ready' }
   | { action: 'search'; query: string; limit?: number };
 
 export type ReadResult<A extends ReadParams['action']> = A extends 'projects'
@@ -189,13 +164,9 @@ export type ReadResult<A extends ReadParams['action']> = A extends 'projects'
               ? LoopPage
               : A extends 'loop'
                 ? { loopId: string; text: string }
-                : A extends 'fleet'
-                  ? FleetRead
-                  : A extends 'ready'
-                    ? { ready: boolean }
-                    : A extends 'search'
-                      ? SearchRead
-                      : never;
+                : A extends 'search'
+                  ? SearchRead
+                  : never;
 
 export interface BoardConnectionInfo {
   url: string;

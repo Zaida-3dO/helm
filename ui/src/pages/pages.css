@@ -1,5 +1,4 @@
-/* Sealed pages: the page tab's toolbar and frame, the confirmation dialog and the Pages list.
-   Colours come only from the app's design tokens (styles.css). */
+/* Sealed pages: the page tab's toolbar and frame, the confirmation dialog and the Pages place. */
 
 .pg-root {
   display: flex;
@@ -15,8 +14,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px 6px 3px 12px;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-6);
   border-bottom: 1px solid var(--line);
 }
 
@@ -26,15 +25,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
 .pg-notice,
 .pg-error {
   flex: none;
-  padding: 6px 10px;
-  font-size: 12px;
+  padding: var(--space-3) var(--space-5);
+  font-size: var(--type-sm);
   border-bottom: 1px solid var(--line);
   background: var(--surface-alt);
   color: var(--secondary);
@@ -43,7 +42,7 @@
 .pg-error {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-4);
   color: var(--error);
 }
 
@@ -62,11 +61,11 @@
 }
 
 .pg-message {
-  padding: 24px 16px;
-  font-size: 12.5px;
+  padding: var(--space-9) var(--space-7);
+  font-size: var(--type-md);
   color: var(--muted);
   display: flex;
-  gap: 8px;
+  gap: var(--space-4);
   align-items: center;
 }
 
@@ -76,131 +75,198 @@
 }
 
 .pg-handoff-note {
-  margin: 0 0 10px;
-  font-size: 12.5px;
+  margin: 0 0 var(--space-5);
+  font-size: var(--type-md);
   color: var(--secondary);
 }
 
 .pg-handoff-url {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius);
   background: var(--surface-alt);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }
 
 .pg-handoff-error {
-  margin: 8px 0 0;
-  font-size: 12px;
+  margin: var(--space-4) 0 0;
+  font-size: var(--type-sm);
   color: var(--error);
 }
 
-.pg-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
+/* The Pages place. */
+.pg-page {
+  max-width: calc(1080 * var(--ui-unit));
+  margin: 0 auto;
+}
+.pg-page > section + section {
+  margin-top: calc(20 * var(--ui-unit));
+}
+.pg-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(210 * var(--ui-unit))), 1fr));
+  gap: var(--space-6);
+}
+.pg-card {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+}
+.pg-card:hover {
+  border-color: var(--t);
+}
+.pg-cover {
+  display: block;
+  height: calc(104 * var(--ui-unit));
+  padding: calc(14 * var(--ui-unit)) calc(14 * var(--ui-unit)) 0;
+  overflow: hidden;
+  background: linear-gradient(120deg, var(--t-bg), color-mix(in srgb, var(--t) 38%, var(--surface)));
+}
+.pg-sheet {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-4);
+  height: 100%;
+  padding: var(--space-5);
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--surface);
 }
-
-.pg-list-row {
+.pg-sheet img {
+  width: calc(16 * var(--ui-unit));
+  height: calc(16 * var(--ui-unit));
+  object-fit: contain;
+}
+.pg-sheet i {
+  display: block;
+  height: calc(6 * var(--ui-unit));
+  border-radius: var(--radius-pill);
+  background: var(--line);
+}
+.pg-sheet .pg-sheet-title {
+  flex: none;
+  width: 45%;
+  height: calc(8 * var(--ui-unit));
+  background: var(--t);
+}
+.pg-sheet > span {
+  display: grid;
+  gap: var(--space-3);
+}
+.pg-sheet[data-kind='lines'] i:nth-child(2) {
+  width: 75%;
+}
+.pg-sheet[data-kind='lines'] i:nth-child(3) {
+  width: 88%;
+}
+.pg-sheet[data-kind='calendar'] > span {
+  grid-template-columns: repeat(7, 1fr);
+}
+.pg-sheet[data-kind='calendar'] i:is(:nth-child(4), :nth-child(10), :nth-child(11), :nth-child(17)) {
+  background: var(--t);
+}
+.pg-sheet[data-kind='chart'] > span {
+  flex: 1;
+  grid-template-columns: repeat(6, 1fr);
+  align-items: end;
+}
+.pg-sheet[data-kind='chart'] span i {
+  height: 60%;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: color-mix(in srgb, var(--t) 65%, var(--surface));
+}
+.pg-sheet[data-kind='chart'] span i:nth-child(even) {
+  height: 85%;
+}
+.pg-sheet[data-kind='chart'] span i:first-child {
+  height: 40%;
+}
+.pg-sheet[data-kind='tiles'] > span {
+  flex: 1;
+  grid-template-columns: 1fr 1fr;
+}
+.pg-sheet[data-kind='tiles'] span i {
+  height: auto;
+  border-radius: var(--radius-sm);
+}
+.pg-sheet[data-kind='tiles'] span i:first-child {
+  background: color-mix(in srgb, var(--t) 65%, var(--surface));
+}
+.pg-fresh {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+.pg-card-foot {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
+  padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6);
 }
-
-/* A row under drag: lifted off the list, following the pointer, text not selectable. */
-.pg-list-row.drag-live {
-  position: relative;
-  z-index: 2;
-  background: var(--hover);
-  border-radius: 6px;
-  opacity: 0.95;
-  cursor: grabbing;
-  user-select: none;
-}
-
-.pg-list-open {
+/* The title is the button; its hit area is the whole card, under the actions. */
+.pg-card-open,
+.pg-card-open:hover:not(:disabled) {
+  display: block;
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
   background: none;
   text-align: left;
 }
-
-.pg-list-open:hover {
-  background: var(--hover);
+.pg-card-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-card);
 }
-
-/* The page's own favicon from its bundle, or a plain letter tile when it has none. */
-.pg-list-icon {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  display: grid;
-  place-items: center;
+.pg-card-open:focus-visible {
+  outline: none;
+}
+.pg-card-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pg-card-open > * {
+  display: block;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-
-.pg-list-icon img {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-}
-
-.pg-list-letter {
-  width: 16px;
-  height: 16px;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
-  border: 1px solid var(--line);
-  background: var(--surface-alt);
-  color: var(--secondary);
-  font-size: 10px;
+.pg-card-open b {
+  font-size: var(--type-md);
   font-weight: 600;
 }
-
-/* The title over the path, beside the icon. */
-.pg-list-text {
-  flex: 1;
-  min-width: 0;
+.pg-card-open small {
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.pg-card-acts {
+  position: relative;
+  z-index: 1;
+  flex: none;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
+  gap: var(--space-1);
+  opacity: 0;
 }
-
-.pg-list-title {
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.pg-card:hover .pg-card-acts,
+.pg-card:focus-within .pg-card-acts,
+.pg-card-acts:has([aria-expanded='true']) {
+  opacity: 1;
 }
-
-.pg-list-path {
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The PC a pin lives on, a detail on the row rather than a group of its own. */
-.pg-list-on {
-  color: var(--muted);
-  font-style: italic;
-}
-
-/* A pin of another person's profile on that PC: listed and openable, but not the viewer's own. */
-.pg-list-row.other-person .pg-list-open {
-  opacity: 0.6;
+@media (hover: none) {
+  .pg-card-acts {
+    opacity: 1;
+  }
 }

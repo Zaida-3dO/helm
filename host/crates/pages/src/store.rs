@@ -10,6 +10,7 @@
 //!   canonical path) and only ever reached through a session the host opened for that path, so a
 //!   page can neither name nor read another page's row. Saves are optimistic: a save quoting a
 //!   stale revision is refused rather than overwriting.
+//! - `page_seen`: when each page was last looked at, so the list can say which has changed since.
 
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
@@ -40,6 +41,48 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              updated_at INTEGER NOT NULL
          );",
     )
+}
+
+/// Adds `page_seen`. The pages pinned before it existed count as seen now, or every one of them
+/// would read as new. Re-running does nothing.
+pub fn add_seen(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'page_seen'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute_batch(
+            "CREATE TABLE page_seen (path_key TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);",
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO page_seen SELECT path_key, ?1 FROM pinned_pages",
+            [helm_core::now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The page is on screen now.
+pub fn mark_seen(tx: &Transaction<'_>, key: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO page_seen (path_key, seen_at) VALUES (?1, ?2)
+         ON CONFLICT(path_key) DO UPDATE SET seen_at = ?2",
+        params![key, now],
+    )?;
+    Ok(())
+}
+
+/// When a pinned page was last on screen, by pin id; 0 when it never was.
+pub fn seen_at(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<i64> {
+    let at: Option<i64> = tx
+        .query_row(
+            "SELECT s.seen_at FROM pinned_pages p JOIN page_seen s ON s.path_key = p.path_key WHERE p.id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(at.unwrap_or(0))
 }
 
 /// Gives `pinned_pages` its `position` column (set only once someone reorders the list;

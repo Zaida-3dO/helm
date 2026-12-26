@@ -41,8 +41,8 @@ pub fn register_ops(reg: &mut OpRegistry) {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReadArgs {
-    /// `projects`, `board_page`, `item`, `detail`, `history`, `artifacts`, `loops`, `loop`,
-    /// `fleet`, `ready` or `search`.
+    /// `projects`, `board_page`, `item`, `detail`, `history`, `artifacts`, `loops`, `loop` or
+    /// `search`.
     pub action: String,
     pub request_id: String,
     #[serde(default)]
@@ -104,11 +104,6 @@ pub fn run(client: &Client, a: &ReadArgs) -> Result<Value, StandupError> {
             need(&a.id, "the item id")?,
             need(&a.loop_id, "the loop id")?,
         ),
-        "fleet" => {
-            let f = client.fleet()?;
-            Ok(json!({ "assignments": f.assignments, "complete": f.complete }))
-        }
-        "ready" => client.ready(),
         "search" => client.search_items(need(&a.query, "the search text")?, limit),
         other => Err(StandupError::Invalid(format!("unknown read {other:?}"))),
     }
@@ -248,8 +243,6 @@ mod tests {
             self.seen.lock().unwrap().push(url.to_owned());
             let body = if url.contains("/api/projects") {
                 r#"{"projects":[{"id":"p1","title":"One"}],"nextCursor":null}"#
-            } else if url.contains("/api/fleet") {
-                r#"{"assignments":[{"id":"a1","itemId":"i1"}],"nextCursor":null}"#
             } else {
                 r#"{"ok":true}"#
             };
@@ -284,8 +277,8 @@ mod tests {
                 "/api/projects?includeCompleted=true",
             ),
             (
-                json!({"action": "board_page", "column": "waiting", "project": "p1", "limit": 30}),
-                "/api/board?column=waiting&level=exclude%3A0&limit=30&project=p1",
+                json!({"action": "board_page", "column": "backlog", "project": "p1", "limit": 30}),
+                "/api/board?column=backlog&level=exclude%3A0&withContext=true&sort=priority&direction=desc&limit=30&project=p1",
             ),
             (
                 json!({"action": "item", "id": "5c9e2a41"}),
@@ -311,8 +304,6 @@ mod tests {
                 json!({"action": "loop", "id": "i1", "loopId": "l1"}),
                 "/api/items/i1/loops/l1",
             ),
-            (json!({"action": "fleet"}), "/api/fleet?limit=100"),
-            (json!({"action": "ready"}), "/api/ready"),
             (
                 json!({"action": "search", "query": "merge queue", "limit": 10}),
                 "/api/search?q=merge%20queue&limit=10",
@@ -331,9 +322,6 @@ mod tests {
             if a["action"] == "projects" {
                 assert_eq!(out["projects"][0]["id"], "p1");
                 assert_eq!(out["complete"], true);
-            }
-            if a["action"] == "fleet" {
-                assert_eq!(out["assignments"][0]["itemId"], "i1");
             }
         }
         let n = t.seen.lock().unwrap().len();

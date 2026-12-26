@@ -1,29 +1,10 @@
-// The queue's row model: plain-English strings for why a chat waits and how long it has
-// waited, which actions the queue will take for a row, and the chip's count. The build
-// queue's parts live here too, same reason. Pure, so the table test covers it without a host.
+// What the Queue says and offers: why a chat waits and when it starts, which actions the host will take
+// for a row, and the count on the sidebar's tile. Pure, so the table test covers it without a host.
 
 import type { BuildQueueEntry, QueueEntry, QueueSummary } from '../api/generated/index.ts';
 import type { ChatState } from '../api/types.ts';
 import { rowStateLabel } from '../sidebar/status.ts';
 import { localWaitLabel } from '../state/localModel.ts';
-
-/** Why a start waits, in one short line. Unknown reasons show as themselves. */
-export const REASON_LABEL: Record<string, string> = {
-  local_cap: 'Waiting for the local model',
-  at_limit: 'Too many chats running',
-  manual: 'Parked by you',
-};
-
-/** What kind of start it is, in a couple of words for the row's tag. */
-export const CLASS_LABEL: Record<string, string> = {
-  interactive: 'a person',
-  normal: 'work',
-  background: 'a timer',
-};
-
-export function reasonLabel(reason: string): string {
-  return REASON_LABEL[reason] ?? reason;
-}
 
 /** Why a chat waits on Claude's plan limits, and when it goes on by itself. */
 export function claudeWait({ why, until, share }: Pick<QueueEntry, 'why' | 'until' | 'share'>, now: number): string {
@@ -37,16 +18,13 @@ export function moreWeekLabel(nextShare: number): string {
   return nextShare >= 100 ? 'Let it use all of it' : `Let it use ${nextShare}%`;
 }
 
-/** "Waiting for the local model on Strata · 2 waiting ahead" — the line a row shows for its
- * wait: the reason, the place it waits on for a local-server wait, and how many of yours stand
- * ahead. A wait on Claude's limits says when it ends instead. */
-export function waitLine(entry: QueueEntry, ahead: number, now: number, serverLabel?: string | null): string {
+/** What a waiting chat waits for, and how many of its line go before it. A wait on Claude's limits says
+ * when it ends instead. */
+export function waitLine(entry: QueueEntry, ahead: number, now: number): string {
+  if (entry.reason === 'manual') return 'You put this on hold';
   if (entry.reason === 'claude_capacity') return claudeWait(entry, now);
-  const base = reasonLabel(entry.reason);
-  if (entry.reason === 'manual') return base;
-  const why = entry.reason === 'local_cap' && serverLabel ? `${base} on ${serverLabel}` : base;
-  if (ahead > 0) return `${why} · ${ahead} waiting ahead`;
-  return why;
+  if (entry.reason === 'local_cap') return ahead > 0 ? `On the local model, after ${ahead} more` : 'Next on the local model';
+  return ahead > 0 ? `Starts after ${ahead} more` : 'Starts when another chat finishes';
 }
 
 /** What the chat list knows of a working chat right now: the model it is on and its live state. */
@@ -65,19 +43,15 @@ export function activeWait(now: ChatNow | undefined): string | null {
   return now.local ? localWaitLabel(state.ahead ?? 0, now.name) : (rowStateLabel(state) ?? 'Queued');
 }
 
-/** The line a working chat's row shows: the model its next step runs on, or the wait it is in.
- * A chat's model can change while its turn is open, so the chat's own current model wins over the
- * place its turn opened on; a chat the list does not hold falls back to that place. */
-export function activeLine(serverLabel: string | null, now?: ChatNow): string {
-  const wait = activeWait(now);
-  // A local chat's wait already names its model.
-  if (wait && now?.local) return wait;
-  const where = now ? `on ${now.name ?? 'Claude'}` : serverLabel ? `on ${serverLabel}` : 'on Claude';
-  return wait ? `${where} · ${wait}` : where;
+/** The line a working chat's row shows: the wait it is in, or the model its next step runs on. A chat's
+ * model can change while its turn is open, so the chat's own current model wins over the place its turn
+ * opened on; a chat the list does not hold falls back to that place. */
+export function activeLine(serverId: string | null | undefined, now?: ChatNow): string {
+  return activeWait(now) ?? `On ${now ? (now.name ?? 'Claude') : serverId ? 'the local model' : 'Claude'}`;
 }
 
-/** Whether a row should carry a tag for its profile: it has one, and it is not the profile the
- * panel is showing (the chosen profile, or the home profile while all of them are on screen). */
+/** Whether a row names the profile its chat belongs to: it has one, and it is not the profile the
+ * place is showing (the chosen profile, or the home profile while all of them are on screen). */
 export function showsProfile(profileId: string | null, currentId: string | null): boolean {
   return profileId != null && profileId !== currentId;
 }
@@ -101,21 +75,7 @@ export function sameLine(a: QueueEntry, b: QueueEntry): boolean {
   return a.serverId === b.serverId;
 }
 
-/** The actions a row offers. Mirrors the host's refusals so a dead click never shows.
- *  `drag` is the pointer way of the up/down pair: a hand-parked chat has no line to drag
- *  along, so its row cannot be picked up. */
-export function actionsFor(entry: QueueEntry): { top: boolean; upDown: boolean; drag: boolean; release: boolean; cancel: boolean } {
-  const line = entry.reason !== 'manual';
-  return {
-    top: line,
-    upDown: line,
-    drag: line,
-    release: entry.reason === 'manual',
-    cancel: true,
-  };
-}
-
-/** The chip's badge: every chat whose turn start waits. */
+/** The sidebar's count: every chat whose turn start waits. */
 export function queueCount(summary: QueueSummary | null): number {
   return summary ? summary.entries.length : 0;
 }
@@ -128,7 +88,7 @@ export function serverLine(working: number, queued: number): string {
   return `${w}, ${q}`;
 }
 
-/** The Claude line for the panel and the Settings summary. */
+/** Where Claude's limits stand, for the summary in Settings. */
 export function claudeLine(summary: QueueSummary, now: number): string {
   if (summary.claudeFull) {
     const until = summary.claudeUntil != null ? untilText(summary.claudeUntil, now) : null;
@@ -140,54 +100,33 @@ export function claudeLine(summary: QueueSummary, now: number): string {
   return 'Nothing is waiting on Claude.';
 }
 
+/** The time Claude is back, with the day when it is not today. */
+export function backAt(until: number, now: number): string {
+  const d = new Date(until);
+  const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString('en-GB', { weekday: 'short' })} ${time}`;
+}
+
 /** "in N min" for a time that is soon, else the clock time, with the day when it is not today. */
 export function untilText(until: number, now: number): string {
   const mins = Math.max(1, Math.round((until - now) / 60_000));
   if (mins < 90) return `in ${mins} min`;
-  const d = new Date(until);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const day = d.toDateString() === new Date(now).toDateString() ? '' : `${d.toLocaleDateString('en-GB', { weekday: 'short' })} `;
-  return `${day}at ${hh}:${mm}`;
+  const [time, day] = backAt(until, now).split(' ').reverse();
+  return `${day ? `${day} ` : ''}at ${time}`;
 }
 
-// ————— The build queue: features to run one after another. —————
+// ————— To build: features to run one after another. —————
 
-/** What a build entry's state means in one word. Unknown states show as stored. */
-export const BUILD_STATE_LABEL: Record<string, string> = {
-  waiting: 'Waiting',
-  running: 'Running',
-  paused: 'Paused',
-  done: 'Done',
-};
-
-export function buildStateLabel(state: string): string {
-  return BUILD_STATE_LABEL[state] ?? state;
-}
-
-/** One line under an entry's title: what to work on — the brief, shortened to fit, or the
- * board item when there is no brief — and which model it runs on. */
+/** What a build is about: how it stands when that is the news, else its brief, or where that is kept. */
 export function buildLine(entry: BuildQueueEntry): string {
-  const brief = entry.brief?.trim();
-  const work = brief ? clip(brief, 120) : `Board item ${entry.itemId ?? ''}`.trim();
-  return `${work} · ${entry.model ? `on ${entry.model}` : 'default model'}`;
+  if (entry.state === 'running') return 'Building now';
+  if (entry.state === 'done') return 'Done';
+  return entry.brief?.trim() || 'From a board task';
 }
 
-function clip(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
-}
-
-/** The actions a row offers; mirrors the host's refusals so a dead click never shows.
- *  Only entries still in line (waiting, paused) can be picked up or moved — a running one
- *  is mid-build and a done one is history. A done row's chat stays openable; Remove takes
- *  any row out of the list. */
-export function buildActionsFor(entry: BuildQueueEntry): { open: boolean; pause: boolean; resume: boolean; reorder: boolean; remove: boolean } {
-  return {
-    open: entry.chatId != null,
-    pause: entry.state === 'waiting' || entry.state === 'running',
-    resume: entry.state === 'paused',
-    reorder: entry.state === 'waiting' || entry.state === 'paused',
-    // every listed entry can be taken out of the list: that is how done rows leave it
-    remove: entry.state !== 'removed',
-  };
+/** The builds in the order they are shown: the one being built, the line, then what is done. Only the
+ * line can be reordered. */
+export function buildGroups(entries: readonly BuildQueueEntry[]): { running: BuildQueueEntry[]; line: BuildQueueEntry[]; done: BuildQueueEntry[] } {
+  const line = entries.filter((e) => e.state === 'waiting' || e.state === 'paused');
+  return { running: entries.filter((e) => e.state === 'running'), line, done: entries.filter((e) => e.state === 'done') };
 }

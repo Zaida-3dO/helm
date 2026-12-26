@@ -261,6 +261,11 @@ impl Spawner for FakeSpawner {
         Ok(" login".into())
     }
 
+    /// Answers with the job it was given.
+    fn run_gatekeeper(&self, job: &Value) -> Result<Value, String> {
+        Ok(job.clone())
+    }
+
     fn run_triage(&self, job: &Value) -> Result<(bool, String), String> {
         self.triage_jobs.lock().unwrap().push(job.clone());
         self.triage.lock().unwrap().clone()
@@ -873,7 +878,12 @@ impl crate::local::LocalModels for FakeLocal {
         matches!(server_id, "ollama" | "strata")
     }
 
-    fn server(&self, _server_id: &str, _model: &str) -> Result<crate::local::LocalServer, String> {
+    fn server(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<crate::local::LocalServer, String> {
         Ok(crate::local::LocalServer {
             base_url: "http://127.0.0.1:9".into(),
             key: "sk-fake-local-key".into(),
@@ -903,6 +913,9 @@ impl crate::local::LocalModels for FakeLocal {
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
         self.turns.lock().unwrap().push(turn.clone());
+        if turn.model.starts_with("gone") {
+            return Err(format!("{} is not on the server any more.", turn.model));
+        }
         progress(&format!("Loading {}…", turn.model));
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
@@ -953,6 +966,10 @@ impl crate::local::LocalModels for FakeLocal {
 
     fn picture_in_progress(&self) -> bool {
         *self.picture.lock().unwrap()
+    }
+
+    fn stand_in(&self, _server_id: &str, model: &str, _ask: bool) -> Option<String> {
+        (model == "gone-with-heir").then(|| "local/ollama/qwen3:8b".to_owned())
     }
 
     /// Models named `gone…` are no longer on their server's list.

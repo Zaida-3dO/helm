@@ -1,4 +1,4 @@
-// Drag reorder for a vertical list of whole rows (the Pages list, the Queue panel), with
+// Drag reorder for a vertical list of whole rows (the Queue), with
 // plain pointer events and no library. A press becomes a drag only once the pointer has
 // moved a few pixels, so a click on a row stays a click; while dragging, the row follows
 // the pointer and the hook works out where among the other rows it would land. On release

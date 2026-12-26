@@ -113,6 +113,14 @@ fn db_snapshot_ok<T>(
     db.snapshot(f).ok()
 }
 
+/// Whether the window can draw a picture of this type as it is.
+pub(crate) fn drawable(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
 /// Whether an id can name a folder here: the hub's ids are uuids and the phone's client ids are
 /// 8 to 64 of these characters; anything else is refused before the disk is touched, so no id can
 /// ever reach a path as a traversal.
@@ -380,11 +388,7 @@ impl Fetch {
         if size == 0 || size > THUMB_SRC_MAX {
             return Ok(None);
         }
-        let web = matches!(
-            meta.mime.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        );
-        if !web {
+        if !drawable(&meta.mime) {
             return Ok(None);
         }
         let bytes = std::fs::read(&original)?;

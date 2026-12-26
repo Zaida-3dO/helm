@@ -366,7 +366,7 @@ fn start(
         .ok_or("no local model this PC can reach")?;
     let (server_id, model_name) =
         crate::local::split(&model.id).ok_or("the catalogue gave a strange model id")?;
-    let server = lm.server(server_id, model_name)?;
+    let server = lm.server(server_id, model_name, None)?;
     let mut job = json!({
         "title": title,
         "messages": messages

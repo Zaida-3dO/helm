@@ -10,6 +10,7 @@ use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
 
 pub const GLOBAL_HOTKEY: PrefKey = PrefKey::classified("globalHotkey");
+pub const POINT_HOTKEY: PrefKey = PrefKey::classified("pointHotkey");
 pub const KEEP_AWAKE: PrefKey = PrefKey::classified("keepAwake");
 pub const NOTIFICATIONS: PrefKey = PrefKey::classified("notifications");
 pub const DICTATION_MIC: PrefKey = PrefKey::classified("dictationMic");
@@ -18,15 +19,16 @@ pub const TERMINAL_SHELL: PrefKey = PrefKey::classified("terminalShell");
 /// The stored settings; a missing or malformed row reads as its default.
 pub fn load(conn: &Connection) -> ShellSettings {
     let d = ShellSettings::default();
-    let hotkey = match prefs::read(conn, GLOBAL_HOTKEY.name()) {
+    let chord = |key: PrefKey, default: Option<String>| match prefs::read(conn, key.name()) {
         // An empty string is "cleared" (a null value would delete the row, which reads as the
         // default chord).
         Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => normalise_chord(&s).ok().or(d.global_hotkey.clone()),
-        _ => d.global_hotkey.clone(),
+        Some(Value::String(s)) => normalise_chord(&s).ok().or(default),
+        _ => default,
     };
     ShellSettings {
-        global_hotkey: hotkey,
+        global_hotkey: chord(GLOBAL_HOTKEY, d.global_hotkey),
+        point_hotkey: chord(POINT_HOTKEY, d.point_hotkey),
         keep_awake: parse_keep_awake(prefs::read(conn, KEEP_AWAKE.name())),
         notifications: prefs::get_or(conn, NOTIFICATIONS, NotificationMode::Off),
         dictation_mic: prefs::read(conn, DICTATION_MIC.name())
@@ -59,14 +61,12 @@ fn valid_mic(m: &MicChoice) -> bool {
 /// Validate and store. Returns the settings as stored (the chord normalised).
 pub fn save(tx: &Transaction<'_>, s: &ShellSettings) -> Result<ShellSettings, String> {
     let mut out = s.clone();
-    let hotkey = match &s.global_hotkey {
-        None => json!(""),
-        Some(c) => {
-            let n = normalise_chord(c)?;
-            out.global_hotkey = Some(n.clone());
-            json!(n)
-        }
-    };
+    for c in [&mut out.global_hotkey, &mut out.point_hotkey] {
+        *c = c.as_deref().map(normalise_chord).transpose()?;
+    }
+    if out.global_hotkey.is_some() && out.global_hotkey == out.point_hotkey {
+        return Err("One shortcut cannot both open Helm and start point and talk.".into());
+    }
     if let Some(m) = &s.dictation_mic {
         if !valid_mic(m) {
             return Err(
@@ -75,7 +75,12 @@ pub fn save(tx: &Transaction<'_>, s: &ShellSettings) -> Result<ShellSettings, St
         }
     }
     let sql = |e: PrefError| e.to_string();
-    prefs::set(tx, GLOBAL_HOTKEY, &hotkey).map_err(sql)?;
+    for (key, chord) in [
+        (GLOBAL_HOTKEY, &out.global_hotkey),
+        (POINT_HOTKEY, &out.point_hotkey),
+    ] {
+        prefs::set(tx, key, &json!(chord.as_deref().unwrap_or(""))).map_err(sql)?;
+    }
     prefs::set(
         tx,
         KEEP_AWAKE,
@@ -256,6 +261,7 @@ mod tests {
         let (_d, db) = temp_db(&MigrationRegistry::new());
         let want = ShellSettings {
             global_hotkey: None,
+            point_hotkey: None,
             keep_awake: KeepAwake::Off,
             notifications: NotificationMode::Native,
             dictation_mic: Some(MicChoice {

@@ -746,6 +746,8 @@ pub enum Out {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Transcript {
     Text(String),
+    /// The words, and the speech server's own detailed answer with the time of each.
+    Timed(String, Value),
     /// No speech was heard.
     Empty,
     /// The reason, for the phone.
@@ -764,6 +766,22 @@ pub struct NewTurn {
     /// The lane the phone asked for: `quick` or `deep`. `None`: it did not say, which today and
     /// on any older phone means the deep lane. The hub does not read it; it rides along to Helm.
     pub urgency: Option<String>,
+    /// What the phone's user pointed at while talking: the places and the pictures, as the phone
+    /// sent them. The hub adds the speech server's word times and passes it on to Helm unread.
+    pub pointed: Option<Value>,
+}
+
+/// The most picture bytes one person's unfinished turns may hold here.
+const POINTED_MAX: usize = 24 * 1024 * 1024;
+
+/// About how many bytes of memory a turn's pictures take.
+fn pointed_size(p: &Value) -> usize {
+    p["shots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| s["data"].as_str().map_or(0, str::len))
+        .sum()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -833,6 +851,8 @@ struct TurnRec {
     urgency: Option<String>,
     typed: bool,
     text: String,
+    /// See [`NewTurn::pointed`]. Kept until Helm has it, or until it will never be asked for.
+    pointed: Option<Value>,
     /// When the hub got it.
     at: i64,
     state: TurnState,
@@ -1065,6 +1085,10 @@ impl Person {
             t.changed = now;
             t.text.clear();
             t.sent = None;
+            // A failed turn may be put through the speech server again.
+            if state != TurnState::Failed {
+                t.pointed = None;
+            }
         }
         let mut f = turn_frame(id, state.name());
         for (k, v) in extra {
@@ -1139,6 +1163,7 @@ impl Person {
         t.state = TurnState::Delivered;
         t.changed = now;
         t.text.clear();
+        t.pointed = None;
         t.sent = None;
         self.send_live(&turn_frame(id, "delivered"));
     }
@@ -1398,7 +1423,7 @@ impl Person {
                             continue;
                         }
                         let age = (now - t.at) / 60_000;
-                        let frame = json!({
+                        let mut frame = json!({
                             "type": "voice",
                             "id": t.id,
                             "personId": self.id.to_string(),
@@ -1410,6 +1435,9 @@ impl Person {
                             "continues": t.continues,
                             "urgency": t.urgency,
                         });
+                        if let Some(p) = &t.pointed {
+                            frame["pointed"] = p.clone();
+                        }
                         if line.send(&frame) {
                             t.sent = Some((gen, now));
                             t.went = Some(gen);
@@ -1771,6 +1799,28 @@ impl VoiceBridge {
                     helm_online: online,
                 });
             }
+            if let Some(new) = &t.pointed {
+                let holds = |p: &Person| -> usize {
+                    p.turns
+                        .values()
+                        .filter_map(|r| r.pointed.as_ref())
+                        .map(pointed_size)
+                        .sum()
+                };
+                let size = pointed_size(new);
+                if holds(p) + size > POINTED_MAX {
+                    for r in p.turns.values_mut() {
+                        if r.state == TurnState::Failed {
+                            r.pointed = None;
+                        }
+                    }
+                    if holds(p) + size > POINTED_MAX {
+                        return Begin::Rejected(Reject::QueueFull {
+                            helm_online: online,
+                        });
+                    }
+                }
+            }
             let typed = text.is_some();
             p.turns.insert(
                 t.id.clone(),
@@ -1781,6 +1831,7 @@ impl VoiceBridge {
                     urgency: t.urgency.clone(),
                     typed,
                     text: text.unwrap_or_default(),
+                    pointed: t.pointed,
                     at: now,
                     state: if typed {
                         TurnState::Queued
@@ -1812,9 +1863,13 @@ impl VoiceBridge {
             if p.turns.get(turn).map(|t| t.state) != Some(TurnState::Transcribing) {
                 return;
             }
+            let (result, speech) = match result {
+                Transcript::Timed(t, speech) => (Transcript::Text(t), Some(speech)),
+                r => (r, None),
+            };
             let text = match result {
                 Transcript::Text(t) if !t.trim().is_empty() => clamp(t.trim(), MAX_TEXT_CHARS),
-                Transcript::Text(_) | Transcript::Empty => {
+                Transcript::Text(_) | Transcript::Timed(..) | Transcript::Empty => {
                     p.end(turn, TurnState::Empty, now, &[]);
                     return;
                 }
@@ -1825,6 +1880,9 @@ impl VoiceBridge {
             };
             if let Some(t) = p.turns.get_mut(turn) {
                 t.text.clone_from(&text);
+                if let (Some(p), Some(speech)) = (&mut t.pointed, speech) {
+                    p["speech"] = speech;
+                }
                 t.state = TurnState::Queued;
                 t.changed = now;
             }
@@ -1867,22 +1925,29 @@ impl VoiceBridge {
             people
                 .get(&person)
                 .and_then(|p| p.turns.get(turn))
-                .is_some_and(|t| t.state == TurnState::Transcribing)
+                .filter(|t| t.state == TurnState::Transcribing)
+                .map(|t| t.pointed.is_some())
         };
-        if !waiting {
+        let Some(timed) = waiting else {
             return;
-        }
+        };
         let name = if mime.contains("wav") {
             "turn.wav"
         } else {
             "turn.ogg"
         };
         let result = match retry_transcribing(stt.endpoint(), self.stt_retry_after, || {
-            stt.transcribe(audio.clone(), name, mime)
+            if timed {
+                stt.transcribe_timed(audio.clone(), name, mime)
+            } else {
+                let text = stt.transcribe(audio.clone(), name, mime);
+                Box::pin(async move { text.await.map(|t| (t, None)) })
+            }
         })
         .await
         {
-            Ok(text) => Transcript::Text(text),
+            Ok((text, Some(speech))) => Transcript::Timed(text, speech),
+            Ok((text, None)) => Transcript::Text(text),
             Err(why) => {
                 eprintln!("voice: transcription failed: {why}");
                 // Trouble that should pass: the recording waits for the server to come back and
@@ -2525,6 +2590,7 @@ mod tests {
 
     fn typed(n: u32, text: &str) -> NewTurn {
         NewTurn {
+            pointed: None,
             id: id(n),
             mode: Mode::Conversation,
             continues: None,

@@ -972,8 +972,6 @@ impl ChatPort for FakePort {
             "projects" => {
                 json!({ "projects": [{ "id": "p1", "title": "Work" }], "complete": true })
             }
-            "ready" => json!({ "ready": true }),
-            "fleet" => json!({ "assignments": [], "complete": true }),
             "board_page" => json!({ "board": { "columns": {} } }),
             "item" => json!({ "item": { "id": "i1", "title": "One", "state": "open" } }),
             _ => json!({}),
@@ -1195,6 +1193,10 @@ impl ChatPort for FakePort {
     fn chat_brief(&self, chat_id: String) -> BoxFut<'_, PortResult<Option<RemoteChat>>> {
         let st = self.st();
         ready(Ok(st.chats.iter().find(|c| c.id() == chat_id).cloned()))
+    }
+
+    fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        ready(Ok(json!({ "from": from, "args": args })))
     }
 
     /// One gallery (`g1`, two pictures) and one board (`b1`, options A and B) on every chat.

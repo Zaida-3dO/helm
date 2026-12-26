@@ -34,6 +34,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 mod tool;
+pub mod video;
 
 pub use ops::View;
 pub use settings::{settings_extension, KEY as SETTING_KEY};
@@ -157,6 +158,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
 /// `app_web_search`.
 pub fn register_host_tools(r: &mut helm_hosttools::HostToolRegistry) {
     tool::register_host_tools(r);
+    video::register_host_tools(r);
 }
 
 /// The service and the launch gate that tells chats whether to list the tool. Needs the database,

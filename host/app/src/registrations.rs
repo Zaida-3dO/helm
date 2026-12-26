@@ -44,6 +44,7 @@ pub fn ops(reg: &mut OpRegistry) {
     crate::pet::register_ops(reg);
     crate::petworld::register_ops(reg);
     helm_dictation::register_ops(reg);
+    helm_desktop::register_ops(reg);
     helm_memindex::register_ops(reg);
     // Settings -> Hub's launcher switch: window-only, no agent tool reaches it.
     helm_launcher::register_ops(reg);
@@ -106,6 +107,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_spanish::register_services(services, events);
     // The live-dictation session slot the composer's microphone drives.
     helm_dictation::register_services(services);
+    helm_desktop::register_services(services);
     helm_relay::register_services(services, events);
     // The household library's mirror: after the relay, which puts the hub client in place.
     helm_library::register_services(services, events);
@@ -376,6 +378,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_webtools::register_host_tools(&mut reg);
     helm_skills::register_host_tools(&mut reg);
     helm_dictation::register_host_tools(&mut reg);
+    helm_desktop::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
     helm_projects::startup::register_host_tools(&mut reg);
     // Last: groups, the core list, merged tools, short descriptions and app_help.
@@ -824,6 +827,7 @@ mod host_tool_tests {
             "app_edit_mcp_server",
             "app_update_mcp_server",
             "app_remove_mcp_server",
+            "app_allow_click_site",
             "app_set_mcp_secret",
             "app_set_mcp_level",
             "app_google_sign_in",
@@ -850,12 +854,14 @@ mod host_tool_tests {
             "app_background_result",
             "app_usage_summary",
             "app_gpu",
+            "app_watch_video",
             "app_list_knowledge",
             "app_save_rule",
             "app_save_memory",
             "app_remove_rule",
             "app_add_skill",
             "app_remove_skill",
+            "app_computer",
             "app_memory_index",
             "app_startup_done",
             "app_project_startup",
