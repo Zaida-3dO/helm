@@ -724,16 +724,12 @@ fn run_one(
         Ok(()) => round_basis(rt, chat_id, sub, stop, since),
         Err(why) => (Err(why), None),
     };
-    show_line(
-        rt,
-        chat_id,
-        Some(&if count == 1 {
-            format!("Making a picture with {name}…")
-        } else {
-            format!("Making {count} pictures with {name}…")
-        }),
-        since,
-    );
+    let making_line = if count == 1 {
+        format!("Making a picture with {name}…")
+    } else {
+        format!("Making {count} pictures with {name}…")
+    };
+    show_line(rt, chat_id, Some(&making_line), since);
     let round = Round {
         rt,
         chat_id,
@@ -759,14 +755,22 @@ fn run_one(
             Err("This chat's picture model is not valid; pick another.".to_owned())
         }
         (Some(p), Some(m), Ok(basis)) => {
-            // The graphics card: the loaded text models go first, and the chat says which.
-            if let Some(local) = rt.local_models() {
-                let lines = local.make_room_for_pictures(chat_id, &name);
-                if !lines.is_empty() {
-                    let rows: Vec<RowWrite> = lines.iter().map(|l| notice(l)).collect();
-                    write_rows(rt, chat_id, &rows);
+            // The graphics card: held for this round where something shares it out; else the
+            // loaded text models go first, and the chat says which.
+            let held = rt.local_models().map_or(Ok(None), |local| {
+                let note = |line: &str| round.note(line);
+                let held = local.card_for_pictures(chat_id, count, stop, &note)?;
+                if held.is_some() {
+                    round.note(&making_line);
+                } else {
+                    let lines = local.make_room_for_pictures(chat_id, &name);
+                    if !lines.is_empty() {
+                        let rows: Vec<RowWrite> = lines.iter().map(|l| notice(l)).collect();
+                        write_rows(rt, chat_id, &rows);
+                    }
                 }
-            }
+                Ok(held)
+            });
             making.named(&name);
             // A message another chat or Helm sent carries its header in front; the picture is made
             // of the words after it, not of the header.
@@ -781,7 +785,7 @@ fn run_one(
                     attached: s.attached,
                 }),
             };
-            p.make(ask, stop, &round)
+            held.and_then(|_held| p.make(ask, stop, &round))
         }
     };
     show_line(rt, chat_id, None, since);

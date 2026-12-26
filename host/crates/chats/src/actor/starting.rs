@@ -97,8 +97,23 @@ impl Actor {
         self.emit_thread();
     }
 
+    /// The graphics card is busy with something else, before this turn or in the middle of it:
+    /// the chat says so for as long as that lasts.
+    pub(super) fn on_card_wait(&mut self, why: Option<String>) {
+        match why {
+            Some(why) if self.status().is_busy() => {
+                self.set_loading(why);
+                self.card_wait = true;
+            }
+            Some(_) => {}
+            None => self.clear_loading(),
+        }
+        self.last_output = Instant::now();
+    }
+
     /// The model's first words have arrived (or the turn ended): the loading line goes.
     pub(super) fn clear_loading(&mut self) {
+        self.card_wait = false;
         let had = self.live.lock().unwrap().thread.loading.take().is_some();
         if had {
             self.emit_thread();
@@ -523,6 +538,13 @@ impl Actor {
         model: String,
         sid: Option<String>,
     ) {
+        // A warm-up is for a draft: a person is typing.
+        let lane = sid
+            .as_deref()
+            .and_then(|id| self.submission(id))
+            .map_or(crate::local::Lane::Typed, |s| {
+                crate::local::Lane::of(s.origin)
+            });
         self.prepare_count += 1;
         let token = self.prepare_count;
         self.prepare = Some(Prepare {
@@ -548,6 +570,7 @@ impl Actor {
             model,
             launched,
             in_use,
+            lane,
         };
         let weak = self.me.clone();
         self.sh.handle.spawn(async move {

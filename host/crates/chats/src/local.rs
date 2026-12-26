@@ -154,6 +154,43 @@ impl std::fmt::Debug for LocalServer {
     }
 }
 
+/// How urgent a turn is to whatever shares out the graphics card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Someone spoke and stands there waiting.
+    Voice,
+    /// A person wrote.
+    Typed,
+    /// Another chat, or Helm carrying on what was under way.
+    Work,
+    /// A schedule.
+    Background,
+}
+
+impl Lane {
+    pub fn of(origin: crate::types::SubmissionOrigin) -> Self {
+        use crate::types::SubmissionOrigin as From;
+        match origin {
+            From::Voice | From::Speaker => Self::Voice,
+            From::OtherChat | From::App => Self::Work,
+            From::Schedule => Self::Background,
+            _ => Self::Typed,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Typed => "typed",
+            Self::Work => "work",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// Room held on the graphics card until this is dropped.
+pub type CardHeld = Box<dyn std::any::Any + Send>;
+
 /// One turn about to start on a local server, as the preparation step sees it.
 #[derive(Clone, Debug)]
 pub struct LocalTurn {
@@ -167,6 +204,7 @@ pub struct LocalTurn {
     /// Names launched workers of any chat are using right now, so an older variant of one is
     /// never deleted under it.
     pub in_use: Vec<String>,
+    pub lane: Lane,
 }
 
 /// What a server says about its own request handling, read while a chat has a request open
@@ -233,9 +271,14 @@ pub trait LocalModels: Send + Sync {
         self.knows(server_id)
     }
 
-    /// The server's address, key and limits for a worker launching with `model`. An `Err` is a
-    /// sentence for the chat.
-    fn server(&self, server_id: &str, model: &str) -> Result<LocalServer, String>;
+    /// The server's address, key and limits for a worker launching with `model`: the worker of
+    /// `chat_id`, or a small job of no chat. An `Err` is a sentence for the chat.
+    fn server(
+        &self,
+        server_id: &str,
+        model: &str,
+        chat_id: Option<&str>,
+    ) -> Result<LocalServer, String>;
 
     /// Blocking. Before each turn: make sure the model can run (memory check, the model loaded,
     /// Ollama's variant made) and answer the name the worker should ask the server for. `progress`
@@ -366,6 +409,20 @@ pub trait LocalModels: Send + Sync {
     /// left alone and named instead. Nothing loaded: no sentences.
     fn make_room_for_pictures(&self, _chat_id: &str, _image_model: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Blocking. Where a service shares out the graphics card: ask it for the card for `count`
+    /// pictures of this chat, and wait until it is free. The card is held until the answer is
+    /// dropped. `None`: there is no such service, and [`Self::make_room_for_pictures`] is the way.
+    /// `note` gets a sentence about what is waited for; `stop` ends the wait with an empty `Err`.
+    fn card_for_pictures(
+        &self,
+        _chat_id: &str,
+        _count: u32,
+        _stop: &std::sync::atomic::AtomicBool,
+        _note: &dyn Fn(&str),
+    ) -> Result<Option<CardHeld>, String> {
+        Ok(None)
     }
 
     /// Whether a turn of `chat_id` on `server_id` would have to wait for another chat's turn: one

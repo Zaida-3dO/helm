@@ -62,7 +62,7 @@ fn on_local(sh: &Shared, kind: Small, job: &mut Value) -> Result<(), String> {
     let (server, model) = local
         .small_job_model(kind == Small::Title)
         .ok_or("no local model is ready")?;
-    let s = local.server(&server, &model)?;
+    let s = local.server(&server, &model, None)?;
     job["model"] = json!(model);
     job["localBaseUrl"] = json!(s.base_url);
     job["localKey"] = json!(s.key);

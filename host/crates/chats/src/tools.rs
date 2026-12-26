@@ -4391,7 +4391,12 @@ mod tests {
         fn knows(&self, server_id: &str) -> bool {
             server_id == "ollama"
         }
-        fn server(&self, _: &str, _: &str) -> Result<crate::local::LocalServer, String> {
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<crate::local::LocalServer, String> {
             Err("not used".into())
         }
         fn prepare(&self, _: &crate::local::LocalTurn, _: &dyn Fn(&str)) -> Result<String, String> {

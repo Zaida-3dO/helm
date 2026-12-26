@@ -1374,6 +1374,11 @@ impl ChatRuntime {
         h
     }
 
+    /// What a local chat's turn waits for on the graphics card, or `None` once it waits no more.
+    pub fn card_wait(&self, chat_id: &str, why: Option<&str>) {
+        let _ = self.command(chat_id, Cmd::CardWait(why.map(str::to_owned)));
+    }
+
     /// Hand a command to the chat's actor. On a full channel a "send soon" is retried
     /// for up to [`Limits::send_soon`] and logged if it never fits; anything else is a refusal
     /// ("your message is saved"). Use [`Self::command_soon`] to act when a send soon gives up.

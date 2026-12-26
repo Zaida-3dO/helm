@@ -174,6 +174,8 @@ pub(crate) enum Cmd {
         token: u64,
         text: String,
     },
+    /// What this chat's turn waits for on the graphics card, or `None` once its model is there.
+    CardWait(Option<String>),
     /// That preparation finished: the name the worker should ask the server for, or why no turn
     /// starts.
     LocalPrepared {
@@ -422,6 +424,8 @@ struct Actor {
     finished: bool,
     /// The last worker output (or turn start).
     last_output: Instant,
+    /// The loading line says what the turn waits for on the graphics card.
+    card_wait: bool,
     /// The number of running agents last written beside the chat (`chat_activity.helpers`).
     helpers_noted: std::sync::atomic::AtomicU32,
     /// When `chat_activity.last_activity_at` was last written (writes are at most every 15 s).
@@ -649,6 +653,7 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         stop_hold: None,
         finished: false,
         last_output: Instant::now(),
+        card_wait: false,
         helpers_noted: std::sync::atomic::AtomicU32::new(0),
         activity_written: None,
         edit_waiting: false,
@@ -1385,6 +1390,10 @@ impl Actor {
             Cmd::Warm => self.warm_now(),
             Cmd::StallCheck { after, local_after } => {
                 self.check_local_wait();
+                // Waiting for the graphics card is not silence: the chat says what it waits for.
+                if self.card_wait {
+                    self.last_output = Instant::now();
+                }
                 // A turn held at the start — by the server's cap, by the plan windows or by
                 // hand — gets first look at a freed place. This runs after the queue-position
                 // check: a chat held before its turn ever opened has no launched model, so
@@ -1438,6 +1447,7 @@ impl Actor {
                     self.set_loading(text);
                 }
             }
+            Cmd::CardWait(why) => self.on_card_wait(why),
             Cmd::LocalPrepared { token, result } => self.on_prepared(token, result),
             Cmd::Archived => self.on_archived(),
             Cmd::Restored => {

@@ -3092,7 +3092,12 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
                 _ => None,
             }
         }
-        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
         }
         fn prepare(
@@ -3184,7 +3189,12 @@ async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
             (source == helm_chats::types::ChatSource::Telegram)
                 .then(|| ("local/strata/everyday".to_owned(), None))
         }
-        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
         }
         fn prepare(

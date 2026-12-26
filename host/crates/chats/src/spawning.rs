@@ -155,7 +155,7 @@ pub(crate) fn spawn_off_actor(sh: &Shared, req: SpawnRequest) -> Spawned {
             // chat's task, since the key comes out of the credential store.
             if let Some(l) = req.local.as_mut() {
                 let seam = local.ok_or_else(|| crate::local::NOT_AVAILABLE.to_owned())?;
-                l.server = Some(seam.server(&l.server_id, &l.model)?);
+                l.server = Some(seam.server(&l.server_id, &l.model, Some(&req.chat_id))?);
             }
             spawner.spawn(&req)
         };

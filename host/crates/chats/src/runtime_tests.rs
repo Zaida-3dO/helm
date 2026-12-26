@@ -873,7 +873,12 @@ impl crate::local::LocalModels for FakeLocal {
         matches!(server_id, "ollama" | "strata")
     }
 
-    fn server(&self, _server_id: &str, _model: &str) -> Result<crate::local::LocalServer, String> {
+    fn server(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<crate::local::LocalServer, String> {
         Ok(crate::local::LocalServer {
             base_url: "http://127.0.0.1:9".into(),
             key: "sk-fake-local-key".into(),
