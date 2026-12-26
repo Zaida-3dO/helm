@@ -121,12 +121,16 @@ export class ShellController {
   select = (chatId: string | null, opts: SelectOptions = {}): void => {
     const projectId = opts.projectId !== undefined ? opts.projectId : chatId === this.sel.chatId ? this.sel.projectId : null;
     const next: Selection = { chatId, projectId };
-    this.focus = chatId && opts.messageId ? { chatId, messageId: opts.messageId } : null;
-    if (next.chatId === this.sel.chatId && next.projectId === this.sel.projectId && !this.focus) return;
-    if (chatId !== (this.history.current?.chatId ?? null) || this.focus) {
+    const focus = chatId && opts.messageId ? { chatId, messageId: opts.messageId } : null;
+    if (next.chatId === this.sel.chatId && next.projectId === this.sel.projectId && !focus) {
+      this.focus = null;
+      return;
+    }
+    if (chatId !== (this.history.current?.chatId ?? null) || focus) {
       this.leaveStep();
       this.history.visit(chatId ? { chatId, messageId: opts.messageId ?? null } : null);
     }
+    this.focus = focus;
     this.show(next);
   };
 
@@ -136,8 +140,9 @@ export class ShellController {
     this.schedulePersist();
   }
 
+  /** Note where the reader is. A chat they leave before it is on screen keeps the place it had. */
   private leaveStep(): void {
-    this.history.leave(this.readingAt?.() ?? null);
+    if (this.readingAt && !this.focus) this.history.leave(this.readingAt());
   }
 
   /** Whether there is a step to go back (-1) or forward (1) to. */
@@ -147,7 +152,8 @@ export class ShellController {
 
   /**
    * Back or forward, to where the reader was in that chat. A chat that rolled over since opens where
-   * it lives now, and one that is gone is passed over. Steps asked for quickly are taken in turn.
+   * it lives now, and one that is gone is passed over; one that cannot be asked about opens as it
+   * is. Steps asked for quickly are taken in turn.
    */
   step = (dir: Direction): Promise<void> => (this.stepping = this.stepping.then(() => this.takeStep(dir)));
 
@@ -155,7 +161,7 @@ export class ShellController {
     for (;;) {
       const step = this.history.peek(dir);
       if (!step) break;
-      const now = await resolveChat(this.ops, step.chatId).catch(() => null);
+      const now = await resolveChat(this.ops, step.chatId).catch((e: unknown) => ((e as { code?: unknown } | null)?.code === 'not_found' ? null : step.chatId));
       if (this.history.peek(dir) !== step) return;
       if (now !== step.chatId) {
         this.history.rename(step.chatId, now);

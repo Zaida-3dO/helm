@@ -74,6 +74,35 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       await waitStatus(page(), "idle");
       await page().locator(tid("transcript-row", '[data-role="user"]')).last().locator("a").first().click();
       await shows(source);
+      // Back twice without scrolling returns to the same message both times, not one higher.
+      const longChat = await newChat(page(), scratchDir("helm-e2e-chat-"));
+      const words = "a line of a long message that fills the window\n".repeat(12);
+      for (let i = 1; i <= 5; i++) {
+        await send(page(), `message ${i}\n${words}`);
+        await waitStatus(page(), "idle");
+      }
+      await page().locator(tid("transcript")).hover();
+      await page().mouse.wheel(0, -900);
+      const reading = () =>
+        page().evaluate(() => {
+          const el = document.querySelector('[data-testid="transcript"]')!;
+          const line = el.getBoundingClientRect().top + el.clientHeight / 3 + 2;
+          const above = [...el.querySelectorAll<HTMLElement>("[data-row-id]")].filter((r) => r.getBoundingClientRect().top <= line);
+          return above.at(-1)?.dataset.rowId;
+        });
+      await page().waitForTimeout(500);
+      const left = await reading();
+      await page().locator(tid("history-back")).click();
+      await shows(source);
+      for (const visit of ["first", "second"]) {
+        await page().locator(tid("history-forward")).click();
+        await shows(longChat);
+        await page().waitForFunction((id) => document.querySelector(`[data-testid="transcript"] [data-row-id="${id}"]`), left, { timeout: 20_000 });
+        await page().waitForTimeout(800);
+        assert.equal(await reading(), left, `the message left at, on the ${visit} return`);
+        await page().locator(tid("history-back")).click();
+        await shows(source);
+      }
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");

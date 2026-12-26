@@ -207,20 +207,31 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
 
   // "Around" jumps: load the page around a row, then scroll to it. Nothing
   // links to an old row yet; the dev console can call window.__helmJump(rowId).
+  /** The row a jump is on its way to while its page loads. */
+  const arriving = useRef<number | null>(null);
   const jumpAround = useCallback(
     async (rowId: number) => {
-      // The row may sit in any session of the stack; the host resolves it there.
-      await store.reread(chatId, async () => {
-        const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
-        store.setKeep(chatId, 'oldest');
-        return page;
-      });
+      arriving.current = rowId;
+      try {
+        // The row may sit in any session of the stack; the host resolves it there.
+        await store.reread(chatId, async () => {
+          const page = await ops.page(chatId, { around: rowId, inclusive: true, stack: true });
+          store.setKeep(chatId, 'oldest');
+          return page;
+        });
+      } catch (e) {
+        arriving.current = null;
+        throw e;
+      }
       // The jump is an effect on the target, so clear it first: the same link clicked again jumps again.
       flushSync(() => setJumpTo(null));
       setJumpTo(rowId);
     },
     [ops, store, chatId],
   );
+  useEffect(() => {
+    if (jumpTo !== null) arriving.current = null;
+  }, [jumpTo]);
   // A selection that asked to land on one message (a chat link, an open event) jumps there once,
   // loading that row's page from wherever it sits in the stack. The request is taken once, whether
   // this chat was just opened or was already on screen.
@@ -435,12 +446,12 @@ export function ChatView({ chatId, store, ops, flushers, sendShortcut }: ChatVie
   // Back returns the reader to the message they were on.
   const hasNewer = view.hasNewer;
   useEffect(() => {
-    const read = () => readingRow(transcriptBox.current, !hasNewer);
+    const read = () => (arriving.current !== null ? String(arriving.current) : readingRow(transcriptBox.current, !hasNewer, jumpTo));
     shell.readingAt = read;
     return () => {
       if (shell.readingAt === read) shell.readingAt = null;
     };
-  }, [shell, hasNewer]);
+  }, [shell, hasNewer, jumpTo]);
   // Ctrl+A then Ctrl+C copies the whole chat, not just the rows that are mounted.
   const wholeChat = useWholeChat(transcriptBox, (before) => ops.page(chatId, { ...(before ? { before } : {}), stack: true }), (text) => setNotice(text));
   // Find in chat: the host searches the whole history; a match in a row that is not

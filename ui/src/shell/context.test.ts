@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApi } from '../api/client.ts';
+import { ApiError, createApi } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import { chatOps } from '../api/ops.ts';
 import { ChatStore } from '../state/store.ts';
@@ -19,7 +19,8 @@ function harness(stored: Record<string, unknown> = {}, moved: Record<string, str
     if (op === 'preference_get') return stored[(payload.args as { key: string }).key] ?? null;
     const chatId = (payload.args as { chatId?: string } | undefined)?.chatId;
     if (op === 'chat_get') {
-      if (moved[chatId!] === null) throw new Error('gone');
+      if (moved[chatId!] === null) throw new ApiError('not_found', 'gone');
+      if (chatId === 'unread') throw new ApiError('internal', 'busy');
       return { chat: { stackId: moved[chatId!] ? 's' : null } };
     }
     if (op === 'chat_stack') return { latestId: moved[chatId!] };
@@ -76,6 +77,7 @@ test('back and forward walk the chats and messages opened, returning to where th
   shell.select('b');
   shell.readingAt = () => null;
   shell.chooseChat('b', { messageId: '3' }); // a jump within the open chat is a step of its own
+  shell.takeFocus('b');
   shell.select('gone');
   shell.select('old');
   shell.select(null); // the new-chat page
@@ -97,6 +99,12 @@ test('back and forward walk the chats and messages opened, returning to where th
   assert.deepEqual(at(), ['b', undefined]);
   await shell.step(1);
   assert.deepEqual(at(), ['c2', undefined]);
+  // A chat that cannot be read just now is no chat that is gone: its step stays, and opens.
+  shell.select('unread', { messageId: '5' });
+  // Left again before it was on screen, it keeps the message it was opened at.
+  shell.select('d');
+  await shell.step(-1);
+  assert.deepEqual(at(), ['unread', '5']);
 });
 
 test('a chat picked by hand brings back a panel that fills the window; other selections do not', () => {
