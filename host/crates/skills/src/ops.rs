@@ -9,7 +9,7 @@
 //! | `knowledge_get` | blocking | `{layer}` → `{layer, folder, rules, skills, agents, clashes, budget}` |
 //! | `knowledge_rule_read` | blocking | `{layer, path}` → `{rule, text}` (the text without its title line) |
 //! | `knowledge_rule_write` | maintenance | `{layer, path?, title, text, revision?, when?}` → `{rule}`; a stale `revision` is a conflict; `when` rewrites every trigger key (an empty one clears them) |
-//! | `knowledge_rules_preview` | blocking | `{layer, folder?, kind?, person?}` (plus optional `tool`/`command`) → `{rules: [{path, layer, title, decision, fires, why}]}` — which rules a chat there would get |
+//! | `knowledge_rules_preview` | blocking | `{layer, folder?, kind?, source?, person?}` (plus optional `tool`/`command`) → `{rules: [{path, layer, title, decision, fires, why}]}` — which rules a chat there would get |
 //! | `knowledge_delete` | maintenance | `{layer, kind: rule\|skill\|agent, name}` → the layer as `knowledge_get` |
 //! | `knowledge_move` | maintenance | `{kind, name, from, to}` → `{moved}`; refused when the name is taken there |
 //! | `knowledge_copy` | maintenance | `{kind, name, from, to}` → `{copied}`; as a move, but the original stays |
@@ -437,6 +437,10 @@ struct RulesPreviewArgs {
     /// from the folder.
     #[serde(default)]
     kind: Option<String>,
+    /// `app`, `telegram`, `speakers`, `voice` or `schedules`: the door the imagined chat came in
+    /// through; an absent one says app.
+    #[serde(default)]
+    source: Option<String>,
     /// The profile name of the imagined chat's person.
     #[serde(default)]
     person: Option<String>,
@@ -458,6 +462,13 @@ fn preview_why(w: &rules::RuleWhen, facts: &triggers::Facts) -> String {
             "kinds says {} — this chat is {}",
             lower(&w.kinds),
             facts.kind.as_str()
+        );
+    }
+    if !w.sources.is_empty() && !facts.source.in_list(&w.sources) {
+        return format!(
+            "sources says {} — this chat came in through {}",
+            lower(&w.sources),
+            facts.source.as_str()
         );
     }
     if !w.people.is_empty()
@@ -534,6 +545,11 @@ fn knowledge_rules_preview(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
         }),
         project_id: None,
         cwd: a.folder.clone().filter(|f| !f.trim().is_empty()),
+        source: a
+            .source
+            .as_deref()
+            .and_then(triggers::Source::parse)
+            .unwrap_or_default(),
         orchestrating: a.kind.as_deref() == Some("orchestrating"),
         household: a.kind.as_deref() == Some("household"),
     };
@@ -1000,6 +1016,31 @@ mod tests {
         .unwrap();
         assert_eq!(row_in(&fired, &tpath)["decision"], "hidden");
         assert_eq!(row_in(&fired, &tpath)["fires"], true);
+
+        // A rule that reaches one door only: `sources: schedules`, so an app chat hides it and an
+        // imagined scheduled chat gets it whole.
+        let door = knowledge_rule_write(
+            &ctx,
+            json!({
+                "layer": sam,
+                "title": "Scheduled work",
+                "text": "Report the run when it finishes.",
+                "when": {"sources": ["schedules"]}
+            }),
+        )
+        .unwrap();
+        let dpath = door["rule"]["path"].as_str().unwrap().to_owned();
+        assert_eq!(door["rule"]["when"]["sources"][0], "schedules");
+        let app_preview = knowledge_rules_preview(&ctx, json!({"layer": sam})).unwrap();
+        assert_eq!(row_in(&app_preview, &dpath)["decision"], "hidden");
+        assert_eq!(
+            row_in(&app_preview, &dpath)["why"],
+            "sources says schedules — this chat came in through app"
+        );
+        let sched_preview =
+            knowledge_rules_preview(&ctx, json!({"layer": sam, "source": "schedules"})).unwrap();
+        assert_eq!(row_in(&sched_preview, &dpath)["decision"], "full");
+        knowledge_delete(&ctx, json!({"layer": sam, "kind": "rule", "name": dpath})).unwrap();
 
         // Put Sam's list back to the one rule the copy/move section works with: drop the trigger
         // rule now that its previews have been read.

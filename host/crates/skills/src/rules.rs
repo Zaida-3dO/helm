@@ -131,6 +131,9 @@ pub struct RuleWhen {
     pub commands: Vec<String>,
     /// The kinds of chat the rule reaches: `coding`, `orchestrating` or `household`.
     pub kinds: Vec<String>,
+    /// The ways a chat can come in that the rule reaches: `app`, `telegram`, `speakers`, `voice`
+    /// or `schedules` — the door its first message took, carried on through a roll over or a fork.
+    pub sources: Vec<String>,
     /// Profile names of the people whose chats the rule reaches, matched case-insensitively.
     pub people: Vec<String>,
     /// First day (local `YYYY-MM-DD`) the rule applies; before it the chat sees nothing.
@@ -145,7 +148,7 @@ pub struct RuleWhen {
 }
 
 /// Every trigger key, in the order a rewrite writes them and `problems` name them.
-pub const TRIGGER_KEYS: [&str; 13] = [
+pub const TRIGGER_KEYS: [&str; 14] = [
     "show",
     "otherwise",
     "before",
@@ -155,6 +158,7 @@ pub const TRIGGER_KEYS: [&str; 13] = [
     "tools",
     "commands",
     "kinds",
+    "sources",
     "people",
     "from",
     "until",
@@ -174,6 +178,7 @@ impl RuleWhen {
             && self.tools.is_empty()
             && self.commands.is_empty()
             && self.kinds.is_empty()
+            && self.sources.is_empty()
             && self.people.is_empty()
             && self.from.is_none()
             && self.until.is_none()
@@ -215,6 +220,17 @@ impl RuleWhen {
                 ));
             }
         }
+        for s in &self.sources {
+            let s = s.to_lowercase();
+            if !matches!(
+                s.as_str(),
+                "app" | "telegram" | "speakers" | "voice" | "schedules"
+            ) {
+                return Err(format!(
+                    "sources: {s}: use app, telegram, speakers, voice or schedules"
+                ));
+            }
+        }
         for (name, v) in [
             ("from", &self.from),
             ("until", &self.until),
@@ -232,6 +248,7 @@ impl RuleWhen {
             ("pcs", &self.pcs),
             ("tools", &self.tools),
             ("commands", &self.commands),
+            ("sources", &self.sources),
             ("people", &self.people),
         ] {
             for v in list {
@@ -277,6 +294,7 @@ impl RuleWhen {
             ("tools", list(&self.tools)),
             ("commands", list(&self.commands)),
             ("kinds", list(&self.kinds)),
+            ("sources", list(&self.sources)),
             ("people", list(&self.people)),
             ("from", word(&self.from)),
             ("until", word(&self.until)),
@@ -306,7 +324,7 @@ impl RuleWhen {
             (true, false) => parts.push(self.commands.join(", ")),
             (true, true) => {}
         }
-        for list in [&self.kinds, &self.people] {
+        for list in [&self.kinds, &self.sources, &self.people] {
             if !list.is_empty() {
                 parts.push(list.join(", "));
             }
@@ -392,7 +410,7 @@ fn read_trigger_line(w: &mut RuleWhen, key: &str, value: &str) {
                 _ => w.before = Some(got),
             }
         }
-        "folders" | "hosts" | "pcs" | "tools" | "commands" | "kinds" | "people" => {
+        "folders" | "hosts" | "pcs" | "tools" | "commands" | "kinds" | "sources" | "people" => {
             let more = split_list(value);
             match key {
                 "folders" => w.folders.extend(more),
@@ -401,6 +419,21 @@ fn read_trigger_line(w: &mut RuleWhen, key: &str, value: &str) {
                 "tools" => w.tools.extend(more),
                 "commands" => w.commands.extend(more),
                 "people" => w.people.extend(more),
+                "sources" => {
+                    let (keep, bad): (Vec<String>, Vec<String>) =
+                        more.into_iter().map(|s| s.to_lowercase()).partition(|s| {
+                            matches!(
+                                s.as_str(),
+                                "app" | "telegram" | "speakers" | "voice" | "schedules"
+                            )
+                        });
+                    for s in bad {
+                        w.problems.push(format!(
+                            "sources: {s}: use app, telegram, speakers, voice or schedules"
+                        ));
+                    }
+                    w.sources.extend(keep);
+                }
                 _ => {
                     let (keep, bad): (Vec<String>, Vec<String>) =
                         more.into_iter().map(|k| k.to_lowercase()).partition(|k| {
@@ -836,6 +869,7 @@ mod tests {
             "tools: Bash, mcp__*browser*",
             "commands: taskkill, git push",
             "kinds: coding, household, wrong-one",
+            "sources: schedules, wrong-one",
             "people: alice",
             "from: 2026-11-26",
             "until: not-a-date",
@@ -864,6 +898,11 @@ mod tests {
             ["coding", "household"],
             "bad kinds are screened out"
         );
+        assert_eq!(
+            f.when.sources,
+            ["schedules"],
+            "bad sources are screened out"
+        );
         assert_eq!(f.when.people, ["alice"]);
         assert_eq!(f.when.from.as_deref(), Some("2026-11-26"));
         assert_eq!(f.when.until, None, "a bad date is ignored");
@@ -872,6 +911,7 @@ mod tests {
             f.when.problems,
             [
                 "kinds: wrong-one: use coding, orchestrating or household",
+                "sources: wrong-one: use app, telegram, speakers, voice or schedules",
                 "until: not a YYYY-MM-DD date"
             ]
         );
@@ -914,6 +954,7 @@ mod tests {
             commands: vec!["taskkill".into(), "git push".into()],
             folders: vec!["C:\\odd, name".into()],
             kinds: vec!["coding".into()],
+            sources: vec!["schedules".into()],
             until: Some("2027-01-31".into()),
             ..Default::default()
         };
@@ -939,6 +980,11 @@ mod tests {
             "the comma path comes back quoted"
         );
         assert_eq!(front.when.kinds, ["coding"]);
+        assert_eq!(
+            front.when.sources,
+            ["schedules"],
+            "the key survives a write round-trip"
+        );
         assert_eq!(front.when.until.as_deref(), Some("2027-01-31"));
         assert!(front.when.problems.is_empty());
 
@@ -1051,12 +1097,13 @@ mod tests {
             tools: vec!["Bash".into()],
             commands: vec!["taskkill".into(), "pkill".into()],
             kinds: vec!["coding".into()],
+            sources: vec!["schedules".into(), "telegram".into()],
             until: Some("2027-01-31".into()),
             ..Default::default()
         };
         assert_eq!(
             w.summary(today),
-            "Bash: taskkill, pkill · coding · until 31 Jan 2027"
+            "Bash: taskkill, pkill · coding · schedules, telegram · until 31 Jan 2027"
         );
         let (f, _) = split_front(
             "---\nfrom: 2026-11-01\nreview: 2026-12-15\nfolders: C:\\work\\repo\n---\nx",

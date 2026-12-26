@@ -48,14 +48,60 @@ impl ChatKind {
     }
 }
 
-/// What a chat is, as far as triggers look: where it runs, what kind it is, whose it is, which
-/// PC it runs on, and today's local date. `today` is a field so a whole decision walk can be
-/// tested without moving the clock.
+/// Where a chat came in: the door its first message took. A chat that carries on another (a roll
+/// over or a fork) carries its door too, so a chat a schedule starts reads as one for its whole
+/// life, whatever it hears later.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Source {
+    #[default]
+    App,
+    Telegram,
+    Speakers,
+    Voice,
+    Schedules,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Source::App => "app",
+            Source::Telegram => "telegram",
+            Source::Speakers => "speakers",
+            Source::Voice => "voice",
+            Source::Schedules => "schedules",
+        }
+    }
+
+    /// Parse the name of a source; None for anything else.
+    pub fn parse(name: &str) -> Option<Source> {
+        match name.to_ascii_lowercase().as_str() {
+            "app" => Some(Source::App),
+            "telegram" => Some(Source::Telegram),
+            "speakers" => Some(Source::Speakers),
+            "voice" => Some(Source::Voice),
+            "schedules" => Some(Source::Schedules),
+            _ => None,
+        }
+    }
+
+    /// True when the source is one of the names (an empty list accepts all). Case-insensitive:
+    /// the header keeps whatever spelling a person wrote.
+    pub fn in_list(self, names: &[String]) -> bool {
+        names.iter().any(|n| n.eq_ignore_ascii_case(self.as_str()))
+    }
+}
+
+/// What a chat is, as far as triggers look: where it runs, what kind it is, where it came in,
+/// whose it is, which PC it runs on, and today's local date. `today` is a field so a whole
+/// decision walk can be tested without moving the clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
     /// The chat's folder; None for chats with none (a phone or speaker chat, say).
     pub cwd: Option<PathBuf>,
     pub kind: ChatKind,
+    /// The door the chat came in through: its first message's origin, carried on through the
+    /// chats it has continued into.
+    pub source: Source,
     /// The chat has started chats that are still open: rules for `orchestrating` chats reach it too.
     pub orchestrating: bool,
     /// The profile name of the person whose chat it is.
@@ -98,6 +144,7 @@ impl Facts {
         Facts {
             cwd,
             kind,
+            source: who.source,
             orchestrating: who.orchestrating,
             person: who.profile.as_ref().map(|p| p.name.clone()),
             pc: pc_name(),
@@ -314,6 +361,9 @@ pub enum Decision {
 /// would fire (`otherwise` does not rescue it).
 pub(crate) fn chat_gate(when: &RuleWhen, facts: &Facts) -> bool {
     if !when.kinds.is_empty() && !facts.in_kinds(&when.kinds) {
+        return false;
+    }
+    if !when.sources.is_empty() && !facts.source.in_list(&when.sources) {
         return false;
     }
     if !when.people.is_empty()
@@ -1208,6 +1258,7 @@ mod tests {
         Facts {
             cwd: cwd.map(PathBuf::from),
             kind,
+            source: Source::App,
             orchestrating: false,
             person: person.map(str::to_owned),
             pc: pc.to_owned(),
@@ -1239,6 +1290,10 @@ mod tests {
         let f = coding();
         let running_others = Facts {
             orchestrating: true,
+            ..coding()
+        };
+        let scheduled = Facts {
+            source: Source::Schedules,
             ..coding()
         };
         // (trigger pairs, always, body length in chars, chat facts, expected decision)
@@ -1349,6 +1404,42 @@ mod tests {
                 false,
                 50,
                 f.clone(),
+                Decision::Hidden,
+            ),
+            // The door a chat came in: one of the list, any spelling.
+            (
+                vec![("sources", "schedules")],
+                false,
+                50,
+                f.clone(),
+                Decision::Hidden,
+            ),
+            (
+                vec![("sources", "schedules")],
+                false,
+                50,
+                scheduled.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("sources", "Schedules, telegram")],
+                false,
+                50,
+                scheduled.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("sources", "app")],
+                false,
+                50,
+                f.clone(),
+                Decision::Full,
+            ),
+            (
+                vec![("sources", "telegram")],
+                false,
+                50,
+                scheduled.clone(),
                 Decision::Hidden,
             ),
             // Dates are inclusive at both ends; a not-yet or expired rule is hidden.

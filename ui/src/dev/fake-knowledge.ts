@@ -20,7 +20,7 @@ function param(name: string): string | null {
 
 const emptyWhen = (): RuleWhen => ({
   show: null, otherwise: null, before: null,
-  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], people: [],
+  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], sources: [], people: [],
   from: null, until: null, review: null, problems: [],
 });
 
@@ -32,7 +32,7 @@ function normWhen(v: unknown): RuleWhen {
   return {
     show: one('show'), otherwise: one('otherwise'), before: one('before'),
     folders: list('folders'), hosts: list('hosts'), pcs: list('pcs'), tools: list('tools'),
-    commands: list('commands'), kinds: list('kinds'), people: list('people'),
+    commands: list('commands'), kinds: list('kinds'), sources: list('sources'), people: list('people'),
     from: one('from'), until: one('until'), review: one('review'), problems: [],
   };
 }

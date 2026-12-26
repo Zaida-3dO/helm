@@ -166,7 +166,7 @@ export function knowledgeOps(api: Api) {
      * Which rules a chat like the one described would be shown at launch, and whether one described
      * tool call fires a moment rule. Reads the list together with Everyone's, as a chat gets them.
      */
-    rulesPreview: (a: { layer: string; folder?: string; kind?: string; person?: string; tool?: string; command?: string }) =>
+    rulesPreview: (a: { layer: string; folder?: string; kind?: string; source?: string; person?: string; tool?: string; command?: string }) =>
       api<{ rules: RulePreviewRow[] }>('knowledge_rules_preview', a).then((r) => r.rules ?? []),
     ruleRead: (layer: string, path: string) =>
       api<{ rule: RuleRow; text: string }>('knowledge_rule_read', { layer, path }),
