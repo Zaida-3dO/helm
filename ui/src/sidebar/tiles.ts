@@ -1,16 +1,17 @@
 // The tile row's layout, as pure functions. Tile 1 is always New and tile 2 always Search; the
-// views (Flagged, Pages, Library, Queue, Tasks, Schedules) follow in most-recently-used order. When they do not all fit,
-// the last slot is a More tile that holds the rest. The saved order lives on this device only.
+// views (Flagged, Pages, Library, Queue, Tasks, Schedules, Health) follow in most-recently-used
+// order. When they do not all fit, the last slot is a More tile that holds the rest. The saved
+// order lives on this device only.
 
 export const TILE_MIN = 56;
 export const TILE_GAP = 4;
 /** New, Search and More: the tiles that are always there. */
 export const FIXED_SLOTS = 3;
 
-export type ViewTileId = 'flagged' | 'pages' | 'library' | 'queue' | 'tasks' | 'schedules';
+export type ViewTileId = 'flagged' | 'pages' | 'library' | 'queue' | 'tasks' | 'schedules' | 'health';
 
 /** The order a fresh install starts with, before any view has been opened. */
-export const DEFAULT_VIEW_ORDER: readonly ViewTileId[] = ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules'];
+export const DEFAULT_VIEW_ORDER: readonly ViewTileId[] = ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules', 'health'];
 
 /** The `localStorage` key of the saved view order (per device, keeps views that are off). */
 export const TILES_KEY = 'helm.sidebar.tiles';
