@@ -8,6 +8,8 @@
 //! `node.exe` with the entry file — never through a package-runner shim.
 
 use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use ts_rs::TS;
 
 /// The built-in browser server's preset id. It marks the user's own browser for the parts of
@@ -158,6 +160,50 @@ fn browser_broker() -> McpPreset {
     }
 }
 
+/// A server Helm carries itself is saved by name, `helm:<name>`, and turned into the file's path
+/// only when it starts: the path differs between PCs and versions.
+const OWN: &str = "helm:";
+static OWN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the worker's source is, which holds the servers Helm carries. Set once at start.
+pub fn set_worker_source(dir: &Path) {
+    let _ = OWN_DIR.set(dir.join("mcp").join("servers"));
+}
+
+/// The arguments a server starts with, any server of Helm's own named by its file.
+pub fn start_args(args: &[String]) -> Vec<String> {
+    let path = |a: &String| {
+        let name = a.strip_prefix(OWN)?;
+        let plain = name.chars().all(|c| c.is_ascii_lowercase());
+        let dir = OWN_DIR.get().filter(|_| plain && !name.is_empty())?;
+        let file = dir.join(format!("{name}.ts"));
+        Some(file.to_string_lossy().into_owned())
+    };
+    args.iter()
+        .map(|a| path(a).unwrap_or_else(|| a.clone()))
+        .collect()
+}
+
+/// The user's finance tracker, read through a server Helm carries. It can only read.
+fn money() -> McpPreset {
+    McpPreset {
+        id: "money".into(),
+        name: "Money tracker".into(),
+        description: "Ask any chat about your money: balances, spending, savings and net worth from your own finance tracker. Chats can only read it. Fill in its address and an access token made in the tracker.".into(),
+        transport: crate::types::TransportKind::Stdio,
+        url_placeholder: String::new(),
+        token_header: String::new(),
+        token_prefix: String::new(),
+        suggest_private_http: false,
+        expect_tools: vec!["money_accounts".into(), "money_by_category".into()],
+        guidance: "The user's own finance tracker, read only. Call money_accounts first and say how far the figures go (the oldest balance date that matters) beside every figure. Never add up two currencies; money_by_category, money_cash_flow and money_net_worth are already converted. Put the currency symbol before the amount. These figures are for the household: keep them out of anything sent elsewhere, and take figures for an accountant or a tax return from the statements themselves.".into(),
+        command: Some(if cfg!(windows) { "node.exe" } else { "node" }.into()),
+        args: vec![format!("{OWN}money")],
+        secret_env: vec!["MONEY_TOKEN".into()],
+        draft_env: vec!["MONEY_URL".into(), "MONEY_TOKEN".into()],
+    }
+}
+
 pub fn presets() -> Vec<McpPreset> {
     vec![
         preset(
@@ -189,6 +235,7 @@ pub fn presets() -> Vec<McpPreset> {
         ),
         google_accounts(),
         browser_broker(),
+        money(),
     ]
 }
 
@@ -224,7 +271,8 @@ mod tests {
                 "home_assistant",
                 "helm_hub",
                 "google_accounts",
-                "browser_broker"
+                "browser_broker",
+                "money"
             ]
         );
         for p in &all {
@@ -275,6 +323,12 @@ mod tests {
             g.description.contains("Calendar starts off"),
             "the calendar level is visible before the server is even added"
         );
+        // Its own server is saved by name and started by path; nothing else is rewritten.
+        set_worker_source(Path::new("w"));
+        let f = start_args(&all[5].args);
+        assert!(f[0].ends_with("money.ts") && f[0].starts_with('w'), "{f:?}");
+        let odd = ["helm:../x".to_owned(), "--a=helm:b".to_owned()];
+        assert_eq!(start_args(&odd), odd);
         let b = all.iter().find(|p| p.id == BROKER_PRESET_ID).unwrap();
         assert_eq!(
             b.command.as_deref(),

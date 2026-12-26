@@ -531,7 +531,7 @@ impl McpStore {
             preset: s.preset.clone(),
             transport: t.kind,
             command: t.command.clone(),
-            args: t.args.clone(),
+            args: crate::presets::start_args(&t.args),
             env: BTreeMap::new(),
             url: t.url.clone(),
             headers: BTreeMap::new(),
