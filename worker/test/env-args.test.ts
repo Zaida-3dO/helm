@@ -230,8 +230,16 @@ test("Claude Code's worktree tools stay disallowed unless the launch allows them
   assert.ok(!on.includes("EnterWorktree") && !on.includes("ExitWorktree"));
   assert.ok(on.includes("CronCreate"), "the other native tools stay disallowed");
   assert.ok(list({ worktreeTools: true }, { HELM_WORKTREE_OFF_LIST: "C:/p/worktrees-off.tsv" }).includes("EnterWorktree"));
-  const flagValue = flag(buildClaudeArgs({ worktreeTools: true }), "--disallowedTools") ?? "";
-  assert.ok(!flagValue.includes("EnterWorktree") && flagValue.includes("RemoteTrigger"));
+  // buildClaudeArgs reads the ambient env, and a Helm chat's shell carries a worktrees-off
+  // list, so pin it: this checks the wiring, not the shell the test happens to run in.
+  const savedOffList = process.env.HELM_WORKTREE_OFF_LIST;
+  delete process.env.HELM_WORKTREE_OFF_LIST;
+  try {
+    const flagValue = flag(buildClaudeArgs({ worktreeTools: true }), "--disallowedTools") ?? "";
+    assert.ok(!flagValue.includes("EnterWorktree") && flagValue.includes("RemoteTrigger"));
+  } finally {
+    if (savedOffList !== undefined) process.env.HELM_WORKTREE_OFF_LIST = savedOffList;
+  }
 });
 
 test("Claude Code's schedule tools come off the disallowed list only on request, and every call is redirected", () => {
