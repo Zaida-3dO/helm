@@ -143,6 +143,58 @@ pub struct TelegramMessage {
     pub sent_at: i64,
     pub age_minutes: Option<i64>,
     pub bot: Option<String>,
+    /// What the bot told this person on its own since they last wrote ([`TelegramAlert`]).
+    pub alerts: Vec<SaidAlert>,
+}
+
+/// One alert the person has seen, as it comes with their next message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaidAlert {
+    pub text: String,
+    /// What it is about, as the program that posted it names it.
+    pub topic: Option<String>,
+    /// The name of the picture that went with it.
+    pub picture: Option<String>,
+}
+
+/// How much an alert from another program may disturb, or that what it was about is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertLevel {
+    Wake,
+    Today,
+    Soon,
+    Note,
+    Over,
+}
+
+impl AlertLevel {
+    fn parse(s: &str) -> Option<AlertLevel> {
+        Some(match s {
+            "wake" => AlertLevel::Wake,
+            "today" => AlertLevel::Today,
+            "soon" => AlertLevel::Soon,
+            "note" => AlertLevel::Note,
+            "over" => AlertLevel::Over,
+            _ => return None,
+        })
+    }
+}
+
+/// An alert the hub offers this PC to keep, or tells it the bot has sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TelegramAlert {
+    pub id: String,
+    pub person: Option<String>,
+    pub level: AlertLevel,
+    pub text: String,
+    pub topic: Option<String>,
+    pub picture: Option<String>,
+    /// The earlier alert this one is about.
+    pub onto: Option<String>,
+    pub sent_at: i64,
+    /// The bot has sent it, as message `message_id`. Otherwise Helm is asked to keep it.
+    pub sent: bool,
+    pub message_id: Option<i64>,
 }
 
 /// Who wrote a Telegram group message, as the hub saw them. Anyone in a listed group may write:
@@ -221,6 +273,11 @@ pub struct ServiceRecovered {
 pub trait TelegramSink: Send + Sync {
     /// `Ok` once the message is safely in Helm (it is then acknowledged to the hub).
     fn deliver<'a>(&'a self, msg: TelegramMessage) -> BoxFut<'a, Result<(), String>>;
+    /// An alert from another program. `Ok` once Helm keeps it, or has noted one the bot sent;
+    /// `Err` leaves the bot to send it itself.
+    fn alert<'a>(&'a self, _alert: TelegramAlert) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async { Err("this PC keeps no alerts".to_owned()) })
+    }
     /// `/stop` from the person's Telegram. `person` `None`: an older hub, the PC's own person.
     fn stop<'a>(&'a self, person: Option<String>) -> BoxFut<'a, ()>;
     /// The user tapped button `index` of the approval ask `id` ([`LineHandle::telegram_ask`]).
@@ -670,7 +727,7 @@ impl LineHandle {
         }
     }
 
-    fn resolve_peer(&self, id: &str, answer: Result<Value, String>) {
+    pub(crate) fn resolve_peer(&self, id: &str, answer: Result<Value, String>) {
         let tx = self
             .peers
             .lock()
@@ -704,7 +761,7 @@ impl LineHandle {
             .any(|f| f == name)
     }
 
-    fn set_features(&self, features: Vec<String>) {
+    pub(crate) fn set_features(&self, features: Vec<String>) {
         *self.features.lock().unwrap_or_else(|p| p.into_inner()) = features;
     }
 
@@ -1762,6 +1819,22 @@ impl Client {
                     sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
                     age_minutes: v.get("ageMinutes").and_then(Value::as_i64),
                     bot: s("bot"),
+                    alerts: v
+                        .get("alerts")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|i| {
+                                    let f = |k: &str| i.get(k).and_then(Value::as_str);
+                                    Some(SaidAlert {
+                                        text: f("text")?.to_owned(),
+                                        topic: f("topic").map(str::to_owned),
+                                        picture: f("picture").map(str::to_owned),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 };
                 let sink = self.sink.clone();
                 let out = out.clone();
@@ -1777,6 +1850,47 @@ impl Client {
                         }
                         // Not acknowledged: the hub keeps it and sends it again on the next line.
                         Err(e) => log::warn!("relay: a Telegram message was not delivered: {e}"),
+                    }
+                });
+            }
+            Some("telegram_alert") => {
+                let (Some(id), Some(level)) =
+                    (s("id"), s("level").and_then(|l| AlertLevel::parse(&l)))
+                else {
+                    return;
+                };
+                let Ok(person) = self.frame_person(&v) else {
+                    log::info!("relay: an alert named a person this PC does not act for");
+                    return;
+                };
+                let r_person = person.clone().unwrap_or_default();
+                let alert = TelegramAlert {
+                    id: id.clone(),
+                    person,
+                    level,
+                    text: s("text").unwrap_or_default(),
+                    topic: s("topic"),
+                    picture: s("picture"),
+                    onto: s("onto"),
+                    sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
+                    sent: v.get("sent").and_then(Value::as_bool) == Some(true),
+                    message_id: v.get("messageId").and_then(Value::as_i64),
+                };
+                let sent = alert.sent;
+                let sink = self.sink.clone();
+                let out = out.clone();
+                tokio::spawn(async move {
+                    match sink.alert(alert).await {
+                        Ok(()) if !sent => {
+                            let _ = out.send(named(
+                                "telegram_alert_ack",
+                                &r_person,
+                                json!({ "id": id }),
+                            ));
+                        }
+                        Ok(()) => {}
+                        // Not acknowledged: the bot sends it itself.
+                        Err(e) => log::info!("relay: an alert was not kept: {e}"),
                     }
                 });
             }

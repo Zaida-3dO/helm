@@ -267,6 +267,30 @@ const formatTag: TokenizerAndRendererExtension = {
   },
 };
 
+/** A phone message's quote, folded there when it is marked expandable. It starts its own line. */
+const QUOTE_TAG = /^<blockquote( expandable)?>([\s\S]*?\S[\s\S]*?)<\/blockquote>\n*/i;
+
+const quoteTag: TokenizerAndRendererExtension = {
+  name: 'quoteTag',
+  level: 'block',
+  start(src: string) {
+    // marked looks from the second character on, so only a tag after a line break starts a line.
+    const at = src.search(/\n<blockquote(?: expandable)?>/i);
+    return at < 0 ? undefined : at;
+  },
+  tokenizer(src: string) {
+    const m = QUOTE_TAG.exec(src);
+    if (!m) return undefined;
+    const text = (m[2] as string).trim();
+    return { type: 'quoteTag', raw: m[0], folded: !!m[1], tokens: this.lexer.blockTokens(text, []) };
+  },
+  renderer(token) {
+    const t = token as unknown as { folded: boolean; tokens: Token[] };
+    const quote = `<blockquote>${this.parser.parse(t.tokens)}</blockquote>`;
+    return t.folded ? `<details class="md-fold"><summary>More</summary>${quote}</details>\n` : `${quote}\n`;
+  },
+};
+
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
 /** `owner/repo#12` (and a bare `#12` when the chat's repository is known) become links to the pull request page. */
@@ -315,7 +339,7 @@ const prMention: TokenizerAndRendererExtension = {
 };
 
 md.use({
-  extensions: [wikilink, formatTag, pathref, prMention, mathBlock, mathInline],
+  extensions: [wikilink, formatTag, quoteTag, pathref, prMention, mathBlock, mathInline],
   renderer: {
     // Raw HTML becomes an inert marker. <br> is the one tag agents lean on in table cells.
     html(token: Tokens.HTML | Tokens.Tag) {

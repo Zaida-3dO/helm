@@ -27,6 +27,8 @@ export class DraftSaver {
   /** The newest revision this composer has assigned. */
   revision: number;
   private text: string;
+  /** The text the host was last given, or gave. */
+  saved: string;
   private timer: unknown = null;
   private dirty = false;
   private readonly save: SaveFn;
@@ -36,6 +38,7 @@ export class DraftSaver {
     this.save = save;
     this.timers = timers;
     this.text = initialText;
+    this.saved = initialText;
     this.revision = initialRevision;
   }
 
@@ -56,6 +59,7 @@ export class DraftSaver {
     }
     if (!this.dirty) return;
     this.dirty = false;
+    this.saved = this.text;
     try {
       await this.save(this.text, this.revision);
     } catch {
@@ -96,23 +100,41 @@ export class DraftSaver {
 }
 
 /**
+ * `base` was to become `next`, but the box holds `typed` by now: the words typed since stay. They
+ * stay alone where `next` clears the draft (a send took `base` with it), and stand before whatever
+ * `next` adds to `base` (a recovered message). Any other `next` is older than what was typed.
+ */
+export function withTyped(base: string, next: string, typed: string): string {
+  if (typed === base || typed === '') return next;
+  if (next === '') return typed.startsWith(base) ? typed.slice(base.length).trimStart() : typed;
+  if (!next.startsWith(base) || typed.startsWith(next)) return typed;
+  return base.trim() ? typed + next.slice(base.length) : `${typed}\n\n${next}`;
+}
+
+/**
  * A draft the host holds under a newer revision than the composer's own (Recover to draft,
  * Withdraw, a roll over's hand-over). Returns the text the editor should now show, or null when
  * the editor keeps what it has: the chat has rolled over and the reader typed in the last
  * moments before the host moved the draft on. That text is saved again as newer than the host's
  * revision, so it survives in the old chat for the window to carry to the successor as it
  * follows. Nothing newer than the composer's revision: null as well.
+ *
+ * `composing` is the box's text while an input method holds unfinished words in it, else null.
+ * They are the newest text there is, so the host's draft is fitted around them.
  */
 export function takeHostDraft(
   saver: DraftSaver,
   chat: { draft: string; draftRevision: number; nextSessionId: string | null },
+  composing: string | null = null,
 ): string | null {
   if (chat.draftRevision <= saver.revision) return null;
-  const typed = chat.nextSessionId ? saver.unsaved() : null;
+  const shown = composing === null ? chat.draft : withTyped(saver.saved, chat.draft, composing);
+  const typed = chat.nextSessionId ? (composing ?? saver.unsaved()) : shown === composing ? composing : null;
   saver.revision = chat.draftRevision;
+  saver.saved = chat.draft;
   if (typed !== null) {
     saver.edit(typed);
     return null;
   }
-  return chat.draft;
+  return shown;
 }

@@ -91,6 +91,7 @@ is read on every request, so a revoke takes effect at once.
 | `app` | the Helm tools forwarded down the caller's own person's lines (below) |
 | `peer` | the household questions a machine's line may ask, and the household library (below) |
 | `telegram` | `POST /telegram/update` only: a forwarder for a shared bot (below). It stands alone |
+| `alert` | `/alert` only: a program that tells people things through the bot ("Alerts" below). It stands alone |
 | `voice` | `/voice/*` and the library's phone side (status, album list, upload): a phone's voice line (below). It stands alone |
 | `speaker` | `/speaker/*` only: a room speaker's line (below). It stands alone |
 | `remote` | `POST /remote/api/call` only: the Remote page's calls (below). It stands alone |
@@ -98,8 +99,8 @@ is read on every request, so a revoke takes effect at once.
 A paired machine gets `memory:rw,relay,app,peer`. `/mcp` needs a memory or `app` scope, `/relay`
 needs `relay`, and a token with neither cannot reach what it has no scope for. A `voice` token
 reaches nothing but `/voice/*` and the library's phone routes, a `speaker` token nothing but
-`/speaker/*`, and a `remote` token nothing but the Remote page's call: `/mcp`, `/relay`,
-`/telegram/update` and the other scopes' routes answer them with 403. A new kind of
+`/speaker/*`, an `alert` token nothing but `/alert`, and a `remote` token nothing but the Remote
+page's call: `/mcp`, `/relay`, `/telegram/update` and the other scopes' routes answer them with 403. A new kind of
 caller is a new scope in `src/auth.rs` that its route checks with `Client::has`.
 
 Tokens are held only as SHA-256 digests and compared in constant time. `GET /health` is the one
@@ -372,7 +373,7 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
   audio file or video note, with any markers the server writes (`[gap: ...]`, `[truncated: ...]`)
   as they are. The server has 5 s to accept the connection and `HUB_TELEGRAM_STT_TIMEOUT_MINUTES`
   to answer. One that cannot be reached, runs out of time, answers anything but 200 or returns a
-  JSON error gets a plain reply ("Transcription is unavailable right now: ..."), and the recording
+  JSON error gets a plain reply ("I couldn't turn that recording into text: ..."), and the recording
   still goes, marked as not transcribed; a video note it cannot transcribe just goes as a file.
   Without a server the recordings go untranscribed, and a voice note gets a reply saying so.
   One recording is transcribed at a time, and the hub asks nothing of Helm first: it assumes
@@ -393,12 +394,15 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
 - **Quoted replies.** A message that replies to another, or quotes part of one, reaches Helm with
   `Replying to: "<quoted text>"` on its own first line: the quoted part if there is one, else the
   replied-to message's text or caption, on one line and cut to 300 characters. Files and recordings too.
+- **What the person was told.** When alerts (below) have gone to a person since they last wrote,
+  their next message goes to Helm with an `alerts` list (`text`, `level`, `topic`, `sentAt`; the last
+  48 hours, ten at most), so "done" is understood even when Helm was closed as they arrived.
 - **Approval buttons.** Helm sends `telegram_ask {id, text, options}` and the bot posts a new
   message with one inline button per option (at most 4, each cut to 40 characters). A tap from an
   allowed user in a private chat goes to Helm once, as `telegram_answer {id, index}`, and the
   message then shows the choice and loses its buttons. With the line down the tap answers "Helm
-  is offline; nothing was sent." and the buttons stay. A tap on an ask that no longer waits (used,
-  settled, or among more than the 50 newest) answers "This request is no longer waiting." and the
+  isn't open, so nothing was sent. Tap again when it is." and the buttons stay. A tap on an ask that no longer waits (used,
+  settled, or among more than the 50 newest) answers "This question is already closed." and the
   buttons go. `telegram_ask_done {id, text}` (settled in Helm) adds `text` to the message and
   removes the buttons. A tap is the only way to answer an ask: a text reply never is. The hub
   checks only the Telegram side (who tapped, where, and that the ask still waits); Helm checks the
@@ -456,9 +460,20 @@ chat of its own. Nothing about groups changes the private chats above.
 ### Receiving updates: polling or a shared bot
 
 Only one process may consume a bot's updates. With `HUB_TELEGRAM_RECEIVE=poll` (the default) the
-hub is that process and long-polls `getUpdates` itself, 10 seconds at a time. A poll that stalls
-is given up and logged with the step that hung (sending, waiting for the answer or reading it), and
-the next one starts on a new connection. To use a bot that another service already
+hub is that process and long-polls `getUpdates` itself, 10 seconds at a time. A connection that dies
+in the middle of a poll is noticed within about five seconds, because the system probes it while it
+is silent (TCP keepalive: after 2 s, then every second, given up at the third probe unanswered). The next
+poll starts at once on a new connection; only from the second failure in a row does the hub wait
+before trying again. Such drops are logged once an hour with their number. A poll that is still alive
+but says nothing for 15 seconds is given up as well, and logged with the step that hung (sending,
+waiting for the answer or reading it). No update is lost or handled twice either way: the Bot API
+gives out an update again until a later poll confirms it.
+
+Any other call that never reached the Bot API (the connection was refused or reset before the
+request was written) is made once more after a second. One that may have arrived is not, so that no
+message is sent twice.
+
+To use a bot that another service already
 runs, set `HUB_TELEGRAM_RECEIVE=off`: the hub never calls `getUpdates`, but it still calls `getMe`
 for the bot's name and still sends, edits and deletes messages with the bot token. That service's
 forwarder then posts the updates meant for Helm:
@@ -488,6 +503,58 @@ Update or an array of them: 400. The endpoint exists in both modes.
 - `/helm <text>` (also `/helm@<botname> <text>`) is read as `<text>`, including when `<text>` is
   itself a command such as `/helm /stop`, so a forwarder can route Helm's messages by that one
   command. `/helm` alone answers the hello text.
+
+### Alerts from other programs
+
+A program that notices something (a leak sensor, a list of reminders, a photo server with pictures
+to show) posts it here, and the bot tells the person. The bot then knows what was said.
+
+```
+POST /alert
+Authorization: Bearer <an alert-scope token>       # client add --person P --machine sensors --scopes alert
+Content-Type: application/json
+
+{"id": "leak-kitchen-1700000000", "to": "everyone", "level": "wake", "text": "Water under the kitchen sink."}
+```
+
+| Field | |
+|---|---|
+| `id` | The sender's own name for this alert, 120 characters at most. Required |
+| `to` | A person's name, or `everyone` with a linked Telegram account. Required |
+| `level` | `wake`, `today`, `soon`, `note` or `over`, below. Required |
+| `text` | What to say, with the markup the bot keeps (`<b>`, `<i>` and so on). Required unless there is a picture or the level is `over` |
+| `onto`, `again` | The `id` of the earlier alert this one is about, and a short text for the reply under it |
+| `buzz` | `true`: the phone buzzes whatever the level |
+| `topic` | What it is about, for Helm: a reminder's title, a sensor's name. Required with `over`, which names what has stopped |
+| `bot` | The number of the bot the sender means. When the hub speaks through another one it refuses, so nobody hears from one household in two chats |
+| `picture` | `{name, mediaType, data}`, `data` in base64, about 20 MB at most. A JPEG, PNG or WebP up to 10 MB is shown as a photo; anything else, or a shape Telegram will not show, goes as a file. A text too long for its caption follows as its own message |
+
+| Level | How it arrives |
+|---|---|
+| `wake` | A new message that buzzes, with an "I'm on it" button. It is repeated under the first every 5 minutes, three times at most, until someone taps the button (that ends it for everyone) or the person writes |
+| `today` | A new message that buzzes |
+| `soon` | Helm puts it on its own list of open things. With no Helm to take it within a minute, a silent message |
+| `note` | Helm keeps it for its next digest. With no Helm to take it within a minute, a silent message |
+| `over` | Never a message: Helm takes the line for that `topic` off its list. Offered every minute until a PC takes it, for a week |
+
+- **The answer** is `{id, state, people: [{person, state, messageId}]}`, within about 8 seconds. `sent`:
+  on the phone. `kept`: the hub has it and sees that it arrives. `failed`: it did not go, for certain.
+  `unknown`: it may have gone. The first `state` is that of the person who most needs the sender to act.
+  400 says what is wrong with the body, 401 and 403 are about the token, 404 is a name the hub does not
+  know, 409 is an alert this hub cannot send (another bot, no linked account), 503 a hub with no bot.
+- **Said once.** The `id` is stored before anything is sent. The same `id` again sends nothing and
+  answers with what became of the first.
+- **No answer?** `DELETE /alert/<id>` says what became of the alert, and takes back one that did not
+  go; after it an `id` the hub never had can no longer be sent. One a PC has been offered stays `kept`. A sender with another way to reach people uses it only when this
+  answers `withdrawn` or `failed`, or when the hub cannot be reached at all.
+- **Still true.** With `onto`, the earlier message is edited in silence while it is the newest in the
+  chat. Otherwise a short reply (`again`, else the first line) goes under it, never the whole text again.
+  A `wake` alert onto one somebody is already on goes out once, as `today`.
+- **To Helm.** A PC whose `device` frame says `alerts: true` gets `telegram_alert {id, personId, level,
+  text, topic, picture, onto, sentAt, sent, messageId}`: with `sent` false to put a `soon` or `note`
+  alert on its list (or take an `over` one off), answered with `telegram_alert_ack {id}`, and with `sent` true to know what went to the phone.
+
+Alerts are kept in the hub's database for 30 days.
 
 ## Starting and waking the PC
 
@@ -821,7 +888,6 @@ What is being typed in an answer survives every refresh.
 ```
 helm-hub serve                       # HUB_DB, HUB_BIND, HUB_TOKENS, HUB_LEGACY_PERSON, HUB_ALLOW_MUTATE, HUB_TELEGRAM_*, HUB_VOICE*, HUB_WAKE*, HUB_WATCHDOG_SECS
 helm-hub import <dir> --source S [--prune] [--retag]   # S: the source tag the imported memories carry (required)
-helm-hub share-existing [--dry-run] [--keep ID,ID] [--list FILE] [--revert]   # the one-off private -> shared move (below)
 helm-hub person|client|pair ...      # people, machines and pairing codes (see above)
 ```
 
@@ -857,25 +923,6 @@ using the same tag for the same folder. `--prune` then removes the memories of t
 only that source) whose files are gone or whose `name` changed. Memories written by agents, or
 imported under another source, are never touched. A file that failed to import keeps its old
 memory, and a run that finds no memory files prunes nothing (an unmounted folder looks empty).
-
-### Moving existing private memories to shared
-
-Memories written before sharing was the default are private to their owner, and importing a folder
-again does not change a memory's visibility, so one source can end up mixed. `helm-hub
-share-existing` moves them in one reversible step, at the redeploy:
-
-1. `helm-hub share-existing --dry-run` lists every private, owned memory (id, name, source, title)
-   and changes nothing. Read it: the hub does not record whether a memory was made private on
-   purpose or only by default, so any you want to keep private go in `--keep`.
-2. `helm-hub share-existing --keep 12,40` backs the database up next to it
-   (`hub.db.before-share-<time>.bak`), moves the rest (and their search copies) to shared, writes
-   the moved ids to `share-existing-<time>.txt` beside the database (or the `--list` file) and
-   records them in the `visibility_flips` table.
-3. `helm-hub share-existing --revert` puts the latest run back to private. A memory someone has
-   changed since stays as it is.
-
-Notes and sessions that a PC indexes are not touched: their visibility is the source's own setting
-on that PC and arrives with its next index pass.
 
 ## Build, test, run
 
