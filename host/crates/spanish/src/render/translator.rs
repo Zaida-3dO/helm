@@ -51,7 +51,7 @@ impl Translator for HelperTranslator {
         let (server_id, model) = helm_chats::local::split(&chosen.id)
             .ok_or("The local model list gave a name Helm cannot read.")?;
         // A refusal here (the graphics-card hold, a server that is off) is a sentence for the reader.
-        let server = lm.server(server_id, model)?;
+        let server = lm.server(server_id, model, None)?;
         let mut route = json!({
             "model": model,
             "localBaseUrl": server.base_url,

@@ -1995,15 +1995,10 @@ impl LocalService {
         let model = now.chat_model(server.kind, &turn.model)?;
         let title = self.chat_title(&turn.chat_id).unwrap_or_default();
         let chats = lock(&self.chats).clone();
-        let lease = match self.card_turns.begin(
-            card,
-            &self.db,
-            chats,
-            &turn.chat_id,
-            &title,
-            model,
-            turn.lane,
-        ) {
+        let lease = match self
+            .card_turns
+            .begin(card, &self.db, chats, turn, &title, model)
+        {
             Ok(l) => l,
             Err(e) => {
                 log::warn!(

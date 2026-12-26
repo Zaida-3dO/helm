@@ -371,18 +371,18 @@ struct Turn {
 pub struct Turns(Mutex<HashMap<String, Arc<Turn>>>);
 
 impl Turns {
-    /// Ask for `model` for a turn of `chat_id` and keep the lease until [`Self::finished`]. The
+    /// Ask for `model` for `turn` and keep the lease until [`Self::finished`]. The
     /// answer is the lease as it stands: most often the model is still loading.
     pub fn begin(
         &self,
         card: &Arc<Card>,
         db: &Arc<Database>,
         chats: Option<Arc<dyn ChatControl>>,
-        chat_id: &str,
+        turn: &helm_chats::local::LocalTurn,
         title: &str,
         model: &CardModel,
-        lane: helm_chats::local::Lane,
     ) -> Result<Lease, String> {
+        let (chat_id, lane) = (turn.chat_id.as_str(), turn.lane);
         let ask = json!({
             "holder": holder(chat_id), "label": title, "kind": "turn", "model": model.id,
             "lane": lane.key(), "ttl_s": TURN_TTL_S,
