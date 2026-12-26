@@ -47,7 +47,8 @@ const BY_CHAT: &str = "chat_id = ?1";
 const BY_SUBMISSION: &str = "submission_id IN (SELECT id FROM submissions WHERE chat_id = ?1)";
 
 /// The tables that go with a chat, with the rows that are its own. A table one of the two PCs
-/// does not have is left out, and so is a column.
+/// does not have is left out, and so is a column — and so is a table that holds no rows per chat
+/// (`picture_last_count` counts for the whole PC, not for a chat).
 const TABLES: &[(&str, &str)] = &[
     ("submissions", BY_CHAT),
     ("submission_meta", BY_SUBMISSION),
@@ -376,7 +377,18 @@ pub fn pack(
                 };
                 let mut tables = BTreeMap::new();
                 for (table, which) in TABLES {
-                    if columns(tx, table)?.is_empty() {
+                    let have = columns(tx, table)?;
+                    if have.is_empty() {
+                        continue;
+                    }
+                    // A table that holds no rows per chat (or per submission) is not this chat's
+                    // to carry, and neither is one whose shape has changed since.
+                    let selector = if *which == BY_SUBMISSION {
+                        "submission_id"
+                    } else {
+                        "chat_id"
+                    };
+                    if !have.contains(selector) {
                         continue;
                     }
                     let rows = read_rows(tx, table, which, id)?;
@@ -554,7 +566,12 @@ pub fn accept(parcel: &Parcel) -> Result<(), Refusal> {
     if parcel.format != FORMAT {
         return Err(refuse("Update Helm on both PCs, then move the chat again."));
     }
-    if !names_are_safe(parcel) || !parcel.chats.iter().any(|c| c.mark.chat_id == parcel.chat_id) {
+    if !names_are_safe(parcel)
+        || !parcel
+            .chats
+            .iter()
+            .any(|c| c.mark.chat_id == parcel.chat_id)
+    {
         return Err(internal("the other PC sent something unexpected"));
     }
     if parcel.files.iter().map(|f| f.bytes).sum::<u64>() > MAX_BYTES {
@@ -733,6 +750,7 @@ pub struct Landing {
 /// Set the chat up here from its checked copy in `dir`. Safe to run again after a stop: a chat
 /// that is already here is left as it is. `forget` clears what this PC held of the chat as
 /// another PC's, in the same step. Returns the chats, for their news.
+#[allow(clippy::too_many_arguments)]
 pub fn unpack(
     db: &Database,
     root: &Path,
@@ -898,8 +916,7 @@ pub fn unpack(
             continue;
         }
         // The full check at a later start projects what this could not.
-        if let Err(e) =
-            session_log::catch_up(db, &sessions, &root.join("artifacts"), id, revision)
+        if let Err(e) = session_log::catch_up(db, &sessions, &root.join("artifacts"), id, revision)
         {
             log::error!("chat {id}: moved here, but its history was not shown: {e}");
         }
@@ -924,11 +941,7 @@ fn land_saved_file(row: &mut Map<String, Value>, parcel: &Parcel, attachments: &
         return;
     };
     let start = format!("attachments/{id}/");
-    if let Some(name) = parcel
-        .files
-        .iter()
-        .find_map(|f| f.rel.strip_prefix(&start))
-    {
+    if let Some(name) = parcel.files.iter().find_map(|f| f.rel.strip_prefix(&start)) {
         let target = attachments.join(id).join(name);
         row.insert("target".into(), json!(target.to_string_lossy()));
     }
@@ -936,13 +949,7 @@ fn land_saved_file(row: &mut Map<String, Value>, parcel: &Parcel, attachments: &
 
 /// What the chat's next prompt tells its agent: where it is now, then anything the chat still owed
 /// that prompt, or the whole conversation when Claude Code's session did not come along.
-fn carry(
-    c: &Carried,
-    sessions: &Path,
-    resumes: &HashSet<String>,
-    from: &str,
-    cwd: &str,
-) -> String {
+fn carry(c: &Carried, sessions: &Path, resumes: &HashSet<String>, from: &str, cwd: &str) -> String {
     let mut text = format!(
         "This chat has moved here from another PC ({from}) and now works in {cwd}. Files outside \
          a shared repository did not come along, and programs it started there are not running \
@@ -962,7 +969,7 @@ fn carry(
     });
     let history = || {
         let read = session_log::read(&session_log::log_path(sessions, &c.mark.chat_id)).ok()?;
-        crate::fork::history_text(&read.entries)
+        crate::fork::carry_text(&read.entries)
     };
     if let Some(more) = owed.or_else(|| if resumed { None } else { history() }) {
         text.push_str("\n\n");
@@ -985,4 +992,274 @@ pub fn row_here(tx: &Transaction<'_>, chat_id: &str, row_id: i64) -> rusqlite::R
         )
         .optional()?;
     Ok(moved.unwrap_or(row_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema;
+
+    fn carried(chat_id: &str) -> Carried {
+        Carried {
+            mark: Mark {
+                chat_id: chat_id.to_owned(),
+                entries: 0,
+                last_entry: None,
+            },
+            row: Map::new(),
+            tables: BTreeMap::new(),
+            parent: None,
+            person: None,
+            shared_with: Vec::new(),
+            message_ids: Vec::new(),
+            binding: None,
+        }
+    }
+
+    fn parcel(chat_id: &str, files: Vec<Item>) -> Parcel {
+        Parcel {
+            format: FORMAT,
+            chat_id: chat_id.to_owned(),
+            title: "T".to_owned(),
+            place: Place {
+                board: None,
+                board_name: None,
+                folder_name: "F".to_owned(),
+            },
+            chats: vec![carried(chat_id)],
+            files,
+        }
+    }
+
+    fn item(rel: &str, bytes: u64) -> Item {
+        Item {
+            rel: rel.to_owned(),
+            bytes,
+        }
+    }
+
+    /// What a parcel may name, and how far Claude Code's folder naming goes.
+    #[test]
+    fn a_parcel_is_accepted_only_when_it_names_only_its_own_files() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        let mut wrong_format = parcel(&id, vec![]);
+        wrong_format.format = FORMAT + 1;
+        let mut elsewhere = parcel(&id, vec![]);
+        elsewhere.chat_id = other.clone();
+        let stray = parcel(&id, vec![item(&format!("sessions/{other}.jsonl"), 1)]);
+        let cases: Vec<(&str, Parcel, Result<(), ()>)> = vec![
+            (
+                "a whole parcel",
+                parcel(&id, vec![item(&format!("sessions/{id}.jsonl"), 1)]),
+                Ok(()),
+            ),
+            ("another build's format", wrong_format.clone(), Err(())),
+            ("a chat that is not in the parcel", elsewhere, Err(())),
+            ("a session of a chat that stays", stray, Err(())),
+            (
+                "a path that leaves the folder",
+                parcel(&id, vec![item("../evil.jsonl", 1)]),
+                Err(()),
+            ),
+            (
+                "a Claude session that is not an id",
+                parcel(&id, vec![item("claude/abc.jsonl", 1)]),
+                Err(()),
+            ),
+            (
+                "a Claude session named by an id",
+                parcel(&id, vec![item(&format!("claude/{other}.jsonl"), 1)]),
+                Ok(()),
+            ),
+            (
+                "an attachment folder",
+                parcel(&id, vec![item(&format!("attachments/{other}"), 1)]),
+                Ok(()),
+            ),
+            (
+                "a saved file under a safe name",
+                parcel(&id, vec![item(&format!("attachments/{other}/pic.png"), 1)]),
+                Ok(()),
+            ),
+            (
+                "a saved file under a name Windows refuses",
+                parcel(&id, vec![item(&format!("attachments/{other}/a<b.png"), 1)]),
+                Err(()),
+            ),
+            (
+                "the same file twice",
+                parcel(
+                    &id,
+                    vec![
+                        item(&format!("sessions/{id}.jsonl"), 1),
+                        item(&format!("sessions/{id}.jsonl"), 2),
+                    ],
+                ),
+                Err(()),
+            ),
+            (
+                "more than a chat may weigh",
+                parcel(
+                    &id,
+                    vec![item(&format!("sessions/{id}.jsonl"), MAX_BYTES + 1)],
+                ),
+                Err(()),
+            ),
+        ];
+        for (what, p, want) in cases {
+            let got = accept(&p).is_ok();
+            assert_eq!(
+                got,
+                want.is_ok(),
+                "{what}: expected {}, got {}",
+                if want.is_ok() { "accept" } else { "refuse" },
+                if got { "accept" } else { "refuse" }
+            );
+        }
+        // The refusal codes say what to do about it.
+        assert_eq!(accept(&wrong_format).unwrap_err().code, "refused");
+        assert_eq!(
+            accept(&parcel(&id, vec![item("../evil.jsonl", 1)]))
+                .unwrap_err()
+                .code,
+            "internal"
+        );
+
+        // Claude Code's folder for a cwd: every character that is not a letter or a digit becomes
+        // a dash, a `\\?\` prefix dropped, and anything too long is left to start afresh.
+        assert_eq!(
+            claude_folder(r"C:\work\proj").as_deref(),
+            Some("C--work-proj")
+        );
+        assert_eq!(claude_folder(r"\\?\C:\a").as_deref(), Some("C--a"));
+        assert_eq!(claude_folder(&"C:\\".repeat(120)), None);
+    }
+
+    /// The whole journey: packed on one PC, checked and let go of there, set up on another, with
+    /// the old message ids still leading somewhere.
+    #[test]
+    fn a_chat_moves_whole_from_one_pc_to_another() {
+        let (_old_dir, old) = schema::tests::temp_db();
+        let (_new_dir, new) = schema::tests::temp_db();
+        let old_root = tempfile::tempdir().unwrap();
+        let new_root = tempfile::tempdir().unwrap();
+        let chat_id = uuid::Uuid::new_v4().to_string();
+
+        old.write(|tx| {
+            tx.execute_batch("INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 0)")?;
+            tx.execute(
+                "INSERT INTO chats(id, project_id, title, status, created_at, updated_at)
+                 VALUES (?1, 'p', 'Old chat', 'idle', 5, 5)",
+                params![chat_id],
+            )?;
+            tx.execute(
+                "INSERT INTO messages(id, chat_id, source_key, role, timestamp)
+                 VALUES (7, ?1, 'k1', 'user', 6)",
+                params![chat_id],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+
+        let (parcel, _paths) = pack(&old, old_root.path(), None, &chat_id).unwrap();
+        assert_eq!(parcel.title, "Old chat");
+        assert_eq!(
+            parcel.files.len(),
+            0,
+            "no files: no session log, no attachments"
+        );
+
+        // The new PC copies the parcel into a folder of its own and checks it.
+        let copy_dir = tempfile::tempdir().unwrap();
+        check(&parcel, copy_dir.path()).unwrap();
+
+        // The old PC lets go; a repeat of the same request is answered again, empty.
+        let move_id = uuid::Uuid::new_v4().to_string();
+        let marks = parcel.marks();
+        let gone = let_go(
+            &old,
+            old_root.path(),
+            &move_id,
+            &chat_id,
+            &marks,
+            "device-b",
+        )
+        .unwrap();
+        assert_eq!(gone, vec![chat_id.clone()]);
+        assert!(let_go(
+            &old,
+            old_root.path(),
+            &move_id,
+            &chat_id,
+            &marks,
+            "device-b"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(old_root.path().join("moved-away").join(&move_id).is_dir());
+        let left: bool = old
+            .snapshot(|tx| {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
+                    params![chat_id],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap();
+        assert!(!left, "the chat is gone from the old PC");
+
+        // The new PC sets the chat up.
+        let to = Landing {
+            cwd: r"C:\somewhere\else".to_owned(),
+            board: None,
+            device: "device-b".to_owned(),
+            from_name: "the old PC".to_owned(),
+        };
+        let boards = store::Boards::from_gates(None);
+        let ids = unpack(
+            &new,
+            new_root.path(),
+            None,
+            &parcel,
+            copy_dir.path(),
+            &to,
+            &boards,
+            0,
+            &|_tx, _id| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(ids, vec![chat_id.clone()]);
+
+        // A write, because the block below puts a message row of its own in to check against.
+        new.write(|tx| {
+            let (title, device): (String, String) = tx.query_row(
+                "SELECT title, host_device_id FROM chats WHERE id = ?1",
+                params![chat_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            assert_eq!(title, "Old chat");
+            assert_eq!(device, "device-b", "the chat runs here now");
+            let carry: String = tx.query_row(
+                "SELECT text FROM fork_carry WHERE chat_id = ?1",
+                params![chat_id],
+                |r| r.get(0),
+            )?;
+            assert!(carry.contains("moved here from another PC"));
+            assert!(carry.contains("the old PC"));
+            // The next prompt says where it now works, and that the old files did not come.
+            assert!(carry.contains(r"C:\somewhere\else"));
+            // A message re-projected here under another id is found by its key; an id that was
+            // never here is left as it is.
+            tx.execute(
+                "INSERT INTO messages(id, chat_id, source_key, role, timestamp)
+                 VALUES (99, ?1, 'k1', 'user', 1)",
+                params![chat_id],
+            )?;
+            assert_eq!(row_here(tx, &chat_id, 7)?, 99);
+            assert_eq!(row_here(tx, &chat_id, 123)?, 123);
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+    }
 }
