@@ -7,6 +7,7 @@ use helm_hub::alerts::{AlertStore, TAKE_WITHIN_MS, WAKE_EVERY_MS};
 use helm_hub::lines::Lines;
 use helm_hub::mcp::Options;
 use helm_hub::registry::Registry;
+use helm_hub::relay::Upstream;
 use helm_hub::server::{router, AppState};
 use helm_hub::store::Store;
 use helm_hub::telegram::{now_ms, ApiError, ApiFuture, Telegram, TelegramApi, TelegramConfig};
@@ -455,6 +456,27 @@ async fn a_leak_wakes_everyone_until_someone_is_on_it() {
     h.bot.on_update(&tap(92), now_ms()).await;
     h.bot.tick_alerts(soon + 2 * WAKE_EVERY_MS).await;
     assert_eq!(h.api.said(), vec![]);
+
+    // Somebody who unlinked their phone is left out, not counted as one it failed for.
+    let pc = {
+        let mut reg = h.lines.registry().lock().unwrap();
+        reg.link_telegram(ANN, h.ann, None, "link").unwrap();
+        reg.authenticate(Some(&format!("Bearer {LINE}"))).unwrap()
+    };
+    let unlink = Upstream::TgAdmin {
+        id: json!("u1"),
+        op: "unlink".into(),
+        person_id: h.ann.to_string(),
+    };
+    let done = h.bot.answer_admin(&h.lines, pc.id, &unlink);
+    assert_eq!(done["unlinked"], 1, "{done}");
+    let (_, v) = h.post(leak("l3")).await;
+    assert_eq!(v["state"], "sent", "{v}");
+    assert_eq!(
+        v["people"],
+        json!([{ "person": "Bea", "state": "sent",
+        "messageId": v["people"][0]["messageId"] }])
+    );
 }
 
 #[tokio::test]

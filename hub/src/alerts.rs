@@ -640,10 +640,12 @@ impl Telegram {
         self.alert_standing(client, id)
     }
 
-    /// The people an alert is for who have a phone to send it to.
+    /// The people an alert is for who have a phone to send it to. Somebody who has unlinked
+    /// theirs is not one of them.
     fn people_named(&self, to: &str) -> Result<Vec<(i64, Arc<Bridge>)>, Refusal> {
         if to == "everyone" {
-            let all = self.all_bridges();
+            let mut all = self.all_bridges();
+            all.retain(|(_, b)| b.reply_chat().is_some());
             return if all.is_empty() {
                 Err((
                     StatusCode::CONFLICT,
@@ -660,7 +662,8 @@ impl Telegram {
                 let why = format!("the hub knows nobody called {to:?}; nothing was sent");
                 (StatusCode::NOT_FOUND, why)
             })?;
-        let bridge = self.bridge_for_person(person.id).ok_or_else(|| {
+        let linked = self.bridge_for_person(person.id);
+        let bridge = linked.filter(|b| b.reply_chat().is_some()).ok_or_else(|| {
             let why = format!(
                 "{} has no linked Telegram account; nothing was sent",
                 person.name
