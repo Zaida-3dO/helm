@@ -547,6 +547,7 @@ impl Actor {
             });
         self.prepare_count += 1;
         let token = self.prepare_count;
+        let for_send = sid.is_some();
         self.prepare = Some(Prepare {
             token,
             sid,
@@ -573,6 +574,9 @@ impl Actor {
             lane,
         };
         let weak = self.me.clone();
+        let rt = crate::runtime::ChatRuntime {
+            sh: self.sh.clone(),
+        };
         self.sh.handle.spawn(async move {
             let notes = weak.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -584,11 +588,21 @@ impl Actor {
                         });
                     }
                 };
-                seam.prepare(&turn, &note)
+                let result = seam.prepare(&turn, &note);
+                // A model that has gone: the chat moves to the one that stands in for it, as if
+                // the person had picked that, and the change takes this send along.
+                if result.is_err() && for_send && move_to_stand_in(&rt, &*seam, &turn) {
+                    return None;
+                }
+                Some(result)
             })
             .await
-            .unwrap_or_else(|e| Err(format!("Helm could not get the local model ready: {e}")));
-            if let Some(tx) = weak.upgrade() {
+            .unwrap_or_else(|e| {
+                Some(Err(format!(
+                    "Helm could not get the local model ready: {e}"
+                )))
+            });
+            if let (Some(tx), Some(result)) = (weak.upgrade(), result) {
                 let _ = tx.send(Cmd::LocalPrepared { token, result }).await;
             }
         });
@@ -707,4 +721,34 @@ impl Actor {
         let first = waiting.remove(0);
         Some((first, waiting))
     }
+}
+
+/// Blocking. Move the chat off a local model that has gone, to the one that stands in for it.
+/// `false`: the model is still there, nothing can stand in, or this conversation does not fit.
+fn move_to_stand_in(
+    rt: &crate::runtime::ChatRuntime,
+    local: &dyn crate::local::LocalModels,
+    turn: &crate::local::LocalTurn,
+) -> bool {
+    let Some(to) = local.stand_in(&turn.server_id, &turn.model, true) else {
+        return false;
+    };
+    let moved = crate::submit::chat_set_model(
+        rt,
+        ChatSetModelArgs {
+            chat_id: turn.chat_id.clone(),
+            model: Some(to),
+            effort: None,
+            reason: Some(format!("{} is no longer available.", turn.model)),
+        },
+    );
+    if let Err(e) = &moved {
+        log::info!(
+            "chat {}: not moved off {}: {}",
+            turn.chat_id,
+            turn.model,
+            e.message
+        );
+    }
+    moved.is_ok()
 }

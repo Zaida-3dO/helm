@@ -816,6 +816,79 @@ async fn a_worker_exit_during_preparation_leaves_the_message_waiting() {
     assert_eq!(p["images"].as_array().map(Vec::len), Some(1), "{p}");
 }
 
+/// A chat whose local model has gone, new or under way, goes on with the one that stands in for
+/// it, and its message goes along. A turn that waits for the graphics card says so while it does.
+#[tokio::test(start_paused = true)]
+async fn a_local_model_that_went_is_replaced_and_a_wait_for_the_card_is_shown() {
+    let mut h = harness();
+    let local = Arc::new(FakeLocal {
+        turns: Mutex::new(Vec::new()),
+        outcome: Mutex::new(Ok("qwen3:8b".into())),
+        gate: Mutex::new(None),
+        finished: Mutex::new(Vec::new()),
+        refreshed: Mutex::new(Vec::new()),
+        picks: Mutex::new(Vec::new()),
+        picture: Mutex::new(false),
+        held_outcome: Mutex::new(None),
+        limits: Mutex::default(),
+        queue: Mutex::new(None),
+    });
+    h.rt.set_local_models(local.clone());
+    let cwd = h.work.to_string_lossy().into_owned();
+    let made = h
+        .call(
+            "chat_create",
+            json!({"cwd": cwd, "model": "local/ollama/gone-with-heir"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(made["model"], "local/ollama/qwen3:8b");
+    let chat = made["id"].as_str().unwrap().to_owned();
+    let told = || h.events("runtime_notice").len();
+    assert_eq!(told(), 1);
+
+    let row = format!("SELECT model FROM chats WHERE id = '{chat}'");
+    h.db.write(|tx| {
+        tx.execute(
+            "UPDATE chats SET model = 'gone-with-heir' WHERE id = ?1",
+            [&chat],
+        )
+    })
+    .unwrap();
+    h.send(&chat, "carry on", "default").await;
+    let mut w = h.worker().await;
+    assert_eq!(h.col(&row), ["qwen3:8b"]);
+    assert_eq!(w.req.local.as_ref().unwrap().model, "qwen3:8b");
+    let asked: Vec<_> = local
+        .turns
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| (t.model.clone(), t.lane))
+        .collect();
+    let typed = crate::local::Lane::Typed;
+    assert_eq!(
+        asked,
+        [
+            ("gone-with-heir".to_owned(), typed),
+            ("qwen3:8b".to_owned(), typed)
+        ]
+    );
+    w.ready().await;
+    let p = w.expect("prompt").await;
+    ack(&w, &p).await;
+    echo(&w, p["submissionId"].as_str().unwrap()).await;
+
+    h.rt.card_wait(&chat, Some("Paused for a picture."));
+    h.until("the wait shows", |h| {
+        loading_text(h).as_deref() == Some("Paused for a picture.")
+    })
+    .await;
+    h.rt.card_wait(&chat, None);
+    h.until("the wait is over", |h| loading_text(h).is_none())
+        .await;
+}
+
 /// A turn waits as long as it takes for a busy local model server. One that is gone or broken ends
 /// the turn after a few minutes, and the chat is tried again as after any other failure.
 #[tokio::test(start_paused = true)]

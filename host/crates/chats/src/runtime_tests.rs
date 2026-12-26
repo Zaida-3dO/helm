@@ -908,6 +908,9 @@ impl crate::local::LocalModels for FakeLocal {
         progress: &dyn Fn(&str),
     ) -> Result<String, String> {
         self.turns.lock().unwrap().push(turn.clone());
+        if turn.model.starts_with("gone") {
+            return Err(format!("{} is not on the server any more.", turn.model));
+        }
         progress(&format!("Loading {}…", turn.model));
         let gate = self.gate.lock().unwrap().take();
         if let Some(g) = gate {
@@ -958,6 +961,10 @@ impl crate::local::LocalModels for FakeLocal {
 
     fn picture_in_progress(&self) -> bool {
         *self.picture.lock().unwrap()
+    }
+
+    fn stand_in(&self, _server_id: &str, model: &str, _ask: bool) -> Option<String> {
+        (model == "gone-with-heir").then(|| "local/ollama/qwen3:8b".to_owned())
     }
 
     /// Models named `gone…` are no longer on their server's list.

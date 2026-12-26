@@ -2671,6 +2671,18 @@ fn a_llamacpp_server_that_answers_with_nothing_loaded_is_not_a_loaded_model() {
 
     *loaded.lock().unwrap() = true;
     assert_eq!(row(), Some(true));
+
+    // What stands in for a model that went: its family's, wherever that is, else the loaded one.
+    let there = format!("local/llama/{LLAMA_MODEL}");
+    for (server, model, want) in [
+        ("llama", LLAMA_MODEL, None),
+        ("llama", "example-13b", Some(there.as_str())),
+        ("removed", "qwen-old", Some("local/strata/qwen-flash")),
+        ("removed", "other-7b", Some(there.as_str())),
+    ] {
+        let got = r.svc().stand_in(server, model, true);
+        assert_eq!(got.as_deref(), want, "{model}");
+    }
 }
 
 /// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,

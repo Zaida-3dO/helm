@@ -3431,6 +3431,49 @@ impl LocalModels for LocalService {
         self.card_taken(chat_id, server_id)
     }
 
+    fn stand_in(&self, server_id: &str, model: &str, ask: bool) -> Option<String> {
+        if self.unloaded() {
+            return None;
+        }
+        let st = self.settings();
+        let server = st.servers.iter().find(|s| s.id == server_id && s.enabled);
+        if let Some(s) = server {
+            if ask {
+                self.refresh_one(&st, s);
+            }
+            if !self.missing(server_id, model) {
+                return None;
+            }
+        }
+        let seen = self.chat_models_seen(&st);
+        let there: Vec<(&Server, &str)> = st
+            .servers
+            .iter()
+            .filter(|s| s.enabled)
+            .flat_map(|s| seen[&s.id].iter().map(move |m| (s, m.as_str())))
+            .collect();
+        let names: Vec<&str> = there.iter().map(|(_, m)| *m).collect();
+        let id = |(s, m): &(&Server, &str)| helm_chats::local::id(&s.id, m);
+        let heir = names::successor(model, &names)
+            .and_then(|n| there.iter().find(|(_, m)| *m == n))
+            .map(id);
+        // The pick takes one that is loaded, else the first that can run.
+        let any: Vec<settings::SourceEntry> = there
+            .iter()
+            .map(|t| settings::SourceEntry {
+                model: id(t),
+                effort: None,
+            })
+            .collect();
+        heir.filter(|h| !ask || self.can_run(h)).or_else(|| {
+            if ask {
+                self.pick(&st, &any, Who::Person).map(|(m, _)| m)
+            } else {
+                any.first().map(|e| e.model.clone())
+            }
+        })
+    }
+
     fn missing(&self, server_id: &str, model: &str) -> bool {
         let Some(s) = self
             .settings()

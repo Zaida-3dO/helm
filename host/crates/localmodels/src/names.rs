@@ -151,6 +151,22 @@ pub fn default_alias(model: &str) -> String {
     parts(model).base
 }
 
+/// Which of `there` stands in for `gone`: the newest version of the same family, and of two alike
+/// the first. `None` when the family is not there.
+pub fn successor<'a>(gone: &str, there: &[&'a str]) -> Option<&'a str> {
+    let family = parts(gone).family;
+    let version = |m: &str| -> Vec<u32> {
+        let v = parts(m).version.unwrap_or_default();
+        v.split('.').filter_map(|n| n.parse().ok()).collect()
+    };
+    there
+        .iter()
+        .rev()
+        .filter(|m| !family.is_empty() && parts(m).family == family)
+        .max_by_key(|m| version(m))
+        .copied()
+}
+
 /// The default short names of several models listed together. Names that come out the same each
 /// take their model's next distinguishing word, until they differ or the words run out.
 pub fn default_aliases(models: &[&str]) -> Vec<String> {
@@ -210,3 +226,21 @@ pub fn default_best_for(model: &str) -> Option<&'static str> {
 
 /// The line a local model shows when nobody wrote one and none is shipped for its family.
 pub const FALLBACK_BEST_FOR: &str = "Runs on this PC";
+
+#[cfg(test)]
+mod tests {
+    use super::successor;
+
+    #[test]
+    fn a_model_that_went_is_followed_by_the_newest_of_its_family() {
+        let there = ["llama-3.2-3b", "qwen3.8-flash", "qwen4-35b-q4", "qwen4-8b"];
+        for (gone, want) in [
+            ("qwen3.5:4b", Some("qwen4-35b-q4")),
+            ("hf.co/org/Llama-3.1-8B-Instruct", Some("llama-3.2-3b")),
+            ("mistral-7b", None),
+        ] {
+            assert_eq!(successor(gone, &there), want, "{gone}");
+        }
+        assert_eq!(successor("qwen3", &[]), None);
+    }
+}

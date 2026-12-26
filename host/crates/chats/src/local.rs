@@ -433,6 +433,15 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// The local model (its full id) that stands in for one that can no longer be used: gone from
+    /// its server's list, or on a server that was removed or switched off. The newest of the same
+    /// family, else one that is loaded, else the first that can run. `None`: it is still there, or
+    /// nothing local can stand in. With `ask` (blocking) its server is asked again first; without,
+    /// the last-seen lists decide.
+    fn stand_in(&self, _server_id: &str, _model: &str, _ask: bool) -> Option<String> {
+        None
+    }
+
     /// Whether `model` is known to be gone from the server: its last-seen list is not empty and
     /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
     fn missing(&self, _server_id: &str, _model: &str) -> bool {

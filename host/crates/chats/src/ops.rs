@@ -754,6 +754,29 @@ fn offered_now(ctx: &OpCtx, model: String) -> String {
     now
 }
 
+/// The local model as a new chat should open on it now: one that has gone becomes the one that
+/// stands in for it, and the window is told so once.
+fn still_there(ctx: &OpCtx, model: String) -> String {
+    static TOLD: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Some((server, name)) = crate::local::split(&model) else {
+        return model;
+    };
+    let to = ctx
+        .services
+        .get::<ChatRuntime>()
+        .and_then(|rt| rt.local_models())
+        .and_then(|l| l.stand_in(server, name, false));
+    let Some(to) = to else { return model };
+    if TOLD.lock().unwrap().insert(model.clone()) {
+        let new = crate::local::split(&to).map_or(to.as_str(), |(_, n)| n);
+        let text = format!("{name} is no longer available, so new chats set to it open on {new}.");
+        ctx.events
+            .emit(helm_ipc::AppEvent::new("runtime_notice").with("text", text));
+    }
+    to
+}
+
 /// Make a chat with its source's pick already made (see [`pick_for`]).
 fn create_with_pick(
     ctx: &OpCtx,
@@ -802,9 +825,10 @@ fn create_with_pick(
         .clone()
         .or_else(|| picked.as_ref().map(|(m, _)| m.clone()))
         .or(default_model);
-    // The new-chat default names a local model whose server is gone or switched off, or that its
-    // server no longer lists: a chat that asked for no particular model starts on Claude's own
+    // A local model whose server is gone or switched off, or that its server no longer lists, is
+    // replaced by the one that stands in for it. With none, a chat that asked for no particular model starts on Claude's own
     // default instead of being refused. The same guard covers the pick.
+    model = model.map(|m| still_there(ctx, m));
     if a.model.is_none() && model.as_deref().is_some_and(|m| !default_usable(ctx, m)) {
         model = None;
     }
