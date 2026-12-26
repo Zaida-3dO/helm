@@ -48,6 +48,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("devices_file_save", devices_file_save)
         .async_op("devices_forward_offer", devices_forward_offer)
         .async_op("devices_forward_open", devices_forward_open)
+        .async_op("devices_computer", devices_computer)
         .blocking("devices_forwards", OpClass::Blocking, devices_forwards)
         .blocking(
             "devices_forward_close",
@@ -1176,6 +1177,40 @@ async fn devices_forward_open(ctx: OpCtx, args: Value) -> Result<Value, ApiError
             Err(wire(e))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ComputerOpArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    args: Value,
+}
+
+/// `devices_computer`: look at or use a program open on another PC of the household, named by id
+/// or by name, as `desktop_act` answers there. `null` when the PC named is this one.
+async fn devices_computer(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ComputerOpArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
+    let device = match a.device {
+        Some(uid) => uid,
+        None => mirror
+            .device_named(a.name.as_deref().unwrap_or_default())
+            .map_err(|names| {
+                ApiError::new(
+                    "not_found",
+                    format!("No PC has that name. The PCs are: {}.", names.join(", ")),
+                )
+            })?,
+    };
+    if device == mirror.inner.self_uid {
+        return Ok(Value::Null);
+    }
+    let person = acting_person_here(&ctx)?;
+    mirror.computer(&device, person, a.args).await
 }
 
 /// `devices_forwards`: every port forwarded to this PC now, oldest first: `{forwards}`.

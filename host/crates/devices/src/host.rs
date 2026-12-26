@@ -2341,6 +2341,22 @@ impl ChatPort for HostPort {
         })
     }
 
+    fn computer(&self, from: String, mut args: Value) -> BoxFut<'_, PortResult<Value>> {
+        Box::pin(async move {
+            // What a chat last saw is kept for each chat, and this one's id is the other PC's.
+            let chat = args["chatId"].as_str().unwrap_or_default();
+            args["chatId"] = json!(format!("{from}/{chat}"));
+            let out = self.op("desktop_act", args).await?;
+            if out.to_string().len() > ANSWER_BYTES {
+                return Err(WireError::new(
+                    code::REFUSED,
+                    "That picture is too large to bring across. Look at one window, not the whole screen.",
+                ));
+            }
+            Ok(out)
+        })
+    }
+
     fn mcp_list(&self) -> BoxFut<'_, PortResult<Value>> {
         // The MCP crate's own export: it blanks every secret on the way out, so what crosses
         // is the shape of this PC's servers with the secrets left out.

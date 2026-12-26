@@ -206,17 +206,28 @@ pub(crate) fn set(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
     to_value(&view(ctx, &s))
 }
 
+fn recording(wav_base64: &str) -> Result<Vec<u8>, ApiError> {
+    // Over the cap before the copy is decoded: a base64 string is a third longer than its bytes.
+    if wav_base64.len() > MAX_WAV_BYTES / 3 * 4 + 8 {
+        return Err(failed(&Failure::TooBig));
+    }
+    STANDARD
+        .decode(wav_base64.as_bytes())
+        .map_err(|_| failed(&Failure::NotWav))
+}
+
+/// The words of a recording with the time each was said, for a caller in the host.
+pub fn timed_words(ctx: &OpCtx, wav_base64: &str) -> Result<Vec<transcribe::Word>, ApiError> {
+    let wav = recording(wav_base64)?;
+    let s = load(&*db(ctx)?);
+    transcribe::transcribe_words(&s, &wav).map_err(|f| failed(&f))
+}
+
 /// Turn a recording into text: `{text}`, empty when nothing was said. No local model is unloaded
 /// for it.
 pub(crate) fn transcribe(ctx: &OpCtx, v: Value) -> Result<Value, ApiError> {
     let a: TranscribeArgs = args(v, "wavBase64")?;
-    // Over the cap before the copy is decoded: a base64 string is a third longer than its bytes.
-    if a.wav_base64.len() > MAX_WAV_BYTES / 3 * 4 + 8 {
-        return Err(failed(&Failure::TooBig));
-    }
-    let wav = STANDARD
-        .decode(a.wav_base64.as_bytes())
-        .map_err(|_| failed(&Failure::NotWav))?;
+    let wav = recording(&a.wav_base64)?;
     let s = load(&*db(ctx)?);
     let text = transcribe::transcribe(&s, &wav).map_err(|f| failed(&f))?;
     Ok(json!({"text": text}))

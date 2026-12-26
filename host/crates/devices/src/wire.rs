@@ -957,6 +957,14 @@ pub struct ForwardOpenArgs {
     pub port: u16,
 }
 
+/// Look at or use a program open on this PC, for a chat that runs on the asking one: `args` as
+/// `desktop_act` takes them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ComputerArgs {
+    pub args: Value,
+}
+
 /// End a forward the asking PC holds from this one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1108,6 +1116,7 @@ pub enum Op {
     /// chat the acting person owns or that is shared with them; its bytes then travel as pushes
     /// (see [`crate::tunnel`]).
     ForwardOpen(ForwardOpenArgs),
+    Computer(ComputerArgs),
     /// End one of the asking PC's forwards. Needs no switch: stopping is always allowed.
     ForwardClose(ForwardCloseArgs),
     /// The MCP tool servers set up on this PC, for Settings → MCP's "Copy from another PC".
@@ -1244,6 +1253,7 @@ impl Op {
                 Op::BlobRead(r)
             }
             "forward_open" => Op::ForwardOpen(args(a)?),
+            "computer" => Op::Computer(args(a)?),
             "forward_close" => Op::ForwardClose(args(a)?),
             "mcp_list_get" => {
                 args::<NoArgs>(a)?;
@@ -1318,6 +1328,7 @@ impl Op {
                 | Op::PathResolve(_)
                 | Op::OptionBoardAnswer(_)
                 | Op::ForwardOpen(_)
+                | Op::Computer(_)
         )
     }
 }
@@ -1569,6 +1580,12 @@ mod tests {
             ),
             ("forward_open", json!({"chatId": "c1", "port": 70000}), None),
             ("forward_open", json!({"chatId": "c1"}), None),
+            (
+                "computer",
+                json!({"args": {"action": "windows"}}),
+                Some(true),
+            ),
+            ("computer", json!({"action": "windows"}), None),
             ("forward_close", json!({"forwardId": "f1"}), Some(false)),
             ("forwards_report", json!({}), Some(false)),
             ("forwards_report", json!({"port": 1}), None),

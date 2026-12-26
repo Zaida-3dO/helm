@@ -44,6 +44,8 @@ shows you what it did, and keeps the session alive through quits, crashes, resta
 - Attach files, folders and screenshots (paste or drop), mention other chats with `@`, paste long
   text as an attachment, and use a `/` menu for skills and commands.
 - Dictation: speak into the composer through your own speech-to-text server.
+- Point and talk: press a shortcut in any app, talk while you point at things, and the words and marked pictures land in the open chat.
+- Chats can look at and use the programs open on a PC, watch a video from its link, and answer money questions from a finance tracker (read only).
 - Autocomplete as you type, and Send or Steer while an agent is busy.
 
 ### Seeing the work

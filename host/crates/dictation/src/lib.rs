@@ -61,7 +61,7 @@ pub mod transcribe;
 pub mod ext;
 
 pub use live::LiveDictation;
-pub use ops::{View, EVENT};
+pub use ops::{timed_words, View, EVENT};
 
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("dictation-settings", settings::init);

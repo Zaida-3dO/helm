@@ -390,7 +390,7 @@ fn run_app(
         )
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| tray::on_shortcut(app, event.state()))
+                .with_handler(|app, pressed, event| tray::on_shortcut(app, pressed, event.state()))
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
@@ -411,6 +411,9 @@ fn run_app(
                 debug,
                 app.path().resource_dir().ok().as_deref(),
             );
+            if let Some(dir) = &worker_source {
+                helm_mcp::presets::set_worker_source(dir);
+            }
             // Chats sign in with the saved Claude token when there is one; it is read from the
             // credential store at each start.
             let token_store = helm_core::chat_token::credentials(&profile, &platform);

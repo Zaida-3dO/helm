@@ -479,7 +479,7 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 why: "is {uid (1 to 512 bytes), name (at most 256 bytes)}",
             }),
         },
-        "globalHotkey" => match value.as_str() {
+        "globalHotkey" | "pointHotkey" => match value.as_str() {
             Some(s) if s.len() <= 64 => Ok(()),
             _ => Err(PrefError::Invalid {
                 key: k,

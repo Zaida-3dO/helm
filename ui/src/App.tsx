@@ -63,6 +63,7 @@ import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
+import { installPointTalk } from './composer/pointTalk.ts';
 import { IconPickerHost } from './projects/index.ts';
 import { SchedulesPlace } from './schedules/SchedulesPlace.tsx';
 import { FrameStats } from './perf/index.ts'; // the frame-stats overlay (Mod+Shift+P)
@@ -249,6 +250,7 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
   // The one Escape router and the one shortcut dispatcher (ui/layers.ts, ui/keys.ts).
   useEffect(() => layers.install(document), []);
   useEffect(() => keys.install(window), []);
+  useEffect(() => installPointTalk(shell), [shell]);
   useEffect(
     () =>
       shell.registerCommand('settings.toggle', {

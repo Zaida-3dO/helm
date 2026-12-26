@@ -8,6 +8,7 @@ import {
   IDLE,
   keyStep,
   LIVE_IDLE,
+  LiveWords,
   liveStep,
   MicError,
   NO_ANSWER,
@@ -212,4 +213,18 @@ test('which way a press dictates, and why when live was not used', () => {
     const plan = dictationPlan(v, failure);
     assert.deepEqual([plan.way, plan.note], [way, note], JSON.stringify({ v, failure }));
   }
+});
+
+test('a word heard live keeps the time it was first heard, however its sentence settles', () => {
+  const w = new LiveWords();
+  w.hear({ final: false, text: 'make' }, 1_000);
+  w.hear({ final: false, text: 'make this' }, 1_500);
+  w.hear({ final: true, text: 'Make this bigger.' }, 3_000);
+  w.hear({ final: true, text: 'Thanks.' }, 5_000);
+  assert.deepEqual(w.all(), [
+    { text: 'Make', atMs: 600 },
+    { text: 'this', atMs: 1_100 },
+    { text: 'bigger.', atMs: 2_600 },
+    { text: 'Thanks.', atMs: 4_600 },
+  ]);
 });

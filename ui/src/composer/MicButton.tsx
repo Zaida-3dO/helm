@@ -72,7 +72,7 @@ const MIN_SECONDS = 0.3;
 let liveOwner: symbol | null = null;
 /** Buttons watch the owner: a takeover sends the button that lost its session back to idle. */
 const liveOwnerListeners = new Set<() => void>();
-function setLiveOwner(claim: symbol | null): void {
+export function setLiveOwner(claim: symbol | null): void {
   liveOwner = claim;
   for (const l of liveOwnerListeners) l();
 }

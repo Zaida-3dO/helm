@@ -352,6 +352,17 @@ impl Mirror {
         lock(&self.inner.st).devices.get(uid).cloned()
     }
 
+    /// The device of that name, or the names there are.
+    pub fn device_named(&self, name: &str) -> Result<String, Vec<String>> {
+        let st = lock(&self.inner.st);
+        let mut all: Vec<_> = st.devices.values().collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all.iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name.trim()))
+            .map(|d| d.uid.clone())
+            .ok_or_else(|| all.iter().map(|d| d.name.clone()).collect())
+    }
+
     pub fn device_name(&self, uid: &str) -> String {
         self.device(uid)
             .map(|d| d.name)

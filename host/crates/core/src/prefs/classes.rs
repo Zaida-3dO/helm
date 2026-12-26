@@ -135,6 +135,7 @@ pub const CLASSIFIED: &[(&str, PrefClass)] = &[
     // The share of the Claude week that work a person started may use.
     ("claudeWeekPct", DIRECT),
     ("globalHotkey", DIRECT),
+    ("pointHotkey", DIRECT),
     ("terminalShell", DIRECT),
     ("ideContext", DIRECT),
     // Whether the composer shows the permission-mode menu (off by default).

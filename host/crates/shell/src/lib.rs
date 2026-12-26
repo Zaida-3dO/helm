@@ -29,7 +29,7 @@ pub mod tray;
 pub mod types;
 pub mod uiwatch;
 
-pub use service::{ShellHost, ShellService};
+pub use service::{Hotkey, ShellHost, ShellService};
 pub use types::*;
 
 use helm_core::db::Database;

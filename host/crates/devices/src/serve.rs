@@ -405,6 +405,8 @@ pub trait ChatPort: Send + Sync {
     /// (`shown_gallery_get`, `shown_image_thumb`, `option_board_state` or
     /// `option_board_answer`), answered as it answers, within one frame.
     fn shown(&self, local_op: &'static str, args: Value) -> BoxFut<'_, PortResult<Value>>;
+    /// Look at or use a program open on this PC (`desktop_act`), for a chat of device `from`.
+    fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>>;
     /// One chunk of something big of a chat here: `{offset, total, mime, name, data}`. A file
     /// stays inside the chat's project folder, an output is that chat's own, and the whole is at
     /// most [`crate::wire::MAX_BLOB_BYTES`].
@@ -1301,6 +1303,7 @@ impl Inner {
                 done(self.port.project_set_as(person, a).await?)
             }
             Op::ForwardOpen(a) => done(self.forward_open(from, asker, a).await?),
+            Op::Computer(a) => done(self.port.computer(uid.to_owned(), a.args).await?),
             Op::ForwardClose(ForwardCloseArgs { forward_id }) => {
                 self.tunnels.host_close(uid, &forward_id);
                 done(json!({}))

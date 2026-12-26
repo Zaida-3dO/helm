@@ -27,13 +27,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// The preference keys that make up the shell settings: a change to any of them, from whoever
 /// writes it, is adopted and applied.
-const SHELL_KEYS: [&str; 5] = [
+const SHELL_KEYS: [&str; 6] = [
     settings::GLOBAL_HOTKEY.name(),
+    settings::POINT_HOTKEY.name(),
     settings::KEEP_AWAKE.name(),
     settings::NOTIFICATIONS.name(),
     settings::DICTATION_MIC.name(),
     settings::TERMINAL_SHELL.name(),
 ];
+
+/// The shortcuts Windows gives Helm in any program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hotkey {
+    /// Show or hide the window.
+    Window,
+    /// Start and end point and talk.
+    Point,
+}
 
 /// What the app does for the shell. Every call is quick and never blocks on the UI.
 pub trait ShellHost: Send + Sync {
@@ -51,8 +61,8 @@ pub trait ShellHost: Send + Sync {
     fn withdraw_toast(&self, chat_id: &str);
     /// Draw the tray icon with this state dot.
     fn set_tray_dot(&self, dot: TrayDot);
-    /// Register the global hotkey (None unregisters). Err names why it failed.
-    fn register_hotkey(&self, chord: Option<&str>) -> Result<(), String>;
+    /// Register one shortcut (None unregisters it). Err names why it failed.
+    fn register_hotkey(&self, which: Hotkey, chord: Option<&str>) -> Result<(), String>;
     /// Zoom the main web view itself (1.0 is 100%), not the page's CSS.
     fn set_zoom(&self, factor: f64);
 }
@@ -73,6 +83,7 @@ struct State {
     last_keep_awake: KeepAwake,
     hotkey_registered: bool,
     hotkey_error: Option<String>,
+    point_hotkey_error: Option<String>,
     shutting_down: bool,
     devices: Vec<CaptureDevice>,
     badge: Option<Option<String>>,
@@ -135,8 +146,12 @@ impl ShellService {
             return;
         }
         self.refresh_devices();
-        let chord = self.state.lock().unwrap().settings.global_hotkey.clone();
-        self.apply_hotkey(chord.as_deref());
+        let (window, point) = {
+            let s = &self.state.lock().unwrap().settings;
+            (s.global_hotkey.clone(), s.point_hotkey.clone())
+        };
+        self.apply_hotkey(window.as_deref());
+        self.apply_point_hotkey(point.as_deref());
         // The launch summary was taken before the app side existed: show its dot now.
         let dot = self.state.lock().unwrap().dot;
         if dot != TrayDot::None {
@@ -352,7 +367,7 @@ impl ShellService {
 
     fn apply_hotkey(&self, chord: Option<&str>) {
         let Some(h) = self.host() else { return };
-        let r = h.register_hotkey(chord);
+        let r = h.register_hotkey(Hotkey::Window, chord);
         let mut st = self.state.lock().unwrap();
         match r {
             Ok(()) => {
@@ -371,6 +386,15 @@ impl ShellService {
         drop(st);
         self.probe
             .record("hotkey", json!({"chord": chord, "registered": registered}));
+    }
+
+    fn apply_point_hotkey(&self, chord: Option<&str>) {
+        let Some(h) = self.host() else { return };
+        let failed = h.register_hotkey(Hotkey::Point, chord).err();
+        if let Some(e) = &failed {
+            log::warn!("point and talk hotkey: {e}");
+        }
+        self.state.lock().unwrap().point_hotkey_error = failed;
     }
 
     fn refresh_devices(&self) {
@@ -447,6 +471,7 @@ impl ShellService {
             settings: st.settings.clone(),
             hotkey_registered: st.hotkey_registered,
             hotkey_error: st.hotkey_error.clone(),
+            point_hotkey_error: st.point_hotkey_error.clone(),
             keep_awake_error: st.keep_awake_error.clone(),
         }
     }
@@ -501,6 +526,9 @@ impl ShellService {
         }
         if prev.global_hotkey != stored.global_hotkey {
             self.apply_hotkey(stored.global_hotkey.as_deref());
+        }
+        if prev.point_hotkey != stored.point_hotkey {
+            self.apply_point_hotkey(stored.point_hotkey.as_deref());
         }
         self.apply_keep_awake();
         self.publish_tray();
@@ -683,14 +711,14 @@ mod tests {
         fn set_zoom(&self, factor: f64) {
             self.log.lock().unwrap().push(format!("zoom {factor}"));
         }
-        fn register_hotkey(&self, chord: Option<&str>) -> Result<(), String> {
+        fn register_hotkey(&self, which: Hotkey, chord: Option<&str>) -> Result<(), String> {
             if self.refuse_hotkey.load(Ordering::SeqCst) {
                 return Err("taken".into());
             }
-            self.log
-                .lock()
-                .unwrap()
-                .push(format!("hotkey {}", chord.unwrap_or("-")));
+            self.log.lock().unwrap().push(match which {
+                Hotkey::Window => format!("hotkey {}", chord.unwrap_or("-")),
+                Hotkey::Point => format!("point {}", chord.unwrap_or("-")),
+            });
             Ok(())
         }
     }

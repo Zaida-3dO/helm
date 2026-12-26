@@ -389,6 +389,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ),
         ("archive", json!({"chatId": "c1", "archived": true})),
         ("project_create", json!({"title": "Ideas"})),
+        ("computer", json!({"args": {"action": "windows"}})),
         (
             "project_set",
             json!({"projectId": "proj-1", "pinned": true}),
@@ -1355,6 +1356,17 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         .await
         .unwrap();
     assert_eq!(made["projectId"], "proj-new-1");
+    // A chat here looks at a program there, by the PC's name in any case.
+    let far = b
+        .mirror
+        .device_named(&b.mirror.device_name("dev-a").to_uppercase());
+    let look = json!({"action": "windows", "chatId": "c9"});
+    let seen = b
+        .mirror
+        .computer(&far.unwrap(), "person-a".into(), look.clone())
+        .await
+        .unwrap();
+    assert_eq!(seen, json!({"from": "dev-b", "args": look}));
     b.mirror
         .project_set("dev-a", "person-a", "proj-1", Some(true), None)
         .await

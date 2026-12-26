@@ -1798,6 +1798,7 @@ dependencies = [
  "helm-claudechats",
  "helm-consent",
  "helm-core",
+ "helm-desktop",
  "helm-devices",
  "helm-dictation",
  "helm-gatekeeper",
@@ -1937,6 +1938,26 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "helm-desktop"
+version = "2.12.0"
+dependencies = [
+ "base64 0.22.1",
+ "helm-core",
+ "helm-dictation",
+ "helm-hosttools",
+ "helm-ipc",
+ "helm-mcp",
+ "image",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows",
 ]
 
 [[package]]
@@ -2554,6 +2575,7 @@ name = "helm-webtools"
 version = "2.12.0"
 dependencies = [
  "helm-core",
+ "helm-dictation",
  "helm-hosttools",
  "helm-ipc",
  "helm-platform",

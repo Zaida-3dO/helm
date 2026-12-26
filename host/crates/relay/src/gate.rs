@@ -58,6 +58,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_cancel_schedule", Class::Denied(SCHEDULES)),
     ("app_chat", Class::Denied(CHANGES)),
     ("app_close_forward", Class::Denied(CHANGES)),
+    ("app_computer", Class::Denied(LOCAL)),
     ("app_consent_check", Class::Denied(CONSENT)),
     ("app_create_chat", Class::Denied(CHANGES)),
     ("app_create_feedback", Class::Denied(LOCAL)),
@@ -179,6 +180,7 @@ pub const TABLE: &[(&str, Class)] = &[
     ("app_voice_show", Class::Denied(LOCAL)),
     ("app_worktree_status", Class::Denied(LOCAL)),
     ("app_wait_for", Class::Denied(LOCAL)),
+    ("app_watch_video", Class::Denied(LOCAL)),
     ("app_web_search", Class::Denied(SEARCH)),
 ];
 

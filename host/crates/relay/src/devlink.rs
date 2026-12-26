@@ -459,6 +459,9 @@ impl ChatPort for ChannelPort {
     fn mcp_list(&self) -> BoxFut<'_, PortResult<Value>> {
         self.port.mcp_list()
     }
+    fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        self.port.computer(from, args)
+    }
 }
 
 /// Start answering other devices: needs the relay client, the app's event tap and the chat

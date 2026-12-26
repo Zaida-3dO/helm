@@ -880,6 +880,24 @@ impl Mirror {
         Ok((device, id.to_owned()))
     }
 
+    /// Look at or use a program open on `device`, acting as `person_id`.
+    pub async fn computer(
+        &self,
+        device: &str,
+        person_id: String,
+        args: Value,
+    ) -> Result<Value, ApiError> {
+        self.check_live(device)?;
+        self.ask_as(
+            device,
+            "computer",
+            json!({ "args": args }),
+            "that PC's screen",
+            &[person_id],
+        )
+        .await
+    }
+
     /// Tell `device` a forward it agreed to will not be used after all. Best effort: the
     /// forward ends there by itself when idle.
     pub async fn forward_close(&self, device: &str, forward_id: &str) {

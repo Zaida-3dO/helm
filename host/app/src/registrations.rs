@@ -44,6 +44,7 @@ pub fn ops(reg: &mut OpRegistry) {
     crate::pet::register_ops(reg);
     crate::petworld::register_ops(reg);
     helm_dictation::register_ops(reg);
+    helm_desktop::register_ops(reg);
     helm_memindex::register_ops(reg);
     // Settings -> Hub's launcher switch: window-only, no agent tool reaches it.
     helm_launcher::register_ops(reg);
@@ -106,6 +107,7 @@ pub fn services(services: &mut Services, events: &Arc<dyn EventSink>) {
     helm_spanish::register_services(services, events);
     // The live-dictation session slot the composer's microphone drives.
     helm_dictation::register_services(services);
+    helm_desktop::register_services(services);
     helm_relay::register_services(services, events);
     // The household library's mirror: after the relay, which puts the hub client in place.
     helm_library::register_services(services, events);
@@ -376,6 +378,7 @@ pub fn host_tools() -> helm_hosttools::HostToolRegistry {
     helm_webtools::register_host_tools(&mut reg);
     helm_skills::register_host_tools(&mut reg);
     helm_dictation::register_host_tools(&mut reg);
+    helm_desktop::register_host_tools(&mut reg);
     helm_memindex::register_host_tools(&mut reg);
     helm_projects::startup::register_host_tools(&mut reg);
     // Last: groups, the core list, merged tools, short descriptions and app_help.
@@ -817,6 +820,8 @@ mod host_tool_tests {
             "app_forward_port",
             "app_list_forwards",
             "app_close_forward",
+            "app_computer",
+            "app_watch_video",
             "app_update",
             "app_request_allow",
             "app_list_mcp_servers",

@@ -5,8 +5,8 @@
 //! - `githubPrView` keeps a revision that its own save compares, so a change moves it on, and
 //!   announces the switch and forgets the rate-limit pause as its own save does.
 //! - `defaultBoard` must name an open board, or ask each time.
-//! - `globalHotkey` is normalised the way Settings → Shell normalises it; the shell adopts the
-//!   stored value as soon as the change is announced.
+//! - `globalHotkey` and `pointHotkey` are normalised the way Settings → Shell normalises them; the
+//!   shell adopts the stored value as soon as the change is announced.
 
 use helm_hosttools::PrefRule;
 use helm_ipc::{AppEvent, EventSink};
@@ -81,11 +81,12 @@ impl PrefRule for DefaultBoard {
     }
 }
 
-struct GlobalHotkey;
+/// A system-wide shortcut, by its preference key.
+struct Chord(&'static str);
 
-impl PrefRule for GlobalHotkey {
+impl PrefRule for Chord {
     fn key(&self) -> &'static str {
-        "globalHotkey"
+        self.0
     }
 
     fn prepare(
@@ -96,7 +97,7 @@ impl PrefRule for GlobalHotkey {
     ) -> Result<Value, String> {
         let chord = value
             .as_str()
-            .ok_or("globalHotkey is a shortcut or \"\".")?;
+            .ok_or_else(|| format!("{} is a shortcut or \"\".", self.0))?;
         // An empty string is "cleared": a null would delete the row, which reads as the default.
         if chord.is_empty() {
             return Ok(json!(""));
@@ -116,7 +117,8 @@ pub fn pref_rules(
             events: events.clone(),
         }),
         Arc::new(DefaultBoard),
-        Arc::new(GlobalHotkey),
+        Arc::new(Chord("globalHotkey")),
+        Arc::new(Chord("pointHotkey")),
     ];
     rules.extend(helm_relay::pref_rules::pref_rules(services, events));
     helm_hosttools::PrefRules(rules)

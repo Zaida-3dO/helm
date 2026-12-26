@@ -15,6 +15,7 @@
     "app_cancel_schedule",
     "app_chat",
     "app_close_forward",
+    "app_computer",
     "app_consent_check",
     "app_create_chat",
     "app_create_feedback",
@@ -133,6 +134,7 @@
     "app_usage_summary",
     "app_voice_show",
     "app_wait_for",
+    "app_watch_video",
     "app_web_search",
     "app_worktree_status"
   ],

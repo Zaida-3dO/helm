@@ -220,6 +220,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     }
   }, [chat.draft, chat.draftRevision, chat.nextSessionId, saver]);
 
+  const addFilesRef = useRef<(files: File[]) => Promise<void>>(async () => undefined);
   useEffect(() => {
     const insert = (text: string) => {
       const current = editor.current?.getText() ?? '';
@@ -231,7 +232,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     };
     registerSetText(insert);
     // composerApi(chatId).insert(...) reaches this composer (slots.ts).
-    return mountComposer(chat.id, { insert, focus: () => editor.current?.focus(), restore: () => restoreRef.current() });
+    return mountComposer(chat.id, { insert, focus: () => editor.current?.focus(), restore: () => restoreRef.current(), attach: (files) => addFilesRef.current(files) });
   }, [registerSetText, saver, chat.id]);
 
   // Attached images: stored on add, sent by id, thumbnails as blob: URLs.
@@ -270,6 +271,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     },
     [ops, devOps, chat.id, remote],
   );
+  addFilesRef.current = addFiles;
   // Files, folders, chats and replied-to messages by reference.
   const [refs, setRefs] = useState<AttachedRef[]>([]);
   const refsRef = useRef<AttachedRef[]>([]);

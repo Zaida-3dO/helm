@@ -43,6 +43,8 @@ const GROUPS: &[(&str, &[&str])] = &[
             "app_read_chat",
             "app_open_chat",
             "app_open_panel",
+            "app_computer",
+            "app_watch_video",
             "app_forward_port",
             "app_list_forwards",
             "app_close_forward",
