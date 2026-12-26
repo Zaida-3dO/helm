@@ -33,6 +33,7 @@
 //! it goes up as before.
 
 use crate::approve;
+use crate::channel::telegram_markup;
 use crate::client::{LineHandle, LineState};
 use crate::sink::ChatSink;
 use crate::telegram;
@@ -895,6 +896,7 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
                 "additionalProperties": false
             }),
         )
+        .guidelines(telegram_markup!())
         .self_locking()
         .timeout_ms(135_000),
         send,

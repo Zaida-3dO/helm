@@ -102,6 +102,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("board_projects", Data),
     ("board_sync_state", Data),
     ("chat_groups", Data),
+    ("chat_parents_elsewhere", Data),
     ("project_archive_members", Data),
     ("project_local", Data),
     ("project_parents", Data),

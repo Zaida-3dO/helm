@@ -196,6 +196,7 @@ fn folders(
             path: r.get(4)?,
             folder_id: r.get(5)?,
             pinned: r.get::<_, i64>(6)? != 0,
+            shared_id: r.get(7)?,
         })
     })?;
     rows.collect()
@@ -626,7 +627,9 @@ impl HostPort {
                                   WHERE f.id = l.primary_folder_project_id AND f.kind = 'folder'
                                     AND f.path IS NOT NULL), ''),
                         EXISTS (SELECT 1 FROM project_pins pn WHERE pn.project_id = p.id
-                                  AND (?1 IS NULL OR pn.profile_id IN ('', ?1)))
+                                  AND (?1 IS NULL OR pn.profile_id IN ('', ?1))),
+                        COALESCE((SELECT b.board_project_id FROM board_projects b
+                                  WHERE b.project_id = p.id), '')
                  FROM projects p LEFT JOIN project_local l ON l.project_id = p.id
                  WHERE p.kind IN ('folder', 'board')
                    AND (p.kind = 'board' OR p.path IS NOT NULL)
@@ -639,7 +642,7 @@ impl HostPort {
             .or_else(|_| {
                 folders(
                     tx,
-                    "SELECT p.id, p.name, COALESCE(p.color, ''), p.kind, COALESCE(p.path, ''), '', 0
+                    "SELECT p.id, p.name, COALESCE(p.color, ''), p.kind, COALESCE(p.path, ''), '', 0, ''
                      FROM projects p
                      WHERE p.kind IN ('folder', 'board')
                        AND (p.kind = 'board' OR p.path IS NOT NULL)
@@ -881,6 +884,7 @@ impl ChatPort for HostPort {
                 telegram: home,
                 voice: home,
                 speaker: home,
+                stand_in: false,
                 person_id,
             });
         }

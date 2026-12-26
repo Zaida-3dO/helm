@@ -50,10 +50,10 @@ impl Actor {
             return;
         }
         self.pictures_warned = true;
-        let model = self
-            .chat()
-            .and_then(|c| local_of(&c))
-            .map_or_else(|| "This model".to_owned(), |(_, m)| m);
+        let model = self.chat().and_then(|c| c.model).map_or_else(
+            || "This model".to_owned(),
+            |m| crate::local::words(self.sh.local.get().cloned(), &m),
+        );
         self.context_row(
             ContextKind::Notice,
             &format!(
@@ -97,8 +97,23 @@ impl Actor {
         self.emit_thread();
     }
 
+    /// The graphics card is busy with something else, before this turn or in the middle of it:
+    /// the chat says so for as long as that lasts.
+    pub(super) fn on_card_wait(&mut self, why: Option<String>) {
+        match why {
+            Some(why) if self.status().is_busy() => {
+                self.set_loading(why);
+                self.card_wait = true;
+            }
+            Some(_) => {}
+            None => self.clear_loading(),
+        }
+        self.last_output = Instant::now();
+    }
+
     /// The model's first words have arrived (or the turn ended): the loading line goes.
     pub(super) fn clear_loading(&mut self) {
+        self.card_wait = false;
         let had = self.live.lock().unwrap().thread.loading.take().is_some();
         if had {
             self.emit_thread();
@@ -140,8 +155,8 @@ impl Actor {
     }
 
     /// Where this chat stands in the queue right now: the class of `sid`'s send, and its place
-    /// in line — the one it took when it started to wait, or a fresh one (which puts it behind
-    /// every chat already waiting). The pushed-to-top flag is re-read from the queue's own table,
+    /// in line — the one it took when it started to wait, or the next one it would get
+    /// ([`Self::next_place`]). The pushed-to-top flag is re-read from the queue's own table,
     /// so a change made from outside the actor takes effect on the next look.
     pub(super) fn my_place(&self, sid: &str) -> (crate::queue::QueueClass, u64) {
         let class = crate::queue::class_for_origin(
@@ -153,8 +168,16 @@ impl Actor {
         let top = crate::queue::top_of(&self.sh.db, &self.chat_id);
         let mut live = self.live.lock().unwrap();
         live.hold_top = top;
-        let seq = live.held_at_start.unwrap_or_else(crate::queue::next_seq);
+        let seq = live.held_at_start.unwrap_or_else(|| self.next_place());
         (class, seq)
+    }
+
+    /// The place in line a turn that starts now gets: the chat's own from a moment ago, or the
+    /// end of the line.
+    fn next_place(&self) -> u64 {
+        self.place
+            .and_then(|p| p.kept(self.made.elapsed()))
+            .unwrap_or_else(crate::queue::next_seq)
     }
 
     /// The other chats of ours busy on local model `server`: how many are working, and the ones
@@ -407,11 +430,11 @@ impl Actor {
     }
 
     /// Note that this chat's turn is held at its start (keeping its place if it already was) or
-    /// is not. The place is a sequence number taken when the wait began.
+    /// is not. The place is a sequence number taken when the wait began ([`Self::next_place`]).
     pub(super) fn set_held_at_start(&self, on: bool) -> u64 {
         let mut live = self.live.lock().unwrap();
         live.held_at_start = match (on, live.held_at_start) {
-            (true, None) => Some(crate::queue::next_seq()),
+            (true, None) => Some(self.next_place()),
             (true, kept) => kept,
             (false, _) => None,
         };
@@ -442,6 +465,10 @@ impl Actor {
                 // A Start anyway has done its one job, whatever else decided this start.
                 self.start_anyway = false;
                 self.live.lock().unwrap().hold_class = None;
+                self.place = local.is_some().then(|| {
+                    let (_, seq) = self.my_place(sid);
+                    crate::queue::Place::opened(self.place, seq, self.made.elapsed())
+                });
                 // A chat that waited is a working chat from here on, Claude or local, so the
                 // cap counts it.
                 self.set_held_at_start(false);
@@ -523,8 +550,16 @@ impl Actor {
         model: String,
         sid: Option<String>,
     ) {
+        // A warm-up is for a draft: a person is typing.
+        let lane = sid
+            .as_deref()
+            .and_then(|id| self.submission(id))
+            .map_or(crate::local::Lane::Typed, |s| {
+                crate::local::Lane::of(s.origin)
+            });
         self.prepare_count += 1;
         let token = self.prepare_count;
+        let for_send = sid.is_some();
         self.prepare = Some(Prepare {
             token,
             sid,
@@ -548,8 +583,12 @@ impl Actor {
             model,
             launched,
             in_use,
+            lane,
         };
         let weak = self.me.clone();
+        let rt = crate::runtime::ChatRuntime {
+            sh: self.sh.clone(),
+        };
         self.sh.handle.spawn(async move {
             let notes = weak.clone();
             let result = tokio::task::spawn_blocking(move || {
@@ -561,11 +600,21 @@ impl Actor {
                         });
                     }
                 };
-                seam.prepare(&turn, &note)
+                let result = seam.prepare(&turn, &note);
+                // A model that has gone: the chat moves to the one that stands in for it, as if
+                // the person had picked that, and the change takes this send along.
+                if result.is_err() && for_send && move_to_stand_in(&rt, &*seam, &turn) {
+                    return None;
+                }
+                Some(result)
             })
             .await
-            .unwrap_or_else(|e| Err(format!("Helm could not get the local model ready: {e}")));
-            if let Some(tx) = weak.upgrade() {
+            .unwrap_or_else(|e| {
+                Some(Err(format!(
+                    "Helm could not get the local model ready: {e}"
+                )))
+            });
+            if let (Some(tx), Some(result)) = (weak.upgrade(), result) {
                 let _ = tx.send(Cmd::LocalPrepared { token, result }).await;
             }
         });
@@ -684,4 +733,34 @@ impl Actor {
         let first = waiting.remove(0);
         Some((first, waiting))
     }
+}
+
+/// Blocking. Move the chat off a local model that has gone, to the one that stands in for it.
+/// `false`: the model is still there, nothing can stand in, or this conversation does not fit.
+fn move_to_stand_in(
+    rt: &crate::runtime::ChatRuntime,
+    local: &dyn crate::local::LocalModels,
+    turn: &crate::local::LocalTurn,
+) -> bool {
+    let Some(to) = local.stand_in(&turn.server_id, &turn.model, true) else {
+        return false;
+    };
+    let moved = crate::submit::chat_set_model(
+        rt,
+        ChatSetModelArgs {
+            chat_id: turn.chat_id.clone(),
+            model: Some(to),
+            effort: None,
+            reason: Some(format!("{} is no longer available.", turn.model)),
+        },
+    );
+    if let Err(e) = &moved {
+        log::info!(
+            "chat {}: not moved off {}: {}",
+            turn.chat_id,
+            turn.model,
+            e.message
+        );
+    }
+    moved.is_ok()
 }

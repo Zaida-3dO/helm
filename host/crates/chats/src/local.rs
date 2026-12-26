@@ -154,6 +154,43 @@ impl std::fmt::Debug for LocalServer {
     }
 }
 
+/// How urgent a turn is to whatever shares out the graphics card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// Someone spoke and stands there waiting.
+    Voice,
+    /// A person wrote.
+    Typed,
+    /// Another chat, or Helm carrying on what was under way.
+    Work,
+    /// A schedule.
+    Background,
+}
+
+impl Lane {
+    pub fn of(origin: crate::types::SubmissionOrigin) -> Self {
+        use crate::types::SubmissionOrigin as From;
+        match origin {
+            From::Voice | From::Speaker => Self::Voice,
+            From::OtherChat | From::App => Self::Work,
+            From::Schedule => Self::Background,
+            _ => Self::Typed,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Typed => "typed",
+            Self::Work => "work",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// Room held on the graphics card until this is dropped.
+pub type CardHeld = Box<dyn std::any::Any + Send>;
+
 /// One turn about to start on a local server, as the preparation step sees it.
 #[derive(Clone, Debug)]
 pub struct LocalTurn {
@@ -167,6 +204,7 @@ pub struct LocalTurn {
     /// Names launched workers of any chat are using right now, so an older variant of one is
     /// never deleted under it.
     pub in_use: Vec<String>,
+    pub lane: Lane,
 }
 
 /// What a server says about its own request handling, read while a chat has a request open
@@ -194,20 +232,33 @@ pub struct GpuHold {
 }
 
 impl GpuHold {
+    fn until_words(&self) -> String {
+        use chrono::TimeZone;
+        chrono::Local
+            .timestamp_millis_opt(self.until)
+            .single()
+            .map_or_else(|| "it ends".to_owned(), |t| t.format("%H:%M").to_string())
+    }
+
+    /// What the person is told, on their phone or aloud, when their message waits for the hold.
+    pub fn person_words(&self) -> String {
+        format!(
+            "The graphics card is busy until {} ({}). Your message goes by itself then.",
+            self.until_words(),
+            self.reason
+        )
+    }
+
     /// The note an agent gets when its send was saved instead of waking a local model while the
     /// hold is on. The message will go over by itself when the hold ends, so the wording must
     /// rule out sending it again — an agent that "retries after it ends" would put it through
     /// twice.
     pub fn held_note(&self) -> String {
-        use chrono::TimeZone;
-        let until = chrono::Local
-            .timestamp_millis_opt(self.until)
-            .single()
-            .map_or_else(|| "it ends".to_owned(), |t| t.format("%H:%M").to_string());
         format!(
-            "a GPU hold is on: {}, until {until}; the message is saved and goes over by itself \
+            "a GPU hold is on: {}, until {}; the message is saved and goes over by itself \
              when the hold ends, do not send it again",
-            self.reason
+            self.reason,
+            self.until_words()
         )
     }
 }
@@ -225,6 +276,12 @@ pub struct CardBusy {
 /// The local model servers, as the chats crate uses them. Calls marked blocking are made off the
 /// chat's task, on the blocking pool.
 pub trait LocalModels: Send + Sync {
+    /// What `model` of `server_id` is called in a sentence a person reads: the name they gave
+    /// it, else its short one, never the server's file or tag name. Quick: no server is asked.
+    fn label(&self, _server_id: &str, model: &str) -> String {
+        model.to_owned()
+    }
+
     /// Whether a server with this id is set up (a chat may be created on it).
     fn knows(&self, server_id: &str) -> bool;
 
@@ -233,9 +290,14 @@ pub trait LocalModels: Send + Sync {
         self.knows(server_id)
     }
 
-    /// The server's address, key and limits for a worker launching with `model`. An `Err` is a
-    /// sentence for the chat.
-    fn server(&self, server_id: &str, model: &str) -> Result<LocalServer, String>;
+    /// The server's address, key and limits for a worker launching with `model`: the worker of
+    /// `chat_id`, or a small job of no chat. An `Err` is a sentence for the chat.
+    fn server(
+        &self,
+        server_id: &str,
+        model: &str,
+        chat_id: Option<&str>,
+    ) -> Result<LocalServer, String>;
 
     /// Blocking. Before each turn: make sure the model can run (memory check, the model loaded,
     /// Ollama's variant made) and answer the name the worker should ask the server for. `progress`
@@ -368,6 +430,20 @@ pub trait LocalModels: Send + Sync {
         Vec::new()
     }
 
+    /// Blocking. Where a service shares out the graphics card: ask it for the card for `count`
+    /// pictures of this chat, and wait until it is free. The card is held until the answer is
+    /// dropped. `None`: there is no such service, and [`Self::make_room_for_pictures`] is the way.
+    /// `note` gets a sentence about what is waited for; `stop` ends the wait with an empty `Err`.
+    fn card_for_pictures(
+        &self,
+        _chat_id: &str,
+        _count: u32,
+        _stop: &std::sync::atomic::AtomicBool,
+        _note: &dyn Fn(&str),
+    ) -> Result<Option<CardHeld>, String> {
+        Ok(None)
+    }
+
     /// Whether a turn of `chat_id` on `server_id` would have to wait for another chat's turn: one
     /// local text model holds the graphics card at a time, so while a chat on a different local
     /// server is working, a model on this one cannot load beside it. The working chat and its
@@ -376,10 +452,28 @@ pub trait LocalModels: Send + Sync {
         None
     }
 
+    /// The local model (its full id) that stands in for one that can no longer be used: gone from
+    /// its server's list, or on a server that was removed or switched off. The newest of the same
+    /// family, else one that is loaded, else the first that can run. `None`: it is still there, or
+    /// nothing local can stand in. With `ask` (blocking) its server is asked again first; without,
+    /// the last-seen lists decide.
+    fn stand_in(&self, _server_id: &str, _model: &str, _ask: bool) -> Option<String> {
+        None
+    }
+
     /// Whether `model` is known to be gone from the server: its last-seen list is not empty and
     /// does not name it. An unknown list counts as not missing. Quick: no server is asked.
     fn missing(&self, _server_id: &str, _model: &str) -> bool {
         false
+    }
+}
+
+/// A chat's model as a sentence says it: a local model by its name in the app, any other by
+/// its id.
+pub fn words(local: Option<SharedLocal>, model: &str) -> String {
+    match split(model) {
+        Some((server, name)) => local.map_or_else(|| name.to_owned(), |l| l.label(server, name)),
+        None => model.to_owned(),
     }
 }
 

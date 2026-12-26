@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveKey, sendTooltip, stopTooltip, type KeyContext, type KeyShape } from './keymap.ts';
-import { DRAFT_DEBOUNCE_MS, DraftSaver, nextRevision, takeHostDraft, type Timers } from './drafts.ts';
+import { DRAFT_DEBOUNCE_MS, DraftSaver, nextRevision, takeHostDraft, withTyped, type Timers } from './drafts.ts';
 import { claudeHold, holdLine, inFlightView, RESEND_AFTER_MS, waitReason, type ClaudeHold } from './inFlight.ts';
 import { row, submission } from '../dev/fixtures.ts';
 import type { MessageRow } from '../api/types.ts';
@@ -137,6 +137,29 @@ test('a newer host draft replaces the editor, except typing a rolled-over chat h
   assert.deepEqual(saves.at(-1), ['half a thought, and a bit more', d.revision]);
   // Text already saved is not unsaved: the host's empty draft simply replaces it.
   assert.equal(takeHostDraft(d, { draft: '', draftRevision: host + 1_000_000_000_000, nextSessionId: 'next' }), '');
+});
+
+test('words still being dictated are fitted to a change of the draft, never doubled or lost', () => {
+  const rows: Array<[base: string, next: string, typed: string, want: string]> = [
+    ['one', 'two', 'one', 'two'], // nothing typed since
+    ['sent words', '', 'sent words and more', 'and more'], // a send took the first words
+    ['sent words', '', 'rewritten', 'rewritten'],
+    ['one', 'one\n\nrecovered', 'one two', 'one two\n\nrecovered'],
+    ['', 'recovered', 'one', 'one\n\nrecovered'],
+    ['one two', 'one', 'one two three', 'one two three'], // an older draft coming back
+    ['one', 'one two', 'one two three', 'one two three'],
+  ];
+  for (const [base, next, typed, want] of rows) assert.equal(withTyped(base, next, typed), want, `${base} | ${next} | ${typed}`);
+
+  const t = fakeTimers();
+  const saves: Array<[string, number]> = [];
+  const d = new DraftSaver('one', 0, async (text, rev) => void saves.push([text, rev]), t);
+  const host = 5_000_000_000_000;
+  // The box already holds more than the host's copy: it keeps its words, saved as the newer ones.
+  assert.equal(takeHostDraft(d, { draft: 'one', draftRevision: host, nextSessionId: null }, 'one two'), null);
+  assert.ok(d.revision > host);
+  // A message put back in the draft meanwhile stands after them.
+  assert.equal(takeHostDraft(d, { draft: 'one\n\nback', draftRevision: host * 2, nextSessionId: null }, 'one two'), 'one two\n\nback');
 });
 
 test('in flight: order, states, labels, tones and actions in one list', () => {

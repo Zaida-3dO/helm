@@ -25,6 +25,8 @@ sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 # The Telegram Bot API client (rustls on ring, the same stack the desktop host uses).
 ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+# Keepalive on the bot's long poll, which the standard library cannot set.
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

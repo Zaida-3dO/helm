@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: The one review of a whole branch. Builds it, runs the tests, reads the full diff against the plan, tries to break it, and reports a verdict with a single fix list. Run it on the strongest model, once.
+description: The one review of a whole branch. Builds it, runs the tests, reads the full diff against the plan, tries to break it, and reports a verdict with a single fix list. Run it once, on the strongest model, or on a local model for a small change that is easy to undo.
 model: opus
 ---
 
@@ -50,6 +50,6 @@ After the fix list is written: `lgtm`, `lgtm_with_nits` (only medium and low fin
 `changes_required` (any critical or high). Do not give a verdict you have not earned by running
 the checks. There is one review and one fix pass: write the list so that one pass can finish it.
 
-Your reply is the report: the repo, branch, full tip sha and base, the verdict, a short summary and
+Your reply is the report: the model you are, the repo, branch, full tip sha and base, the verdict, a short summary and
 the findings. List follow-up work that should not block the merge on its own, apart from the
 findings.

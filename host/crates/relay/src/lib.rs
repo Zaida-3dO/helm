@@ -95,6 +95,7 @@
 
 pub mod agent_settings;
 pub mod ai_sync;
+mod alerts;
 pub mod approve;
 pub mod channel;
 pub mod client;

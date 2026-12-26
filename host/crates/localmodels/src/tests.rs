@@ -419,6 +419,8 @@ impl crate::task::RestartTask for TestTask {
 struct TestChats {
     db: Arc<Database>,
     stops: Mutex<Vec<(String, String)>>,
+    /// Each word on what a chat waits for on the graphics card.
+    waits: Mutex<Vec<(String, Option<String>)>>,
 }
 
 impl crate::service::ChatControl for TestChats {
@@ -433,6 +435,12 @@ impl crate::service::ChatControl for TestChats {
     }
     fn stop_limit(&self) -> Duration {
         Duration::from_secs(2)
+    }
+    fn card_wait(&self, chat_id: &str, why: Option<&str>) {
+        self.waits
+            .lock()
+            .unwrap()
+            .push((chat_id.into(), why.map(str::to_owned)));
     }
     /// A GPU hold ended: the stand-in only records that messages waiting for the card were told
     /// to go over.
@@ -537,8 +545,12 @@ fn rig_waiting(memory_wait: Duration) -> Rig {
 impl Rig {
     /// A service over this rig's database, keys, card and stand-ins, as Helm builds one at start.
     fn service(&self) -> Arc<LocalService> {
+        self.service_with(|svc| svc)
+    }
+
+    fn service_with(&self, with: impl FnOnce(LocalService) -> LocalService) -> Arc<LocalService> {
         let events: Arc<dyn EventSink> = self.sink.clone();
-        Arc::new(
+        Arc::new(with(
             LocalService::new(
                 self.db.clone(),
                 CredentialStore::new(
@@ -560,7 +572,7 @@ impl Rig {
             .with_starter(self.starter.clone())
             .with_task(self.task.clone())
             .with_scripts(self.runner.clone()),
-        )
+        ))
     }
 
     /// The service the test drives.
@@ -608,6 +620,7 @@ fn turn(server: &str, model: &str) -> LocalTurn {
         model: model.into(),
         launched: None,
         in_use: Vec::new(),
+        lane: helm_chats::local::Lane::Typed,
     }
 }
 
@@ -1081,6 +1094,13 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     );
     r.svc().save(&servers(&s.base, &o.base)).unwrap();
     r.svc().set_key("strata", KEY).unwrap();
+    // A loading line calls a model what the picker does: here, the name the user gave it.
+    r.svc()
+        .save(&Changes {
+            aliases: Some([("local/ollama/qwen3:8b".to_owned(), "My coder".to_owned())].into()),
+            ..Default::default()
+        })
+        .unwrap();
     let lines = Mutex::new(Vec::<String>::new());
     let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
     let ledger = || -> Vec<(String, String, String, i64)> {
@@ -1112,7 +1132,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     t.in_use = vec!["somebody-else:1b-helm-8k".into()];
     let name = r.svc().prepare(&t, &progress).unwrap();
     assert_eq!(name, "qwen3:8b-helm-64k");
-    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading qwen3:8b…"]);
+    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading My coder…"]);
     assert_eq!(s.calls("POST", "/unload").len(), 1);
     let made = o.calls("POST", "/api/create");
     assert_eq!(
@@ -1176,7 +1196,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         .unwrap_err();
     assert_eq!(
         why,
-        "qwen3:8b can't load while Strata is answering in Refactor parser. Send again when it finishes."
+        "My coder can't load while Strata is answering in Refactor parser. Send again when it finishes."
     );
     assert_eq!(
         s.calls("POST", "/unload").len(),
@@ -1256,7 +1276,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     assert!(lines.lock().unwrap().is_empty(), "already loaded");
     strata.lock().unwrap().loaded = None;
     assert_eq!(r.svc().prepare(&mine, &progress).unwrap(), "qwen-flash");
-    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading qwen-flash…"]);
+    assert_eq!(lines.lock().unwrap().as_slice(), ["Loading Qwen…"]);
 
     // 4a. A model Strata does not list is never named: the turn is refused before any request
     //     names it (naming it would make Strata fetch it), whether something is loaded or not.
@@ -1267,7 +1287,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
             r.svc()
                 .prepare(&turn("strata", "qwen-gone"), &progress)
                 .unwrap_err(),
-            "qwen-gone is not on Strata's list (it serves qwen-flash, qwen-small). Pick one of those, or check the server in Settings > Local models."
+            "Qwen Gone is not on Strata's list (it serves Qwen Flash, Qwen Small). Pick one of those, or check the server in Settings > Local models."
         );
         assert!(lines.lock().unwrap().is_empty(), "nothing started loading");
     }
@@ -1318,7 +1338,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         .any(|q| q.path == "/health"));
     assert_eq!(
         lines.lock().unwrap().as_slice(),
-        ["Starting Strata…", "Loading qwen-flash…"],
+        ["Starting Strata…", "Loading Qwen Flash…"],
         "the turn was told a start was happening, then proceeded as an ordinary Strata turn"
     );
     r.svc().save(&servers(&s.base, &o.base)).unwrap();
@@ -1370,7 +1390,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
 
     // 7. What a worker is launched with: the key (or a stand-in), the window and lean tools.
     r.svc().save(&servers(&s.base, &o.base)).unwrap();
-    let launch = r.svc().server("ollama", "qwen3:8b-helm-64k").unwrap();
+    let launch = r.svc().server("ollama", "qwen3:8b-helm-64k", None).unwrap();
     assert_eq!(
         (launch.base_url.as_str(), launch.key.as_str()),
         (o.base.as_str(), "local")
@@ -1379,7 +1399,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
         (launch.context_tokens, launch.max_output_tokens, launch.lean),
         (Some(65_536), Some(16_384), true)
     );
-    let launch = r.svc().server("strata", "qwen-flash").unwrap();
+    let launch = r.svc().server("strata", "qwen-flash", None).unwrap();
     assert_eq!(launch.key, KEY);
     assert!(
         !format!("{launch:?}").contains(KEY),
@@ -1391,7 +1411,7 @@ fn a_turn_gets_its_model_ready_and_the_memory_checked_first() {
     r.svc().save(&off).unwrap();
     assert!(r
         .svc()
-        .server("strata", "qwen-flash")
+        .server("strata", "qwen-flash", None)
         .unwrap_err()
         .contains("switched off"));
     let none = settings::LocalSettings::default();
@@ -1552,7 +1572,9 @@ fn while_unloaded_nothing_loads_and_no_server_is_asked() {
         ),
         (
             "a worker's start",
-            r.svc().server("ollama", "qwen3:8b-helm-64k").map(drop),
+            r.svc()
+                .server("ollama", "qwen3:8b-helm-64k", None)
+                .map(drop),
         ),
         (
             "an embed",
@@ -1646,6 +1668,7 @@ fn unload_frees_the_card_and_turning_back_on_undoes_it() {
     let chats = Arc::new(TestChats {
         db: r.db.clone(),
         stops: Mutex::default(),
+        waits: Mutex::default(),
     });
     r.svc().attach_chats(chats.clone());
     busy_chat(&r.db, "c-busy", "Refactor parser", "strata", "qwen-flash");
@@ -2077,6 +2100,7 @@ fn a_gpu_hold_has_an_owner_survives_a_restart_and_lifts_on_its_own() {
     let chats = Arc::new(TestChats {
         db: r.db.clone(),
         stops: Mutex::new(Vec::new()),
+        waits: Mutex::default(),
     });
     r.svc().attach_chats(chats.clone());
     let made_chat = |id: &str| {
@@ -2355,7 +2379,7 @@ fn models_that_cannot_chat_or_are_on_the_hide_list_stay_listed_but_hidden() {
         .prepare(&turn("ollama", "qwen3.5:4b"), &|_| {})
         .unwrap();
     assert_eq!(name, "qwen3.5:4b-helm-64k");
-    assert!(r.svc().available("ollama") && r.svc().server("ollama", &name).is_ok());
+    assert!(r.svc().available("ollama") && r.svc().server("ollama", &name, None).is_ok());
 
     // A server that is switched off lists no models: the picker gets one row naming it.
     assert!(r.svc().off_servers().is_empty());
@@ -2452,9 +2476,9 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     assert_eq!(
         lines.lock().unwrap().as_slice(),
         [
-            "Loading qwen3:8b…",
-            "Running the script for qwen3.5:4b…",
-            "Loading qwen3.5:4b…"
+            "Loading Qwen 3…",
+            "Running the script for Qwen 3.5…",
+            "Loading Qwen 3.5…"
         ]
     );
     assert!(r
@@ -2482,7 +2506,7 @@ fn a_models_scripts_run_around_its_turns_and_a_failure_never_blocks_the_chat() {
     assert_eq!(name, "qwen3.5:4b-helm-64k");
     let said = lines.lock().unwrap().join(" | ");
     assert!(
-        said.contains("The script that runs before qwen3.5:4b loads did not finish (exit code 3: boom). Helm checks memory on its own instead."),
+        said.contains("The script that runs before Qwen 3.5 loads did not finish (exit code 3: boom). Helm checks memory on its own instead."),
         "{said}"
     );
     assert!(
@@ -2605,6 +2629,69 @@ fn a_small_job_takes_the_loaded_model_or_one_that_fits() {
     );
 }
 
+/// A llama.cpp server that answers `"loaded": false` holds nothing yet: a chat opens on the model
+/// that is loaded, the picker shows this one as not loaded, and a turn loads it with its first
+/// request.
+#[test]
+fn a_llamacpp_server_that_answers_with_nothing_loaded_is_not_a_loaded_model() {
+    let r = rig();
+    let strata = fake_strata(
+        Arc::new(Mutex::new(StrataState {
+            loaded: Some("qwen-flash".into()),
+        })),
+        r.free.clone(),
+    );
+    let loaded = Arc::new(Mutex::new(false));
+    let (said, serving) = (loaded.clone(), llama_route(0));
+    let llama = Fake::start(move |q| match q.path.as_str() {
+        "/health" => (
+            200,
+            json!({"status": "ok", "loaded": *said.lock().unwrap()}),
+        ),
+        _ => serving(q),
+    });
+    let mut setup = servers(&strata.base, &dead_url());
+    let list = setup.servers.as_mut().unwrap();
+    list.retain(|s| s.id.as_deref() == Some("strata"));
+    list.push(llama_input(&llama.base, None));
+    r.svc().save(&setup).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    let row = || {
+        r.svc()
+            .catalogue(true)
+            .into_iter()
+            .find(|m| m.model == LLAMA_MODEL)
+            .and_then(|m| m.loaded)
+    };
+    assert_eq!(row(), Some(false));
+    let small = |may_load| r.svc().small_job_model(may_load).map(|(s, _)| s);
+    assert_eq!(small(false).as_deref(), Some("strata"));
+    assert!(r.svc().test("llama").unwrap().ok);
+
+    let lines = Mutex::new(Vec::<String>::new());
+    let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
+    r.svc()
+        .prepare(&turn("llama", LLAMA_MODEL), &progress)
+        .unwrap();
+    assert_eq!(lines.lock().unwrap().len(), 1, "one loading line");
+    assert_eq!(strata.calls("POST", "/unload").len(), 1);
+
+    *loaded.lock().unwrap() = true;
+    assert_eq!(row(), Some(true));
+
+    // What stands in for a model that went: its family's, wherever that is, else the loaded one.
+    let there = format!("local/llama/{LLAMA_MODEL}");
+    for (server, model, want) in [
+        ("llama", LLAMA_MODEL, None),
+        ("llama", "example-13b", Some(there.as_str())),
+        ("removed", "qwen-old", Some("local/strata/qwen-flash")),
+        ("removed", "other-7b", Some(there.as_str())),
+    ] {
+        let got = r.svc().stand_in(server, model, true);
+        assert_eq!(got.as_deref(), want, "{model}");
+    }
+}
+
 /// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,
 /// starts it with its key, waits through its loading, records the process and refuses a model it
 /// does not serve; the memory check and an unload stop it only through that record; and one Helm
@@ -2660,7 +2747,7 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         r.svc()
             .prepare(&turn("llama", "other-model"), &progress)
             .unwrap_err(),
-        format!("other-model is not what Llama is serving (it serves {LLAMA_MODEL}). Pick {LLAMA_MODEL}, or change the server's model file in Settings > Local models.")
+        "Other is not what Llama is serving (it serves Example 30B). Pick Example 30B, or change the server's model file in Settings > Local models."
     );
     assert!(r.starter.calls().is_empty() && lines.lock().unwrap().is_empty());
 
@@ -2697,7 +2784,7 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         lines.lock().unwrap().as_slice(),
         [
             "Starting Llama…".to_owned(),
-            format!("Loading {LLAMA_MODEL}…")
+            "Loading Example 30B…".to_owned()
         ]
     );
     assert_eq!(
@@ -2726,7 +2813,10 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
         (true, Some(true), Some(131_072))
     );
     assert_eq!(
-        r.svc().server("llama", LLAMA_MODEL).unwrap().context_tokens,
+        r.svc()
+            .server("llama", LLAMA_MODEL, None)
+            .unwrap()
+            .context_tokens,
         Some(131_072)
     );
     assert!(r
@@ -2758,7 +2848,10 @@ fn a_llamacpp_server_starts_for_a_turn_and_stops_by_its_record() {
             .unwrap();
         assert_eq!(
             (
-                r.svc().server("llama", LLAMA_MODEL).unwrap().context_tokens,
+                r.svc()
+                    .server("llama", LLAMA_MODEL, None)
+                    .unwrap()
+                    .context_tokens,
                 r.svc().ceiling("llama", LLAMA_MODEL)
             ),
             (Some(runs), Some(ceiling))
@@ -2934,7 +3027,7 @@ fn one_local_text_model_holds_the_card_at_a_time() {
         r.svc()
             .prepare(&turn("llama", LLAMA_MODEL), &|_| {})
             .unwrap_err(),
-        format!("{LLAMA_MODEL} can't load while Strata is answering in Refactor parser. Send again when it finishes.")
+        "Example 30B can't load while Strata is answering in Refactor parser. Send again when it finishes."
     );
     assert!(began.elapsed() >= Duration::from_millis(500), "it waited");
     assert!(r.starter.calls().is_empty(), "nothing was started");
@@ -2970,7 +3063,7 @@ fn one_local_text_model_holds_the_card_at_a_time() {
         r.svc()
             .prepare(&turn("strata", "qwen-flash"), &|_| {})
             .unwrap_err(),
-        "qwen-flash can't load while Llama is answering in Plan trip. Send again when it finishes."
+        "Qwen can't load while Llama is answering in Plan trip. Send again when it finishes."
     );
     assert!(r.starter.stops.lock().unwrap().is_empty());
     assert!(record().is_some(), "the server keeps its record");
@@ -3084,4 +3177,196 @@ fn source_work_asks_which_model_is_loaded_and_never_loads_or_starts_one() {
         "Strata gave no list and names no model: nothing is known to be there"
     );
     assert!(!r.svc().missing("nowhere", "x"));
+}
+
+/// What the made-up graphics-card service says next, and the leases it was asked for.
+struct CardState {
+    lease: &'static str,
+    why: &'static str,
+    seq: u64,
+}
+
+/// A graphics-card service that looks after the llama.cpp model and knows about pictures.
+fn fake_card(state: Arc<Mutex<CardState>>) -> Fake {
+    Fake::start(move |r| {
+        let path = r.path.split('?').next().unwrap_or_default().to_owned();
+        if r.path.contains("wait_s=") {
+            // It answers when something changed, or when the wait is over.
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        let st = state.lock().unwrap();
+        let why = json!({"code": "job", "text": st.why, "back_at": null});
+        let lease = json!({
+            "id": "l1", "state": st.lease, "seq": st.seq,
+            "why": if st.lease == "ready" { Value::Null } else { why },
+            "url": "http://127.0.0.1:1/m/example/as/chat%3Ac-new",
+        });
+        match (r.method.as_str(), path.as_str()) {
+            ("GET", "/v2/state") => (
+                200,
+                json!({"version": "2.0.0", "card": {"free_mib": 20_000}, "models": [
+                    {"id": "example", "kind": "llamacpp", "use": "chat", "managed": true,
+                     "served_name": LLAMA_MODEL, "state": "off", "full_mib": 19_000,
+                     "min_mib": 19_000, "context_tokens": 65_536, "vision": true},
+                    {"id": "pictures", "kind": "comfyui", "use": "pictures", "managed": false,
+                     "served_name": "", "state": "off", "full_mib": 20_000, "min_mib": 20_000,
+                     "context_tokens": null, "vision": null},
+                ]}),
+            ),
+            ("POST", "/v2/leases") if st.lease == "ready" => (200, lease),
+            ("POST", "/v2/leases") => (202, lease),
+            ("GET" | "POST", _) => (200, lease),
+            _ => (200, json!({"ok": true})),
+        }
+    })
+}
+
+fn soon(what: &str, yes: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !yes() {
+        assert!(Instant::now() < until, "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// With a graphics-card service: a turn asks it and goes ahead at once, the chat is told what it
+/// waits for and when that is over, its worker goes by the service's address, and the lease goes
+/// with the turn. Pictures and an unload hold the card for as long as they last.
+#[test]
+fn a_graphics_card_service_is_asked_instead_of_making_room() {
+    let r = rig();
+    let strata = fake_strata(
+        Arc::new(Mutex::new(StrataState {
+            loaded: Some("qwen-flash".into()),
+        })),
+        r.free.clone(),
+    );
+    let llama = Fake::start(llama_route(0));
+    let state = Arc::new(Mutex::new(CardState {
+        lease: "loading",
+        why: "Loading Example, ready in a few seconds.",
+        seq: 1,
+    }));
+    let set = |lease, why| {
+        let mut st = state.lock().unwrap();
+        (st.lease, st.why, st.seq) = (lease, why, st.seq + 1);
+    };
+    let card = fake_card(state.clone());
+    let released = || card.calls("DELETE", "/v2/leases/l1").len();
+    let asked = || {
+        card.calls("POST", "/v2/leases")
+            .last()
+            .unwrap()
+            .body
+            .clone()
+    };
+    let svc = r.service_with(|s| s.with_card(crate::card::Card::at(&card.base)));
+    let mut setup = servers(&strata.base, &dead_url());
+    let list = setup.servers.as_mut().unwrap();
+    list.retain(|s| s.id.as_deref() == Some("strata"));
+    list.push(llama_input(&llama.base, None));
+    svc.save(&setup).unwrap();
+    svc.set_key("strata", KEY).unwrap();
+    svc.set_key("llama", KEY).unwrap();
+    svc.catalogue(true);
+    let chats = Arc::new(TestChats {
+        db: r.db.clone(),
+        stops: Mutex::default(),
+        waits: Mutex::default(),
+    });
+    svc.attach_chats(chats.clone());
+    busy_chat(&r.db, "c-new", "Kitchen lights", "llama", LLAMA_MODEL);
+
+    // The turn.
+    let lines = Mutex::new(Vec::<String>::new());
+    let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
+    let mut spoken = turn("llama", LLAMA_MODEL);
+    spoken.lane = helm_chats::local::Lane::Voice;
+    assert_eq!(svc.prepare(&spoken, &progress).unwrap(), LLAMA_MODEL);
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["Loading Example, ready in a few seconds."]
+    );
+    let ask = asked();
+    assert_eq!(
+        [
+            &ask["holder"],
+            &ask["label"],
+            &ask["kind"],
+            &ask["model"],
+            &ask["lane"]
+        ],
+        ["chat:c-new", "Kitchen lights", "turn", "example", "voice"]
+    );
+    assert!(strata.calls("POST", "/unload").is_empty(), "Helm made room");
+    let to = |chat| {
+        let s = svc.server("llama", LLAMA_MODEL, chat).unwrap();
+        (s.base_url, s.key, s.context_tokens)
+    };
+    let door = "http://127.0.0.1:1/m/example/as/chat%3Ac-new".to_owned();
+    assert_eq!(
+        to(Some("c-new")),
+        (door, crate::service::KEYLESS.to_owned(), Some(65_536))
+    );
+    assert_eq!(to(None).0, llama.base);
+    assert_eq!(svc.card_busy("c-s", "strata"), None, "it waits there");
+
+    // What it waits for, and that it no longer does.
+    let last = || chats.waits.lock().unwrap().last().cloned();
+    let told = |why: Option<&str>| Some(("c-new".to_owned(), why.map(str::to_owned)));
+    set("ready", "");
+    soon("loaded", || last() == told(None));
+    set("paused", "Paused for a picture.");
+    soon("paused", || last() == told(Some("Paused for a picture.")));
+    set("ready", "");
+    soon("back", || last() == told(None));
+    assert_eq!(released(), 0);
+    svc.finished("c-new", "llama", LLAMA_MODEL);
+    soon("released", || released() == 1);
+    assert_eq!(to(Some("c-new")).0, llama.base);
+
+    // Pictures: waited for, held, let go; a Stop ends the wait.
+    set("waiting", "Waiting for Example to finish answering.");
+    lines.lock().unwrap().clear();
+    let go = |line: &str| {
+        progress(line);
+        set("ready", "");
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let held = svc.card_for_pictures("c-art", 3, &stop, &go).unwrap();
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["Waiting for Example to finish answering."]
+    );
+    let ask = asked();
+    assert_eq!(
+        (&ask["kind"], &ask["for"], &ask["need_mib"], &ask["lane"]),
+        (
+            &json!("job"),
+            &json!("3 pictures"),
+            &json!(20_000),
+            &json!("typed")
+        )
+    );
+    assert_eq!(released(), 1);
+    drop(held.expect("the service holds the card"));
+    soon("the pictures are done", || released() == 2);
+    set("waiting", "Waiting.");
+    stop.store(true, Ordering::SeqCst);
+    assert!(svc.card_for_pictures("c-art", 1, &stop, &progress).is_err());
+    soon("stopped", || released() == 3);
+
+    // Local models off, and on again.
+    set("ready", "");
+    svc.unload().unwrap();
+    soon("unloaded", || !svc.lock_view().working);
+    assert_eq!(asked()["need_mib"], json!("all"));
+    let report = svc.lock_view().report;
+    assert!(
+        report.contains(&"Llama was unloaded.".to_owned()),
+        "{report:?}"
+    );
+    assert_eq!(released(), 3);
+    svc.reload();
+    soon("back on", || released() == 4);
 }

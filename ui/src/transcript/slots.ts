@@ -4,8 +4,8 @@
 //
 // - registerMessageAction: a button in a row's hover actions (Save for later, Explain
 //   plainly).
-// - registerRowMenuItem: an item in the menu a right-click on a message opens (Show original,
-//   Translate again; nothing else adds one yet). The menu opens only when an item applies.
+// - registerRowMenuItem: an item in the menu a right-click on a message opens (Copy link, Show
+//   original, Translate again).
 // - registerRowFooter: content drawn under a row (the turn change card after a completed turn).
 // - registerRecapSection: a part of the recap card under a turn's final reply.
 // - registerSelectionAction: a button in the selected-text toolbar (Side

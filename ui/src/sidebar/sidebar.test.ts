@@ -638,20 +638,20 @@ test('the tile row: how many tiles fit, what goes under More, and the most-recen
   assert.deepEqual([3, 4, 5, 8].map(split), ['|flagged,tasks,schedules', 'flagged|tasks,schedules', 'flagged,tasks,schedules|', 'flagged,tasks,schedules|']);
   assert.deepEqual(splitViews(['flagged'], 3), { shown: ['flagged'], more: [] }, 'one view fits beside New and Search: no More');
   assert.deepEqual(splitViews([], 3), { shown: [], more: [] });
-  // With all six views and only four slots, Flagged keeps a tile and the rest overflow into More.
-  assert.deepEqual(splitViews(DEFAULT_VIEW_ORDER, 4), { shown: ['flagged'], more: ['pages', 'library', 'queue', 'tasks', 'schedules'] });
+  // With all seven views and only four slots, Flagged keeps a tile and the rest overflow into More.
+  assert.deepEqual(splitViews(DEFAULT_VIEW_ORDER, 4), { shown: ['flagged'], more: ['pages', 'library', 'queue', 'tasks', 'schedules', 'health'] });
 
   // The saved order: views that are off are skipped, new ones land after their predecessor in the
   // default order, repeats collapse.
   assert.deepEqual(orderViews(['schedules', 'gone', 'schedules', 'flagged'], ['flagged', 'tasks', 'schedules']), ['schedules', 'flagged', 'tasks']);
   assert.deepEqual(orderViews([], ['flagged', 'tasks']), ['flagged', 'tasks']);
   // A fresh install starts with Pages as the second view, after Flagged, and Library after Pages.
-  assert.deepEqual([...DEFAULT_VIEW_ORDER], ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules']);
+  assert.deepEqual([...DEFAULT_VIEW_ORDER], ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules', 'health']);
   assert.deepEqual(orderViews([], DEFAULT_VIEW_ORDER), [...DEFAULT_VIEW_ORDER]);
   // A saved order made before Pages existed gets it after Flagged, not last.
-  assert.deepEqual(orderViews(['flagged', 'queue', 'tasks', 'schedules'], DEFAULT_VIEW_ORDER), ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules']);
+  assert.deepEqual(orderViews(['flagged', 'queue', 'tasks', 'schedules'], DEFAULT_VIEW_ORDER), ['flagged', 'pages', 'library', 'queue', 'tasks', 'schedules', 'health']);
   // A saved order made before Library existed gets it right after Pages, wherever Pages was moved.
-  assert.deepEqual(orderViews(['tasks', 'pages', 'flagged', 'queue', 'schedules'], DEFAULT_VIEW_ORDER), ['tasks', 'pages', 'library', 'flagged', 'queue', 'schedules']);
+  assert.deepEqual(orderViews(['tasks', 'pages', 'flagged', 'queue', 'schedules'], DEFAULT_VIEW_ORDER), ['tasks', 'pages', 'library', 'flagged', 'queue', 'schedules', 'health']);
   // Views missing from the saved order join one by one, each after the nearest saved predecessor.
   assert.deepEqual(orderViews(['tasks'], ['flagged', 'pages', 'tasks']), ['tasks', 'flagged', 'pages'], 'Flagged had no predecessor, so it went last; Pages joins after it');
   // Opening a view moves it to the front; an unknown view changes nothing.

@@ -358,7 +358,7 @@ pub fn place(c: &Ctx, turn: &SpeakerTurn, now: i64) -> Result<Placed, String> {
             },
         );
         match r {
-            Ok(sent) => break sent.held_reason,
+            Ok(sent) => break sent.held_words,
             Err(e)
                 if matches!(e.code.as_str(), "busy" | "capacity")
                     && started.elapsed() < BUSY_RETRY =>

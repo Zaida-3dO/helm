@@ -157,19 +157,18 @@ pub(crate) fn record_sent(
     Ok(())
 }
 
-/// Note that a message on the phone now reads `text`.
+/// Note that a message on the phone now reads `text`. `false` when no such message is noted.
 pub(crate) fn record_edit(
     tx: &Transaction<'_>,
     profile_id: &str,
     message_id: i64,
     text: &str,
     now: i64,
-) -> rusqlite::Result<()> {
-    tx.execute(
+) -> rusqlite::Result<bool> {
+    Ok(tx.execute(
         "UPDATE tg_sent SET text = ?3, edited_at = ?4 WHERE profile_id = ?1 AND message_id = ?2",
         params![profile_id, message_id, text, now],
-    )?;
-    Ok(())
+    )? > 0)
 }
 
 /// The person wrote to Helm: everything on their phone before this moment has been replied

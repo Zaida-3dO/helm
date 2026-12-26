@@ -1,13 +1,13 @@
-// The dev fake host's devices (the device toggle and another computer's chats in a plain browser).
+// The dev fake host's devices (the other PCs and their chats in a plain browser).
 // Dev builds only.
 //
 // The page URL picks the state:
 //   (nothing)          this PC, a laptop that is online and a studio PC that is off
-//   ?devices=none      this PC alone: no toggle
+//   ?devices=none      this PC alone
 //   ?devices=offline | readonly | reconnecting
 //                      the laptop starts in that state (the studio PC stays off)
 //
-// The chosen device is kept by the fake host's preferences, like any other. In the dev console,
+// In the dev console,
 // `__helmFakeDevices.set('dev-laptop', 'offline')` switches a device to any state while the page is
 // open (`live`, `readonly`, `offline`, `reconnecting`).
 //
@@ -24,6 +24,7 @@
 import { ApiError } from '../api/client.ts';
 import type { DeviceState } from '../api/devices.ts';
 import type { ModelCatalogue } from '../api/types.ts';
+import { ALL_DEVICES } from '../devices/api.ts';
 import type { DeviceChats, DeviceInfo, Forward, RemoteChatRecord, RemoteProject } from '../devices/api.ts';
 import { remoteChatState } from '../devices/state.ts';
 import { chat } from './fixtures.ts';
@@ -33,6 +34,8 @@ const MIN = 60_000;
 const SELF = 'dev-desk';
 const LAPTOP = 'dev-laptop';
 const STUDIO = 'dev-studio';
+/** A board of this PC (fake-projects.ts) that the laptop has too. */
+const SHARED_BOARD = 'b-helm';
 
 function param(name: string): string | null {
   return typeof location === 'undefined' ? null : new URLSearchParams(location.search).get(name);
@@ -71,8 +74,9 @@ function baseDevices(selfName: string, mode: string | null): DeviceInfo[] {
 
 const PROJECTS: Record<string, RemoteProject[]> = {
   [LAPTOP]: [
-    { id: 'lp-shop', name: 'Shop', colour: 'teal', kind: 'folder' },
-    { id: 'lp-notes', name: 'Notes', colour: null, kind: 'folder' },
+    { id: 'lp-garden', name: 'Helm', colour: 'green', kind: 'board', folderId: 'lp-shop', shownId: SHARED_BOARD },
+    { id: 'lp-shop', name: 'Shop', colour: 'teal', kind: 'folder', path: 'C:/Users/me/shop' },
+    { id: 'lp-notes', name: 'Notes', colour: null, kind: 'folder', path: 'C:/Users/me/notes' },
   ],
   [STUDIO]: [{ id: 'sp-render', name: 'Render farm', colour: 'purple', kind: 'folder' }],
 };
@@ -88,6 +92,7 @@ function fixedChats(device: string): RemoteChatRecord[] {
   return device === LAPTOP
     ? [
         remoteChat('rc-1', 'lp-shop', 'Plan the shop banner', 12, { status: 'running', needsAttention: true }),
+        remoteChat('rc-6', 'lp-shop', 'Water the seedlings', 20, { personId: 'p-self', boardId: SHARED_BOARD, boardName: 'Helm' }),
         remoteChat('rc-2', 'lp-shop', 'Order spreadsheet', 90, {}),
         remoteChat('rc-3', 'lp-notes', 'Birthday card ideas', 26 * 60, { sharedWith: ['p-self'] }),
         remoteChat('rc-4', 'lp-notes', 'Garden plan', 3 * 24 * 60, { archived: true }),
@@ -168,19 +173,23 @@ export function devicesFakeOps(): { prefixes: string[]; handler: FakeOpHandler }
         return { self: SELF, devices: devices() };
       case 'devices_chats': {
         const device = String(a.deviceUid);
-        if (!devices().some((d) => d.uid === device)) throw new ApiError('not_found', 'That device is not on the hub.');
+        const uids = device === ALL_DEVICES ? devices().flatMap((d) => (d.isSelf ? [] : [d.uid])) : [device];
+        if (!uids.every((u) => devices().some((d) => d.uid === u))) throw new ApiError('not_found', 'That device is not on the hub.');
         // Without a profile every chat of the device is listed, with every project it has.
-        const everything = a.profileId === undefined;
+        const everything = a.profileId === undefined || a.profileId === null;
         const person = PERSON_OF[String(a.profileId)];
         const wantArchived = a.archived === true;
-        const mine = remoteChats(device).filter(
+        const mine = uids.flatMap(remoteChats).filter(
           (c) => (everything || (!!person && (c.personId === person || c.sharedWith?.includes(person)))) && c.archived === wantArchived,
         );
         const offset = Number(a.offset ?? 0);
         const limit = Math.min(Number(a.limit ?? 200), 200);
         const page = mine.slice(offset, offset + limit);
         const used = new Set(page.map((c) => c.projectId));
-        const out: DeviceChats = { chats: page, projects: (PROJECTS[device] ?? []).filter((p) => everything || used.has(p.id)), more: offset + limit < mine.length };
+        const listed = uids.flatMap((u) => (PROJECTS[u] ?? []).map((p) => ({ ...p, deviceUid: u }))).filter((p) => everything || used.has(p.id));
+        // Every PC at once: a board this PC has too is this PC's own, and is not listed again.
+        const projects = device === ALL_DEVICES ? listed.filter((p) => !p.shownId) : listed;
+        const out: DeviceChats = { chats: page, projects, more: offset + limit < mine.length };
         return out;
       }
       case 'devices_open_chat':

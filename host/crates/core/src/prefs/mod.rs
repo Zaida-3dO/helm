@@ -45,9 +45,9 @@ pub const MCP_ENABLED: PrefKey = PrefKey::classified("mcpEnabled");
 /// Settings > Devices: whether other devices, the user's own and the household's, may run chats
 /// on this PC (on when unset).
 pub const DEVICE_RUN_FROM_OTHERS: PrefKey = PrefKey::classified("deviceRunFromOthers");
-/// The device whose chats New creates and the sidebar toggle shows (a device uid);
-/// unset or null is this device.
-pub const SELECTED_DEVICE: PrefKey = PrefKey::classified("selectedDevice");
+/// Settings > Devices: the PC each profile's new chats start on when they are started here
+/// (`{profileId: device uid}`); a profile with no entry starts them on this PC.
+pub const NEW_CHAT_PC: PrefKey = PrefKey::classified("newChatPc");
 /// Settings > Chat: whether agents may read the code editor's open file and selection.
 pub const IDE_CONTEXT: PrefKey = PrefKey::classified("ideContext");
 /// Settings > Runtime: whether the composer shows the permission-mode menu (off when missing).
@@ -128,7 +128,7 @@ pub const GENERIC_ALLOWLIST: &[PrefKey] = &[
     NATIVE_MCP,
     MCP_ENABLED,
     DEVICE_RUN_FROM_OTHERS,
-    SELECTED_DEVICE,
+    NEW_CHAT_PC,
     IDE_CONTEXT,
     SHOW_PERMISSION_MENU,
     MODEL_EFFORTS,
@@ -375,11 +375,13 @@ pub fn validate(key: PrefKey, value: &Value) -> Result<(), PrefError> {
                 why: "maps interface (11-20), response (11-24) and review (9-20) to whole sizes",
             }),
         },
-        "selectedDevice" => {
+        "newChatPc" => {
+            let id = |s: &str| !s.is_empty() && s.len() <= 200;
             if value.is_null()
-                || value
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty() && s.len() <= 200)
+                || value.as_object().is_some_and(|m| {
+                    m.iter()
+                        .all(|(p, d)| id(p) && d.as_str().is_some_and(id))
+                })
             {
                 Ok(())
             } else {
@@ -990,8 +992,8 @@ mod tests {
             ("sendShortcut", json!("enter"), json!("ctrl-enter")),
             ("nativeMcp", json!(false), json!("no")),
             ("mcpEnabled", json!(false), json!("no")),
-            ("selectedDevice", json!("dev-7"), json!(42)),
-            ("selectedDevice", Value::Null, json!("")),
+            ("newChatPc", json!({"p-1": "dev-7"}), json!("dev-7")),
+            ("newChatPc", Value::Null, json!({"p-1": ""})),
             ("ideContext", json!(true), json!(1)),
             ("showPermissionMenu", json!(true), json!("yes")),
             (

@@ -35,7 +35,8 @@
 //! are unloaded (idle meaning no Helm chat on that model is mid-turn); when only models that are
 //! mid-reply stand in the way, no turn starts and the message stays in the draft. Ollama also gets
 //! a Helm variant of the model with the chosen context window, loaded with the chosen keep-alive;
-//! nothing is changed on Ollama for any other use.
+//! nothing is changed on Ollama for any other use. For a model the graphics-card service looks
+//! after ([`crate::card`]) none of this applies: the turn asks the service and goes ahead.
 //!
 //! **Scripts** ([`crate::scripts`]). A model may have a script that runs when a turn needs the
 //! model loaded (not when it already is), ahead of the rest of the check above, and one that runs
@@ -43,6 +44,7 @@
 //! fails or runs out of time puts a sentence on the chat's loading line and changes nothing else:
 //! the check above still runs as if there were no script.
 
+use crate::card::{Card, CardNow, Job, LeaseState, Turns};
 use crate::games::{self, Action, ProcessNames, Watch};
 use crate::gpu::Gpu;
 use crate::launched::{self, Ended};
@@ -59,7 +61,7 @@ use crate::task::RestartTask;
 use crate::types::{
     LocalModelsState, LockKind, LockView, ModelNameView, Range, ServerView, TestResult,
 };
-use helm_chats::local::{LocalModels, LocalServer, LocalTurn, QueueInfo};
+use helm_chats::local::{CardHeld, LocalModels, LocalServer, LocalTurn, QueueInfo};
 use helm_chats::types::{ChatSource, LocalModelInfo, LocalServerKind};
 use helm_core::credentials::CredentialStore;
 use helm_core::db::Database;
@@ -68,6 +70,7 @@ use helm_ipc::{AppEvent, EventSink};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -94,6 +97,9 @@ pub trait ChatControl: Send + Sync {
     fn stop(&self, chat_id: &str, note: &str);
     /// How long a stop may take before the chat's worker is closed.
     fn stop_limit(&self) -> Duration;
+    /// What the chat's turn waits for on the graphics card, or `None` once it waits no more.
+    /// Returns at once.
+    fn card_wait(&self, chat_id: &str, why: Option<&str>);
     /// A GPU hold has ended: hand over to their chats the messages that waited for it. Returns
     /// at once; the work runs where chats run.
     fn dispatch_held(&self);
@@ -293,6 +299,11 @@ pub struct LocalService {
     events: Arc<dyn EventSink>,
     http: Http,
     gpu: Arc<dyn Gpu>,
+    /// The service that shares out the graphics card, where there is one, and what is asked of it.
+    card: Option<Arc<Card>>,
+    card_turns: Turns,
+    /// The whole card, held while local models are switched off.
+    card_kept: Mutex<Option<Job>>,
     timings: Timings,
     cache_file: PathBuf,
     seen: Mutex<Option<Seen>>,
@@ -376,6 +387,9 @@ impl LocalService {
             events,
             http: Http::default(),
             gpu,
+            card: None,
+            card_turns: Turns::default(),
+            card_kept: Mutex::new(None),
             timings: Timings::default(),
             cache_file,
             seen: Mutex::new(None),
@@ -421,6 +435,12 @@ impl LocalService {
 
     pub fn with_timings(mut self, t: Timings) -> Self {
         self.timings = t;
+        self
+    }
+
+    /// Ask this graphics-card service, when it answers, before anything is put on the card.
+    pub fn with_card(mut self, card: Card) -> Self {
+        self.card = Some(Arc::new(card));
         self
     }
 
@@ -933,7 +953,7 @@ impl LocalService {
     fn answering(&self, s: &Server, conn: &Conn) -> Up {
         match s.kind {
             LocalServerKind::Llamacpp => match srv::llama_health(&self.http, conn) {
-                Ok(srv::Health::Ready) => Up::Yes,
+                Ok(srv::Health::Ready | srv::Health::Empty) => Up::Yes,
                 Ok(srv::Health::Loading) => Up::Loading,
                 Err(CallError::Unreachable(_)) => Up::No,
                 Err(_) => Up::Yes,
@@ -976,10 +996,11 @@ impl LocalService {
         let conn = self.conn(s)?;
         let llama = s.kind == LocalServerKind::Llamacpp;
         let loading_line = || {
-            format!(
-                "Loading {}…",
-                llama::expected_model(s).unwrap_or_else(|| s.name.clone())
-            )
+            let st = self.settings();
+            let name = llama::expected_model(s)
+                .map(|m| self.shown_name(&st, &s.id, &m))
+                .unwrap_or_else(|| s.name.clone());
+            loading_text(&name, None)
         };
         let mut said_loading = false;
         let mut child = match self.answering(s, &conn) {
@@ -1423,6 +1444,20 @@ impl LocalService {
             .collect()
     }
 
+    /// What the picker calls `model` of this server, which is also what a sentence calls it: the
+    /// name the person gave it, else its short one.
+    fn shown_name(&self, st: &LocalSettings, server_id: &str, model: &str) -> String {
+        let model = srv::variant_base(model);
+        let id = helm_chats::local::id(server_id, model);
+        if let Some(name) = st.aliases.get(&id) {
+            return name.clone();
+        }
+        self.listed(st, &self.seen())
+            .into_iter()
+            .find(|m| m.2 == id)
+            .map_or_else(|| names::default_alias(model), |m| m.3)
+    }
+
     /// The picker's rows. While local models are unloaded every row shows as down and unloaded.
     fn rows(&self, st: &LocalSettings, seen: &Seen) -> Vec<LocalModelInfo> {
         let locked = self.locked();
@@ -1635,6 +1670,10 @@ impl LocalService {
                 format!("{} answered: it is still loading its model.", s.name),
                 Some(0),
             )),
+            Ok(srv::Health::Empty) => Ok((
+                format!("{} answered: its model loads when a chat needs it.", s.name),
+                srv::llama_models(&self.http, conn).map(|l| l.len() as u32),
+            )),
             Ok(srv::Health::Ready) => {
                 let listed = srv::llama_models(&self.http, conn).unwrap_or_default();
                 let names: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
@@ -1709,7 +1748,8 @@ impl LocalService {
     /// time, so a model on `server_id` could only load once that turn ends (the memory check
     /// would wait for it and then refuse). Quick: no server is asked.
     fn card_taken(&self, chat_id: &str, server_id: &str) -> Option<helm_chats::local::CardBusy> {
-        if self.locked() {
+        // Where a service shares out the card, a turn goes ahead and waits there.
+        if self.locked() || self.card.as_ref().is_some_and(|c| c.answered()) {
             return None;
         }
         let st = self.settings();
@@ -1726,13 +1766,7 @@ impl LocalService {
                     .next()
                     .map(|w| (o, w))
             })?;
-        let full = helm_chats::local::id(&other.id, &model);
-        let name = self
-            .rows(&st, &self.seen())
-            .into_iter()
-            .find(|r| r.id == full)
-            .map(|r| r.name)
-            .unwrap_or(model);
+        let name = self.shown_name(&st, &other.id, &model);
         Some(helm_chats::local::CardBusy {
             title: if title.trim().is_empty() {
                 id.clone()
@@ -1776,7 +1810,7 @@ impl LocalService {
                 // Its process holds its model: only one Helm started can be stopped to free it.
                 if matches!(
                     srv::llama_health(&self.http, &conn),
-                    Err(CallError::Unreachable(_))
+                    Err(CallError::Unreachable(_)) | Ok(srv::Health::Empty)
                 ) {
                     continue;
                 }
@@ -1916,7 +1950,7 @@ impl LocalService {
             &self.script_notes,
             Phase::Before,
             server,
-            model,
+            (model, &self.shown_name(st, &server.id, model)),
             chat_id,
             script,
         )
@@ -1938,12 +1972,74 @@ impl LocalService {
         self.scripts.as_ref()?;
         st.scripts_for(&server.id, model)
             .filter(|s| !s.before.trim().is_empty())?;
-        progress(&format!("Running the script for {model}…"));
+        let name = self.shown_name(st, &server.id, model);
+        progress(&format!("Running the script for {name}…"));
         let failed = self.run_before(st, server, model, chat_id);
         if let Some(f) = &failed {
             progress(f);
         }
         failed
+    }
+
+    /// A turn on a model the graphics-card service looks after. It is asked for the model and
+    /// answers at once; the worker's first request waits there until the model is loaded. `None`:
+    /// no such service, or not its model.
+    fn prepare_on_card(
+        &self,
+        server: &Server,
+        turn: &LocalTurn,
+        progress: &dyn Fn(&str),
+    ) -> Option<Result<String, String>> {
+        let card = self.card.as_ref()?;
+        let now = card.now()?;
+        let model = now.chat_model(server.kind, &turn.model)?;
+        let title = self.chat_title(&turn.chat_id).unwrap_or_default();
+        let chats = lock(&self.chats).clone();
+        let lease = match self
+            .card_turns
+            .begin(card, &self.db, chats, turn, &title, model)
+        {
+            Ok(l) => l,
+            Err(e) => {
+                log::warn!(
+                    "the graphics-card service took no turn for {}: {e}",
+                    model.id
+                );
+                return None;
+            }
+        };
+        self.note_turn(
+            &server.id,
+            &turn.model,
+            TurnSaid {
+                vision: model.vision,
+                window: model.context_tokens,
+                train_max: None,
+            },
+        );
+        if let Some(why) = lease.waiting_for() {
+            if lease.state == LeaseState::Failed {
+                self.card_turns.finished(card, &turn.chat_id);
+                return Some(Err(why));
+            }
+            progress(&why);
+        }
+        Some(Ok(turn.model.clone()))
+    }
+
+    /// The servers whose models the graphics-card service looks after.
+    fn on_card<'a>(&self, st: &'a LocalSettings, now: &CardNow) -> Vec<(&'a Server, String, u64)> {
+        let seen = self.chat_models_seen(st);
+        st.servers
+            .iter()
+            .filter_map(|s| {
+                let model = seen
+                    .get(&s.id)?
+                    .iter()
+                    .find_map(|m| Some((m, now.chat_model(s.kind, m)?)))?;
+                Some((s, model.0.clone(), model.1.min_mib))
+            })
+            .collect()
     }
 
     fn prepare_ollama(
@@ -1995,12 +2091,16 @@ impl LocalService {
         if !loaded {
             let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             _one_at_a_time = lock(&self.loading);
-            progress(&loading_text(&turn.model, script_failed));
+            progress(&loading_text(
+                &self.shown_name(st, &server.id, &turn.model),
+                script_failed,
+            ));
             let need = lock(&self.vram)
                 .get(srv::norm(&turn.model))
                 .copied()
                 .unwrap_or(base.size / 10 * 12);
-            self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            let name = self.shown_name(st, &server.id, &turn.model);
+            self.make_room(st, server, &name, need, &turn.chat_id)?;
         }
         // Loads the variant (or only restarts its keep-alive timer when it is already there).
         {
@@ -2104,9 +2204,13 @@ impl LocalService {
             let _one_at_a_time = lock(&self.loading);
             // The model loads when the first request reaches the server; this line stays up until
             // its first words arrive.
-            progress(&loading_text(&turn.model, script_failed));
+            progress(&loading_text(
+                &self.shown_name(st, &server.id, &turn.model),
+                script_failed,
+            ));
             let need = u64::from(st.strata_need_gb) * GB;
-            self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            let name = self.shown_name(st, &server.id, &turn.model);
+            self.make_room(st, server, &name, need, &turn.chat_id)?;
         }
         // The model loads when the worker's first request reaches the server: one last look.
         self.refuse_if_locked()?;
@@ -2127,6 +2231,15 @@ impl LocalService {
         let expected = llama::expected_model(server);
         match srv::llama_health(&self.http, conn) {
             Ok(srv::Health::Ready) => {}
+            // The first request loads the model, as on a Strata.
+            Ok(srv::Health::Empty) => {
+                let script_failed =
+                    self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
+                let _one_at_a_time = lock(&self.loading);
+                progress(&loading_text(&turn.model, script_failed));
+                let need = llama::need_bytes(server, st.strata_need_gb);
+                self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            }
             Ok(srv::Health::Loading) => self.start_up(server, progress)?,
             Err(CallError::Unreachable(_)) if self.can_start(server) => {
                 // A model it would not serve is refused before minutes of loading start.
@@ -2138,7 +2251,8 @@ impl LocalService {
                 let _ = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
                 let _one_at_a_time = lock(&self.loading);
                 let need = llama::need_bytes(server, st.strata_need_gb);
-                self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+                let name = self.shown_name(st, &server.id, &turn.model);
+                self.make_room(st, server, &name, need, &turn.chat_id)?;
                 self.start_up(server, progress)?;
             }
             Err(e) => return Err(e.say(&server.name, &server.base_url)),
@@ -2192,19 +2306,24 @@ fn not_served(
     listed: Option<&[srv::Listed]>,
     fallback: Option<&str>,
 ) -> String {
-    let names: Vec<&str> = match listed {
-        Some(l) => l
-            .iter()
-            .filter(|m| m.can_chat)
-            .map(|m| m.id.as_str())
-            .collect(),
-        None => fallback.into_iter().collect(),
-    };
+    let ids: Vec<&str> = std::iter::once(model)
+        .chain(match listed {
+            Some(l) => l
+                .iter()
+                .filter(|m| m.can_chat)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            None => fallback.into_iter().collect(),
+        })
+        .collect();
+    // Named together, so two that would read the same are told apart.
+    let names = names::default_aliases(&ids);
+    let (model, names) = (&names[0], &names[1..]);
     let fix = match server.kind {
         LocalServerKind::Llamacpp => "or change the server's model file",
         _ => "or check the server",
     };
-    match names.as_slice() {
+    match names {
         [] => format!(
             "{} did not list its models, so Helm will not ask it for {model}. Give it a model name in Settings > Local models.",
             server.name
@@ -2574,7 +2693,31 @@ impl LocalService {
 
     /// Unload every configured server, switched on or not, and stop Strata's process.
     fn unload_servers(&self, st: &LocalSettings, report: &mut Vec<String>) {
-        for s in &st.servers {
+        // The graphics-card service takes its own models off, and keeps them off for as long as
+        // Helm holds the card.
+        let mut kept_off = Vec::new();
+        if let Some((card, now)) = self.card.as_ref().and_then(|c| Some((c, c.now()?))) {
+            let what = match self.lock_state() {
+                LockState::Game { .. } => "a game",
+                _ => "something else",
+            };
+            match card.whole(what) {
+                Ok((job, waits_for)) => {
+                    *lock(&self.card_kept) = Some(job);
+                    let done = waits_for.is_none();
+                    report.extend(waits_for);
+                    for (s, _, _) in self.on_card(st, &now) {
+                        if done {
+                            report.push(format!("{} was unloaded.", s.name));
+                        }
+                        self.mark_unloaded(&s.id, None);
+                        kept_off.push(s.id.clone());
+                    }
+                }
+                Err(why) => report.push(why),
+            }
+        }
+        for s in st.servers.iter().filter(|s| !kept_off.contains(&s.id)) {
             let conn = match self.conn(s) {
                 Ok(c) => c,
                 Err(e) => {
@@ -2633,6 +2776,9 @@ impl LocalService {
                             Err(CallError::Unreachable(_)) => {
                                 format!("{} was not running.", s.name)
                             }
+                            Ok(srv::Health::Empty) => {
+                                format!("{} had nothing loaded.", s.name)
+                            }
                             _ => format!("{} was left running: Helm did not start it.", s.name),
                         }
                     }
@@ -2689,6 +2835,7 @@ impl LocalService {
             }
             *cur = LockState::On;
         }
+        lock(&self.card_kept).take();
         let st = self.settings();
         let mut report = vec!["Local models are back on.".to_owned()];
         if let Some(path) = &st.pause_file {
@@ -2864,7 +3011,8 @@ fn run_model_script(
     notes: &Mutex<BTreeMap<String, String>>,
     phase: Phase,
     server: &Server,
-    model: &str,
+    // The id is for the script, the name for the sentence.
+    (model, name): (&str, &str),
     chat_id: &str,
     script: &str,
 ) -> Option<String> {
@@ -2889,13 +3037,13 @@ fn run_model_script(
         (Ok(()), Phase::After) => ("Its script ran when the turn ended.".to_owned(), None),
         (Err(why), Phase::Before) => {
             let s = format!(
-                "The script that runs before {model} loads did not finish ({why}). Helm checks memory on its own instead."
+                "The script that runs before {name} loads did not finish ({why}). Helm checks memory on its own instead."
             );
             (s.clone(), Some(s))
         }
         (Err(why), Phase::After) => {
             let s =
-                format!("The script that runs when a turn on {model} ends did not finish ({why}).");
+                format!("The script that runs when a turn on {name} ends did not finish ({why}).");
             (s.clone(), Some(s))
         }
     };
@@ -2937,6 +3085,10 @@ fn strata_sentence(
 }
 
 impl LocalModels for LocalService {
+    fn label(&self, server_id: &str, model: &str) -> String {
+        self.shown_name(&self.settings(), server_id, model)
+    }
+
     fn gpu_hold(&self) -> Option<helm_chats::local::GpuHold> {
         self.hold_now().map(|h| helm_chats::local::GpuHold {
             reason: h.reason,
@@ -2956,7 +3108,12 @@ impl LocalModels for LocalService {
             .any(|s| s.id == server_id && s.enabled)
     }
 
-    fn server(&self, server_id: &str, model: &str) -> Result<LocalServer, String> {
+    fn server(
+        &self,
+        server_id: &str,
+        model: &str,
+        chat_id: Option<&str>,
+    ) -> Result<LocalServer, String> {
         self.refuse_if_locked()?;
         let st = self.settings();
         let s = st
@@ -2978,9 +3135,15 @@ impl LocalModels for LocalService {
             ));
         }
         let context = self.cached_window(&st, s, model);
+        // A turn the graphics-card service knows about goes by the service's own address, which
+        // adds the server's key itself.
+        let (base_url, key) = match chat_id.and_then(|id| self.card_turns.address(id)) {
+            Some(url) => (url, None),
+            None => (conn.base, conn.key),
+        };
         Ok(LocalServer {
-            base_url: conn.base,
-            key: conn.key.unwrap_or_else(|| KEYLESS.to_owned()),
+            base_url,
+            key: key.unwrap_or_else(|| KEYLESS.to_owned()),
             context_tokens: context,
             vision: self.pictures(&s.id, model),
             // Room for the answer without crowding the window out.
@@ -3025,6 +3188,9 @@ impl LocalModels for LocalService {
             ));
         }
         let conn = self.conn_or_say(server)?;
+        if let Some(out) = self.prepare_on_card(server, turn, progress) {
+            return out;
+        }
         let out = match server.kind {
             LocalServerKind::Ollama => self.prepare_ollama(&st, server, &conn, turn, progress),
             LocalServerKind::Strata => self.prepare_strata(&st, server, &conn, turn, progress),
@@ -3039,7 +3205,11 @@ impl LocalModels for LocalService {
     }
 
     fn finished(&self, chat_id: &str, server_id: &str, model: &str) {
-        if self.locked() {
+        let on_card = self
+            .card
+            .as_ref()
+            .is_some_and(|card| self.card_turns.finished(card, chat_id));
+        if on_card || self.locked() {
             return;
         }
         let st = self.settings();
@@ -3057,6 +3227,7 @@ impl LocalModels for LocalService {
                 .filter(|s| !s.is_empty())
                 .filter(|_| !self.others_working_on(server, base, chat_id))
             {
+                let name = self.shown_name(&st, &server.id, base);
                 let (server, base, notes, chat) = (
                     server.clone(),
                     base.to_owned(),
@@ -3069,7 +3240,7 @@ impl LocalModels for LocalService {
                         &notes,
                         Phase::After,
                         &server,
-                        &base,
+                        (&base, &name),
                         &chat,
                         &script,
                     );
@@ -3183,7 +3354,19 @@ impl LocalModels for LocalService {
         if loaded.is_some() || !may_load || self.picture_in_progress() {
             return loaded;
         }
-        // Nothing is loaded: the smallest one Helm starts itself that fits in what is free now.
+        // Nothing is loaded: the smallest one that fits in what is free now, of those the
+        // graphics-card service looks after (the job's own request loads it), else of those Helm
+        // starts itself.
+        if let Some(now) = self.card.as_ref().and_then(|c| c.now()) {
+            let smallest = self
+                .on_card(&st, &now)
+                .into_iter()
+                .filter(|(s, _, need)| s.enabled && *need <= now.free_mib())
+                .min_by_key(|(_, _, need)| *need);
+            if let Some((s, model, _)) = smallest {
+                return Some((s.id.clone(), model));
+            }
+        }
         let free = self
             .gpu
             .free_bytes()?
@@ -3203,6 +3386,7 @@ impl LocalModels for LocalService {
             model,
             launched: None,
             in_use: Vec::new(),
+            lane: helm_chats::local::Lane::Work,
         };
         match self.prepare(&turn, &|_| {}) {
             Ok(model) => Some((server_id, model)),
@@ -3244,12 +3428,75 @@ impl LocalModels for LocalService {
         helm_chats::pictures::in_progress()
     }
 
+    fn card_for_pictures(
+        &self,
+        chat_id: &str,
+        count: u32,
+        stop: &AtomicBool,
+        note: &dyn Fn(&str),
+    ) -> Result<Option<CardHeld>, String> {
+        // Local models switched off: the card is Helm's already.
+        if self.locked() {
+            return Ok(None);
+        }
+        let Some((card, now)) = self.card.as_ref().and_then(|c| Some((c, c.now()?))) else {
+            return Ok(None);
+        };
+        let title = self.chat_title(chat_id).unwrap_or_default();
+        card.for_pictures(&now, chat_id, &title, count, stop, note)
+            .transpose()
+            .map(|job| job.map(|j| Box::new(j) as CardHeld))
+    }
+
     fn make_room_for_pictures(&self, chat_id: &str, image_model: &str) -> Vec<String> {
         self.free_card_for_pictures(chat_id, image_model)
     }
 
     fn card_busy(&self, chat_id: &str, server_id: &str) -> Option<helm_chats::local::CardBusy> {
         self.card_taken(chat_id, server_id)
+    }
+
+    fn stand_in(&self, server_id: &str, model: &str, ask: bool) -> Option<String> {
+        if self.unloaded() {
+            return None;
+        }
+        let st = self.settings();
+        let server = st.servers.iter().find(|s| s.id == server_id && s.enabled);
+        if let Some(s) = server {
+            if ask {
+                self.refresh_one(&st, s);
+            }
+            if !self.missing(server_id, model) {
+                return None;
+            }
+        }
+        let seen = self.chat_models_seen(&st);
+        let there: Vec<(&Server, &str)> = st
+            .servers
+            .iter()
+            .filter(|s| s.enabled)
+            .flat_map(|s| seen[&s.id].iter().map(move |m| (s, m.as_str())))
+            .collect();
+        let names: Vec<&str> = there.iter().map(|(_, m)| *m).collect();
+        let id = |(s, m): &(&Server, &str)| helm_chats::local::id(&s.id, m);
+        let heir = names::successor(model, &names)
+            .and_then(|n| there.iter().find(|(_, m)| *m == n))
+            .map(id);
+        // The pick takes one that is loaded, else the first that can run.
+        let any: Vec<settings::SourceEntry> = there
+            .iter()
+            .map(|t| settings::SourceEntry {
+                model: id(t),
+                effort: None,
+            })
+            .collect();
+        heir.filter(|h| !ask || self.can_run(h)).or_else(|| {
+            if ask {
+                self.pick(&st, &any, Who::Person).map(|(m, _)| m)
+            } else {
+                any.first().map(|e| e.model.clone())
+            }
+        })
     }
 
     fn missing(&self, server_id: &str, model: &str) -> bool {

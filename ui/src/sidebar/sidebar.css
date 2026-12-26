@@ -1237,76 +1237,12 @@
   gap: 8px;
 }
 
-.sb-root .sb-device {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 10px;
-  font-weight: 550;
-  color: var(--sb-muted);
-}
-
-.sb-root .sb-device:hover,
-.sb-root .sb-device[aria-expanded='true'] {
-  background: var(--sb-hover);
-  color: var(--sb-text);
-}
-
-.sb-device-name {
-  max-width: 120px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sb-device-dot {
+/* Where a chat runs, when that is another PC. */
+.sb-pc {
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--sb-muted);
-  opacity: 0.6;
-}
-
-.sb-device-dot[data-online='true'] {
-  background: var(--success);
-  opacity: 1;
-}
-
-.sb-device-item {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.sb-device-item-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.sb-device-item-sub {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.sb-device-note {
-  height: 24px;
-  display: flex;
-  align-items: center;
-  margin: -4px 22px 4px;
-  font-size: 11px;
   color: var(--sb-muted);
 }
-
-.sb-device-note[data-online='false'] {
-  color: var(--warning-text, var(--sb-muted));
-}
-
 /* A chat on a device that is offline: its copy is shown dimmed. */
 .sb-chat-wrap[data-offline='true'] .sb-chat {
   opacity: 0.6;

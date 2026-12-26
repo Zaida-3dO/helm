@@ -352,6 +352,7 @@ impl MemRouter {
                 name,
                 run,
                 people,
+                ..
             }) => {
                 if let Some(me) = st.links.get_mut(from) {
                     me.name = name;

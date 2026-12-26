@@ -102,17 +102,16 @@
 //!
 //! The queue and the waiting asks live in memory: a container restart drops them.
 
+use crate::alerts::{AlertStore, Picture};
 use crate::auth::digest;
 use crate::heal::{HELD_AUDIO_MAX, HELD_COUNT_MAX, HELD_MAX_MS, HELD_RETRY_MS, VOICE_HELD};
 use crate::images;
 use crate::launcher::{LaunchOutcome, Plan, Reason, WakeOutcome};
 use crate::lines::{Lines, PersonRoute, PersonUpstream};
 use crate::registry::{new_code, normalize_code};
-use crate::relay::{valid_ask_id, Channel, Line, Route, Upstream, OFFLINE};
-use crate::stt::{
-    agent_with, blocking, retry_transcribing, Stt, SttHealed, SttHealth, Transcribe,
-    STT_RETRY_AFTER,
-};
+use crate::relay::{valid_ask_id, Channel, Line, Route, Upstream};
+use crate::stt::{blocking, retry_transcribing, SttFailure, SttHealed, SttHealth, STT_RETRY_AFTER};
+use crate::tgapi::Poller;
 use crate::tgformat::{is_parse_error, render, render_pieces, Format, Rendered};
 use crate::tggroups::{parse_groups, GroupConfig, GroupEntry, Groups};
 use base64::Engine as _;
@@ -125,6 +124,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 pub use crate::stt::{SttConfig, SttError, SttFuture, VoiceFuture, STT_CONNECT, STT_TIMEOUT};
+pub use crate::tgapi::{HttpApi, HttpFiles, HttpVoice, PollLimits, DOWNLOAD_TIMEOUT, POLL_SECONDS};
 
 /// The fewest milliseconds between two edits of the status message. Telegram allows about one
 /// message per second in a chat; a slower pace leaves room for the final answer.
@@ -138,12 +138,6 @@ pub const TICK: Duration = Duration::from_millis(500);
 /// A message sent down the line and not acknowledged this long after is sent again on the same
 /// line. Helm retries a busy chat for less than this before giving up without an ack.
 pub const RESEND_AFTER: Duration = Duration::from_secs(45);
-/// How long one `getUpdates` long poll waits for a message. Kept short: a home router may drop
-/// a connection that is idle much longer, and then the poll hangs until it times out, so a
-/// message sent meanwhile waits for the next poll.
-pub const POLL_SECONDS: u64 = 10;
-/// How long every call but the long poll may take, start to finish.
-const CALL_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long to wait before the rest of a long message is sent again after a piece failed.
 pub const SEND_RETRY_AFTER: Duration = Duration::from_secs(2);
 /// The longest wait for a rate-limited piece: a longer one is given up on. Kept short because
@@ -165,9 +159,6 @@ pub const MAX_MESSAGE_BYTES: usize = 50 * 1024 * 1024;
 pub const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
 /// A caption on one sent file or message: every `send*` method takes at most this many characters.
 pub const MAX_CAPTION: usize = 1024;
-/// How long one Bot API file upload may take in all. A full-sized file over a home line runs far
-/// past an ordinary call's timeout; the asking PC waits longer than this, so the wait is worth it.
-const UPLOAD_TIMEOUT: Duration = Duration::from_secs(110);
 /// The most memory the files held for Helm may take at once (waiting to go, or sent and not yet
 /// acknowledged), counted as base64, which is what is held. One budget for the whole household:
 /// every person's bot counts what the others hold.
@@ -191,8 +182,6 @@ pub const MAX_JOINED: usize = 100_000;
 /// The most a burst gathers (UTF-16 units); text past it starts a message of its own. Kept low
 /// enough that the attachment, as base64, stays inside the largest frame Helm takes.
 pub const JOIN_LIMIT: usize = 300_000;
-/// How long a file download from Telegram may take in all.
-pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(100);
 /// A message whose files have not all arrived this long after it came (it never should: each
 /// HTTP step has its own timeout) gives up its place in the queue.
 const GATHERING_MAX_MS: i64 = 75 * 60_000;
@@ -210,42 +199,32 @@ pub const LINK_CODE_MINUTES: i64 = 15;
 
 /// A message queued while Helm is offline and the hub cannot start it, so its sender is given
 /// the one step that changes that.
-pub const QUEUED: &str = "Helm is offline and the hub can't start it. Your message is queued and \
-     goes when Helm is open. To let the hub start Helm for you next time, turn on \"Start Helm \
-     when a message arrives\" in Helm's Settings → Hub. /cancel drops the queue.";
-pub const TEXT_ONLY: &str =
-    "Helm takes text, files, pictures, videos and recordings; this kind of message was not sent.";
-pub const HELLO: &str =
-    "Helm is listening. Messages here go to the active Telegram chat in Helm. /stop stops the \
-     running turn; /cancel drops messages queued while Helm is offline. When Helm is offline \
-     /starthelm starts it on your PC and /wake wakes the PC, where the hub can.";
-pub const VOICE_OFF: &str = "Voice notes are not transcribed on this hub, so the recording went \
-                             to Helm without its text.";
-pub const FILES_OFF: &str = "Files are off on this hub.";
+pub const QUEUED: &str = "Helm isn't open on your PC, and I can't open it from here. Your message is kept and goes through by itself when Helm opens. To have it opened for you next time, turn on \"Start Helm when a message arrives\" in Helm's Settings → Hub. /cancel drops the message.";
+pub const TEXT_ONLY: &str = "I can take text, files, pictures, videos and recordings. That one is none of them, so it was not passed on.";
+pub const HELLO: &str = "I'm listening. What you write here goes to your Telegram chat in Helm. /stop stops what I'm working on; /cancel drops messages still waiting for Helm. When Helm isn't open on your PC, /starthelm opens it and /wake wakes the PC, where that is set up.";
+pub const VOICE_OFF: &str = "I can't turn voice notes into text here, so Helm got the recording without its words. Type it if I need to know what it says.";
+pub const FILES_OFF: &str = "I can't take files here.";
 /// The reply when the speech-to-text server is configured but fails, in front of the reason.
-pub const STT_DOWN: &str = "Transcription is unavailable right now: ";
+pub const STT_DOWN: &str = "I couldn't turn that recording into text: ";
 /// Behind the reason: what happened to the recording instead.
-pub const STT_DOWN_AFTER: &str = ". The recording went to Helm without its text.";
+pub const STT_DOWN_AFTER: &str =
+    ". Helm got the recording without its words. Type it if it can't wait.";
 /// How long a transcription runs before the chat is told it is still going.
 pub const SLOW_AFTER: Duration = Duration::from_secs(30);
 /// Sent once to a chat whose voice note is still being transcribed; removed when it is done.
 pub const STILL_TRANSCRIBING: &str = "Still transcribing your voice note…";
 pub const TAP_SENT: &str = "Sent to Helm";
-pub const TAP_OFFLINE: &str = "Helm is offline; nothing was sent.";
-pub const TAP_STALE: &str = "This request is no longer waiting.";
+pub const STOP_OFFLINE: &str = "Helm isn't connected, so I couldn't stop anything.";
+pub const TAP_OFFLINE: &str = "Helm isn't open, so nothing was sent. Tap again when it is.";
+pub const TAP_STALE: &str = "This question is already closed.";
 /// The `/pc` answers.
-pub const PC_NONE: &str = "No PC can take your Telegram right now. Open Helm on the PC you want \
-                           and turn on \"Take my Telegram on this PC\" in its settings.";
+pub const PC_NONE: &str = "None of your PCs can take your Telegram right now. Open Helm on the one you want and turn on \"Take my Telegram on this PC\" in its settings.";
 /// What `/starthelm` answers when no launcher is up on any of the person's PCs.
-pub const START_NONE: &str = "The hub can't start Helm: no PC of yours has its launcher \
-     connected. Open Helm on the PC once and turn on \"Start Helm when a message arrives\" in \
-     Settings → Hub.";
+pub const START_NONE: &str = "I can't open Helm from here: none of your PCs is on and set up for it. Open Helm on the PC once and turn on \"Start Helm when a message arrives\" in Settings → Hub.";
 /// What `/wake` answers when waking is not set up on the hub.
-pub const WAKE_OFF: &str = "Waking a PC isn't set up on this hub.";
+pub const WAKE_OFF: &str = "Waking a PC from here isn't set up.";
 /// What `/wake` answers when waking is on but no PC has said how it is woken.
-pub const WAKE_NONE: &str = "The hub doesn't know how to wake any of your PCs yet. It learns \
-     that from a PC whose \"Start Helm when a message arrives\" is on, once that PC has been \
-     connected.";
+pub const WAKE_NONE: &str = "I don't know yet how to wake any of your PCs. I learn that from a PC the first time it is on with \"Start Helm when a message arrives\" turned on.";
 pub const PC_CURRENT: &str = "Your Telegram goes to: ";
 pub const PC_PINNED: &str = " (pinned by you)";
 pub const PC_AUTO: &str = "Other PCs that could take it: ";
@@ -253,7 +232,7 @@ pub const PC_SET: &str = "Your Telegram now goes to ";
 pub const PC_CLEARED: &str = "Your Telegram goes to whichever PC Helm picks.";
 pub const PC_UNKNOWN: &str = "No PC by that name can take your Telegram. /pc lists the ones \
                               that can.";
-pub const PC_ROUTING_OFF: &str = "This hub cannot choose a PC for your Telegram.";
+pub const PC_ROUTING_OFF: &str = "I can't choose a PC for your Telegram here.";
 /// What a person is told once their own account is bound to them.
 pub const LINKED: &str = "Linked to Helm as ";
 /// Why a link question cannot be answered here at all.
@@ -624,6 +603,8 @@ struct Queued {
     gather: Option<Gather>,
     /// A long text held a moment for the rest of a split message; it becomes `text` then.
     hold: Option<Hold>,
+    /// The alerts that went down the line with it, by key.
+    alerts: Vec<i64>,
 }
 
 /// The text of a message that may be the first part of a long one.
@@ -848,6 +829,10 @@ struct State {
     pending_status: Option<String>,
     last_edit_ms: Option<i64>,
     bot_name: Option<String>,
+    /// The bot's own number, which is public.
+    bot_id: Option<i64>,
+    /// The newest message in the chat, either way, since the hub started.
+    newest: Option<i64>,
     /// The most recent `update_id`s handled, oldest first.
     seen: VecDeque<i64>,
     /// Asks whose buttons still wait for a tap, oldest first.
@@ -1016,7 +1001,7 @@ fn with_quote(quote: Option<&str>, text: &str) -> String {
 
 /// Why a picture was not passed on, in front of the reason.
 pub const IMAGE_FAILED: &str = "That picture was not sent to Helm: ";
-const TOO_LARGE: &str = "it is larger than 20 MB, the most a Telegram bot can download";
+pub(crate) const TOO_LARGE: &str = "it is larger than 20 MB, the most a Telegram bot can download";
 
 /// The file in `msg` and how to fetch it; `None` when it carries none.
 fn media_of(msg: &Value) -> Option<Job> {
@@ -1266,10 +1251,12 @@ fn pc_note(told: &Told) -> Option<String> {
     match told {
         Told::Starting(m) => Some(format!("Helm is starting on {m}.")),
         Told::Connecting(m) => Some(format!(
-            "Helm is running on {m} but isn't connected to the hub yet; it reconnects by itself."
+            "Helm is open on {m} but not connected yet; it connects by itself."
         )),
         Told::Asleep(m) => Some(format!("{m} looks off or asleep.")),
-        Told::DidntStart(m) => Some(format!("Helm didn't start on {m}.")),
+        Told::DidntStart(m) => Some(format!(
+            "I tried to open Helm on {m} and it didn't come up; opening it there yourself will do."
+        )),
         Told::Unknown => None,
     }
 }
@@ -1279,10 +1266,12 @@ fn queued_text(told: &Told) -> String {
     let note = pc_note(told).unwrap_or_default();
     match told {
         Told::Starting(_) => {
-            format!("{note} Your message is queued and goes as soon as it's up. /cancel drops the queue.")
+            format!("{note} Your message goes through as soon as it's up. /cancel drops it.")
         }
         Told::Connecting(_) | Told::Asleep(_) | Told::DidntStart(_) => {
-            format!("{note} Your message is queued. /cancel drops the queue.")
+            format!(
+                "{note} Your message is kept and goes through once Helm is up. /cancel drops it."
+            )
         }
         Told::Unknown => QUEUED.to_owned(),
     }
@@ -1292,8 +1281,8 @@ fn queued_text(told: &Told) -> String {
 fn full_text(told: &Told) -> String {
     let note = pc_note(told).map(|n| format!(" {n}")).unwrap_or_default();
     format!(
-        "Helm is offline and the queue is full, so this message was not kept.{note} Send it \
-         again once Helm is back."
+        "Too many messages are already waiting for Helm, so this one was not kept.{note} Send it \
+         again once Helm is open."
     )
 }
 
@@ -1313,6 +1302,15 @@ fn with_reason(text: &str, error: Option<&str>) -> String {
         ),
         None => text.to_owned(),
     }
+}
+
+/// One alert as it goes to the phone (see `alerts.rs`).
+pub(crate) struct Outgoing<'a> {
+    pub text: &'a str,
+    pub silent: bool,
+    pub reply_to: Option<i64>,
+    pub button: Option<Value>,
+    pub picture: Option<&'a Picture>,
 }
 
 /// Send one piece of a message to `chat`: in html mode the markup with
@@ -1528,7 +1526,7 @@ impl Bridge {
     /// The chat replies and status go to: the last allowed chat, else the first allowed user's
     /// private chat (whose id is the user id). `None` only for a bridge whose person has no
     /// linked account at all, which has nobody to answer.
-    fn reply_chat(&self) -> Option<i64> {
+    pub(crate) fn reply_chat(&self) -> Option<i64> {
         self.st().reply_chat.or_else(|| {
             self.allowed
                 .lock()
@@ -1609,7 +1607,10 @@ impl Bridge {
                 }
             }
             match sent {
-                Ok(v) => last = Some(v),
+                Ok(v) => {
+                    self.saw(&v);
+                    last = Some(v);
+                }
                 Err(e) => match last {
                     Some(ref went) => {
                         eprintln!(
@@ -1638,6 +1639,113 @@ impl Bridge {
             code: None,
             description: "the message is empty, so nothing was sent".into(),
         })
+    }
+
+    /// Remember a message that is in the chat now.
+    fn saw(&self, message: &Value) {
+        let id = message.get("message_id").and_then(Value::as_i64);
+        let mut st = self.st();
+        st.newest = st.newest.max(id);
+    }
+
+    /// Whether `message` is the last thing in the chat, as far as the hub has seen.
+    pub(crate) fn is_newest(&self, message: i64) -> bool {
+        self.st().newest == Some(message)
+    }
+
+    /// The bot's own number, once the Bot API has said it.
+    pub(crate) fn bot_id(&self) -> Option<i64> {
+        self.st().bot_id
+    }
+
+    /// Send one alert; its chat and message number.
+    pub(crate) async fn send_alert(&self, out: Outgoing<'_>) -> Result<(i64, i64), ApiError> {
+        let refused = |why: &str| ApiError {
+            code: Some(0),
+            description: why.to_owned(),
+        };
+        let chat = self
+            .reply_chat()
+            .ok_or_else(|| refused("this person has no linked Telegram account"))?;
+        let mut extra = json!({ "disable_notification": out.silent });
+        if let Some(n) = out.reply_to {
+            extra["reply_parameters"] =
+                json!({ "message_id": n, "allow_sending_without_reply": true });
+        }
+        if let Some(b) = out.button {
+            extra["reply_markup"] = b;
+        }
+        let sent = match out.picture {
+            None => self.send_text(chat, out.text, extra).await?,
+            Some(p) => {
+                let shown = render(out.text.trim());
+                // A caption is short. A longer text follows the picture as its own message, which
+                // then carries the buzz and the button.
+                if shown.plain.chars().count() <= MAX_CAPTION {
+                    self.send_picture(chat, p, &shown, &extra).await?
+                } else {
+                    let quiet = json!({ "disable_notification": true });
+                    self.send_picture(chat, p, &render(""), &quiet).await?;
+                    // The picture has gone, so this is never "nothing went".
+                    let text = self.send_text(chat, out.text, extra).await;
+                    text.map_err(|e| ApiError { code: None, ..e })?
+                }
+            }
+        };
+        let id = sent.get("message_id").and_then(Value::as_i64);
+        // It went; only its number is missing, and 0 matches no message.
+        Ok((chat, id.unwrap_or(0)))
+    }
+
+    /// One picture with `caption` under it. A photo Telegram refuses for its shape goes as a file,
+    /// and markup it cannot read goes as bare words.
+    async fn send_picture(
+        &self,
+        chat: i64,
+        p: &Picture,
+        caption: &Rendered,
+        extra: &Value,
+    ) -> Result<Value, ApiError> {
+        let mut method = p.method();
+        let mut html = self.format == Format::Html;
+        loop {
+            let mut fields = vec![("chat_id", chat.to_string())];
+            if !caption.plain.is_empty() {
+                if html {
+                    fields.push(("caption", caption.html.clone()));
+                    fields.push(("parse_mode", "HTML".to_owned()));
+                } else {
+                    fields.push(("caption", caption.plain.clone()));
+                }
+            }
+            for (k, v) in extra.as_object().into_iter().flatten() {
+                fields.push((k.as_str(), v.to_string()));
+            }
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            let file = (p.name.as_str(), p.mime.as_str(), p.bytes.clone());
+            match self.api.upload(method, &fields, file).await {
+                Ok(sent) => {
+                    self.saw(&sent);
+                    return Ok(sent);
+                }
+                Err(e) if html && is_parse_error(&e.description) => html = false,
+                Err(e)
+                    if method == "sendPhoto"
+                        && e.description.contains("PHOTO_INVALID_DIMENSIONS") =>
+                {
+                    method = "sendDocument";
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Change what an alert's message says, in silence.
+    pub(crate) async fn edit_alert(&self, chat: i64, id: i64, text: &str) -> Result<(), ApiError> {
+        match self.edit_text(chat, id, text).await {
+            Err(e) if !is_not_modified(&e.description) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Edit message `message_id` in `chat` to `text`, as the one message it is: the
@@ -1681,7 +1789,9 @@ impl Bridge {
             .or_else(|| me.get("first_name"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        self.st().bot_name = name;
+        let mut st = self.st();
+        st.bot_name = name;
+        st.bot_id = me.get("id").and_then(Value::as_i64);
         Ok(())
     }
 
@@ -1715,6 +1825,7 @@ impl Bridge {
             return Handled::Ignored;
         }
         self.st().reply_chat = Some(chat);
+        self.saw(msg);
         let quote = quoted(msg);
         let Some(text) = msg.get("text").and_then(Value::as_str) else {
             if let Some(job) = media_of(msg) {
@@ -1746,9 +1857,9 @@ impl Bridge {
                     before - st.queue.len()
                 };
                 let text = match n {
-                    0 => "Nothing was queued.".to_owned(),
-                    1 => "Dropped 1 queued message.".to_owned(),
-                    n => format!("Dropped {n} queued messages."),
+                    0 => "Nothing was waiting.".to_owned(),
+                    1 => "Dropped the message that was waiting.".to_owned(),
+                    n => format!("Dropped the {n} messages that were waiting."),
                 };
                 self.reply(chat, &text).await;
                 return Handled::Command;
@@ -1772,11 +1883,7 @@ impl Bridge {
                 let mut frame = json!({ "type": "telegram_stop" });
                 self.tag(&mut frame);
                 let sent = self.line.send(&frame);
-                let text = if sent {
-                    "Stopping the running turn."
-                } else {
-                    OFFLINE
-                };
+                let text = if sent { "Stopping." } else { STOP_OFFLINE };
                 self.reply(chat, text).await;
                 return Handled::Command;
             }
@@ -1858,6 +1965,7 @@ impl Bridge {
             files: vec![],
             gather: None,
             hold: None,
+            alerts: vec![],
         });
         Some(id)
     }
@@ -2103,13 +2211,12 @@ impl Bridge {
         {
             LaunchOutcome::Sent => (
                 format!(
-                    "Helm is starting on {machine}. Your messages are queued and go as soon as \
-                     it's up."
+                    "Helm is starting on {machine}. Your messages go through as soon as it's up."
                 ),
                 true,
             ),
             LaunchOutcome::Already => (
-                format!("Helm is already running on {machine}; it reconnects by itself."),
+                format!("Helm is already open on {machine}; it connects by itself."),
                 false,
             ),
             LaunchOutcome::RateLimited => (
@@ -2117,7 +2224,7 @@ impl Bridge {
                 false,
             ),
             LaunchOutcome::NoLauncher | LaunchOutcome::GaveUp => (
-                format!("{machine}'s launcher isn't connected, so the hub can't start Helm there."),
+                format!("I can't open Helm on {machine} from here: the PC is off, or not set up for it."),
                 false,
             ),
         }
@@ -2134,16 +2241,12 @@ impl Bridge {
         match lines.launchers().wake(client_id, now).await {
             WakeOutcome::Sent => (
                 format!(
-                    "Sent a wake signal to {machine}. Your messages stay queued and go once \
-                     Helm is up."
+                    "I sent {machine} a wake signal. Your messages go through once Helm is up."
                 ),
                 true,
             ),
             WakeOutcome::Off => (WAKE_OFF.to_owned(), false),
-            WakeOutcome::NoInfo => (
-                format!("The hub doesn't know how to wake {machine} yet."),
-                false,
-            ),
+            WakeOutcome::NoInfo => (format!("I don't know how to wake {machine} yet."), false),
             WakeOutcome::RateLimited => (
                 format!("A wake signal went to {machine} a moment ago. Give it a minute."),
                 false,
@@ -2418,13 +2521,19 @@ impl Bridge {
     /// A transcription failure's plain words for the chat: the reason, and when the health
     /// probe has seen the server down a while, since when.
     fn failure_words(&self, e: &SttError) -> String {
+        eprintln!("telegram: a recording was not transcribed: {}", e.why);
+        let why = match e.kind {
+            SttFailure::ReadTimeout => "it took too long",
+            SttFailure::Status(_) => "the transcriber has a fault",
+            _ => "the transcriber isn't answering",
+        };
         match self
             .stt_health
             .as_ref()
             .and_then(|h| h.since_text(now_ms()))
         {
-            Some(since) => format!("{}; {since}", e.why),
-            None => e.why.clone(),
+            Some(since) => format!("{why} ({since})"),
+            None => why.to_owned(),
         }
     }
 
@@ -2842,6 +2951,7 @@ impl Bridge {
         let mut budget = FLUSH_BYTES;
         for id in due {
             let Some(gen) = generation else { break };
+            let told = self.alerts_told(now);
             let frame = {
                 let mut st = self.st();
                 let bot = st.bot_name.clone();
@@ -2876,6 +2986,10 @@ impl Bridge {
                 if !q.files.is_empty() {
                     frame["files"] = list(&q.files);
                 }
+                if !told.is_empty() {
+                    frame["alerts"] = told.iter().map(crate::alerts::Row::said).collect();
+                    q.alerts = told.iter().map(|r| r.key).collect();
+                }
                 self.tag(&mut frame);
                 let on = *q.sent_on.get_or_insert(gen);
                 q.sent_down_ms = now;
@@ -2908,34 +3022,37 @@ impl Bridge {
         let mut notices: Vec<String> = Vec::new();
         if expired > 0 {
             notices.push(if expired == 1 {
-                "1 queued message expired before Helm reconnected and was dropped. Send it again \
-                 if it still matters."
+                "A message waited too long for Helm to open and was dropped. Send it again if it \
+                 still matters."
                     .to_owned()
             } else {
                 format!(
-                    "{expired} queued messages expired before Helm reconnected and were dropped. \
-                     Send them again if they still matter."
+                    "{expired} messages waited too long for Helm to open and were dropped. Send \
+                     them again if they still matter."
                 )
             });
         }
         if gave_up > 0 {
             notices.push(if gave_up == 1 {
-                "1 message with files was dropped: its files did not finish arriving in time."
+                "A message with files was dropped: its files never finished arriving. Send it \
+                 again if it still matters."
                     .to_owned()
             } else {
                 format!(
-                    "{gave_up} messages with files were dropped: their files did not finish \
-                     arriving in time."
+                    "{gave_up} messages with files were dropped: their files never finished \
+                     arriving. Send them again if they still matter."
                 )
             });
         }
         if undelivered > 0 {
             notices.push(if undelivered == 1 {
-                "1 message could not be delivered to Helm in time and was dropped.".to_owned()
+                "Helm was open but never took a message of yours, so it was dropped. Send it again \
+                 if it still matters."
+                    .to_owned()
             } else {
                 format!(
-                    "{undelivered} messages could not be delivered to Helm in time and were \
-                     dropped."
+                    "Helm was open but never took {undelivered} messages of yours, so they were \
+                     dropped. Send them again if they still matter."
                 )
             });
         }
@@ -2949,7 +3066,30 @@ impl Bridge {
 
     /// Helm has the message: it leaves the queue for good.
     pub fn on_ack(&self, id: &str) {
-        self.st().queue.retain(|q| q.id != id);
+        let mut told = vec![];
+        self.st().queue.retain_mut(|q| {
+            if q.id == id {
+                told = std::mem::take(&mut q.alerts);
+            }
+            q.id != id
+        });
+        if let (false, Some(store)) = (told.is_empty(), self.alert_store()) {
+            if let Err(e) = store.told(&told) {
+                eprintln!("alerts: {e}");
+            }
+        }
+    }
+
+    fn alert_store(&self) -> Option<Arc<AlertStore>> {
+        self.household_lines.as_ref()?.telegram()?.alerts.clone()
+    }
+
+    /// What the bot told this person since they last wrote, for their next message.
+    fn alerts_told(&self, now: i64) -> Vec<crate::alerts::Row> {
+        self.person
+            .zip(self.alert_store())
+            .and_then(|(person, store)| store.untold(person, now).ok())
+            .unwrap_or_default()
     }
 
     pub fn on_status(&self, text: &str) {
@@ -3364,7 +3504,7 @@ impl Bridge {
         }
     }
 
-    async fn answer_query(&self, query: &str, text: Option<&str>) {
+    pub(crate) async fn answer_query(&self, query: &str, text: Option<&str>) {
         let mut body = json!({ "callback_query_id": query });
         if let Some(t) = text {
             body["text"] = json!(t);
@@ -3490,6 +3630,7 @@ impl Bridge {
             | Upstream::TgFile { .. }
             | Upstream::TgMessage { .. }
             | Upstream::TelegramGroupAck(_)
+            | Upstream::TelegramAlertAck(_)
             | Upstream::SpeechBeat { .. } => {}
         }
     }
@@ -3532,59 +3673,6 @@ impl Bridge {
         loop {
             for u in poller.next(self.api.as_ref()).await {
                 self.on_update(&u, now_ms()).await;
-            }
-        }
-    }
-}
-
-/// `getUpdates` with the offset and the back-off after a failure.
-struct Poller {
-    offset: i64,
-    backoff: Duration,
-}
-
-impl Default for Poller {
-    fn default() -> Self {
-        Poller {
-            offset: 0,
-            backoff: Duration::from_secs(1),
-        }
-    }
-}
-
-impl Poller {
-    /// The next batch of updates (empty after an error, once the back-off has passed).
-    async fn next(&mut self, api: &dyn TelegramApi) -> Vec<Value> {
-        let started = std::time::Instant::now();
-        let r = api
-            .call(
-                "getUpdates",
-                json!({ "offset": self.offset, "timeout": POLL_SECONDS,
-                        "allowed_updates": ["message", "callback_query"] }),
-            )
-            .await;
-        match r {
-            Ok(Value::Array(updates)) => {
-                self.backoff = Duration::from_secs(1);
-                for u in &updates {
-                    if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
-                        self.offset = self.offset.max(id + 1);
-                    }
-                }
-                updates
-            }
-            Ok(_) => Vec::new(),
-            Err(e) => {
-                // One line per failed poll: a stall names the step that hung, and the time is
-                // how long the whole call ran.
-                eprintln!(
-                    "telegram: getUpdates failed after {} s: {}",
-                    started.elapsed().as_secs(),
-                    e.description
-                );
-                tokio::time::sleep(self.backoff).await;
-                self.backoff = (self.backoff * 2).min(Duration::from_secs(60));
-                Vec::new()
             }
         }
     }
@@ -3724,6 +3812,8 @@ pub struct Telegram {
     /// The groups the hub lists, and their queues (see `tggroups.rs`). Empty: every group
     /// message is dropped.
     groups: Arc<Groups>,
+    /// What other programs asked the bot to tell people (see `alerts.rs`); `None`: nothing may.
+    pub(crate) alerts: Option<Arc<AlertStore>>,
     /// How this bot's own messages (the link answer) are rendered for Telegram.
     format: Format,
 }
@@ -3757,6 +3847,7 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(Groups::none()),
+            alerts: None,
             format,
         }
     }
@@ -3772,6 +3863,7 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(Groups::none()),
+            alerts: None,
             format,
         }
     }
@@ -3854,6 +3946,7 @@ impl Telegram {
             codes: Mutex::new(HashMap::new()),
             bot_name: Mutex::new(None),
             groups: Arc::new(listed),
+            alerts: None,
             format: cfg.format,
         })
     }
@@ -3863,6 +3956,17 @@ impl Telegram {
     pub fn with_groups(mut self, groups: Arc<Groups>) -> Self {
         self.groups = groups;
         self
+    }
+
+    /// The bot with alerts on, kept in `alerts`.
+    pub fn with_alerts(mut self, alerts: Arc<AlertStore>) -> Self {
+        self.alerts = Some(alerts);
+        self
+    }
+
+    /// The household's lines, for a bot built for a household.
+    pub(crate) fn lines(&self) -> Option<&Arc<Lines>> {
+        self.make.as_ref().map(|m| &m.lines)
     }
 
     /// The answer to a `tg_group` from the machine `client_id`, for the line that asked.
@@ -3904,7 +4008,7 @@ impl Telegram {
     }
 
     /// The bridge that speaks for person `person`, if this bot has one.
-    fn bridge_for_person(&self, person: i64) -> Option<Arc<Bridge>> {
+    pub(crate) fn bridge_for_person(&self, person: i64) -> Option<Arc<Bridge>> {
         self.bridges
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -3995,7 +4099,7 @@ impl Telegram {
     }
 
     /// The bridge that allows Telegram account `sender`, if any does.
-    fn bridge_of(&self, sender: i64) -> Option<Arc<Bridge>> {
+    pub(crate) fn bridge_of(&self, sender: i64) -> Option<Arc<Bridge>> {
         self.bridges
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4005,7 +4109,7 @@ impl Telegram {
     }
 
     /// Every bridge, as they stand now.
-    fn all_bridges(&self) -> Vec<(i64, Arc<Bridge>)> {
+    pub(crate) fn all_bridges(&self) -> Vec<(i64, Arc<Bridge>)> {
         self.bridges
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4171,7 +4275,9 @@ impl Telegram {
         Some(Handled::Command)
     }
 
-    fn registry_lock(&self) -> Option<std::sync::MutexGuard<'_, crate::registry::Registry>> {
+    pub(crate) fn registry_lock(
+        &self,
+    ) -> Option<std::sync::MutexGuard<'_, crate::registry::Registry>> {
         let make = self.make.as_ref()?;
         make.lines.registry().lock().ok()
     }
@@ -4249,10 +4355,13 @@ impl Telegram {
             .pointer("/message/from/id")
             .or_else(|| update.pointer("/callback_query/from/id"))
             .and_then(Value::as_i64);
-        match sender.and_then(|s| self.bridge_of(s)) {
-            Some(b) => b.on_update(update, now).await,
-            None => Handled::Ignored,
+        let Some(b) = sender.and_then(|s| self.bridge_of(s)) else {
+            return Handled::Ignored;
+        };
+        if let Some(done) = self.on_alert_update(&b, update).await {
+            return done;
         }
+        b.on_update(update, now).await
     }
 
     /// Handle one frame a person's machine sent up.
@@ -4261,6 +4370,10 @@ impl Telegram {
         // account of their own.
         if let Upstream::TelegramGroupAck(id) = &u {
             self.groups.on_ack(person, id);
+            return;
+        }
+        if let Upstream::TelegramAlertAck(id) = &u {
+            self.alert_taken(person, id);
             return;
         }
         let bridge = self.bridge_for_person(person);
@@ -4296,6 +4409,7 @@ impl Telegram {
                 }
             });
         }
+        self.start_alerts();
         let me = self.clone();
         tokio::spawn(async move {
             while let Some((person, client, u)) = upstream.recv().await {
@@ -4311,360 +4425,6 @@ impl Telegram {
                 self.on_update(&u, now_ms()).await;
             }
         }
-    }
-}
-
-/// Errors are reported without the URL, which carries the bot token.
-fn scrub(text: String, token: &str) -> String {
-    text.replace(token, "<token>")
-}
-
-/// The `multipart/form-data` body of one upload: the plain fields first, then the file in a
-/// part named `part`. Same shape as the speech server's multipart (`stt.rs`); a file name never
-/// carries a quote or a line break that could bend the framing.
-fn upload_multipart(
-    boundary: &str,
-    parts: &[(&str, &str)],
-    file: (&str, &str, &str, &[u8]),
-) -> Vec<u8> {
-    let (part, name, mime, bytes) = file;
-    let name = name.replace(['"', '\\', '\r', '\n'], "_");
-    let mime = mime.replace(['\r', '\n'], "");
-    let mut body = Vec::with_capacity(bytes.len() + 512);
-    for (k, v) in parts {
-        body.extend_from_slice(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
-                .as_bytes(),
-        );
-    }
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{part}\"; \
-             filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
-/// The longest each step of a long poll may take before the poll is given up as stalled. Each
-/// step has its own limit, so the log can name the one that hung.
-#[derive(Debug, Clone, Copy)]
-pub struct PollLimits {
-    /// Writing the request out (the headers, then the body).
-    pub send: Duration,
-    /// Waiting for the answer to begin. The Bot API holds it back for up to [`POLL_SECONDS`].
-    pub wait: Duration,
-    /// Reading the answer's body.
-    pub read: Duration,
-}
-
-impl Default for PollLimits {
-    fn default() -> Self {
-        PollLimits {
-            send: Duration::from_secs(5),
-            wait: Duration::from_secs(POLL_SECONDS + 5),
-            read: Duration::from_secs(5),
-        }
-    }
-}
-
-/// The Bot API over HTTPS (or plain http for a local fake).
-pub struct HttpApi {
-    base: String,
-    token: String,
-    /// Every call but the long poll: a pooled agent, so sends reuse their connection.
-    agent: ureq::Agent,
-    /// The long poll's own agent, which never keeps a connection idle between polls: a
-    /// connection that sat quiet can be dropped by a router or the host without either end
-    /// being told, and the next poll then waits on it until the request limit. Behind a lock
-    /// so a poll that stalled can swap in a fresh agent.
-    poll_agent: Mutex<ureq::Agent>,
-    poll_limits: PollLimits,
-}
-
-/// An HTTP agent for the Bot API. With `poll` it is the long poll's: each step has its own
-/// limit and no connection is kept idle. Without it one limit bounds the whole call.
-fn bot_agent(poll: Option<PollLimits>) -> ureq::Agent {
-    let builder = ureq::Agent::config_builder()
-        // A name that does not resolve or a host that does not answer a connection is given up
-        // on early, and the error then says which step stalled.
-        .timeout_resolve(Some(Duration::from_secs(10)))
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .http_status_as_error(false);
-    let builder = match poll {
-        Some(limits) => builder
-            .max_idle_connections(0)
-            .timeout_send_request(Some(limits.send))
-            .timeout_send_body(Some(limits.send))
-            .timeout_recv_response(Some(limits.wait))
-            .timeout_recv_body(Some(limits.read)),
-        None => builder.timeout_global(Some(CALL_TIMEOUT)),
-    };
-    builder.build().into()
-}
-
-/// Why a call got no usable answer. A step that ran out of time is named; anything else is told
-/// in the client's own words, run through [`scrub`].
-fn call_failed(what: &str, e: &ureq::Error, token: &str) -> ApiError {
-    let step = match e {
-        ureq::Error::Timeout(ureq::Timeout::Resolve) => Some("looking up the address"),
-        ureq::Error::Timeout(ureq::Timeout::Connect) => Some("connecting"),
-        ureq::Error::Timeout(ureq::Timeout::SendRequest | ureq::Timeout::SendBody) => {
-            Some("sending")
-        }
-        ureq::Error::Timeout(ureq::Timeout::RecvResponse) => Some("waiting for the answer"),
-        ureq::Error::Timeout(ureq::Timeout::RecvBody) => Some("reading the answer"),
-        _ => None,
-    };
-    ApiError {
-        code: None,
-        description: match step {
-            Some(step) => format!("stalled while {step}"),
-            None => scrub(format!("{what}: {e}"), token),
-        },
-    }
-}
-
-impl HttpApi {
-    pub fn new(base: &str, token: &str) -> Self {
-        HttpApi {
-            base: base.trim_end_matches('/').to_owned(),
-            token: token.to_owned(),
-            agent: bot_agent(None),
-            poll_agent: Mutex::new(bot_agent(Some(PollLimits::default()))),
-            poll_limits: PollLimits::default(),
-        }
-    }
-
-    /// Other limits for the steps of a long poll.
-    #[doc(hidden)]
-    pub fn with_poll_limits(mut self, limits: PollLimits) -> Self {
-        self.poll_agent = Mutex::new(bot_agent(Some(limits)));
-        self.poll_limits = limits;
-        self
-    }
-
-    fn call_blocking(
-        agent: &ureq::Agent,
-        url: &str,
-        token: &str,
-        body: &Value,
-    ) -> Result<Value, ApiError> {
-        let mut resp = agent
-            .post(url)
-            .send_json(body)
-            .map_err(|e| call_failed("request failed", &e, token))?;
-        // The whole body first, then the JSON: parsing straight off the connection would bury a
-        // stall inside a parse error.
-        let bytes = resp
-            .body_mut()
-            .read_to_vec()
-            .map_err(|e| call_failed("unreadable reply", &e, token))?;
-        let v: Value = serde_json::from_slice(&bytes).map_err(|e| ApiError {
-            code: None,
-            description: scrub(format!("unreadable reply: {e}"), token),
-        })?;
-        Self::api_result(v, token)
-    }
-
-    /// The Bot API's answer as JSON: its `result`, or the reason it refused — in both cases run
-    /// through [`scrub`], so no error can carry the token. Shared by calls and uploads.
-    fn api_result(v: Value, token: &str) -> Result<Value, ApiError> {
-        if v.get("ok") == Some(&Value::Bool(true)) {
-            Ok(v.get("result").cloned().unwrap_or(Value::Null))
-        } else {
-            Err(ApiError {
-                code: v.get("error_code").and_then(Value::as_i64),
-                description: scrub(
-                    v.get("description")
-                        .and_then(Value::as_str)
-                        .unwrap_or("the Bot API refused the call")
-                        .to_owned(),
-                    token,
-                ),
-            })
-        }
-    }
-
-    /// One file upload on the blocking pool. Its agent is built for the wait (see
-    /// [`UPLOAD_TIMEOUT`]), not for a long poll.
-    fn upload_blocking(
-        url: &str,
-        token: &str,
-        boundary: &str,
-        body: &[u8],
-    ) -> Result<Value, ApiError> {
-        let agent = agent_with(UPLOAD_TIMEOUT);
-        let mut resp = agent
-            .post(url)
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send(body)
-            .map_err(|e| ApiError {
-                code: None,
-                description: scrub(format!("request failed: {e}"), token),
-            })?;
-        let v: Value = resp.body_mut().read_json().map_err(|e| ApiError {
-            code: None,
-            description: scrub(format!("unreadable reply: {e}"), token),
-        })?;
-        Self::api_result(v, token)
-    }
-}
-
-impl TelegramApi for HttpApi {
-    fn call<'a>(&'a self, method: &'a str, body: Value) -> ApiFuture<'a> {
-        let url = format!("{}/bot{}/{}", self.base, self.token, method);
-        let polling = method == "getUpdates";
-        let agent = if polling {
-            self.poll_agent
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()
-        } else {
-            self.agent.clone()
-        };
-        let token = self.token.clone();
-        let limits = self.poll_limits;
-        Box::pin(async move {
-            let answer = tokio::task::spawn_blocking(move || {
-                Self::call_blocking(&agent, &url, &token, &body)
-            })
-            .await
-            .unwrap_or_else(|e| {
-                Err(ApiError {
-                    code: None,
-                    description: format!("the call did not finish: {e}"),
-                })
-            });
-            // A poll that failed without an answer from the Bot API (a stall, a reset) leaves
-            // its agent behind and the next poll starts on a new one.
-            if polling && matches!(&answer, Err(e) if e.code.is_none()) {
-                *self.poll_agent.lock().unwrap_or_else(|p| p.into_inner()) =
-                    bot_agent(Some(limits));
-            }
-            answer
-        })
-    }
-
-    fn upload<'a>(
-        &'a self,
-        method: &'a str,
-        fields: &[(&'a str, &'a str)],
-        file: (&'a str, &'a str, Vec<u8>),
-    ) -> ApiFuture<'a> {
-        let url = format!("{}/bot{}/{}", self.base, self.token, method);
-        // Telegram reads the file from a part named for the method without its `send`:
-        // `sendPhoto` takes a `photo` part, `sendDocument` a `document`.
-        let part = method
-            .strip_prefix("send")
-            .unwrap_or(method)
-            .to_ascii_lowercase();
-        let boundary = format!("helm-hub-{}", uuid::Uuid::new_v4().simple());
-        let body = upload_multipart(&boundary, fields, (&part, file.0, file.1, &file.2));
-        let token = self.token.clone();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                Self::upload_blocking(&url, &token, &boundary, &body)
-            })
-            .await
-            .unwrap_or_else(|e| {
-                Err(ApiError {
-                    code: None,
-                    description: format!("the upload did not finish: {e}"),
-                })
-            })
-        })
-    }
-}
-
-/// Voice notes over HTTP: the file from the Bot API's file host, the transcript from the
-/// speech-to-text server (see `stt.rs`).
-pub struct HttpVoice {
-    files: HttpFiles,
-    stt: Stt,
-}
-
-impl HttpVoice {
-    pub fn new(api_base: &str, token: &str, stt: &SttConfig) -> Self {
-        HttpVoice {
-            files: HttpFiles::new(api_base, token),
-            stt: Stt::new(stt),
-        }
-    }
-}
-
-/// Files over HTTP, from the Bot API's file host.
-pub struct HttpFiles {
-    base: String,
-    token: String,
-    agent: ureq::Agent,
-}
-
-impl HttpFiles {
-    pub fn new(api_base: &str, token: &str) -> Self {
-        HttpFiles {
-            base: api_base.trim_end_matches('/').to_owned(),
-            token: token.to_owned(),
-            agent: agent_with(DOWNLOAD_TIMEOUT),
-        }
-    }
-}
-
-impl Files for HttpFiles {
-    fn download<'a>(&'a self, file_path: &'a str) -> VoiceFuture<'a, Vec<u8>> {
-        fetch(&self.agent, &self.base, &self.token, file_path)
-    }
-}
-
-/// A file from the Bot API's file host, at most [`MAX_FILE_BYTES`]. No error carries the token.
-fn fetch<'a>(
-    agent: &ureq::Agent,
-    base: &str,
-    token: &str,
-    file_path: &str,
-) -> VoiceFuture<'a, Vec<u8>> {
-    let url = format!("{base}/file/bot{token}/{file_path}");
-    let (agent, token) = (agent.clone(), token.to_owned());
-    Box::pin(blocking(move || {
-        let failed = |e: ureq::Error| match e {
-            ureq::Error::BodyExceedsLimit(_) => TOO_LARGE.to_owned(),
-            e => scrub(format!("the download from Telegram failed: {e}"), &token),
-        };
-        let mut resp = agent.get(&url).call().map_err(failed)?;
-        let status = resp.status().as_u16();
-        if status != 200 {
-            return Err(format!("the download from Telegram failed (HTTP {status})"));
-        }
-        resp.body_mut()
-            .with_config()
-            .limit(MAX_FILE_BYTES)
-            .read_to_vec()
-            .map_err(failed)
-    }))
-}
-
-impl Voice for HttpVoice {
-    fn download<'a>(&'a self, file_path: &'a str) -> VoiceFuture<'a, Vec<u8>> {
-        self.files.download(file_path)
-    }
-
-    fn transcribe<'a>(
-        &'a self,
-        audio: Vec<u8>,
-        name: &'a str,
-        mime: &'a str,
-    ) -> SttFuture<'a, String> {
-        self.stt.transcribe(audio, name, mime)
-    }
-
-    fn endpoint(&self) -> &str {
-        self.stt.url()
     }
 }
 

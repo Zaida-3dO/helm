@@ -11,6 +11,7 @@
 // in ui/status/.
 
 import {
+  Activity,
   AlarmClock,
   Archive,
   Bell,
@@ -73,6 +74,7 @@ import {
   ListCollapse,
   Lock,
   LogOut,
+  Mail,
   Maximize2,
   MessageSquare,
   MessageSquareDot,
@@ -155,12 +157,16 @@ export const IconLink = kitIcon(Link, 'link');
 export const IconTrash = kitIcon(Trash, 'trash');
 export const IconGrip = kitIcon(GripVertical, 'grip-vertical');
 export const IconSliders = kitIcon(SlidersHorizontal, 'sliders-horizontal');
+/** An envelope: mail. */
+export const IconMail = kitIcon(Mail, 'mail');
 
 // Places.
 export const IconTasks = kitIcon(ListChecks, 'list-checks');
 export const IconQueue = kitIcon(Layers, 'layers');
 export const IconPage = kitIcon(AppWindow, 'app-window');
 export const IconSchedules = kitIcon(CalendarClock, 'calendar-clock');
+/** The Health place: a pulse line. */
+export const IconHealth = kitIcon(Activity, 'activity');
 export const IconPeople = kitIcon(Users, 'users');
 /** Enlarge a picture. */
 export const IconZoomIn = kitIcon(ZoomIn, 'zoom-in');

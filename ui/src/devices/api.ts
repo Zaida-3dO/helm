@@ -45,6 +45,10 @@ export interface RemoteProject {
   /** A board's folder project: where its new chats start. Absent when none is set. */
   folderId?: string;
   pinned?: boolean;
+  /** The computer whose id this is, in the list of every computer's chats. */
+  deviceUid?: string;
+  /** The id the list of every computer's chats shows it under: this PC's own when it has it too. */
+  shownId?: string;
 }
 
 /** A chat of another computer: the local record plus who it belongs to and where it runs. */
@@ -115,10 +119,10 @@ export function forwardAddress(f: Pick<Forward, 'localPort'>): string | null {
   return Number.isInteger(p) && p >= 1 && p <= 65535 ? `http://127.0.0.1:${p}/` : null;
 }
 
-/** The preference that remembers which computer's chats the sidebar shows. */
-export const SELECTED_DEVICE_KEY = 'selectedDevice';
+/** The preference holding the computer each profile's new chats start on, by profile id. */
+export const NEW_CHAT_PC_KEY = 'newChatPc';
 
-/** A `selectedDevice` value meaning every computer on the hub, this one included. */
+/** Every other computer at once, as a `deviceUid` of `devices_chats`. */
 export const ALL_DEVICES = 'all';
 
 export function deviceOps(api: Api) {
@@ -166,9 +170,12 @@ export function deviceOps(api: Api) {
     mcpList: (deviceUid: string) => api<{ servers: McpServer[] }>('devices_mcp_list', { deviceUid }),
     self: () => api<ThisDevice>('device_get', {}),
     rename: (name: string) => api<ThisDevice>('device_rename', { name }),
-    /** The stored choice; null when none was made (this computer). */
-    selected: () => api<unknown>('preference_get', { key: SELECTED_DEVICE_KEY }).then((v) => (typeof v === 'string' && v ? v : null)),
-    select: (uid: string | null) => api<unknown>('preference', { key: SELECTED_DEVICE_KEY, value: uid }),
+    /** The computer each profile's new chats start on; a profile with no entry starts them here. */
+    newChatPcs: () =>
+      api<unknown>('preference_get', { key: NEW_CHAT_PC_KEY }).then((v) =>
+        Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string')),
+      ),
+    setNewChatPcs: (value: Record<string, string>) => api<unknown>('preference', { key: NEW_CHAT_PC_KEY, value }),
   };
 }
 

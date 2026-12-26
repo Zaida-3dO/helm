@@ -572,6 +572,7 @@ impl Service {
             uid: d.uid,
             name: d.name,
             run: self.inner.port.run_allowed(),
+            alerts: true,
             people: self.inner.port.people(),
         })
     }

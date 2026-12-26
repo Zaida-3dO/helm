@@ -3,7 +3,7 @@
 // between an empty marker pair removes both markers; undo history is per draft (the editor is
 // keyed by chat, so each chat gets its own history).
 
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { PlainTextPlugin } from '@lexical/react/LexicalPlainTextPlugin';
 import { ContentEditable } from '@lexical/react/LexicalContentEditable';
@@ -29,13 +29,17 @@ import {
   LineBreakNode,
   type LexicalNode,
   COMMAND_PRIORITY_HIGH,
+  INSERT_LINE_BREAK_COMMAND,
   KEY_DOWN_COMMAND,
   PASTE_COMMAND,
   type EditorState,
   type LexicalEditor,
 } from 'lexical';
+import { Composition } from './composition.ts';
+import { withTyped } from './drafts.ts';
 import { wrapMarker, liveRuns } from './markup.ts';
 
+/** Writes made while an input method holds unfinished words land once they are final (composition.ts). */
 export interface EditorHandle {
   getText(): string;
   setText(text: string): void;
@@ -46,8 +50,12 @@ export interface EditorHandle {
   caretOffset(): number | null;
   /** Replace the draft and put the caret `caret` characters in. */
   setTextAt(text: string, caret: number): void;
+  /** The words `sent` have gone from the start of the box; what was typed after them stays. */
+  dropSent(sent: string): void;
   /** Insert text at the caret (replacing a selection), as a paste would. */
   insert(text: string): void;
+  /** True while an input method holds unfinished words in the box. */
+  composing(): boolean;
 }
 
 export interface EditorProps {
@@ -234,22 +242,35 @@ function caretAtEnd(): boolean {
   return Boolean(parent) && sel.anchor.type === 'element' && sel.anchor.key === parent!.getKey() && sel.anchor.offset === parent!.getChildrenSize();
 }
 
-function Bridge({ onKey, handle, onPaste }: Pick<EditorProps, 'onKey' | 'handle' | 'onPaste'>) {
+function Bridge({ onKey, handle, onPaste, composition }: Pick<EditorProps, 'onKey' | 'handle' | 'onPaste'> & { composition: Composition }) {
   const [editor] = useLexicalComposerContext();
 
-  useImperativeHandle(
-    handle,
-    () => ({
-      getText: () => editor.getEditorState().read(() => $getRoot().getTextContent()),
-      setText: (text: string) => editor.update(() => $setText(text)),
-      focus: () => editor.focus(),
+  useImperativeHandle(handle, () => {
+    const getText = () => editor.getEditorState().read(() => $getRoot().getTextContent());
+    const replace = (text: string, caret?: number) => {
+      const base = getText();
+      composition.whenClosed(() => {
+        const next = withTyped(base, text, getText());
+        editor.update(() => (caret === undefined || next !== text ? $setText(next) : $setTextAt(next, caret)));
+      });
+    };
+    return {
+      getText,
+      setText: (text: string) => replace(text),
+      focus: () => composition.whenClosed(() => editor.focus()),
       caretAtEnd: () => editor.getEditorState().read(() => caretAtEnd()),
       caretOffset: () => editor.getEditorState().read(() => caretOffset()),
-      setTextAt: (text: string, caret: number) => editor.update(() => $setTextAt(text, caret)),
-      insert: (text: string) => editor.update(() => $insertRaw(text)),
-    }),
-    [editor],
-  );
+      setTextAt: replace,
+      dropSent: (sent: string) =>
+        composition.whenClosed(() => {
+          const now = getText();
+          const rest = withTyped(sent, '', now);
+          if (rest !== now) editor.update(() => $setText(rest));
+        }),
+      insert: (text: string) => composition.whenClosed(() => editor.update(() => $insertRaw(text))),
+      composing: () => composition.isOpen(),
+    };
+  }, [editor, composition]);
 
   useEffect(
     () =>
@@ -268,6 +289,26 @@ function Bridge({ onKey, handle, onPaste }: Pick<EditorProps, 'onKey' | 'handle'
     [editor, onKey],
   );
 
+  // The editor gives no key command while words are open, so their Enter comes from here.
+  const pressed = useRef(onKey);
+  pressed.current = onKey;
+  useEffect(() => {
+    let detach: (() => void) | null = null;
+    const off = editor.registerRootListener((root) => {
+      detach?.();
+      detach =
+        root &&
+        composition.attach(root, (e) => {
+          if (pressed.current(e, editor.read(() => $getRoot().getTextContent()))) return;
+          composition.whenClosed(() => editor.dispatchCommand(INSERT_LINE_BREAK_COMMAND, false));
+        });
+    });
+    return () => {
+      off();
+      detach?.();
+    };
+  }, [editor, composition]);
+
   useEffect(
     () =>
       editor.registerCommand(
@@ -277,39 +318,43 @@ function Bridge({ onKey, handle, onPaste }: Pick<EditorProps, 'onKey' | 'handle'
           const r = data ? onPaste?.(data) : null;
           if (r === null || r === undefined) return false;
           e.preventDefault();
-          if (typeof r === 'string') editor.update(() => $insertRaw(r));
+          if (typeof r === 'string') composition.whenClosed(() => editor.update(() => $insertRaw(r)));
           return true;
         },
         COMMAND_PRIORITY_HIGH,
       ),
-    [editor, onPaste],
+    [editor, onPaste, composition],
   );
   return null;
 }
 
 /** Live styling for the editor's paragraphs. */
-function LiveStyle({ commands }: { commands?: ReadonlySet<string> }) {
+function LiveStyle({ commands, composition }: { commands?: ReadonlySet<string>; composition: Composition }) {
   const [editor] = useLexicalComposerContext();
   const known = useRef(commands);
   known.current = commands;
+  // Styles the whole draft; merged into the last undo step so it is not one of its own.
+  const restyleAll = useCallback(() => {
+    editor.update(() => $getRoot().getChildren().forEach((c) => c instanceof ParagraphNode && restyle(c, known.current)), { tag: 'history-merge' });
+  }, [editor]);
   useEffect(() => {
     // Element transforms only fire for an element marked dirty itself, and typing marks only
     // the text node, so the text and line-break transforms find the paragraph.
     const run = (n: LexicalNode) => {
-      const p = n.getParent();
-      if (p instanceof ParagraphNode && !editor.isComposing()) restyle(p, known.current);
+      const p = n instanceof ParagraphNode ? n : n.getParent();
+      if (!(p instanceof ParagraphNode)) return;
+      if (composition.isOpen()) composition.whenClosed(restyleAll);
+      else restyle(p, known.current);
     };
     const off = [
       editor.registerNodeTransform(TextNode, run),
       editor.registerNodeTransform(LineBreakNode, run),
-      editor.registerNodeTransform(ParagraphNode, (p) => !editor.isComposing() && restyle(p, known.current)),
+      editor.registerNodeTransform(ParagraphNode, run),
     ];
     return () => off.forEach((f) => f());
-  }, [editor]);
-  // A new command list restyles the draft; merged into the last undo step so it is not one of its own.
-  useEffect(() => {
-    editor.update(() => $getRoot().getChildren().forEach((c) => c instanceof ParagraphNode && restyle(c, commands)), { tag: 'history-merge' });
-  }, [editor, commands]);
+  }, [editor, composition, restyleAll]);
+  // A new command list restyles the draft.
+  useEffect(() => composition.whenClosed(restyleAll), [composition, restyleAll, commands]);
   return null;
 }
 
@@ -462,6 +507,7 @@ function markupKey(editor: LexicalEditor, e: KeyboardEvent): boolean {
 }
 
 export function Editor({ initialText, placeholder, onChange, onKey, handle, ghost, commands, onPaste, provisional, editable = true }: EditorProps) {
+  const [composition] = useState(() => new Composition());
   const config = {
     namespace: 'helm-composer',
     onError: (e: Error) => console.error(e),
@@ -485,9 +531,9 @@ export function Editor({ initialText, placeholder, onChange, onKey, handle, ghos
           ignoreSelectionChange
           onChange={(state: EditorState) => onChange(state.read(() => $getRoot().getTextContent()))}
         />
-        <LiveStyle commands={commands} />
+        <LiveStyle commands={commands} composition={composition} />
         <Editable on={editable} />
-        <Bridge onKey={onKey} handle={handle} onPaste={onPaste} />
+        <Bridge onKey={onKey} handle={handle} onPaste={onPaste} composition={composition} />
         {ghost && <Ghost ghost={ghost} />}
         {provisional ? <Provisional text={provisional} /> : null}
       </div>

@@ -297,7 +297,7 @@ fn options() -> Value {
             "gate": {"type": "boolean", "about": "What chats and Helm send this person on Telegram goes through their Telegram chat first, which decides for each item: send now, hold for the digest or drop. Off sends straight to the phone."},
             "digest": {"type": "boolean", "about": "Items held for later are gathered into a daily digest at digestAt instead of waiting for the next conversation."},
             "digestAt": {"type": "string", "rule": "HH:MM local time, 00:00 to 23:59", "about": "The local time the daily digest runs."},
-            "takeTelegram": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's Telegram. null: the default, on for the home profile and off for the others; each person can change their own."},
+            "takeTelegram": {"type": "boolean", "nullable": true, "about": "Whether this PC takes its person's Telegram. null: the default, on for the home profile, and for the others only while none of that person's own PCs is on. false: never. Each person can change their own."},
             "model": {"type": "string or null", "rule": "a model id from the model picker (a Claude model, or local/<server>/<model>), at most 120 characters; null or blank: the app's usual new-chat model", "about": "The model a new Telegram chat opens with."},
             "effort": {"type": "enum", "allowed": helm_chats::catalogue::EFFORTS, "nullable": true, "about": "The effort a new Telegram chat opens with; null: the app's usual new-chat effort."},
         },

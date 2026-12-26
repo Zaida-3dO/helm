@@ -14,6 +14,7 @@
 //! | `voice` | `/voice/*`, the phone's voice line to its owner's Helm, and the library's phone side (status, album list, upload), and nothing else |
 //! | `remote` | `POST /remote/api/call`, the Remote page's calls to its owner's Helm, and nothing else |
 //! | `speaker` | `/speaker/*`, a room speaker's line to the household's Helm, and nothing else |
+//! | `alert` | `/alert`: tells people things on their phones, and nothing else |
 //!
 //! New scopes are a new [`Scope`] variant, a [`Scope::parse`] arm and a [`Scope::label`] arm;
 //! routes check the scope they need with [`Client::has`], so a client without it is refused with
@@ -21,8 +22,8 @@
 //!
 //! Clients live in the registry (`registry.rs`). `HUB_TOKENS=client:token[:scope]` still works: its
 //! entries become legacy clients of one person, parsed here. The scope field is `rw` (the default),
-//! `ro`, `relay`, `app`, `peer`, `telegram`, `voice`, `remote` or `speaker`, or several joined with `+` (`rw+app`,
-//! `rw+relay+app+peer`); `memory:rw` and `memory:ro` are also accepted.
+//! `ro`, `relay`, `app`, `peer`, `telegram`, `voice`, `remote`, `speaker` or `alert`, or several joined with `+`
+//! (`rw+app`, `rw+relay+app+peer`); `memory:rw` and `memory:ro` are also accepted.
 //!
 //! Only SHA-256 digests of tokens are kept, and a presented token is compared against every
 //! active digest in constant time, so neither a timing difference nor a memory dump gives a token
@@ -48,6 +49,8 @@ pub enum Scope {
     Remote,
     /// A room speaker's line (`/speaker/*`); never anything else.
     Speaker,
+    /// Posts alerts for people's phones (`/alert`); never anything else.
+    Alert,
 }
 
 impl Scope {
@@ -62,6 +65,7 @@ impl Scope {
             Scope::Voice => "voice",
             Scope::Remote => "remote",
             Scope::Speaker => "speaker",
+            Scope::Alert => "alert",
         }
     }
 
@@ -76,6 +80,7 @@ impl Scope {
             "voice" => Scope::Voice,
             "remote" => Scope::Remote,
             "speaker" => Scope::Speaker,
+            "alert" => Scope::Alert,
             _ => return None,
         })
     }
@@ -125,7 +130,7 @@ impl Scopes {
             list.push(Scope::parse(part).ok_or_else(|| {
                 format!(
                     "{part:?} is not a scope; use memory:ro, memory:rw, relay, app, peer, telegram, \
-                     voice, remote or speaker"
+                     voice, remote, speaker or alert"
                 )
             })?);
         }
@@ -148,6 +153,10 @@ impl Scopes {
         // And a room speaker's: it reaches the speaker line and nothing else.
         if scopes.has(Scope::Speaker) && scopes.0.len() > 1 {
             return Err("the speaker scope cannot be combined with another".into());
+        }
+        // And a program's that posts alerts.
+        if scopes.has(Scope::Alert) && scopes.0.len() > 1 {
+            return Err("the alert scope cannot be combined with another".into());
         }
         Ok(scopes)
     }

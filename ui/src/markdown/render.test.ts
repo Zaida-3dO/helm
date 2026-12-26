@@ -376,6 +376,10 @@ test('a closed pair of formatting tags draws as formatting; anything else stays 
     ['<b>never closed', /<code class="md-raw-html">&lt;b&gt;<\/code>never closed/],
     ['<b onclick="x()">no</b>', /<code class="md-raw-html">&lt;b onclick/],
     ['`<b>x</b>`', /<code>&lt;b&gt;x&lt;\/b&gt;<\/code>/],
+    ['Done.\n<blockquote expandable>one <b>two</b>\n\nthree</blockquote>', /<p>Done\.<\/p>\n<details class="md-fold"><summary>More<\/summary><blockquote><p>one <strong>two<\/strong><\/p>\n<p>three<\/p>\n<\/blockquote><\/details>/],
+    ['<blockquote>said</blockquote>', /^<blockquote><p>said<\/p>\n<\/blockquote>/],
+    ['`<blockquote>x</blockquote>`', /<code>&lt;blockquote&gt;x&lt;\/blockquote&gt;<\/code>/],
+    ['<blockquote expandable>never closed', /<pre class="md-raw-html">/],
   ];
   for (const [text, want] of cases) assert.match(renderToHtml(text), want, text);
 });

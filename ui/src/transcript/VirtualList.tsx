@@ -68,6 +68,17 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
   const [showJump, setShowJump] = useState(false);
   /** Rows in view, preferring those whose top edge is visible; delta is the DOM distance from the scroller's top. */
   const anchors = useRef<Anchor[]>([]);
+  /** The row a jump landed on, kept where the jump put it while rows above it settle, until the
+   *  reader scrolls. Marked on the scroller (`data-held`) for whoever asks where the reader is. */
+  const held = useRef<Anchor | null>(null);
+  /** Where it could be put: rows not measured yet, or an end of the chat, may stop it short. */
+  const heldAt = useRef(0);
+  const hold = useCallback((a: Anchor | null) => {
+    held.current = a;
+    heldAt.current = a?.delta ?? 0;
+    if (a) scroller.current?.setAttribute('data-held', a.key);
+    else scroller.current?.removeAttribute('data-held');
+  }, []);
   const loading = useRef(false);
   const suppressPagingUntil = useRef(0);
   const rows = useRef<Rows>({ observer: null, keyOf: new Map(), nodeOf: new Map(), refs: new Map() });
@@ -84,13 +95,14 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
 
   const setFollowing = useCallback(
     (f: boolean) => {
+      if (f) hold(null);
       if (following.current !== f) {
         following.current = f;
         onFollowChange?.(f);
       }
       setShowJump(!f);
     },
-    [onFollowChange],
+    [onFollowChange, hold],
   );
 
   const observer = () => {
@@ -163,6 +175,19 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
     return [...whole, ...partial];
   };
 
+  /** How far the held row's top sits from the scroller's top now; null when it is not mounted. */
+  const heldDelta = (el: HTMLDivElement): number | null => {
+    const node = held.current && rows.current.nodeOf.get(held.current.key);
+    return node ? node.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+  };
+
+  /** The held row as the one anchor, noting where it is now. */
+  const heldAnchors = (el: HTMLDivElement): Anchor[] | null => {
+    if (!held.current) return null;
+    heldAt.current = heldDelta(el) ?? heldAt.current;
+    return [held.current];
+  };
+
   /**
    * Keep following, or put the first anchor still on screen back where it was, then note where the
    * rows in view are now. Returns false when the mounted window no longer fits the view (the
@@ -197,7 +222,7 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
         if (t !== null) el.scrollTop = t;
       }
     }
-    anchors.current = captureAnchors(el);
+    anchors.current = heldAnchors(el) ?? captureAnchors(el);
     return true;
   };
   const settleRef = useRef<() => boolean>(() => true);
@@ -221,7 +246,8 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
     setFollowing(false);
     suppressPagingUntil.current = Date.now() + 500;
     el.scrollTop = Math.max(0, g.offsets(keys)[i]! - el.clientHeight / 3);
-    anchors.current = [];
+    hold({ key: jumpTo, delta: el.clientHeight / 3 });
+    anchors.current = [held.current!];
     setView({ top: el.scrollTop, height: el.clientHeight });
     // Only once per target.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -236,10 +262,13 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
   };
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
     gesture();
+    hold(null);
     if (e.deltaY < 0 && (scroller.current?.scrollTop ?? 0) > 0) setFollowing(false);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (NAV_KEYS.has(e.key)) gesture();
+    if (!NAV_KEYS.has(e.key)) return;
+    gesture();
+    hold(null);
   };
 
   const onScroll = () => {
@@ -253,7 +282,9 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
       el.scrollTop = el.scrollHeight;
       return;
     }
-    anchors.current = following.current ? [] : captureAnchors(el);
+    // Anything else that scrolls (the scroll bar, a find) lets go of the row a jump landed on.
+    if (held.current && Math.abs((heldDelta(el) ?? heldAt.current) - heldAt.current) > 1) hold(null);
+    anchors.current = following.current ? [] : (heldAnchors(el) ?? captureAnchors(el));
     // Re-render only when the mounted window changes.
     const w = g.window(g.offsets(keys), el.scrollTop, el.clientHeight);
     if (w.start !== windowRef.current.start || w.end !== windowRef.current.end || el.clientHeight !== view.height) {
@@ -276,6 +307,11 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
     const sync = () => {
       // Cached heights are only reused at the width they were measured at.
       g.width = Math.round(el.clientWidth);
+      // A dock or the composer changed the height just after a jump: a third of the way down moved.
+      if (held.current) {
+        held.current = { ...held.current, delta: el.clientHeight / 3 };
+        anchors.current = [held.current];
+      }
       setView({ top: el.scrollTop, height: el.clientHeight });
     };
     sync();
@@ -310,7 +346,10 @@ export function VirtualList({ keys, render, hasOlder, onLoadOlder, onJumpLatest,
         onScroll={onScroll}
         onWheel={onWheel}
         onKeyDown={onKeyDown}
-        onTouchMove={gesture}
+        onTouchMove={() => {
+          gesture();
+          hold(null);
+        }}
         onPointerDown={() => {
           gesture();
           dragging.current = true;
