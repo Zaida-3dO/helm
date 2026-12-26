@@ -155,8 +155,8 @@ impl Actor {
     }
 
     /// Where this chat stands in the queue right now: the class of `sid`'s send, and its place
-    /// in line — the one it took when it started to wait, or a fresh one (which puts it behind
-    /// every chat already waiting). The pushed-to-top flag is re-read from the queue's own table,
+    /// in line — the one it took when it started to wait, or the next one it would get
+    /// ([`Self::next_place`]). The pushed-to-top flag is re-read from the queue's own table,
     /// so a change made from outside the actor takes effect on the next look.
     pub(super) fn my_place(&self, sid: &str) -> (crate::queue::QueueClass, u64) {
         let class = crate::queue::class_for_origin(
@@ -168,8 +168,16 @@ impl Actor {
         let top = crate::queue::top_of(&self.sh.db, &self.chat_id);
         let mut live = self.live.lock().unwrap();
         live.hold_top = top;
-        let seq = live.held_at_start.unwrap_or_else(crate::queue::next_seq);
+        let seq = live.held_at_start.unwrap_or_else(|| self.next_place());
         (class, seq)
+    }
+
+    /// The place in line a turn that starts now gets: the chat's own from a moment ago, or the
+    /// end of the line.
+    fn next_place(&self) -> u64 {
+        self.place
+            .and_then(|p| p.kept(self.made.elapsed()))
+            .unwrap_or_else(crate::queue::next_seq)
     }
 
     /// The other chats of ours busy on local model `server`: how many are working, and the ones
@@ -422,11 +430,11 @@ impl Actor {
     }
 
     /// Note that this chat's turn is held at its start (keeping its place if it already was) or
-    /// is not. The place is a sequence number taken when the wait began.
+    /// is not. The place is a sequence number taken when the wait began ([`Self::next_place`]).
     pub(super) fn set_held_at_start(&self, on: bool) -> u64 {
         let mut live = self.live.lock().unwrap();
         live.held_at_start = match (on, live.held_at_start) {
-            (true, None) => Some(crate::queue::next_seq()),
+            (true, None) => Some(self.next_place()),
             (true, kept) => kept,
             (false, _) => None,
         };
@@ -457,6 +465,10 @@ impl Actor {
                 // A Start anyway has done its one job, whatever else decided this start.
                 self.start_anyway = false;
                 self.live.lock().unwrap().hold_class = None;
+                self.place = local.is_some().then(|| {
+                    let (_, seq) = self.my_place(sid);
+                    crate::queue::Place::opened(self.place, seq, self.made.elapsed())
+                });
                 // A chat that waited is a working chat from here on, Claude or local, so the
                 // cap counts it.
                 self.set_held_at_start(false);

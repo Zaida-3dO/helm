@@ -63,6 +63,10 @@ impl Actor {
             None,
         );
         self.flush_rows(true);
+        let now_up = self.made.elapsed();
+        if let Some(place) = &mut self.place {
+            place.left(now_up);
+        }
         // A worker that went away in the middle of a retry never says how it ended.
         if let Some(attempt) = self.retrying {
             self.end_retry(RetryState::Cancelled, attempt);

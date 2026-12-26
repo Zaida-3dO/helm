@@ -424,6 +424,10 @@ struct Actor {
     finished: bool,
     /// The last worker output (or turn start).
     last_output: Instant,
+    /// When this actor was made: what [`Self::place`] counts its times from.
+    made: Instant,
+    /// Its place in its local server's line.
+    place: Option<crate::queue::Place>,
     /// The loading line says what the turn waits for on the graphics card.
     card_wait: bool,
     /// The number of running agents last written beside the chat (`chat_activity.helpers`).
@@ -653,6 +657,8 @@ pub(crate) fn start(sh: Arc<Shared>, chat_id: String) -> ActorHandle {
         stop_hold: None,
         finished: false,
         last_output: Instant::now(),
+        made: Instant::now(),
+        place: None,
         card_wait: false,
         helpers_noted: std::sync::atomic::AtomicU32::new(0),
         activity_written: None,
