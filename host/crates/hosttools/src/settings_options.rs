@@ -457,6 +457,12 @@ fn table() -> Vec<Entry> {
             about: "The system-wide shortcut that opens Helm from any app, such as \"Ctrl+Alt+H\": at least one modifier (F1 to F24 may stand alone) and one key. An empty string turns it off.",
         },
         Entry {
+            key: "pointHotkey",
+            kind: Kind::Text { max: 64 },
+            default: || json!("Ctrl+Alt+P"),
+            about: "The system-wide shortcut that starts and ends point and talk: the user talks while pointing at things on the screen, and the words and marked pictures land in the open chat's box. Written like globalHotkey. An empty string turns it off.",
+        },
+        Entry {
             key: "terminalShell",
             kind: Kind::Choice(&["pwsh", "powershell", "gitbash"]),
             default: || json!("pwsh"),

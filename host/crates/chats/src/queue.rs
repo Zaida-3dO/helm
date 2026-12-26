@@ -91,6 +91,45 @@ pub fn next_seq() -> u64 {
     NEXT_SEQ.fetch_add(1, Ordering::SeqCst)
 }
 
+/// A chat's place in a local server's line, kept from one turn to its next: a chat in the middle
+/// of a piece of work finishes it before another chat's begins, and the server does not have to
+/// read two long conversations in turns. Only the order within a class follows from it, so what a
+/// person sent still goes first.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    seq: u64,
+    taken: std::time::Duration,
+    /// When its last turn ended; `None` while one is open.
+    left: Option<std::time::Duration>,
+}
+
+impl Place {
+    /// A next turn this soon after the last one is the same piece of work.
+    const NEXT_TURN: std::time::Duration = std::time::Duration::from_secs(60);
+    /// After this long the others get their turn, however much this chat still has to do.
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+    /// The place of a turn that opens at `now` (time since the chat was started up) as `seq`.
+    pub fn opened(before: Option<Self>, seq: u64, now: std::time::Duration) -> Self {
+        let taken = before.filter(|p| p.seq == seq).map_or(now, |p| p.taken);
+        Self {
+            seq,
+            taken,
+            left: None,
+        }
+    }
+
+    pub fn left(&mut self, now: std::time::Duration) {
+        self.left = Some(now);
+    }
+
+    /// The place a turn that wants to open at `now` still has.
+    pub fn kept(&self, now: std::time::Duration) -> Option<u64> {
+        let next = self.left.is_none_or(|l| now - l <= Self::NEXT_TURN);
+        (next && now - self.taken <= Self::LONGEST).then_some(self.seq)
+    }
+}
+
 /// This chat's standing at the gate.
 #[derive(Clone, Copy, Debug)]
 pub struct Mine {
@@ -1045,6 +1084,27 @@ mod tests {
     }
     fn m(class: QueueClass, top: bool, seq: u64) -> Mine {
         Mine { class, top, seq }
+    }
+
+    #[test]
+    fn a_chat_keeps_its_place_through_a_piece_of_work_and_no_longer() {
+        let at = std::time::Duration::from_secs;
+        let mut place = Place::opened(None, 7, at(100));
+        assert_eq!(place.kept(at(900)), Some(7), "a turn under way");
+        place.left(at(900));
+        assert_eq!(place.kept(at(930)), Some(7), "its next turn, soon after");
+        assert_eq!(place.kept(at(990)), None, "a new piece of work");
+        // The time counts from the first turn, not from the latest one.
+        let mut place = Place::opened(Some(place), 7, at(930));
+        place.left(at(1290));
+        assert_eq!(place.kept(at(1300)), Some(7));
+        assert_eq!(place.kept(at(1301)), None, "the others get their turn");
+        let place = Place::opened(Some(place), 12, at(1301));
+        assert_eq!(place.kept(at(1400)), Some(12), "and it starts again behind");
+        // It goes ahead of what was sent later in its own class, and never of what a person sent.
+        let next = w(QueueClass::Background, false, 7);
+        assert!(goes_first(&next, &m(QueueClass::Background, false, 9)));
+        assert!(!goes_first(&next, &m(QueueClass::Interactive, false, 9)));
     }
 
     #[test]

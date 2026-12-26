@@ -1,0 +1,12 @@
+/* The Health place: the checked-at line and the tone-coloured state word. Everything else on the
+   page is kit (parts.css): the tone comes from the row's `data-tone`, the list from ItemList. */
+
+.health-when {
+  color: var(--muted);
+  font-size: var(--type-sm);
+  margin-bottom: var(--space-4);
+}
+
+.health .ui-item-end [data-tone] {
+  color: var(--t);
+}

@@ -548,6 +548,16 @@ pub trait Transcribe: Send + Sync {
         name: &'a str,
         mime: &'a str,
     ) -> SttFuture<'a, String>;
+    /// The transcript with the server's detailed answer beside it (OpenAI's `verbose_json`: the
+    /// time of each word, or of each sentence), or `None` from a server that gives no times.
+    fn transcribe_timed<'a>(
+        &'a self,
+        audio: Vec<u8>,
+        name: &'a str,
+        mime: &'a str,
+    ) -> SttFuture<'a, (String, Option<serde_json::Value>)> {
+        Box::pin(async move { Ok((self.transcribe(audio, name, mime).await?, None)) })
+    }
     /// Where the calls go, for the log line. `""` when there is no real server.
     fn endpoint(&self) -> &str {
         ""
@@ -557,13 +567,13 @@ pub trait Transcribe: Send + Sync {
 /// One transcription, tried once more after `retry_after` (normally [`STT_RETRY_AFTER`]) when the
 /// first try failed the way a restarting or briefly busy server fails. Each attempt is logged with
 /// its address, kind and how long it took.
-pub async fn retry_transcribing<Fut>(
+pub async fn retry_transcribing<T, Fut>(
     endpoint: &str,
     retry_after: Duration,
     mut attempt: impl FnMut() -> Fut,
-) -> Result<String, SttError>
+) -> Result<T, SttError>
 where
-    Fut: Future<Output = Result<String, SttError>>,
+    Fut: Future<Output = Result<T, SttError>>,
 {
     let first = log_attempt(endpoint, 1, &mut attempt).await;
     if let Err(e) = &first {
@@ -575,13 +585,13 @@ where
     first
 }
 
-async fn log_attempt<Fut>(
+async fn log_attempt<T, Fut>(
     endpoint: &str,
     n: u8,
     attempt: &mut impl FnMut() -> Fut,
-) -> Result<String, SttError>
+) -> Result<T, SttError>
 where
-    Fut: Future<Output = Result<String, SttError>>,
+    Fut: Future<Output = Result<T, SttError>>,
 {
     let started = Instant::now();
     let r = attempt().await;
@@ -758,23 +768,23 @@ fn stt_reply(status: u16, body: &str) -> Result<String, SttError> {
     }
 }
 
-impl Transcribe for Stt {
-    fn transcribe<'a>(
-        &'a self,
-        audio: Vec<u8>,
-        name: &'a str,
-        mime: &'a str,
-    ) -> SttFuture<'a, String> {
+impl Stt {
+    /// One request to the server, with these fields beside the model, the language and the file.
+    /// Answers its status and its body.
+    fn ask(
+        &self,
+        audio: &[u8],
+        name: &str,
+        mime: &str,
+        fields: &[(&str, &str)],
+    ) -> SttFuture<'static, (u16, String)> {
         let boundary = format!("helm-hub-{}", uuid::Uuid::new_v4().simple());
-        let body = multipart(
-            &boundary,
-            (name, mime, audio.as_slice()),
-            &[
-                ("model", self.cfg.model.as_str()),
-                ("language", self.cfg.language.as_str()),
-                ("response_format", "text"),
-            ],
-        );
+        let mut all = vec![
+            ("model", self.cfg.model.as_str()),
+            ("language", self.cfg.language.as_str()),
+        ];
+        all.extend_from_slice(fields);
+        let body = multipart(&boundary, (name, mime, audio), &all);
         let (agent, url, headers) = (
             self.agent.clone(),
             self.cfg.url.clone(),
@@ -804,10 +814,53 @@ impl Transcribe for Stt {
                             "the speech-to-text server's answer was unreadable: {e}"
                         )),
                     })?;
-                stt_reply(status, &text)
+                Ok((status, text))
             },
             SttError::plain,
         ))
+    }
+}
+
+impl Transcribe for Stt {
+    fn transcribe<'a>(
+        &'a self,
+        audio: Vec<u8>,
+        name: &'a str,
+        mime: &'a str,
+    ) -> SttFuture<'a, String> {
+        let asked = self.ask(&audio, name, mime, &[("response_format", "text")]);
+        Box::pin(async move {
+            let (status, body) = asked.await?;
+            stt_reply(status, &body)
+        })
+    }
+
+    fn transcribe_timed<'a>(
+        &'a self,
+        audio: Vec<u8>,
+        name: &'a str,
+        mime: &'a str,
+    ) -> SttFuture<'a, (String, Option<serde_json::Value>)> {
+        let asked = self.ask(
+            &audio,
+            name,
+            mime,
+            &[
+                ("response_format", "verbose_json"),
+                ("timestamp_granularities[]", "word"),
+                ("timestamp_granularities[]", "segment"),
+            ],
+        );
+        Box::pin(async move {
+            let (status, body) = asked.await?;
+            // A server that does not know the detailed answer is asked for the plain one.
+            if (400..500).contains(&status) {
+                return Ok((self.transcribe(audio, name, mime).await?, None));
+            }
+            let text = stt_reply(status, &body)?;
+            let details = serde_json::from_str(&body).ok();
+            Ok((text, details.filter(serde_json::Value::is_object)))
+        })
     }
 
     fn endpoint(&self) -> &str {

@@ -22,8 +22,7 @@
 // - The model is sonnet unless the job names another, and the whole job shares one time budget,
 //   so the helper always answers before the host stops waiting.
 
-import { askClaude } from "../../titles/src/title.ts";
-import { BUDGET_MS, MODEL, middleCut, text } from "./gatekeeper.ts";
+import { ask, BUDGET_MS, middleCut, text, type Route } from "./gatekeeper.ts";
 
 export interface StopTurn {
   role: "user" | "assistant";
@@ -47,7 +46,7 @@ export interface StopFacts {
   childrenBusy?: number;
 }
 
-export interface StopJob {
+export interface StopJob extends Route {
   kind: "stop";
   /** The chat's title. */
   title?: string;
@@ -59,10 +58,6 @@ export interface StopJob {
   policy?: string;
   /** The confidence the host needs before it nudges the chat to carry on. */
   bar?: number;
-  model?: string;
-  /** Filled in by the host: the claude binary (or the fake one in tests). */
-  command?: string;
-  commandArgs?: string[];
   /** Milliseconds for the whole job, both attempts; default 55 s, inside the host's 60 s. */
   timeoutMs?: number;
 }
@@ -183,18 +178,13 @@ export function parseStopAnswer(raw: string): StopAnswer | null {
 /** The job: one attempt, then one stricter retry when the answer was not the strict shape. Both
  * share one time budget, so the helper always answers before the host stops waiting. */
 export async function judgeStop(job: StopJob): Promise<StopAnswer | { error: string }> {
-  const model = text(job.model).trim() || MODEL;
   const end = Date.now() + (job.timeoutMs ?? BUDGET_MS);
   let last = "no answer";
   for (const strict of [false, true]) {
     const left = end - Date.now();
     if (left <= 0) return { error: "timed out" };
     try {
-      const raw = await askClaude(
-        { firstRequest: "", command: job.command, commandArgs: job.commandArgs, timeoutMs: left, model },
-        buildStopPrompt(job, strict),
-        { think: true },
-      );
+      const raw = await ask(job, buildStopPrompt(job, strict), left);
       const v = parseStopAnswer(raw);
       if (v) return v;
       last = "the answer was not a stop class";

@@ -16,6 +16,8 @@ import path from "node:path";
 import {
   HOLD_CAP_MS,
   RENEW_EVERY_MS,
+  SignInWatch,
+  WATCH_EVERY_MS,
   acceptedValue,
   approvalAskId,
   controlFinder,
@@ -25,7 +27,9 @@ import {
   leaseKeysOf,
   oneControl,
   oneExpression,
+  ownBrowserSignIn,
   readControl,
+  siteToAsk,
   stepClass,
   urlNever,
   withoutGrant,
@@ -62,9 +66,29 @@ const OAUTH_HEADER_OP = "app_mcp_oauth_header";
 const STEP_OP = "app_browser_step";
 const STEP_RESULT_OP = "app_browser_step_result";
 
+/** The host-side tools that show the card adding one site to the click list, and that wake this
+ * chat when the person is through a sign-in. The second is never listed to the agent. */
+const SITE_OP = "app_allow_click_site";
+const SIGNED_IN_OP = "app_browser_signed_in";
+
+/** A tab nobody has used for this long after a turn ended is given back. */
+const IDLE_TAB_MS = 2 * 60_000;
+
+/** What the agent hears when it asks for a sign-in on the person's own browser. */
+const OWN_SIGN_IN_ASKED =
+  "The user has been asked to sign in on this tab, which stays open for them. Helm watches where the tab goes and wakes this chat when they are through. Now call app_offer_options with the question (which site to sign in to) and the options Done and Not yet, in case Helm cannot tell, then end your turn. When you are woken, call browser_sign_in with action \"done\" on this lease and carry on.";
+
 /** What a browser step that is always the person's own gets instead of a card. */
 const NEVER_STEP =
   "This step is one the user always does themselves: Helm never approves a checkout, an order, a payment, a transfer or closing an account on their behalf, so no card was shown. Leave the browser where it is and tell the user it is ready for them.";
+
+function hostOf(url: unknown): string | undefined {
+  try {
+    return new URL(String(url)).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The text blocks of a result, joined. */
 function textOf(r: { content: Json[] }): string {
@@ -85,7 +109,7 @@ export interface BridgeOptions {
    * browser hold reports). */
   hostRequest?: (operation: string, args: Json, opts: { timeoutMs: number; mutating?: boolean }) => Promise<{ ok: boolean; result?: unknown; error?: string }>;
   /** Override for the browser lease hold (tests use short timings). */
-  browser?: { renewMs?: number; capMs?: number };
+  browser?: { renewMs?: number; capMs?: number; watchMs?: number; idleMs?: number };
 }
 
 export interface McpBridge {
@@ -101,6 +125,8 @@ export interface McpBridge {
   deliverOauthHeader(serverId: string, header: string): boolean;
   /** The host's `mcp_owner_grant` line: the person approved a browser step, and this is the
    * one-time grant to retry it with. False when no such step waits here. */
+  /** A turn began or ended. Browser tabs nobody waits on are given back a little after the end. */
+  turn(open: boolean): void;
   deliverOwnerGrant(line: { requestId: string; serverId: string; leaseKey: string; ref: string; grant: string }): boolean;
   /** Ids `app_mcp_tools` may name: every enabled server. */
   serverIds(): string[];
@@ -184,7 +210,11 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
   // Telegram ask are raised through the host. Timings are overridable so the checks stay fast.
   const renewMs = opts.browser?.renewMs ?? RENEW_EVERY_MS;
   const capMs = opts.browser?.capMs ?? HOLD_CAP_MS;
+  const watchMs = opts.browser?.watchMs ?? WATCH_EVERY_MS;
+  const idleMs = opts.browser?.idleMs ?? IDLE_TAB_MS;
   const holds = new Map<string, ReturnType<typeof setInterval>>();
+  /** Leases whose sign-in Helm asked for itself, on the person's own browser. */
+  const ownSignIns = new Set<string>();
   const holdStartedAt = new Map<string, number>();
   /** When this chat's browser asks went out in the last hour: a chat that keeps retrying a gated
    * action must not use up the shared Telegram budget. */
@@ -207,6 +237,9 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     const key = holdKey(ev.serverId, ev.leaseKey);
     stopHold(key);
     holdStartedAt.set(key, now());
+    // Only a sign-in has an end the tab's address shows. Any other step ends when they say so.
+    let watch: SignInWatch | undefined;
+    let through = ev.kind !== "sign_in";
     const t = setInterval(() => {
       if (now() - (holdStartedAt.get(key) ?? 0) > capMs) {
         stopHold(key);
@@ -214,12 +247,55 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       }
       const s = e.session;
       if (!s || s.closed) return;
-      // `browser_status` with the lease key is the broker's renew verb. A failed renewal is
-      // left to the next tick: a dead lease stops needing one on its own.
-      void s.callTool("browser_status", { lease_key: ev.leaseKey }).catch(() => {});
-    }, renewMs);
+      // `browser_status` with the lease key is the broker's renew verb, and says where the tab is.
+      // A failed renewal is left to the next tick: a dead lease stops needing one on its own.
+      void s
+        .callTool("browser_status", { lease_key: ev.leaseKey })
+        .then((raw) => {
+          if (through || holds.get(key) !== t) return;
+          const url = acceptedValue(textOf(formatResult(raw, e.red, limits)))?.url;
+          if (typeof url !== "string") return;
+          watch ??= new SignInWatch(leaseUrls.get(key) ?? url);
+          if (!watch.sees(url)) return;
+          through = true;
+          signedIn(url);
+        })
+        .catch(() => {});
+    }, through ? renewMs : watchMs);
     t.unref?.();
     holds.set(key, t);
+  };
+
+  /** The person is through a sign-in: the host wakes the chat with a note. */
+  const signedIn = (url: string) => {
+    let site = "";
+    try {
+      site = new URL(url).hostname;
+    } catch {
+      /* a watched address always parses */
+    }
+    void opts.hostRequest?.(SIGNED_IN_OP, { site }, { timeoutMs: 10_000, mutating: true }).catch(() => {});
+  };
+
+  /** Every lease this chat holds: its server, its browser and when it was last used. */
+  const leases = new Map<string, { entry: Entry; leaseKey: string; browser: string; at: number }>();
+  let turnOpen = false;
+  let tidyTimer: ReturnType<typeof setTimeout> | undefined;
+  /** After a turn: give back each tab that has been idle for a while and that nobody waits on. A
+   * helper still using its tab keeps it, because each use counts. */
+  const tidyLater = () => {
+    clearTimeout(tidyTimer);
+    if (turnOpen || leases.size === 0) return;
+    tidyTimer = setTimeout(() => {
+      for (const [key, l] of leases) {
+        if (holds.has(key) || now() - l.at < idleMs) continue;
+        leases.delete(key);
+        const s = l.entry.session;
+        if (s && !s.closed) void s.callTool("browser_release", { lease_key: l.leaseKey }).catch(() => {});
+      }
+      tidyLater();
+    }, idleMs);
+    tidyTimer.unref?.();
   };
 
   /** The page each lease last arrived at (after redirects), the lease's purpose, and the steps
@@ -274,6 +350,8 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
     const lease = typeof args.lease_key === "string" ? args.lease_key : "";
     if (!lease) return;
     const key = holdKey(e.server.id, lease);
+    const held = leases.get(key);
+    if (held) held.at = now();
     if (tool === "browser_navigate" && !r.isError && typeof args.url === "string") {
       // Where the tab arrived, after redirects, when the broker says; else where it was sent.
       const arrived = acceptedValue(textOf(r))?.url;
@@ -300,6 +378,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
       }
     }
     if (tool === "browser_release" && !r.isError) {
+      leases.delete(key);
       leaseUrls.delete(key);
       leasePurposes.delete(key);
       clearNever(e.server.id, lease);
@@ -513,6 +592,7 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
 
   const retire = (e: Entry) => {
     stopHoldsFor(e.server.id);
+    for (const [k, l] of leases) if (l.entry === e) leases.delete(k);
     e.session?.close("configuration changed");
     e.session = undefined;
     e.connecting = undefined;
@@ -735,6 +815,13 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
             source,
           };
       }
+      if (browser && l.tool === "browser_sign_in" && sent.action === "done") {
+        const key = holdKey(e.server.id, String(sent.lease_key ?? ""));
+        if (ownSignIns.delete(key)) {
+          stopHold(key);
+          return { content: [{ type: "text", text: "[Helm] Noted. Your tab is as they left it: read the page and carry on." }], source };
+        }
+      }
       if (browser && l.tool === "browser_evaluate") {
         // The same code, asked again while its card waits, never reaches the browser again.
         const code = oneExpression(sent);
@@ -760,8 +847,30 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         let r: { content: Json[]; isError?: boolean } = formatResult(raw, e.red, limits, browser ? leaseKeysOf(raw) : []);
         if (browser) {
           if (l.tool === "browser_claim" && !r.isError && typeof sent.purpose === "string") {
-            const leaseKey = acceptedValue(textOf(r))?.key;
-            if (typeof leaseKey === "string") leasePurposes.set(holdKey(e.server.id, leaseKey), sent.purpose);
+            const got = acceptedValue(textOf(r));
+            if (typeof got?.key === "string") {
+              const key = holdKey(e.server.id, got.key);
+              leasePurposes.set(key, sent.purpose);
+              leases.set(key, { entry: e, leaseKey: got.key, browser: String(got.browserId ?? sent.browser ?? ""), at: now() });
+              tidyLater();
+            }
+          }
+          const lease = typeof sent.lease_key === "string" ? holdKey(e.server.id, sent.lease_key) : "";
+          if (l.tool === "browser_sign_in" && ownBrowserSignIn(sent, r.isError, leases.get(lease)?.browser, e.server.env?.BROKER_ATTACHED_BROWSERS)) {
+            const what = typeof sent.what === "string" && sent.what.trim() ? sent.what.trim().slice(0, 200) : "the site";
+            r = { content: [{ type: "text", text: `[Helm] ${OWN_SIGN_IN_ASKED}` }] };
+            ownSignIns.add(lease);
+            if (!holds.has(lease)) {
+              const ev: HoldEvent = { kind: "sign_in", serverId: e.server.id, leaseKey: String(sent.lease_key), sentence: `Sign in to ${what} in your browser. The tab is open.` };
+              startHold(e, ev);
+              reportHold(ev);
+            }
+            return { content: r.content, source };
+          }
+          const site = r.isError ? siteToAsk(textOf(r), hostOf(l.tool === "browser_download" && textOf(r).includes("file is on a site") ? sent.url : leaseUrls.get(lease))) : undefined;
+          if (site) {
+            const asked = await opts.hostRequest?.(SITE_OP, { site, reason: leasePurposes.get(lease) ?? "" }, { timeoutMs: 30_000, mutating: true }).catch(() => undefined);
+            if (asked?.ok) r = { content: [...r.content, { type: "text", text: `[Helm] The user now sees a card asking to let chats click on ${site}. End your turn unless you can go on without it: their answer reaches you as a note. Do not ask them to change a setting.` }], isError: true };
           }
           const ev = holdEvent(e.server.id, l.tool, sent, r.isError, textOf(r));
           const carded =
@@ -773,6 +882,12 @@ export function createMcpBridge(sink: (line: Json) => void, opts: BridgeOptions 
         }
         return { content: r.content, isError: r.isError || undefined, source };
       });
+    },
+
+    turn(open: boolean) {
+      turnOpen = open;
+      if (open) clearTimeout(tidyTimer);
+      else tidyLater();
     },
 
     deliverOwnerGrant(line) {

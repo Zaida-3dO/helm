@@ -492,9 +492,10 @@ fn judge(
     // A waiting job may wait for a running slot only as long as still leaves the helper its
     // whole time inside the hold.
     let wait = rt.limits().gate_deadline.saturating_sub(GATEKEEPER_TIMEOUT);
+    let mut by = if local_chat { "rule" } else { "claude" };
     let answer = if local_chat {
-        // Its words never go to Claude, and this build has no local judge: hand it over as
-        // it stands, which the route table also says whatever a judge might have answered.
+        // Its words never go to Claude: hand it over as it stands, which the route table also
+        // says whatever a judge might have answered.
         None
     } else if rt.is_shutting_down() {
         // Helm is quitting: no helper starts now.
@@ -504,8 +505,9 @@ fn judge(
         None
     } else {
         held = Slot::Running;
-        let answer = match rt.spawner().run_gatekeeper(&job) {
-            Ok(v) => {
+        let answer = match rt.judge(&job) {
+            Ok((v, judge)) => {
+                by = judge.as_str();
                 let a = parse_answer(&v);
                 if a.is_none() {
                     let said = v
@@ -554,7 +556,7 @@ fn judge(
     // The helper is done: the next waiting judgement may start while this one settles.
     gate.release(held);
     let applied = settle(
-        &db, &events, &rt, &card, &ask_id, &settings, decision, brief, local_chat, started,
+        &db, &events, &rt, &card, &ask_id, &settings, decision, brief, by, started,
     );
     if !applied {
         log::debug!("the user answered chat {chat_id}'s card before the gatekeeper did");
@@ -618,7 +620,7 @@ fn settle(
     settings: &GateSettings,
     decision: Decision,
     brief: GateBrief,
-    local_chat: bool,
+    by: &str,
     started: i64,
 ) -> bool {
     let now = helm_core::now_ms();
@@ -691,16 +693,10 @@ fn settle(
                 verdict,
                 None,
                 match &decision {
-                    Decision::Decide { .. } | Decision::Escalate => {
-                        Some(if local_chat { "rule" } else { "claude" })
-                    }
+                    Decision::Decide { .. } | Decision::Escalate => Some(by),
                     _ => Some("rule"),
                 },
-                if local_chat {
-                    None
-                } else {
-                    Some(&settings.model)
-                },
+                (by == "claude").then_some(settings.model.as_str()),
                 audit.as_ref().and_then(|a| a.2),
                 audit.as_ref().and_then(|a| a.3),
                 audit.as_ref().and_then(|a| a.1.as_deref()),

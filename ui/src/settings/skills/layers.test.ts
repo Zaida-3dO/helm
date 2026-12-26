@@ -86,7 +86,7 @@ test('layers: where a skill came from, which projects a folder reaches, how many
 
 const noWhen = (): RuleWhen => ({
   show: null, otherwise: null, before: null,
-  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], people: [],
+  folders: [], hosts: [], pcs: [], tools: [], commands: [], kinds: [], sources: [], people: [],
   from: null, until: null, review: null, problems: [],
 });
 const rule = (path: string, when?: RuleWhen, whenSummary?: string): RuleRow => ({
@@ -144,6 +144,7 @@ test('rules: the filter chips, the search and the sort of due rows', () => {
   assert.equal(ruleHasTrigger(noWhen()), false);
   assert.equal(ruleHasTrigger({ ...noWhen(), show: 'line' }), true);
   assert.equal(ruleHasTrigger({ ...noWhen(), hosts: ['nas1'] }), true);
+  assert.equal(ruleHasTrigger({ ...noWhen(), sources: ['schedules'] }), true);
 
   const paths = (filter: string, query = '') => filterRules(rules, filter as never, query, today).map((r) => r.path);
   // Due rows come first; the rest keep their order.

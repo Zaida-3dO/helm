@@ -45,7 +45,7 @@ export function dateLabel(iso: string | null | undefined, today: string): string
 export function ruleHasTrigger(when: RuleWhen | null | undefined): boolean {
   if (!when) return false;
   const one = [when.show, when.otherwise, when.before, when.from, when.until, when.review].some((v) => v !== null && v !== undefined);
-  const lists = [when.folders, when.hosts, when.pcs, when.tools, when.commands, when.kinds, when.people];
+  const lists = [when.folders, when.hosts, when.pcs, when.tools, when.commands, when.kinds, when.sources, when.people];
   return one || lists.some((l) => (l?.length ?? 0) > 0);
 }
 

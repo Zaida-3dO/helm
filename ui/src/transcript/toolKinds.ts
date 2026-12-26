@@ -83,6 +83,7 @@ const MCP_CARD_TOOLS = [
   'app_remove_mcp_server',
   'app_set_mcp_secret',
   'app_set_mcp_level',
+  'app_allow_click_site',
   'app_google_sign_in',
   'app_save_rule',
   'app_save_memory',

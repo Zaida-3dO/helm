@@ -1,4 +1,5 @@
-//! The wait host tools: `app_wait_for` (declare, list, cancel) and `app_background_result`.
+//! The wait host tools: `app_wait_for` (declare, list, cancel) and `app_background_result`, and
+//! the worker's own [`SIGNED_IN_TOOL`], a wait its worker watched instead of the host.
 //!
 //! Both are the chat's root agent's only (a sub-agent's call is refused at the gate). A wait
 //! grants nothing: it only says when to be woken.
@@ -9,8 +10,12 @@ use crate::model::{
 use crate::probes::canonical_pr_url;
 use crate::service::WaitsService;
 use crate::store::AddError;
-use helm_hosttools::{HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
+use helm_hosttools::{Condition, HostToolRegistry, ToolCtx, ToolError, ToolResult, ToolSpec};
 use serde_json::{json, Value};
+
+/// The worker's tool that wakes its chat when the person is through a sign-in it was waiting for:
+/// the worker sees their browser tab, the host does not.
+pub const SIGNED_IN_TOOL: &str = "app_browser_signed_in";
 
 fn refuse(m: impl Into<String>) -> ToolError {
     ToolError::refused(m)
@@ -339,6 +344,55 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
             ))
         },
     );
+    r.async_tool(
+        ToolSpec::write(
+            SIGNED_IN_TOOL,
+            "Worker-only: says the person finished the sign-in this chat asked for in their browser. Chats and agents never see this tool.",
+            json!({
+                "type": "object",
+                "properties": {"site": {"type": "string", "maxLength": 253}},
+                "required": ["site"],
+                "additionalProperties": false
+            }),
+        )
+        .when(Condition::Worker),
+        signed_in,
+    );
+}
+
+async fn signed_in(ctx: ToolCtx, a: Value) -> ToolResult {
+    let rt = ctx
+        .services
+        .get::<helm_chats::ChatRuntime>()
+        .ok_or_else(|| refuse("Chats are not available here."))?;
+    let site = str_arg(&a, "site").unwrap_or_default();
+    let text = format!(
+        "[Helm] The user has signed in: their browser tab has moved on to {site}. Call browser_sign_in with action \"done\" on that tab's lease and carry on. If the page still asks for a sign-in, ask them again."
+    );
+    // The question about the sign-in is answered, so it leaves their list.
+    let _ = ctx
+        .op("attention_address", json!({"chatId": ctx.caller_chat_id}))
+        .await;
+    let chat = ctx.caller_chat_id.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    let sent = tokio::task::spawn_blocking(move || {
+        helm_chats::submit::host_send(
+            &rt,
+            helm_chats::submit::HostSend {
+                chat_id: &chat,
+                submission_id: &id,
+                text: &text,
+                origin: helm_chats::types::SubmissionOrigin::App,
+                page: None,
+                kind: None,
+                wait: None,
+            },
+        )
+    })
+    .await
+    .map_err(|e| refuse(e.to_string()))?
+    .map_err(|e| refuse(e.message))?;
+    Ok(json!({"delivered": sent.delivered}))
 }
 
 #[cfg(test)]

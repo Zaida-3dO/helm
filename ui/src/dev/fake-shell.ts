@@ -6,6 +6,7 @@ import type { FakeOpHandler } from './fakeHost.ts';
 export function shellFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   let settings = {
     globalHotkey: 'Ctrl+Alt+H' as string | null,
+    pointHotkey: 'Ctrl+Alt+P' as string | null,
     keepAwake: 'busy' as 'off' | 'busy' | 'always',
     notifications: 'off',
     dictationMic: null as { uid: string; name: string } | null,
@@ -92,10 +93,10 @@ export function shellFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
       case 'terminal_sessions':
         return [...terms.entries()].map(([id, t]) => ({ id, shell: 'pwsh', cwd: t.cwd, title: 'pwsh', running: true }));
       case 'shell_settings_get':
-        return { settings, hotkeyRegistered: settings.globalHotkey !== null, hotkeyError: null, keepAwakeError: null };
+        return { settings, hotkeyRegistered: settings.globalHotkey !== null, hotkeyError: null, pointHotkeyError: null, keepAwakeError: null };
       case 'shell_settings_save':
         settings = { ...settings, ...(args as typeof settings) };
-        return { settings, hotkeyRegistered: settings.globalHotkey !== null, hotkeyError: null, keepAwakeError: null };
+        return { settings, hotkeyRegistered: settings.globalHotkey !== null, hotkeyError: null, pointHotkeyError: null, keepAwakeError: null };
       case 'audio_inputs':
         return mics;
       case 'window_zoom':

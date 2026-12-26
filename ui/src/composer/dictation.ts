@@ -468,6 +468,38 @@ export function liveStep(_s: LiveState, ev: LiveEvent): [LiveState, string] {
   return [{ provisional: ev.text }, ''];
 }
 
+// ---- when each word was said (point and talk) ----------------------------------------------
+
+export interface HeardWord {
+  text: string;
+  atMs: number;
+}
+
+/** Windows' speech service hears a word about this long before it reports it. */
+const LIVE_LAG_MS = 400;
+
+/**
+ * The words of a live session with the time each was first heard. Every event carries the
+ * sentence in progress whole, and a settled sentence may be worded a little differently from its
+ * drafts, so a word's time is that of the first event that had as many words.
+ */
+export class LiveWords {
+  private settled: HeardWord[] = [];
+  private times: number[] = [];
+
+  hear(e: { final: boolean; text: string }, atMs: number): void {
+    const words = e.text.split(/\s+/).filter(Boolean);
+    while (this.times.length < words.length) this.times.push(Math.max(0, atMs - LIVE_LAG_MS));
+    if (!e.final) return;
+    this.settled.push(...words.map((text, i) => ({ text, atMs: this.times[i]! })));
+    this.times = [];
+  }
+
+  all(): HeardWord[] {
+    return this.settled;
+  }
+}
+
 // ---- the words ----------------------------------------------------------------------------------
 
 /**

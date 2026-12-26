@@ -350,6 +350,9 @@ async fn small_jobs_ask_claude_and_fall_back_to_a_local_model() {
 
     // Claude's limit is reached and no local model is ready: nothing runs, the title waits.
     seed_window(&h, 100.0, 3_600_000);
+    use crate::runtime::Judge;
+    let judged = json!({"kind": "stop", "model": "sonnet"});
+    assert!(h.rt.judge(&judged).is_err(), "no judgement without a model");
     let before = jobs(&h).len();
     let waits = h.create().await;
     h.send(&waits, "rename the deploy script safely", "default")
@@ -376,9 +379,13 @@ async fn small_jobs_ask_claude_and_fall_back_to_a_local_model() {
     let drafts = h.spawner.drafts.lock().unwrap().clone();
     assert_eq!(drafts.len(), 3);
     assert!(is_local(&drafts[1]) && is_local(&drafts[2]));
+    let (job, by) = h.rt.judge(&judged).unwrap();
+    assert!(is_local(&job) && by == Judge::Local);
 
     // Claude answers again but makes no title: the local model is asked next.
     seed_window(&h, 2.0, 3_600_000);
+    let (job, by) = h.rt.judge(&judged).unwrap();
+    assert!(job == judged && by == Judge::Claude);
     h.spawner
         .title_script
         .lock()

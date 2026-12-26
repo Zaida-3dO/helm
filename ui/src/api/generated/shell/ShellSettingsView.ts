@@ -5,4 +5,4 @@ import type { ShellSettings } from "./ShellSettings";
  * What `shell_settings_get` / `shell_settings_save` answer: the settings plus live status the
  * Shell pane shows (a hotkey that could not be registered, a keep-awake failure).
  */
-export type ShellSettingsView = { settings: ShellSettings, hotkeyRegistered: boolean, hotkeyError: string | null, keepAwakeError: string | null, };
+export type ShellSettingsView = { settings: ShellSettings, hotkeyRegistered: boolean, hotkeyError: string | null, pointHotkeyError: string | null, keepAwakeError: string | null, };
