@@ -1,7 +1,7 @@
 // When the top bar's action buttons fold into one "Actions" menu. The breadcrumb is the bar's only flexible part (flex 1, basis 0), so its width is the
 // bar's free space; when the bar's content overflows, the overflow is negative free space. Only
 // the title gives way inside it (the project pill has its own max width and ellipsises first); its
-// fixed parts (the project pill, the muted mark, the local-model chip) are not room for the title,
+// fixed parts (the project and PC pills, the muted mark, the local-model chip) are not room for the title,
 // so they are taken off. The row folds once the title would get less than MIN_TITLE_ROOM, and
 // unfolds only when the inline buttons would fit again with a little to spare, so a resize near
 // the edge does not flap.
@@ -43,12 +43,12 @@ export function shouldFold(folded: boolean, room: number, inlineWidth: number, f
   return room - (inlineWidth - foldedWidth) < min + UNFOLD_SLACK;
 }
 
-/** The breadcrumb's parts that never give way (the project pill has its own cap and ellipsises
- *  first), each with the gap after it. */
+/** The breadcrumb's parts that never give way (the project and PC pills have their own cap and
+ *  ellipsise first), each with the gap after it. */
 export function crumbsFixedWidth(crumbs: HTMLElement): number {
   const gap = parseFloat(getComputedStyle(crumbs).columnGap) || 0;
   let sum = 0;
-  for (const el of crumbs.querySelectorAll<HTMLElement>(':scope > .crumb-muted, :scope > .crumb-status, :scope > .project-pill')) {
+  for (const el of crumbs.querySelectorAll<HTMLElement>(':scope > .crumb-muted, :scope > .crumb-status, :scope > .project-pill, :scope > .pc-pill')) {
     sum += el.getBoundingClientRect().width + (parseFloat(getComputedStyle(el).marginLeft) || 0) + gap;
   }
   return sum;

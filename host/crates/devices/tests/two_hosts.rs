@@ -4,6 +4,7 @@
 //! hears back, and every refusal. Time is paused, so the 250 ms batching and the hub's 30 second
 //! timeout cost nothing. No network, no database.
 
+use helm_chats::clock::Clock;
 use helm_chats::remote::{RemoteSlot, Routes};
 use helm_chats::types::{
     ChatEvent, Interaction, InteractionAttention as Att, InteractionMethod as Meth,
@@ -1177,6 +1178,7 @@ struct Side {
     db: Arc<Database>,
     sink: Arc<RecordingSink>,
     link: Arc<MemLink>,
+    clock: Arc<Clock>,
     _dir: tempfile::TempDir,
 }
 
@@ -1201,12 +1203,14 @@ fn side(
         link.set_people(act_for.iter().map(|(p, _, _, _)| (*p).to_owned()).collect());
     }
     let sink = Arc::new(RecordingSink::default());
+    let clock = Arc::new(Clock::new(0));
     let mirror = Mirror::new(
         db.clone(),
         link.clone(),
         sink.clone(),
         tokio::runtime::Handle::current(),
         people,
+        Some(clock.clone()),
     );
     link.send(Frame::Device(DeviceFrame {
         uid: uid.to_owned(),
@@ -1220,6 +1224,7 @@ fn side(
                 telegram: *telegram,
                 voice: *voice,
                 speaker: *speaker,
+                stand_in: false,
             })
             .collect(),
     }));
@@ -1228,6 +1233,7 @@ fn side(
         db,
         sink,
         link,
+        clock,
         _dir: dir,
     }
 }
@@ -1752,6 +1758,12 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
             "chat_organize",
             json!({"chatId": "c1", "pinned": true, "parentChatId": null}),
             Ok(json!([])),
+        ),
+        // A project the other PC does not have is no place for a chat that runs there.
+        (
+            "chat_organize",
+            json!({"chatId": "c1", "groupProjectId": "only-here"}),
+            Err("Desk doesn't have that project."),
         ),
         // The composer and chat view: each travels to the PC that runs the chat.
         (
@@ -2844,6 +2856,33 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
     );
     host.observe(&refresh());
     until(|| rows_of(&b, "c1") == vec![(6, "hello again".to_owned())]).await;
+
+    // A chat there is carried on in a new one: the chat here that was nested under it goes along,
+    // at a newer revision, or the other PCs would keep the old place.
+    b.db.write(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE chat_parents_elsewhere (chat_id TEXT PRIMARY KEY, parent_chat_id TEXT NOT NULL);
+             INSERT INTO chat_parents_elsewhere VALUES ('kid', 'c1');",
+        )
+    })
+    .unwrap();
+    let before = b.clock.current();
+    port.add_chat("c1-next", "First, carried on", 11);
+    if let Some(c) = port.st().chats.iter_mut().find(|c| c.id() == "c1-next") {
+        c.0.insert("prevSessionId".into(), json!("c1"));
+    }
+    host.observe(&AppEvent::new("sidebar").with("chatIds", json!(["c1-next"])));
+    until(|| b.clock.current() > before).await;
+    let parent: String =
+        b.db.snapshot(|tx| {
+            tx.query_row(
+                "SELECT parent_chat_id FROM chat_parents_elsewhere",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(parent, "c1-next");
 }
 
 /// The hello on the production port, through the real op dispatcher: the catalogue op is
@@ -3275,8 +3314,8 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
              CREATE TABLE project_pins (
                  project_id TEXT NOT NULL, profile_id TEXT NOT NULL, sort INTEGER,
                  pinned_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, profile_id));
-             CREATE TABLE board_projects (project_id TEXT PRIMARY KEY, stale INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO board_projects(project_id) VALUES ('brd-1');
+             CREATE TABLE board_projects (project_id TEXT PRIMARY KEY, board_project_id TEXT NOT NULL DEFAULT '', stale INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO board_projects(project_id, board_project_id) VALUES ('brd-1', 'shared-1');
              INSERT INTO project_local(project_id, primary_folder_project_id, revision)
              VALUES ('brd-1', 'proj-w', 4);
              INSERT INTO projects (id, kind, name, path, color, created_at)
@@ -3484,6 +3523,9 @@ async fn hello_works_on_the_production_port_through_the_real_ops() {
     assert_eq!(folder_of("brd-1"), Some(("proj-w".to_owned(), true)));
     assert_eq!(folder_of("brd-2"), Some((String::new(), true)));
     assert_eq!(folder_of("proj-w"), Some((String::new(), false)));
+    // A board carries the id every PC knows it by.
+    let board = hello.projects.iter().find(|p| p.id == "brd-1").unwrap();
+    assert_eq!(board.shared_id, "shared-1");
     // The ask names the asking person's profile (none for a person with no profile here), and the
     // projects op files the pin or takes it off for that profile alone.
     for (person, on, profile) in [
@@ -4222,6 +4264,7 @@ async fn the_copy_holds_every_chat_of_the_pc_whoever_the_laptop_acts_for() {
                 telegram: false,
                 voice: false,
                 speaker: false,
+                stand_in: false,
             })
             .collect(),
     }));

@@ -4,6 +4,8 @@
 // an Open button, so a chat the app starts never pulls the window away mid-read. Events without
 // `ifViewing` (the tray, the pet, a toast) always follow.
 
+import type { ChatOps } from '../api/ops.ts';
+
 export interface OpenEvent {
   chatId?: unknown;
   ifViewing?: unknown;
@@ -41,6 +43,12 @@ export function decideOpen(event: OpenEvent, currentChatId: string | null): Open
  */
 export function openTarget(chatId: string, latestId: string | null | undefined): string {
   return typeof latestId === 'string' && latestId !== '' && latestId !== chatId ? latestId : chatId;
+}
+
+/** The session a chat id opens now ({@link openTarget}). Rejects when the chat is gone. */
+export async function resolveChat(ops: Pick<ChatOps, 'get' | 'stack'>, chatId: string): Promise<string> {
+  if ((await ops.get(chatId)).chat.stackId === null) return chatId;
+  return openTarget(chatId, (await ops.stack(chatId)).latestId);
 }
 
 /**

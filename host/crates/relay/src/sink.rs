@@ -588,9 +588,12 @@ pub struct TelegramView {
     pub model: Option<String>,
     /// The effort a new Telegram chat opens with; `None`: the same as any other new chat.
     pub effort: Option<String>,
-    /// Whether this PC takes this person's Telegram (the switch, or its default: on for the
-    /// home profile, off for the others).
-    pub take_telegram: bool,
+    /// Whether this PC takes this person's Telegram, as chosen: always (`true`), never (`false`),
+    /// or `None` while nobody has chosen, so saving the view back never makes the choice.
+    pub take_telegram: Option<bool>,
+    /// Whether this is the home profile, whose default is to take it always. Every other one
+    /// takes it by default only while none of the person's own PCs is on.
+    pub home_profile: bool,
 }
 
 pub fn telegram_view(
@@ -646,7 +649,8 @@ pub fn telegram_view(
         digest_at: file.digest_at.clone(),
         model: model.map(str::to_owned),
         effort: effort.map(str::to_owned),
-        take_telegram: telegram::takes_telegram(&file, is_home),
+        take_telegram: file.take_telegram,
+        home_profile: is_home,
     }
 }
 

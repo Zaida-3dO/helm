@@ -18,6 +18,7 @@ import { helmLine, senderOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
 import { Button } from '../ui/index.ts';
 import { ReplyActions, UserActions } from './MessageActions.tsx';
+import { useRowMenu } from './RowContextMenu.tsx';
 import { rowFootersFor, type SlotContext } from './slots.ts';
 import { canEditRow, slotContextFor } from './session.ts';
 import { Glyph } from './icons.tsx';
@@ -26,7 +27,6 @@ import { SignInAgain } from './SignInAgain.tsx';
 import { isSignInError } from './signin.ts';
 import { ToolCard, type ToolAction } from './ToolCard.tsx';
 import { GateReview } from '../gatekeeper/DecisionPanel.tsx';
-import { useRowMenu } from '../spanish/RowContextMenu.tsx';
 import { SpanishBody } from '../spanish/SpanishBody.tsx';
 import { stopCheckLine, stopClass, stopKindLabel } from '../gatekeeper/model.ts';
 import { usePacedText, useThinkingPreview } from './usePaced.ts';
@@ -211,12 +211,12 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const own = !sender || (sender.side === 'me' && sender.kind !== 'page');
     const text = sender?.text ?? row.text;
     return (
-      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common}>
+      <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
         {sender && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} />}
         {ctx.editing?.rowId === row.id && ctx.onResend && ctx.onCancelEdit ? (
           <EditMessage edit={ctx.editing} onResend={ctx.onResend} onCancel={ctx.onCancelEdit} />
         ) : own ? (
-          <div className="bubble" title={messageTimeLabel(row.timestamp, Date.now())} data-testid="user-bubble" onContextMenu={rowMenu.onContextMenu}>
+          <div className="bubble" title={messageTimeLabel(row.timestamp, Date.now())} data-testid="user-bubble">
             <MessageImages chatId={row.chatId} images={row.details?.images} remote={!!ctx.remoteDevice} />
             <MessageRefs refs={row.details?.refs} />
             <SpanishBody
@@ -265,7 +265,8 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const sent = sentRef(row);
     if (sent) {
       return (
-        <div className={`row${place}`} {...common}>
+        <div className={`row${place}`} {...common} onContextMenu={rowMenu.onContextMenu}>
+          {rowMenu.menu}
           <SentBubble sent={sent} row={row} ctx={ctx} />
         </div>
       );

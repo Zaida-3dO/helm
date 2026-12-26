@@ -1,5 +1,5 @@
 // The top bar: one row. Left: the chat title (double-click to rename), then the project pill
-// (the board the chat is shown under, with its folder moves). Right, in order: the usage meter,
+// (the board the chat is shown under, with its folder moves) and the PC the chat runs on. Right, in order: the usage meter,
 // [update-pill slot] [Swarm slot], the action row, Toggle inspector, [Chat view slot], and at the
 // far right the Windows caption buttons (Helm draws its own caption).
 //
@@ -13,6 +13,7 @@
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { panelStore, togglePanel } from '../panel/index.ts';
+import { HistoryArrows } from './HistoryArrows.tsx';
 import { ShowSidebar } from './ShowSidebar.tsx';
 import { useSelection, useShell } from '../shell/context.ts';
 import { Button, layers, TextInput, toast, useBinding, useHint } from '../ui/index.ts';
@@ -24,7 +25,8 @@ import { UsageMeter } from '../usage/UsageMeter.tsx';
 import { isBusy } from '../sidebar/status.ts';
 import { LOCAL_WORKING_LABEL, isLocalModelId, localWaitLabel } from '../state/localModel.ts';
 import { useModelDisplayName } from '../state/modelNames.ts';
-import { useRemoteChat } from '../devices/hooks.ts';
+import { useDevices, useRemoteChat } from '../devices/hooks.ts';
+import { PcPicker } from '../devices/PcPicker.tsx';
 import { CaptionButtons, dragHandlers } from './caption.tsx';
 import { ProjectPill } from './ProjectPill.tsx';
 import { crumbsFixedWidth, MIN_TITLE_ROOM, optionalWidth, shedTier, shouldFold, titleRoom, topBarTier, type TopBarTier } from './fold.ts';
@@ -57,6 +59,7 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
   // Local models, else the short name made from the model's own — never the bare word "Local". A
   // chat that runs on another PC wears the name that PC gave the model, from that PC's own list.
   const remote = useRemoteChat(shell.api, shell.bus, chat);
+  const { snap: devices } = useDevices(shell.api, shell.bus);
   const chipModel = chat && isBusy(chat.status) && isLocalModelId(chat.model) ? chat.model : null;
   const chipName = useModelDisplayName(shell.api, shell.bus, chipModel, remote?.uid ?? null);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -129,6 +132,7 @@ export function TopBar({ actionRow, updatePill, swarm, chatView }: TopBarProps) 
   return (
     <header ref={barRef} className="topbar" data-testid="topbar" data-tier={tier} data-shed={shed ? 'true' : undefined} {...dragHandlers()}>
       <ShowSidebar />
+      <HistoryArrows />
       <nav className="crumbs" aria-label="Chat">
         {renaming !== null ? (
           <span className="crumb-rename-wrap">
@@ -194,7 +198,9 @@ ${renameHint}` : undefined}
         )}
         {/* The project pill comes after the title: what the chat is shown under, and from there
             where it runs. It gives way (ellipsises) before the title does. */}
-        <ProjectPill chatId={chatId} />
+        <ProjectPill chat={chat} pc={remote?.uid ?? null} />
+        {/* Beside it the PC the chat runs on, once the household has another. */}
+        {chat && <PcPicker list={devices.list} value={remote?.uid ?? devices.list?.self ?? ''} testId="topbar-pc" />}
       </nav>
       <div className="topbar-actions">
         <UsageMeter />

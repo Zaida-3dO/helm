@@ -4702,6 +4702,27 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
     crate::telegram_save(&ctx, args.clone()).unwrap();
     crate::telegram_save(&ctx, args).unwrap();
     assert_eq!(events.kinds(), ["device_changed"]);
+
+    // Saving what the settings screen was shown, with another setting changed, chooses nothing:
+    // a profile nobody chose for still steps in, and a choice made stays made.
+    for chosen in [None, Some(true), Some(false)] {
+        let paths = crate::people::telegram_paths(&prof, &beta);
+        let kept = telegram::PolicyFile {
+            take_telegram: chosen,
+            ..file(None, false)
+        };
+        telegram::save_policy(&paths.policy, kept).unwrap();
+        let mut view = crate::telegram_get(&ctx, json!({"profileId": beta})).unwrap();
+        assert_eq!(view["homeProfile"], json!(false));
+        let fields = view.as_object_mut().unwrap();
+        fields.remove("chat");
+        fields.remove("homeProfile");
+        view["awayAlerts"] = json!(false);
+        view["profileId"] = json!(beta);
+        crate::telegram_save(&ctx, view).unwrap();
+        let saved = telegram::load_file(&paths.policy);
+        assert_eq!((saved.away_alerts, saved.take_telegram), (false, chosen));
+    }
 }
 
 // -------------------------------------------------------------- the room speaker's sink

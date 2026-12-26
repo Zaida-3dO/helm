@@ -144,6 +144,12 @@ fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              checked_at    INTEGER NOT NULL,
              for_activity  INTEGER NOT NULL
          );
+         -- The parent of a chat nested under one that runs on another PC. `parent_chat_id` can
+         -- only name a chat here, so exactly one of the two is ever set.
+         CREATE TABLE IF NOT EXISTS chat_parents_elsewhere (
+             chat_id         TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+             parent_chat_id  TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS chat_mutes (
              chat_id   TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
              muted_at  INTEGER NOT NULL

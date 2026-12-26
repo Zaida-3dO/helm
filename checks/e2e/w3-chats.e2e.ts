@@ -29,7 +29,7 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
     await dispose(app);
   });
 
-  test("C1: fork from a reply opens a fork carrying the history", async () => {
+  test("C1: fork from a reply opens a fork carrying the history; back, forward and a copied link find the way", async () => {
     try {
       const source = await newChat(page(), scratchDir("helm-e2e-chat-"));
       await send(page(), "first question for the fork");
@@ -54,6 +54,55 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       const forks = (await api(page(), "chat_list", {})) as Chat[];
       const named = [before, await title()].map((t) => `Fork · ${t}`);
       assert.ok(forks.some((c) => named.includes(c.title)), `titled ${named.join(" or ")}`);
+      // The arrows walk the two chats, and a message's link, sent in the fork, opens it in the source.
+      const shows = (id: string) =>
+        page().waitForFunction((want) => document.querySelector('[data-testid="chat-view"]')?.getAttribute("data-chat-id") === want, id, { timeout: 20_000 });
+      const fork = (await page().locator(tid("chat-view")).getAttribute("data-chat-id")) as string;
+      await page().locator(tid("history-back")).click();
+      await shows(source);
+      await page().evaluate(() => {
+        const w = window as unknown as { copied?: string };
+        navigator.clipboard.writeText = async (t: string) => void (w.copied = t);
+      });
+      await page().locator(tid("transcript-row", '[data-role="user"]')).first().click({ button: "right" });
+      await page().locator(tid("row-menu")).getByText("Copy link").click();
+      const link = (await page().evaluate(() => (window as unknown as { copied?: string }).copied)) ?? "";
+      assert.ok(link.includes(source), `a link to the message: ${link}`);
+      await page().locator(tid("history-forward")).click();
+      await shows(fork);
+      await send(page(), `[that message](${link})`);
+      await waitStatus(page(), "idle");
+      await page().locator(tid("transcript-row", '[data-role="user"]')).last().locator("a").first().click();
+      await shows(source);
+      // Back twice without scrolling returns to the same message both times, not one higher.
+      const longChat = await newChat(page(), scratchDir("helm-e2e-chat-"));
+      const words = "a line of a long message that fills the window\n".repeat(12);
+      for (let i = 1; i <= 5; i++) {
+        await send(page(), `message ${i}\n${words}`);
+        await waitStatus(page(), "idle");
+      }
+      await page().locator(tid("transcript")).hover();
+      await page().mouse.wheel(0, -900);
+      const reading = () =>
+        page().evaluate(() => {
+          const el = document.querySelector('[data-testid="transcript"]')!;
+          const line = el.getBoundingClientRect().top + el.clientHeight / 3 + 2;
+          const above = [...el.querySelectorAll<HTMLElement>("[data-row-id]")].filter((r) => r.getBoundingClientRect().top <= line);
+          return above.at(-1)?.dataset.rowId;
+        });
+      await page().waitForTimeout(500);
+      const left = await reading();
+      await page().locator(tid("history-back")).click();
+      await shows(source);
+      for (const visit of ["first", "second"]) {
+        await page().locator(tid("history-forward")).click();
+        await shows(longChat);
+        await page().waitForFunction((id) => document.querySelector(`[data-testid="transcript"] [data-row-id="${id}"]`), left, { timeout: 20_000 });
+        await page().waitForTimeout(800);
+        assert.equal(await reading(), left, `the message left at, on the ${visit} return`);
+        await page().locator(tid("history-back")).click();
+        await shows(source);
+      }
       await shot(page(), OUT, "C1");
     } catch (e) {
       await shot(page(), OUT, "C1-FAILED");

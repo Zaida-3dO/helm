@@ -110,14 +110,15 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
         .query_row(
             &format!(
                 "SELECT c.id, c.title, c.project_id, p.path, c.archived, c.status, c.created_at,
-                        c.updated_at, c.harness, {}, c.thinking, c.parent_chat_id, c.pinned,
+                        c.updated_at, c.harness, {}, c.thinking, {}, c.pinned,
                         c.side_source_id, EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id),
                         CASE WHEN c.status IN ('starting', 'running', 'stopping')
                              THEN a.state ELSE NULL END,
                         c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens
                  FROM chats c JOIN projects p ON p.id = c.project_id
                  LEFT JOIN chat_activity a ON a.chat_id = c.id WHERE c.id = ?1",
-                crate::local::MODEL_ID_SQL
+                crate::local::MODEL_ID_SQL,
+                crate::parent_id_sql!()
             ),
             [id],
             |r| {
@@ -1571,19 +1572,30 @@ async fn send_to_mirror_chat(
     }))
 }
 
-/// How deep `id` already is: 0 for a top-level chat.
-fn depth(tx: &rusqlite::Connection, id: &str) -> rusqlite::Result<usize> {
-    let mut d = 0;
-    let mut cur = id.to_owned();
-    while let Some(p) = tx
+/// The chat `id` is nested under, wherever the two of them run.
+fn parent_of(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Result<Option<String>> {
+    let own = tx
         .query_row(
-            "SELECT parent_chat_id FROM chats WHERE id = ?1",
-            [&cur],
+            concat!(
+                "SELECT ",
+                crate::parent_id_sql!(),
+                " FROM chats c WHERE c.id = ?1"
+            ),
+            [id],
             |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?
-        .flatten()
-    {
+        .optional()?;
+    match own {
+        Some(parent) => Ok(parent),
+        None => Ok(boards.chat_elsewhere(tx, id)?.and_then(|c| c.parent)),
+    }
+}
+
+/// How deep `id` already is: 0 for a top-level chat.
+fn depth(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Result<usize> {
+    let mut d = 0;
+    let mut cur = id.to_owned();
+    while let Some(p) = parent_of(tx, boards, &cur)? {
         d += 1;
         if d > 8 {
             break;
@@ -1607,7 +1619,7 @@ fn chat_row(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<ChatRow>>
 }
 
 /// Whether `chat` can be a parent on `board`: an unarchived chat shown on that board. It may run
-/// in another folder (a worktree, say); only the board has to match.
+/// in another folder (a worktree, say) or on another PC; only the board has to match.
 fn parent_on(
     tx: &Transaction<'_>,
     boards: &Boards,
@@ -1616,7 +1628,10 @@ fn parent_on(
 ) -> rusqlite::Result<bool> {
     Ok(match chat_row(tx, chat)? {
         Some((_, false, None)) => boards.chat_board(tx, chat)?.as_deref() == Some(board),
-        _ => false,
+        Some(_) => false,
+        None => boards
+            .chat_elsewhere(tx, chat)?
+            .is_some_and(|c| !c.archived && c.project == board),
     })
 }
 
@@ -1776,11 +1791,11 @@ fn place(
         Some(mut p) => {
             let mut found = None;
             for _ in 0..=MAX_DEPTH {
-                if depth(tx, &p)? < MAX_DEPTH {
+                if depth(tx, boards, &p)? < MAX_DEPTH {
                     found = Some(p);
                     break;
                 }
-                match chat_row(tx, &p)?.and_then(|(up, _, _)| up) {
+                match parent_of(tx, boards, &p)? {
                     Some(up) if parent_on(tx, boards, &up, &board.id)? => p = up,
                     _ => break,
                 }
@@ -1866,12 +1881,14 @@ async fn caller_hub_person(ctx: &ToolCtx) -> Result<Option<String>, ToolError> {
 }
 
 /// What a chat started on another PC is made from: the first message, its title, whether it is
-/// muted and whether the caller asked to watch it.
+/// muted, whether the caller asked to watch it, and the parent asked for (`Some(None)` is top
+/// level, `None` the caller).
 struct FarChat<'a> {
     body: String,
     title: Option<&'a str>,
     muted: bool,
     watch: bool,
+    parent: Option<Option<String>>,
 }
 
 /// `app_create_chat` with `device` naming another paired PC: the chat is started there over the
@@ -1890,6 +1907,7 @@ async fn create_chat_on_device(
         title,
         muted,
         watch,
+        parent,
     } = chat;
     let Some(remote) = ctx
         .services
@@ -1905,10 +1923,9 @@ async fn create_chat_on_device(
     let person = caller_hub_person(&ctx).await?.ok_or_else(|| {
         refuse("This chat's profile isn't on the hub yet, so it cannot start a chat on another PC.")
     })?;
-    // This PC's boards are not there: the project must be one that PC knows, named outright.
     let project = str_arg(a, "projectId").ok_or_else(|| {
         refuse(format!(
-            "A chat started on {name} needs projectId: a board of that PC. Its ids are its own, not this PC's — list its boards with the new-chat page for {name}, or pass the id of a board the two PCs share."
+            "A chat started on {name} needs projectId: a board that {name} has too, by its id here (app_project lists them)."
         ))
     })?;
     limits.admit(&ctx.caller_chat_id, None, Instant::now())?;
@@ -1932,6 +1949,27 @@ async fn create_chat_on_device(
             ))
         })?
         .to_owned();
+    // Nested like a chat made here: under the chat named, else under the caller. The other PC says
+    // whether they are in the same project; one that is not stays at top level, which is only worth
+    // a word when a parent was asked for.
+    let asked = matches!(parent, Some(Some(_)));
+    let mut not_nested = None;
+    let parent = match parent {
+        Some(p) => p,
+        None => Some(
+            db(&ctx)?
+                .snapshot(|tx| acting_chat(tx, &ctx.caller_chat_id))
+                .map_err(|e| ToolError::maybe(e.to_string()))?,
+        ),
+    };
+    if let Some(p) = parent {
+        if let Err(e) = remote
+            .chat_op("chat_organize", json!({ "chatId": id, "parentChatId": p }))
+            .await
+        {
+            not_nested = asked.then_some(e.message);
+        }
+    }
     // The first message crosses as a send to the mirrored chat; the link is already holding its
     // copy, so nothing waits for the other PC's list news. Its kind is the task itself.
     let mut out = send_to_mirror_chat(
@@ -1954,6 +1992,9 @@ async fn create_chat_on_device(
         o.remove("mode");
         o.insert("deviceId".into(), json!(uid));
         o.insert("deviceName".into(), json!(name.clone()));
+        if let Some(why) = not_nested {
+            o.insert("notNested".into(), json!(why));
+        }
     }
     if watch {
         // A wait follows chats on this PC; this one runs over the link, where waits do not reach.
@@ -1984,12 +2025,10 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
                 .to_owned(),
         ),
     };
-    // A chat that will run on another PC cannot hang under a chat or run in a folder of this one.
-    if device.is_some()
-        && (a.get("folder").is_some_and(|f| !f.is_null()) || a.get("parentChatId").is_some())
-    {
+    // A chat that will run on another PC cannot run in a folder of this one.
+    if device.is_some() && a.get("folder").is_some_and(|f| !f.is_null()) {
         return Err(refuse(
-            "folder and parentChatId name things on this PC, and this chat would run on another one. Pass projectId for a board or project of that PC instead.",
+            "folder names a place on this PC, and this chat would run on another one. Pass projectId alone: it runs in that board's folder there.",
         ));
     }
     let folder = match a.get("folder") {
@@ -2049,6 +2088,7 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
                     title,
                     muted,
                     watch,
+                    parent,
                 };
                 return create_chat_on_device(ctx, &a, chat, uid, name, &limits).await;
             }
@@ -2135,10 +2175,8 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
             params![ctx.caller_chat_id, id],
         )?;
         if let Some(p) = &placed.parent {
-            tx.execute(
-                "UPDATE chats SET parent_chat_id = ?1 WHERE id = ?2",
-                params![p, id],
-            )?;
+            let here = chat_row(tx, p)?.is_some();
+            crate::store::set_parent(tx, &id, Some(p), here)?;
         }
         Ok::<_, rusqlite::Error>(())
     })
@@ -2652,7 +2690,7 @@ By default the list covers your own profile's chats, including chats shared with
             ),
         )
         .guidelines(
-            "At most one of query, aroundMessageId, afterMessageId and beforeMessageId. query answers hits with snippets; a chat another PC runs is searched in this PC's copy only. A chat on another PC is read from this PC's copy of it, and from the PC that runs it for pages the copy lacks.
+            "At most one of query, aroundMessageId, afterMessageId and beforeMessageId. A link helm://chats/<id>/messages/<n> names a chat and one of its messages: pass them as chatId and aroundMessageId. query answers hits with snippets; a chat another PC runs is searched in this PC's copy only. A chat on another PC is read from this PC's copy of it, and from the PC that runs it for pages the copy lacks.
 A rolled-over chat is a stack of sessions: its chat fields name the stack (stackId, latestSessionId, previousSessionId, nextSessionId); an archived session also answers followTo — the session the chat continues in, whose messages you should read there.",
         ),
         read_chat,
@@ -2698,7 +2736,7 @@ kind is required and says what the message is: steer (an instruction or correcti
     r.async_tool(
         ToolSpec::write(
             "app_create_chat",
-            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder and parentChatId are refused) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
+            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
             obj(
                 json!({
                     "projectId": {"type": "string", "description": "The board to show the chat on; defaults to this chat's board."},
@@ -2710,7 +2748,7 @@ kind is required and says what the message is: steer (an instruction or correcti
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "muted": {"type": "boolean", "description": MUTED_ARG},
                     "watch": {"type": "boolean", "description": "Default true: you are woken when its turn ends, even if it never reports (a wait of up to a day). false if you wait on it yourself."},
-                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId must be its own board; folder and parentChatId are refused, watch never declares."}
+                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId is required; folder is refused, watch never declares."}
                 }),
                 &["message"],
             ),
@@ -2722,7 +2760,7 @@ The chat runs in the board's folder, or in folder when you name another. It nest
 watch defaults to true: Helm declares an app_wait_for chat_idle on the new chat for you (up to a day), so you are woken when its turn ends even if it never reports, and the answer's watch field says whether that wait was declared. Pass watch false when you declare your own wait or do not need one.
 
 ## on-another-pc
-Pass device (a paired PC's name or id, as app_list_chats names them) to run the chat on that PC: it belongs to you there, is started muted as here, and your first message crosses the link to it. projectId is then required and must name a board that exists on that PC — a board the two PCs share carries the same id; a folder-only project of this PC does not exist there. folder and parentChatId are refused: they name things on this PC. Waits do not reach across the link, so watch never declares: make the chat report back with app_send_message, and read it with app_read_chat. The other PC must have “Let other devices use chats on this PC” turned on; the refusal says so when it is off.
+Pass device (a paired PC's name or id, as app_list_chats names them) to run the chat on that PC: it belongs to you there, is started muted as here, and your first message crosses the link to it. projectId is then required: a board both PCs have, by its id here. The chat nests as it does here, under this chat or under parentChatId, wherever that one runs. folder is refused: it names a place on this PC. Waits do not reach across the link, so watch never declares: make the chat report back with app_send_message, and read it with app_read_chat. The other PC must have “Let other devices use chats on this PC” turned on; the refusal says so when it is off.
 Omitted model and effort use the new-chat defaults. model can name a Claude model (sonnet, opus...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture), whichever provider this chat itself runs on.
 
 ## report-back
@@ -4004,6 +4042,7 @@ mod tests {
     struct RemoteMaker {
         asks: Mutex<Vec<crate::remote::RemoteCreateChat>>,
         sends: Mutex<Vec<crate::types::ChatSendArgs>>,
+        organized: Mutex<Vec<Value>>,
     }
 
     const MADE_CHAT: &str = "0f0f0f0f-1111-2222-3333-888888888888";
@@ -4045,10 +4084,12 @@ mod tests {
         }
         fn chat_op(
             &self,
-            _op: &str,
-            _args: serde_json::Value,
+            op: &str,
+            args: serde_json::Value,
         ) -> crate::remote::Fut<crate::remote::Res> {
-            Box::pin(async { panic!("not used") })
+            assert_eq!(op, "chat_organize");
+            self.organized.lock().unwrap().push(args);
+            Box::pin(async { Ok(json!([])) })
         }
         fn stop(&self, _chat_id: String) -> crate::remote::Fut<crate::remote::Res> {
             Box::pin(async { panic!("not used") })
@@ -4185,7 +4226,30 @@ mod tests {
             assert!(text.starts_with("[Message from another chat:"), "{text}");
             assert!(text.contains(&a) && text.ends_with("\n\nGo on there."));
         }
-        // Things that name this PC are refused before anything moves.
+        // It is nested under the chat that made it, on the PC that runs it.
+        assert_eq!(
+            far.organized.lock().unwrap().as_slice(),
+            [json!({"chatId": MADE_CHAT, "parentChatId": a})]
+        );
+        // A side chat is not in the sidebar: what it starts goes under the chat it came from.
+        let side = h.create().await;
+        h.db.write(|tx| {
+            tx.execute(
+                "UPDATE chats SET side_source_id = ?1 WHERE id = ?2",
+                [&a, &side],
+            )
+        })
+        .unwrap();
+        let there = json!({"message": "Go.", "device": "laptop", "projectId": "brd-far"});
+        let r = call(&h, &t, &side, "app_create_chat", there).await;
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            far.organized.lock().unwrap().pop().unwrap()["parentChatId"],
+            json!(a)
+        );
+        far.sends.lock().unwrap().clear();
+        // A folder of this PC is refused before anything moves; without a projectId there is
+        // nothing to start it on; an unknown name refuses with the names that do exist.
         let r = call(
             &h,
             &t,
@@ -4198,26 +4262,9 @@ mod tests {
             r["error"]
                 .as_str()
                 .unwrap()
-                .contains("name things on this PC"),
+                .contains("names a place on this PC"),
             "{r}"
         );
-        let r = call(
-            &h,
-            &t,
-            &a,
-            "app_create_chat",
-            json!({"message": "x", "device": "Laptop", "parentChatId": a}),
-        )
-        .await;
-        assert!(
-            r["error"]
-                .as_str()
-                .unwrap()
-                .contains("name things on this PC"),
-            "{r}"
-        );
-        // Without a projectId of that PC there is nothing to start it on; an unknown name
-        // refuses with the names that do exist.
         let r = call(
             &h,
             &t,
@@ -4258,6 +4305,8 @@ mod tests {
     struct FakeBoards {
         boards: Mutex<Vec<BoardSummary>>,
         groups: Mutex<std::collections::HashMap<String, String>>,
+        /// The chats another PC runs.
+        far: Mutex<std::collections::HashMap<String, crate::seams::ChatElsewhere>>,
         /// The default board's id, while the test names one.
         default: Mutex<Option<String>>,
         /// The waits `app_create_chat` asked for: the creating chat and the new one.
@@ -4303,6 +4352,14 @@ mod tests {
     }
 
     impl crate::seams::ProjectGate for FakeBoards {
+        fn chat_elsewhere(
+            &self,
+            _tx: &Transaction<'_>,
+            chat: &str,
+        ) -> rusqlite::Result<Option<crate::seams::ChatElsewhere>> {
+            Ok(self.far.lock().unwrap().get(chat).cloned())
+        }
+
         fn default_board(&self, _tx: &Transaction<'_>) -> rusqlite::Result<Option<String>> {
             Ok(self.default.lock().unwrap().clone())
         }
@@ -4705,6 +4762,47 @@ mod tests {
             (&named, &c3),
         ] {
             assert_eq!(&made(chat, "c.parent_chat_id"), parent);
+        }
+        // The parent may run on another PC. The levels above it there count, and so do those of a
+        // chat here that is nested under one there.
+        const FAR: [&str; 4] = [
+            "0f0f0f0f-0000-0000-0000-000000000001",
+            "0f0f0f0f-0000-0000-0000-000000000002",
+            "0f0f0f0f-0000-0000-0000-000000000003",
+            "0f0f0f0f-0000-0000-0000-000000000004",
+        ];
+        for (i, (project, archived)) in [
+            ("b-home", false),
+            ("b-home", false),
+            ("b-other", false),
+            ("b-home", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            fake.far.lock().unwrap().insert(
+                FAR[i].into(),
+                crate::seams::ChatElsewhere {
+                    parent: (i == 1).then(|| FAR[0].to_owned()),
+                    project: project.into(),
+                    archived,
+                },
+            );
+        }
+        let under = |id: &str| made(id, crate::parent_id_sql!());
+        let f1 = id(create(&h, &t, &a, json!({"parentChatId": FAR[1]})).await);
+        assert_eq!(under(&f1), FAR[1]);
+        assert_eq!(made(&f1, "c.parent_chat_id"), "NULL", "not a chat here");
+        let f2 = id(create(&h, &t, &f1, json!({})).await);
+        let f3 = id(create(&h, &t, &f2, json!({})).await);
+        let f4 = id(create(&h, &t, &f3, json!({})).await);
+        assert_eq!((under(&f3), under(&f4)), (f2.clone(), f2));
+        for far in &FAR[2..] {
+            let r = create(&h, &t, &a, json!({"parentChatId": far})).await;
+            assert!(
+                r["error"].as_str().unwrap().contains("on the same board"),
+                "{r}"
+            );
         }
         // A chat belongs to its maker's profile, whichever the sidebar shows.
         h.db.write(|tx| tx.execute("UPDATE chats SET profile_id = 'p-sam' WHERE id = ?1", [&c1]))

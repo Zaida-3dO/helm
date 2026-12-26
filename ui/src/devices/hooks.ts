@@ -5,7 +5,7 @@ import type { Api } from '../api/client.ts';
 import { DEVICE_EVENTS } from '../api/devices.ts';
 import type { EventBus } from '../api/events.ts';
 import type { ChatRecord } from '../api/types.ts';
-import { ALL_DEVICES, deviceOps, type DeviceInfo } from './api.ts';
+import { deviceOps, type DeviceInfo } from './api.ts';
 import { composerFor, remoteChatState, remoteHostOf, type RemoteChatState, type RemoteComposer } from './state.ts';
 import { devicesStoreFor, RemoteList, type DevicesSnapshot, type DevicesStore, type RemoteListSnapshot } from './store.ts';
 
@@ -42,44 +42,32 @@ export function useRemoteChat(api: Api, bus: EventBus, chat: Pick<ChatRecord, 'h
 /** How long a burst of events waits before the other computer's list is read again. */
 export const REMOTE_REFRESH_MS = 400;
 
-/**
- * The chats of another computer for a profile, kept fresh while `deviceUid` is set. With no
- * computer nothing is read and the list is empty. `deviceUid: "all"` reads every computer's copy
- * at once; with no profile the view widens to every person (the host's default for no profile).
- */
-export function useRemoteList(
-  api: Api,
-  bus: EventBus,
-  deviceUid: string | null,
-  profileId: string | null,
-  archived: boolean,
-): { snap: RemoteListSnapshot; loadMore: () => void } {
+/** The chats every other computer runs for a profile (all people's with no profile), kept fresh
+ *  while there is another computer: `self` is this one's uid, null when it is alone. */
+export function useRemoteList(api: Api, bus: EventBus, self: string | null, profileId: string | null, archived: boolean): { snap: RemoteListSnapshot; loadMore: () => void } {
   const list = useMemo(() => new RemoteList(deviceOps(api)), [api]);
   const snap = useSyncExternalStore(list.subscribe, () => list.snapshot);
   useEffect(() => {
-    if (!deviceUid) {
+    if (self === null) {
       list.clear();
       return;
     }
-    const q = { deviceUid, profileId, archived };
+    const q = { profileId, archived };
     void list.load(q);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const later = () => {
       clearTimeout(timer);
       timer = setTimeout(() => void list.load(q), REMOTE_REFRESH_MS);
     };
-    const fromDevice = (uid: string | undefined) => uid === undefined || uid === deviceUid || deviceUid === ALL_DEVICES;
     const offs = [
+      // A chat of this PC changes nothing here; a record that does not say where it runs may.
       bus.on('chat', (e) => {
-        // Only that computer's chats matter here; a record that does not say where it runs is read anyway.
         const host = (e.chat as { hostDeviceId?: string } | undefined)?.hostDeviceId;
-        if (fromDevice(host)) later();
+        if (host !== '' && host !== self) later();
       }),
       bus.on('chat_removed', later),
-      // Chats of that computer nobody has open here change without a `chat` event.
-      bus.on(DEVICE_EVENTS.chats, (e) => {
-        if (fromDevice((e as { deviceUid?: string }).deviceUid)) later();
-      }),
+      // Chats nobody has open here change without a `chat` event.
+      bus.on(DEVICE_EVENTS.chats, later),
       bus.on(DEVICE_EVENTS.devices, later),
       bus.on(DEVICE_EVENTS.profiles, later),
     ];
@@ -87,6 +75,6 @@ export function useRemoteList(
       clearTimeout(timer);
       offs.forEach((o) => o());
     };
-  }, [list, bus, deviceUid, profileId, archived]);
+  }, [list, bus, self, profileId, archived]);
   return { snap, loadMore: () => void list.loadMore() };
 }
