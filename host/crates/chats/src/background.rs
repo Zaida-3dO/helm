@@ -57,7 +57,7 @@ fn first_message_only(job: &mut Value) {
 
 /// Put a local model on the job: its server's address, its key (which the spawner moves into the
 /// helper's environment) and its limits.
-fn on_local(sh: &Shared, kind: Small, job: &mut Value) -> Result<(), String> {
+pub(crate) fn on_local(sh: &Shared, kind: Small, job: &mut Value) -> Result<(), String> {
     let local = sh.local.get().cloned().ok_or("no local model is set up")?;
     let (server, model) = local
         .small_job_model(kind == Small::Title)

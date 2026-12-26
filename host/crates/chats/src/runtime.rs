@@ -343,6 +343,22 @@ impl RestrictedChats {
 /// ([`Limits::gate_deadline`], 75 s), so a helper that hangs fails the hold quietly.
 pub const GATEKEEPER_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Which kind of model gave a judgement ([`ChatRuntime::judge`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judge {
+    Claude,
+    Local,
+}
+
+impl Judge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Local => "local",
+        }
+    }
+}
+
 /// How long the translate helper gets for one job: a render makes at most two attempts of 35 s.
 pub const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(80);
 
@@ -1372,6 +1388,21 @@ impl ChatRuntime {
         let h = actor::start(self.sh.clone(), chat_id.to_owned());
         map.insert(chat_id.to_owned(), h.clone());
         h
+    }
+
+    /// Blocking. Put one judgement to the gatekeeper's helper: on Claude, and while Claude's limit
+    /// is reached on the local model that is loaded and idle, so a chat that may go on is not
+    /// kept waiting for the limit.
+    pub fn judge(&self, job: &Value) -> Result<(Value, Judge), String> {
+        let shut = helm_core::plan_limits::claude_shut(&self.sh.db, helm_core::now_ms());
+        if shut.is_none() {
+            let v = self.sh.spawner.run_gatekeeper(job)?;
+            return Ok((v, Judge::Claude));
+        }
+        let mut job = job.clone();
+        crate::background::on_local(&self.sh, crate::background::Small::Draft, &mut job)?;
+        let v = self.sh.spawner.run_gatekeeper(&job)?;
+        Ok((v, Judge::Local))
     }
 
     /// What a local chat's turn waits for on the graphics card, or `None` once it waits no more.

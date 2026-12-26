@@ -261,6 +261,11 @@ impl Spawner for FakeSpawner {
         Ok(" login".into())
     }
 
+    /// Answers with the job it was given.
+    fn run_gatekeeper(&self, job: &Value) -> Result<Value, String> {
+        Ok(job.clone())
+    }
+
     fn run_triage(&self, job: &Value) -> Result<(bool, String), String> {
         self.triage_jobs.lock().unwrap().push(job.clone());
         self.triage.lock().unwrap().clone()

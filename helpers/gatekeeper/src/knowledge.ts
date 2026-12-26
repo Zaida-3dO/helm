@@ -8,19 +8,14 @@
 //   on anything but "save"; with no answer its own checks decide.
 // - The time is short, because a call is waiting: one attempt, no retry.
 
-import { askClaude } from "../../titles/src/title.ts";
-import { MODEL, middleCut, text } from "./gatekeeper.ts";
+import { ask, middleCut, text, type Route } from "./gatekeeper.ts";
 
-export interface EntryJob {
+export interface EntryJob extends Route {
   kind: "knowledge";
   entry?: { kind?: string; for?: string; when?: string; title?: string; text?: string };
   said?: string[] | null;
   saved?: string;
   findings?: string[] | null;
-  model?: string;
-  /** Filled in by the host: the claude binary (or the fake one in tests). */
-  command?: string;
-  commandArgs?: string[];
   timeoutMs?: number;
 }
 
@@ -100,11 +95,7 @@ export function parseEntryAnswer(raw: string): EntryAnswer | null {
 
 export async function judgeEntry(job: EntryJob): Promise<EntryAnswer | { error: string }> {
   try {
-    const raw = await askClaude(
-      { firstRequest: "", command: job.command, commandArgs: job.commandArgs, timeoutMs: job.timeoutMs ?? BUDGET_MS, model: text(job.model).trim() || MODEL },
-      buildEntryPrompt(job),
-      { think: true },
-    );
+    const raw = await ask(job, buildEntryPrompt(job), job.timeoutMs ?? BUDGET_MS);
     const answer = parseEntryAnswer(raw);
     if (!answer) return { error: "the answer was not a verdict" };
     // A new text for an entry that was cut to be read would leave the cut part out.

@@ -35,7 +35,7 @@ use crate::settings::GateSettings;
 use crate::stoproute::{self, Answer, Facts, Nudge, Pre, Route, Skip, Usage};
 use crate::store::{self, StopRecord};
 use crate::workmode::{self, Mode};
-use helm_chats::runtime::{ChatRuntime, GATEKEEPER_TIMEOUT};
+use helm_chats::runtime::{ChatRuntime, Judge, GATEKEEPER_TIMEOUT};
 use helm_chats::seams::{StopJudge, StopKind, StopOffer, StopOutcome, TurnEnd};
 use helm_chats::triage::recent_turns;
 use helm_chats::types::SubmissionOrigin;
@@ -56,8 +56,8 @@ const OWN_JOB_MS: i64 = 30 * 60_000;
 /// What the judge needs from the chat runtime. The app's version goes through [`ChatRuntime`];
 /// tests stand in for it.
 pub trait Host: Send + Sync {
-    /// Ask the short-lived helper.
-    fn run_helper(&self, job: &Value) -> Result<Value, String>;
+    /// Ask the short-lived helper, and say which kind of model answered.
+    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String>;
     /// Answer for a held turn end; false when the hold was no longer there.
     fn verdict(&self, chat_id: &str, run_id: &str, outcome: StopOutcome) -> bool;
     /// Send the chat a message from Helm.
@@ -77,8 +77,8 @@ pub trait Host: Send + Sync {
 }
 
 impl Host for ChatRuntime {
-    fn run_helper(&self, job: &Value) -> Result<Value, String> {
-        self.spawner().run_gatekeeper(job)
+    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String> {
+        self.judge(job)
     }
 
     fn verdict(&self, chat_id: &str, run_id: &str, outcome: StopOutcome) -> bool {
@@ -395,8 +395,10 @@ impl StopGate {
         if let Some(ms) = self.host.helper_ms() {
             job["timeoutMs"] = json!(ms);
         }
+        let mut by = Judge::Claude;
         let answer = match self.host.run_helper(&job) {
-            Ok(v) => {
+            Ok((v, judge)) => {
+                by = judge;
                 let a = stoproute::parse_answer(&v);
                 if a.is_none() {
                     let said = v
@@ -434,7 +436,7 @@ impl StopGate {
             call,
             answer: Some(answer),
             nudges: read.untold(),
-            by: "claude",
+            by: by.as_str(),
             ..failed()
         }
         .unless_repeated(&read.chain)

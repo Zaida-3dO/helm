@@ -66,8 +66,8 @@ pub struct GateSettings {
     pub ask: AskFrequency,
     /// The person's own policy words; the built-in [`DEFAULT_POLICY`] when none.
     pub policy: Option<String>,
-    /// The model the gate judges with. This build only ever asks Claude through the ordinary
-    /// helper path, so this is a Claude model name.
+    /// The Claude model the gate judges with. While Claude's limit is reached a loaded local model
+    /// judges instead.
     pub model: String,
 }
 

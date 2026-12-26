@@ -47,7 +47,7 @@ export interface GateExample {
   note?: string;
 }
 
-export interface GateJob {
+export interface GateJob extends Route {
   /** The chat's title. */
   title?: string;
   turns?: Turn[] | null;
@@ -56,12 +56,8 @@ export interface GateJob {
   policy?: string;
   /** The confidence the gate needs before it decides. */
   bar?: number;
-  model?: string;
   /** The newest marked examples, a few of each kind. */
   examples?: GateExample[] | null;
-  /** Filled in by the host: the claude binary (or the fake one in tests). */
-  command?: string;
-  commandArgs?: string[];
   /** Milliseconds for the whole job, both attempts; default 55 s, inside the host's 60 s. */
   timeoutMs?: number;
 }
@@ -94,6 +90,28 @@ export interface GateVerdict {
 }
 
 export const MODEL = "sonnet";
+
+/** What each kind of job says about where it runs, filled in by the host: the claude binary (or
+ * the fake one in tests), and the local model server to ask instead of the sign-in. */
+export interface Route {
+  command?: string;
+  commandArgs?: string[];
+  model?: string;
+  localBaseUrl?: string;
+  localContextTokens?: number;
+  localMaxOutputTokens?: number;
+}
+
+/** Ask the job's model for one judgement. */
+export function ask(job: Route, prompt: string, timeoutMs: number): Promise<string> {
+  const { command, commandArgs, localBaseUrl, localContextTokens, localMaxOutputTokens } = job;
+  const model = text(job.model).trim() || MODEL;
+  return askClaude(
+    { firstRequest: "", command, commandArgs, timeoutMs, model, localBaseUrl, localContextTokens, localMaxOutputTokens },
+    prompt,
+    { think: true },
+  );
+}
 export const BUDGET_MS = 55_000;
 export const MAX_REASON_CHARS = 240;
 export const MAX_CHOICE_CHARS = 200;
@@ -260,18 +278,13 @@ export function parseVerdict(raw: string, card: GateCard): GateVerdict | null {
 /** The job: one attempt, then one stricter retry when the answer was not the strict shape. Both
  * share one time budget, so the helper always answers before the host stops waiting. */
 export async function gatekeeper(job: GateJob): Promise<GateVerdict | { error: string }> {
-  const model = text(job.model).trim() || MODEL;
   const end = Date.now() + (job.timeoutMs ?? BUDGET_MS);
   let last = "no verdict";
   for (const strict of [false, true]) {
     const left = end - Date.now();
     if (left <= 0) return { error: "timed out" };
     try {
-      const raw = await askClaude(
-        { firstRequest: "", command: job.command, commandArgs: job.commandArgs, timeoutMs: left, model },
-        buildPrompt(job, strict),
-        { think: true },
-      );
+      const raw = await ask(job, buildPrompt(job, strict), left);
       const v = parseVerdict(raw, job.card);
       if (v) return v;
       last = "the answer was not a verdict";
