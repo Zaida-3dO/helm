@@ -933,7 +933,7 @@ impl LocalService {
     fn answering(&self, s: &Server, conn: &Conn) -> Up {
         match s.kind {
             LocalServerKind::Llamacpp => match srv::llama_health(&self.http, conn) {
-                Ok(srv::Health::Ready) => Up::Yes,
+                Ok(srv::Health::Ready | srv::Health::Empty) => Up::Yes,
                 Ok(srv::Health::Loading) => Up::Loading,
                 Err(CallError::Unreachable(_)) => Up::No,
                 Err(_) => Up::Yes,
@@ -1635,6 +1635,10 @@ impl LocalService {
                 format!("{} answered: it is still loading its model.", s.name),
                 Some(0),
             )),
+            Ok(srv::Health::Empty) => Ok((
+                format!("{} answered: its model loads when a chat needs it.", s.name),
+                srv::llama_models(&self.http, conn).map(|l| l.len() as u32),
+            )),
             Ok(srv::Health::Ready) => {
                 let listed = srv::llama_models(&self.http, conn).unwrap_or_default();
                 let names: Vec<&str> = listed.iter().map(|m| m.id.as_str()).collect();
@@ -1776,7 +1780,7 @@ impl LocalService {
                 // Its process holds its model: only one Helm started can be stopped to free it.
                 if matches!(
                     srv::llama_health(&self.http, &conn),
-                    Err(CallError::Unreachable(_))
+                    Err(CallError::Unreachable(_)) | Ok(srv::Health::Empty)
                 ) {
                     continue;
                 }
@@ -2127,6 +2131,15 @@ impl LocalService {
         let expected = llama::expected_model(server);
         match srv::llama_health(&self.http, conn) {
             Ok(srv::Health::Ready) => {}
+            // The first request loads the model, as on a Strata.
+            Ok(srv::Health::Empty) => {
+                let script_failed =
+                    self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
+                let _one_at_a_time = lock(&self.loading);
+                progress(&loading_text(&turn.model, script_failed));
+                let need = llama::need_bytes(server, st.strata_need_gb);
+                self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            }
             Ok(srv::Health::Loading) => self.start_up(server, progress)?,
             Err(CallError::Unreachable(_)) if self.can_start(server) => {
                 // A model it would not serve is refused before minutes of loading start.
@@ -2632,6 +2645,9 @@ impl LocalService {
                         match srv::llama_health(&self.http, &conn) {
                             Err(CallError::Unreachable(_)) => {
                                 format!("{} was not running.", s.name)
+                            }
+                            Ok(srv::Health::Empty) => {
+                                format!("{} had nothing loaded.", s.name)
                             }
                             _ => format!("{} was left running: Helm did not start it.", s.name),
                         }

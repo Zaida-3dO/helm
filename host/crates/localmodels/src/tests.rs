@@ -2605,6 +2605,57 @@ fn a_small_job_takes_the_loaded_model_or_one_that_fits() {
     );
 }
 
+/// A llama.cpp server that answers `"loaded": false` holds nothing yet: a chat opens on the model
+/// that is loaded, the picker shows this one as not loaded, and a turn loads it with its first
+/// request.
+#[test]
+fn a_llamacpp_server_that_answers_with_nothing_loaded_is_not_a_loaded_model() {
+    let r = rig();
+    let strata = fake_strata(
+        Arc::new(Mutex::new(StrataState {
+            loaded: Some("qwen-flash".into()),
+        })),
+        r.free.clone(),
+    );
+    let loaded = Arc::new(Mutex::new(false));
+    let (said, serving) = (loaded.clone(), llama_route(0));
+    let llama = Fake::start(move |q| match q.path.as_str() {
+        "/health" => (
+            200,
+            json!({"status": "ok", "loaded": *said.lock().unwrap()}),
+        ),
+        _ => serving(q),
+    });
+    let mut setup = servers(&strata.base, &dead_url());
+    let list = setup.servers.as_mut().unwrap();
+    list.retain(|s| s.id.as_deref() == Some("strata"));
+    list.push(llama_input(&llama.base, None));
+    r.svc().save(&setup).unwrap();
+    r.svc().set_key("strata", KEY).unwrap();
+    let row = || {
+        r.svc()
+            .catalogue(true)
+            .into_iter()
+            .find(|m| m.model == LLAMA_MODEL)
+            .and_then(|m| m.loaded)
+    };
+    assert_eq!(row(), Some(false));
+    let small = |may_load| r.svc().small_job_model(may_load).map(|(s, _)| s);
+    assert_eq!(small(false).as_deref(), Some("strata"));
+    assert!(r.svc().test("llama").unwrap().ok);
+
+    let lines = Mutex::new(Vec::<String>::new());
+    let progress = |l: &str| lines.lock().unwrap().push(l.to_owned());
+    r.svc()
+        .prepare(&turn("llama", LLAMA_MODEL), &progress)
+        .unwrap();
+    assert_eq!(lines.lock().unwrap().len(), 1, "one loading line");
+    assert_eq!(strata.calls("POST", "/unload").len(), 1);
+
+    *loaded.lock().unwrap() = true;
+    assert_eq!(row(), Some(true));
+}
+
 /// A llama.cpp server Helm manages: a refresh and a Test never start it; a turn frees memory,
 /// starts it with its key, waits through its loading, records the process and refuses a model it
 /// does not serve; the memory check and an unload stop it only through that record; and one Helm

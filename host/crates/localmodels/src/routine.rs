@@ -28,7 +28,7 @@ pub(crate) enum Holds {
     Down,
     /// It answered, holding these models (`*`: something, without saying what).
     Models(Vec<String>),
-    /// A llama.cpp server that answers, ready or still loading: it holds the one model it serves.
+    /// A llama.cpp server with its one model loaded, or loading.
     Serving,
     /// Not asked: local servers are switched off for this run.
     Unknown,
@@ -213,7 +213,10 @@ fn holds_of(http: &Http, kind: LocalServerKind, conn: &Option<Conn>) -> Holds {
         ),
         LocalServerKind::Strata => answered(srv::strata_loaded(http, conn).map(Holds::Models)),
         LocalServerKind::Llamacpp => {
-            answered(srv::llama_health(http, conn).map(|_| Holds::Serving))
+            answered(srv::llama_health(http, conn).map(|health| match health {
+                srv::Health::Ready | srv::Health::Loading => Holds::Serving,
+                srv::Health::Empty => Holds::Models(Vec::new()),
+            }))
         }
     }
 }
@@ -359,7 +362,21 @@ mod tests {
                 Some(("local/ollama/big", None)),
             ),
             (
-                "a llama.cpp server that answers holds the model it serves",
+                "a llama.cpp server that answers with nothing loaded: the loaded one after it",
+                false,
+                vec![
+                    ("local/llama/example-30b", None),
+                    ("local/strata/flash", None),
+                ],
+                BTreeMap::from([
+                    ("llama".to_owned(), m(&[])),
+                    ("strata".to_owned(), m(&["flash"])),
+                ]),
+                vec![],
+                Some(("local/strata/flash", None)),
+            ),
+            (
+                "a llama.cpp server with its model loaded",
                 false,
                 vec![
                     ("local/ollama/big", None),
