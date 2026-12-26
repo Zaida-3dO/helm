@@ -860,18 +860,23 @@ impl Lines {
             .collect()
     }
 
-    /// Whether another PC should take the person's Telegram now: theirs have been away for a
-    /// while, and none of them is on and only needs Helm started (the hub asks for that first; a
+    /// Whether another PC should take the person's Telegram now: none of theirs is connected (one
+    /// that is, with Telegram switched off there, is still on), they have been away for a while,
+    /// and none of them is on and only needs Helm started (the hub asks for that first; a
     /// start that did not bring Helm up counts as away).
     fn stand_in_due(&self, person_id: i64, now: i64) -> bool {
-        let away = self
-            .lock()
-            .values()
-            .filter(|s| s.person_id == person_id)
-            .map(|s| s.line.down_since())
-            .max()
-            .unwrap_or(0)
-            .max(self.started_at);
+        let away = {
+            let slots = self.lock();
+            let mut own = slots.values().filter(|s| s.person_id == person_id);
+            if own.clone().any(|s| s.line.is_up()) {
+                return false;
+            }
+            own.by_ref()
+                .map(|s| s.line.down_since())
+                .max()
+                .unwrap_or(0)
+                .max(self.started_at)
+        };
         if now - away < self.stand_in_after.load(Ordering::SeqCst) {
             return false;
         }
@@ -1718,6 +1723,20 @@ mod tests {
         dline.attach(tx_d3);
         pick(bea, Channel::Telegram, "desk");
         assert!(route.holds(gl), "the laptop still finishes its answer");
+        // Hers is on but takes no Telegram: she switched it off there, so nobody steps in.
+        assert!(dline.receive(
+            dline.generation().unwrap(),
+            &json!({"type": "device", "uid": "uid-desk", "name": "Desk", "run": true,
+                    "people": [{"personId": bea.to_string(), "telegram": false}]})
+            .to_string()
+        ));
+        wait_until(|| {
+            dline
+                .claim_for(bea)
+                .is_some_and(|(telegram, _, _)| !telegram)
+        })
+        .await;
+        pick(bea, Channel::Telegram, "none");
         // No PC acts for a stranger, however it is named.
         assert!(lines.route_for(404, Channel::Telegram).is_none());
     }
