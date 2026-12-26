@@ -366,6 +366,16 @@ mod tests {
         assert_eq!(Scope::parse(Scope::Voice.label()), Some(Scope::Voice));
         let v = Scopes::parse_list("voice").unwrap();
         assert!(v.has(Scope::Voice) && !v.can_read_memory() && !v.has(Scope::Relay));
+        // The phone app's token stands alone, and reaches the voice line and the Remote page's
+        // call through the phone scope alone.
+        assert_eq!(Scope::parse(Scope::Phone.label()), Some(Scope::Phone));
+        let p = Scopes::parse_list("phone").unwrap();
+        assert!(p.has(Scope::Phone) && p.has(Scope::Voice) && p.has(Scope::Remote));
+        assert!(!p.can_read_memory() && !p.has(Scope::Relay) && !p.has(Scope::App));
+        assert!(
+            Scopes::parse_list("phone+voice").is_err(),
+            "a phone token stands alone"
+        );
     }
 
     #[test]
