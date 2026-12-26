@@ -503,6 +503,9 @@ pub fn delivered_text(text: &str, age_minutes: Option<i64>, sent: &[SentNote]) -
     }
 }
 
+/// The last word for a message nothing has started on after two minutes.
+pub const NOT_STARTED: &str = "I've not started on that yet. It's saved, so don't send it \
+                               again; Helm on the PC shows what's in the way.";
 /// The working line while Helm tries again a turn that failed.
 pub const RETRYING: &str = "That stopped before it was finished. Helm is trying again by itself.";
 /// How long a mirror keeps an exchange open while Helm retries its stopped turn by itself,

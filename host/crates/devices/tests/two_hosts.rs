@@ -72,6 +72,7 @@ impl Watcher {
             uid: uid.to_owned(),
             name: self.name.clone(),
             run: true,
+            alerts: false,
             people: Vec::new(),
         }));
     }
@@ -1215,6 +1216,7 @@ fn side(
         uid: uid.to_owned(),
         name: name.to_owned(),
         run: true,
+        alerts: false,
         people: act_for
             .iter()
             .map(|(p, telegram, voice, speaker)| DevicePerson {
@@ -2748,6 +2750,7 @@ async fn a_watcher_keeps_a_copy_of_the_chats_of_another_device() {
         uid: "dev-b".into(),
         name: "Laptop".into(),
         run: true,
+        alerts: false,
         people: Vec::new(),
     }));
 
@@ -4253,6 +4256,7 @@ async fn the_copy_holds_every_chat_of_the_pc_whoever_the_laptop_acts_for() {
         uid: "dev-l".to_owned(),
         name: "Laptop".to_owned(),
         run: true,
+        alerts: false,
         people: ["person-s", "person-t"]
             .iter()
             .map(|p| DevicePerson {

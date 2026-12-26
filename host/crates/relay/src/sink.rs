@@ -42,8 +42,8 @@
 //! continued turn's answer is the one that goes up.
 
 use crate::client::{
-    BoxFut, GroupMessage, LineHandle, ServiceOutage, ServiceRecovered, TelegramMessage,
-    TelegramSink,
+    BoxFut, GroupMessage, LineHandle, ServiceOutage, ServiceRecovered, TelegramAlert,
+    TelegramMessage, TelegramSink,
 };
 use crate::exec::AppExecutor;
 use crate::telegram::{self, ChatFacts, ChatPort, TagPolicy, TELEGRAM_ORIGIN};
@@ -120,6 +120,8 @@ pub struct Snap {
     pub max_id: i64,
     /// The chat stopped on an error: what the mirror says instead of an answer.
     pub stopped: Option<Stop>,
+    /// A message is saved and waiting to be handed to the chat (for the graphics card, say).
+    pub held: bool,
 }
 
 /// How a chat's turn stopped, when it stopped on an error.
@@ -275,6 +277,11 @@ impl Mirror {
             out.push(Up::Final(p.1));
             return out;
         }
+        // A message that waits on purpose has not failed to start: the wait is timed from when it
+        // is handed over, and the answer still comes to the phone.
+        if s.held {
+            self.began = now;
+        }
         // The exchange's message is in the transcript: a stop seen now is this exchange's.
         let begun = self.started || s.max_id > self.baseline;
         if s.busy {
@@ -359,10 +366,7 @@ impl Mirror {
         } else if now - self.began >= START_WAIT_MS {
             // A turn that never started: say so once and finish. The message itself is saved
             // in the chat, so this note is the extra word, not the only path to the answer.
-            out.push(Up::Final(
-                "Helm has not started a turn for that message yet; it is saved in the Telegram chat."
-                    .into(),
-            ));
+            out.push(Up::Final(telegram::NOT_STARTED.into()));
             self.done = true;
         }
         out
@@ -670,9 +674,9 @@ impl RealPort<'_> {
             .local_models()
             .is_some_and(|l| !l.source_list(self.source).is_empty())
         {
-            "the listed model or the app default"
+            "another from your list"
         } else {
-            "the app default"
+            "the usual model"
         }
     }
 
@@ -723,7 +727,7 @@ impl ChatPort for RealPort<'_> {
                     self.label
                 );
                 self.say_ignored(format!(
-                    "The model saved for new {} chats is not available on its local server, so this chat opened on {}.",
+                    "The model picked for new {} chats isn't available, so this one opened on {}. You can change it in Settings > Hub.",
                     self.label,
                     self.fallback_words()
                 ));
@@ -784,7 +788,7 @@ impl ChatPort for RealPort<'_> {
                     e.message
                 );
                 self.say_ignored(format!(
-                    "The model or effort saved for new {} chats was refused ({}), so this chat opened on {}.",
+                    "The model or effort picked for new {} chats was refused ({}), so this one opened on {}. You can change it in Settings > Hub.",
                     self.label,
                     crate::telegram::cut_chars(&e.message, 160).0,
                     self.fallback_words()
@@ -1745,7 +1749,8 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
             value,
         });
     }
-    let sent = telegram::load_sent(&c.sent_path);
+    let mut sent = telegram::load_sent(&c.sent_path);
+    sent.extend(crate::alerts::said_notes(&msg.alerts));
     let mut text = telegram::delivered_text(&msg.text, msg.age_minutes, &sent);
     // Whatever this person's Telegram chat has been holding for later is told to them with their
     // own message: one line each. The rows are closed only once the send below lands.
@@ -1853,7 +1858,7 @@ pub fn place(c: &Ctx, msg: &TelegramMessage, now: i64) -> Result<Placed, String>
                     chat,
                     baseline,
                     ignored,
-                    waiting: handed.held_reason,
+                    waiting: handed.held_words,
                 });
             }
             Err(e)
@@ -1962,10 +1967,15 @@ pub fn snapshot(
                 [chat],
                 |r| r.get(0),
             )?;
-            Ok::<_, rusqlite::Error>((status, recent, final_text, turn_done, max_id, stopped))
+            let held: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submissions WHERE chat_id = ?1 AND state = 'saved')",
+                [chat],
+                |r| r.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>((status, recent, final_text, turn_done, max_id, stopped, held))
         })
         .unwrap_or_default();
-    let (status, recent, final_text, turn_done, max_id, stopped) = row;
+    let (status, recent, final_text, turn_done, max_id, stopped, held) = row;
     let busy = status
         .map(|s| {
             matches!(
@@ -2017,6 +2027,7 @@ pub fn snapshot(
         turn_done,
         max_id,
         stopped,
+        held,
     }
 }
 
@@ -2565,6 +2576,24 @@ impl TelegramSink for ChatSink {
             };
             self.watch(&c, &chat, baseline);
             Ok(())
+        })
+    }
+
+    /// An alert from another program, under the same lock as messages: keeping one and placing
+    /// a message both write what goes with the person's next words.
+    fn alert<'a>(&'a self, alert: TelegramAlert) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(async move {
+            let _turn = self.serial.lock().await;
+            let c = self.ctx(alert.person.as_deref())?;
+            let line = self
+                .exec
+                .wiring()
+                .and_then(|w| w.services.get::<LineHandle>());
+            tokio::task::spawn_blocking(move || {
+                crate::alerts::take(&c, line.as_deref(), &alert, helm_core::now_ms())
+            })
+            .await
+            .map_err(|_| "it was not finished".to_owned())?
         })
     }
 

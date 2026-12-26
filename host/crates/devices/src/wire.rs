@@ -138,6 +138,9 @@ pub struct DeviceFrame {
     pub name: String,
     /// Whether other devices may run chats here.
     pub run: bool,
+    /// This Helm takes the alerts other programs post to the hub (`telegram_alert`).
+    #[serde(default)]
+    pub alerts: bool,
     /// Every hub person this PC acts for, the home profile's first. Absent (an older Helm)
     /// means "no claims; the paired person only".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

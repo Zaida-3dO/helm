@@ -217,7 +217,8 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // moved the draft on: that text is kept and saved as newer than the host's revision, and the
   // window carries it to the successor as it follows.
   useEffect(() => {
-    const shown = takeHostDraft(saver, { draft: chat.draft, draftRevision: chat.draftRevision, nextSessionId: chat.nextSessionId });
+    const composing = editor.current?.composing() ? editor.current.getText() : null;
+    const shown = takeHostDraft(saver, { draft: chat.draft, draftRevision: chat.draftRevision, nextSessionId: chat.nextSessionId }, composing);
     if (shown !== null) {
       editor.current?.setText(shown);
       setEmpty(!shown);
@@ -532,6 +533,9 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           editor.current?.setText('');
           setEmpty(true);
           prevText.current = '';
+        } else if (text) {
+          // More was typed or dictated before the answer: only that stays, or the sent words go twice.
+          editor.current?.dropSent(text);
         }
         // The send cue, for the button and Enter alike (off unless the interface sounds are on).
         // A sound that cannot play never undoes a send that went through.
