@@ -13,6 +13,10 @@
 //   renew verb, and a person away from the PC should not lose their tab to a lapse. The hold
 //   ends when that lease is marked done or released, when the cap passes, or when the worker
 //   exits; the cap sits above the broker's longest sign-in wait, so a real wait is always held.
+// - watches the tab during a sign-in, with no model: when its address leaves the sign-in pages
+//   and stays off them, the host tells the chat the person is through (see `SignInWatch`).
+// - gives back, when a turn ends, every tab nobody is waiting on, so a chat that forgot to
+//   release leaves nothing open in the person's browser.
 //
 // The rules engage only for Helm's own broker: a server created from the browser preset, or
 // one carrying the broker's own id (see `isBrokerServer`). A configured server whose tools
@@ -167,6 +171,78 @@ export function holdEvent(
     return { kind: "sign_in", serverId, leaseKey: lease, sentence: sentenceOf(text, SIGN_IN_LINE) };
   }
   return null;
+}
+
+/** A sign-in the broker cannot take part in because the tab is in the person's own browser, which
+ * it never hands over. It need not: the tab is already in front of them, so Helm asks and waits
+ * by itself. `own` lists the server's own-browser names. */
+export function ownBrowserSignIn(args: Record<string, unknown>, isError: boolean | undefined, browser: string | undefined, own: string | undefined): boolean {
+  if (!isError || args.action !== "request" || typeof args.lease_key !== "string" || !browser) return false;
+  return (own ?? "").split(",").some((n) => n.trim() === browser);
+}
+
+// "account" counts in a host name only: an accounts host signs people in, while a page called
+// /account is usually where they land afterwards.
+const SIGN_IN_WORDS = new Set(
+  "login logon signin signon auth authn authenticate authentication authorize authorise oauth oauth2 openid sso saml saml2 idp mfa 2fa otp totp challenge verify verification password passwd passcode passkey webauthn credential credentials".split(" "),
+);
+
+/** Whether an address looks like part of signing in: a word of its host or path says so. */
+export function looksLikeSignIn(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (/(^|\.)(accounts?|identity|id)\./.test(u.hostname)) return true;
+    const parts = `${u.hostname}/${u.pathname}`.toLowerCase().split(/[^a-z0-9]+/);
+    return parts.some((w, i) => SIGN_IN_WORDS.has(w) || ((w === "sign" || w === "log") && ["in", "on"].includes(parts[i + 1] ?? "")));
+  } catch {
+    return true;
+  }
+}
+
+/** How often the tab's address is read while a sign-in is waited for. */
+export const WATCH_EVERY_MS = 5_000;
+
+/**
+ * Notices, from the tab's address alone, that a person has finished signing in: the tab left the
+ * page the sign-in was asked on, the new address does not look like signing in, and it is the
+ * same on two readings, so a page passed through on the way does not count.
+ */
+export class SignInWatch {
+  private last = "";
+  private readonly from: string;
+  constructor(startedAt: string) {
+    this.from = SignInWatch.place(startedAt);
+  }
+  private static place(url: string): string {
+    try {
+      const u = new URL(url);
+      return `${u.origin}${u.pathname}`;
+    } catch {
+      return "";
+    }
+  }
+  /** One reading. True when the person is through. */
+  sees(url: string | undefined): boolean {
+    const now = url ? SignInWatch.place(url) : "";
+    if (!now || !this.from || !/^https?:/.test(now) || now === this.from || looksLikeSignIn(now)) {
+      this.last = "";
+      return false;
+    }
+    if (this.last === now) return true;
+    this.last = now;
+    return false;
+  }
+}
+
+/** The site a click or a download was refused for because it is not on the person's list, when the
+ * refusal is that one: the host its sentence names, else the page's own. */
+export function siteToAsk(text: string, pageHost: string | undefined): string | undefined {
+  if (!text.includes("BROKER_ATTACHED_ACT_SITES")) return undefined;
+  if (!/attached\.(act_site_off_list|read_only|no_evaluate)/.test(text)) return undefined;
+  const named = /from a site[^.]*?\(([a-z0-9.-]+\.[a-z0-9-]+)\)/i.exec(text)?.[1];
+  // A frame or a file from an unnamed other site: the page's own host would be the wrong ask.
+  if (!named && /frame from a site|file is on a site/.test(text)) return undefined;
+  return (named ?? pageHost)?.toLowerCase();
 }
 
 /** The calls that end a lease's hold: the person answered, or the lease is gone either way. */

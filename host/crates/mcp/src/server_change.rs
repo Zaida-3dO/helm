@@ -2,7 +2,8 @@
 //!
 //! Some changes an agent may not make by itself: running the browser broker, changing the Google
 //! accounts' program, removing a built-in preset, giving a server one person's own password, or
-//! raising what the Google accounts server may do with mail or calendar. The agent asks instead,
+//! raising what the Google accounts server may do with mail or calendar, or letting chats click on
+//! one more site in the user's own browser. The agent asks instead,
 //! and Helm files one approval request (allow kind [`KIND`]) whose card lists the change exactly.
 //! Nothing is saved until the user clicks Approve; then Helm applies the change itself and the
 //! agent hears the outcome as a note.
@@ -10,8 +11,9 @@
 //! - **Asking.** The admin tools (`app_add_mcp_server`, `app_edit_mcp_server`,
 //!   `app_update_mcp_server`, `app_remove_mcp_server`) take `askUser: true`: with it nothing
 //!   changes and the card is filed. Two tools always file a card: [`SECRET_TOOL`] (a person's own
-//!   value for a secret the server already holds, read from a file) and [`LEVEL_TOOL`] (the Gmail
-//!   or Calendar level of a Google accounts server).
+//!   value for a secret the server already holds, read from a file), [`LEVEL_TOOL`] (the Gmail
+//!   or Calendar level of a Google accounts server) and [`SITE_TOOL`] (one site for the browser
+//!   server's list; the worker files it itself when a click is refused for its site).
 //! - **The card shows everything, whole, or is not filed.** Every line fits the card's limits, and
 //!   a command or argument with a control or invisible character is refused. Variables and
 //!   headers show their names and where their value comes from, never a value. The answer the
@@ -22,7 +24,8 @@
 //! - **The card and the change cannot drift.** Each target holds the revision of the MCP settings
 //!   it was checked against. Applying checks again that nothing changed since, runs the same list
 //!   change staging ran, and compares the result with the server as the card showed it; any
-//!   difference saves nothing.
+//!   difference saves nothing. One site is the exception: adding it says the same whatever else
+//!   changed, so two sites asked for together can both be approved.
 
 use crate::admin::{self, Change, Who};
 use crate::config::{McpStore, StoreError};
@@ -49,19 +52,25 @@ pub const SECRET_TOOL: &str = "app_set_mcp_secret";
 /// The tool that files a change of a Google accounts server's Gmail or Calendar level.
 pub const LEVEL_TOOL: &str = "app_set_mcp_level";
 
+/// The tool that files one more site chats may click on in the user's own browser.
+pub const SITE_TOOL: &str = "app_allow_click_site";
+/// The browser server's variable that lists the sites acting is allowed on.
+const SITES_ENV: &str = "BROKER_ATTACHED_ACT_SITES";
+
 /// Longest path a card shows, so its line is whole.
 const MAX_PATH: usize = 200;
 const MAX_REASON: usize = 1_000;
 /// What the consent store needs a reason to say when the agent gave none.
 const NO_REASON: &str = "The agent asked for this change to an MCP server.";
 
-const OPS: [&str; 6] = [
+const OPS: [&str; 7] = [
     "add",
     "edit",
     "set_enabled",
     "remove",
     "set_secret",
     "set_level",
+    "allow_site",
 ];
 
 // ---- what a card shows --------------------------------------------------------------------
@@ -196,6 +205,14 @@ struct LevelChange {
     to: String,
 }
 
+/// One more site chats may act on in the user's own browser.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SiteChange {
+    server: String,
+    site: String,
+}
+
 /// The canonical target of one staged change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,6 +230,8 @@ struct Target {
     secret: Option<SecretChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     level: Option<LevelChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    site: Option<SiteChange>,
 }
 
 /// Text a card may show: no control character and nothing invisible or direction-changing, so
@@ -376,6 +395,13 @@ fn card_lines(t: &Target) -> Result<Vec<String>, String> {
             "Accounts already signed in must sign in again before a higher level takes effect."
                 .into(),
         );
+    } else if let Some(sc) = &t.site {
+        plain(&sc.site, "The site")?;
+        lines.push(format!("Let chats click on {} in your browser", sc.site));
+        lines.push(
+            "They can press buttons and fill in forms there. Paying, ordering and passwords stay yours."
+                .into(),
+        );
     } else {
         let main = t
             .after
@@ -430,7 +456,7 @@ fn card_lines(t: &Target) -> Result<Vec<String>, String> {
 
 fn canonical(_tx: &Transaction<'_>, _chat: &str, target: &Value) -> Result<Canonical, String> {
     let t: Target = serde_json::from_value(target.clone()).map_err(|_| {
-        "Ask for this change with app_mcp_servers (askUser: true, set_secret or set_level)."
+        "Ask for this change with app_mcp_servers (askUser: true, set_secret, set_level or allow_site)."
             .to_owned()
     })?;
     if !OPS.contains(&t.op.as_str()) {
@@ -608,6 +634,7 @@ pub(crate) fn stage_admin(ctx: &ToolCtx, tool: &str, args: Value) -> ToolResult 
         after: after.iter().find(|s| s.id == id).map(shown),
         secret: None,
         level: None,
+        site: None,
     };
     card_lines(&target).map_err(refuse)?;
     file_request(ctx, &target, &reason)
@@ -872,6 +899,7 @@ fn stage_secret(ctx: &ToolCtx, args: Value) -> ToolResult {
         after: after.iter().find(|s| s.id == sc.server).map(shown),
         secret: Some(sc),
         level: None,
+        site: None,
     };
     card_lines(&t).map_err(refuse)?;
     file_request(ctx, &t, &reason)
@@ -1004,12 +1032,148 @@ fn stage_level(ctx: &ToolCtx, args: Value) -> ToolResult {
         after: after.iter().find(|s| s.id == lv.server).map(shown),
         secret: None,
         level: Some(lv),
+        site: None,
+    };
+    card_lines(&t).map_err(refuse)?;
+    file_request(ctx, &t, &reason)
+}
+
+// ---- one more site to click on --------------------------------------------------------------
+
+/// The host a chat named: a bare host, or a page's address, whose host is taken.
+fn site_named(raw: &str) -> Result<String, String> {
+    let raw = raw.trim().to_ascii_lowercase();
+    let host = url::Url::parse(&raw)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or(raw);
+    if !crate::validate::site_entry_ok(&host) || host.starts_with("*.") {
+        return Err("site is one site's name, such as shop.example.".into());
+    }
+    Ok(host)
+}
+
+/// The sites on the browser server's list now. The row is kept sealed like every typed value,
+/// though a list of sites is no secret.
+fn sites_now(store: &McpStore, s: &McpServer) -> Result<Vec<String>, String> {
+    if s.transport.env.get(SITES_ENV).is_none() {
+        return Ok(Vec::new());
+    }
+    // A failed read must never be taken for an empty list: saving over it would drop every site.
+    let resolved = store.resolve_draft(s);
+    let list = resolved
+        .env
+        .get(SITES_ENV)
+        .filter(|_| resolved.error.is_none())
+        .ok_or("the list of sites could not be read.")?;
+    Ok(list
+        .split(',')
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty())
+        .collect())
+}
+
+fn site_listed(sites: &[String], host: &str) -> bool {
+    sites.iter().any(|e| match e.strip_prefix("*.") {
+        Some(parent) => host
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.ends_with('.')),
+        None => e == host,
+    })
+}
+
+/// The browser server whose list a site joins.
+fn browser_server(list: &[McpServer]) -> Result<&McpServer, String> {
+    list.iter()
+        .find(|s| s.preset.as_deref() == Some(crate::presets::BROKER_PRESET_ID))
+        .ok_or_else(|| "the browser server is not set up on this PC.".to_owned())
+}
+
+/// Add `site` to the list of `server`, whose sites are `now`.
+fn add_site(list: &mut [McpServer], sc: &SiteChange, now: &[String]) -> Result<(), StoreError> {
+    let s = list
+        .iter_mut()
+        .find(|s| s.id == sc.server)
+        .ok_or_else(|| StoreError::Invalid("the browser server no longer exists.".into()))?;
+    if s.transport
+        .env
+        .get(SITES_ENV)
+        .is_some_and(|r| r.kind != RefKind::Literal)
+    {
+        return Err(StoreError::Invalid(
+            "the list of sites is read from a variable or file on this PC: add the site there."
+                .into(),
+        ));
+    }
+    let sites = now
+        .iter()
+        .map(String::as_str)
+        .chain([sc.site.as_str()])
+        .collect::<Vec<_>>()
+        .join(", ");
+    s.transport.env.insert(
+        SITES_ENV.into(),
+        ValueRef {
+            kind: RefKind::Literal,
+            value: Some(sites),
+            secret_id: None,
+            prefix: None,
+            profiles: Default::default(),
+        },
+    );
+    Ok(())
+}
+
+fn stage_site(ctx: &ToolCtx, args: Value) -> ToolResult {
+    let reason = reason_of(&args)?;
+    let store = store_of(ctx)?;
+    let site = site_named(text_arg(&args, "site")?).map_err(refuse)?;
+    let snapshot = store.snapshot().map_err(|e| refuse(e.to_string()))?;
+    let server = browser_server(&snapshot.servers).map_err(refuse)?;
+    let now = sites_now(&store, server).map_err(refuse)?;
+    if site_listed(&now, &site) {
+        return Err(refuse(format!(
+            "chats may already click on {site}. Claim a tab again if the browser still refuses it."
+        )));
+    }
+    let sc = SiteChange {
+        server: server.id.clone(),
+        site,
+    };
+    store
+        .preview(Some(&snapshot.revision), |l| add_site(l, &sc, &now))
+        .map_err(|e| refuse(e.to_string()))?;
+    let t = Target {
+        op: "allow_site".into(),
+        revision: String::new(),
+        args: Value::Null,
+        before: None,
+        after: None,
+        secret: None,
+        level: None,
+        site: Some(sc),
     };
     card_lines(&t).map_err(refuse)?;
     file_request(ctx, &t, &reason)
 }
 
 pub fn register_host_tools(r: &mut HostToolRegistry) {
+    r.blocking(
+        ToolSpec::write(
+            SITE_TOOL,
+            "Ask the user to let chats click on one more site in their own browser. They see one Approve card naming the site. Helm shows this card by itself when a click is refused because of its site; call this to ask before you start. Answers pending; the outcome reaches you as a note.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "site": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The site's name (shop.example) or a page on it. Exactly that name is allowed, not the names under it."},
+                    "reason": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "What you need to do there, for the user."}
+                },
+                "required": ["site"],
+                "additionalProperties": false
+            }),
+        ),
+        stage_site,
+    );
     r.blocking(
         ToolSpec::write(
             SECRET_TOOL,
@@ -1072,6 +1236,9 @@ impl Applier for ServerChangeApplier {
         }
         if let Some(lv) = &t.level {
             return apply_level(&store, &t, lv);
+        }
+        if let Some(sc) = &t.site {
+            return apply_site(&store, sc);
         }
         apply_admin(&store, &t)
     }
@@ -1159,6 +1326,27 @@ fn apply_level(store: &McpStore, t: &Target, lv: &LevelChange) -> String {
             }
             out
         }
+        Err(e) => not_applied(&e),
+    }
+}
+
+fn apply_site(store: &McpStore, sc: &SiteChange) -> String {
+    let add = || -> Result<(), StoreError> {
+        let snapshot = store.snapshot()?;
+        let server = browser_server(&snapshot.servers).map_err(StoreError::Invalid)?;
+        let now = sites_now(store, server).map_err(StoreError::Invalid)?;
+        if site_listed(&now, &sc.site) {
+            return Ok(());
+        }
+        store
+            .mutate(Some(&snapshot.revision), |l| add_site(l, sc, &now))
+            .map(|_| ())
+    };
+    match add() {
+        Ok(()) => format!(
+            "Applied. Chats may click on {}. Claim a new tab with browser_claim and carry on: the browser helper starts again with the new list, so a tab claimed before is gone.",
+            sc.site
+        ),
         Err(e) => not_applied(&e),
     }
 }

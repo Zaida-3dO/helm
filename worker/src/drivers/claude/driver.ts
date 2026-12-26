@@ -981,6 +981,7 @@ export class ClaudeDriver implements Driver {
   private openTurnIfNeeded(): void {
     if (this.turnOpen) return;
     this.turnOpen = true;
+    this.mcp?.turn(true);
     this.quietSince = Date.now();
     this.ch.emit({ type: "agent_start" });
   }
@@ -1004,6 +1005,7 @@ export class ClaudeDriver implements Driver {
     }
     const wasOpen = this.turnOpen;
     this.turnOpen = false;
+    this.mcp?.turn(false);
     this.selfArchive.clear();
     this.failedTools.clear();
     if (!wasOpen && !wasStopping) return;

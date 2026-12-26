@@ -474,3 +474,58 @@ fn a_person_gets_their_own_secret_from_a_file_and_the_level_of_a_google_server_c
         .column(&id, "summary")
         .contains("Each message still needs its own Allow."));
 }
+
+#[test]
+fn a_site_joins_the_click_list_with_one_card() {
+    let e = env();
+    assert!(e
+        .call(SITE_TOOL, json!({"site": "shop.example"}))
+        .unwrap_err()
+        .contains("not set up"));
+    let mut b = crate::config::tests::browser_server("bb");
+    b.transport.env.insert(
+        SITES_ENV.into(),
+        ValueRef {
+            kind: RefKind::Literal,
+            value: Some("old.example, *.wide.example".into()),
+            secret_id: None,
+            prefix: None,
+            profiles: Default::default(),
+        },
+    );
+    e.put(b);
+    for (site, why) in [
+        ("*.shop.example", "one site's name"),
+        ("shop example", "one site's name"),
+        ("old.example", "may already click"),
+        ("https://a.wide.example/x", "may already click"),
+    ] {
+        let err = e.call(SITE_TOOL, json!({"site": site})).unwrap_err();
+        assert!(err.contains(why), "{site}: {err}");
+    }
+    // Two sites asked for together: approving one does not spoil the other's card.
+    let one = e.card(e.call(
+        SITE_TOOL,
+        json!({"site": "https://Www.Tax.example/login?x=1"}),
+    ));
+    let two = e.card(e.call(
+        SITE_TOOL,
+        json!({"site": "wide.example", "reason": "Book it"}),
+    ));
+    assert!(e
+        .column(&one, "summary")
+        .starts_with("Let chats click on www.tax.example in your browser\n"));
+    for id in [&one, &two] {
+        let outcome = e.decide(id, Decision::Allow);
+        assert!(outcome.starts_with("Applied."), "{outcome}");
+    }
+    assert_eq!(
+        sites_now(&e.store, &e.server("bb")).unwrap(),
+        [
+            "old.example",
+            "*.wide.example",
+            "www.tax.example",
+            "wide.example"
+        ]
+    );
+}

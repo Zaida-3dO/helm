@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { generatedName } from "../src/mcp/naming.ts";
-import { OWNER_STEP_LINE, SIGN_IN_LINE, approvalAskId, sentenceOf } from "../src/mcp/browser.ts";
+import { OWNER_STEP_LINE, SIGN_IN_LINE, SignInWatch, approvalAskId, sentenceOf, siteToAsk } from "../src/mcp/browser.ts";
 import { createMcpBridge } from "../src/mcp/index.ts";
 import type { Json, ResolvedServer } from "../src/mcp/types.ts";
 
@@ -35,14 +35,14 @@ interface Ask {
   args: Json;
 }
 
-function harness(cfg: Json, opts: { renewMs?: number; capMs?: number } = {}, preset: "keep" | "drop" = "keep") {
+function harness(cfg: Json, opts: { renewMs?: number; capMs?: number; watchMs?: number; idleMs?: number } = {}, preset: "keep" | "drop" = "keep") {
   const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-hold-"));
   const statuses = path.join(dir, "statuses.txt");
   fs.writeFileSync(statuses, "");
   const asks: Ask[] = [];
   const bridge = createMcpBridge(() => {}, {
     cwd: dir,
-    browser: { renewMs: opts.renewMs ?? 20, capMs: opts.capMs ?? 30_000 },
+    browser: { renewMs: opts.renewMs ?? 20, capMs: opts.capMs ?? 30_000, watchMs: opts.watchMs ?? 20, idleMs: opts.idleMs ?? 60_000 },
     hostRequest: async (operation, args) => {
       asks.push({ operation, args });
       return { ok: true };
@@ -555,3 +555,69 @@ test("running code: the card carries the exact expression and the site, and the 
   assert.deepEqual(noSite.asked, [], "nothing is asked of the owner or the host");
 });
 
+
+test("a sign-in on the person's own browser is asked for, noticed from the tab's address, and finished", async () => {
+  const login = "https://accounts.shop.example/login";
+  const h = harness({ ownBrowser: "mine", statusUrls: [login, login, "https://shop.example/two-factor/verify", "https://shop.example/basket"] });
+  h.bridge.configure({ revision: "r2", servers: [broker({ ownBrowser: "mine", statusUrls: [login, login, "https://shop.example/two-factor/verify", "https://shop.example/basket"] }, { env: { BROKER_ATTACHED_BROWSERS: "mine" } })] });
+  await h.bridge.tools({ server: "browser" });
+  const call = (tool: string, args: Json) => h.bridge.call(generatedName("browser", tool), args);
+  await call("browser_claim", { session_id: "s", purpose: "Book it", browser: "mine" });
+  await call("browser_navigate", { lease_key: "L1", url: login });
+  const asked = await call("browser_sign_in", { lease_key: "L1", action: "request", what: "the shop" });
+  assert.ok(!asked.isError);
+  assert.match(String(asked.content[0]!.text), /app_offer_options.*Done and Not yet/s, "a Done button is the fallback");
+  assert.match(String(h.asks.find((a) => a.operation === "app_flag_attention")!.args.reason), /Sign in to the shop in your browser/);
+  assert.ok(await until(() => h.asks.some((a) => a.operation === "app_browser_signed_in")), "Helm wakes the chat");
+  assert.deepEqual(h.asks.filter((a) => a.operation === "app_browser_signed_in").map((a) => a.args), [{ site: "shop.example" }]);
+  const done = await call("browser_sign_in", { lease_key: "L1", action: "done" });
+  assert.ok(!done.isError, "the broker, which took no part, is not asked");
+  h.bridge.close();
+});
+
+test("the tab's address says when a person is through, and which site a refused click needs", () => {
+  const from = "https://shop.example/start";
+  const runs: [string, (string | undefined)[], boolean][] = [
+    ["stays on the page", [from, from, `${from}?error=1`], false],
+    ["still signing in", ["https://shop.example/sign-in/code", "https://shop.example/sign-in/code"], false],
+    ["an accounts host", ["https://accounts.big.example/pick", "https://accounts.big.example/pick"], false],
+    ["passes through", ["https://shop.example/a", "https://shop.example/b", "https://shop.example/c"], false],
+    ["unreadable between", ["https://shop.example/home", undefined, "https://shop.example/home"], false],
+    ["lands", ["https://shop.example/account", "https://shop.example/account?tab=2"], true],
+  ];
+  for (const [what, urls, through] of runs) {
+    const w = new SignInWatch(from);
+    assert.equal(urls.map((u) => w.sees(u)).some(Boolean), through, what);
+  }
+  const off = (s: string) => `refused (attached.act_site_off_list): ${s}`;
+  for (const [text, want] of [
+    [off('This site is not in BROKER_ATTACHED_ACT_SITES, so "click" is refused here.'), "shop.example"],
+    [off("This control lives in a frame from a site that is not in BROKER_ATTACHED_ACT_SITES."), undefined],
+    [off("This control lives in a frame from a site (Pay.frame.example) that is not in BROKER_ATTACHED_ACT_SITES."), "pay.frame.example"],
+    ["refused (attached.no_evaluate): This site is not in BROKER_ATTACHED_ACT_SITES, so nothing is evaluated here.", "shop.example"],
+    ["refused (attached.needs_owner): this step is the owner's", undefined],
+  ] as const)
+    assert.equal(siteToAsk(text, "shop.example"), want, text);
+});
+
+test("a click refused for its site shows the card, and tabs nobody waits on go back after the turn", async () => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP ?? "/tmp", "broker-tidy-"));
+  const released = path.join(dir, "released.txt");
+  fs.writeFileSync(released, "");
+  const page = { host: "shop.example", actSites: [], controls: {} };
+  const h = harness({ page, released }, { idleMs: 40 });
+  await h.bridge.tools({ server: "browser" });
+  const call = (tool: string, args: Json) => h.bridge.call(generatedName("browser", tool), args);
+  h.bridge.turn(true);
+  await call("browser_claim", { session_id: "s", purpose: "Book it" });
+  await call("browser_navigate", { lease_key: "L1", url: "https://shop.example/aisles" });
+  const act = await call("browser_act", { lease_key: "L1", action: "click", target: "e1" });
+  assert.ok(act.isError);
+  assert.match(String(act.content.at(-1)!.text), /card asking to let chats click on shop\.example/);
+  assert.deepEqual(h.asks.map((a) => [a.operation, a.args.site]), [["app_allow_click_site", "shop.example"]]);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(fs.readFileSync(released, "utf8"), "", "nothing goes back while the turn runs");
+  h.bridge.turn(false);
+  assert.ok(await until(() => fs.readFileSync(released, "utf8") === "L1\n"), "the idle tab goes back");
+  h.bridge.close();
+});

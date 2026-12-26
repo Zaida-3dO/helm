@@ -824,6 +824,7 @@ mod host_tool_tests {
             "app_edit_mcp_server",
             "app_update_mcp_server",
             "app_remove_mcp_server",
+            "app_allow_click_site",
             "app_set_mcp_secret",
             "app_set_mcp_level",
             "app_google_sign_in",

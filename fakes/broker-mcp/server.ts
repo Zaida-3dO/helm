@@ -6,6 +6,9 @@
 // Config: {
 //   act: "needs_owner" | "ok"   the browser_act answer (default: needs_owner, like an attached
 //                               browser refusing a consequential step),
+//   statusUrls: ["url", ...]    the tab's address on each browser_status, the last one repeating,
+//   ownBrowser: "name"         leases are on the person's own browser, which takes no sign-in,
+//   released: "out path"        append each released lease key to this file,
 //   statuses: "out path"        append each browser_status line to this file (keep-alive counts),
 //   secret: "..."               echoed into one tool's text, for the redaction checks.
 //   leaseKey: "..."             set => browser_claim answers `accepted({outcome:"granted",
@@ -69,6 +72,9 @@ interface Page {
 interface Cfg {
   act?: "needs_owner" | "ok";
   statuses?: string;
+  statusUrls?: string[];
+  ownBrowser?: string;
+  released?: string;
   secret?: string;
   leaseKey?: string;
   page?: Page;
@@ -82,8 +88,9 @@ interface Cfg {
 /** The claim answer: a configured lease key is handed back the way the real broker hands back
  * its minted one; without it the answers stay the plain "L1" forms. */
 function claimAnswer(): Json {
-  if (cfg.leaseKey === undefined) return accepted({ key: "L1" });
-  return accepted({ outcome: "granted", claimId: "c1", key: cfg.leaseKey });
+  const at = cfg.ownBrowser ? { browserId: cfg.ownBrowser } : {};
+  if (cfg.leaseKey === undefined) return accepted({ key: "L1", ...at });
+  return accepted({ outcome: "granted", claimId: "c1", key: cfg.leaseKey, ...at });
 }
 
 const cfg: Cfg = JSON.parse(process.argv[3] ?? "{}");
@@ -298,15 +305,17 @@ function callTool(name: string, args: Json): { result?: Json; error?: Json } {
   if (gated) return { result: gated };
   switch (name) {
     case "browser_claim":
-      if (cfg.leaseKey !== undefined) return { result: claimAnswer() };
+      if (cfg.leaseKey !== undefined || cfg.ownBrowser !== undefined) return { result: claimAnswer() };
       return { result: text("lease L1 is active: one tab of your browser") };
     case "browser_status": {
       const n = (callTool.counts[name] = (callTool.counts[name] ?? 0) + 1);
       const line = `statuses ${n}: lease ${String(args.lease_key ?? "")} active`;
       if (cfg.statuses) fs.appendFileSync(cfg.statuses, `${line}\n`);
-      return { result: text(line) };
+      const url = cfg.statusUrls?.[Math.min(n, cfg.statusUrls.length) - 1];
+      return { result: url ? accepted({ state: "active", url }) : text(line) };
     }
     case "browser_release":
+      if (cfg.released) fs.appendFileSync(cfg.released, `${String(args.lease_key ?? "")}\n`);
       return { result: text("released") };
     case "browser_navigate":
       return { result: text(`at ${String(args.url ?? "")}${cfg.secret ? ` (${cfg.secret})` : ""}`) };
@@ -319,6 +328,7 @@ function callTool(name: string, args: Json): { result?: Json; error?: Json } {
         },
       };
     case "browser_sign_in":
+      if (cfg.ownBrowser) return { result: refused("cannot_sign_in", `The ${cfg.ownBrowser} browser cannot be signed into.`) };
       if (args.action === "done") return { result: text("the browser is yours again; your tab kept") };
       return {
         result: {

@@ -468,7 +468,7 @@ fn extension_id_ok(s: &str) -> bool {
 
 /// One acting-site entry: a host, or a `*.` wildcard in front of one. Hosts are case-insensitive;
 /// a scheme, path or port is not part of a host and is refused.
-fn site_entry_ok(s: &str) -> bool {
+pub(crate) fn site_entry_ok(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     let host = lower.strip_prefix("*.").unwrap_or(lower.as_str());
     !host.is_empty()
