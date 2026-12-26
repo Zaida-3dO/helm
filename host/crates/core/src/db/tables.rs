@@ -49,6 +49,9 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     ("chat_dispatch_holds", Tool),
     ("chat_forks", Data),
     ("fork_carry", Data),
+    // A chat moved to another PC: its old message row ids, and the moves that let it go.
+    ("chat_moved_rows", Data),
+    ("chat_moves_out", Data),
     ("pending_edits", Data),
     ("chat_attachments", Data),
     ("shown_galleries", Data),
