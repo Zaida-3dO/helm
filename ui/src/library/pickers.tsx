@@ -1,6 +1,5 @@
-// The Library's two pickers, both the kit's picker popover: an album (for Move to, Copy to and the
-// drawer's Add to album, with a "New album" row for a name nobody has used) and a chat (for Send to
-// chat, newest activity first).
+// The Library's two pickers, both the kit's picker popover: an album (to add or move to, with a "New
+// album" row for a name nobody has used) and a chat, newest activity first.
 
 import { useMemo, useSyncExternalStore, type RefObject } from 'react';
 import { useShell } from '../shell/context.ts';
@@ -80,8 +79,8 @@ export function ChatPicker({ anchor, onPick, onClose }: { anchor: RefObject<HTML
       anchor={anchor}
       value={null}
       options={options}
-      label="Send to chat"
-      heading="Send to chat"
+      label="Put in a chat"
+      heading="Put in a chat"
       searchable
       searchPlaceholder="Find a chat"
       testId="library-chat-picker"

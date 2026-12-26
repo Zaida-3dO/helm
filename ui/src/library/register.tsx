@@ -64,7 +64,7 @@ function LibraryPane() {
             <span>{blocked}</span>
           ) : (
             <>
-              {rule && <span>Sent from mobile: {rule.toLowerCase()}</span>}
+              {rule && <span>From your phone: {rule.toLowerCase()}</span>}
               {quota && <span>{quota}</span>}
               {s.status?.maxItemBytes !== undefined && <span>Up to {formatBytes(s.status.maxItemBytes)} per item</span>}
               {!rule && !quota && <span>The hub has not answered yet.</span>}

@@ -1,401 +1,393 @@
-/* The Library view in the side panel and Settings → Library. Design-system tokens only. */
+/* The Library. Its width is the panel's, never the window's. */
 
 .lib-root {
+  --lib-tile: 150;
   position: relative;
-  display: flex;
-  flex-direction: column;
   height: 100%;
   min-height: 0;
-  color: var(--text);
-}
-
-.lib-body {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* The album rail */
-
-.lib-rail {
-  flex: none;
-  width: 200px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 12px;
+}
+.lib-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.lib-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.lib-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-7);
+}
+.lib-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  color: var(--muted);
+}
+.lib-search .ui-icon {
+  position: absolute;
+  left: var(--space-5);
+  pointer-events: none;
+}
+.lib-search .ui-input {
+  width: 100%;
+  padding-left: calc(34 * var(--ui-unit));
+}
+.lib-stale {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin: var(--space-6) var(--space-7) 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: var(--type-sm);
+}
+.lib-stale > .ui-icon {
+  color: var(--warn);
+}
+.lib-stale > span {
+  flex: 1;
+}
+.lib-rule {
+  margin: 0 2px var(--space-6);
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+
+/* Overview. */
+.lib-overview {
+  max-width: calc(1080 * var(--ui-unit));
+  margin: 0 auto;
+}
+.lib-overview > section + section {
+  margin-top: calc(22 * var(--ui-unit));
+}
+/* One row of them, as many as fit. */
+.lib-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+.lib-strip > :nth-child(n + 4) {
+  display: none;
+}
+@container (min-width: 900px) {
+  .lib-strip {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .lib-strip > :nth-child(-n + 5) {
+    display: block;
+  }
+}
+.lib-covers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(168 * var(--ui-unit))), 1fr));
+  gap: calc(14 * var(--ui-unit)) var(--space-6);
+}
+.lib-cover,
+.lib-cover:hover:not(:disabled) {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+.lib-mosaic {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: calc(3 * var(--ui-unit));
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--hover);
+  color: var(--muted);
+}
+.lib-mosaic > :first-child {
+  grid-row: 1 / 3;
+}
+.lib-mosaic > * {
+  min-width: 0;
+  min-height: 0;
+}
+.lib-mosaic[data-pictures='0'] {
+  place-items: center;
+}
+.lib-mosaic[data-pictures='0'],
+.lib-mosaic[data-pictures='1'] {
+  grid-template-columns: 1fr;
+}
+.lib-mosaic[data-pictures='2'] {
+  grid-template-columns: 1fr 1fr;
+}
+.lib-mosaic[data-pictures='2'] > * {
+  grid-row: 1 / 3;
+}
+.lib-cover:hover .lib-mosaic,
+.lib-cover:focus-visible .lib-mosaic {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.lib-cover:focus-visible {
+  outline: none;
+}
+.lib-cover b {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--type-md);
+  font-weight: 600;
+}
+.lib-cover b > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lib-cover b > .ui-icon {
+  color: var(--accent);
+}
+.lib-cover small {
+  color: var(--muted);
+  font-size: var(--type-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The lists beside an open one, in full screen only. */
+.lib-rail {
+  flex: none;
+  width: calc(200 * var(--ui-unit));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-6) var(--space-4);
   overflow-y: auto;
   border-right: 1px solid var(--line);
 }
-
-.lib-root .lib-album {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 7px 8px;
-  border-radius: var(--radius);
-  text-align: left;
-  font-size: 12px;
-  color: var(--text);
+@container (max-width: 760px) {
+  .lib-rail {
+    display: none;
+  }
 }
-
-.lib-album:hover,
-.lib-album[data-active='true'] {
+.lib-rail h3 {
+  margin: calc(14 * var(--ui-unit)) var(--space-5) var(--space-2);
+  color: var(--secondary);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+.lib-rail-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  height: calc(34 * var(--ui-unit));
+  padding: 0 var(--space-5);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--secondary);
+  text-align: left;
+}
+.lib-rail-row:hover:not(:disabled) {
   background: var(--hover);
 }
-
-.lib-album[data-active='true'] {
+.lib-rail-row[aria-current],
+.lib-rail-row[aria-current]:hover:not(:disabled) {
+  background: var(--accent-bg);
   color: var(--accent);
+  font-weight: 600;
 }
-
-.lib-album-name {
+.lib-rail-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.lib-album-count {
-  flex: none;
-  font-size: 11px;
-  color: var(--muted);
+.lib-rail-count {
+  font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
 }
 
-.lib-album-rule {
-  flex-basis: 100%;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--muted);
-  white-space: normal;
-}
-
-.lib-album-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.lib-album-more {
-  position: absolute;
-  right: 4px;
-  display: none;
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  color: var(--muted);
-}
-
-.lib-album-row:hover .lib-album-more,
-.lib-album-more:focus-visible {
-  display: inline-flex;
-}
-
-.lib-album-row:hover .lib-album-count {
-  visibility: hidden;
-}
-
-.lib-album-more:hover {
-  background: var(--selected);
-  color: var(--text);
-}
-
-.lib-rail-head {
-  margin: 14px 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.lib-rail-note {
-  padding: 4px 8px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.lib-root .lib-album-add {
-  color: var(--secondary);
-}
-
-.lib-rail-input {
-  width: 100%;
-  margin: 2px 0;
-  font-size: 12px;
-}
-
-/* The main column: top bar, banners, selection bar and the scrolling grid */
-
-.lib-main {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-}
-
-.lib-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.lib-search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 120px;
-  max-width: 420px;
-  color: var(--muted);
-}
-
-.lib-search svg {
-  position: absolute;
-  left: 9px;
-  pointer-events: none;
-}
-
-.lib-search .ui-input {
-  width: 100%;
-  padding-left: 28px;
-}
-
-.lib-bar .lib-person {
-  max-width: 160px;
-}
-
-.lib-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  font-size: 12px;
-  color: var(--secondary);
-  background: var(--surface-alt);
-  border-bottom: 1px solid var(--line);
-}
-
-.lib-banner-error {
-  color: var(--error);
-}
-
-.lib-selbar {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 12px 4px 16px;
-  font-size: 12px;
-  background: var(--accent-bg);
-  border-bottom: 1px solid var(--line);
-}
-
-.lib-selcount {
-  margin-right: 8px;
-  font-weight: 600;
-}
-
-.lib-selbar .lib-selclear {
-  margin-left: auto;
-}
-
-.lib-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.lib-quiet {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  max-width: 420px;
-  margin: 0 auto;
-  padding: 72px 24px;
-  text-align: center;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--secondary);
-}
-
-.lib-quiet p {
-  margin: 0;
-}
-
-/* The grid */
-
-.lib-grid {
-  --lib-tile: 128px;
-  padding: 4px 16px 24px;
-  outline: none;
-}
-
-.lib-grid[data-size='large'] {
-  --lib-tile: 208px;
-}
-
-.lib-day-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0;
-  padding: 12px 0 8px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--secondary);
-  background: var(--bg);
-}
-
+/* An open list. */
 .lib-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(var(--lib-tile), 1fr));
-  gap: 12px;
-  padding-bottom: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--lib-tile) * var(--ui-unit)), 1fr));
+  gap: var(--space-4);
 }
-
-.lib-tile {
+.lib-grid[data-size='large'] {
+  --lib-tile: 240;
+}
+.lib-grid section + section {
+  margin-top: var(--space-8);
+}
+.lib-more {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  border-radius: 9px;
-  outline: none;
-  cursor: var(--cursor-pointer);
-  user-select: none;
+  justify-content: center;
+  padding: var(--space-6) 0;
+}
+.lib-ghost {
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius);
+  background: var(--hover);
 }
 
-.lib-thumb {
+/* One picture or file. */
+.lib-pic {
   position: relative;
-  aspect-ratio: 1;
+  min-width: 0;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius);
+}
+.lib-pic-main,
+.lib-pic-main:hover:not(:disabled) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface-alt);
+  border-radius: var(--radius);
+  background: var(--hover);
 }
-
-.lib-tile:hover .lib-thumb {
-  border-color: var(--line-strong);
+.lib-pic-main[data-picture],
+.lib-drawer-preview[data-picture] {
+  cursor: zoom-in;
 }
-
-.lib-tile[data-selected='true'] .lib-thumb {
+.lib-pic-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.lib-pic[data-selected] .lib-pic-main {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
-.lib-tile:focus-visible .lib-thumb {
   box-shadow: 0 0 0 2px var(--accent);
 }
-
-.lib-face-img {
+.lib-face {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-
-.lib-face-wait {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
 .lib-file {
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  width: 100%;
-  height: 100%;
-  padding: 10px;
-  text-align: center;
+  gap: var(--space-2);
+  padding: var(--space-5);
 }
-
 .lib-file-ext {
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
   color: var(--secondary);
+  font-size: var(--type-lg);
+  font-weight: 600;
 }
-
 .lib-file-name {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
   color: var(--muted);
+  font-size: var(--type-xs);
 }
-
+/* What lies over a picture has a ground of its own, so it reads on any of them. */
+.lib-owner,
+.lib-expiry,
+.lib-tick,
+.lib-pic-acts > .ui-btn {
+  background: var(--surface);
+  box-shadow: var(--elev-1);
+}
 .lib-owner {
   position: absolute;
-  top: 6px;
-  left: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
+  top: var(--space-3);
+  right: var(--space-3);
+  display: grid;
+  place-items: center;
+  width: calc(20 * var(--ui-unit));
+  height: calc(20 * var(--ui-unit));
   border-radius: var(--radius-pill);
-  font-size: 11px;
+  font-size: var(--type-xs);
   font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  box-shadow: var(--elev-1);
 }
-
 .lib-expiry {
   position: absolute;
-  left: 6px;
-  bottom: 6px;
+  left: var(--space-3);
+  bottom: var(--space-3);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-pill);
-  font-size: 11px;
-  color: var(--warning-text);
-  background: var(--surface);
-  box-shadow: var(--elev-1);
+  color: var(--warn);
+  font-size: var(--type-xs);
 }
-
-.lib-check {
+.lib-tick,
+.lib-tick:hover:not(:disabled) {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
+  top: var(--space-3);
+  left: var(--space-3);
+  display: grid;
+  place-items: center;
+  width: calc(22 * var(--ui-unit));
+  height: calc(22 * var(--ui-unit));
+  padding: 0;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-pill);
-  color: var(--on-accent-fill);
-  background: var(--accent-fill);
-}
-
-.lib-line {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0 2px;
-  font-size: 12px;
-  color: var(--text);
-}
-
-.lib-line-name {
+  background: var(--surface);
   color: var(--muted);
 }
-
-.lib-tile[data-fresh='true'] {
+.lib-tick:hover:not(:disabled) {
+  color: var(--text);
+}
+.lib-tick[aria-pressed='true'],
+.lib-tick[aria-pressed='true']:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-fill);
+  color: var(--on-accent-fill);
+}
+.lib-pic-acts {
+  position: absolute;
+  right: var(--space-3);
+  bottom: var(--space-3);
+  display: flex;
+  gap: var(--space-2);
+}
+.lib-pic-acts,
+.lib-tick {
+  opacity: 0;
+}
+.lib-pic:hover > .lib-pic-acts,
+.lib-pic:hover > .lib-tick,
+.lib-pic:focus-within > .lib-pic-acts,
+.lib-pic:focus-within > .lib-tick,
+.lib-grid[data-choosing] .lib-tick {
+  opacity: 1;
+}
+@media (hover: none) {
+  .lib-pic-acts,
+  .lib-tick {
+    opacity: 1;
+  }
+}
+.lib-pic[data-fresh] {
   animation: lib-arrive 240ms var(--ease-out-soft) both;
 }
-
 @keyframes lib-arrive {
   from {
     opacity: 0;
@@ -403,149 +395,137 @@
   }
 }
 
-.lib-more {
+/* What to do with the chosen ones. */
+.lib-selbar {
+  flex: none;
   display: flex;
-  justify-content: center;
-  padding: 8px 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-6) var(--space-7) 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-card);
+  background: var(--accent-bg);
+}
+.lib-selbar > b {
+  margin-right: auto;
+  font-weight: 600;
 }
 
-/* The details drawer */
+/* Files held over the page. */
+.lib-drop {
+  position: absolute;
+  inset: var(--space-4);
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-4);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--accent-bg) 88%, transparent);
+  color: var(--accent);
+  pointer-events: none;
+}
 
+/* Details of one item. */
 .lib-drawer {
   flex: none;
-  width: 340px;
+  width: calc(320 * var(--ui-unit));
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px;
+  gap: var(--space-6);
+  padding: var(--space-7);
   overflow-y: auto;
   border-left: 1px solid var(--line);
   background: var(--bg);
 }
-
+/* Beside the chat there is no room for both: the details take the place of the list. */
+@container (max-width: 760px) {
+  .lib-drawer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    width: auto;
+    border-left: 0;
+  }
+  .lib-drawer-preview {
+    max-height: 45cqw;
+  }
+}
 .lib-drawer-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-4);
 }
-
 .lib-drawer-head h3 {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
   overflow-wrap: anywhere;
+  font-size: var(--type-lg);
+  font-weight: 600;
 }
-
-.lib-root .lib-drawer-preview {
-  display: block;
+.lib-drawer-preview {
+  flex: none;
   width: 100%;
   aspect-ratio: 4 / 3;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface-alt);
-  cursor: var(--cursor-pointer);
+  border-radius: var(--radius-card);
+  background: var(--hover);
 }
-
-.lib-drawer-preview .lib-face-img {
+.lib-drawer-preview .lib-face {
   object-fit: contain;
 }
-
 .lib-caption-field {
+  flex: none;
   width: 100%;
+  min-height: calc(56 * var(--ui-unit));
   resize: vertical;
-  font-size: 12px;
 }
-
 .lib-chips {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
 }
-
-.lib-chip-add {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-pill);
-  font-size: 11px;
-  color: var(--secondary);
-}
-
-.lib-chip-add:hover {
-  background: var(--hover);
-}
-
 .lib-facts {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 8px 12px;
-  margin: 0;
-  font-size: 12px;
+  gap: var(--space-4) var(--space-6);
   align-items: baseline;
+  margin: 0;
+  font-size: var(--type-sm);
 }
-
 .lib-facts dt {
   color: var(--muted);
 }
-
 .lib-facts dd {
-  margin: 0;
   min-width: 0;
+  margin: 0;
   overflow-wrap: anywhere;
 }
-
 .lib-drawer-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  align-items: center;
+  gap: var(--space-3);
 }
 
-/* Settings → Library */
-
+/* Settings → Library. */
 .lib-pane-intro {
-  margin: 0 0 12px;
-  font-size: 12px;
-  line-height: 1.5;
+  margin: 0 0 var(--space-6);
   color: var(--secondary);
+  font-size: var(--type-sm);
 }
-
 .lib-pane-facts {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
-  font-size: 12px;
+  gap: var(--space-2);
   color: var(--secondary);
+  font-size: var(--type-sm);
   text-align: right;
-}
-
-@media (max-width: 1000px) {
-  .lib-rail {
-    width: 160px;
-  }
-  .lib-drawer {
-    width: 300px;
-  }
-}
-
-@media (max-width: 760px) {
-  .lib-rail {
-    width: 128px;
-  }
-  .lib-drawer {
-    position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    background: var(--surface);
-    box-shadow: var(--elev-2);
-  }
 }

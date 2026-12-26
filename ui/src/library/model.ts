@@ -1,4 +1,4 @@
-// The Library view's pure parts: grouping by day, the expiry mark, selection with Ctrl and Shift,
+// The Library view's pure parts: grouping by month, the expiry mark, selection with Ctrl and Shift,
 // moving through the grid with the arrow keys, the filters turned into list arguments, and the
 // small words the tiles and the drawer show. The components are LibraryView.tsx and its parts.
 
@@ -12,19 +12,28 @@ export const PAGE_SIZE = 100;
 /** The expiry mark shows on items this many days or fewer from removal. */
 export const EXPIRY_SOON_DAYS = 5;
 
-/** The rail's "All" entry; any other album value is an album id. */
+/** The lists that are not albums; any other list is an album's id. */
 export const ALL_ALBUMS = 'all';
+export const FROM_CHATS = 'chats';
+/** The built-in album of what the phone sent. */
+export const INBOX = 'inbox';
 
 /** The person filter: everything visible by default, my own, or one named person's. */
 export type PersonFilter = 'everyone' | 'me' | `person:${string}`;
 
 export interface LibraryFilter {
-  album: string;
+  /** The open list, or null on the overview. */
+  album: string | null;
   query: string;
   person: PersonFilter;
 }
 
-export const DEFAULT_FILTER: LibraryFilter = { album: ALL_ALBUMS, query: '', person: 'everyone' };
+export const DEFAULT_FILTER: LibraryFilter = { album: null, query: '', person: 'everyone' };
+
+/** Whether the pictures themselves show: a list is open, or something is searched for. */
+export function showsGrid(f: LibraryFilter): boolean {
+  return f.album !== null || f.query.trim() !== '';
+}
 
 /** A time the host sends (ISO text or Unix ms) as Unix ms; NaN when it cannot be read. */
 export function toMs(v: string | number | null | undefined): number {
@@ -43,48 +52,44 @@ function calendarDays(from: number, to: number): number {
   return Math.round((startOfDay(to) - startOfDay(from)) / DAY_MS);
 }
 
-/** The heading over one day: Today, Yesterday, a weekday within the week, else the date. */
-export function dayLabel(ms: number, now: number, locale?: string): string {
-  const ago = calendarDays(ms, now);
-  if (ago <= 0) return 'Today';
-  if (ago === 1) return 'Yesterday';
+/** The heading over one month: its name, with the year when it is another one. */
+export function monthLabel(ms: number, now: number, locale?: string): string {
   const d = new Date(ms);
-  if (ago < 7) return d.toLocaleDateString(locale, { weekday: 'long' });
   const sameYear = d.getFullYear() === new Date(now).getFullYear();
-  return d.toLocaleDateString(locale, sameYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'long', year: 'numeric' });
+  return d.toLocaleDateString(locale, sameYear ? { month: 'long' } : { month: 'long', year: 'numeric' });
 }
 
-export interface DayGroup {
-  /** The local date, `yyyy-mm-dd`; `unknown` for items without a readable time. */
+export interface MonthGroup {
+  /** The local month, `yyyy-mm`; `unknown` for items without a readable time. */
   key: string;
   label: string;
   items: LibraryItem[];
 }
 
-/** The items newest first, in one group per local day. Items without a time go last. */
-export function groupByDay(items: readonly LibraryItem[], now: number, locale?: string): DayGroup[] {
+/** The items newest first, in one group per local month. Items without a time go last. */
+export function groupByMonth(items: readonly LibraryItem[], now: number, locale?: string): MonthGroup[] {
   const timed = items.map((item, i) => ({ item, ms: toMs(item.createdAt), i }));
   timed.sort((a, b) => {
     const am = Number.isNaN(a.ms) ? -Infinity : a.ms;
     const bm = Number.isNaN(b.ms) ? -Infinity : b.ms;
     return bm - am || a.i - b.i;
   });
-  const groups: DayGroup[] = [];
+  const groups: MonthGroup[] = [];
   for (const { item, ms } of timed) {
     let key = 'unknown';
     if (!Number.isNaN(ms)) {
       const d = new Date(ms);
-      key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
     }
     const last = groups.at(-1);
     if (last?.key === key) last.items.push(item);
-    else groups.push({ key, label: Number.isNaN(ms) ? 'Earlier' : dayLabel(ms, now, locale), items: [item] });
+    else groups.push({ key, label: Number.isNaN(ms) ? 'Earlier' : monthLabel(ms, now, locale), items: [item] });
   }
   return groups;
 }
 
 /** The order the grid draws its tiles in, which selection ranges and the arrow keys follow. */
-export function drawnOrder(groups: readonly DayGroup[]): string[] {
+export function drawnOrder(groups: readonly MonthGroup[]): string[] {
   return groups.flatMap((g) => g.items.map((i) => i.id));
 }
 
@@ -106,9 +111,9 @@ export function expiryMark(expiresAt: string | number | null | undefined, now: n
   if (Number.isNaN(at)) return null;
   const days = Math.max(0, calendarDays(now, at));
   if (days > soonDays) return null;
-  if (days === 0) return { short: 'Today', long: 'Expires today', days };
-  if (days === 1) return { short: 'Tomorrow', long: 'Expires tomorrow', days };
-  return { short: `${days} days`, long: `Expires in ${days} days`, days };
+  if (days === 0) return { short: 'Today', long: 'Removed today', days };
+  if (days === 1) return { short: 'Tomorrow', long: 'Removed tomorrow', days };
+  return { short: `${days} days`, long: `Removed in ${days} days`, days };
 }
 
 /** The drawer's line for any item with a removal time, however far off. */
@@ -117,7 +122,7 @@ export function expiryLine(expiresAt: string | number | null | undefined, now: n
   if (soon) return soon.long;
   const at = toMs(expiresAt);
   if (Number.isNaN(at)) return null;
-  return `Expires on ${new Date(at).toLocaleDateString(locale, { day: 'numeric', month: 'long' })}`;
+  return `Removed on ${new Date(at).toLocaleDateString(locale, { day: 'numeric', month: 'long' })}`;
 }
 
 // --- Selection ---------------------------------------------------------------------------------
@@ -144,26 +149,21 @@ function range(order: readonly string[], a: string, b: string): string[] {
 }
 
 /**
- * A click on a tile. Plain selects only it; Ctrl adds or removes it; Shift selects the run from the
- * anchor to it (Ctrl+Shift adds that run to what is already selected). Plain and Ctrl clicks move
- * the anchor; a Shift click keeps it, so the next Shift click measures from the same place.
+ * Choosing a tile: its tick or a Ctrl click adds or removes it and moves the anchor; a Shift click
+ * adds the run from the anchor to it and keeps the anchor, so the next one measures from the same place.
  */
-export function clickSelect(sel: Selection, order: readonly string[], id: string, mods: { ctrl?: boolean; shift?: boolean } = {}): Selection {
-  if (mods.shift) {
+export function choose(sel: Selection, order: readonly string[], id: string, run: boolean): Selection {
+  if (run) {
     const from = sel.anchor && order.includes(sel.anchor) ? sel.anchor : id;
-    const run = range(order, from, id);
-    return { ids: inOrder(order, mods.ctrl ? [...sel.ids, ...run] : run), anchor: from, focus: id };
+    return { ids: inOrder(order, [...sel.ids, ...range(order, from, id)]), anchor: from, focus: id };
   }
-  if (mods.ctrl) {
-    const on = sel.ids.includes(id);
-    return { ids: inOrder(order, on ? sel.ids.filter((x) => x !== id) : [...sel.ids, id]), anchor: id, focus: id };
-  }
-  return { ids: [id], anchor: id, focus: id };
+  const on = sel.ids.includes(id);
+  return { ids: inOrder(order, on ? sel.ids.filter((x) => x !== id) : [...sel.ids, id]), anchor: id, focus: id };
 }
 
-/** The arrow keys moved focus to `to`: it alone is selected, or with Shift the run from the anchor. */
+/** The arrow keys moved focus to `to`: what is chosen stays, or with Shift becomes the run from the anchor. */
 export function stepSelect(sel: Selection, order: readonly string[], to: string, shift: boolean): Selection {
-  if (!shift) return { ids: [to], anchor: to, focus: to };
+  if (!shift) return { ids: sel.ids, anchor: to, focus: to };
   const from = sel.anchor && order.includes(sel.anchor) ? sel.anchor : (sel.focus ?? to);
   return { ids: range(order, from, to), anchor: from, focus: to };
 }
@@ -193,8 +193,8 @@ export type GridKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Ho
 
 /**
  * The tile an arrow key moves to, from the tiles' boxes on screen in drawn order. Left and Right
- * step through the order (across rows and days); Up and Down go to the nearest row above or below
- * and, in it, the tile nearest the current one's centre. Day headings break rows unevenly, which
+ * step through the order (across rows and months); Up and Down go to the nearest row above or below
+ * and, in it, the tile nearest the current one's centre. Month headings break rows unevenly, which
  * is why this reads positions rather than counting columns. At an edge it stays put.
  */
 export function gridStep(rects: readonly TileRect[], from: number, key: GridKey): number {
@@ -232,10 +232,11 @@ export function gridStep(rects: readonly TileRect[], from: number, key: GridKey)
 
 // --- Filters -----------------------------------------------------------------------------------
 
-/** The list call for a filter: "All" and "Everyone" leave their argument out. */
+/** The list call for a filter: everything and "Everyone" leave their argument out. */
 export function listArgs(f: LibraryFilter, cursor?: string | null, limit = PAGE_SIZE): LibraryListArgs {
   const args: LibraryListArgs = { limit };
-  if (f.album !== ALL_ALBUMS) args.album = f.album;
+  if (f.album === FROM_CHATS) args.source = 'chat';
+  else if (f.album && f.album !== ALL_ALBUMS) args.album = f.album;
   const q = f.query.trim();
   if (q) args.query = q;
   if (f.person === 'me') args.person = 'me';
@@ -261,18 +262,19 @@ export function personChoices(people: readonly { name: string; you?: boolean }[]
   return [{ value: 'everyone', label: 'Everyone' }, { value: 'me', label: 'Me' }, ...others.map((n) => ({ value: `person:${n}` as PersonFilter, label: n }))];
 }
 
-/** What an empty grid says, in plain words, for the filter it shows. */
-export function emptyText(f: LibraryFilter, album: LibraryAlbum | undefined): string {
-  if (f.query.trim()) return 'Nothing matches this search.';
-  if (f.person !== 'everyone') return f.person === 'me' ? 'You have nothing here yet.' : 'Nothing of theirs here yet.';
-  if (f.album === ALL_ALBUMS || album?.builtin === 'inbox') return 'Nothing here yet. Share photos or files from the phone with Send to Helm.';
-  return 'Nothing in this album yet. Select items and use Move to or Copy to.';
+/** What an empty list says, for the filter it shows. */
+export function emptyWords(f: LibraryFilter): { title: string; text?: string; adds?: boolean } {
+  if (f.query.trim()) return { title: 'Nothing matches', text: 'Try another word from a caption, a file name or an album.' };
+  if (f.person !== 'everyone') return { title: f.person === 'me' ? 'Nothing of yours here yet' : 'Nothing of theirs here yet' };
+  if (f.album === FROM_CHATS) return { title: 'Nothing from chats yet', text: 'Ask a chat to keep a picture or a file and it shows here.' };
+  if (f.album === INBOX) return { title: 'Nothing from your phone', text: 'Share a picture or a file on your phone and pick Send to Helm.' };
+  return { title: 'No pictures here yet', text: 'Send one from your phone, or drop files anywhere on this page.', adds: true };
 }
 
 /** Why the Library cannot be shown, in plain words, or null when it can. */
 export function blockedText(status: LibraryStatus | null, available: boolean): string | null {
-  if (!available || (status && !status.configured)) return 'The Library lives on the hub. Set one up in Settings > Hub.';
-  if (status && !status.peerAccess) return "This computer's hub access doesn't include the household library. Pair it with the hub again in Settings > Hub.";
+  if (!available || (status && !status.configured)) return 'Your pictures and files are kept on a hub, and this computer has none yet.';
+  if (status && !status.peerAccess) return "This computer's hub access doesn't include the household library. Pair it with the hub again.";
   return null;
 }
 
@@ -280,15 +282,15 @@ export function blockedText(status: LibraryStatus | null, available: boolean): s
 
 /** The built-in album's own name; any other album is called what its owner named it. */
 export function albumTitle(a: { name: string; builtin: string | null }): string {
-  return a.builtin === 'inbox' ? 'Sent from mobile' : a.name;
+  return a.builtin === INBOX ? 'From your phone' : a.name;
 }
 
-/** The rail's order: "Sent from mobile" first, then the rest by name. */
+/** Albums by name, with what the phone sent first. */
 export function sortAlbums<T extends { name: string; builtin: string | null }>(albums: readonly T[]): T[] {
   return [...albums].sort((a, b) => Number(b.builtin === 'inbox') - Number(a.builtin === 'inbox') || albumTitle(a).localeCompare(albumTitle(b)));
 }
 
-/** The small line under "Sent from mobile": how long items stay unless filed in an album. */
+/** How long items stay unless filed in an album. */
 export function inboxRule(inboxDays: number | undefined): string | null {
   if (inboxDays === undefined) return null;
   if (inboxDays <= 0) return 'Kept until removed';

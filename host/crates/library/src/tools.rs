@@ -14,7 +14,7 @@ use crate::{fetch, ops, store, sync};
 use helm_hosttools::{ToolCtx, ToolError, ToolResult, ToolSpec};
 use helm_ipc::{ApiError, OpCtx};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The prompt's one line about the Library (registered with the app's tool-surface baseline).
@@ -267,14 +267,13 @@ fn read_args(args: &Value) -> Result<Value, ToolError> {
     Ok(json!({ "id": id }))
 }
 
-fn add_args(args: &Value) -> Result<(Vec<String>, Value), ToolError> {
+fn add_args(args: &Value) -> Result<Value, ToolError> {
     known(
         args,
         "app_add_library_item",
         &["paths", "caption", "album", "scope"],
     )?;
-    let paths = ids_of(args, "paths", 20)?;
-    let mut out = json!({});
+    let mut out = json!({ "paths": ids_of(args, "paths", ops::MAX_ADD)? });
     if let Some(c) = opt_text(args, "caption")? {
         screen_label("caption", &c)?;
         out["caption"] = json!(c);
@@ -285,7 +284,7 @@ fn add_args(args: &Value) -> Result<(Vec<String>, Value), ToolError> {
     if let Some(s) = scope_of(args)? {
         out["scope"] = json!(s);
     }
-    Ok((paths, out))
+    Ok(out)
 }
 
 fn update_args(args: &Value) -> Result<Value, ToolError> {
@@ -452,122 +451,11 @@ fn read(ctx: &ToolCtx, args: Value) -> ToolResult {
     Ok(item)
 }
 
-/// The album an `add` argument names: the mirror's id when it is there, the name as it is when
-/// it is not (the hub finds it or makes it), and anything else stands as it is (the hub refuses
-/// an id that does not exist).
-fn album_argument(db: &helm_core::db::Database, name_or_id: &str) -> Value {
-    let live: Option<String> = db
-        .snapshot(|tx| -> rusqlite::Result<Option<String>> {
-            Ok(tx
-                .query_row(
-                    "SELECT id FROM library_albums WHERE deleted_at IS NULL AND (id = ?1 OR name COLLATE NOCASE = ?1)",
-                    [name_or_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok())
-        })
-        .ok()
-        .flatten();
-    match live {
-        Some(id) => json!({ "album": id }),
-        None => json!({ "albumName": name_or_id }),
-    }
-}
-
-/// `add`: each file is gated (no links, no shares, no Helm's own folders but the attachments one)
-/// and uploaded as an original; the mirror is brought up to date before the items answer.
+/// `add`: the ops' upload, with the undo note.
 fn add(ctx: &ToolCtx, args: Value) -> ToolResult {
-    let (paths, a) = add_args(&args)?;
-    let op = opctx(ctx);
-    let db = api(op.services.need::<helm_core::db::Database>())?;
-    let lib = library_of(ctx)?;
-    let hub = lib.hub();
-    let profile = op.services.get::<helm_core::profile::Profile>();
-    let album = match a.get("album").and_then(Value::as_str) {
-        Some(name) => album_argument(&db, name),
-        None => json!({}),
-    };
-    let mut items = Vec::with_capacity(paths.len());
-    for (i, raw) in paths.iter().enumerate() {
-        let which = format!("File {}", i + 1);
-        let path = gate_add_path(raw, profile.as_deref())
-            .map_err(|e| ToolError::refused(format!("{which}: {}", e.public)))?;
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("file-{}", i + 1));
-        let mut meta = json!({
-            "clientId": uuid::Uuid::new_v4().simple().to_string(),
-            "part": "original",
-            "name": name,
-        });
-        for key in ["caption", "scope"] {
-            if let Some(v) = a.get(key) {
-                meta[key] = v.clone();
-            }
-        }
-        if let Some(obj) = album.as_object() {
-            for (k, v) in obj {
-                meta[k] = v.clone();
-            }
-        }
-        let reply = hub
-            .upload_file(&meta, &path)
-            .map_err(|e| ToolError::refused(format!("{which}: {}", e.message())))?;
-        items.push(reply.get("item").cloned().unwrap_or(json!({})));
-    }
-    // The mirror catches up before answering, so the items below are the ones a list would show.
-    lib.mark_dirty();
-    let _ = lib.sync();
-    let mut out = Vec::with_capacity(items.len());
-    for row in &items {
-        let Some(id) = row.get("id").and_then(Value::as_str) else {
-            out.push(json!({ "filed": true }));
-            continue;
-        };
-        match ops::item(&op, json!({ "id": id })) {
-            Ok(v) => out.push(v["item"].clone()),
-            // The hub holds it; this computer's mirror is still catching up.
-            Err(_) => out.push(json!({
-                "id": id,
-                "name": row.get("name").cloned().unwrap_or(json!("")),
-                "mime": row.get("mime").cloned().unwrap_or(json!("")),
-                "size": row.get("size").cloned().unwrap_or(json!(0)),
-                "caption": row.get("caption").cloned().unwrap_or(json!("")),
-                "local": false,
-            })),
-        }
-    }
-    let mut result = json!({ "items": out });
-    result["undo"] = json!(UNDO_NOTE);
-    Ok(result)
-}
-
-/// The refusals a path added to the Library must pass: the lexical gate, no link along the way,
-/// not inside Helm's own folders (the attachments folder a reply's file lands in is the one
-/// exception, so a Telegram attachment can be filed), and a file that is there.
-fn gate_add_path(
-    raw: &str,
-    profile: Option<&helm_core::profile::Profile>,
-) -> Result<PathBuf, ToolError> {
-    let path = helm_platform::pathgate::check(raw).map_err(|r| ToolError::refused(r.message()))?;
-    helm_platform::fs::refuse_links_along(&path)
-        .map_err(|_| ToolError::refused("that path goes through a link."))?;
-    if let Some(profile) = profile {
-        let own = profile
-            .dir
-            .canonicalize()
-            .unwrap_or_else(|_| profile.dir.clone());
-        if path.starts_with(&own) && !path.starts_with(own.join("attachments")) {
-            return Err(ToolError::refused(
-                "that path is inside Helm's own folders.",
-            ));
-        }
-    }
-    if !path.is_file() {
-        return Err(ToolError::refused("that file does not exist."));
-    }
-    Ok(path)
+    let mut out = api(ops::add(&opctx(ctx), add_args(&args)?))?;
+    out["undo"] = json!(UNDO_NOTE);
+    Ok(out)
 }
 
 /// `update`: the ops' change, with its undo and notice.
@@ -670,11 +558,6 @@ mod tests {
 
     // ---------------------------------------------------------------- the arguments
 
-    fn add_boxed(args: &Value) -> Result<Value, ToolError> {
-        let (paths, out) = add_args(args)?;
-        Ok(json!({ "paths": paths, "args": out }))
-    }
-
     fn show_boxed(args: &Value) -> Result<Value, ToolError> {
         let (ids, title) = show_args(args)?;
         Ok(json!({ "ids": ids, "title": title }))
@@ -713,17 +596,17 @@ mod tests {
             (read_args, json!({}), "Expected id."),
             (read_args, json!({"id": " "}), "Expected id."),
             (
-                add_boxed,
+                add_args,
                 json!({"paths": []}),
                 "Expected 1 to 20 entries in paths.",
             ),
             (
-                add_boxed,
+                add_args,
                 json!({"paths": ["C:/a.png"], "scope": "other"}),
                 "scope must be everyone or me.",
             ),
             (
-                add_boxed,
+                add_args,
                 json!({"paths": ["C:/a.png"], "caption": "c\u{200f}"}),
                 "caption cannot hold invisible",
             ),
@@ -773,11 +656,11 @@ mod tests {
             json!({"id": "abc"})
         );
         assert_eq!(
-            add_boxed(
+            add_args(
                 &json!({"paths": [" C:/a.png ", "C:/b.png"], "caption": " two ", "scope": "me"})
             )
             .unwrap(),
-            json!({"paths": ["C:/a.png", "C:/b.png"], "args": {"caption": "two", "scope": "me"}})
+            json!({"paths": ["C:/a.png", "C:/b.png"], "caption": "two", "scope": "me"})
         );
         assert_eq!(
             update_args(&json!({"ids": ["a", "b"], "moveTo": " Album "})).unwrap(),

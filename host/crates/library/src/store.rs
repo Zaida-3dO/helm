@@ -413,6 +413,8 @@ pub struct ListQuery<'a> {
     pub query: Option<&'a str>,
     /// `image` or `file`.
     pub kind: Option<&'a str>,
+    /// Where the items came from: `phone`, `pc` or `chat`.
+    pub source: Option<&'a str>,
     /// Only items created after this time (an ISO 8601 time).
     pub since: Option<&'a str>,
     /// How many items the page holds (clamped to 1..=100).
@@ -470,6 +472,10 @@ fn list_tx(
         Some("image") => conds.push("i.mime LIKE 'image/%'".to_owned()),
         Some("file") => conds.push("i.mime NOT LIKE 'image/%'".to_owned()),
         _ => {}
+    }
+    if let Some(source) = q.source.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = push(&mut values, Value::Text(source.to_owned()));
+        conds.push(format!("i.source_kind = {p}"));
     }
     if let Some(since) = q.since.map(str::trim).filter(|s| !s.is_empty()) {
         let p = push(&mut values, Value::Text(since.to_owned()));
@@ -651,7 +657,8 @@ fn item_json(
         "source": {"kind": r.source_kind, "label": r.source_label, "chatId": r.source_chat},
         "local": local,
         "readable": readable,
-        "preview": r.preview_sha.is_some(),
+        // Without the hub's own preview, this PC makes one of the picture itself.
+        "preview": r.preview_sha.is_some() || crate::fetch::drawable(&r.mime),
         "expiresAt": expires,
     }))
 }
@@ -671,7 +678,52 @@ pub fn one(db: &Database, id: &str, me: Option<i64>) -> rusqlite::Result<Option<
 
 // ---------------------------------------------------------------- the albums
 
-/// The albums a view shows, each with its live item count, in name order.
+/// How many pictures a cover is made of.
+const COVER_PICTURES: i64 = 3;
+
+/// The newest pictures of an album, or of what came from one source, for its cover.
+fn covers(
+    tx: &rusqlite::Transaction<'_>,
+    view: &View,
+    album: Option<&str>,
+    source: Option<&str>,
+) -> rusqlite::Result<Vec<Json>> {
+    let q = ListQuery {
+        album,
+        query: None,
+        kind: Some("image"),
+        source,
+        since: None,
+        limit: COVER_PICTURES,
+        offset: 0,
+    };
+    let page = list_tx(tx, view, &q)?;
+    Ok(page
+        .items
+        .iter()
+        .map(|i| json!({"id": i["id"], "preview": i["preview"]}))
+        .collect())
+}
+
+/// How many items a view shows, all of them or those from one source, with their cover.
+pub fn summary(db: &Database, view: &View, source: Option<&str>) -> rusqlite::Result<Json> {
+    db.snapshot(|tx| {
+        // The view's own value, when it has one, is ?1; the source comes after it.
+        let mut values: Vec<Value> = view.param().map(Value::Integer).into_iter().collect();
+        let mut sql = format!(
+            "SELECT COUNT(*) FROM library_items i WHERE i.deleted_at IS NULL AND {}",
+            view.sql(true)
+        );
+        if let Some(source) = source {
+            values.push(Value::Text(source.to_owned()));
+            sql.push_str(&format!(" AND i.source_kind = ?{}", values.len()));
+        }
+        let count: i64 = tx.query_row(&sql, rusqlite::params_from_iter(values), |r| r.get(0))?;
+        Ok(json!({"count": count, "covers": covers(tx, view, None, source)?}))
+    })
+}
+
+/// The albums a view shows, each with its live item count and its cover, in name order.
 pub fn albums(db: &Database, view: &View) -> rusqlite::Result<Vec<Json>> {
     db.snapshot(|tx| albums_tx(tx, view))
 }
@@ -715,13 +767,14 @@ fn albums_tx(tx: &rusqlite::Transaction<'_>, view: &View) -> rusqlite::Result<Ve
             None => json!({"personId": "", "name": ""}),
         };
         out.push(json!({
-            "id": id,
+            "id": &id,
             "name": name,
             "builtin": builtin,
             "scope": scope,
             "owner": owner_json,
             "mine": owner.is_some_and(|o| me == Some(o)),
             "count": count,
+            "covers": covers(tx, view, Some(&id), None)?,
         }));
     }
     Ok(out)

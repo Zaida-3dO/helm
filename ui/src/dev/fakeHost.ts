@@ -34,6 +34,7 @@ import { updatesFakeOps } from './fake-updates.ts';
 import { claudeUpdateFakeOps } from './fake-claude-update.ts';
 import { itemLinksFakeOps } from './fake-itemlinks.ts';
 import { hubFakeOps } from './fake-hub.ts';
+import { libraryFakeOps } from './fake-library.ts';
 import { profilesFakeOps } from './fake-profiles.ts';
 import { devicesFakeOps, remoteFakeCatalogue, remoteFakeChat, remoteFakeRefusal } from './fake-devices.ts';
 import { knowledgeFakeOps } from './fake-knowledge.ts';
@@ -87,6 +88,7 @@ export function registerFakeOps(prefixes: string[], handler: FakeOpHandler): voi
 { const cu = claudeUpdateFakeOps(); registerFakeOps(cu.prefixes, cu.handler); }
 { const il = itemLinksFakeOps(); registerFakeOps(il.prefixes, il.handler); }
 { const nc = newChatFakeOps(); registerFakeOps(nc.prefixes, nc.handler); }
+{ const lb = libraryFakeOps(); registerFakeOps(lb.prefixes, lb.handler); }
 { const hub = hubFakeOps(); registerFakeOps(hub.prefixes, hub.handler); }
 { const pf = profilesFakeOps(); registerFakeOps(pf.prefixes, pf.handler); }
 { const dv = devicesFakeOps(); registerFakeOps(dv.prefixes, dv.handler); }

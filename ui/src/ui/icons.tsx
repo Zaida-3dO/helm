@@ -107,6 +107,7 @@ import {
   ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Square,
   SquarePen,
@@ -117,6 +118,7 @@ import {
   Trash,
   TriangleAlert,
   Undo2,
+  Upload,
   Users,
   Volume2,
   Wand,
@@ -237,6 +239,8 @@ export const IconShieldOff = kitIcon(ShieldOff, 'shield-off');
 export const IconPlan = kitIcon(ClipboardList, 'clipboard-list');
 export const IconMic = kitIcon(Mic, 'mic');
 export const IconImage = kitIcon(Image, 'image');
+export const IconPhone = kitIcon(Smartphone, 'smartphone');
+export const IconUpload = kitIcon(Upload, 'upload');
 export const IconEnter = kitIcon(CornerDownLeft, 'corner-down-left');
 export const IconPause = kitIcon(Pause, 'pause');
 export const IconPlay = kitIcon(Play, 'play');
