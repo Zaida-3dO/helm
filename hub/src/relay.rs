@@ -17,7 +17,9 @@
 //! |---|---|---|
 //! | hub → Helm | `welcome` | `version`, and who this line is: `personId`, `person`, `machineId`, `machine`; plus `speechPort` when the speech line is on: the port of the speech server's health address, so a machine that hosts the server itself can check `127.0.0.1` on it |
 //! | hub → Helm | `call` | `id`, `client`, `tool`, `args`, `personId` (the hub person the call acts as, when the hub knows one). `client` names the caller: a client's name, or `peer:<person>` for a household member's call |
-//! | hub → Helm | `telegram` | `id`, `text`, `sentAt` (ms), `ageMinutes` (null when fresh), `bot`, `personId` (whose Telegram this is, when the hub knows). A voice note's `text` is `[Voice note] <transcript>`; a reply or quote puts `Replying to: "<quoted text>"` on the first line. With files: `images` (pictures Helm shows) and `files` (anything else), each a list of `name`, `mediaType` and base64 `data`; at most 10 files and 50 MB in all |
+//! | hub → Helm | `telegram` | `id`, `text`, `sentAt` (ms), `ageMinutes` (null when fresh), `bot`, `personId` (whose Telegram this is, when the hub knows). `alerts` (left out when there are none): what the bot told this person since they last wrote, oldest first, each `{text, level, topic, sentAt}`, so a short answer can be understood. A voice note's `text` is `[Voice note] <transcript>`; a reply or quote puts `Replying to: "<quoted text>"` on the first line. With files: `images` (pictures Helm shows) and `files` (anything else), each a list of `name`, `mediaType` and base64 `data`; at most 10 files and 50 MB in all |
+//! | hub → Helm | `telegram_alert` | `id`, `personId`, `level` (`wake`, `today`, `soon` or `note`), `text`, `topic` (or null), `onto` (the id of an earlier alert this one is about, or null), `sentAt` (ms), `sent` and `messageId`: with `sent` false a `soon` or `note` alert for Helm to keep, answered with `telegram_alert_ack` within a minute or the bot sends it itself; with `sent` true word of a message the bot has sent, which needs no answer. Only a PC whose last `device` frame said `alerts` is sent either (see `alerts.rs`) |
+//! | Helm → hub | `telegram_alert_ack` | `id`, `personId`: Helm keeps the alert `id` |
 //! | hub → Helm | `telegram_stop` | `personId` (optional): stop the running turn of that person's Telegram chat |
 //! | hub → Helm | `telegram_group` | `id`, `personId` (the person the group belongs to), `groupId` (the group's chat id, as text), `groupTitle`, `messageId`, `from` (`id`, `name`, `username` or null), `text` (the text or caption; a file is named by its label line and "(not passed on in groups)"), `sentAt` (ms), `ageMinutes` (null when fresh), `mentioned` (whether it is addressed to the bot), `replyTo` (`messageId`, `from`, `text` cut to 300 characters; or null): a message in a group the hub lists (see `tggroups.rs`). Sent again every 45 s until `telegram_group_ack`, dropped after the queue lifetime |
 //! | hub → Helm | `telegram_answer` | `id`, `index`, `personId` (whose Telegram this is, when the hub knows): the user tapped button `index` (from 0) of the ask `id`. Sent once per ask |
@@ -59,7 +61,7 @@
 //! | Helm → hub | `voice_es_span` | `request` (the phone's id for the selection, 1-64 of `A-Za-z0-9_-`), `text` or `error` (one of them, at most 8000 characters), `personId` (optional): the answer to a selection the phone asked to translate. Passed on as `es_span` |
 //! | hub → Helm | `voice_es_events` | `personId`, `events` (at most 50 of `{id, seen, taps, spans, at}`): what the phone's reader did with Spanish messages (`POST /voice/es`) |
 //! | hub → Helm | `voice_es_translate` | `personId`, `request`, `text` (1-2000 characters), `to` (`en` or `es`): a selection the phone wants translated (`POST /voice/es`); answered with `voice_es_span` |
-//! | Helm → hub | `device` | `uid`, `name`, `run` (whether other devices may run this Helm's chats), `people` (optional list of `{personId, telegram, voice, speaker}`: the hub people this PC acts for, its home person first, and whether it takes each one's Telegram / voice / speaker turns; a PC whose last frame did not claim a person with `speaker` true is never sent that person's speaker turns): sent after `sharing` on every line-up and on change. Only a token with the `peer` scope takes part; the hub answers every `peer` line with a fresh `devices`, and keeps the channel flags only while the line is up |
+//! | Helm → hub | `device` | `uid`, `name`, `run` (whether other devices may run this Helm's chats), `alerts` (optional: this Helm understands `telegram_alert`), `people` (optional list of `{personId, telegram, voice, speaker}`: the hub people this PC acts for, its home person first, and whether it takes each one's Telegram / voice / speaker turns; a PC whose last frame did not claim a person with `speaker` true is never sent that person's speaker turns): sent after `sharing` on every line-up and on change. Only a token with the `peer` scope takes part; the hub answers every `peer` line with a fresh `devices`, and keeps the channel flags only while the line is up |
 //! | hub → Helm | `devices` | `list`: every device of the household, `{uid, name, personId, person, people ([{personId, person}]), online, lastSeenAt, run, self}`; sent to each `peer` line when a device frame arrives and whenever a line comes up or drops |
 //! | Helm → hub | `person_ensure` | `id`, `name`: make (or find, ignoring case) a hub person of this name for one of this PC's profiles; answered with `person_result`. Needs the `peer` scope |
 //! | hub → Helm | `person_result` | `id` (the `person_ensure`'s), `ok`, `personId`, `person` (the stored name), `created` (bool); or `ok` false with `error` |
@@ -164,6 +166,8 @@ pub const TOO_LARGE: &str = "too_large";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Upstream {
     TelegramAck(String),
+    /// Helm has the alert it was offered (`telegram_alert`), on its list or for its digest.
+    TelegramAlertAck(String),
     TelegramStatus(String),
     TelegramFinal(String),
     TelegramNotify(String),
@@ -387,6 +391,7 @@ impl Upstream {
         matches!(
             self,
             Upstream::TelegramAck(_)
+                | Upstream::TelegramAlertAck(_)
                 | Upstream::TelegramGroupAck(_)
                 | Upstream::TelegramStatus(_)
                 | Upstream::TelegramFinal(_)
@@ -582,6 +587,9 @@ pub struct Line {
     /// said. Only meaningful while the line is up: a new connection starts with none, like
     /// `sharing`.
     claims: Mutex<HashMap<i64, (bool, bool, bool)>>,
+    /// Whether this PC keeps the alerts that need not disturb anyone, as its last `device` frame
+    /// said. Forgotten with the claims.
+    takes_alerts: AtomicBool,
     upstream: mpsc::UnboundedSender<RawUpstream>,
     /// Told `true` when a connection attaches and `false` when the current one ends (the
     /// household's device list follows it).
@@ -625,6 +633,7 @@ impl Line {
                 activity: AtomicU64::new(0),
                 sharing: Mutex::new(Sharing::default()),
                 claims: Mutex::new(HashMap::new()),
+                takes_alerts: AtomicBool::new(false),
                 upstream,
                 on_change: Mutex::new(None),
                 up: tokio::sync::Notify::new(),
@@ -691,7 +700,13 @@ impl Line {
             .collect();
     }
 
+    /// Whether this PC keeps the alerts that need not disturb anyone.
+    pub fn takes_alerts(&self) -> bool {
+        self.takes_alerts.load(Ordering::SeqCst)
+    }
+
     fn reset_claims(&self) {
+        self.takes_alerts.store(false, Ordering::SeqCst);
         self.claims
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1005,6 +1020,13 @@ impl Line {
                 }
                 None => false,
             },
+            Some("telegram_alert_ack") => match s("id") {
+                Some(id) => self
+                    .upstream
+                    .send((claimed, Upstream::TelegramAlertAck(id)))
+                    .is_ok(),
+                None => false,
+            },
             Some("telegram_group_ack") => match s("id") {
                 Some(id) => self
                     .upstream
@@ -1232,6 +1254,9 @@ impl Line {
             },
             Some("device") => match (s("uid"), s("name")) {
                 (Some(uid), Some(name)) => {
+                    let alerts = v.get("alerts").and_then(Value::as_bool);
+                    self.takes_alerts
+                        .store(alerts.unwrap_or(false), Ordering::SeqCst);
                     let people = match v.get("people") {
                         None => Some(Vec::new()),
                         Some(Value::Null) => Some(Vec::new()),

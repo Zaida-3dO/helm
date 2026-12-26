@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::{AlertLevel, SaidAlert};
 use helm_core::db::MigrationRegistry;
 use helm_ipc::ApiError;
 use serde_json::Value;
@@ -195,11 +196,21 @@ fn an_owed_answer_is_offered_again_until_it_goes_up_and_the_close_completes_afte
 
 #[test]
 fn a_turn_that_never_starts_is_not_left_silent() {
+    // A message held on purpose (the graphics card, say) is timed from when it is handed over.
+    let mut m = Mirror::new(0, T0);
+    let held = Snap {
+        held: true,
+        ..idle(None)
+    };
+    let later = T0 + 10 * START_WAIT_MS;
+    assert!(m.step(&held, later).is_empty());
+    assert!(m.step(&idle(None), later + START_WAIT_MS - 1).is_empty());
+    assert!(!m.done);
     let mut m = Mirror::new(0, T0);
     assert!(m.step(&idle(None), T0 + START_WAIT_MS - 1).is_empty());
     let out = m.step(&idle(None), T0 + START_WAIT_MS);
     assert!(
-        matches!(&out[..], [Up::Final(t)] if t.contains("not started")),
+        matches!(&out[..], [Up::Final(t)] if t.contains("not started on that")),
         "{out:?}"
     );
     assert!(m.done);
@@ -582,6 +593,7 @@ fn build_env(spawner: Arc<dyn helm_chats::runtime::Spawner>) -> Env {
     helm_devices::register_migrations(&mut reg);
     // The gate ledger rides along: a delivery reads it for items held for the person.
     reg.initializer("relay", crate::tg_ledger::init);
+    reg.initializer("relay-tg-sent", crate::tg_sent::init);
     let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
     let rt = ChatRuntime::new(
         db.clone(),
@@ -638,6 +650,7 @@ fn msg(id: &str, text: &str) -> TelegramMessage {
         sent_at: 0,
         age_minutes: None,
         bot: Some("helm_bot".into()),
+        alerts: Vec::new(),
     }
 }
 
@@ -646,6 +659,134 @@ async fn place_async(c: &Ctx, m: TelegramMessage) -> Result<Placed, String> {
     tokio::task::spawn_blocking(move || place(&c, &m, helm_core::now_ms()))
         .await
         .unwrap()
+}
+
+/// What the hub hands over of other programs' alerts: one that can wait is kept (for the digest or
+/// on the pinned list) or refused so the bot sends it itself; one the bot sent is noted as on the
+/// phone; and what the person was told goes with their next message.
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_are_kept_or_left_to_the_bot_and_told_with_the_next_message() {
+    let e = env();
+    let (line, mut rx) = crate::client::LineHandle::detached_for_tests();
+    line.set_online_for_tests();
+    let alert = |id: &str, level: AlertLevel, topic: &str, sent: bool| TelegramAlert {
+        id: id.into(),
+        person: None,
+        level,
+        text: format!("<b>{topic}</b> needs a look"),
+        topic: Some(topic.into()),
+        picture: None,
+        onto: None,
+        sent_at: 0,
+        sent,
+        message_id: sent.then_some(40),
+    };
+    let take = |a: TelegramAlert| {
+        let (c, line) = (e.ctx.clone(), line.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::alerts::take(&c, Some(&line), &a, helm_core::now_ms())
+        })
+    };
+    let pid = e.ctx.profile_id.clone();
+    let rows = |states: &[crate::tg_ledger::State]| {
+        e.db.snapshot(|tx| crate::tg_ledger::rows(tx, &pid, states))
+            .unwrap()
+    };
+    let list = || {
+        e.db.snapshot(|tx| crate::tg_sent::standing_lines(tx, &pid))
+            .unwrap()
+    };
+    use crate::tg_ledger::State;
+
+    // A hub that cannot pin: the line comes off again and the bot says it.
+    assert!(take(alert("1", AlertLevel::Soon, "hall sensor", false))
+        .await
+        .unwrap()
+        .is_err());
+    assert!(list().is_empty());
+
+    // One that can: the line goes on the pinned list.
+    line.set_features(vec![crate::client::FEATURE_TG_MESSAGE.to_owned()]);
+    let hub = line.clone();
+    tokio::spawn(async move {
+        while let Some((_, frame)) = rx.recv().await {
+            if let Some(id) = frame["id"].as_str() {
+                hub.resolve_peer(id, Ok(serde_json::json!({ "ok": true, "messageId": 77 })));
+            }
+        }
+    });
+    take(alert("2", AlertLevel::Soon, "hall sensor", false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        list(),
+        [(
+            "hall-sensor".to_owned(),
+            "hall sensor needs a look".to_owned()
+        )]
+    );
+
+    // Background is held for the digest; word that the bot sent it after all closes the row.
+    take(alert("3", AlertLevel::Note, "weekly check", false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows(&[State::Held]).len(), 1);
+    take(alert("3", AlertLevel::Note, "weekly check", true))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rows(&[State::Held]).is_empty());
+    let on_phone =
+        e.db.snapshot(|tx| crate::tg_sent::recent(tx, &pid, helm_core::now_ms()))
+            .unwrap();
+    assert!(on_phone
+        .iter()
+        .any(|m| m.message_id == Some(40) && m.text == "weekly check needs a look"));
+
+    // One that rings is the bot's to send.
+    assert!(take(alert("4", AlertLevel::Wake, "water", false))
+        .await
+        .unwrap()
+        .is_err());
+
+    // A picture with no words is noted as one line that names it.
+    let mut picture = alert("5", AlertLevel::Note, "photo", true);
+    (picture.text, picture.message_id) = (String::new(), Some(41));
+    picture.picture = Some("IMG_1.jpg".into());
+    take(picture).await.unwrap().unwrap();
+    let on_phone =
+        e.db.snapshot(|tx| crate::tg_sent::recent(tx, &pid, helm_core::now_ms()))
+            .unwrap();
+    assert!(on_phone
+        .iter()
+        .any(|m| m.message_id == Some(41) && m.text == "a picture (IMG_1.jpg)"));
+
+    // Word that it is over takes the line off the pinned list.
+    take(alert("6", AlertLevel::Over, "hall sensor", false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(list().is_empty());
+
+    // The person's next message carries what they were told.
+    let mut m = msg("h-1", "done");
+    m.alerts = vec![SaidAlert {
+        text: "Pay the council tax".into(),
+        topic: Some("reminder:a1".into()),
+        picture: None,
+    }];
+    let Placed::Sent { chat, .. } = place_async(&e.ctx, m).await.unwrap() else {
+        panic!("the message goes into a chat");
+    };
+    let text = subs(&e.db, &chat)[0].4.clone();
+    for want in [
+        "Pinned list (hall sensor)",
+        "Alert (reminder:a1): \"Pay the council tax\"",
+    ] {
+        assert!(text.contains(want), "{text}");
+    }
 }
 
 /// (id, origin, mode, state, text) of every submission in the chat.
@@ -2083,7 +2224,7 @@ async fn a_refused_model_opens_the_chat_on_the_app_default() {
     };
     let why = ignored.expect("the refusal is told");
     assert!(
-        why.contains("refused") && why.contains("app default"),
+        why.contains("refused") && why.contains("the usual model"),
         "{why}"
     );
     let sent = subs(&e.db, &chat);
@@ -3119,14 +3260,14 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
             false,
             false,
             vec![],
-            Some("so this chat opened on the app default"),
+            Some("so this one opened on the usual model"),
             None,
         ),
         (
             true,
             true,
             vec!["local/strata/everyday".into()],
-            Some("so this chat opened on the listed model or the app default"),
+            Some("so this one opened on another from your list"),
             Some("local/strata/everyday"),
         ),
         (true, false, vec![], None, Some("local/strata/some-model")),
@@ -3148,7 +3289,7 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
             .unwrap();
         match note {
             Some(n) => assert!(
-                matches!(&p, Placed::Sent { ignored: Some(w), .. } if w.contains("not available") && w.contains(n)),
+                matches!(&p, Placed::Sent { ignored: Some(w), .. } if w.contains("isn't available") && w.contains(n)),
                 "{p:?}"
             ),
             None => assert!(matches!(&p, Placed::Sent { ignored: None, .. }), "{p:?}"),
@@ -3399,8 +3540,9 @@ fn the_voice_mirror_gives_a_working_line_then_one_answer_and_keeps_an_unsent_one
     assert_eq!(
         r.sentences,
         [
-            "Helm has not started that yet.",
-            "It is saved in the voice chat."
+            "I've not started on that yet.",
+            "It's saved, so you don't need to say it again.",
+            "Helm on the PC shows what's in the way."
         ]
     );
     let chat = vs::Live {
