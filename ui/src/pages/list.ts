@@ -1,17 +1,72 @@
-// One Pages list, as plain data: this PC's pins first, then every paired PC's, flat — the PC is a
-// detail on a row, never a group header. Pins are de-duplicated by (PC, path). A PC whose hello
-// named its profiles marks the pins of a profile acting for someone else as another person's:
-// they stay in the list, shown muted, and open like any other (pins made before profiles
-// existed, with no profile, count as the acting person's; a PC that says nothing about its
-// profiles marks none).
+// The pinned pages as plain data: this PC's grouped by the project they belong to, and the ones on
+// other PCs, where the PC is a detail on a row and never a group of its own. Pins are de-duplicated by
+// (PC, path). A PC whose hello named its profiles marks the pins of a profile acting for someone else
+// as another person's; they stay in the list and open like any other (pins made before profiles
+// existed, with no profile, count as the acting person's).
 
 import type { PinnedPage, RemotePages } from './api.ts';
 import type { DevicesList } from '../devices/api.ts';
+import type { ProjectNode } from '../api/projects.ts';
 
-/** The letter tile for a page with no icon of its own: the title's first character, upper case. */
-export function tileLetter(title: string): string {
-  const first = Array.from(title.trim())[0];
-  return first ? first.toUpperCase() : '';
+/** Its file has changed since it was last on screen. */
+export function isFresh(p: PinnedPage): boolean {
+  return typeof p.changedAt === 'number' && p.seenAt !== undefined && p.changedAt > p.seenAt;
+}
+
+export type CoverKind = 'calendar' | 'chart' | 'tiles' | 'lines';
+
+/** What the cover hints at, from the words of the page's title. */
+export function coverKind(title: string): CoverKind {
+  if (/\b(calendar|rota|timetable|week|month(ly)? plan|planner)\b/i.test(title)) return 'calendar';
+  if (/\b(chart|visitors|usage|budget|spend|sales|stats|numbers|report|benchmark|audit|dashboard)/i.test(title)) return 'chart';
+  if (/\b(choices|choose|options|gallery|pictures|photos|designs?|mock-?ups?|compare)/i.test(title)) return 'tiles';
+  return 'lines';
+}
+
+export interface PageCard {
+  page: PinnedPage;
+  /** The chat the page belongs to, when it is still there. */
+  chat: { id: string; title: string } | null;
+}
+
+export interface PageGroup {
+  id: string;
+  name: string;
+  colour: string | null;
+  cards: PageCard[];
+}
+
+const folderKey = (path: string) => path.replace(/^\\\\\?\\/, '').replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
+
+/**
+ * This PC's pages under their project: their chat's, else the one whose folder holds the file. Groups
+ * and pages keep the list's order; what belongs to no project comes last.
+ */
+export function groupPages(
+  pages: readonly PinnedPage[],
+  chats: readonly { id: string; title?: string | null; projectId?: string | null }[],
+  projects: readonly Pick<ProjectNode, 'id' | 'name' | 'colour' | 'path'>[],
+): PageGroup[] {
+  const chatOf = new Map(chats.map((c) => [c.id, c]));
+  const projectOf = new Map(projects.map((p) => [p.id, p]));
+  const holding = (path: string) => {
+    const key = folderKey(path);
+    return projects.filter((p) => p.path && key.startsWith(`${folderKey(p.path)}\\`)).sort((a, b) => b.path!.length - a.path!.length)[0];
+  };
+  const groups = new Map<string, PageGroup>();
+  const none: PageGroup = { id: '', name: 'Other pages', colour: null, cards: [] };
+  for (const page of pages) {
+    const chat = page.chatId ? chatOf.get(page.chatId) : undefined;
+    const project = (chat?.projectId && projectOf.get(chat.projectId)) || holding(page.path);
+    let g = none;
+    if (project) {
+      g = groups.get(project.id) ?? { id: project.id, name: project.name, colour: project.colour, cards: [] };
+      groups.set(project.id, g);
+    }
+    g.cards.push({ page, chat: chat ? { id: chat.id, title: chat.title || 'Untitled chat' } : null });
+  }
+  if (none.cards.length === 0) return [...groups.values()];
+  return groups.size > 0 ? [...groups.values(), none] : [{ ...none, name: 'Pinned' }];
 }
 
 export interface PageRow {

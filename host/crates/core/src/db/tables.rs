@@ -218,6 +218,7 @@ pub const CLASSIFIED_TABLES: &[(&str, TableClass)] = &[
     // Sealed pages: pins are made through app_pin_page; a page's saved state is its own.
     ("pinned_pages", Tool),
     ("page_state", Data),
+    ("page_seen", Data),
     // Memory indexing: what is uploaded to the hub's search index is the user's decision (agents
     // go through app_memory_index and the Allow card); the doc rows are only a record of what was sent.
     ("memindex_sources", Tool),

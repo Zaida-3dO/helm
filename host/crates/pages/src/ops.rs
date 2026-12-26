@@ -136,6 +136,7 @@ fn page_open(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         .snapshot(|tx| store::is_pinned_for(tx, &profile, &checked.key))
         .map_err(internal)?;
     let opened = server.open(&path, network).map_err(page_error)?;
+    seen(ctx, &db, &opened.key)?;
     let (state, revision, pins) = db
         .snapshot(|tx| {
             let (s, r) = store::state_get(tx, &opened.key)?;
@@ -158,7 +159,9 @@ struct SessionArgs {
 fn page_reload(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: SessionArgs = parse(args)?;
     let server = ctx.services.need::<PageServer>()?;
-    Ok(server.reload(&a.session).map_err(page_error)?.to_json())
+    let opened = server.reload(&a.session).map_err(page_error)?;
+    seen(ctx, &*ctx.services.need::<Database>()?, &opened.key)?;
+    Ok(opened.to_json())
 }
 
 fn page_close(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
@@ -237,6 +240,14 @@ struct PinArgs {
     chat_id: Option<String>,
     #[serde(default)]
     profile_id: Option<String>,
+}
+
+/// The page as it is now is on screen. The list hears of it, for the page's "Updated" mark.
+fn seen(ctx: &OpCtx, db: &Database, key: &str) -> Result<(), ApiError> {
+    db.write(|tx| store::mark_seen(tx, key, helm_core::now_ms()))
+        .map_err(internal)?;
+    changed(ctx);
+    Ok(())
 }
 
 fn changed(ctx: &OpCtx) {
@@ -359,6 +370,12 @@ struct ListArgs {
     chat_id: Option<String>,
 }
 
+fn modified_ms(path: &str) -> Option<i64> {
+    let at = std::fs::metadata(path).ok()?.modified().ok()?;
+    let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
+
 fn page_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ListArgs = parse(args)?;
     let db = ctx.services.need::<Database>()?;
@@ -366,9 +383,20 @@ fn page_list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         let chat = a.chat_id.as_deref()?;
         ctx.services.get::<ChatProfileLookup>()?.0.profile_of(chat)
     });
-    let pages = db
-        .snapshot(|tx| store::list(tx, profile.as_deref()))
+    let mut pages = db
+        .snapshot(|tx| {
+            let mut pages = store::list(tx, profile.as_deref())?;
+            for p in &mut pages {
+                let at = store::seen_at(tx, p["id"].as_str().unwrap_or_default())?;
+                p["seenAt"] = json!(at);
+            }
+            Ok::<_, rusqlite::Error>(pages)
+        })
         .map_err(internal)?;
+    // When its file last changed; null when it cannot be read.
+    for p in &mut pages {
+        p["changedAt"] = json!(p["path"].as_str().and_then(modified_ms));
+    }
     Ok(json!({ "pages": pages }))
 }
 
@@ -516,6 +544,7 @@ mod tests {
         std::fs::write(files.path().join("notes.txt"), "no").unwrap();
         let mut reg = MigrationRegistry::new();
         reg.initializer("pages", store::init);
+        reg.initializer("pages-seen", store::add_seen);
         // The roll-over column belongs to the chats crate; a pin's reads follow it.
         reg.initializer("stacks", |tx| {
             tx.execute_batch("ALTER TABLE chats ADD COLUMN stack_id TEXT;")
@@ -667,6 +696,21 @@ mod tests {
         };
         assert_eq!(titles(json!({})), ["Plan"]);
         assert_eq!(titles(json!({"chatId": "c1"})), ["Plan"]);
+        // The list says when a page's file changed and when it was last on screen: opening it is
+        // looking at it.
+        let times = || {
+            let p = page_list(&ctx, json!({})).unwrap()["pages"][0].clone();
+            (
+                p["changedAt"].as_i64().unwrap(),
+                p["seenAt"].as_i64().unwrap(),
+            )
+        };
+        assert!(times().0 > 0);
+        db.write(|tx| tx.execute("UPDATE page_seen SET seen_at = 1", []))
+            .unwrap();
+        assert!(times().1 < times().0);
+        page_open(&ctx, json!({"path": abs})).unwrap();
+        assert!(times().1 >= times().0);
         assert!(titles(json!({"profileId": "profile-b"})).is_empty());
         // Opening a pinned page reports its pin and runs online: the pin for the chat's profile
         // decides, and an open with no chat (from the Pages list) counts any pin.

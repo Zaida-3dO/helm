@@ -44,5 +44,6 @@ pub struct ChatProfileLookup(pub std::sync::Arc<dyn ChatProfiles>);
 
 pub fn register_migrations(reg: &mut helm_core::db::MigrationRegistry) {
     reg.initializer("pages", store::init)
-        .initializer("pages-pin-position", store::add_pin_position);
+        .initializer("pages-pin-position", store::add_pin_position)
+        .initializer("pages-seen", store::add_seen);
 }

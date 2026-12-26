@@ -86,10 +86,17 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
   let saved: unknown = { version: 1, sets: {} };
   const contextOn = new Set<string>();
   let comments: Array<Record<string, unknown>> = [];
-  // Two pinned pages, one with a long title, so the Pages list has rows to show.
+  // Pinned pages of each kind of cover, one with a long title, one changed since it was last open.
+  const HOUR = 3_600_000;
+  const pin = (n: number, path: string, title: string, chatId: string | null, hoursAgo: number, fresh = false) => {
+    const changedAt = Date.now() - hoursAgo * HOUR;
+    return { id: `pg${n}`, profileId: '', path: path.includes(':') ? path : `${FAKE_ROOT}\\${path}`, title, chatId, pinnedAt: n, position: null as number | null, changedAt, seenAt: fresh ? 0 : Date.now() };
+  };
   let pinned = [
-    { id: 'pg1', profileId: '', path: `${FAKE_ROOT}\\pages\\budget\\page.html`, title: 'Budget', chatId: null, pinnedAt: 1, position: null as number | null },
-    { id: 'pg2', profileId: '', path: `${FAKE_ROOT}\\notes\\weekly-plans\\garden\\planting-calendar.html`, title: 'Planting calendar for the spring beds and the greenhouse', chatId: null, pinnedAt: 2, position: null as number | null },
+    pin(1, 'C:\\Users\\me\\Documents\\notes\\budget\\page.html', 'Budget', null, 70),
+    pin(2, 'C:\\Users\\me\\Documents\\notes\\front.html', 'Front page choices', 'c1', 26),
+    pin(3, 'pages\\shed.html', 'Shed drawing', 'c1', 2),
+    pin(4, 'notes\\weekly-plans\\garden\\planting-calendar.html', 'Planting calendar for the spring beds and the greenhouse', 'c1', 1, true),
   ];
   const pinnedInOrder = () =>
     [...pinned].sort((a, b) => Number(a.position ?? 1e9) - Number(b.position ?? 1e9) || b.pinnedAt - a.pinnedAt);
@@ -262,8 +269,8 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
       case 'page_state_reset':
         return { revision: 1 };
       case 'page_pin': {
-        const page = { id: `pg${Date.now()}`, profileId: '', path: String(args.path ?? ''), title: String(args.path ?? '').split('\\').pop() ?? 'page', chatId: null, pinnedAt: Date.now(), position: null as number | null };
-        pinned = [...pinned, page];
+        const page = { id: `pg${Date.now()}`, profileId: '', path: String(args.path ?? ''), title: String(args.title ?? String(args.path ?? '').split('\\').pop() ?? 'page'), chatId: null, pinnedAt: Date.now(), position: null as number | null, changedAt: Date.now(), seenAt: Date.now() };
+        pinned = [...pinned.filter((p) => p.path !== page.path), page];
         return { page, created: true };
       }
       case 'page_pin_move': {
@@ -280,7 +287,7 @@ export function panelFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         return { moved: true };
       }
       case 'page_icon':
-        // The fake Budget page carries an icon; the rest show the letter tile.
+        // The fake Budget page carries an icon; the rest show a drawn cover.
         return String(args.path ?? '').includes('budget')
           ? { icon: 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="3" fill="#4b7bec"/></svg>') }
           : { icon: null };
