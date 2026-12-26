@@ -210,7 +210,7 @@ fn a_turn_that_never_starts_is_not_left_silent() {
     assert!(m.step(&idle(None), T0 + START_WAIT_MS - 1).is_empty());
     let out = m.step(&idle(None), T0 + START_WAIT_MS);
     assert!(
-        matches!(&out[..], [Up::Final(t)] if t.contains("start on that")),
+        matches!(&out[..], [Up::Final(t)] if t.contains("not started on that")),
         "{out:?}"
     );
     assert!(m.done);
@@ -675,6 +675,7 @@ async fn alerts_are_kept_or_left_to_the_bot_and_told_with_the_next_message() {
         level,
         text: format!("<b>{topic}</b> needs a look"),
         topic: Some(topic.into()),
+        picture: None,
         onto: None,
         sent_at: 0,
         sent,
@@ -750,11 +751,31 @@ async fn alerts_are_kept_or_left_to_the_bot_and_told_with_the_next_message() {
         .unwrap()
         .is_err());
 
+    // A picture with no words is noted as one line that names it.
+    let mut picture = alert("5", AlertLevel::Note, "photo", true);
+    (picture.text, picture.message_id) = (String::new(), Some(41));
+    picture.picture = Some("IMG_1.jpg".into());
+    take(picture).await.unwrap().unwrap();
+    let on_phone =
+        e.db.snapshot(|tx| crate::tg_sent::recent(tx, &pid, helm_core::now_ms()))
+            .unwrap();
+    assert!(on_phone
+        .iter()
+        .any(|m| m.message_id == Some(41) && m.text == "a picture (IMG_1.jpg)"));
+
+    // Word that it is over takes the line off the pinned list.
+    take(alert("6", AlertLevel::Over, "hall sensor", false))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(list().is_empty());
+
     // The person's next message carries what they were told.
     let mut m = msg("h-1", "done");
     m.alerts = vec![SaidAlert {
         text: "Pay the council tax".into(),
         topic: Some("reminder:a1".into()),
+        picture: None,
     }];
     let Placed::Sent { chat, .. } = place_async(&e.ctx, m).await.unwrap() else {
         panic!("the message goes into a chat");
@@ -3509,8 +3530,9 @@ fn the_voice_mirror_gives_a_working_line_then_one_answer_and_keeps_an_unsent_one
     assert_eq!(
         r.sentences,
         [
-            "I couldn't start on that yet.",
-            "It's saved, so you don't need to say it again."
+            "I've not started on that yet.",
+            "It's saved, so you don't need to say it again.",
+            "Helm on the PC shows what's in the way."
         ]
     );
     let chat = vs::Live {

@@ -6,6 +6,7 @@
 //!   digest. `Ok` means Helm has it; anything else and the bot sends it itself.
 //! - word of a message the bot has sent, noted as being on the person's phone, so their Telegram
 //!   chat answers or edits it instead of saying the same again.
+//! - word that what one was about is over: its line comes off the pinned list.
 
 use crate::client::{AlertLevel, LineHandle, SaidAlert, TelegramAlert};
 use crate::sink::Ctx;
@@ -25,6 +26,9 @@ pub(crate) fn take(
     a: &TelegramAlert,
     now: i64,
 ) -> Result<(), String> {
+    if a.level == AlertLevel::Over {
+        return off_the_list(c, line.ok_or("there is no line to the hub")?, a, now);
+    }
     if a.sent {
         return noted(c, a, now);
     }
@@ -36,12 +40,13 @@ pub(crate) fn take(
         AlertLevel::Soon => on_the_list(c, line.ok_or("there is no line to the hub")?, a, now),
         AlertLevel::Note => for_the_digest(c, a, now),
         AlertLevel::Wake | AlertLevel::Today => Err("that one rings now".into()),
+        AlertLevel::Over => unreachable!("handled above"),
     }
 }
 
 /// The bot has sent it: note what the phone shows.
 fn noted(c: &Ctx, a: &TelegramAlert, now: i64) -> Result<(), String> {
-    let text = plain(&a.text);
+    let text = as_shown(&a.text, a.picture.as_deref());
     let urgent = matches!(a.level, AlertLevel::Wake | AlertLevel::Today);
     c.db.write(|tx| {
         let edited = match a.message_id {
@@ -145,6 +150,41 @@ fn on_the_list(c: &Ctx, line: &LineHandle, a: &TelegramAlert, now: i64) -> Resul
     Ok(())
 }
 
+/// What `a` was about is over, so its line goes.
+fn off_the_list(c: &Ctx, line: &LineHandle, a: &TelegramAlert, now: i64) -> Result<(), String> {
+    let key = standing_key(a);
+    let before =
+        c.db.snapshot(|tx| tg_sent::standing_lines(tx, &c.profile_id))
+            .map_err(|_| "the pinned list could not be read".to_owned())?
+            .into_iter()
+            .find(|(k, _)| *k == key);
+    let Some((_, old)) = before else {
+        return Ok(());
+    };
+    c.db.write(|tx| tg_sent::standing_remove(tx, &c.profile_id, &key))
+        .map_err(|_| "the line could not be removed".to_owned())?;
+    if let Err(e) = crate::tg_gate::refresh_standing(&c.db, line, &c.person, &c.profile_id, now) {
+        // The hub offers it again, so the line stays until the phone can be changed.
+        let undone =
+            c.db.write(|tx| tg_sent::standing_set(tx, &c.profile_id, &key, &old, now));
+        if undone.is_err() {
+            log::warn!("relay: a line could not be put back on the pinned list");
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// What the phone shows of an alert, in bare words.
+fn as_shown(text: &str, picture: Option<&str>) -> String {
+    let words = plain(text);
+    match picture {
+        None => words,
+        Some(name) if words.is_empty() => format!("a picture ({name})"),
+        Some(name) => format!("{words} (with a picture, {name})"),
+    }
+}
+
 /// The pinned list's key for an alert: what it is about, so the next word on the same thing
 /// replaces the line. With no topic, the alert it follows on from, else itself.
 fn standing_key(a: &TelegramAlert) -> String {
@@ -214,7 +254,7 @@ pub(crate) fn said_notes(said: &[SaidAlert]) -> impl Iterator<Item = SentNote> +
             Some(t) => format!("Alert ({t})"),
             None => "Alert".to_owned(),
         },
-        text: telegram::cut_chars(&plain(&a.text), 600).0,
+        text: telegram::cut_chars(&as_shown(&a.text, a.picture.as_deref()), 600).0,
     })
 }
 
@@ -230,6 +270,7 @@ mod tests {
             level: AlertLevel::Soon,
             text: String::new(),
             topic: topic.map(str::to_owned),
+            picture: None,
             onto: onto.map(str::to_owned),
             sent_at: 0,
             sent: false,
@@ -259,6 +300,11 @@ mod tests {
         ] {
             assert_eq!(plain(text), want);
         }
+        assert_eq!(as_shown("", Some("a.jpg")), "a picture (a.jpg)");
+        assert_eq!(
+            as_shown("<b>Tea</b>", Some("a.jpg")),
+            "Tea (with a picture, a.jpg)"
+        );
         assert_eq!(one_line("two\n  lines "), "two lines");
         let line = one_line(&"word ".repeat(100));
         assert!(tg_sent::check_standing("k", &line).is_ok(), "{line}");

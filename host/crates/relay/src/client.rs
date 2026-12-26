@@ -153,15 +153,18 @@ pub struct SaidAlert {
     pub text: String,
     /// What it is about, as the program that posted it names it.
     pub topic: Option<String>,
+    /// The name of the picture that went with it.
+    pub picture: Option<String>,
 }
 
-/// How much an alert from another program may disturb: the hub's four words.
+/// How much an alert from another program may disturb, or that what it was about is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertLevel {
     Wake,
     Today,
     Soon,
     Note,
+    Over,
 }
 
 impl AlertLevel {
@@ -171,6 +174,7 @@ impl AlertLevel {
             "today" => AlertLevel::Today,
             "soon" => AlertLevel::Soon,
             "note" => AlertLevel::Note,
+            "over" => AlertLevel::Over,
             _ => return None,
         })
     }
@@ -184,6 +188,7 @@ pub struct TelegramAlert {
     pub level: AlertLevel,
     pub text: String,
     pub topic: Option<String>,
+    pub picture: Option<String>,
     /// The earlier alert this one is about.
     pub onto: Option<String>,
     pub sent_at: i64,
@@ -1824,6 +1829,7 @@ impl Client {
                                     Some(SaidAlert {
                                         text: f("text")?.to_owned(),
                                         topic: f("topic").map(str::to_owned),
+                                        picture: f("picture").map(str::to_owned),
                                     })
                                 })
                                 .collect()
@@ -1864,6 +1870,7 @@ impl Client {
                     level,
                     text: s("text").unwrap_or_default(),
                     topic: s("topic"),
+                    picture: s("picture"),
                     onto: s("onto"),
                     sent_at: v.get("sentAt").and_then(Value::as_i64).unwrap_or(0),
                     sent: v.get("sent").and_then(Value::as_bool) == Some(true),
