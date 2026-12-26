@@ -976,10 +976,11 @@ impl LocalService {
         let conn = self.conn(s)?;
         let llama = s.kind == LocalServerKind::Llamacpp;
         let loading_line = || {
-            format!(
-                "Loading {}…",
-                llama::expected_model(s).unwrap_or_else(|| s.name.clone())
-            )
+            let st = self.settings();
+            let name = llama::expected_model(s)
+                .map(|m| self.shown_name(&st, &s.id, &m))
+                .unwrap_or_else(|| s.name.clone());
+            loading_text(&name, None)
         };
         let mut said_loading = false;
         let mut child = match self.answering(s, &conn) {
@@ -1423,6 +1424,20 @@ impl LocalService {
             .collect()
     }
 
+    /// What the picker calls `model` of this server, which is also what a sentence calls it: the
+    /// name the person gave it, else its short one.
+    fn shown_name(&self, st: &LocalSettings, server_id: &str, model: &str) -> String {
+        let model = srv::variant_base(model);
+        let id = helm_chats::local::id(server_id, model);
+        if let Some(name) = st.aliases.get(&id) {
+            return name.clone();
+        }
+        self.listed(st, &self.seen())
+            .into_iter()
+            .find(|m| m.2 == id)
+            .map_or_else(|| names::default_alias(model), |m| m.3)
+    }
+
     /// The picker's rows. While local models are unloaded every row shows as down and unloaded.
     fn rows(&self, st: &LocalSettings, seen: &Seen) -> Vec<LocalModelInfo> {
         let locked = self.locked();
@@ -1726,13 +1741,7 @@ impl LocalService {
                     .next()
                     .map(|w| (o, w))
             })?;
-        let full = helm_chats::local::id(&other.id, &model);
-        let name = self
-            .rows(&st, &self.seen())
-            .into_iter()
-            .find(|r| r.id == full)
-            .map(|r| r.name)
-            .unwrap_or(model);
+        let name = self.shown_name(&st, &other.id, &model);
         Some(helm_chats::local::CardBusy {
             title: if title.trim().is_empty() {
                 id.clone()
@@ -1916,7 +1925,7 @@ impl LocalService {
             &self.script_notes,
             Phase::Before,
             server,
-            model,
+            (model, &self.shown_name(st, &server.id, model)),
             chat_id,
             script,
         )
@@ -1938,7 +1947,8 @@ impl LocalService {
         self.scripts.as_ref()?;
         st.scripts_for(&server.id, model)
             .filter(|s| !s.before.trim().is_empty())?;
-        progress(&format!("Running the script for {model}…"));
+        let name = self.shown_name(st, &server.id, model);
+        progress(&format!("Running the script for {name}…"));
         let failed = self.run_before(st, server, model, chat_id);
         if let Some(f) = &failed {
             progress(f);
@@ -1995,12 +2005,16 @@ impl LocalService {
         if !loaded {
             let script_failed = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
             _one_at_a_time = lock(&self.loading);
-            progress(&loading_text(&turn.model, script_failed));
+            progress(&loading_text(
+                &self.shown_name(st, &server.id, &turn.model),
+                script_failed,
+            ));
             let need = lock(&self.vram)
                 .get(srv::norm(&turn.model))
                 .copied()
                 .unwrap_or(base.size / 10 * 12);
-            self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            let name = self.shown_name(st, &server.id, &turn.model);
+            self.make_room(st, server, &name, need, &turn.chat_id)?;
         }
         // Loads the variant (or only restarts its keep-alive timer when it is already there).
         {
@@ -2104,9 +2118,13 @@ impl LocalService {
             let _one_at_a_time = lock(&self.loading);
             // The model loads when the first request reaches the server; this line stays up until
             // its first words arrive.
-            progress(&loading_text(&turn.model, script_failed));
+            progress(&loading_text(
+                &self.shown_name(st, &server.id, &turn.model),
+                script_failed,
+            ));
             let need = u64::from(st.strata_need_gb) * GB;
-            self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+            let name = self.shown_name(st, &server.id, &turn.model);
+            self.make_room(st, server, &name, need, &turn.chat_id)?;
         }
         // The model loads when the worker's first request reaches the server: one last look.
         self.refuse_if_locked()?;
@@ -2138,7 +2156,8 @@ impl LocalService {
                 let _ = self.before_turn(st, server, &turn.model, &turn.chat_id, progress);
                 let _one_at_a_time = lock(&self.loading);
                 let need = llama::need_bytes(server, st.strata_need_gb);
-                self.make_room(st, server, &turn.model, need, &turn.chat_id)?;
+                let name = self.shown_name(st, &server.id, &turn.model);
+                self.make_room(st, server, &name, need, &turn.chat_id)?;
                 self.start_up(server, progress)?;
             }
             Err(e) => return Err(e.say(&server.name, &server.base_url)),
@@ -2192,19 +2211,24 @@ fn not_served(
     listed: Option<&[srv::Listed]>,
     fallback: Option<&str>,
 ) -> String {
-    let names: Vec<&str> = match listed {
-        Some(l) => l
-            .iter()
-            .filter(|m| m.can_chat)
-            .map(|m| m.id.as_str())
-            .collect(),
-        None => fallback.into_iter().collect(),
-    };
+    let ids: Vec<&str> = std::iter::once(model)
+        .chain(match listed {
+            Some(l) => l
+                .iter()
+                .filter(|m| m.can_chat)
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            None => fallback.into_iter().collect(),
+        })
+        .collect();
+    // Named together, so two that would read the same are told apart.
+    let names = names::default_aliases(&ids);
+    let (model, names) = (&names[0], &names[1..]);
     let fix = match server.kind {
         LocalServerKind::Llamacpp => "or change the server's model file",
         _ => "or check the server",
     };
-    match names.as_slice() {
+    match names {
         [] => format!(
             "{} did not list its models, so Helm will not ask it for {model}. Give it a model name in Settings > Local models.",
             server.name
@@ -2864,7 +2888,8 @@ fn run_model_script(
     notes: &Mutex<BTreeMap<String, String>>,
     phase: Phase,
     server: &Server,
-    model: &str,
+    // The id is for the script, the name for the sentence.
+    (model, name): (&str, &str),
     chat_id: &str,
     script: &str,
 ) -> Option<String> {
@@ -2889,13 +2914,13 @@ fn run_model_script(
         (Ok(()), Phase::After) => ("Its script ran when the turn ended.".to_owned(), None),
         (Err(why), Phase::Before) => {
             let s = format!(
-                "The script that runs before {model} loads did not finish ({why}). Helm checks memory on its own instead."
+                "The script that runs before {name} loads did not finish ({why}). Helm checks memory on its own instead."
             );
             (s.clone(), Some(s))
         }
         (Err(why), Phase::After) => {
             let s =
-                format!("The script that runs when a turn on {model} ends did not finish ({why}).");
+                format!("The script that runs when a turn on {name} ends did not finish ({why}).");
             (s.clone(), Some(s))
         }
     };
@@ -2937,6 +2962,10 @@ fn strata_sentence(
 }
 
 impl LocalModels for LocalService {
+    fn label(&self, server_id: &str, model: &str) -> String {
+        self.shown_name(&self.settings(), server_id, model)
+    }
+
     fn gpu_hold(&self) -> Option<helm_chats::local::GpuHold> {
         self.hold_now().map(|h| helm_chats::local::GpuHold {
             reason: h.reason,
@@ -3057,6 +3086,7 @@ impl LocalModels for LocalService {
                 .filter(|s| !s.is_empty())
                 .filter(|_| !self.others_working_on(server, base, chat_id))
             {
+                let name = self.shown_name(&st, &server.id, base);
                 let (server, base, notes, chat) = (
                     server.clone(),
                     base.to_owned(),
@@ -3069,7 +3099,7 @@ impl LocalModels for LocalService {
                         &notes,
                         Phase::After,
                         &server,
-                        &base,
+                        (&base, &name),
                         &chat,
                         &script,
                     );

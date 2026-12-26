@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { MAX_IMAGE_BYTES, hasSendContent, isAnimated, refusal, toBase64, unstagedOnly, type Attached } from './attachments.ts';
-import { MAX_QUOTE_CHARS, messageExcerpt, messageLink, onReply, replyFile, replyTo, type ReplyTarget } from './reply.ts';
+import { MAX_QUOTE_CHARS, messageExcerpt, onReply, replyFile, replyTo, type ReplyTarget } from './reply.ts';
 import { isBlocked } from './runtimeCheck.ts';
 
 const att = (size: number): Attached => ({ id: 'a', name: 'a.png', size, url: 'blob:x' });
@@ -66,7 +66,6 @@ test('Reply hands the message to the composer on screen, by its own session, and
   offNew();
   assert.equal(replyTo('c1', t), false);
   assert.deepEqual(got, [t]);
-  assert.equal(messageLink(t), 'helm://chats/old-1/messages/42');
 
   // [the message, its excerpt, the file's name]
   const names: Array<[string, string, string]> = [

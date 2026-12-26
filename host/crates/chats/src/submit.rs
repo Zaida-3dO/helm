@@ -538,6 +538,8 @@ pub struct HostSent {
     /// why (today: a graphics-card hold has this chat's model busy). It goes over by itself when
     /// that reason passes — see [`flush_held`].
     pub held_reason: Option<String>,
+    /// The same, as the person who wrote is told it on their phone or a speaker.
+    pub held_words: Option<String>,
 }
 
 /// Whether a GPU hold is on right now. A chat on a local model server must not be woken while
@@ -550,7 +552,7 @@ pub(crate) fn gpu_hold_on(rt: &ChatRuntime) -> bool {
 /// Why a host send is saved but not handed over yet.
 enum Held {
     /// A GPU hold is on the card.
-    Card(String),
+    Card(crate::local::GpuHold),
     /// A picture is being made, and this automatic send would load a local text model mid-picture.
     Picture(String),
     /// Another local text model has the card: a chat on a different local server is working, or
@@ -560,9 +562,14 @@ enum Held {
 }
 
 impl Held {
-    fn sentence(self) -> String {
+    /// The reason for the agent that sent, and for the person who wrote.
+    fn words(self) -> (String, String) {
         match self {
-            Held::Card(s) | Held::Picture(s) | Held::Busy(s) => s,
+            Held::Card(hold) => (hold.held_note(), hold.person_words()),
+            Held::Picture(s) | Held::Busy(s) => {
+                let person = format!("{s} Your message goes by itself then.");
+                (s, person)
+            }
         }
     }
 }
@@ -700,13 +707,14 @@ fn hold_for(
         return None;
     }
     if let Some(hold) = local.gpu_hold() {
-        return Some(Held::Card(hold.held_note()));
+        return Some(Held::Card(hold));
     }
     if provider == crate::local::PICTURE_PROVIDER {
         return None;
     }
     if origin.is_none_or(automatic) && local.picture_in_progress() {
-        return Some(Held::Picture(crate::pictures::wait_sentence(rt, &model)));
+        let name = local.label(&provider, &model);
+        return Some(Held::Picture(crate::pictures::wait_sentence(rt, &name)));
     }
     // A chat in the middle of its own turn has its model loaded already: a send to it is read
     // there and loads nothing.
@@ -716,15 +724,18 @@ fn hold_for(
     }
     if let Some(busy) = local.card_busy(chat_id, &provider) {
         return Some(Held::Busy(format!(
-            "Waiting for {} to finish answering in {} before loading {model}.",
-            busy.model, busy.title
+            "Waiting for {} to finish answering in {} before loading {}.",
+            busy.model,
+            busy.title,
+            local.label(&provider, &model)
         )));
     }
     // Two chats taking turns on the loaded model would keep the card for ever: a send to it waits
     // behind an older automatic send that is waiting for the card on another server.
     waiting_first(rt, chat_id, &provider, at).map(|title| {
+        let name = local.label(&provider, &model);
         Held::Busy(format!(
-            "Waiting for {title} to have its turn on the graphics card first, before loading {model}."
+            "Waiting for {title} to have its turn on the graphics card first, before loading {name}."
         ))
     })
 }
@@ -1469,14 +1480,11 @@ fn host_send_inner(
     }
     // As before: a stored send counts as delivered unless this one is left waiting for the card.
     // A resend of a message the chat already took is not "held" — it went over.
-    let held = if fresh {
-        waiting.map(Held::sentence)
-    } else {
-        None
-    };
+    let (held_reason, held_words) = waiting.filter(|_| fresh).map(Held::words).unzip();
     Ok(HostSent {
-        delivered: held.is_none(),
-        held_reason: held,
+        delivered: held_reason.is_none(),
+        held_reason,
+        held_words,
     })
 }
 
@@ -1826,6 +1834,7 @@ fn check_model_capacity(
     if !crate::turn_usage::switch_shrinks_past(current, window, here) {
         return Ok(());
     }
+    let to = crate::local::words(rt.local_models(), to);
     Err(ApiError::new(
         "too_large",
         format!(

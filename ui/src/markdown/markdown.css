@@ -96,6 +96,7 @@
 .hljs-strong { font-weight: 700; }
 
 /* Frontmatter properties */
+.md-fold > summary { cursor: pointer; color: var(--md-muted); font-size: 0.9em; }
 .md-properties {
   margin: 0 0 1em;
   border: 1px solid var(--md-border);

@@ -2297,6 +2297,7 @@ dependencies = [
  "helm-chats",
  "helm-consent",
  "helm-core",
+ "helm-devices",
  "helm-hosttools",
  "helm-ipc",
  "helm-platform",

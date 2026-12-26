@@ -82,8 +82,11 @@ export interface TelegramSettings {
   model: string | null;
   /** The effort a new Telegram chat starts with; `null`: the same as any other new chat. */
   effort: string | null;
-  /** Whether this PC takes this profile's person's Telegram (default: on for the home profile). */
-  takeTelegram: boolean;
+  /** Whether this PC takes this person's Telegram: always, never, or `null` while nobody has
+   *  chosen (see `homeProfile` for what happens then). Saved back as it came. */
+  takeTelegram: boolean | null;
+  /** The home profile takes it by default; any other only while none of the person's PCs is on. */
+  homeProfile: boolean;
 }
 
 /** One profile's Telegram account on the hub, as the link row shows it. */

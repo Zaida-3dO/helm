@@ -529,6 +529,16 @@ fn table() -> Vec<Entry> {
             about: "Whether the user's other devices may run chats on this PC.",
         },
         Entry {
+            key: "newChatPc",
+            kind: Kind::Map {
+                keys: &[],
+                of: &Kind::Text { max: 200 },
+                max: 64,
+            },
+            default: || json!({}),
+            about: "The PC each profile's new chats start on when they are started on this PC, as {profileId: device uid} (the devices key lists the uids). A profile left out starts them on this PC, and so does one whose PC is off. Send the whole object.",
+        },
+        Entry {
             key: "rolloverTokens",
             kind: ROLLOVER_SIZE,
             default: null,

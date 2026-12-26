@@ -10,7 +10,7 @@ import { escapeAttr, escapeHtml } from './escape.ts';
 import { splitFrontmatter } from './frontmatter.ts';
 import type { Property } from './frontmatter.ts';
 import { highlightCode } from './highlight.ts';
-import { classifyHref, isImageName, parseChatLink, parseWikilink, targetAttrs } from './links.ts';
+import { chatHref, classifyHref, isImageName, parseChatLink, parseWikilink, targetAttrs } from './links.ts';
 import { localImagePath } from './localImages.ts';
 import { pathInCode, pathInProse, splitPathSuffix, PROSE_PATH_RUN, trimProseRun } from './pathrefs.ts';
 import type { LinkTarget } from './links.ts';
@@ -51,7 +51,7 @@ function attrString(attrs: Array<[string, string]>): string {
 function canonicalChatHref(href: string | undefined): string | null {
   const chat = href ? parseChatLink(href) : null;
   if (!chat) return null;
-  return `helm://chats/${chat.chatId}${chat.messageId === undefined ? '' : `/messages/${chat.messageId}`}`;
+  return chatHref(chat.chatId, chat.messageId);
 }
 
 function anchor(target: LinkTarget, innerHtml: string, extraClass = '', title = ''): string {
@@ -267,6 +267,30 @@ const formatTag: TokenizerAndRendererExtension = {
   },
 };
 
+/** A phone message's quote, folded there when it is marked expandable. It starts its own line. */
+const QUOTE_TAG = /^<blockquote( expandable)?>([\s\S]*?\S[\s\S]*?)<\/blockquote>\n*/i;
+
+const quoteTag: TokenizerAndRendererExtension = {
+  name: 'quoteTag',
+  level: 'block',
+  start(src: string) {
+    // marked looks from the second character on, so only a tag after a line break starts a line.
+    const at = src.search(/\n<blockquote(?: expandable)?>/i);
+    return at < 0 ? undefined : at;
+  },
+  tokenizer(src: string) {
+    const m = QUOTE_TAG.exec(src);
+    if (!m) return undefined;
+    const text = (m[2] as string).trim();
+    return { type: 'quoteTag', raw: m[0], folded: !!m[1], tokens: this.lexer.blockTokens(text, []) };
+  },
+  renderer(token) {
+    const t = token as unknown as { folded: boolean; tokens: Token[] };
+    const quote = `<blockquote>${this.parser.parse(t.tokens)}</blockquote>`;
+    return t.folded ? `<details class="md-fold"><summary>More</summary>${quote}</details>\n` : `${quote}\n`;
+  },
+};
+
 const md = new Marked({ gfm: true, breaks: false, async: false });
 
 /** `owner/repo#12` (and a bare `#12` when the chat's repository is known) become links to the pull request page. */
@@ -315,7 +339,7 @@ const prMention: TokenizerAndRendererExtension = {
 };
 
 md.use({
-  extensions: [wikilink, formatTag, pathref, prMention, mathBlock, mathInline],
+  extensions: [wikilink, formatTag, quoteTag, pathref, prMention, mathBlock, mathInline],
   renderer: {
     // Raw HTML becomes an inert marker. <br> is the one tag agents lean on in table cells.
     html(token: Tokens.HTML | Tokens.Tag) {

@@ -118,6 +118,8 @@ pub struct DevicePerson {
     pub voice: bool,
     /// Whether this PC takes that person's room speaker (a Home Assistant voice satellite).
     pub speaker: bool,
+    /// Whether this PC takes that person's Telegram while none of their own PCs is on.
+    pub stand_in: bool,
 }
 
 /// A hub person as the hub names them: the id and the stored name.
@@ -136,6 +138,9 @@ pub struct DeviceFrame {
     pub name: String,
     /// Whether other devices may run chats here.
     pub run: bool,
+    /// This Helm takes the alerts other programs post to the hub (`telegram_alert`).
+    #[serde(default)]
+    pub alerts: bool,
     /// Every hub person this PC acts for, the home profile's first. Absent (an older Helm)
     /// means "no claims; the paired person only".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1355,6 +1360,10 @@ pub struct ProjectInfo {
     pub folder_id: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// The task board's own id for a board: the one thing about it that is the same on every PC.
+    /// Empty for a folder, and from a version that did not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_id: String,
 }
 
 /// One of this device's profiles, as another device lists it. A chat can be labelled with one

@@ -1194,14 +1194,18 @@ pub fn restore_project(tx: &Transaction<'_>, id: &str) -> Res<Vec<String>> {
 
 // ---- sidebar rows ---------------------------------------------------------------------------
 
-const ROW_SELECT: &str = "SELECT c.id, c.title, COALESCE(g.project_id, c.project_id), c.project_id,
-        COALESCE(p.path, ''), c.parent_chat_id, c.status, c.pinned, c.archived, c.position,
+const ROW_SELECT: &str = concat!(
+    "SELECT c.id, c.title, COALESCE(g.project_id, c.project_id), c.project_id,
+        COALESCE(p.path, ''), ",
+    helm_chats::parent_id_sql!(),
+    ", c.status, c.pinned, c.archived, c.position,
         c.created_at, c.updated_at,
         EXISTS (SELECT 1 FROM chats k WHERE k.parent_chat_id = c.id AND k.archived = c.archived
                 AND k.side_source_id IS NULL)
      FROM chats c
      JOIN projects p ON p.id = c.project_id
-     LEFT JOIN chat_groups g ON g.chat_id = c.id";
+     LEFT JOIN chat_groups g ON g.chat_id = c.id"
+);
 
 /// Chat order inside a group: pinned, then position (unset after set, newest
 /// first), then id.
@@ -1326,21 +1330,61 @@ struct ChatLink {
     parent: Option<String>,
     group: String,
     archived: bool,
+    /// Whether the chat runs on this PC.
+    here: bool,
 }
 
+/// A chat's place in the tree, wherever it runs: from its own row, else from this PC's copy of
+/// the other PCs' chats, with its project as this PC knows it.
 fn chat_link(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<ChatLink>> {
-    tx.prepare_cached(
-        "SELECT c.parent_chat_id, COALESCE(g.project_id, c.project_id), c.archived
-         FROM chats c LEFT JOIN chat_groups g ON g.chat_id = c.id WHERE c.id = ?1",
-    )?
-    .query_row([id], |r| {
-        Ok(ChatLink {
-            parent: r.get(0)?,
-            group: r.get(1)?,
-            archived: r.get::<_, i64>(2)? != 0,
+    let own = tx
+        .prepare_cached(concat!(
+            "SELECT ",
+            helm_chats::parent_id_sql!(),
+            ", COALESCE(g.project_id, c.project_id), c.archived
+             FROM chats c LEFT JOIN chat_groups g ON g.chat_id = c.id WHERE c.id = ?1"
+        ))?
+        .query_row([id], |r| {
+            Ok(ChatLink {
+                parent: r.get(0)?,
+                group: r.get(1)?,
+                archived: r.get::<_, i64>(2)? != 0,
+                here: true,
+            })
         })
-    })
-    .optional()
+        .optional()?;
+    if own.is_some() {
+        return Ok(own);
+    }
+    // The copy belongs to the devices crate; a database without it knows no other PC.
+    let Ok(Some(mut chat)) = helm_devices::mirror::chat_value(tx, id) else {
+        return Ok(None);
+    };
+    let joined = helm_devices::joined::JoinedProjects::load(tx)?;
+    helm_devices::mirror::file_under_shown(&mut chat, &joined);
+    let text = |k: &str| chat[k].as_str().map(str::to_owned);
+    Ok(Some(ChatLink {
+        parent: text("parentChatId"),
+        group: text("boardId")
+            .or_else(|| text("projectId"))
+            .unwrap_or_default(),
+        archived: chat["archived"].as_bool().unwrap_or(false),
+        here: false,
+    }))
+}
+
+/// A chat of another PC, for the chats crate; `None` for one that runs here or is not known.
+pub fn chat_elsewhere(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<helm_chats::seams::ChatElsewhere>> {
+    Ok(chat_link(tx, id)?
+        .filter(|l| !l.here)
+        .map(|l| helm_chats::seams::ChatElsewhere {
+            parent: l.parent,
+            project: l.group,
+            archived: l.archived,
+        }))
 }
 
 /// Ancestors of a chat that it is drawn under: same group and same archived state, nearest first,
@@ -1368,7 +1412,15 @@ fn chat_ancestors(tx: &Transaction<'_>, id: &str, limit: usize) -> rusqlite::Res
 }
 
 fn chat_height(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<usize> {
-    let mut st = tx.prepare_cached("SELECT id FROM chats WHERE parent_chat_id = ?1")?;
+    let own = "SELECT id FROM chats WHERE parent_chat_id = ?1
+         UNION SELECT chat_id FROM chat_parents_elsewhere WHERE parent_chat_id = ?1";
+    // With the children other PCs run, when this database holds a copy of their chats.
+    let mut st = tx
+        .prepare_cached(&format!(
+            "{own} UNION SELECT chat_id FROM mirror_chats
+             WHERE json_extract(record, '$.parentChatId') = ?1"
+        ))
+        .or_else(|_| tx.prepare_cached(own))?;
     let mut level = vec![id.to_owned()];
     let mut seen = HashSet::from([id.to_owned()]);
     let mut height = 0;
@@ -1532,11 +1584,13 @@ fn chat_siblings(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Vec<String>
     let mut st = tx.prepare(&format!(
         "SELECT c.id FROM chats c LEFT JOIN chat_groups g ON g.chat_id = c.id,
              (SELECT COALESCE(g2.project_id, c2.project_id) AS grp, c2.pinned AS pin,
-                     c2.parent_chat_id AS par, c2.archived AS arc
-              FROM chats c2 LEFT JOIN chat_groups g2 ON g2.chat_id = c2.id WHERE c2.id = ?1) me
+                     COALESCE(c2.parent_chat_id, e2.parent_chat_id) AS par, c2.archived AS arc
+              FROM chats c2 LEFT JOIN chat_groups g2 ON g2.chat_id = c2.id
+              LEFT JOIN chat_parents_elsewhere e2 ON e2.chat_id = c2.id WHERE c2.id = ?1) me
          WHERE COALESCE(g.project_id, c.project_id) = me.grp AND c.pinned = me.pin
-           AND c.parent_chat_id IS me.par AND c.archived = me.arc AND c.side_source_id IS NULL
-         ORDER BY {CHAT_ORDER}"
+           AND {} IS me.par AND c.archived = me.arc AND c.side_source_id IS NULL
+         ORDER BY {CHAT_ORDER}",
+        helm_chats::parent_id_sql!()
     ))?;
     let rows = st.query_map([id], |r| r.get(0))?;
     rows.collect()
@@ -1590,9 +1644,7 @@ pub fn organize(tx: &Transaction<'_>, a: &ChatOrganizeArgs) -> Res<Vec<String>> 
     }
     if let Some(parent) = &a.parent_chat_id {
         match parent.as_deref() {
-            None => {
-                tx.execute("UPDATE chats SET parent_chat_id = NULL WHERE id = ?1", [id])?;
-            }
+            None => helm_chats::store::set_parent(tx, id, None, true)?,
             Some(p) => {
                 if p == id {
                     return Err(bad("A chat cannot be nested under itself."));
@@ -1614,10 +1666,7 @@ pub fn organize(tx: &Transaction<'_>, a: &ChatOrganizeArgs) -> Res<Vec<String>> 
                 if ancestors.len() + 1 + chat_height(tx, id)? > MAX_CHAT_DEPTH {
                     return Err(bad("Chats nest at most five levels deep."));
                 }
-                tx.execute(
-                    "UPDATE chats SET parent_chat_id = ?2 WHERE id = ?1",
-                    [id, p],
-                )?;
+                helm_chats::store::set_parent(tx, id, Some(p), pl.here)?;
                 changed.push(p.to_owned());
             }
         }

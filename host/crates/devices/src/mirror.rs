@@ -20,9 +20,11 @@
 //! The ops the window uses for these chats are answered in [`crate::route`].
 
 use crate::identity;
+use crate::joined::JoinedProjects;
 use crate::link::{DeviceLink, Rpc};
 use crate::wire::Frame;
 use crate::wire::{PeerDevice, PersonInfo, Push, WireError};
+use helm_chats::clock::Clock;
 use helm_core::db::Database;
 use helm_ipc::{AppEvent, EventSink};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -74,6 +76,7 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              path        TEXT NOT NULL DEFAULT '',
              folder_id   TEXT NOT NULL DEFAULT '',
              pinned      INTEGER NOT NULL DEFAULT 0,
+             shared_id   TEXT NOT NULL DEFAULT '',
              PRIMARY KEY (device_uid, project_id)
          );
          CREATE TABLE IF NOT EXISTS mirror_chats (
@@ -132,6 +135,11 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     );
     let _ = tx.execute(
         "ALTER TABLE mirror_projects ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    // And from before a board said which project of the task board it is.
+    let _ = tx.execute(
+        "ALTER TABLE mirror_projects ADD COLUMN shared_id TEXT NOT NULL DEFAULT ''",
         [],
     );
     Ok(())
@@ -231,6 +239,8 @@ pub(crate) struct Inner {
     events: Arc<dyn EventSink>,
     handle: Handle,
     people: Option<Arc<PeopleSync>>,
+    /// Gives a chat here a newer revision when another PC's news changes it.
+    clock: Option<Arc<Clock>>,
     pub(crate) self_uid: String,
     st: Mutex<State>,
     work: mpsc::UnboundedSender<Work>,
@@ -251,6 +261,7 @@ impl Mirror {
         events: Arc<dyn EventSink>,
         handle: Handle,
         people: Option<Arc<PeopleSync>>,
+        clock: Option<Arc<Clock>>,
     ) -> Mirror {
         let self_uid = db
             .write(identity::ensure)
@@ -277,6 +288,7 @@ impl Mirror {
             events,
             handle: handle.clone(),
             people,
+            clock,
             self_uid,
             st: Mutex::new(st),
             work,
@@ -784,8 +796,8 @@ impl Inner {
                     continue;
                 }
                 tx.execute(
-                    "INSERT OR REPLACE INTO mirror_projects(device_uid, project_id, name, colour, kind, path, folder_id, pinned)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    "INSERT OR REPLACE INTO mirror_projects(device_uid, project_id, name, colour, kind, path, folder_id, pinned, shared_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         device,
                         s("id"),
@@ -794,7 +806,8 @@ impl Inner {
                         s("kind"),
                         s("path"),
                         s("folderId"),
-                        p.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+                        p.get("pinned").and_then(Value::as_bool).unwrap_or(false),
+                        s("sharedId")
                     ],
                 )?;
             }
@@ -1173,7 +1186,9 @@ impl Inner {
         let stored = self.db.write(|tx| {
             let mut changed = Vec::new();
             let mut ids = HashSet::new();
+            let mut followed = Vec::new();
             for c in chats {
+                followed.extend(follow_parent(tx, c)?);
                 if let Some(id) = upsert_chat(tx, device, c, &self_uid)? {
                     ids.insert(id.0.clone());
                     if id.1 {
@@ -1212,10 +1227,17 @@ impl Inner {
                     params![device, newest],
                 )?;
             }
-            Ok::<_, rusqlite::Error>((ids, changed))
+            Ok::<_, rusqlite::Error>((ids, changed, followed))
         });
         match stored {
-            Ok((ids, changed)) => {
+            Ok((ids, changed, followed)) => {
+                if !followed.is_empty() {
+                    // The other PCs' copies of these chats take only a newer revision.
+                    if let Some(c) = &self.clock {
+                        c.next();
+                    }
+                    self.emit(AppEvent::new("sidebar").with("chatIds", json!(followed)));
+                }
                 {
                     let mut st = lock(&self.st);
                     if full.is_some() {
@@ -1574,6 +1596,23 @@ fn upsert_chat(
         ],
     )?;
     Ok(Some((id.to_owned(), n == 1)))
+}
+
+/// A chat of another PC carried on in a new one: the chats here that were nested under the old one
+/// go under the new one, as those of its own PC do. Returns the chats that moved.
+fn follow_parent(tx: &Transaction<'_>, chat: &Value) -> rusqlite::Result<Vec<String>> {
+    let (Some(new), Some(old)) = (chat["id"].as_str(), chat["prevSessionId"].as_str()) else {
+        return Ok(Vec::new());
+    };
+    // The table belongs to the chats crate; a database without it has no chat nested this way.
+    let Ok(mut q) = tx.prepare_cached(
+        "UPDATE chat_parents_elsewhere SET parent_chat_id = ?1 WHERE parent_chat_id = ?2
+         RETURNING chat_id",
+    ) else {
+        return Ok(Vec::new());
+    };
+    let rows = q.query_map([new, old], |r| r.get(0))?;
+    rows.collect()
 }
 
 /// Store the rows newer than those held. Returns the ones stored.
@@ -1954,25 +1993,61 @@ fn project_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-/// The projects another device last said it has.
+/// The projects another device last said it has, each with the id a list of every PC's chats
+/// shows it under (`shownId`).
 pub fn mirror_projects(conn: &Connection, device: &str) -> rusqlite::Result<Vec<Value>> {
+    let joined = JoinedProjects::load(conn)?;
     let mut q = conn.prepare(
         "SELECT project_id, name, colour, kind, path, folder_id, pinned FROM mirror_projects
          WHERE device_uid = ?1 ORDER BY name",
     )?;
     let rows = q.query_map([device], project_json)?;
-    rows.collect()
+    rows.map(|p| {
+        let mut p = p?;
+        let shown = joined
+            .shown(device, p["id"].as_str().unwrap_or_default())
+            .to_owned();
+        p["shownId"] = json!(shown);
+        Ok(p)
+    })
+    .collect()
 }
 
-/// Every project of every device held here, for the all-devices view. Project ids are the
-/// other PCs' own ids, so one per device and never doubling.
-pub fn mirror_projects_all(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+/// The projects only other devices have, for the list of every PC's chats: one entry each, with
+/// the device whose id it carries (`deviceUid`). What this PC has too is left out, since the list
+/// draws this PC's own.
+pub fn projects_elsewhere(
+    conn: &Connection,
+    joined: &JoinedProjects,
+) -> rusqlite::Result<Vec<Value>> {
     let mut q = conn.prepare(
-        "SELECT project_id, name, colour, kind, path, folder_id, pinned FROM mirror_projects
-         ORDER BY name",
+        "SELECT project_id, name, colour, kind, path, folder_id, pinned, device_uid
+         FROM mirror_projects ORDER BY name",
     )?;
-    let rows = q.query_map([], project_json)?;
-    rows.collect()
+    let rows = q.query_map([], |r| Ok((r.get::<_, String>(7)?, project_json(r)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (device, mut p) = row?;
+        let id = p["id"].as_str().unwrap_or_default();
+        if joined.is_here(&device, id) || joined.shown(&device, id) != id {
+            continue;
+        }
+        let folder = p["folderId"].as_str().unwrap_or_default();
+        p["folderId"] = json!(joined.shown(&device, folder));
+        p["deviceUid"] = json!(device);
+        out.push(p);
+    }
+    Ok(out)
+}
+
+/// Put another device's chat under the projects a list of every PC's chats shows.
+pub fn file_under_shown(chat: &mut Value, joined: &JoinedProjects) {
+    let device = chat["hostDeviceId"].as_str().unwrap_or_default().to_owned();
+    for k in ["boardId", "projectId"] {
+        if let Some(id) = chat[k].as_str() {
+            chat[k] = json!(joined.shown(&device, id));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

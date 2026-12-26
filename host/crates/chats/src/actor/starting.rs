@@ -50,10 +50,10 @@ impl Actor {
             return;
         }
         self.pictures_warned = true;
-        let model = self
-            .chat()
-            .and_then(|c| local_of(&c))
-            .map_or_else(|| "This model".to_owned(), |(_, m)| m);
+        let model = self.chat().and_then(|c| c.model).map_or_else(
+            || "This model".to_owned(),
+            |m| crate::local::words(self.sh.local.get().cloned(), &m),
+        );
         self.context_row(
             ContextKind::Notice,
             &format!(

@@ -156,10 +156,10 @@ impl Actor {
         let text = match kind {
             StepSwitch::Provider => {
                 let to = chat.as_ref().and_then(|c| c.model.clone());
-                let to = to
-                    .as_deref()
-                    .map(|m| crate::local::split(m).map_or(m, |(_, name)| name))
-                    .unwrap_or("the default model");
+                let to = to.map_or_else(
+                    || "the default model".to_owned(),
+                    |m| crate::local::words(self.sh.local.get().cloned(), &m),
+                );
                 format!(
                     "The model was changed to {to}: the work carries on with it from where it was."
                 )
