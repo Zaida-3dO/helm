@@ -1056,7 +1056,7 @@ fn site_named(raw: &str) -> Result<String, String> {
 /// The sites on the browser server's list now. The row is kept sealed like every typed value,
 /// though a list of sites is no secret.
 fn sites_now(store: &McpStore, s: &McpServer) -> Result<Vec<String>, String> {
-    if s.transport.env.get(SITES_ENV).is_none() {
+    if !s.transport.env.contains_key(SITES_ENV) {
         return Ok(Vec::new());
     }
     // A failed read must never be taken for an empty list: saving over it would drop every site.

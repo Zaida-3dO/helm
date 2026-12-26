@@ -239,9 +239,9 @@ export class SignInWatch {
 export function siteToAsk(text: string, pageHost: string | undefined): string | undefined {
   if (!text.includes("BROKER_ATTACHED_ACT_SITES")) return undefined;
   if (!/attached\.(act_site_off_list|read_only|no_evaluate)/.test(text)) return undefined;
-  const named = /from a site[^.]*?\(([a-z0-9.-]+\.[a-z0-9-]+)\)/i.exec(text)?.[1];
+  const named = /(?:frame from|file is on|This site \() ?"([a-z0-9.-]+\.[a-z0-9-]+)"/i.exec(text)?.[1];
   // A frame or a file from an unnamed other site: the page's own host would be the wrong ask.
-  if (!named && /frame from a site|file is on a site/.test(text)) return undefined;
+  if (!named && /frame from|file is on/.test(text)) return undefined;
   return (named ?? pageHost)?.toLowerCase();
 }
 

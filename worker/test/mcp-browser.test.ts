@@ -593,7 +593,7 @@ test("the tab's address says when a person is through, and which site a refused 
   for (const [text, want] of [
     [off('This site is not in BROKER_ATTACHED_ACT_SITES, so "click" is refused here.'), "shop.example"],
     [off("This control lives in a frame from a site that is not in BROKER_ATTACHED_ACT_SITES."), undefined],
-    [off("This control lives in a frame from a site (Pay.frame.example) that is not in BROKER_ATTACHED_ACT_SITES."), "pay.frame.example"],
+    [off("This control lives in a frame from \"pay.frame.example\", inside the page on \"shop.example\". The frame's site is not in BROKER_ATTACHED_ACT_SITES."), "pay.frame.example"],
     ["refused (attached.no_evaluate): This site is not in BROKER_ATTACHED_ACT_SITES, so nothing is evaluated here.", "shop.example"],
     ["refused (attached.needs_owner): this step is the owner's", undefined],
   ] as const)
