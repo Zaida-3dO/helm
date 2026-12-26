@@ -29,11 +29,6 @@ export function replyTo(chatId: string, t: ReplyTarget): boolean {
   return take !== undefined;
 }
 
-/** The link that names one message, as the host's references and Helm's own links write it. */
-export function messageLink(t: Pick<ReplyTarget, 'sessionId' | 'rowId'>): string {
-  return `helm://chats/${t.sessionId}/messages/${t.rowId}`;
-}
-
 const EXCERPT_CHARS = 80;
 
 /** The first words of a message on one line, without the Markdown marks it may open with: what the

@@ -13,6 +13,7 @@ export const PLACES = {
   pages: 'Pages',
   library: 'Library',
   schedules: 'Schedules',
+  health: 'Health',
 } as const;
 export type PlaceId = keyof typeof PLACES;
 

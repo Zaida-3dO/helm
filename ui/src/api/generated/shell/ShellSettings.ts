@@ -11,7 +11,11 @@ export type ShellSettings = {
 /**
  * A chord such as "Ctrl+Alt+H"; null when cleared.
  */
-globalHotkey: string | null, keepAwake: KeepAwake, notifications: NotificationMode, 
+globalHotkey: string | null, 
+/**
+ * The chord that starts and ends point and talk; null when cleared.
+ */
+pointHotkey: string | null, keepAwake: KeepAwake, notifications: NotificationMode, 
 /**
  * Null (no row) means Automatic: the system's default capture device.
  */

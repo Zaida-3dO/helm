@@ -14,7 +14,7 @@ use helm_platform::toast::{
 use helm_platform::trayicon::{self, TrayDot};
 use helm_shell::toasts::{parse_click, submission_id, Click};
 use helm_shell::tray::TrayMenu;
-use helm_shell::{NotificationMode, ShellHost, ShellService};
+use helm_shell::{Hotkey, NotificationMode, ShellHost, ShellService};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -129,6 +129,7 @@ pub struct TauriShellHost {
     tray: Mutex<Option<TrayIcon>>,
     /// Taken on the main thread only, where shortcuts are registered.
     hotkey: Arc<Mutex<Option<Shortcut>>>,
+    point_hotkey: Arc<Mutex<Option<Shortcut>>>,
     service: OnceLock<Arc<ShellService>>,
     toasts: Arc<dyn Toasts>,
     /// A check is driving this run: no toast is shown, not even the plain fallback.
@@ -156,6 +157,7 @@ impl TauriShellHost {
             app,
             tray: Mutex::new(None),
             hotkey: Arc::new(Mutex::new(None)),
+            point_hotkey: Arc::new(Mutex::new(None)),
             service: OnceLock::new(),
             toasts,
             quiet,
@@ -507,7 +509,7 @@ impl ShellHost for TauriShellHost {
         });
     }
 
-    fn register_hotkey(&self, chord: Option<&str>) -> Result<(), String> {
+    fn register_hotkey(&self, which: Hotkey, chord: Option<&str>) -> Result<(), String> {
         let sc = chord
             .map(|c| {
                 c.parse::<Shortcut>()
@@ -517,7 +519,11 @@ impl ShellHost for TauriShellHost {
             .transpose()?;
         // One change at a time, on the thread that registers them; nobody waits with the lock.
         let (tx, rx) = std::sync::mpsc::channel();
-        let (app, held) = (self.app.clone(), self.hotkey.clone());
+        let held = match which {
+            Hotkey::Window => self.hotkey.clone(),
+            Hotkey::Point => self.point_hotkey.clone(),
+        };
+        let app = self.app.clone();
         self.app
             .run_on_main_thread(move || {
                 let _ = tx.send(swap_hotkey(&app, &mut held.lock().unwrap(), sc));
@@ -555,12 +561,17 @@ fn swap_hotkey(
     Ok(())
 }
 
-/// The plugin's handler: a press of the registered chord toggles the window.
-pub fn on_shortcut(app: &AppHandle, state: ShortcutState) {
+/// The plugin's handler: one chord toggles the window, the other starts or ends point and talk,
+/// which the page runs because it records the voice.
+pub fn on_shortcut(app: &AppHandle, pressed: &Shortcut, state: ShortcutState) {
     if state != ShortcutState::Pressed {
         return;
     }
     if let Some(host) = app.try_state::<Arc<TauriShellHost>>() {
+        if host.point_hotkey.lock().unwrap().as_ref() == Some(pressed) {
+            crate::shell::emit(app, AppEvent::new("point_talk"));
+            return;
+        }
         host.toggle_window();
     }
 }

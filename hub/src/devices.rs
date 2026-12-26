@@ -192,6 +192,13 @@ pub fn on_device(
                     })
                     .collect();
                 line.set_claims(claims);
+                line.set_stand_ins(
+                    people
+                        .iter()
+                        .filter(|p| p.stand_in)
+                        .filter_map(|p| p.person_id.trim().parse::<i64>().ok())
+                        .collect(),
+                );
             }
             broadcast(lines);
         }

@@ -98,7 +98,10 @@ pub fn register_host_tools(r: &mut HostToolRegistry) {
              (2 by default, 8 at most) or when your chat ends.\n\
              release: clears the hold now, yours or another's (its holder hears the card is back). \
              Chats on Claude models are never held.\n\
-             Never unload on your own: it takes the card away from other working chats.",
+             Never unload on your own: it takes the card away from other working chats.\n\
+             To say what a local model is good at, or the hardest work it may be given, set its \
+             bestFor and ceiling in the localModelDetails setting (app_settings to read it, \
+             app_update_settings to change it): chats choose a model by them.",
         ),
         gpu,
     );

@@ -5,7 +5,7 @@ import { EventBus } from '../api/events.ts';
 import { chat } from '../dev/fixtures.ts';
 import type { DeviceChats, DeviceInfo, DevicesList, RemoteChatRecord, RemoteProject } from './api.ts';
 import { buildList } from '../sidebar/model.ts';
-import { menuLabel, menuOrder, remoteDevice, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, resolveSelected, scopeNote, shownRemoteGroups, showToggle, stateText } from './model.ts';
+import { menuOrder, newChatDevice, otherDevices, remoteList, remoteProfileChoices, remoteProject, remoteRow, remoteShareChoices, shownRemoteGroups, stateText } from './model.ts';
 import { DevicesStore, FOCUS_READ_MS, RemoteList } from './store.ts';
 import { composerFor, remoteChatState, remoteHostOf, seenText, unconfirmedText, waitingForApproval } from './state.ts';
 
@@ -29,25 +29,19 @@ const record = (id: string, over: Partial<RemoteChatRecord> = {}): RemoteChatRec
   ...over,
 });
 
-test('which device shows: the stored choice, this PC when that one is gone, and how the menu reads', () => {
+test('the PCs in order, how each reads in a picker, and where new chats start', () => {
   const l = list(device('lap', 'Laptop'), device('abc', 'attic', { online: false, lastSeenAt: '2026-11-10T11:02:00' }));
-  // The stored choice stands while that device is on the hub; otherwise (or before a list exists) it is this PC.
-  assert.deepEqual([resolveSelected('lap', l), resolveSelected('gone', l), resolveSelected(null, l), resolveSelected('lap', null)], ['lap', 'me', 'me', null]);
-  assert.equal(remoteDevice(l, 'lap')?.name, 'Laptop');
-  assert.deepEqual([remoteDevice(l, 'me'), remoteDevice(l, null), remoteDevice(null, 'lap'), remoteDevice(l, 'gone')], [null, null, null, null]);
-  // "Every computer" stands while there is another one to merge in, and falls back to this PC alone.
-  assert.deepEqual([resolveSelected('all', l), resolveSelected('all', list())], ['all', 'me']);
-  assert.equal(remoteDevice(l, 'all'), null, 'no single computer is picked');
-  // The toggle needs another device to switch to.
-  assert.deepEqual([showToggle(l), showToggle(list()), showToggle(null)], [true, false, false]);
-  // This PC first, the others A to Z regardless of case.
   assert.deepEqual(menuOrder(l).map((d) => d.uid), ['me', 'abc', 'lap']);
-  assert.deepEqual([menuLabel(l.devices[0]!), menuLabel(l.devices[1]!)], ['Desk · this PC', 'Laptop']);
-  assert.equal(stateText(l.devices[1]!, NOW), 'online');
-  assert.equal(stateText({ online: false, lastSeenAt: null, isSelf: false }, NOW), 'offline');
-  assert.equal(stateText({ online: false, lastSeenAt: null, isSelf: true }, NOW), 'online', 'this PC is never offline to itself');
-  assert.match(stateText(l.devices[2]!, NOW), /^offline since \d/);
-  assert.match(scopeNote(l.devices[1]!, NOW), /^Chats on Laptop · online$/);
+  assert.deepEqual([otherDevices(l).length, otherDevices(list()).length, otherDevices(null).length], [2, 0, 0]);
+  assert.equal(stateText(l.devices[0]!, NOW), 'This PC');
+  assert.equal(stateText(l.devices[1]!, NOW), null, 'a PC that is up needs no words');
+  assert.match(stateText(l.devices[2]!, NOW)!, /^Off since \d/);
+  assert.equal(stateText(device('x', 'X', { online: false }), NOW), 'Off');
+  assert.match(stateText(device('x', 'X', { run: false }), NOW)!, /^Doesn't run chats/);
+  // The PC a profile picked, on this PC only; none, this one, and one that has left all mean here.
+  const pcs = { p1: 'lap', p2: 'gone', p3: 'me' };
+  assert.deepEqual(['p1', 'p2', 'p3', 'p4', null].map((p) => newChatDevice(l, pcs, p)?.uid ?? null), ['lap', null, null, null, null]);
+  assert.equal(newChatDevice(null, pcs, 'p1'), null);
 });
 
 test("another device's chats become rows and projects: groups made for projects it did not list, counts leave archived chats out", () => {
@@ -103,7 +97,7 @@ test("a chat menu on another device's chat: that device's profiles, with the own
 });
 
 /** A scripted host for the store: the devices on the hub, the stored choice, and the choices saved. */
-function host(initial: { stored: string | null; devices: DevicesList | null; saveFails?: boolean; listFails?: boolean }) {
+function host(initial: { stored: Record<string, string> | null; devices: DevicesList | null; saveFails?: boolean; listFails?: boolean }) {
   const state = { ...initial };
   const saved: unknown[] = [];
   const api = (async (op: string, args: unknown) => {
@@ -119,7 +113,7 @@ function host(initial: { stored: string | null; devices: DevicesList | null; sav
         return state.stored;
       case 'preference': {
         if (state.saveFails) throw new ApiError('refused', 'Not saved.');
-        const a = args as { value: string | null };
+        const a = args as { value: Record<string, string> | null };
         saved.push(a.value);
         state.stored = a.value;
         return null;
@@ -156,50 +150,44 @@ test("another PC's boards read as having a folder when it listed one, and a boar
   const board = (id: string, over: Partial<RemoteProject> = {}): RemoteProject => ({ id, name: id, colour: null, kind: 'board', ...over });
   const chats = [record('c1', { projectId: 'f1', boardId: 'b1' }), record('c2', { projectId: 'f1', boardId: 'b2' }), record('c3', { projectId: 'f1', boardId: 'b-closed', boardName: 'Closed one' })];
   const listed = [board('b1', { folderId: 'f1' }), board('b2'), { id: 'f1', name: 'Shop', colour: null, kind: 'folder' as const, path: 'C:/w/f1' }];
-  const { rows, projects, unlisted } = remoteList(chats, listed);
+  const { rows, projects, owners } = remoteList(chats, listed.map((p) => ({ ...p, deviceUid: 'lap' })));
   // The whole path the sidebar takes: the groups drawn, then each header's "Set folder" flag.
   const headers = buildList(shownRemoteGroups(projects, rows, null), rows, { view: 'projects', compact: false, expandedChats: new Set(), selectedChatId: null }).flatMap((i) => (i.kind === 'header' ? [[i.project.id, i.needsFolder]] : []));
   assert.deepEqual(headers, [['b1', false], ['b2', true], ['b-closed', true]], 'a board with its folder listed does not ask for one; one listed with none does');
-  assert.deepEqual([...unlisted], ['b-closed'], 'a board the computer left out (closed, archived, off its task board) is told apart, so the sidebar leaves its header without the action');
+  assert.deepEqual([owners.get('b1'), owners.has('b-closed')], ['lap', false], 'a board the computer left out (closed, archived, off its task board) is told apart, so the sidebar leaves its header without the action');
 });
 
-test('the devices store follows the choice, falls back to this PC when that device leaves the hub, and puts the choice back if it is not saved', async () => {
-  const h = host({ stored: 'lap', devices: list(device('lap', 'Laptop'), device('tab', 'Tablet')) });
+test('the devices store keeps the list and where new chats start, and puts a pick back if it is not saved', async () => {
+  const h = host({ stored: { p1: 'lap' }, devices: list(device('lap', 'Laptop'), device('tab', 'Tablet')) });
   const bus = new EventBus();
   const store = new DevicesStore({ api: h.api, bus });
   store.start();
   await settle();
-  assert.deepEqual([store.snapshot.selected, store.snapshot.remote?.name], ['lap', 'Laptop'], 'the saved choice survives a reload');
+  assert.deepEqual(store.snapshot.newChatPcs, { p1: 'lap' });
 
-  // The laptop leaves the hub: this PC shows again, without anything being written.
-  h.state.devices = list(device('tab', 'Tablet'));
-  bus.dispatch({ kind: 'devices_changed' });
+  // A pick shows at once and is saved beside the other profiles'; this PC is no entry at all.
+  await store.setNewChatPc('p2', 'tab');
+  assert.deepEqual([store.snapshot.newChatPcs, h.saved], [{ p1: 'lap', p2: 'tab' }, [{ p1: 'lap', p2: 'tab' }]]);
+  await store.setNewChatPc('p1', null);
+  bus.dispatch({ kind: 'preferences', key: 'newChatPc' });
   await settle();
-  assert.deepEqual([store.snapshot.selected, store.snapshot.remote], ['me', null]);
-  assert.deepEqual(h.saved, []);
+  assert.deepEqual(store.snapshot.newChatPcs, { p2: 'tab' });
 
-  // Choosing a device shows it at once and saves it.
-  await store.select('tab');
-  assert.deepEqual([store.snapshot.selected, h.saved], ['tab', ['tab']]);
-  bus.dispatch({ kind: 'preferences', key: 'selectedDevice' });
-  await settle();
-  assert.equal(store.snapshot.selected, 'tab');
-
-  // A refusal puts the old choice back and tells the caller.
+  // A refusal puts the old pick back and tells the caller.
   h.state.saveFails = true;
-  await assert.rejects(store.select('me'), /Not saved/);
-  assert.equal(store.snapshot.selected, 'tab');
+  await assert.rejects(store.setNewChatPc('p2', null), /Not saved/);
+  assert.deepEqual(store.snapshot.newChatPcs, { p2: 'tab' });
 
   // A failed read keeps the list it had, and this PC's uid was read once at the start.
   h.state.listFails = true;
   bus.dispatch({ kind: 'devices_changed' });
   await settle();
-  assert.deepEqual([store.snapshot.list?.devices.length, store.snapshot.selfUid], [2, 'me']);
+  assert.deepEqual([store.snapshot.list?.devices.length, store.snapshot.selfUid], [3, 'me']);
 
-  // A host with no device list (an older one): nothing is selected and the sidebar shows this PC.
+  // A host with no device list: nothing is known of other PCs.
   const old = new DevicesStore({ api: host({ stored: null, devices: null }).api, bus: new EventBus() });
   await old.reload();
-  assert.deepEqual([old.snapshot.loaded, old.snapshot.list, old.snapshot.selected, old.snapshot.remote], [true, null, null, null]);
+  assert.deepEqual([old.snapshot.loaded, old.snapshot.list, old.snapshot.newChatPcs], [true, null, {}]);
   store.stop();
 
   // A window that comes back re-reads the list and pokes the hub line (so a PC that woke up
@@ -228,7 +216,7 @@ test('the devices store follows the choice, falls back to this PC when that devi
   focus.stop();
 });
 
-test("another device's chat list pages, refreshes from the first page, and ignores an answer that a newer read overtook", async () => {
+test("another device's chat list pages, refreshes what it held, and ignores an answer that a newer read overtook", async () => {
   const all = Array.from({ length: 5 }, (_, i) => record(`c${i}`));
   const asked: { offset?: number; limit?: number; archived?: boolean }[] = [];
   let gate: (() => void) | null = null;
@@ -246,28 +234,28 @@ test("another device's chat list pages, refreshes from the first page, and ignor
     },
   };
   const rl = new RemoteList(ops);
-  await rl.load({ deviceUid: 'lap', profileId: 'prof', archived: false });
+  await rl.load({ profileId: 'prof', archived: false });
   assert.deepEqual([rl.snapshot.rows.map((r) => r.chatId), rl.snapshot.more, rl.snapshot.loading], [['c0', 'c1'], true, false]);
   // Each row knows the computer it runs on, so a merged view can tell its own chats from those.
   assert.deepEqual([...rl.snapshot.hosts], [['c0', 'lap'], ['c1', 'lap']]);
   await rl.loadMore();
   assert.deepEqual(rl.snapshot.rows.map((r) => r.chatId), ['c0', 'c1', 'c2', 'c3'], 'the next page starts after the rows held');
   assert.deepEqual(asked.map((a) => a.offset), [0, 2]);
-  // A refresh of the same query keeps the list until the first page answers, then holds only that page.
-  const refreshing = rl.load({ deviceUid: 'lap', profileId: 'prof', archived: false });
+  // A refresh of the same query keeps the list until it answers, then holds as many chats as before.
+  const refreshing = rl.load({ profileId: 'prof', archived: false });
   assert.equal(rl.snapshot.rows.length, 4);
   await refreshing;
-  assert.deepEqual(rl.snapshot.rows.map((r) => r.chatId), ['c0', 'c1']);
+  assert.deepEqual(rl.snapshot.rows.map((r) => r.chatId), ['c0', 'c1', 'c2', 'c3']);
   // Another profile starts empty, and a late answer for the first one is dropped.
-  const slow = rl.load({ deviceUid: 'lap', profileId: 'slow', archived: false });
+  const slow = rl.load({ profileId: 'slow', archived: false });
   assert.equal(rl.snapshot.rows.length, 0);
-  await rl.load({ deviceUid: 'lap', profileId: 'prof', archived: true });
+  await rl.load({ profileId: 'prof', archived: true });
   assert.equal(asked.at(-1)?.archived, true);
   (gate as (() => void) | null)?.();
   await slow;
   assert.deepEqual(rl.snapshot.rows.map((r) => r.chatId), ['c0', 'c1'], 'the newer query stands');
   // A failure keeps the plain words, and clearing empties the list.
-  await rl.load({ deviceUid: 'lap', profileId: 'bad', archived: false });
+  await rl.load({ profileId: 'bad', archived: false });
   assert.deepEqual([rl.snapshot.error, rl.snapshot.rows.length], ['Laptop is offline.', 0]);
   rl.clear();
   assert.deepEqual([rl.snapshot.error, rl.snapshot.more], [null, false]);
@@ -285,12 +273,12 @@ test("another device's chat list pages, refreshes from the first page, and ignor
       return [{ ...board, folderId: 'f1' }, folder];
     },
   });
-  await reading.load({ deviceUid: 'lap', profileId: null, archived: false });
+  await reading.load({ profileId: null, archived: false });
   assert.equal(reading.snapshot.projects.find((p) => p.id === 'b1')?.primaryFolderProjectId, null, 'the first page does not wait for the read');
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual([read, reading.snapshot.projects.find((p) => p.id === 'b1')?.primaryFolderProjectId, reading.snapshot.projects.find((p) => p.id === 'f1')?.path], [['lap'], 'f1', 'C:/w/f1']);
   // A refresh of the same list with every board complete does not ask again.
-  await reading.load({ deviceUid: 'lap', profileId: null, archived: false });
+  await reading.load({ profileId: null, archived: false });
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(read.length, 1, 'asked once per list, and again only while a board lacks a folder and a minute has passed');
 });

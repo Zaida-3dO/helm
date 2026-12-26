@@ -6,6 +6,7 @@ import { Fragment, useEffect, useState, useSyncExternalStore, type ComponentType
 import type { MessageRow } from '../api/types.ts';
 import { dateTimeText, endSummary, nextRunWords, statusText, timingText } from '../schedules/model.ts';
 import { scheduleStoreFor } from '../schedules/store.ts';
+import { chatHref } from '../markdown/links.ts';
 import { panelStore } from '../panel/registry.ts';
 import { useShell } from '../shell/context.ts';
 import { AnchoredDialog, Button } from '../ui/index.ts';
@@ -37,7 +38,7 @@ function useCardOpen(ctx: RowContext, rowId: number): [boolean, () => void] {
   return [open, () => (ctx.setCardOpen ? ctx.setCardOpen(rowId, !open) : setLocal(!open))];
 }
 
-const openChat = (ctx: RowContext, chatId: string) => ctx.onLink({ kind: 'chat', href: `helm://chats/${chatId}` });
+const openChat = (ctx: RowContext, chatId: string) => ctx.onLink({ kind: 'chat', href: chatHref(chatId) });
 
 function Line({ kind, tip, timestamp, children, after }: { kind: SenderKind | 'sent'; tip: string; timestamp: number; children: ReactNode; after?: string }) {
   const Icon = ICON[kind];

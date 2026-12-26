@@ -437,7 +437,7 @@ test('a refused send keeps the draft open, and the retry sends to the chat alrea
 
 test('aimed at another device: its folder projects, its own model choice, create there then send text, a retry reuses the chat', async () => {
   const h = harness();
-  h.ctl.setDevice({ uid: 'lap', name: 'Laptop' });
+  h.ctl.setDefaultDevice({ uid: 'lap', name: 'Laptop' });
   h.ctl.show();
   // Its boards come first, each group by name, then its folders; the project used last time on
   // that device comes back as the choice.
@@ -450,8 +450,8 @@ test('aimed at another device: its folder projects, its own model choice, create
   ]);
   assert.deepEqual(h.ctl.deviceProjects.map((p) => p.id), ['b1', 'b2', 'p2', 'p1']);
   assert.equal(h.ctl.remoteProjectId, 'p2');
-  // A project named by the sidebar's "+" is that device's own, and New project is made there.
-  h.ctl.show({ projectId: 'b2' });
+  // A project named by the sidebar's "+" on a group only that device has, and New project is made there.
+  h.ctl.show({ projectId: 'b2', device: { uid: 'lap', name: 'Laptop' } });
   assert.equal(h.ctl.remoteProjectId, 'b2');
   h.ctl.pickRemoteProject('p2');
   h.ctl.newProject({ title: 'Ideas' });
@@ -474,8 +474,46 @@ test('aimed at another device: its folder projects, its own model choice, create
   assert.equal(h.selected.id, 'remote-1');
   assert.equal(h.storage.getItem('helm.newchat.remoteProject.lap'), 'p2');
   // Back on this PC the remote choices are gone.
-  h.ctl.setDevice(null);
+  h.ctl.pickDevice(null);
   assert.deepEqual([h.ctl.device, h.ctl.deviceProjects, h.ctl.remoteProjectId], [null, [], null]);
+});
+
+test('a new chat starts on the PC picked for new chats, in the same project there, and here when that PC does not have it', () => {
+  const h = harness();
+  h.ctl.setProjects([node('f1', { path: 'C:/w/one' }), boardNode('g1', { primaryFolderProjectId: 'f1' }), boardNode('g2', { primaryFolderProjectId: 'f1' })]);
+  const lap = { uid: 'lap', name: 'Laptop' };
+  const there = [
+    { id: 'l-g1', name: 'Garden', colour: null, kind: 'board' as const, shownId: 'g1', folderId: 'l-f' },
+    { id: 'l-f', name: 'Folder', colour: null, kind: 'folder' as const, path: 'D:/garden', shownId: 'l-f' },
+  ];
+  h.ctl.setDefaultDevice(lap);
+  h.ctl.show({ projectId: 'g1' });
+  assert.equal(h.ctl.device?.uid, 'lap');
+  h.ctl.setDeviceProjects(there);
+  assert.deepEqual([h.ctl.remoteProjectId, h.ctl.remoteFolder()], ['l-g1', 'D:/garden']);
+  // Picking this PC keeps the project; so does going back.
+  h.ctl.pickDevice(null);
+  assert.deepEqual([h.ctl.device, h.ctl.board()], [null, 'g1']);
+  h.ctl.pickDevice(lap);
+  h.ctl.setDeviceProjects(there);
+  assert.equal(h.ctl.remoteProjectId, 'l-g1');
+  h.ctl.leave();
+  // A project the usual PC does not have starts here; one picked by hand stays there.
+  h.ctl.show({ projectId: 'g2' });
+  h.ctl.setDeviceProjects(there);
+  assert.deepEqual([h.ctl.device, h.ctl.board()], [null, 'g2']);
+  h.ctl.pickDevice(lap);
+  h.ctl.setDeviceProjects(there);
+  assert.deepEqual([h.ctl.device?.uid, h.ctl.remoteProjectId], ['lap', 'l-g1']);
+  // The usual PC going off moves a page nobody has touched back here, not one with a PC picked.
+  h.ctl.setDefaultDevice(null);
+  assert.equal(h.ctl.device?.uid, 'lap');
+  h.ctl.leave();
+  h.ctl.setDefaultDevice(lap);
+  h.ctl.show();
+  assert.equal(h.ctl.device?.uid, 'lap');
+  h.ctl.setDefaultDevice(null);
+  assert.equal(h.ctl.device, null);
 });
 
 test('without any folder the send is refused and nothing is created', async () => {

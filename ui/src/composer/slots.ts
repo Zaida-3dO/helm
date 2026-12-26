@@ -58,6 +58,8 @@ interface MountedComposer {
   focus: () => void;
   /** Stage again the attachments the chat holds unstaged (a taken-back send put them back). */
   restore?: () => void;
+  /** Attach pictures, as a paste does. */
+  attach?: (files: File[]) => Promise<void>;
 }
 const mounted = new Map<string, MountedComposer>();
 
@@ -103,6 +105,11 @@ export function collectSendContributions(chatId: string): SendContribution {
   return out;
 }
 
+/** The chat whose composer opened last of those on show now; null when there is none. */
+export function openComposer(): string | null {
+  return [...mounted.keys()].at(-1) ?? null;
+}
+
 /** Called by the composer when it mounts for a chat; returns the unmount. */
 export function mountComposer(chatId: string, handle: MountedComposer): () => void {
   mounted.set(chatId, handle);
@@ -143,6 +150,12 @@ export function composerApi(chatId: string) {
       const h = mounted.get(chatId);
       if (!h?.restore) return false;
       h.restore();
+      return true;
+    },
+    async attach(files: File[]): Promise<boolean> {
+      const h = mounted.get(chatId);
+      if (!h?.attach) return false;
+      await h.attach(files);
       return true;
     },
     focus(): boolean {

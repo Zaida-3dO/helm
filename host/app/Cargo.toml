@@ -52,6 +52,7 @@ helm-skills = { path = "../crates/skills" }
 helm-claudechats = { path = "../crates/claudechats" }
 helm-backup = { path = "../crates/backup" }
 helm-pages = { path = "../crates/pages" }
+helm-desktop = { path = "../crates/desktop" }
 helm-dictation = { path = "../crates/dictation" }
 helm-memindex = { path = "../crates/memindex" }
 helm-spanish = { path = "../crates/spanish" }

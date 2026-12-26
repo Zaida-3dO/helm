@@ -506,6 +506,9 @@ pub enum Health {
     Ready,
     /// 503: the process is up and still loading its model.
     Loading,
+    /// 200 with `"loaded": false`: requests are answered, and the first one loads the model. Said
+    /// by a service that stands in front of the server and loads models as they are asked for.
+    Empty,
 }
 
 /// Whether a server answers at all, loading or not. `None` when servers are switched off for a check.
@@ -528,7 +531,9 @@ pub fn llama_health(h: &Http, c: &Conn) -> Result<Health, CallError> {
     if r.status == 503 {
         return Ok(Health::Loading);
     }
-    good(r).map(|_| Health::Ready)
+    let said = good(r)?.json();
+    let empty = said.is_some_and(|v| v.get("loaded") == Some(&Value::Bool(false)));
+    Ok(if empty { Health::Empty } else { Health::Ready })
 }
 
 /// The models a llama.cpp server lists at `/v1/models`. `None` when it lists none.

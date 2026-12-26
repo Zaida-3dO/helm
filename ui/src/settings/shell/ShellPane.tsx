@@ -17,6 +17,7 @@ function ShellPane() {
   const [view, setView] = useState<ShellSettingsView | null>(null);
   const [mics, setMics] = useState<AudioInput[]>([]);
   const [chord, setChord] = useState('');
+  const [point, setPoint] = useState('');
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     ops
@@ -24,6 +25,7 @@ function ShellPane() {
       .then((v) => {
         setView(v);
         setChord(v.settings.globalHotkey ?? '');
+        setPoint(v.settings.pointHotkey ?? '');
       })
       .catch((e: unknown) => setError(String((e as Error).message ?? e)));
     ops
@@ -40,10 +42,18 @@ function ShellPane() {
       .save(next)
       .then((v) => {
         setView(v);
+        setPoint(v.settings.pointHotkey ?? '');
         setChord(v.settings.globalHotkey ?? '');
         keys.register({ id: GLOBAL_HOTKEY_BINDING, title: 'Show or hide Helm (anywhere in Windows)', defaultKeys: v.settings.globalHotkey, scope: 'global' });
       })
       .catch((e: unknown) => setError(String((e as Error).message ?? e)));
+  };
+  const savePoint = (text: string) => {
+    const t = text.trim();
+    if (!t) return save({ ...s, pointHotkey: null });
+    const problem = hotkeyProblem(t, keys.list());
+    if (problem) return setError(problem);
+    save({ ...s, pointHotkey: normaliseChord(t) });
   };
   const saveHotkey = (text: string) => {
     const t = text.trim();
@@ -90,6 +100,29 @@ function ShellPane() {
           }}
         />
         <Button onClick={() => saveHotkey(chord)}>Save</Button>
+      </SettingRow>
+      <SettingRow
+        title="Point and talk"
+        description={
+          view.pointHotkeyError ? (
+            <span className="error">{view.pointHotkeyError}</span>
+          ) : (
+            'Press it in any app, talk while you point at things, and press it again. Your words and the marked pictures land in the open chat for you to send.'
+          )
+        }
+        testId="setting-point-hotkey"
+      >
+        <TextInput
+          value={point}
+          placeholder="Ctrl+Alt+P"
+          aria-label="Point and talk shortcut"
+          style={{ width: 140 }}
+          onChange={(e) => setPoint(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') savePoint(point);
+          }}
+        />
+        <Button onClick={() => savePoint(point)}>Save</Button>
       </SettingRow>
       <SettingRow
         title="Keep the PC awake"

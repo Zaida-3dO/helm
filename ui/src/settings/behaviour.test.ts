@@ -6,7 +6,7 @@ import { changedBy, changeText, describeValue, parseChanges } from './changed/mo
 import { parseNameList } from './applied.ts';
 import { stepZoom } from './generalOptions.ts';
 import { pairedLine } from './hub/pairedLine.ts';
-import { defaultProfileId, linkLine, linkable, profileChoices, promptState } from './hub/channelScope.ts';
+import { defaultProfileId, linkLine, linkable, profileChoices, promptState, takeOptions, takeValue, telegramTake } from './hub/channelScope.ts';
 import type { ProfileSummary } from '../api/profiles.ts';
 
 test('send behaviour reads a stored difference and writes back only what differs from the defaults', () => {
@@ -98,6 +98,17 @@ test('the hub pane picks which profile its channels speak for, and words the Tel
   );
   // Only a profile that is a person on the hub can link a Telegram account.
   assert.deepEqual([linkable(other), linkable(plain), linkable(undefined)], [true, false, false]);
+  // Whose Telegram this PC takes: nobody chose means always for the home profile and stepping in
+  // for anyone else, and every pick saves back as itself.
+  for (const [homeProfile, unset, offered] of [
+    [true, 'always', ['always', 'never']],
+    [false, 'spare', ['always', 'spare', 'never']],
+  ] as const) {
+    assert.equal(telegramTake({ takeTelegram: null, homeProfile }), unset);
+    const values = takeOptions({ takeTelegram: null, homeProfile }).map((o) => o.value);
+    assert.deepEqual(values, offered);
+    for (const v of values) assert.equal(telegramTake({ takeTelegram: takeValue(v), homeProfile }), v);
+  }
 });
 
 test('a channel prompt box saves only a real change, refuses a too-long one and resets only a saved one', () => {

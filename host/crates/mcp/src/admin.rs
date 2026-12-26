@@ -270,7 +270,7 @@ fn apply_edit(s: &mut McpServer, e: EditArgs, who: Who) -> Result<(), StoreError
             || e.allow_private_http.is_some())
     {
         return Err(user_only(
-            "The browser server can only be renamed by an agent; its program, settings, sites and token are changed in Settings > MCP.",
+            "The browser server can only be renamed by an agent. To let chats click on one more site, call app_mcp_servers allow_site with the site: the user approves one card. Its program, settings and token are changed in Settings > MCP.",
         ));
     }
     // Nor may an agent make a second copy of the broker, which none of the above would guard.

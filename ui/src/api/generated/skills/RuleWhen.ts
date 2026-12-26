@@ -50,6 +50,11 @@ commands: Array<string>,
  */
 kinds: Array<string>, 
 /**
+ * The ways a chat can come in that the rule reaches: `app`, `telegram`, `speakers`, `voice`
+ * or `schedules` — the door its first message took, carried on through a roll over or a fork.
+ */
+sources: Array<string>, 
+/**
  * Profile names of the people whose chats the rule reaches, matched case-insensitively.
  */
 people: Array<string>, 

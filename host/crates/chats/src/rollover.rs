@@ -1440,6 +1440,11 @@ fn take_place(
          WHERE id = ?2",
         [old, new],
     )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO chat_parents_elsewhere(chat_id, parent_chat_id)
+         SELECT ?2, parent_chat_id FROM chat_parents_elsewhere WHERE chat_id = ?1",
+        [old, new],
+    )?;
     carry_person(tx, old, new)?;
     let children: Vec<String> = {
         let mut st = tx.prepare("SELECT id FROM chats WHERE parent_chat_id = ?1 AND id <> ?2")?;

@@ -18,6 +18,8 @@ import { NO_DEFAULT_BOARD, type DefaultBoardState } from './boards.ts';
 import { boardFor, folderProjectFor, isOpenBoard, needsFolder, pushRecent, readRecents, resolveFolder, samePath, type ResolvedFolder } from './places.ts';
 
 export interface NewChatOptions {
+  /** Start on this PC, where `projectId` is that PC's own; absent is the PC new chats start on. */
+  device?: NewChatDevice;
   /** Preselect this board (a folder project stands for the one board whose folder it is). */
   projectId?: string;
   /** Start in this folder. */
@@ -125,7 +127,7 @@ export class NewChatController {
    */
   private made: { chat: ChatRecord; key: string; uploads: Map<string, string> } | null = null;
   /** The same for a chat made on another device: the next try sends to it instead of making another. */
-  private madeRemote: { chatId: string; key: string } | null = null;
+  private madeRemote: { chatId: string; key: string; uploads: Map<string, string> } | null = null;
 
   open = false;
   dialog: NewChatDialog | null = null;
@@ -140,6 +142,13 @@ export class NewChatController {
   openChatFolder: string | null = null;
   /** The device the chat will run on, when it is not this PC. */
   device: NewChatDevice | null = null;
+  private defaultDevice: NewChatDevice | null = null;
+  /** The person (or whoever opened the page) named the PC, so the default no longer moves it. */
+  private devicePicked = false;
+  /** The project to start in on `device`, by the id shown here, until that PC's list is read. */
+  private want: string | null = null;
+  /** Start here instead when `device` does not have the project in `want`. */
+  private orHere = false;
   /** That device's folder projects, as it last listed them. */
   deviceProjects: RemoteProject[] = [];
   /** The device's project the chat is made in. */
@@ -202,10 +211,23 @@ export class NewChatController {
   }
 
   /**
-   * Aim the page at another device (null for this PC). A different device starts with its own
-   * project, model and effort: the ones chosen here mean nothing there.
+   * The PC new chats start on when nothing says otherwise (null for this one). A page that is open
+   * with nothing typed, and no PC picked, follows it.
    */
-  setDevice(d: NewChatDevice | null): void {
+  setDefaultDevice(d: NewChatDevice | null): void {
+    this.defaultDevice = d;
+    if (this.open && !this.devicePicked && this.untouched()) this.aim(d);
+  }
+
+  /** The person picked the PC the chat will run on; the project stays when that PC has it. */
+  pickDevice(d: NewChatDevice | null): void {
+    this.devicePicked = true;
+    this.orHere = false;
+    this.aim(d);
+  }
+
+  /** Aim the page at a PC. The model and effort chosen for one mean nothing on another. */
+  private aim(d: NewChatDevice | null): void {
     if ((this.device?.uid ?? null) === (d?.uid ?? null)) {
       if (this.device && d && this.device.name !== d.name) {
         this.device = d;
@@ -213,13 +235,23 @@ export class NewChatController {
       }
       return;
     }
+    const shown = this.shownProject();
     this.device = d;
     this.deviceProjects = [];
     this.remoteProjectId = null;
     this.remoteModel = null;
     this.remoteEffort = null;
     this.madeRemote = null;
+    this.want = d ? shown : null;
+    if (!d && shown && isOpenBoard(this.projects.find((p) => p.id === shown))) this.move(shown, null, false);
     this.changed();
+  }
+
+  /** The project the chat will be in, by the id this PC's lists show it under. */
+  private shownProject(): string | null {
+    if (!this.device) return this.board();
+    const p = this.deviceProjects.find((x) => x.id === this.remoteProjectId);
+    return p ? (p.shownId ?? p.id) : this.want;
   }
 
   /** The device's projects: its boards first (that is where its chats are shown), then its folders,
@@ -230,13 +262,16 @@ export class NewChatController {
     const byName = (a: RemoteProject, b: RemoteProject) => a.name.localeCompare(b.name);
     this.deviceProjects = [...list.filter((p) => p.kind === 'board').sort(byName), ...list.filter((p) => p.kind === 'folder').sort(byName)];
     if (!this.deviceProjects.some((p) => p.id === this.remoteProjectId)) {
+      const wanted = this.deviceProjects.find((p) => p.shownId === this.want || p.id === this.want);
+      // A project asked for by name decides: one the usual PC does not have starts here.
+      if (!wanted && this.orHere && this.want !== null) return this.aim(null);
       let last: string | null = null;
       try {
         last = this.env?.storage.getItem(REMOTE_PROJECT_KEY + dev.uid) ?? null;
       } catch {
         // Storage off: the first project is used.
       }
-      this.remoteProjectId = this.deviceProjects.find((p) => p.id === last)?.id ?? this.deviceProjects[0]?.id ?? null;
+      this.remoteProjectId = (wanted ?? this.deviceProjects.find((p) => p.id === last) ?? this.deviceProjects[0])?.id ?? null;
     }
     this.changed();
   }
@@ -244,6 +279,13 @@ export class NewChatController {
   pickRemoteProject(id: string): void {
     this.remoteProjectId = id;
     this.changed();
+  }
+
+  /** The folder the chat will run in on the other PC; null when its board has none there yet. */
+  remoteFolder(): string | null {
+    const p = this.deviceProjects.find((x) => x.id === this.remoteProjectId);
+    const folder = p?.kind === 'board' ? this.deviceProjects.find((x) => x.id === p.folderId) : p;
+    return folder?.path || null;
   }
 
   setBoards(s: DefaultBoardState): void {
@@ -299,9 +341,18 @@ export class NewChatController {
       follow = true;
     }
     if (follow && from) this.followBoardOf(env, from, this.draft);
-    // Aimed at another device, a project (or a folder) named by the caller is one of that device's.
+    // Which PC: the one named, else this one for a folder (it is a folder here), else the usual one
+    // unless a PC was picked for a draft that still waits.
+    const usual = opts.folder === undefined ? this.defaultDevice : null;
+    if (opts.device || explicit || this.untouched()) {
+      this.devicePicked = !!opts.device;
+      this.orHere = opts.projectId !== undefined && !opts.device;
+      this.aim(opts.device ?? usual);
+    }
     if (explicit && this.device) {
-      if (opts.projectId !== undefined) this.remoteProjectId = opts.projectId;
+      this.remoteProjectId = null;
+      this.want = (opts.device ? null : boardFor(opts.projectId, this.projects)) ?? opts.projectId ?? null;
+      if (this.deviceProjects.length > 0) this.setDeviceProjects(this.deviceProjects);
     } else if (explicit) this.move(opts.projectId !== undefined ? (boardFor(opts.projectId, this.projects) ?? opts.projectId) : this.projectForFolder(opts.folder), opts.folder ?? null, false);
     if (opts.itemId) {
       const title = opts.itemTitle ?? (this.draft.item?.id === opts.itemId ? this.draft.item.title : undefined);
@@ -399,6 +450,7 @@ export class NewChatController {
    *  has not picked another. */
   private followBoardOf(env: NewChatEnv, chatId: string, d: Draft): void {
     const before = d.projectId;
+    const remoteBefore = this.remoteProjectId;
     void env
       .api<SidebarRow[] | null>('sidebar_rows', { chatIds: [chatId] })
       .then((rows) => {
@@ -407,6 +459,11 @@ export class NewChatController {
         if (!isOpenBoard(this.projects.find((p) => p.id === group))) return;
         d.projectId = group;
         if (this.made && this.made.key !== this.placeKey()) this.dropMade();
+        if (this.device && (remoteBefore === null || this.remoteProjectId === remoteBefore)) {
+          this.want = group;
+          this.remoteProjectId = null;
+          if (this.deviceProjects.length > 0) this.setDeviceProjects(this.deviceProjects);
+        }
         this.changed();
         this.announce();
       })
@@ -643,9 +700,28 @@ export class NewChatController {
     return result;
   }
 
+  /** Stage the draft's pictures and files for a chat made on another device, once per made chat. */
+  private async uploadRemote(env: NewChatEnv, made: { chatId: string; uploads: Map<string, string> }, ids: readonly string[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const id of ids) {
+      let up = made.uploads.get(id);
+      const img = this.draft?.images.get(id);
+      const ref = this.draft?.refs.get(id);
+      if (!up && (img || ref)) {
+        const a = img
+          ? { kind: 'image' as const, name: img.name, mime: img.mime, data: img.bytes }
+          : { kind: 'file' as const, name: ref!.target.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || ref!.target, path: ref!.target };
+        up = (await deviceOps(env.api).attach({ chatId: made.chatId, ...a })).attachmentId;
+        made.uploads.set(id, up);
+      }
+      if (up) out.push(up);
+    }
+    return out;
+  }
+
   /**
-   * The first send aimed at another device: it makes the chat there, then sends the text. Text
-   * only. When the send is refused after the chat was made, the next try sends to that chat.
+   * The first send aimed at another device: it makes the chat there, then sends. When the send is
+   * refused after the chat was made, the next try sends to that chat.
    */
   private async doFirstSendRemote(env: NewChatEnv, dev: NewChatDevice, submissionId: string, text: string, action: SendAction, extras: SendExtras): Promise<{ submission: Submission; chat: ChatRecord }> {
     const projectId = this.remoteProjectId;
@@ -660,10 +736,11 @@ export class NewChatController {
         ...(this.remoteModel ? { model: this.remoteModel } : {}),
         ...(this.remoteEffort ? { effort: this.remoteEffort } : {}),
       });
-      made = { chatId: r.chatId, key };
+      made = { chatId: r.chatId, key, uploads: new Map() };
       this.madeRemote = made;
     }
-    const result = await env.ops.send(made.chatId, submissionId, text, action, 0, { ...extras, attachments: [] });
+    const attachments = await this.uploadRemote(env, made, extras.attachments ?? []);
+    const result = await env.ops.send(made.chatId, submissionId, text, action, 0, { ...extras, attachments });
     try {
       env.storage.setItem(REMOTE_PROJECT_KEY + dev.uid, projectId);
     } catch {

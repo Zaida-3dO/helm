@@ -1,0 +1,26 @@
+/* The PC a chat runs on: a picker on the new-chat page, a plain mark in the top bar. */
+.pc-pill .ui-picker-value,
+.pc-pill[data-static] {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.pc-pill svg {
+  flex: none;
+}
+.pc-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar .crumbs .pc-pill {
+  min-width: 0;
+  max-width: 130px;
+  color: var(--muted);
+}
+/* A narrow bar keeps the mark and drops the name; the project keeps its name longest. */
+.topbar[data-tier='narrow'] .pc-pill-name,
+.topbar[data-tier='tight'] .pc-pill-name {
+  display: none;
+}

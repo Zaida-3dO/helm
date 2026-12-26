@@ -318,6 +318,10 @@ about 67 MB as base64) and ignores the `files` list, so files would be lost or s
   attached, or handled a Telegram frame, last). A message that line has not acknowledged stays with
   it, and is sent again only there, while that line is up, so two machines never both answer it;
   it moves on only when that line drops. Each person has their own queue, status message and asks.
+- With none of their own machines up for two minutes, a person's message goes to another
+  household PC that has a profile for them and offered to stand in (`standIn` in its `device`
+  frame): it answers as their profile there, and their next message goes to their own PC once that
+  is back. A machine of theirs that is on and only needs Helm opened is asked to open it first.
 - While Helm is offline a message is queued in order and the sender is told at once, with what the
   hub can do about the PC (see "Starting and waking the PC"): that Helm is being started, that the
   PC looks off or asleep (with a Wake button), or, when the hub can do nothing, the one setting that

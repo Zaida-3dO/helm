@@ -1,19 +1,23 @@
-// The new-chat page: heading, one card with the
-// project picker (boards only: where the chat is shown) and a place line (the folder it runs in ▾
-// and a short hint), and the ordinary composer docked below. `NewChatHost` is mounted once in the
-// app frame's chat area; it draws the page only while it is open, and registers Ctrl+N.
+// The new-chat page: the wheel, the heading, one row (the project the chat is shown under, and the
+// PC it runs on when there is more than one) and the ordinary composer, together in the middle.
+// The folder is the project's tooltip and, under "Change folder", part of its menu. `NewChatHost`
+// is mounted once in the app frame's chat area; it draws the page only while it is open, and
+// registers Ctrl+N.
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { projectOps, type ProjectNode } from '../api/projects.ts';
 import { Composer } from '../composer/Composer.tsx';
 import type { SendShortcut } from '../composer/keymap.ts';
 import type { Flushers } from '../shell/quit.ts';
 import { useShell } from '../shell/context.ts';
-import { Checkbox, ContextMenu, Picker, toast, useBinding, type MenuItem, type PickerOption } from '../ui/index.ts';
-import { IconCheck, IconCopy, IconMonitor } from '../ui/icons.tsx';
+import { Checkbox, ContextMenu, Picker, projectColour, toast, useBinding, type MenuItem, type PickerOption } from '../ui/index.ts';
+import { WheelMark } from '../ui/status/index.ts';
 import { deviceOps } from '../devices/api.ts';
 import { useDevices } from '../devices/hooks.ts';
-import { composerFor, remoteChatState, type RemoteChatState } from '../devices/state.ts';
+import { newChatDevice } from '../devices/model.ts';
+import { PcPicker } from '../devices/PcPicker.tsx';
+import { composerFor, deviceState, remoteChatState, type RemoteChatState } from '../devices/state.ts';
+import { useProfiles } from '../profiles/index.ts';
 import { isFinished } from '../sidebar/model.ts';
 import { syncOnOpen } from '../sidebar/sync.ts';
 import { pickFolder } from './api.ts';
@@ -76,20 +80,24 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
     };
   }, [pops, shell.api, shell.bus]);
 
-  // New creates on the device whose chats the sidebar shows; another device brings its own projects.
+  // The PC this profile's new chats start on. While that PC is off, or takes no chats, they start here.
   const { snap: devices } = useDevices(shell.api, shell.bus);
-  const deviceUid = devices.remote?.uid ?? null;
-  const deviceName = devices.remote?.name ?? '';
+  const { snap: prof } = useProfiles(shell.api, shell.bus);
+  const usual = newChatDevice(devices.list, devices.newChatPcs, prof.view?.activeId ?? prof.view?.homeId ?? null);
+  const usualUid = usual && deviceState(usual) === 'live' ? usual.uid : null;
   useEffect(() => {
-    newChat.setDevice(deviceUid ? { uid: deviceUid, name: deviceName } : null);
-  }, [deviceUid, deviceName]);
+    newChat.setDefaultDevice(usual && usualUid ? { uid: usual.uid, name: usual.name } : null);
+  }, [usualUid, usual?.name]);
+  useSyncExternalStore(newChat.subscribe, newChat.getVersion);
+  // Another PC brings its own projects: what this PC last heard of them, kept current.
+  const deviceUid = newChat.device?.uid ?? null;
   useEffect(() => {
     if (!deviceUid) return;
     let live = true;
     const load = () => {
       void deviceOps(shell.api)
         .projects(deviceUid)
-        .then((l) => live && newChat.setDeviceProjects(l))
+        .then((l) => live && newChat.device?.uid === deviceUid && newChat.setDeviceProjects(l))
         .catch(() => undefined);
     };
     load();
@@ -108,7 +116,6 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
   useBinding({ id: 'chat.new', title: 'New chat', defaultKeys: 'Ctrl+N', run: () => openNewChat() });
   useBinding({ id: 'project.add', title: 'New project', defaultKeys: 'Ctrl+O', run: () => newChat.newProject() });
 
-  useSyncExternalStore(newChat.subscribe, newChat.getVersion);
   const d = newChat.dialog;
   const primaryOf = d?.kind === 'primary-folder' ? newChat.projects.find((p) => p.id === d.projectId) : undefined;
   return (
@@ -132,7 +139,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
   const chat = newChat.record()!;
   const projects = newChat.projects;
   const project = projects.find((p) => p.id === draft.projectId);
-  const { folder, source } = newChat.place();
+  const { folder } = newChat.place();
   // The board the chat will be shown on: the one picked, else the board over the folder shown
   // below, else the default board. The trigger names it instead of asking the user to choose.
   const boardId = newChat.board();
@@ -140,7 +147,7 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
   const isDefault = !draft.projectId && !!boardId && boardId === newChat.boards.boardId;
   const shownName = owner ? (isDefault ? `${owner.name} (default)` : owner.name) : null;
   const hidden = newChat.boards.hiddenBoardIds;
-  // A device says its projects only when this PC connects to it; ask again as the page opens.
+  // Another PC says its projects only when this one connects to it; ask again as the page opens.
   const aimedAt = newChat.device?.uid ?? null;
   useEffect(() => {
     if (!aimedAt) return;
@@ -153,7 +160,6 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
       live = false;
     };
   }, [aimedAt, shell.api]);
-  const folderBtn = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
 
@@ -226,160 +232,165 @@ function NewChatPage({ flushers, sendShortcut }: { flushers: Flushers; sendShort
       }),
     );
     items.push({ id: 'browse', label: 'Choose another folder…', separator: items.length > 0, onSelect: () => void browse() });
-    items.push({ id: 'copy', label: 'Copy path', disabled: !folder, onSelect: () => folder && void copyPath(folder) });
     return items;
   };
 
-  const openMenu = () => {
-    const r = folderBtn.current?.getBoundingClientRect();
+  // On another PC a chat runs in its project's folder, so what is changed is that board's folder.
+  const remoteProject = newChat.deviceProjects.find((p) => p.id === newChat.remoteProjectId);
+  const remoteFolder = newChat.remoteFolder();
+  const setRemoteFolder = async (uid: string, projectId: string, folderProjectId: string) => {
+    const ops = deviceOps(shell.api);
+    try {
+      await ops.setProject({ deviceUid: uid, projectId, folderProjectId });
+      const l = await ops.projects(uid);
+      if (newChat.device?.uid === uid) newChat.setDeviceProjects(l);
+    } catch (e) {
+      toast.show({ kind: 'error', text: String((e as Error)?.message ?? e) });
+    }
+  };
+  const remoteMenuItems = (): MenuItem[] => {
+    const folders = newChat.deviceProjects.filter((p) => p.kind === 'folder' && !!p.path);
+    if (!device || !remoteProject || folders.length === 0) return [{ id: 'none', label: `${device?.name ?? 'That PC'} has no folders to choose from`, disabled: true }];
+    return folders.map((f) => ({
+      id: `folder:${f.id}`,
+      label: <FolderLabel name={f.name} path={f.path!} />,
+      checked: f.id === remoteProject.folderId,
+      onSelect: () => void setRemoteFolder(device.uid, remoteProject.id, f.id),
+    }));
+  };
+
+  const needsRemoteFolder = !!device && remoteProject?.kind === 'board' && !remoteFolder;
+  const openFolderMenu = () => {
+    const r = document.querySelector('[data-testid="newchat-project"]')?.getBoundingClientRect();
     if (r) setMenu({ x: r.left, y: r.bottom + 4 });
   };
+  const changeFolder = (
+    <button type="button" className="nc-change-folder" data-testid="newchat-folder" title={(device ? remoteFolder : folder) ?? undefined} onClick={openFolderMenu}>
+      Change folder…
+    </button>
+  );
+  const thisPc = devices.list?.self ?? '';
+  const pickPc = (uid: string) => {
+    const d = uid === thisPc ? undefined : devices.list?.devices.find((x) => x.uid === uid);
+    newChat.pickDevice(d ? { uid: d.uid, name: d.name } : null);
+  };
+  // What stands between the person and a first message, in words; nothing when all is well.
+  const note = !device
+    ? null
+    : hostState?.text
+      ? newChatBlocked(hostState)
+      : newChat.deviceProjects.length === 0
+        ? `${device.name} has no projects yet. Make one from the project menu.`
+        : null;
 
   return (
     <div className="nc-page" data-testid="newchat-page">
       <div className="nc-center">
         <div className="nc-column">
-          <div className="nc-perch" aria-hidden="true" />
+          <WheelMark size={44} />
           <h1 className="nc-title">{isPictureModelId(chat.model) ? 'What shall we make?' : 'What are we building?'}</h1>
-          {device && hostState ? (
-            <div className="nc-card" data-testid="newchat-card">
-              <div className="nc-device" data-testid="newchat-device" data-tone={hostState.tone}>
-                <IconMonitor size={13} />
-                <span>New chat on {device.name}</span>
-              </div>
-              <div className="nc-project">
-                <Picker
-                  value={newChat.remoteProjectId}
-                  options={newChat.deviceProjects.map((p) => ({ value: p.id, title: p.name, text: p.name, ...(p.kind === 'folder' ? { subtitle: 'Folder' } : {}) }))}
-                  onChange={(v, query) => (v === NEW_PROJECT ? newChat.newProject({ title: query }) : newChat.pickRemoteProject(v))}
-                  extraOption={(query, matches) => {
-                    const typed = query.trim();
-                    return { value: NEW_PROJECT, title: matches === 0 && typed ? `Create project “${typed}”` : 'New project…' };
-                  }}
-                  label={`Project on ${device.name}`}
-                  display={newChat.deviceProjects.find((p) => p.id === newChat.remoteProjectId)?.name}
-                  heading={`Start the chat on ${device.name} in`}
-                  searchable
-                  placeholder="Choose a project"
-                  testId="newchat-project"
-                />
-              </div>
-              {hostState.text ? (
-                <div className="nc-device-note" data-testid="newchat-device-note" data-tone={hostState.tone}>
-                  {newChatBlocked(hostState)}
-                </div>
-              ) : (
-                newChat.deviceProjects.length === 0 && (
-                  <div className="nc-device-note" data-testid="newchat-device-note">
-                    {device.name} has no projects to start a chat in yet. Add one there first.
-                  </div>
-                )
-              )}
-            </div>
-          ) : (
-          <div className="nc-card" data-testid="newchat-card">
-            <div className="nc-project">
+          <div className="nc-row-pills" data-testid="newchat-row">
+            {device ? (
               <Picker
+                className="nc-pill"
+                value={newChat.remoteProjectId}
+                options={newChat.deviceProjects.map((p) => ({ value: p.id, title: p.name, text: p.name, ...(p.kind === 'folder' ? { subtitle: 'Folder' } : {}) }))}
+                onChange={(v, query) => (v === NEW_PROJECT ? newChat.newProject({ title: query }) : newChat.pickRemoteProject(v))}
+                extraOption={(query, matches) => {
+                  const typed = query.trim();
+                  return { value: NEW_PROJECT, title: matches === 0 && typed ? `Create project “${typed}”` : 'New project…' };
+                }}
+                footer={remoteProject?.kind === 'board' && <PickerFooter>{changeFolder}</PickerFooter>}
+                label={remoteProject ? `Project: ${remoteProject.name}` : 'Choose a project'}
+                title={remoteFolder ?? undefined}
+                display={remoteProject && <ProjectName colour={remoteProject.colour} name={remoteProject.name} />}
+                heading="Start the chat in"
+                searchable
+                placeholder="Choose a project"
+                testId="newchat-project"
+              />
+            ) : (
+              <Picker
+                className="nc-pill"
                 value={owner ? owner.id : null}
                 options={options}
                 onChange={onPick}
                 extraOption={createRow}
                 footer={
-                  hasCompleted && (
-                    <div className="nc-completed" onKeyDown={(e) => e.stopPropagation()}>
-                      <Checkbox label="Show completed" checked={showCompleted} onChange={setShowCompleted} data-testid="newchat-show-completed" />
-                    </div>
-                  )
+                  <PickerFooter>
+                    {hasCompleted && <Checkbox label="Show completed" checked={showCompleted} onChange={setShowCompleted} data-testid="newchat-show-completed" />}
+                    {changeFolder}
+                  </PickerFooter>
                 }
                 label={shownName ? `Project: ${shownName}` : 'Choose a project'}
-                display={shownName ?? undefined}
+                title={folder ?? 'No folder yet'}
+                display={owner && shownName ? <ProjectName colour={owner.colour} name={shownName} /> : undefined}
                 heading="Start the chat in"
                 searchable
                 placeholder="Choose a project"
                 onOpen={syncBoards}
                 testId="newchat-project"
               />
-            </div>
-            <div className="nc-place">
-              <button
-                ref={folderBtn}
-                type="button"
-                className="nc-folder"
-                data-testid="newchat-folder"
-                aria-haspopup="menu"
-                aria-expanded={!!menu}
-                title={folder ?? 'Choose a folder for the chat to work in'}
-                onClick={openMenu}
-              >
-                <span className="nc-folder-path">{folder ?? 'Choose a folder'}</span>
-                <span className="nc-chevron" aria-hidden="true">
-                  ▾
-                </span>
-              </button>
-              {folder && <CopyPath path={folder} />}
-              {hintFor(source, folder) && <span className="nc-hint">· {hintFor(source, folder)}</span>}
-            </div>
+            )}
+            <PcPicker className="nc-pill" list={devices.list} value={device?.uid ?? thisPc} onChange={pickPc} heading="Run the chat on" testId="newchat-pc" />
           </div>
+          {note && (
+            <div className="nc-note" data-testid="newchat-note" data-tone={hostState?.tone}>
+              {note}
+            </div>
           )}
+          {!note && needsRemoteFolder && (
+            <div className="nc-note" data-testid="newchat-note">
+              {remoteProject!.name} has no folder on {device!.name} yet.{' '}
+              <button type="button" className="nc-link" onClick={openFolderMenu}>
+                Choose folder
+              </button>
+            </div>
+          )}
+          <div className="composer-dock nc-dock" role="region" aria-label="Composer">
+            <Composer
+              chat={chat}
+              thread={null}
+              pending={[]}
+              ops={ops}
+              flushers={flushers}
+              sendShortcut={sendShortcut}
+              registerSetText={() => undefined}
+              remote={device && hostState ? { ...composerFor(device.uid, hostState), blocked: newChatBlocked(hostState), holds: false } : null}
+              newChatDraft
+            />
+          </div>
         </div>
       </div>
-      <div className="composer-dock nc-dock" role="region" aria-label="Composer">
-        <Composer
-          chat={chat}
-          thread={null}
-          pending={[]}
-          ops={ops}
-          flushers={flushers}
-          sendShortcut={sendShortcut}
-          registerSetText={() => undefined}
-          remote={device && hostState ? { ...composerFor(device.uid, hostState), blocked: newChatBlocked(hostState), holds: false } : null}
-          newChatDraft
-        />
-      </div>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems()} onClose={() => setMenu(null)} label="Folder" testId="newchat-folder-menu" />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={device ? remoteMenuItems() : menuItems()} onClose={() => setMenu(null)} label="Folder" testId="newchat-folder-menu" />}
     </div>
+  );
+}
+
+/** A project picker's extra controls; keys pressed on them are theirs, not the list's. */
+function PickerFooter({ children }: { children: ReactNode }) {
+  return (
+    <div className="nc-footer" onKeyDown={(e) => e.stopPropagation()}>
+      {children}
+    </div>
+  );
+}
+
+function ProjectName({ colour, name }: { colour: string | null | undefined; name: string }) {
+  return (
+    <>
+      <span className="nc-dot" style={colour ? { background: projectColour(colour) } : undefined} aria-hidden="true" />
+      <span className="nc-pill-name">{name}</span>
+    </>
   );
 }
 
 /** Why a new chat cannot start on a device right now; null when it can. */
 function newChatBlocked(st: RemoteChatState): string | null {
   if (st.live) return null;
-  if (st.state === 'offline') return `${st.deviceName} is offline. Pick another device or try later.`;
-  if (st.state === 'readonly') return `${st.deviceName} doesn’t let other devices run its chats.`;
+  if (st.state === 'offline') return `${st.deviceName} is off. Pick another PC.`;
+  if (st.state === 'readonly') return `${st.deviceName} doesn’t run chats for other PCs. Pick another PC.`;
   return st.text;
-}
-
-async function copyPath(path: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(path);
-    return true;
-  } catch {
-    toast.show({ kind: 'error', text: 'Could not copy the path.' });
-    return false;
-  }
-}
-
-/** The place line's copy button: a check shows for 1.3 s. */
-function CopyPath({ path }: { path: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 1300);
-    return () => clearTimeout(t);
-  }, [copied]);
-  return (
-    <button
-      type="button"
-      className="nc-copy"
-      data-testid="newchat-copy-path"
-      data-copied={copied || undefined}
-      aria-label={copied ? 'Copied project path' : 'Copy project path'}
-      title="Copy path"
-      onClick={() => void copyPath(path).then((ok) => ok && setCopied(true))}
-    >
-      {copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
-    </button>
-  );
 }
 
 function FolderLabel({ name, path }: { name: string; path: string }) {
@@ -395,12 +406,4 @@ function subtitleOf(p: ProjectNode): string {
   if (p.kind !== 'board') return p.path ?? 'Local group';
   const folder = newChat.projects.find((f) => f.id === p.primaryFolderProjectId)?.path;
   return [isFinished(p) ? 'Finished' : null, folder ?? 'No folder yet'].filter(Boolean).join(' · ');
-}
-
-/** The place line's short hint: only when the folder needs explaining. */
-function hintFor(source: ReturnType<typeof newChat.place>['source'], folder: string | null): string | null {
-  if (!folder) return 'no folder yet';
-  if (source === 'open-chat') return 'the open chat’s folder';
-  if (source === 'primary') return 'primary folder';
-  return null;
 }

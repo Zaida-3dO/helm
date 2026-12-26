@@ -243,7 +243,7 @@ export class KeyRegistry {
 
 /** "Fork chat · Ctrl+Shift+F", or the bare label when the command has no chord. */
 export function hintLabel(label: string, chord: string | null | undefined): string {
-  return chord ? `${label} · ${chord}` : label;
+  return chord ? `${label} · ${chord.replace('+Arrow', '+')}` : label;
 }
 
 /**

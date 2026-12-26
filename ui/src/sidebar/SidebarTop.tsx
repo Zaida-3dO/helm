@@ -1,7 +1,7 @@
 // The top of the sidebar: the 48 px title strip with the hide-sidebar button, the beacon (wheel
 // mark, wordmark, chevron) that opens the Workspace status popover, and the tile row: New and
-// Search, then Flagged, Pages, Library, Queue, Tasks and Schedules in most-recently-used order, with More
-// for the ones that do not fit.
+// Search, then Flagged, Pages, Library, Queue, Tasks, Schedules and Health in most-recently-used
+// order, with More for the ones that do not fit.
 //
 // The hide button runs the shell's `sidebar.toggle` command (Ctrl+B) and is drawn only once that
 // command is registered; the sidebar does not own its own width or visibility.
@@ -12,7 +12,7 @@ import type { EventBus } from '../api/events.ts';
 import type { AttentionRow, AttentionSummary } from '../api/types.ts';
 import { dragHandlers } from '../topbar/caption.tsx';
 import { keys, useChord, useLayer } from '../ui/index.ts';
-import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconImage, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
+import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconHealth, IconImage, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
 import { WheelMark, Wordmark } from '../ui/status/index.ts';
 import { mayMove } from '../shell/motion.ts';
 import { useLibraryEntry } from '../library/LibraryEntry.tsx';
@@ -130,6 +130,14 @@ export function SidebarTop({ api, bus, attention, remoteCount = 0, queueCount, o
       title: 'Schedules',
       ...opens('schedules'),
       badge: remindersWaiting > 0 ? { text: String(remindersWaiting), label: `${remindersWaiting} reminders waiting`, testId: 'nav-schedules-count' } : null,
+    },
+    health: {
+      id: 'health',
+      label: 'Health',
+      icon: <IconHealth size={20} />,
+      testId: 'nav-health',
+      title: 'Health: the hub line, local models, tool servers and schedules at a glance',
+      ...opens('health'),
     },
   };
   const available = DEFAULT_VIEW_ORDER.filter((id) => all[id] !== null);

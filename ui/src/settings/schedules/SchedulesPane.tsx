@@ -10,7 +10,7 @@ import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
 import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
 import { Button, Checkbox, Picker, toast } from '../../ui/index.ts';
-import { IconCheck, IconClock, IconRemind, IconTerminal } from '../../ui/icons.tsx';
+import { IconCheck, IconClock, IconHealth, IconRemind, IconTerminal } from '../../ui/icons.tsx';
 import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
 import '../../schedules/schedules.css';
@@ -34,7 +34,7 @@ function requestId(): string {
   return globalThis.crypto.randomUUID();
 }
 
-/** Settings → Schedules: what schedules are, and the way to the list. */
+/** Settings → Schedules: what schedules are, and the way to the list and its health. */
 export function SchedulesSettings() {
   const shell = useShell();
   return (
@@ -51,6 +51,17 @@ export function SchedulesSettings() {
         >
           <IconClock size={14} />
           Open schedules
+        </Button>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            shell.closeDialog();
+            panelStore.openPlace('health');
+          }}
+          data-testid="schedules-open-health"
+        >
+          <IconHealth size={14} />
+          Open health
         </Button>
       </div>
     </div>

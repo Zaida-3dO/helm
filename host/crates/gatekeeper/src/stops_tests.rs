@@ -24,13 +24,14 @@ struct Fake {
 }
 
 impl Host for Fake {
-    fn run_helper(&self, job: &Value) -> Result<Value, String> {
+    fn run_helper(&self, job: &Value) -> Result<(Value, Judge), String> {
         self.jobs.lock().unwrap().push(job.clone());
         self.answers
             .lock()
             .unwrap()
             .pop_front()
             .unwrap_or_else(|| Err("nothing scripted".into()))
+            .map(|v| (v, Judge::Claude))
     }
     fn verdict(&self, _: &str, _: &str, o: StopOutcome) -> bool {
         self.verdicts.lock().unwrap().push(o);

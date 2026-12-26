@@ -2,7 +2,7 @@
 // the pane starts on and say what the link row knows about that profile's Telegram account.
 
 import type { ProfileSummary } from '../../api/profiles.ts';
-import type { TelegramLink } from '../../api/hub.ts';
+import type { TelegramLink, TelegramSettings } from '../../api/hub.ts';
 
 export interface ProfileChoice {
   value: string;
@@ -41,6 +41,30 @@ export function linkLine(link: TelegramLink | null): string {
 /** Whether the link/unlink controls can be offered for a profile: it needs a person on the hub. */
 export function linkable(profile: ProfileSummary | undefined): boolean {
   return !!profile?.hubPersonId;
+}
+
+export type TelegramTake = 'always' | 'spare' | 'never';
+
+type TakeSettings = Pick<TelegramSettings, 'takeTelegram' | 'homeProfile'>;
+
+/** When this PC takes the person's Telegram: what was chosen, else the profile's default. */
+export function telegramTake(tg: TakeSettings): TelegramTake {
+  if (tg.takeTelegram === null) return tg.homeProfile ? 'always' : 'spare';
+  return tg.takeTelegram ? 'always' : 'never';
+}
+
+/** The choices for a profile. Stepping in is only for a person whose own PCs are others. */
+export function takeOptions(tg: TakeSettings): { value: TelegramTake; label: string }[] {
+  return [
+    { value: 'always', label: 'Always' },
+    ...(tg.homeProfile ? [] : [{ value: 'spare' as const, label: 'When their PCs are off' }]),
+    { value: 'never', label: 'Never' },
+  ];
+}
+
+/** What a pick saves. */
+export function takeValue(take: TelegramTake): boolean | null {
+  return take === 'spare' ? null : take === 'always';
 }
 
 /** What a prompt box shows about its text: whether Save and Reset apply. A blank box means "use

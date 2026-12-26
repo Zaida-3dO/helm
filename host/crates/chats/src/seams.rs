@@ -100,6 +100,15 @@ pub trait ProjectGate: Send + Sync {
         Ok(None)
     }
 
+    /// A chat that runs on another PC, from this PC's copy; `None` when there is none.
+    fn chat_elsewhere(
+        &self,
+        _tx: &Transaction<'_>,
+        _chat_id: &str,
+    ) -> rusqlite::Result<Option<ChatElsewhere>> {
+        Ok(None)
+    }
+
     /// Show the chat under the board, replacing any group it had. False (and nothing written)
     /// when the id is not an open board or the chat is a side chat.
     fn put_on_board(
@@ -125,6 +134,14 @@ pub trait ProjectGate: Send + Sync {
     ) -> rusqlite::Result<Option<String>> {
         Ok(None)
     }
+}
+
+/// Where a chat of another PC sits, its project as this PC knows it.
+#[derive(Clone, Debug)]
+pub struct ChatElsewhere {
+    pub parent: Option<String>,
+    pub project: String,
+    pub archived: bool,
 }
 
 /// The service wrapper for [`ProjectGate`].

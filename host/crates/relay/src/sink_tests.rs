@@ -3233,7 +3233,12 @@ async fn a_saved_model_its_server_cannot_serve_is_left_out_and_the_source_is_nam
                 _ => None,
             }
         }
-        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
         }
         fn prepare(
@@ -3325,7 +3330,12 @@ async fn a_saved_telegram_model_is_kept_and_a_blank_one_follows_the_list() {
             (source == helm_chats::types::ChatSource::Telegram)
                 .then(|| ("local/strata/everyday".to_owned(), None))
         }
-        fn server(&self, _: &str, _: &str) -> Result<helm_chats::local::LocalServer, String> {
+        fn server(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<helm_chats::local::LocalServer, String> {
             Err("off".into())
         }
         fn prepare(
@@ -4507,8 +4517,9 @@ async fn notes_enter_the_voice_chat_as_the_apps_words_and_the_rows_say_what_bega
     );
 
     // The transcript's user rows say how each message entered, in order, after any row. The rows
-    // are written here, once the chat has dealt with the note, over any row the chat wrote for
-    // it itself.
+    // are written here, once the chat has dealt with both messages, over any row the chat
+    // wrote for them itself.
+    until_turned_down(&e, &chat, &voice::submission_id("t1")).await;
     until_turned_down(&e, &chat, &voice::note_submission_id(&note.key)).await;
     sql(&e.db, "DELETE FROM messages WHERE chat_id = ?1", &[&chat]);
     for (sid, text) in [
@@ -4691,6 +4702,27 @@ async fn each_person_has_their_own_channel_from_frame_to_alert() {
     crate::telegram_save(&ctx, args.clone()).unwrap();
     crate::telegram_save(&ctx, args).unwrap();
     assert_eq!(events.kinds(), ["device_changed"]);
+
+    // Saving what the settings screen was shown, with another setting changed, chooses nothing:
+    // a profile nobody chose for still steps in, and a choice made stays made.
+    for chosen in [None, Some(true), Some(false)] {
+        let paths = crate::people::telegram_paths(&prof, &beta);
+        let kept = telegram::PolicyFile {
+            take_telegram: chosen,
+            ..file(None, false)
+        };
+        telegram::save_policy(&paths.policy, kept).unwrap();
+        let mut view = crate::telegram_get(&ctx, json!({"profileId": beta})).unwrap();
+        assert_eq!(view["homeProfile"], json!(false));
+        let fields = view.as_object_mut().unwrap();
+        fields.remove("chat");
+        fields.remove("homeProfile");
+        view["awayAlerts"] = json!(false);
+        view["profileId"] = json!(beta);
+        crate::telegram_save(&ctx, view).unwrap();
+        let saved = telegram::load_file(&paths.policy);
+        assert_eq!((saved.away_alerts, saved.take_telegram), (false, chosen));
+    }
 }
 
 // -------------------------------------------------------------- the room speaker's sink

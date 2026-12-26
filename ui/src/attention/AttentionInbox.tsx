@@ -41,10 +41,10 @@ export interface RemoteInboxCard {
 
 export interface AttentionInboxProps {
   summary: AttentionSummary | null;
-  /** Another computer's chats shown in the sidebar that wait on the person; the Flagged tile counts them too. */
+  /** The other PCs' chats that wait on the person; the Flagged tile counts them too. */
   remote?: readonly RemoteInboxCard[];
-  /** That computer's name, when one computer's chats are shown. */
-  remoteName?: string;
+  /** The name of the PC such a chat runs on. */
+  remoteName?: (chatId: string) => string | undefined;
   ops: AttentionActions;
   onOpen: (chatId: string) => void;
 }
@@ -305,7 +305,7 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
                         {r.why}
                       </span>
                     </header>
-                    <div className="att-card-project">{remoteName ? `On ${remoteName}` : 'On another computer'}</div>
+                    <div className="att-card-project">{`On ${remoteName?.(r.chatId) ?? 'another PC'}`}</div>
                   </div>
                   <div className="att-card-actions">{openButton(r.chatId)}</div>
                 </article>

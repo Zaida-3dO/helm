@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApi } from '../api/client.ts';
+import { ApiError, createApi } from '../api/client.ts';
 import { EventBus } from '../api/events.ts';
 import { chatOps } from '../api/ops.ts';
 import { ChatStore } from '../state/store.ts';
@@ -10,12 +10,20 @@ import { keys } from '../ui/keys.ts';
 import { resolveTheme, parseAppearance } from './theme.ts';
 import { registerSettingsPane, settingsPanes } from '../settings/registry.ts';
 
-function harness(stored: Record<string, unknown> = {}) {
+/** `moved` names chats that are gone (null) or go on in a newer session. */
+function harness(stored: Record<string, unknown> = {}, moved: Record<string, string | null> = {}) {
   const calls: { op: string; args: unknown }[] = [];
   const api = createApi(async (_cmd, payload) => {
     const op = String(payload.op);
     calls.push({ op, args: payload.args });
     if (op === 'preference_get') return stored[(payload.args as { key: string }).key] ?? null;
+    const chatId = (payload.args as { chatId?: string } | undefined)?.chatId;
+    if (op === 'chat_get') {
+      if (moved[chatId!] === null) throw new ApiError('not_found', 'gone');
+      if (chatId === 'unread') throw new ApiError('internal', 'busy');
+      return { chat: { stackId: moved[chatId!] ? 's' : null } };
+    }
+    if (op === 'chat_stack') return { latestId: moved[chatId!] };
     return null;
   });
   const shell = new ShellController(api, new EventBus(), new ChatStore(), chatOps(api));
@@ -55,6 +63,48 @@ test('select notifies subscribers and carries a one-shot message focus', () => {
   assert.equal(shell.takeFocus('c3'), null, 'taken once');
   shell.select('c3');
   assert.equal(n, 1, 're-selecting the same chat with no focus is not a change');
+});
+
+test('back and forward walk the chats and messages opened, returning to where the reader was', async () => {
+  const { shell } = harness({ selection: { chatId: 'a', projectId: null } }, { gone: null, old: 'new' });
+  await shell.restore();
+  assert.deepEqual([shell.canStep(-1), shell.canStep(1)], [false, false], 'the chat restored at launch is the first step');
+  const at = (): [string | null, string | null | undefined] => {
+    const { chatId } = shell.selection;
+    return [chatId, chatId ? shell.takeFocus(chatId)?.messageId : undefined];
+  };
+  shell.readingAt = () => '7';
+  shell.select('b');
+  shell.readingAt = () => null;
+  shell.chooseChat('b', { messageId: '3' }); // a jump within the open chat is a step of its own
+  shell.takeFocus('b');
+  shell.select('gone');
+  shell.select('old');
+  shell.select(null); // the new-chat page
+  await shell.step(-1);
+  assert.deepEqual(at(), ['new', undefined], 'back from the new-chat page is the chat before it, in its newest session');
+  // Two quick presses: one passes over the chat that is gone, the next goes on from there.
+  void shell.step(-1);
+  await shell.step(-1);
+  assert.deepEqual(at(), ['a', '7'], 'the message the reader had left it at');
+  assert.equal(shell.canStep(-1), false);
+  await shell.step(1);
+  assert.deepEqual(at(), ['b', undefined]);
+  // A roll over the window follows adds no step; opening something forgets what lay ahead.
+  shell.select('c');
+  shell.continued('c', 'c2');
+  shell.select('c2');
+  assert.equal(shell.canStep(1), false);
+  await shell.step(-1);
+  assert.deepEqual(at(), ['b', undefined]);
+  await shell.step(1);
+  assert.deepEqual(at(), ['c2', undefined]);
+  // A chat that cannot be read just now is no chat that is gone: its step stays, and opens.
+  shell.select('unread', { messageId: '5' });
+  // Left again before it was on screen, it keeps the message it was opened at.
+  shell.select('d');
+  await shell.step(-1);
+  assert.deepEqual(at(), ['unread', '5']);
 });
 
 test('a chat picked by hand brings back a panel that fills the window; other selections do not', () => {

@@ -9,7 +9,7 @@
 use crate::layers::Layer;
 use crate::plugins::{self, Clash};
 use crate::rules::{self, RuleEntry};
-use crate::triggers::{self, Decision, Facts};
+use crate::triggers::{self, Decision, Facts, Source};
 use crate::{agents, examples};
 use helm_core::db::Database;
 use helm_hosttools::AddendumSection;
@@ -47,6 +47,9 @@ pub struct ChatKnowledge {
     /// The folder the chat runs in (its project's path); None for chats with none. Rule triggers
     /// and the kind of chat are read from it.
     pub cwd: Option<String>,
+    /// The door the chat came in through: the origin of its first message, carried on through the
+    /// chats it has continued into. Rule triggers (`sources:`) and the rule preview read it.
+    pub source: Source,
     /// True when the chat has started chats that are still open; the app decides, since the chats
     /// are not this crate's.
     pub orchestrating: bool,
@@ -64,6 +67,42 @@ pub trait ChatLookup: Send + Sync {
 /// The lookup over Helm's database: the chat's profile and its project.
 pub struct DbLookup {
     pub db: Arc<Database>,
+}
+
+/// The door a chat came in through: walk the succession back to the first chat in the line, then
+/// read that chat's first message's origin. A roll over or a fork carries its door with it, so a
+/// chat a schedule starts reads as one for its whole life, whatever it hears later. Tolerated on
+/// error: a profile whose tables predate these simply says app.
+fn door(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> rusqlite::Result<Source> {
+    let mut id = chat_id.to_owned();
+    for _ in 0..10 {
+        let before: Option<String> = tx
+            .query_row(
+                "SELECT predecessor_id FROM chat_succession WHERE chat_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match before {
+            Some(p) if !p.is_empty() => id = p,
+            _ => break,
+        }
+    }
+    let origin: Option<String> = tx
+        .query_row(
+            "SELECT m.origin FROM submissions s JOIN submission_meta m ON m.submission_id = s.id
+             WHERE s.chat_id = ?1 ORDER BY s.created_at ASC, s.rowid ASC LIMIT 1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match origin.as_deref() {
+        Some("schedule") => Source::Schedules,
+        Some("telegram") => Source::Telegram,
+        Some("voice") => Source::Voice,
+        Some("speaker") => Source::Speakers,
+        _ => Source::App,
+    })
 }
 
 impl ChatLookup for DbLookup {
@@ -122,6 +161,7 @@ impl ChatLookup for DbLookup {
                     profile,
                     project_id,
                     cwd,
+                    source: door(tx, chat_id).unwrap_or_default(),
                     orchestrating: false,
                     household: false,
                 })

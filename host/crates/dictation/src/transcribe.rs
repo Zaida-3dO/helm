@@ -95,7 +95,7 @@ fn looks_like_wav(wav: &[u8]) -> bool {
 }
 
 /// The body of the multipart request, and the boundary it uses.
-fn multipart(settings: &Settings, wav: &[u8]) -> (String, Vec<u8>) {
+fn multipart(settings: &Settings, wav: &[u8], timed: bool) -> (String, Vec<u8>) {
     let boundary = format!("helm-{}", uuid::Uuid::new_v4().simple());
     let mut body = Vec::with_capacity(wav.len() + 1024);
     let mut field = |name: &str, value: &str| {
@@ -108,7 +108,13 @@ fn multipart(settings: &Settings, wav: &[u8]) -> (String, Vec<u8>) {
     if settings.language != AUTO_LANGUAGE {
         field("language", &settings.language);
     }
-    field("response_format", "text");
+    if timed {
+        field("response_format", "verbose_json");
+        field("timestamp_granularities[]", "word");
+        field("timestamp_granularities[]", "segment");
+    } else {
+        field("response_format", "text");
+    }
     body.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"turn.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
@@ -138,6 +144,80 @@ pub fn read_reply(body: &str) -> String {
     trimmed.to_owned()
 }
 
+/// A word and when it was said, in milliseconds from the start of the recording.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Word {
+    pub text: String,
+    pub at_ms: u64,
+}
+
+/// `text` spread over a stretch of time, each word by how far into the text it stands.
+fn spread(text: &str, from_ms: f64, to_ms: f64, out: &mut Vec<Word>) {
+    let all = text.trim().chars().count().max(1) as f64;
+    let mut at = 0;
+    for w in text.split_whitespace() {
+        out.push(Word {
+            text: w.to_owned(),
+            at_ms: (from_ms + (to_ms - from_ms) * f64::from(at) / all).max(0.0) as u64,
+        });
+        at += w.chars().count() as i32 + 1;
+    }
+}
+
+/// The words of a detailed reply with their times: each word's own where the server gives them,
+/// else spread over its sentence, else over the whole recording.
+pub fn read_words(body: &str, length_ms: u64) -> Vec<Word> {
+    let mut out = Vec::new();
+    let v: Value = serde_json::from_str(body.trim()).unwrap_or(Value::Null);
+    let ms = |v: &Value| v.as_f64().map(|s| s * 1_000.0);
+    // The top list has bare words with no punctuation from some servers, so it counts only
+    // beside sentences that carry none of their own.
+    let list = |v: &Value, out: &mut Vec<Word>| {
+        for w in v["words"].as_array().into_iter().flatten() {
+            let text = w["word"]
+                .as_str()
+                .or(w["text"].as_str())
+                .unwrap_or("")
+                .trim();
+            if let (false, Some(at)) = (text.is_empty(), ms(&w["start"])) {
+                out.push(Word {
+                    text: text.to_owned(),
+                    at_ms: at.max(0.0) as u64,
+                });
+            }
+        }
+    };
+    list(&v, &mut out);
+    if !out.is_empty() {
+        return out;
+    }
+    for s in v["segments"].as_array().into_iter().flatten() {
+        let had = out.len();
+        list(s, &mut out);
+        if out.len() == had {
+            let from = ms(&s["start"]).unwrap_or(0.0);
+            let to = ms(&s["end"]).unwrap_or(length_ms as f64);
+            spread(s["text"].as_str().unwrap_or(""), from, to, &mut out);
+        }
+    }
+    if out.is_empty() {
+        spread(&read_reply(body), 0.0, length_ms as f64, &mut out);
+    }
+    out
+}
+
+/// Like [`transcribe`], with the time each word was said. A server that does not know the
+/// detailed answer is asked again for the plain one.
+pub fn transcribe_words(settings: &Settings, wav: &[u8]) -> Result<Vec<Word>, Failure> {
+    let length_ms = wav.len().saturating_sub(44) as u64 / 32;
+    let body = match post(settings, wav, TIMEOUT, true) {
+        Err(Failure::Server(400..=499)) => post(settings, wav, TIMEOUT, false)?,
+        other => other?,
+    };
+    Ok(read_words(&body, length_ms))
+}
+
 /// Send `wav` to the saved server and return what was said (empty when nothing was). The
 /// recording and the address are checked first.
 pub fn transcribe(settings: &Settings, wav: &[u8]) -> Result<String, Failure> {
@@ -149,6 +229,16 @@ pub(crate) fn transcribe_with(
     wav: &[u8],
     timeout: Duration,
 ) -> Result<String, Failure> {
+    post(settings, wav, timeout, false).map(|reply| read_reply(&reply))
+}
+
+/// The server's answer as it came. `timed` asks for the words with their times.
+fn post(
+    settings: &Settings,
+    wav: &[u8],
+    timeout: Duration,
+    timed: bool,
+) -> Result<String, Failure> {
     let Some(raw) = settings.stt_url.as_deref() else {
         return Err(Failure::NotSetUp);
     };
@@ -159,7 +249,7 @@ pub(crate) fn transcribe_with(
     if !looks_like_wav(wav) {
         return Err(Failure::NotWav);
     }
-    let (content_type, body) = multipart(settings, wav);
+    let (content_type, body) = multipart(settings, wav, timed);
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -178,14 +268,12 @@ pub(crate) fn transcribe_with(
     if !(200..300).contains(&status) {
         return Err(Failure::Server(status));
     }
-    let reply = res
-        .body_mut()
+    res.body_mut()
         .with_config()
         .limit(MAX_REPLY)
         .read_to_string()
         .map_err(|e| match e {
             ureq::Error::Timeout(_) => Failure::Unreachable,
             _ => Failure::Unreadable,
-        })?;
-    Ok(read_reply(&reply))
+        })
 }

@@ -655,9 +655,11 @@ fn board_above(tx: &Transaction<'_>, group: &str) -> rusqlite::Result<Option<Str
 /// once).
 fn nesting_pairs(tx: &Transaction<'_>, moved: &[&str]) -> rusqlite::Result<Vec<(String, String)>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
-    let mut parent_of = tx.prepare_cached(
-        "SELECT parent_chat_id FROM chats WHERE id = ?1 AND parent_chat_id IS NOT NULL",
-    )?;
+    let mut parent_of = tx.prepare_cached(concat!(
+        "SELECT p FROM (SELECT ",
+        helm_chats::parent_id_sql!(),
+        " AS p FROM chats c WHERE c.id = ?1) WHERE p IS NOT NULL"
+    ))?;
     for m in moved {
         if let Some(p) = parent_of
             .query_row([m], |r| r.get::<_, String>(0))
@@ -690,11 +692,12 @@ fn unnest_across_boards(
 ) -> rusqlite::Result<Vec<Unnested>> {
     let mut out = Vec::new();
     for (chat, parent) in pairs {
-        if chat_board(tx, &chat)? != chat_board(tx, &parent)? {
-            tx.execute(
-                "UPDATE chats SET parent_chat_id = NULL WHERE id = ?1",
-                [&chat],
-            )?;
+        let under = match crate::store::chat_elsewhere(tx, &parent)? {
+            Some(there) => Some(there.project),
+            None => chat_board(tx, &parent)?,
+        };
+        if chat_board(tx, &chat)? != under {
+            helm_chats::store::set_parent(tx, &chat, None, true)?;
             out.push(Unnested {
                 chat_id: chat,
                 parent_chat_id: parent,

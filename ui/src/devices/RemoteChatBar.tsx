@@ -1,5 +1,5 @@
-// The strip at the top of a chat that runs on another device: where it runs and, when it cannot be
-// changed from here, why. Mounted by ChatView for a chat whose home PC is not this PC; this PC is
+// The strip at the top of a chat that runs on another device: why it cannot be changed from here,
+// when it cannot (the pill in the top bar says where it runs). Mounted by ChatView for a chat whose home PC is not this PC; this PC is
 // the seat the person is typing at.
 //
 // It also lists the ports of the chat's home PC forwarded to this one for the chat, each with Open
@@ -11,7 +11,6 @@ import { handleLink } from '../panel/links.ts';
 import { forwardRows } from '../settings/devices/model.ts';
 import { useShell } from '../shell/context.ts';
 import { toast } from '../ui/index.ts';
-import { IconMonitor } from '../ui/icons.tsx';
 import { deviceOps, forwardAddress, FORWARDS_CHANGED, type DeviceOps, type Forward } from './api.ts';
 import type { RemoteChatState } from './state.ts';
 import './remote.css';
@@ -104,12 +103,6 @@ export function RemoteChatBar({ state, chatId }: { state: RemoteChatState; chatI
 
   return (
     <div className="remote-bar" data-testid="remote-chat-bar" data-state={state.state} data-tone={state.tone}>
-      <span className="remote-bar-glyph" aria-hidden="true">
-        <IconMonitor size={12} />
-      </span>
-      <span className="remote-bar-device" title={`The chat's home PC: ${state.deviceName}`}>
-        Home PC: {state.deviceName}
-      </span>
       {state.text && (
         <span className="remote-bar-state" data-testid="remote-chat-state" title={state.text}>
           {state.text}

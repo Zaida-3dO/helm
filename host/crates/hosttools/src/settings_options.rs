@@ -457,6 +457,12 @@ fn table() -> Vec<Entry> {
             about: "The system-wide shortcut that opens Helm from any app, such as \"Ctrl+Alt+H\": at least one modifier (F1 to F24 may stand alone) and one key. An empty string turns it off.",
         },
         Entry {
+            key: "pointHotkey",
+            kind: Kind::Text { max: 64 },
+            default: || json!("Ctrl+Alt+P"),
+            about: "The system-wide shortcut that starts and ends point and talk: the user talks while pointing at things on the screen, and the words and marked pictures land in the open chat's box. Written like globalHotkey. An empty string turns it off.",
+        },
+        Entry {
             key: "terminalShell",
             kind: Kind::Choice(&["pwsh", "powershell", "gitbash"]),
             default: || json!("pwsh"),
@@ -527,6 +533,16 @@ fn table() -> Vec<Entry> {
             kind: Kind::Bool,
             default: || json!(true),
             about: "Whether the user's other devices may run chats on this PC.",
+        },
+        Entry {
+            key: "newChatPc",
+            kind: Kind::Map {
+                keys: &[],
+                of: &Kind::Text { max: 200 },
+                max: 64,
+            },
+            default: || json!({}),
+            about: "The PC each profile's new chats start on when they are started on this PC, as {profileId: device uid} (the devices key lists the uids). A profile left out starts them on this PC, and so does one whose PC is off. Send the whole object.",
         },
         Entry {
             key: "rolloverTokens",

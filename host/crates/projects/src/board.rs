@@ -108,6 +108,14 @@ impl helm_chats::seams::ProjectGate for Gate {
         crate::boards::chat_board(tx, chat_id)
     }
 
+    fn chat_elsewhere(
+        &self,
+        tx: &Transaction<'_>,
+        chat_id: &str,
+    ) -> rusqlite::Result<Option<helm_chats::seams::ChatElsewhere>> {
+        crate::store::chat_elsewhere(tx, chat_id)
+    }
+
     fn put_on_board(
         &self,
         tx: &Transaction<'_>,

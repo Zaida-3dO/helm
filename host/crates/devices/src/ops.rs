@@ -1,6 +1,7 @@
 //! The device `api` ops.
 
 use crate::identity::{self, DeviceError};
+use crate::joined::JoinedProjects;
 use crate::mirror::{self, Mirror, MirrorSlot};
 use crate::route::NewChat;
 use crate::tunnel::{Checked, Report};
@@ -48,6 +49,7 @@ pub fn register_ops(reg: &mut OpRegistry) {
         .async_op("devices_file_save", devices_file_save)
         .async_op("devices_forward_offer", devices_forward_offer)
         .async_op("devices_forward_open", devices_forward_open)
+        .async_op("devices_computer", devices_computer)
         .blocking("devices_forwards", OpClass::Blocking, devices_forwards)
         .blocking(
             "devices_forward_close",
@@ -167,7 +169,8 @@ fn project_rows(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
 /// `devices_chats`: a page of a device's chats for a profile. This device's own come from the
 /// chats table; another's from this PC's copy of them. `deviceUid: "all"` and `who: "any"` (or a
 /// person id) are the sidebar's widened views over the copy: the copy always holds everything,
-/// the view only picks what shows.
+/// the view only picks what shows. `all` files each chat under this PC's project when this PC has
+/// it too, and lists only the projects it has not.
 fn devices_chats(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let a: ChatsArgs =
         serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
@@ -204,12 +207,15 @@ fn devices_chats(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
                 }
                 let all_devices = a.device_uid == ALL_DEVICES;
                 view.device = (!all_devices).then(|| a.device_uid.clone());
-                let projects = if all_devices {
-                    mirror::mirror_projects_all(tx)?
-                } else {
-                    mirror::mirror_projects(tx, &a.device_uid)?
-                };
-                Ok((mirror::chats_for_view(tx, &view, archived)?, projects))
+                let mut chats = mirror::chats_for_view(tx, &view, archived)?;
+                if !all_devices {
+                    return Ok((chats, mirror::mirror_projects(tx, &a.device_uid)?));
+                }
+                let joined = JoinedProjects::load(tx)?;
+                for c in &mut chats {
+                    mirror::file_under_shown(c, &joined);
+                }
+                Ok((chats, mirror::projects_elsewhere(tx, &joined)?))
             }
         })
         .map_err(|e| ApiError::internal(e.to_string()))?;
@@ -1176,6 +1182,40 @@ async fn devices_forward_open(ctx: OpCtx, args: Value) -> Result<Value, ApiError
             Err(wire(e))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ComputerOpArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    args: Value,
+}
+
+/// `devices_computer`: look at or use a program open on another PC of the household, named by id
+/// or by name, as `desktop_act` answers there. `null` when the PC named is this one.
+async fn devices_computer(ctx: OpCtx, args: Value) -> Result<Value, ApiError> {
+    let a: ComputerOpArgs =
+        serde_json::from_value(args).map_err(|e| ApiError::bad_args(e.to_string()))?;
+    let mirror = mirror_of(&ctx).ok_or_else(no_hub)?;
+    let device = match a.device {
+        Some(uid) => uid,
+        None => mirror
+            .device_named(a.name.as_deref().unwrap_or_default())
+            .map_err(|names| {
+                ApiError::new(
+                    "not_found",
+                    format!("No PC has that name. The PCs are: {}.", names.join(", ")),
+                )
+            })?,
+    };
+    if device == mirror.inner.self_uid {
+        return Ok(Value::Null);
+    }
+    let person = acting_person_here(&ctx)?;
+    mirror.computer(&device, person, a.args).await
 }
 
 /// `devices_forwards`: every port forwarded to this PC now, oldest first: `{forwards}`.

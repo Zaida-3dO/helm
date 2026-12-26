@@ -320,6 +320,7 @@ impl FakePort {
                 telegram: *telegram,
                 voice: *voice,
                 speaker: *speaker,
+                stand_in: false,
             })
             .collect();
     }
@@ -375,6 +376,7 @@ impl ChatPort for FakePort {
                 path: "/work".to_owned(),
                 folder_id: String::new(),
                 pinned,
+                shared_id: String::new(),
             })
             .chain(created.iter().enumerate().map(|(i, c)| ProjectInfo {
                 id: format!("proj-new-{}", i + 1),
@@ -384,6 +386,7 @@ impl ChatPort for FakePort {
                 path: String::new(),
                 folder_id: c.folder_project_id.clone().unwrap_or_default(),
                 pinned: false,
+                shared_id: format!("board-{}", c.title),
             }))
             .collect(),
             profiles: vec![
@@ -1192,6 +1195,10 @@ impl ChatPort for FakePort {
     fn chat_brief(&self, chat_id: String) -> BoxFut<'_, PortResult<Option<RemoteChat>>> {
         let st = self.st();
         ready(Ok(st.chats.iter().find(|c| c.id() == chat_id).cloned()))
+    }
+
+    fn computer(&self, from: String, args: Value) -> BoxFut<'_, PortResult<Value>> {
+        ready(Ok(json!({ "from": from, "args": args })))
     }
 
     /// One gallery (`g1`, two pictures) and one board (`b1`, options A and B) on every chat.

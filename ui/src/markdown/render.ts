@@ -10,7 +10,7 @@ import { escapeAttr, escapeHtml } from './escape.ts';
 import { splitFrontmatter } from './frontmatter.ts';
 import type { Property } from './frontmatter.ts';
 import { highlightCode } from './highlight.ts';
-import { classifyHref, isImageName, parseChatLink, parseWikilink, targetAttrs } from './links.ts';
+import { chatHref, classifyHref, isImageName, parseChatLink, parseWikilink, targetAttrs } from './links.ts';
 import { localImagePath } from './localImages.ts';
 import { pathInCode, pathInProse, splitPathSuffix, PROSE_PATH_RUN, trimProseRun } from './pathrefs.ts';
 import type { LinkTarget } from './links.ts';
@@ -51,7 +51,7 @@ function attrString(attrs: Array<[string, string]>): string {
 function canonicalChatHref(href: string | undefined): string | null {
   const chat = href ? parseChatLink(href) : null;
   if (!chat) return null;
-  return `helm://chats/${chat.chatId}${chat.messageId === undefined ? '' : `/messages/${chat.messageId}`}`;
+  return chatHref(chat.chatId, chat.messageId);
 }
 
 function anchor(target: LinkTarget, innerHtml: string, extraClass = '', title = ''): string {
