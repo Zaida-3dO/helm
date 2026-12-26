@@ -255,6 +255,7 @@ async fn post_turn(State(state): State<Arc<AppState>>, req: Request) -> Response
     let empty_text = text.as_deref().is_some_and(|t| t.trim().is_empty());
 
     let new = NewTurn {
+        pointed: None,
         id: turn.to_owned(),
         mode,
         continues,

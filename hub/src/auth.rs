@@ -15,6 +15,7 @@
 //! | `remote` | `POST /remote/api/call`, the Remote page's calls to its owner's Helm, and nothing else |
 //! | `speaker` | `/speaker/*`, a room speaker's line to the household's Helm, and nothing else |
 //! | `alert` | `/alert`: tells people things on their phones, and nothing else |
+//! | `phone` | the phone app: everything a `voice` and a `remote` token reach, and nothing else |
 //!
 //! New scopes are a new [`Scope`] variant, a [`Scope::parse`] arm and a [`Scope::label`] arm;
 //! routes check the scope they need with [`Client::has`], so a client without it is refused with
@@ -22,7 +23,7 @@
 //!
 //! Clients live in the registry (`registry.rs`). `HUB_TOKENS=client:token[:scope]` still works: its
 //! entries become legacy clients of one person, parsed here. The scope field is `rw` (the default),
-//! `ro`, `relay`, `app`, `peer`, `telegram`, `voice`, `remote`, `speaker` or `alert`, or several joined with `+`
+//! `ro`, `relay`, `app`, `peer`, `telegram`, `voice`, `remote`, `speaker`, `alert` or `phone`, or several joined with `+`
 //! (`rw+app`, `rw+relay+app+peer`); `memory:rw` and `memory:ro` are also accepted.
 //!
 //! Only SHA-256 digests of tokens are kept, and a presented token is compared against every
@@ -51,6 +52,8 @@ pub enum Scope {
     Speaker,
     /// Posts alerts for people's phones (`/alert`); never anything else.
     Alert,
+    /// The phone app: the voice line, the Remote page's call and the library's phone side.
+    Phone,
 }
 
 impl Scope {
@@ -66,6 +69,7 @@ impl Scope {
             Scope::Remote => "remote",
             Scope::Speaker => "speaker",
             Scope::Alert => "alert",
+            Scope::Phone => "phone",
         }
     }
 
@@ -81,6 +85,7 @@ impl Scope {
             "remote" => Scope::Remote,
             "speaker" => Scope::Speaker,
             "alert" => Scope::Alert,
+            "phone" => Scope::Phone,
             _ => return None,
         })
     }
@@ -104,8 +109,11 @@ impl Scopes {
         Scopes(v)
     }
 
+    /// Whether the token reaches what `s` opens. The phone app's scope opens the voice line and
+    /// the Remote page's call too.
     pub fn has(&self, s: Scope) -> bool {
         self.0.contains(&s)
+            || (matches!(s, Scope::Voice | Scope::Remote) && self.0.contains(&Scope::Phone))
     }
 
     pub fn can_read_memory(&self) -> bool {
@@ -130,7 +138,7 @@ impl Scopes {
             list.push(Scope::parse(part).ok_or_else(|| {
                 format!(
                     "{part:?} is not a scope; use memory:ro, memory:rw, relay, app, peer, telegram, \
-                     voice, remote, speaker or alert"
+                     voice, remote, speaker, alert or phone"
                 )
             })?);
         }
@@ -138,25 +146,21 @@ impl Scopes {
         if scopes.0.is_empty() {
             return Err("no scopes given".into());
         }
-        // A forwarder's token posts updates and nothing else.
-        if scopes.has(Scope::Telegram) && scopes.0.len() > 1 {
-            return Err("the telegram scope cannot be combined with another".into());
-        }
-        // So is a phone's: a voice token reaches the voice line and nothing else.
-        if scopes.has(Scope::Voice) && scopes.0.len() > 1 {
-            return Err("the voice scope cannot be combined with another".into());
-        }
-        // And the Remote page's: a browser token reaches the page's calls and nothing else.
-        if scopes.has(Scope::Remote) && scopes.0.len() > 1 {
-            return Err("the remote scope cannot be combined with another".into());
-        }
-        // And a room speaker's: it reaches the speaker line and nothing else.
-        if scopes.has(Scope::Speaker) && scopes.0.len() > 1 {
-            return Err("the speaker scope cannot be combined with another".into());
-        }
-        // And a program's that posts alerts.
-        if scopes.has(Scope::Alert) && scopes.0.len() > 1 {
-            return Err("the alert scope cannot be combined with another".into());
+        // These callers do one job each: a token of theirs reaches nothing beside it.
+        for alone in [
+            Scope::Telegram,
+            Scope::Voice,
+            Scope::Remote,
+            Scope::Speaker,
+            Scope::Alert,
+            Scope::Phone,
+        ] {
+            if scopes.0.contains(&alone) && scopes.0.len() > 1 {
+                return Err(format!(
+                    "the {} scope cannot be combined with another",
+                    alone.label()
+                ));
+            }
         }
         Ok(scopes)
     }
