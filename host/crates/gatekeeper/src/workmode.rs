@@ -293,8 +293,9 @@ approves a change to it. Do not stop to ask for a go, to confirm a plan you can 
 the reasonable default that is easy to undo, say so in one line, and keep going. Stop only for (1) a \
 blocker only the user can clear (a sign-in or credential, a click only they can make, money, live \
 customer data, a step that cannot be undone); (2) the plan's usage limit, with no work left that can \
-run on a local model; (3) a failure that persists after you retry another way. Then end your message \
-with one line: \"Stopped: blocker \u{2014} \u{2026}\", \"Stopped: limit \u{2014} \u{2026}\" or \
+run on a local model; (3) a failure that persists after you retry another way; (4) a choice the \
+user asked to make: options they asked to see, or how something looks or reads where their words or \
+rules make that theirs. Ask it and wait. For (1) to (3), end your message with one line: \"Stopped: blocker \u{2014} \u{2026}\", \"Stopped: limit \u{2014} \u{2026}\" or \
 \"Stopped: failure \u{2014} \u{2026}\". When everything is finished, end with \"Done.\" and list the \
 decisions you took for the user. Helm checks every stop.";
 
@@ -364,8 +365,9 @@ pub fn switch_line(mode: Mode) -> String {
         Mode::Run => "[Helm \u{b7} Working mode: run to completion] The user switched this chat to run to \
              completion. Do not stop to ask for a go; take the reasonable, easy-to-undo default, say so \
              in one line and keep going. Stop only for a blocker only the user can clear, the plan's \
-             usage limit with no local work left, or a failure that persists, and say which in a line \
-             starting \"Stopped:\". Helm checks every stop."
+             usage limit with no local work left or a failure that persists, saying which in a line \
+             starting \"Stopped:\", or for a choice the user asked to make themselves. Helm checks \
+             every stop."
             .to_owned(),
         Mode::CheckIn => "[Helm \u{b7} Working mode: check in with me] The user switched this chat to check in \
              with me. When a choice matters or the direction is unclear, stop and ask: a few concrete \
