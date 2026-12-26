@@ -232,8 +232,8 @@ export function HubPane() {
   const current = people?.find((p) => p.id === profileId);
   const canLink = linkable(current);
 
-  /** Save one of the new-chat defaults or a switch; empty string means back to unset (the app default). */
-  const saveTelegram = (patch: Partial<Pick<TelegramSettings, 'model' | 'effort' | 'takeTelegram' | 'gate' | 'digest' | 'digestAt'>>) => {
+  /** Save some of the settings, for the person shown; an empty model or effort means back to unset (the app default). */
+  const saveTelegram = (patch: Partial<Omit<TelegramSettings, 'chat' | 'homeProfile'>>) => {
     if (!tg || !profileId) return;
     void run(ops.saveTelegram({ ...tg, ...patch, profileId }), showTelegram);
   };
@@ -452,7 +452,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Telegram alerts while you're away"
             data-testid="hub-away-alerts-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, awayAlerts: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ awayAlerts: on })}
           />
         </SettingRow>
       )}
@@ -508,7 +508,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Approve from Telegram"
             data-testid="hub-approvals-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, approvals: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ approvals: on })}
           />
         </SettingRow>
       )}
@@ -523,7 +523,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Allow answering waiting prompts from the Remote page"
             data-testid="hub-remote-answers-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, remoteAnswers: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ remoteAnswers: on })}
           />
         </SettingRow>
       )}
