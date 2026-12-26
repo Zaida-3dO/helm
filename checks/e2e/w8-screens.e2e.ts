@@ -228,6 +228,9 @@ describe("the 3.0.1 screens: queue tabs, tasks overview, pages covers and the li
       assert.equal(await card.count(), 1);
       const cardText = (await card.textContent()) ?? "";
       assert.ok(cardText.includes("Usage dashboard"), cardText);
+      // The freshly pinned page does not say Updated: the pin is the moment it counts as seen,
+      // and the mark appears only once its file has really changed.
+      assert.ok(!cardText.includes("Updated"), `the fresh pin reads as Updated: ${cardText}`);
       // Opening the card shows the page as a tab beside the chat: the page is on screen, and that
       // is looking at it.
       await card.locator(tid("pages-row")).click();
@@ -283,19 +286,19 @@ describe("the 3.0.1 screens: queue tabs, tasks overview, pages covers and the li
       const pdf = Buffer.from("%PDF-1.4 e2e");
       const pngId = await share("e2e-gallery-1", "e2e-gallery.png", "image/png", png, "the gallery picture");
       const pdfId = await share("e2e-gallery-2", "e2e-note.pdf", "application/pdf", pdf, "the gallery file");
-      // The hub announces the change on the line and the mirror picks it up. What the mirror
-      // brings with it on its first read is its history; the next arrival is what lights the
-      // tile's count while the Library stays closed.
+      // The hub announces the change on the line and the mirror picks it up. On a fresh install
+      // the mirror is established before the phone shares, so the first batch is what lights
+      // the tile's count while the Library stays closed — not a later arrival.
       await until("the items in the mirror", async () => {
         const v = (await api(page(), "library_list", {})) as Json;
         const ids = (v.items as Json[]).map((i) => i.id);
         return ids.includes(pngId) && ids.includes(pdfId) ? true : undefined;
       }, 60_000);
-      await share("e2e-gallery-3", "e2e-list.txt", "text/plain", Buffer.from("e2e\n"), "one more file");
-      await until("the tile's count of arrivals", async () => {
+      await until("the tile's count of the first arrivals", async () => {
         const n = await page().locator(tid("nav-library-count")).count();
         return n > 0 ? true : undefined;
       }, 60_000);
+      await share("e2e-gallery-3", "e2e-list.txt", "text/plain", Buffer.from("e2e\n"), "one more file");
       await page().click(tid("nav-library"));
       await page().waitForSelector(tid("library-view", '[data-state="ready"][data-loaded="true"]'), { timeout: 20_000 });
       // The gallery opens on the newest from the phone and the albums as covers.
