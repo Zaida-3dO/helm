@@ -254,7 +254,7 @@ export function LoadingItems({ rows = 3 }: { rows?: number }) {
 }
 
 /** A read that failed: never drawn as empty. */
-export function LoadFailed({ what, why, onRetry }: { what: string; why?: string; onRetry: () => void }) {
+export function LoadFailed({ what, why, onRetry }: { what: string; why?: ReactNode; onRetry: () => void }) {
   return (
     <EmptyState icon={<IconWarning size={22} />} tone="danger" title={`${what} could not be read`} action={<Button onClick={onRetry}>Try again</Button>} testId="load-failed">
       {why}

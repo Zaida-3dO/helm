@@ -1,267 +1,323 @@
-/* The Tasks view in the side panel. Design-system tokens only. */
+/* Tasks: the overview, a project's tasks, one task. Its width is the panel's, never the window's. */
 
 .tk-root {
-  position: relative;
-  display: flex;
-  flex-direction: column;
   height: 100%;
   min-height: 0;
-  color: var(--text);
+  display: flex;
+  flex-direction: column;
 }
-
-.tk-status {
-  padding: 10px 16px;
-  font-size: 12px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--line);
+.tk-page {
+  width: 100%;
+  max-width: calc(1080 * var(--ui-unit));
+  margin: 0 auto;
+  padding: var(--space-7);
 }
-
+.tk-page > section {
+  margin-top: calc(20 * var(--ui-unit));
+}
+article.tk-page {
+  max-width: calc(760 * var(--ui-unit));
+}
 .tk-stale {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 16px;
-  font-size: 12px;
-  color: var(--warning-text);
-  background: var(--surface-alt);
-  border-bottom: 1px solid var(--line);
+  gap: var(--space-4);
+  margin: var(--space-6) var(--space-7) 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius);
+  background: var(--warn-bg);
+  font-size: var(--type-sm);
 }
-
-.tk-body {
-  position: relative;
-  display: flex;
+.tk-stale > .ui-icon {
+  color: var(--warn);
+}
+.tk-stale > span {
   flex: 1;
-  min-height: 0;
-  overflow: hidden;
 }
 
-.tk-rail {
-  flex: none;
-  width: 190px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 12px;
-  overflow-y: auto;
-  border-right: 1px solid var(--line);
+/* Overview. */
+.tk-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
 }
-
-.tk-rail .tk-check {
-  font-size: 11px;
-  color: var(--muted);
-  padding: 4px 0;
-}
-
-.tk-root .tk-proj {
-  width: 100%;
-  padding: 8px;
-  border-radius: 6px;
+.tk-stat,
+.tk-stat:hover:not(:disabled) {
+  display: grid;
+  align-content: start;
+  justify-content: start;
+  justify-items: start;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  border: 1px solid var(--t-line);
+  border-radius: var(--radius-card);
+  background: var(--t-bg);
+  color: var(--secondary);
+  font-size: var(--type-sm);
   text-align: left;
-  font-size: 12px;
-  overflow-wrap: anywhere;
 }
-
-.tk-proj:hover,
-.tk-proj[data-active='true'] {
-  background: var(--hover);
+.tk-stat:hover:not(:disabled) {
+  border-color: var(--t);
 }
-
-.tk-proj[data-active='true'] {
+.tk-stat-n {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--t);
+}
+.tk-stat-n b {
+  color: var(--text);
+  font-size: var(--type-xl);
+  font-weight: 650;
+  line-height: 1.2;
+}
+.tk-projects {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, calc(210 * var(--ui-unit))), 1fr));
+  gap: var(--space-5);
+}
+.tk-proj {
+  display: grid;
+  gap: var(--space-5);
+}
+.tk-proj-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+.tk-proj-head b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.tk-proj-head > .ui-icon {
+  color: var(--muted);
+}
+.tk-proj-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
+.tk-proj-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+.tk-proj-foot .tk-proj-needs {
   color: var(--accent);
 }
+.tk-proj-foot time {
+  margin-left: auto;
+}
 
+/* Priority: three bars. */
+.tk-pri {
+  flex: none;
+  width: calc(16 * var(--ui-unit));
+  height: calc(12 * var(--ui-unit));
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+}
+.tk-pri i {
+  width: 3px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--line-strong);
+}
+.tk-pri i:nth-child(1) {
+  height: 42%;
+}
+.tk-pri i:nth-child(2) {
+  height: 70%;
+}
+.tk-pri[data-level='high'] i {
+  background: var(--danger);
+}
+.tk-pri[data-level='medium'] i:nth-child(-n + 2) {
+  background: var(--warn);
+}
+.tk-pri[data-level='low'] i:first-child {
+  background: var(--muted);
+}
+
+/* A finished task: how it ended, in the place of its priority. */
+.tk-ended {
+  display: inline-flex;
+  color: var(--t);
+}
+
+/* A project's tasks. */
+.tk-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tk-list > .ui-tabs {
+  align-self: flex-start;
+  margin: var(--space-6) var(--space-7) 0;
+}
+.tk-list-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-6) var(--space-7) var(--space-7);
+}
+.tk-more {
+  display: flex;
+  margin: var(--space-5) auto 0;
+}
 .tk-board {
   flex: 1;
-  min-width: 0;
+  min-height: 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(175px, 1fr));
-  gap: 12px;
-  padding: 12px;
-  overflow: auto;
-  align-items: start;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-6);
+  padding: var(--space-7);
 }
-
 .tk-col {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.tk-col-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tk-col-head h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.tk-count,
-.tk-muted,
-.tk-meta {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.tk-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: 100%;
-  padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  font-size: 12px;
-  text-align: left;
-  overflow-wrap: anywhere;
+  border-radius: var(--radius-dialog);
+  background: var(--surface-alt);
 }
-
-.tk-root .tk-card {
-  align-items: flex-start;
-  text-align: left;
-}
-
-.tk-card:hover,
-.tk-card[data-selected='true'] {
-  background: var(--hover);
-}
-
-.tk-card-title {
-  font-weight: 600;
-}
-
-.tk-holder {
-  font-size: 11px;
-  color: var(--secondary);
-}
-
-.tk-checkpoint {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  font-size: 11px;
-  color: var(--secondary);
-}
-
-.tk-error {
-  font-size: 12px;
-  color: var(--error);
-}
-
-.tk-foot {
-  padding: 8px 16px;
-  font-size: 11px;
-  color: var(--muted);
-  border-top: 1px solid var(--line);
-}
-
-.tk-drawer {
+.tk-col > header {
   flex: none;
-  width: 370px;
-  padding: 16px;
-  overflow-y: auto;
-  border-left: 1px solid var(--line);
-  background: var(--bg);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-6);
 }
-
-.tk-drawer-title {
+.tk-col > header > .ui-icon {
+  color: var(--t);
+}
+.tk-col h3 {
   margin: 0;
-  font-size: var(--type-lg);
+  font-size: var(--type-md);
   font-weight: 600;
+}
+.tk-col-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--space-4) var(--space-4);
+}
+/* A column is narrow: a title may take two lines there. */
+.tk-col .ui-item-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+/* One task. */
+.tk-title {
+  margin: 0;
+  font-size: var(--type-xl);
+  font-weight: 600;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
-
-.tk-actions {
-  margin: 10px 0;
-}
-
-.tk-split {
-  display: inline-flex;
-  align-items: stretch;
-}
-
-.tk-split > .ui-btn {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-
-.tk-split-more {
-  padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-left: none;
-  border-radius: 0 6px 6px 0;
-  background: var(--surface);
-}
-
-.tk-split-more:hover {
-  background: var(--hover);
-}
-
-.tk-body-text {
-  margin: 10px 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
-  font-size: 12px;
-}
-
+.tk-chips,
 .tk-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  font-size: 12px;
+  gap: var(--space-4);
 }
-
+.tk-chips {
+  margin: var(--space-5) 0 var(--space-7);
+}
+.tk-links {
+  margin-top: var(--space-5);
+  font-size: var(--type-sm);
+}
+.tk-why {
+  margin: 0 0 var(--space-6);
+  font-weight: 550;
+}
+.tk-latest {
+  margin: 0 0 var(--space-6);
+  padding-left: var(--space-5);
+  border-left: 2px solid var(--accent-2-line);
+  color: var(--secondary);
+}
+.tk-body {
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+}
 .tk-link {
   color: var(--link-color);
 }
-
-.tk-link-inert {
+.tk-link-inert,
+.tk-none {
   color: var(--muted);
+  font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }
-
-.tk-section {
-  margin-top: 18px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+.tk-none {
+  margin: 0;
 }
-
-.tk-section h4 {
-  margin: 0 0 4px;
-  font-size: 12px;
+.tk-left {
+  margin: 0;
+  padding: var(--space-3) var(--space-6) var(--space-3) calc(28 * var(--ui-unit));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+.tk-left li {
+  padding: var(--space-3) 0;
+  overflow-wrap: anywhere;
+}
+.tk-left .ui-btn {
+  margin-left: var(--space-4);
+}
+.tk-fold {
+  margin-top: var(--space-5);
+}
+section + .tk-fold {
+  margin-top: calc(20 * var(--ui-unit));
+}
+.tk-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--h-sm);
+  color: var(--secondary);
+  font-size: var(--type-sm);
   font-weight: 600;
+  cursor: pointer;
+  list-style: none;
 }
-
+.tk-fold[open] > summary > .ui-icon {
+  rotate: 90deg;
+}
 .tk-entry {
-  margin: 12px 0;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  padding: var(--space-4) 0 var(--space-4) calc(22 * var(--ui-unit));
   overflow-wrap: anywhere;
 }
-
+.tk-entry time {
+  color: var(--muted);
+  font-size: var(--type-sm);
+}
 .tk-entry-body {
-  margin-top: 4px;
+  margin-top: var(--space-2);
   white-space: pre-wrap;
   color: var(--secondary);
 }
-
-/* Beside the chat an open task takes the whole place; Back returns to the board. */
-@container (max-width: 760px) {
-  .tk-rail {
-    width: 125px;
-  }
-  .tk-body[data-item] > :not(.tk-drawer) {
-    display: none;
-  }
-  .tk-drawer {
-    width: 100%;
-    border-left: 0;
-  }
+.tk-error {
+  margin: var(--space-4) 0;
+  color: var(--danger);
+  font-size: var(--type-sm);
 }

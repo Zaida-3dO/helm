@@ -17,11 +17,8 @@ export function tasksStoreFor(api: Api, remoteChatId?: string | null): TasksStor
   let store = stores.get(key);
   if (!store) {
     store = remoteChatId
-      ? new TasksStore(
-          api,
-          Date.now,
-          new BoardReader(remoteBoardOps(api, remoteChatId)),
-          () => api<{ url: string; hasToken: boolean }>('devices_board_connection', { chatId: remoteChatId }),
+      ? new TasksStore(api, new BoardReader(remoteBoardOps(api, remoteChatId)), () =>
+          api<{ url: string; hasToken: boolean }>('devices_board_connection', { chatId: remoteChatId }),
         )
       : new TasksStore(api);
     stores.set(key, store);
@@ -42,14 +39,14 @@ export const tasksShownFor = {
 };
 
 /**
- * Open Tasks, on one item or on the whole board. With a mirrored chat's id it reads that chat's
+ * Open Tasks, on one task or where it was left. With a mirrored chat's id it reads that chat's
  * PC's board.
  */
 export function openTasks(api: Api, itemId?: string, remoteChatId?: string | null): void {
   shownFor = remoteChatId ?? undefined;
   const store = tasksStoreFor(api, shownFor);
-  if (itemId) store.openDrawer(itemId);
-  else store.closeDrawer();
+  if (itemId) store.openTask(itemId);
+  else store.closeTask();
   for (const l of [...watchers]) l();
   panelStore.openPlace('tasks');
 }

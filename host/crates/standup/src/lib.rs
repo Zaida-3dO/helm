@@ -18,11 +18,12 @@
 //! - responses are capped at 2 MiB;
 //! - the token is never logged, never in an error, and scrubbed from anything the board echoes.
 //!
-//! The reads for the Tasks view (columns, items, history, evidence, loops, fleet, readiness) live
+//! The reads for the Tasks view (columns, items, history, evidence, loops) live
 //! in [`reads`]; they go through the same `get_json`, so every rule above covers them too.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -261,7 +262,7 @@ pub fn normalize_url(raw: &str) -> Result<String, StandupError> {
     Ok(format!("{scheme}{rest}"))
 }
 
-/// A board project as `GET /api/projects` returns it (only the fields the sidebar uses).
+/// A board project as `GET /api/projects` returns it (only the fields the sidebar and Tasks use).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardProject {
@@ -283,6 +284,9 @@ pub struct BoardProject {
     pub total: Option<u64>,
     #[serde(default)]
     pub finished: Option<u64>,
+    /// How many items under the project are in each state, by the board's state name.
+    #[serde(default)]
+    pub counts: Option<BTreeMap<String, u64>>,
 }
 
 impl BoardProject {
@@ -459,7 +463,6 @@ impl BoardLink {
 
 mod reads;
 pub mod write;
-pub use reads::FleetSnapshot;
 
 #[cfg(test)]
 mod tests;

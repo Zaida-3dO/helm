@@ -93,14 +93,9 @@ test('the fake board answers every route the Tasks view reads, in the live shape
     assert.equal((await get(`/api/items/${open.id}/artifacts?full=true&limit=20`)).body.artifacts[0].kind, 'review');
     assert.equal((await get(`/api/items/${open.id}/loops?limit=20&includeClosed=false`)).body.loops[0].loopId, 'loop-1');
     assert.match((await get(`/api/items/${open.id}/loops/loop-1`)).body.text, /second queue/);
-    const fleet = (await get('/api/fleet?limit=500')).body;
-    assert.equal(fleet.assignments[0].machine, 'workbench');
-    assert.equal(fleet.nextCursor, null);
     assert.deepEqual((await get('/api/search?q=merge%20queue&limit=10')).body.matches.map((m: { id: string }) => m.id), [open.id]);
     assert.equal((await get('/api/search?q=x&limit=10')).status, 400);
-    // Readiness needs no token; everything else does.
-    assert.equal((await get('/api/ready', false)).body.ready, true);
-    assert.equal((await get('/api/fleet', false)).status, 401);
+    assert.equal((await get('/api/projects', false)).status, 401);
     assert.deepEqual(board.violations, []);
   } finally {
     await board.close();

@@ -950,7 +950,7 @@ async fn a_watcher_reads_and_drives_a_chat_on_another_device() {
         ("board_connection", json!({"chatId": "c1"})),
         (
             "board_read",
-            json!({"chatId": "c1", "action": "ready", "requestId": "tr-2", "timeoutMs": 5000}),
+            json!({"chatId": "c1", "action": "projects", "requestId": "tr-2", "timeoutMs": 5000}),
         ),
         ("board_cancel", json!({"chatId": "c1", "requestId": "tr-2"})),
         // The `/` menu's list comes from the chat's own worker: a read, nothing of this PC.

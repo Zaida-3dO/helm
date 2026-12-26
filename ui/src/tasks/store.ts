@@ -1,18 +1,17 @@
-// The Tasks view's data: the board's projects, its four columns, the live fleet, readiness and the
-// card headlines, read with a few separate calls and refreshed by polling (when the tab is shown,
-// when the window is focused, every minute while it is shown, and on Refresh). A refresh is
-// all-settled: every read runs even if one fails, each column keeps what it did read, and the last
-// complete read moves only when everything succeeded. Answers from an older generation are dropped.
-// Plain TypeScript, tested under node:test.
+// What Tasks shows: the board's projects, and the four columns of the whole board or of one project,
+// refreshed by polling (when Tasks opens, when the window is focused, every minute while it shows, and
+// on Refresh). A refresh is all-settled: every read runs even if one fails, and each column keeps what it
+// did read. Answers from an older generation are dropped. It also holds where in Tasks the user is: the
+// overview, a list, or one task. Plain TypeScript, tested under node:test.
 
 import type { Api } from '../api/client.ts';
-import { BOARD_COLUMNS, boardOps, type BoardColumnId, type BoardEntry, type BoardProjectRow, type FleetAssignment } from '../api/board.ts';
-import { ItemDrawerStore } from './drawer.ts';
-import { groupFleet, mergeEntries, readError } from './model.ts';
+import { BOARD_COLUMNS, boardOps, type BoardColumnId, type BoardEntry, type BoardProjectRow } from '../api/board.ts';
+import { mergeEntries, readError, type Columns } from './model.ts';
 import { BoardReader, toBoardError } from './reader.ts';
+import { TaskStore } from './task.ts';
 
-export const COLUMN_PAGE = 30;
-export const PROJECT_PAGE = 50;
+/** How many tasks one read asks for. What waits and what is in progress is short and counted; the rest pages. */
+export const COLUMN_PAGE: Columns<number> = { backlog: 30, in_progress: 100, waiting: 100, completed: 50 };
 export const REFRESH_EVERY_MS = 60_000;
 
 export interface ColumnState {
@@ -24,81 +23,52 @@ export interface ColumnState {
   error: string | null;
 }
 
-export interface FleetState {
-  byItem: ReadonlyMap<string, FleetAssignment[]>;
-  complete: boolean;
-}
-
 export interface TasksState {
   /** `unknown` until the saved connection has been looked at. */
   connection: 'unknown' | 'ready' | 'missing';
   reading: boolean;
   /** Something has been read at least once. */
   loaded: boolean;
-  lastReadAt: number | null;
-  /** Board readiness: null when not asked or the answer was unusable. */
-  ready: boolean | null;
-  /** The sentence for the latest refresh that did not fully succeed. */
+  /** The sentence for the latest refresh that did not fully succeed: what shows may be old. */
   error: string | null;
-  /** The latest refresh failed, so what shows is older than it looks. */
-  stale: boolean;
-  projects: { rows: BoardProjectRow[]; shown: number; loading: boolean; error: string | null; includeCompleted: boolean; selected: string | null };
-  columns: Record<BoardColumnId, ColumnState>;
-  fleet: FleetState | 'failed' | null;
-  /** Bumped by each complete read: card headlines are read again for the new revision. */
-  revision: number;
-  headlines: Record<string, { revision: number; text: string | null; failed: boolean }>;
-  drawerId: string | null;
+  projects: { rows: BoardProjectRow[]; started: boolean; error: string | null; includeFinished: boolean };
+  /** The open list: one project's tasks, or every project's (null). */
+  list: { project: string | null } | null;
+  /** Which column the list shows where they do not fit side by side. */
+  tab: BoardColumnId;
+  /** The columns of the open list's project, or of the whole board. */
+  columns: Columns<ColumnState>;
+  taskId: string | null;
 }
 
 const emptyColumn = (): ColumnState => ({ entries: [], total: null, nextCursor: null, started: false, loading: false, error: null });
+const emptyColumns = (): Columns<ColumnState> => ({ backlog: emptyColumn(), in_progress: emptyColumn(), waiting: emptyColumn(), completed: emptyColumn() });
 
-function initial(): TasksState {
-  return {
+export class TasksStore {
+  private state: TasksState = {
     connection: 'unknown',
     reading: false,
     loaded: false,
-    lastReadAt: null,
-    ready: null,
     error: null,
-    stale: false,
-    projects: { rows: [], shown: PROJECT_PAGE, loading: false, error: null, includeCompleted: false, selected: null },
-    columns: { backlog: emptyColumn(), in_progress: emptyColumn(), waiting: emptyColumn(), completed: emptyColumn() },
-    fleet: null,
-    revision: 0,
-    headlines: {},
-    drawerId: null,
+    projects: { rows: [], started: false, error: null, includeFinished: false },
+    list: null,
+    tab: 'in_progress',
+    columns: emptyColumns(),
+    taskId: null,
   };
-}
-
-const isFinished = (p: BoardProjectRow) => typeof p.total === 'number' && p.total > 0 && p.finished === p.total;
-
-/** The projects the rail lists: finished ones only when "Completed projects" is ticked. */
-export function visibleProjects(s: TasksState): BoardProjectRow[] {
-  return s.projects.rows.filter((p) => s.projects.includeCompleted || !isFinished(p) || p.id === s.projects.selected);
-}
-
-export class TasksStore {
-  private state: TasksState = initial();
   private readonly listeners = new Set<() => void>();
+  /** The columns last read for each project (and for the whole board, under ''), shown at once on return. */
+  private readonly read = new Map<string, Columns<ColumnState>>();
   private gen = 0;
   private abort: AbortController | null = null;
-  private drawerStore: ItemDrawerStore | null = null;
+  private openTaskStore: TaskStore | null = null;
   private readonly ops: ReturnType<typeof boardOps>;
   readonly reader: BoardReader;
-
-  private readonly now: () => number;
   /** Where the saved connection is looked at: this PC's board, or the board of the PC that
    * runs a mirrored chat. */
   private readonly connection: () => Promise<{ url: string; hasToken: boolean }>;
 
-  constructor(
-    api: Api,
-    now: () => number = Date.now,
-    reader?: BoardReader,
-    connection?: () => Promise<{ url: string; hasToken: boolean }>,
-  ) {
-    this.now = now;
+  constructor(api: Api, reader?: BoardReader, connection?: () => Promise<{ url: string; hasToken: boolean }>) {
     this.ops = boardOps(api);
     this.reader = reader ?? new BoardReader(api);
     this.connection = connection ?? (() => this.ops.connection());
@@ -113,8 +83,8 @@ export class TasksStore {
 
   snapshot = (): TasksState => this.state;
 
-  get drawer(): ItemDrawerStore | null {
-    return this.drawerStore;
+  get task(): TaskStore | null {
+    return this.openTaskStore;
   }
 
   private set(patch: Partial<TasksState>): void {
@@ -122,8 +92,14 @@ export class TasksStore {
     for (const l of [...this.listeners]) l();
   }
 
+  private get project(): string | undefined {
+    return this.state.list?.project ?? undefined;
+  }
+
   private setColumn(col: BoardColumnId, patch: Partial<ColumnState>): void {
-    this.set({ columns: { ...this.state.columns, [col]: { ...this.state.columns[col], ...patch } } });
+    const columns = { ...this.state.columns, [col]: { ...this.state.columns[col], ...patch } };
+    this.read.set(this.project ?? '', columns);
+    this.set({ columns });
   }
 
   /** Whether a board address and token are saved; the Tasks entry shows only when they are. */
@@ -139,90 +115,60 @@ export class TasksStore {
     }
   }
 
-  /** Read everything again: projects, fleet, readiness and page one of every column. */
+  /** Read everything again: the projects and page one of every column. */
   async refresh(): Promise<void> {
     const mine = ++this.gen;
     this.abort?.abort();
     const ac = new AbortController();
     this.abort = ac;
     const opts = { signal: ac.signal };
-    const project = this.state.projects.selected ?? undefined;
-    const cols = { ...this.state.columns };
-    for (const c of BOARD_COLUMNS) cols[c] = { ...cols[c], loading: true, error: null };
-    this.set({ reading: true, columns: cols, projects: { ...this.state.projects, loading: true, error: null } });
+    const project = this.project;
+    this.set({ reading: true });
+    for (const c of BOARD_COLUMNS) this.setColumn(c, { loading: true, error: null });
 
-    const failures: string[] = [];
-    const fail = (e: unknown) => {
+    let failure: string | null = null;
+    const fail = (e: unknown): string | null => {
       const err = toBoardError(e);
       if (err.code === 'cancelled') return null;
       const text = readError(err.code, err.message);
-      failures.push(text);
+      failure ??= text;
       return text;
     };
     const live = () => mine === this.gen;
 
     const projectsRead = this.reader.read({ action: 'projects' }, opts).then(
       (r) => {
-        if (live()) this.set({ projects: { ...this.state.projects, rows: r.projects, loading: false, error: null } });
+        if (live()) this.set({ projects: { ...this.state.projects, rows: r.projects, started: true, error: null } });
       },
       (e) => {
-        const t = fail(e);
-        if (live()) this.set({ projects: { ...this.state.projects, loading: false, error: t } });
+        const error = fail(e);
+        if (live()) this.set({ projects: { ...this.state.projects, started: true, error } });
       },
     );
-    const fleetRead = this.reader.read({ action: 'fleet' }, opts).then(
-      (r) => {
-        if (live()) this.set({ fleet: { byItem: groupFleet(r.assignments), complete: r.complete } });
-      },
-      (e) => {
-        fail(e);
-        if (live()) this.set({ fleet: 'failed' });
-      },
-    );
-    let readyNow: boolean | null = null;
-    const readyRead = this.reader.read({ action: 'ready' }, opts).then(
-      (r) => {
-        readyNow = r.ready === true;
-      },
-      () => {
-        readyNow = null;
-      },
-    );
-    const columnReads = BOARD_COLUMNS.map((col) =>
-      this.reader.read({ action: 'board_page', column: col, project, limit: COLUMN_PAGE }, opts).then(
+    const columnReads = BOARD_COLUMNS.map((column) =>
+      this.reader.read({ action: 'board_page', column, project, limit: COLUMN_PAGE[column] }, opts).then(
         (r) => {
-          const s = r.board.columns[col];
-          if (live()) this.setColumn(col, { entries: s?.entries ?? [], total: s?.total ?? null, nextCursor: s?.nextCursor ?? null, started: true, loading: false, error: null });
+          const s = r.board.columns[column];
+          if (live()) this.setColumn(column, { entries: s?.entries ?? [], total: s?.total ?? null, nextCursor: s?.nextCursor ?? null, started: true, loading: false });
         },
         (e) => {
-          const t = fail(e);
-          if (live()) this.setColumn(col, { loading: false, error: t, started: true });
+          const error = fail(e);
+          if (live()) this.setColumn(column, { loading: false, error, started: true });
         },
       ),
     );
-    await Promise.all([projectsRead, fleetRead, readyRead, ...columnReads]);
-    if (!live()) return;
-    const ok = failures.length === 0;
-    this.set({
-      reading: false,
-      loaded: true,
-      ready: readyNow,
-      error: ok ? null : (failures[0] ?? null),
-      stale: !ok,
-      ...(ok ? { lastReadAt: this.now(), revision: this.state.revision + 1 } : {}),
-    });
+    await Promise.all([projectsRead, ...columnReads]);
+    if (live()) this.set({ reading: false, loaded: true, error: failure });
   }
 
-  /** Stop what is in flight (the tab is hidden); answers that still arrive are dropped. */
+  /** Stop what is in flight (Tasks is hidden); answers that still arrive are dropped. */
   pause(): void {
     this.gen++;
     this.abort?.abort();
     this.abort = null;
-    if (this.state.reading) {
-      const cols = { ...this.state.columns };
-      for (const c of BOARD_COLUMNS) cols[c] = { ...cols[c], loading: false };
-      this.set({ reading: false, columns: cols, projects: { ...this.state.projects, loading: false } });
-    }
+    if (!this.state.reading) return;
+    for (const c of BOARD_COLUMNS) this.setColumn(c, { loading: false });
+    this.set({ reading: false });
   }
 
   async loadMore(col: BoardColumnId): Promise<void> {
@@ -231,7 +177,7 @@ export class TasksStore {
     const mine = this.gen;
     this.setColumn(col, { loading: true, error: null });
     try {
-      const r = await this.reader.read({ action: 'board_page', column: col, project: this.state.projects.selected ?? undefined, limit: COLUMN_PAGE, cursor: cur.nextCursor });
+      const r = await this.reader.read({ action: 'board_page', column: col, project: this.project, limit: COLUMN_PAGE[col], cursor: cur.nextCursor });
       if (mine !== this.gen) return;
       const s = r.board.columns[col];
       const now = this.state.columns[col];
@@ -243,52 +189,45 @@ export class TasksStore {
     }
   }
 
-  selectProject(id: string | null): void {
-    if (this.state.projects.selected === id) return;
-    this.closeDrawer();
-    const cols = { ...this.state.columns };
-    for (const c of BOARD_COLUMNS) cols[c] = emptyColumn();
-    this.set({ projects: { ...this.state.projects, selected: id }, columns: cols });
-    void this.refresh();
+  private show(list: TasksState['list'], tab = this.state.tab): void {
+    const before = this.project;
+    this.closeTask();
+    const project = list?.project ?? undefined;
+    const columns = project === before ? this.state.columns : (this.read.get(project ?? '') ?? emptyColumns());
+    this.set({ list, tab, columns });
+    if (project !== before) void this.refresh();
   }
 
-  setIncludeCompleted(on: boolean): void {
-    // Changing the filter also goes back to All projects.
-    this.set({ projects: { ...this.state.projects, includeCompleted: on, shown: PROJECT_PAGE } });
-    this.selectProject(null);
+  /** Open a project's tasks, or every project's (null), at one column. */
+  openList(project: string | null, tab: BoardColumnId = 'in_progress'): void {
+    this.show({ project }, tab);
   }
 
-  showMoreProjects(): void {
-    this.set({ projects: { ...this.state.projects, shown: this.state.projects.shown + PROJECT_PAGE } });
+  /** Back to the overview. */
+  openOverview(): void {
+    this.show(null);
   }
 
-  /** A card's latest checkpoint headline, read once per snapshot revision. */
-  async loadHeadline(itemId: string): Promise<void> {
-    const rev = this.state.revision;
-    const cur = this.state.headlines[itemId];
-    if (cur && cur.revision === rev) return;
-    this.set({ headlines: { ...this.state.headlines, [itemId]: { revision: rev, text: null, failed: false } } });
-    try {
-      const r = await this.reader.read({ action: 'item', id: itemId });
-      this.set({ headlines: { ...this.state.headlines, [itemId]: { revision: rev, text: r.item.checkpointHeadline ?? null, failed: false } } });
-    } catch (e) {
-      if (toBoardError(e).code === 'cancelled') return;
-      this.set({ headlines: { ...this.state.headlines, [itemId]: { revision: rev, text: null, failed: true } } });
-    }
+  setTab(tab: BoardColumnId): void {
+    this.set({ tab });
   }
 
-  openDrawer(itemId: string): void {
-    if (this.drawerStore?.id === itemId) return;
-    this.drawerStore?.close();
-    this.drawerStore = new ItemDrawerStore(this.reader, itemId);
-    this.drawerStore.start();
-    this.set({ drawerId: itemId });
+  setIncludeFinished(on: boolean): void {
+    this.set({ projects: { ...this.state.projects, includeFinished: on } });
   }
 
-  closeDrawer(): void {
-    if (!this.drawerStore) return;
-    this.drawerStore.close();
-    this.drawerStore = null;
-    this.set({ drawerId: null });
+  openTask(itemId: string): void {
+    if (this.openTaskStore?.id === itemId) return;
+    this.openTaskStore?.close();
+    this.openTaskStore = new TaskStore(this.reader, itemId);
+    this.openTaskStore.start();
+    this.set({ taskId: itemId });
+  }
+
+  closeTask(): void {
+    if (!this.openTaskStore) return;
+    this.openTaskStore.close();
+    this.openTaskStore = null;
+    this.set({ taskId: null });
   }
 }

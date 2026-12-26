@@ -1301,6 +1301,7 @@ pub fn record_new_board(
         last_activity: None,
         total: None,
         finished: None,
+        counts: None,
     };
     // Not a complete read: nothing else is marked stale.
     crate::board::apply_sync(tx, url, std::slice::from_ref(&project), false, now)?;

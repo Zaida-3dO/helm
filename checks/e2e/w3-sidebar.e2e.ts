@@ -1,6 +1,6 @@
 // The sidebar end to end in the real debug app: one read-only sync from fakes/board, board groups
 // in the board's order, a three-level local tree, a local rename that survives a second sync, a
-// chat nested by drag, chats nested five levels, geometry, the read-only Tasks tab (columns, a card, its drawer, Ctrl+K and a
+// chat nested by drag, chats nested five levels, geometry, read-only Tasks (its overview, a list, one task, Ctrl+K and a
 // new chat for a task), and no write ever sent to the board.
 //
 // Run: `npm run build:debug` at the root, then `npm run e2e -w checks`.
@@ -136,54 +136,63 @@ describe("sidebar: Agent Standup sync, groups and nesting", { timeout: 10 * 60_0
     }
   });
 
-  test("S4: Tasks reads the board in the side panel; a card opens its drawer; Ctrl+K finds the task; a new chat for it starts with its details", async () => {
+  test("S4: Tasks reads the board in the side panel: overview, a project's list, one task; Ctrl+K finds the task; a new chat for it starts with its details", async () => {
     const MERGE = "5c9e2a41-0f0b-4d6e-9d1f-0a7c1e3b9a10";
+    const text = async (id: string, extra = "") => (await page().textContent(tid(id, extra))) ?? "";
     try {
       // With the board connected, Tasks sits in the More menu.
       await page().click(tid("tile-more"));
       await page().locator(tid("tile-more-menu")).getByText("Tasks").click();
       await page().waitForSelector(tid("tasks-view", '[data-loaded="true"]'), { timeout: 30_000 });
-      const counts = () => page().$$eval(tid("tasks-column-count"), (els) => els.map((e) => e.textContent));
-      assert.deepEqual(await counts(), ["30 / 32", "2 / 2", "1 / 1", "1 / 1"]);
+      const stats = await page().$$eval(tid("tasks-stat"), (els) => els.map((e) => e.textContent?.replace(/\s+/g, " ").trim()));
+      assert.deepEqual(stats.slice(0, 3), ["1Need you", "2In progress", "32To do"]);
+      assert.ok((await text("tasks-overview")).includes("Waiting on the logo files"), "what needs a person is on the overview");
+
+      // Every task to do: 30, then the rest.
+      await page().locator(tid("tasks-stat")).nth(2).click();
+      const cards = () => page().locator(`${tid("tasks-column", '[data-column="backlog"]')} ${tid("tasks-card")}`).count();
+      assert.equal(await cards(), 30);
       await page().click(tid("tasks-column-more"));
-      await page().waitForFunction(() => document.querySelector('[data-testid="tasks-column"][data-column="backlog"] [data-testid="tasks-column-count"]')?.textContent === "32 / 32", null, { timeout: 15_000 });
+      await page().waitForFunction((sel) => document.querySelectorAll(sel).length === 32, tid("tasks-card"), { timeout: 15_000 });
+      await page().click(tid("place-back"));
 
-      // The card names its holder (matched against the fleet) and, once in view, its checkpoint.
-      const card = tid("tasks-card", `[data-item-id="${MERGE}"]`);
-      await page().waitForSelector(`${card} ${tid("tasks-card-checkpoint")}`, { timeout: 15_000 });
-      const text = (await page().textContent(card)) ?? "";
-      assert.ok(text.includes("builder: builder-one · workbench") && text.includes("Reproduced the stall"), text);
-
-      // The drawer: description, one safe link and one inert, 20 of the 25 history entries. Only the
-      // item's own link row is counted: an evidence entry with a web reference is a link too.
-      await page().click(card);
-      await page().waitForSelector(tid("tasks-drawer", `[data-item-id="${MERGE}"]`), { timeout: 15_000 });
-      await page().waitForFunction(() => document.querySelector('[data-testid="tasks-drawer-body"]')?.textContent?.includes("merge queue stops"), null, { timeout: 15_000 });
-      const links = `${tid("tasks-drawer")} .tk-links`;
+      // A project's tasks, then one of them: description, one safe link and one inert, and its history,
+      // 20 of the 25 entries, once it is unfolded.
+      await page().click(tid("tasks-project", ':has([data-project-id="fb-desktop"])'));
+      await page().waitForSelector(tid("tasks-column", '[data-column="in_progress"]'), { timeout: 15_000 });
+      await page().locator(tid("tasks-card", `[data-item-id="${MERGE}"]`)).locator(".ui-item-open").click();
+      await page().waitForSelector(tid("task-page", `[data-item-id="${MERGE}"]`), { timeout: 15_000 });
+      assert.ok((await text("task-body")).includes("merge queue stops"));
+      const links = `${tid("task-page")} .tk-links`;
       assert.deepEqual(await page().$$eval(`${links} a.tk-link`, (els) => els.map((e) => e.getAttribute("href"))), ["https://github.com/example/desktop/pull/12"]);
       assert.ok(((await page().textContent(`${links} .tk-link-inert`)) ?? "").includes("javascript:alert(1)"));
-      assert.equal(await page().locator(`${links} .tk-link-inert a, ${tid("tasks-drawer")} a[href^="javascript:"]`).count(), 0);
-      await page().waitForFunction(() => [...document.querySelectorAll('[data-testid="tasks-drawer-section"] h4')].some((h) => h.textContent?.includes("20 of 25")), null, { timeout: 15_000 });
+      assert.equal(await page().locator(`${links} .tk-link-inert a, ${tid("task-page")} a[href^="javascript:"]`).count(), 0);
+      await page().click(`${tid("task-section", '[data-section="history"]')} summary`);
+      await page().waitForFunction((sel) => document.querySelector(sel)?.textContent?.includes("20 of 25"), `${tid("task-section", '[data-section="history"]')} summary`, { timeout: 15_000 });
 
-      // Ctrl+K: the Board group finds the task and choosing it opens its drawer.
+      // Back goes one step at a time: the task, the project, the overview.
       await page().click(tid("place-back"));
+      await page().waitForSelector(tid("tasks-column"), { timeout: 10_000 });
+      await page().click(tid("place-back"));
+      await page().waitForSelector(tid("tasks-overview"), { timeout: 10_000 });
+
+      // Ctrl+K: the Board group finds the task and choosing it opens it.
       await page().keyboard.press("Control+K");
       await page().waitForSelector(tid("search-dialog"), { timeout: 10_000 });
       await page().fill(tid("search-input"), "merge queue");
       await page().waitForSelector(tid("search-hit", '[data-group="board"]'), { timeout: 15_000 });
       await page().keyboard.press("Enter");
-      await page().waitForSelector(tid("tasks-drawer", `[data-item-id="${MERGE}"]`), { timeout: 15_000 });
+      await page().waitForSelector(tid("task-page", `[data-item-id="${MERGE}"]`), { timeout: 15_000 });
 
-      // New chat in this task: the draft carries the details, and nothing is sent.
-      await page().click(tid("tasks-chat-menu"));
-      await page().getByText("New chat in this task").click();
+      // A chat on this task: the draft carries the details, and nothing is sent.
+      await page().click(tid("task-start-chat"));
       await page().waitForFunction((id) => document.querySelector('[data-testid="composer"]')?.textContent?.includes(id), MERGE, { timeout: 15_000 });
       const draft = (await page().textContent(tid("composer"))) ?? "";
       assert.ok(draft.includes("Task board item") && draft.includes("Fix the merge queue"), draft);
 
       assert.deepEqual(board!.violations, [], "no request but GET and the one title write reached the board");
       assert.equal(board!.titles.length, 1, "the rename was written once, never again");
-      assert.ok(board!.requests.every((r) => r.authorized || r.path === "/api/ready"), "every request but readiness carried the token");
+      assert.ok(board!.requests.every((r) => r.authorized), "every request carried the token");
       assert.deepEqual(await app!.cspViolations(), []);
     } finally {
       await shot(page(), OUT, "S4");

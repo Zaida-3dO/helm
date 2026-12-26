@@ -1476,6 +1476,7 @@ fn bp(id: &str, title: &str, last: &str) -> BoardProject {
         last_activity: Some(last.into()),
         total: None,
         finished: None,
+        counts: None,
     }
 }
 

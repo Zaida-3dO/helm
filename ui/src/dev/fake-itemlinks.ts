@@ -35,8 +35,9 @@ export function itemLinksFakeOps(): { prefixes: string[]; handler: FakeOpHandler
           const cwds = new Map((ctx.call('chat_list', {}) as { id: string; cwd: string }[]).map((c) => [c.id, c.cwd]));
           return { links: links((a.chatIds as string[]) ?? [], (id) => cwds.get(id) ?? '') };
         }
+      // Any task has the first two chats on it.
       case 'item_links_for_item':
-        return { links: [] };
+        return { links: (ctx.call('chat_list', {}) as { id: string }[]).slice(0, 2).map((c, n) => ({ itemId: String(a.itemId), chatId: c.id, isMain: n === 0, linkedBy: 'agent', linkedAt: Date.now() })) };
       case 'item_link_add':
         ctx.emit({ kind: 'item_links', itemIds: [String(a.itemId)] });
         return { links: [] };

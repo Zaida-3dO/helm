@@ -503,20 +503,7 @@ fn the_captured_log_never_holds_the_token() {
 /// The Tasks view's reads: each one fixed GET route, parameters checked before anything is sent.
 #[test]
 fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
-    let server = FakeServer::start(Arc::new(|_, path, _| match path {
-        p if p.starts_with("/api/fleet") && p.contains("cursor=a2") => (
-            200,
-            vec![],
-            r#"{"assignments":[{"id":"a3"}],"nextCursor":null}"#.into(),
-        ),
-        p if p.starts_with("/api/fleet") => (
-            200,
-            vec![],
-            r#"{"assignments":[{"id":"a1"},{"id":"a2"}],"nextCursor":"a2"}"#.into(),
-        ),
-        "/api/ready" => (503, vec![], String::new()),
-        _ => (200, vec![], r#"{"ok":true}"#.into()),
-    }));
+    let server = FakeServer::start(Arc::new(|_, _, _| (200, vec![], r#"{"ok":true}"#.into())));
     let c = Client::new(&server.base, token()).unwrap();
     let id = "5c9e2a41-0f0b-4d6e-9d1f-0a7c1e3b9a10";
     c.board_page("in_progress", None, 30, None).unwrap();
@@ -533,8 +520,8 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
     assert_eq!(
         paths,
         [
-            "/api/board?column=in_progress&level=exclude%3A0&limit=30".to_owned(),
-            format!("/api/board?column=completed&level=exclude%3A0&limit=200&project={id}&cursor=cur%20sor"),
+            "/api/board?column=in_progress&level=exclude%3A0&withContext=true&sort=updated&direction=desc&limit=30".to_owned(),
+            format!("/api/board?column=completed&level=exclude%3A0&withContext=true&sort=updated&direction=desc&limit=200&project={id}&cursor=cur%20sor"),
             "/api/items/5c9e2a41".to_owned(),
             format!("/api/items/{id}/detail?historyLimit=20&artifactLimit=20"),
             format!("/api/items/{id}/history?full=true&limit=20&cursor=1234"),
@@ -566,68 +553,4 @@ fn the_tasks_reads_use_fixed_routes_and_check_their_parameters() {
         assert!(matches!(r, Err(StandupError::Invalid(_))), "{r:?}");
     }
     assert_eq!(server.requests().len(), before);
-
-    // The fleet drains page by page and says so when it is whole; a board that is not ready is
-    // an answer.
-    let fleet = c.fleet().unwrap();
-    assert!(fleet.complete);
-    assert_eq!(fleet.assignments.len(), 3);
-    assert_eq!(c.ready().unwrap(), serde_json::json!({"ready": false}));
-
-    // A board that repeats a cursor ends the drain as partial instead of looping.
-    let looping = FakeServer::start(Arc::new(|_, _, _| {
-        (
-            200,
-            vec![],
-            r#"{"assignments":[{"id":"a"}],"nextCursor":"same"}"#.into(),
-        )
-    }));
-    let f = Client::new(&looping.base, token())
-        .unwrap()
-        .fleet()
-        .unwrap();
-    assert!(!f.complete);
-    assert_eq!(f.assignments.len(), 2);
-
-    // A page the board finds too long to send is asked for again, smaller, and the rest of the
-    // read keeps that size. A board that refuses even the smallest page is an error.
-    for (largest, ok) in [(25, true), (0, false)] {
-        let fussy = FakeServer::start(Arc::new(move |_, path, _| {
-            let size: usize = path
-                .split(['=', '&'])
-                .nth(1)
-                .and_then(|n| n.parse().ok())
-                .unwrap();
-            let next = if path.contains("cursor=") {
-                "null"
-            } else {
-                "\"p2\""
-            };
-            if size > largest {
-                (422, vec![], String::new())
-            } else {
-                let body = format!(r#"{{"assignments":[{{"id":"a"}}],"nextCursor":{next}}}"#);
-                (200, vec![], body)
-            }
-        }));
-        let read = Client::new(&fussy.base, token()).unwrap().fleet();
-        let asked: Vec<String> = fussy.requests().into_iter().map(|r| r.1).collect();
-        if ok {
-            let read = read.unwrap();
-            assert!(read.complete);
-            assert_eq!(read.assignments.len(), 2);
-            assert_eq!(
-                asked,
-                [
-                    "/api/fleet?limit=100",
-                    "/api/fleet?limit=50",
-                    "/api/fleet?limit=25",
-                    "/api/fleet?limit=25&cursor=p2",
-                ]
-            );
-        } else {
-            assert_eq!(read, Err(StandupError::Status(422)));
-            assert_eq!(asked.len(), 5, "100, 50, 25, 12, 10");
-        }
-    }
 }

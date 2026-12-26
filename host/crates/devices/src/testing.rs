@@ -969,8 +969,6 @@ impl ChatPort for FakePort {
             "projects" => {
                 json!({ "projects": [{ "id": "p1", "title": "Work" }], "complete": true })
             }
-            "ready" => json!({ "ready": true }),
-            "fleet" => json!({ "assignments": [], "complete": true }),
             "board_page" => json!({ "board": { "columns": {} } }),
             "item" => json!({ "item": { "id": "i1", "title": "One", "state": "open" } }),
             _ => json!({}),

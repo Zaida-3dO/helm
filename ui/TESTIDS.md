@@ -229,12 +229,11 @@ Send now `Ctrl+Alt+Enter`, Stop and send waiting messages `Esc`.
 | Hook | Element | Attributes |
 |---|---|---|
 | `nav-tasks` | The sidebar's Tasks tile (drawn only once a board address and token are saved) | |
-| `tasks-view` / `tasks-status` / `tasks-stale` / `tasks-error` / `tasks-refresh` | The Tasks tab, its status line, the out-of-date banner, a failed first read, and the Refresh button in the panel header | `tasks-view`: `data-connection` (`unknown` `ready` `missing`), `data-loaded` |
-| `tasks-rail` / `tasks-project-all` / `tasks-project` | The project list, its All projects button, one project | `tasks-project`: `data-project-id`; `data-active` on both buttons |
-| `tasks-board` / `tasks-column` / `tasks-column-count` / `tasks-column-more` | The columns, one column, its count ("30 / 41"), its Load more | `tasks-column`: `data-column` (`backlog` `in_progress` `waiting` `completed`) |
-| `tasks-card` / `tasks-card-checkpoint` | A card, and the latest checkpoint line under it (read when the card scrolls into view) | `tasks-card`: `data-item-id`, `data-selected` |
-| `tasks-drawer` / `tasks-drawer-body` / `tasks-drawer-section` | The open task, its description, and a paged section | `tasks-drawer`: `data-item-id`; `tasks-drawer-section`: `data-section` (the heading) |
-| `tasks-open-chat` / `tasks-chat-menu` / `tasks-chat-menu-list` | The drawer's Open chat button (disabled while no chat is linked), its chevron, and the menu with New chat in this task | |
+| `tasks-view` / `tasks-stale` / `tasks-search` / `tasks-more` | Tasks' body, the line that says what shows may be old, and the header's Search and More buttons | `tasks-view`: `data-connection` (`unknown` `ready` `missing`), `data-loaded` |
+| `tasks-overview` / `tasks-stat` / `tasks-project` | The first screen, one of its four counts (need you, in progress, to do, done), a project's card | the card holds a `data-project-id` |
+| `tasks-tabs` / `tasks-board` / `tasks-column` / `tasks-column-count` / `tasks-column-more` | A project's tasks: tabs over one column beside the chat, four columns where there is room, a column's count and its Show more | `tasks-column`: `data-column` (`backlog` `in_progress` `waiting` `completed`) |
+| `tasks-card` | One task in a list | `data-item-id` |
+| `task-page` / `task-body` / `task-section` / `task-chat` / `task-start-chat` | The open task, its description, a section of it, a chat on it, and Start a chat on this | `task-page`: `data-item-id`; `task-section`: `data-section` (`loops` `history` `evidence`) |
 
 ## Sealed pages
 
