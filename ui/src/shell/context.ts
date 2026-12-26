@@ -13,6 +13,8 @@ import type { ChatOps } from '../api/ops.ts';
 import { panelStore } from '../panel/registry.ts';
 import type { ChatStore } from '../state/store.ts';
 import { keys } from '../ui/keys.ts';
+import { resolveChat } from './follow.ts';
+import { ChatHistory, type Direction } from './history.ts';
 
 export interface Selection {
   chatId: string | null;
@@ -36,7 +38,8 @@ export interface ShellCommand {
 /** A pending scroll target, read once by the chat view that opens. */
 export interface FocusRequest {
   chatId: string;
-  messageId: string;
+  /** Null for the end of the chat. */
+  messageId: string | null;
 }
 
 export const SELECTION_PREF = 'selection';
@@ -58,6 +61,10 @@ export class ShellController {
   private sel: Selection = EMPTY_SELECTION;
   private dialog: string | null = null;
   private focus: FocusRequest | null = null;
+  private readonly history = new ChatHistory();
+  private stepping: Promise<void> = Promise.resolve();
+  /** Where the reader is in the chat on screen, answered by its view: a message, or null at the end. */
+  readingAt: (() => string | null) | null = null;
   private readonly listeners = new Set<Listener>();
   private persistTimer: ReturnType<typeof setTimeout> | undefined;
   private restored = false;
@@ -102,6 +109,7 @@ export class ShellController {
       const v = await this.api<unknown>('preference_get', { key: SELECTION_PREF });
       if (this.sel === EMPTY_SELECTION) {
         this.sel = parseSelection(v);
+        if (this.sel.chatId) this.history.visit({ chatId: this.sel.chatId, messageId: null });
         this.changed();
       }
     } catch {
@@ -113,12 +121,66 @@ export class ShellController {
   select = (chatId: string | null, opts: SelectOptions = {}): void => {
     const projectId = opts.projectId !== undefined ? opts.projectId : chatId === this.sel.chatId ? this.sel.projectId : null;
     const next: Selection = { chatId, projectId };
-    this.focus = chatId && opts.messageId ? { chatId, messageId: opts.messageId } : null;
-    if (next.chatId === this.sel.chatId && next.projectId === this.sel.projectId && !this.focus) return;
+    const focus = chatId && opts.messageId ? { chatId, messageId: opts.messageId } : null;
+    if (next.chatId === this.sel.chatId && next.projectId === this.sel.projectId && !focus) {
+      this.focus = null;
+      return;
+    }
+    if (chatId !== (this.history.current?.chatId ?? null) || focus) {
+      this.leaveStep();
+      this.history.visit(chatId ? { chatId, messageId: opts.messageId ?? null } : null);
+    }
+    this.focus = focus;
+    this.show(next);
+  };
+
+  private show(next: Selection): void {
     this.sel = next;
     this.changed();
     this.schedulePersist();
-  };
+  }
+
+  /** Note where the reader is. A chat they leave before it is on screen keeps the place it had. */
+  private leaveStep(): void {
+    if (this.readingAt && !this.focus) this.history.leave(this.readingAt());
+  }
+
+  /** Whether there is a step to go back (-1) or forward (1) to. */
+  canStep(dir: Direction): boolean {
+    return this.history.peek(dir) !== null;
+  }
+
+  /**
+   * Back or forward, to where the reader was in that chat. A chat that rolled over since opens where
+   * it lives now, and one that is gone is passed over; one that cannot be asked about opens as it
+   * is. Steps asked for quickly are taken in turn.
+   */
+  step = (dir: Direction): Promise<void> => (this.stepping = this.stepping.then(() => this.takeStep(dir)));
+
+  private async takeStep(dir: Direction): Promise<void> {
+    for (;;) {
+      const step = this.history.peek(dir);
+      if (!step) break;
+      const now = await resolveChat(this.ops, step.chatId).catch((e: unknown) => ((e as { code?: unknown } | null)?.code === 'not_found' ? null : step.chatId));
+      if (this.history.peek(dir) !== step) return;
+      if (now !== step.chatId) {
+        this.history.rename(step.chatId, now);
+        continue;
+      }
+      this.leaveStep();
+      this.history.go(dir);
+      this.focus = step.messageId || step.chatId === this.sel.chatId ? { ...step } : null;
+      this.show({ chatId: step.chatId, projectId: null });
+      panelStore.revealChat();
+      return;
+    }
+    this.changed();
+  }
+
+  /** The chat on screen goes on under another id: its steps go with it. */
+  continued(from: string, to: string): void {
+    this.history.rename(from, to);
+  }
 
   /**
    * The user picked a chat by hand (a sidebar row, a search hit, a notice's Open): show it, and make

@@ -37,7 +37,7 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
     let p = profiles.get(id);
     if (!p) {
       p = {
-        tg: { chat: null, maxAgeHours: 24, maxTokens: 400_000, awayAlerts: true, approvals: false, remoteAnswers: false, model: null, effort: null, takeTelegram: id === 'home', gate: true, digest: true, digestAt: '18:00' },
+        tg: { chat: null, maxAgeHours: 24, maxTokens: 400_000, awayAlerts: true, approvals: false, remoteAnswers: false, model: null, effort: null, takeTelegram: null, homeProfile: id === 'home', gate: true, digest: true, digestAt: '18:00' },
         voice: { chat: null, model: '', effort: 'low', idleMinutes: 240, maxAgeHours: 24, maxTokens: 300_000, watch: 'flags', takeVoice: id === 'home', quickModel: '', quickEffort: '', quickRollAt: 0, deepRollAt: 0 },
         speaker: { talks: [], model: '', effort: 'low', takeSpeaker: id === 'home', previousHours: 12, lean: false, leanPrompt: '', leanPromptDefault: 'You are Helm, the voice of this house, answering out loud through a room speaker.', leanTools: ['home assistant', 'memory_search', 'app_schedule', 'app_list_chats', 'app_read_chat', 'app_telegram_send'], leanToolsDefault: ['home assistant', 'memory_search', 'app_schedule', 'app_list_chats', 'app_read_chat', 'app_telegram_send'], leanToolsCustom: false, boardId: '', quickModel: '', quickEffort: '', quickRollAt: 0, deepRollAt: 0, kept: [] },
         linked: false,
@@ -131,7 +131,7 @@ export function hubFakeOps(): { prefixes: string[]; handler: FakeOpHandler } {
         // Blank or missing counts as unset, as the host reads it.
         st.tg.model = typeof a.model === 'string' && a.model.trim() ? a.model.trim() : null;
         st.tg.effort = typeof a.effort === 'string' && a.effort.trim() ? a.effort.trim() : null;
-        if (typeof a.takeTelegram === 'boolean') st.tg.takeTelegram = a.takeTelegram;
+        st.tg.takeTelegram = typeof a.takeTelegram === 'boolean' ? a.takeTelegram : null;
         return st.tg;
       }
       case 'relay_telegram_reset': {

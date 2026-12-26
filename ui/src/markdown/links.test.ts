@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyHref, helmFileHref, isImageName, linkFromClick, parseChatLink, parseHelmLink, parseWikilink, targetAttrs, targetFromAttrs } from './links.ts';
+import { chatHref, classifyHref, helmFileHref, isImageName, linkFromClick, parseChatLink, parseHelmLink, parseWikilink, targetAttrs, targetFromAttrs } from './links.ts';
 
 test('parseWikilink splits note, heading, block and alias', () => {
   assert.deepEqual(parseWikilink('Note'), { kind: 'vault', note: 'Note' });
@@ -41,7 +41,8 @@ test('classifyHref allows only the listed schemes', () => {
 test('chat links: strict forms, with the id case-insensitive and one trailing slash tolerated', () => {
   const id = '0b8f6a52-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
   assert.deepEqual(classifyHref(`helm://chats/${id}`), { kind: 'chat', href: `helm://chats/${id}` });
-  assert.deepEqual(parseChatLink(`helm://chats/${id}/messages/42`), { chatId: id, messageId: 42 });
+  assert.deepEqual(parseChatLink(chatHref(id, 42)), { chatId: id, messageId: 42 });
+  assert.deepEqual(parseChatLink(chatHref(id)), { chatId: id });
   // A hand-written or copied link: uppercase letters come back as the canonical lowercase id,
   // and one trailing slash at the end is tolerated (the gate still re-validates the same way).
   assert.deepEqual(parseChatLink(`helm://chats/${id.toUpperCase()}`), { chatId: id });

@@ -55,12 +55,13 @@ import { TopBar } from './topbar/TopBar.tsx';
 import { EmptyMain } from './shell/EmptyMain.tsx';
 import { ShellShortcuts } from './shell/Shortcuts.tsx';
 import { SidebarResizer } from './shell/SidebarResizer.tsx';
-import { decideOpen, followRollOver, openTarget, type OpenEvent } from './shell/follow.ts';
+import { decideOpen, followRollOver, resolveChat, type OpenEvent } from './shell/follow.ts';
 import { SIDEBAR_VISIBLE_PREF, SIDEBAR_WIDTH_PREF, sidebarLayout } from './shell/layout.ts';
 import { TerminalDock } from './terminal/TerminalDock.tsx';
 import { SavedDueNotice } from './saved/SavedDueNotice.tsx';
 import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
+import './transcript/copyLink.ts'; // Copy link in the message menu
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
 import { NewChatHost } from './newchat/index.ts';
 import { IconPickerHost } from './projects/index.ts';
@@ -76,12 +77,8 @@ import { Delight } from './delight/index.tsx'; // celebrations, the first-run in
  * `chooseChat` when a person opens it, and `select` when Helm moves there by itself.
  */
 async function openChatWindow(ops: ChatOps, show: ShellController['chooseChat'], chatId: string, messageId?: string): Promise<void> {
-  let target = chatId;
-  try {
-    if ((await ops.get(chatId)).chat.stackId !== null) target = openTarget(chatId, (await ops.stack(chatId)).latestId);
-  } catch {
-    // The id we were given still opens; ChatView reports what it cannot load.
-  }
+  // When it cannot be read, the id we were given still opens; ChatView reports what it cannot load.
+  const target = await resolveChat(ops, chatId).catch(() => chatId);
   show(target, messageId ? { messageId } : {});
 }
 
@@ -127,7 +124,10 @@ export function App({ api, bus, flushers }: { api: Api; bus: EventBus; flushers:
           saveDraft: (id, text, revision) => ops.saveDraft(id, text, revision),
         });
         if (d.kind === 'select') {
-          void carried.then(() => openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId));
+          void carried.then((rolled) => {
+            if (rolled) shell.continued((e as OpenEvent).ifViewing as string, d.chatId);
+            return openChatWindow(ops, d.byPerson ? shell.chooseChat : shell.select, d.chatId, d.messageId);
+          });
           return;
         }
         toast.show({

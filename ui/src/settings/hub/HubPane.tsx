@@ -8,11 +8,11 @@ import { hubOps, type HubConnection, type HubConnectionSave, type LineState, typ
 import { profilesOps, type ProfileSummary } from '../../api/profiles.ts';
 import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, Checkbox, Picker, Segmented, SettingRow, TextInput } from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { EFFORT_OPTIONS } from '../runtime/model.ts';
 import { compactCount } from '../../transcript/rowMeta.ts';
-import { defaultProfileId, linkLine, linkable, profileChoices } from './channelScope.ts';
+import { defaultProfileId, linkLine, linkable, profileChoices, takeOptions, takeValue, telegramTake } from './channelScope.ts';
 import { GroupsBlock } from './GroupsBlock.tsx';
 import { HubPairing } from './HubPairing.tsx';
 import { LauncherBlock } from './LauncherBlock.tsx';
@@ -232,8 +232,8 @@ export function HubPane() {
   const current = people?.find((p) => p.id === profileId);
   const canLink = linkable(current);
 
-  /** Save one of the new-chat defaults or a switch; empty string means back to unset (the app default). */
-  const saveTelegram = (patch: Partial<Pick<TelegramSettings, 'model' | 'effort' | 'takeTelegram' | 'gate' | 'digest' | 'digestAt'>>) => {
+  /** Save some of the settings, for the person shown; an empty model or effort means back to unset (the app default). */
+  const saveTelegram = (patch: Partial<Omit<TelegramSettings, 'chat' | 'homeProfile'>>) => {
     if (!tg || !profileId) return;
     void run(ops.saveTelegram({ ...tg, ...patch, profileId }), showTelegram);
   };
@@ -452,7 +452,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Telegram alerts while you're away"
             data-testid="hub-away-alerts-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, awayAlerts: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ awayAlerts: on })}
           />
         </SettingRow>
       )}
@@ -508,7 +508,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Approve from Telegram"
             data-testid="hub-approvals-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, approvals: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ approvals: on })}
           />
         </SettingRow>
       )}
@@ -523,7 +523,7 @@ export function HubPane() {
             disabled={busy}
             aria-label="Allow answering waiting prompts from the Remote page"
             data-testid="hub-remote-answers-box"
-            onChange={(on) => void run(ops.saveTelegram({ ...tg, remoteAnswers: on }), showTelegram)}
+            onChange={(on) => saveTelegram({ remoteAnswers: on })}
           />
         </SettingRow>
       )}
@@ -531,14 +531,18 @@ export function HubPane() {
         <SettingRow
           testId="hub-telegram-take"
           title="Take my Telegram on this PC"
-          description="Off, this PC never receives this person's Telegram, even while it is the only one up. On, it joins the PCs that may carry it. The PC of the home profile takes it unless you switch it off."
+          description={
+            tg.homeProfile
+              ? 'Whether your Telegram messages may be answered here.'
+              : 'Whether this person’s Telegram messages may be answered here. It is not their main PC, so it steps in only while none of their own PCs is on, unless you choose otherwise.'
+          }
         >
-          <Checkbox
-            checked={tg.takeTelegram}
-            disabled={busy}
-            aria-label="Take my Telegram on this PC"
-            data-testid="hub-telegram-take-box"
-            onChange={(on) => saveTelegram({ takeTelegram: on })}
+          <Segmented
+            label="Take my Telegram on this PC"
+            testId="hub-telegram-take-choice"
+            value={telegramTake(tg)}
+            options={takeOptions(tg).map((o) => ({ ...o, disabled: busy }))}
+            onChange={(take) => saveTelegram({ takeTelegram: takeValue(take) })}
           />
         </SettingRow>
       )}
@@ -548,7 +552,7 @@ export function HubPane() {
           title="Where my Telegram goes"
           description="A conversation stays on the PC that took its last message while that PC is up. Pinning asks the hub to start the next one here instead (this PC must take it, above); the bot's /pc command shows and changes the same thing."
         >
-          <Button variant="secondary" disabled={busy || !canLink || !tg?.takeTelegram} onClick={pinTelegram}>
+          <Button variant="secondary" disabled={busy || !canLink || telegramTake(tg) !== 'always'} onClick={pinTelegram}>
             Use this PC
           </Button>
           {pinNote && (

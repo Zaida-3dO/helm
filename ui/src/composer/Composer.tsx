@@ -20,7 +20,8 @@ import { useGpuHold } from './GpuHold.tsx';
 import { ContextStatus, ContextStatusRemote } from './ContextStatus.tsx';
 import { useShell } from '../shell/context.ts';
 import { addRef, dropLandsIn, parseFileDrop, pathName, REF_KIND_LABEL, roomLeft, type AttachedRef } from './refs.ts';
-import { messageExcerpt, messageLink, onReply, replyFile, type ReplyTarget } from './reply.ts';
+import { chatHref } from '../markdown/links.ts';
+import { messageExcerpt, onReply, replyFile, type ReplyTarget } from './reply.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { isLocalModel, isPictureModel } from './modelEffort.ts';
 import { PictureCount, PictureReference } from './PictureCount.tsx';
@@ -146,6 +147,9 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   const [error, setError] = useState<string | null>(null);
   // A send the device never confirmed: it may have arrived, so the text stays and nothing is resent.
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  // Attachments of a chat on another PC are staged for that PC; a draft holds its own until its chat
+  // exists.
+  const staged = remote !== null && !newChatDraft;
   const offBy = remote?.blocked ?? null;
   // The device the chat runs on is only away: Send holds the message rather than refusing it.
   const away = remote !== null && remote.holds;
@@ -258,7 +262,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
             setError(`${f.name || 'This image'} is animated. Only still images can be pasted; attach an animation as a file with the paperclip.`);
             continue;
           }
-          const id = remote
+          const id = staged
             ? (await devOps.attach({ chatId: chat.id, kind: 'image', name: f.name || 'image', mime: f.type, data: bytesToBase64(bytes) })).attachmentId
             : (await ops.attach(chat.id, f.name || 'image', f.type, bytesToBase64(bytes))).attachmentId;
           const a: Attached = { id, name: f.name || 'image', size: f.size, url: URL.createObjectURL(f) };
@@ -288,7 +292,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
           continue;
         }
         try {
-          if (remote) {
+          if (staged) {
             const name = pathName(t);
             const r = await devOps.attach({ chatId: chat.id, kind: 'file', name, path: t });
             refsRef.current = addRef(refsRef.current, { id: r.attachmentId, kind: 'file', name, target: t });
@@ -311,7 +315,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
     async (t: ReplyTarget) => {
       editor.current?.focus();
       setError(null);
-      const target = messageLink(t);
+      const target = chatHref(t.sessionId, t.rowId);
       // The same message twice is one reply, also while the first click is still on its way.
       if (replying.current.has(target) || refsRef.current.some((r) => r.target === target)) return;
       if (roomLeft(attachedRef.current.length, refsRef.current.length) === 0) {
@@ -486,7 +490,7 @@ export function Composer({ chat, thread, pending, ops, flushers, sendShortcut, r
   // Taking one out also drops it on the host, or it would be staged again the next time this chat
   // opens and go out with the next send.
   const discard = (id: string) => {
-    (remote ? devOps.discard(chat.id, id) : ops.discardAttachment(chat.id, id)).catch(() => {
+    (staged ? devOps.discard(chat.id, id) : ops.discardAttachment(chat.id, id)).catch(() => {
       // Not reachable: it only stays staged on the host, as it was before.
     });
   };

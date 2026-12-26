@@ -141,7 +141,7 @@ export function chatMenuItems(i: ChatMenuInput, a: ChatMenuActions): MenuItem[] 
       submenu: targets.map((t) => ({ id: `nest:${t.chatId}`, label: t.title, onSelect: () => a.nestUnder(t.chatId) })),
     });
     if (r.parentChatId) items.push({ id: 'top', label: 'Move to top level', onSelect: a.topLevel });
-    if (r.hasChildren) {
+    if (r.hasChildren || i.siblings.some((s) => s.parentChatId === r.chatId)) {
       items.push({ id: 'children', label: i.expanded ? 'Collapse started chats' : 'Expand started chats', onSelect: a.toggleChildren });
     }
   }
