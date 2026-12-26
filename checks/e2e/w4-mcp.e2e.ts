@@ -130,6 +130,16 @@ describe("Settings → MCP", { timeout: 10 * 60_000 }, () => {
       assert.equal(await page().locator(tid("mcp-editor")).count(), 0, "no plain form for the Google preset");
       assert.ok(await page().locator(tid("google-steps")).isVisible(), "the setup checklist is what greets the click");
       for (const step of ["google-step-1", "google-step-6"]) assert.equal(await page().locator(tid(step)).count(), 1);
+      // The client state arrives with the dialog's first fetch; on a cold start the fetch can still
+      // be in flight when the dialog appears, so let the state settle before reading it.
+      await page().waitForFunction(
+        (sel) => {
+          const el = document.querySelector(sel);
+          return el !== null && el.getAttribute("data-state") !== "loading";
+        },
+        tid("google-client"),
+        { timeout: 10_000 },
+      );
       assert.equal(String(await page().locator(tid("google-client")).getAttribute("data-state")), "unset", "a fresh profile has no sign-in client");
       assert.equal(await page().locator(tid("google-client-save")).isEnabled(), false, "Save waits for both values");
       assert.equal(await page().locator(tid("google-add")).count(), 0, "Add account only appears once the client is set");
