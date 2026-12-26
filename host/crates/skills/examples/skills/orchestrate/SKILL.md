@@ -18,13 +18,41 @@ build nothing yourself.
    the plan path, its part, and a clear line on whether it may build and test or only write code.
    Parts that touch different files can run side by side. When a coder finishes, merge its branch
    into the feature branch.
-4. **Review once.** Start the `reviewer` on the finished feature branch, on the strongest model
-   available. It builds, runs the checks, reads the whole diff and writes one fix list.
+4. **Review once.** Start the `reviewer` on the finished feature branch, on the model the table
+   below gives. It builds, runs the checks, reads the whole diff and writes one fix list.
 5. **Fix once.** One `coder` applies the whole list. It does not go back to the reviewer.
 6. **Clean up and open the pull request.** The `pr-cleanup` agent tidies the history, writes the
    description and opens a draft. Merging is the user's call.
 
 Add the `smoketester` after the review when the change has a side a person will see.
+
+## Which model reviews
+Take the first row that fits. "Strongest" is the best Claude model the user has; "local" is the
+biggest model on their own graphics card. With no local model, every row is the strongest one.
+
+| The change | Reviewer |
+|---|---|
+| Can lose data, spend money, or touches sign-ins, secrets, permissions or an installer | Strongest |
+| Changes stored data, a protocol between programs, or code that runs at the same time as other code | Strongest |
+| Joins the work of several builders, or is too big for the local model to read whole | Strongest |
+| Anything else: one screen, one tool, a fix with a test that failed before it, tests, text, settings | Local |
+
+- **The strongest is not available** (its limit is reached, or it does not answer): let the local
+  model review now and carry on. Note the commit range in the plan file, and have the strongest
+  look at that range when it is back. Its findings are a follow-up, not a reason to hold the work.
+  Only a step that cannot be undone waits for it.
+- **The graphics card is busy** (other work holds it, or chats wait in line): use Claude at once,
+  also for a change the table gives to the local model.
+- **Neither is available:** wait for whichever comes back first. Nothing goes out unreviewed.
+- A local model misses more than the strongest does. Give it one part at a time, the plan, and the
+  exact questions to answer, and check each finding against the code before a coder acts on it.
+- It says "critical", or it is not sure about one: the strongest looks at that point only.
+
+## When a builder is stuck
+Stuck means the same check failed twice after two different fixes, or its turns no longer change
+anything. Do not send it round again. Stop it, and give the part to a stronger model with the goal,
+the branch, what was tried and the exact failure. If the strongest is stuck too, tell the user what
+fails and what you would do next. One step up per part: a second one means the plan is wrong.
 
 ## Rules that keep it cheap and clear
 - No review loop. One review, one fix pass. Open follow-ups for what is left over.
