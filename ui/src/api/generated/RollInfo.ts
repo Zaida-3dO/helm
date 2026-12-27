@@ -4,4 +4,4 @@
  * The roll-over numbers a transcript row carries, for the notice's hover detail: the context the
  * chat reached, the size it rolls over at, and the most its model holds.
  */
-export type RollInfo = { tokens: bigint, at: bigint, room: bigint, };
+export type RollInfo = { tokens: number, at: number, room: number, };

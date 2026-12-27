@@ -1725,7 +1725,12 @@ impl ChatRuntime {
     /// The roll-over notice a chat gets when Helm rolls it over by itself: one sentence on screen,
     /// with the numbers its hover detail reads carried in the row ([`crate::types::RollInfo`]).
     pub fn add_rollover_row(&self, chat_id: &str, text: &str, roll: crate::types::RollInfo) {
-        self.send_context_row(chat_id, crate::types::ContextKind::Rollover, text, Some(roll));
+        self.send_context_row(
+            chat_id,
+            crate::types::ContextKind::Rollover,
+            text,
+            Some(roll),
+        );
     }
 
     fn send_context_row(

@@ -1514,8 +1514,11 @@ impl MessageKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RollInfo {
+    #[ts(type = "number")]
     pub tokens: u64,
+    #[ts(type = "number")]
     pub at: u64,
+    #[ts(type = "number")]
     pub room: u64,
 }
 

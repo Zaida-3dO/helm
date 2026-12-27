@@ -1056,7 +1056,9 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
                 });
                 match roll {
                     Some(roll) => rt.add_rollover_row(chat_id, &crate::autoroll::note(), roll),
-                    None => rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note()),
+                    None => {
+                        rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note())
+                    }
                 }
             }
         }
@@ -2045,8 +2047,8 @@ mod tests {
             h.col(&format!(
                 "SELECT kind FROM submission_meta WHERE submission_id = '{notice_sid}'"
             )),
-            ["steer"],
-            "the notice carries its kind as well"
+            ["roll-over"],
+            "the notice carries the roll-over kind, so the transcript folds it"
         );
         let doc = handoff_dir(&h.rt, &parent).join(format!("{child}.md"));
         let notice_text = notice["text"].as_str().unwrap().to_owned();

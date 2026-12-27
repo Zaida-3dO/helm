@@ -40,6 +40,7 @@ try {
   for (const [width, height] of WIDTHS) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(400);
+    console.log(`viewport innerWidth=${await page.evaluate(() => window.innerWidth)}`);
     await shot(page, OUT, `rollover-${width}-collapsed`);
     const toggle = page.locator(tid("rollover-collapse-toggle")).last();
     await toggle.click();

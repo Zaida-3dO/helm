@@ -1077,7 +1077,12 @@ impl Actor {
     }
 
     /// A context row carrying the roll-over numbers its hover detail reads.
-    fn context_row_with_roll(&mut self, kind: ContextKind, text: &str, roll: Option<crate::types::RollInfo>) {
+    fn context_row_with_roll(
+        &mut self,
+        kind: ContextKind,
+        text: &str,
+        roll: Option<crate::types::RollInfo>,
+    ) {
         self.context_row_keyed("", kind, text, roll);
     }
 
