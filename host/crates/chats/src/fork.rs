@@ -530,6 +530,7 @@ pub fn fork(
                 ""
             }
         ),
+        roll: None,
     });
     if let Ok(Value::Object(m)) = serde_json::to_value(&boundary) {
         entries.push(m);

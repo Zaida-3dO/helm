@@ -290,12 +290,11 @@ pub(crate) fn over_the_line(
         .filter(|n| *n >= line))
 }
 
-/// The line the old chat gets when Helm starts the roll over by itself.
-pub(crate) fn note(tokens: u64) -> String {
-    format!(
-        "Helm is rolling this chat over: its context reached {} tokens. The agent is writing a hand-off and the work carries on in a new chat; this one will be archived.",
-        tokens
-    )
+/// The line the old chat gets when Helm starts the roll over by itself: one sentence on screen.
+/// The numbers the reader hovers for (the context reached, the size it rolls over at, the most
+/// its model holds) ride in the row's `roll` ([`crate::types::RollInfo`]), not in the words.
+pub(crate) fn note() -> String {
+    "Helm is rolling this chat over to prevent long running sessions.".to_owned()
 }
 
 #[cfg(test)]

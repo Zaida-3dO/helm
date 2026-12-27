@@ -6,7 +6,7 @@
 //! append and the projection is repaired by [`catch_up`] ([`crate::catchup`] says when). Torn lines are
 //! passed over on read and quarantined to `<chat>.jsonl.torn`; more than [`MAX_TORN`] fail the read.
 
-use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, Usage};
+use crate::types::{ContextKind, MessageDetails, MessageRole, MessageStatus, RollInfo, Usage};
 use helm_core::db::Database;
 use rusqlite::{OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,9 @@ pub struct ContextEntry {
     pub timestamp: i64,
     pub kind: ContextKind,
     pub text: String,
+    /// The roll-over numbers a notice row carries for its hover detail; absent for other kinds.
+    #[serde(default)]
+    pub roll: Option<RollInfo>,
 }
 
 /// What one turn used, written when Claude Code reports the turn's result. `id` is `s:<uuid>`.
@@ -626,19 +629,25 @@ impl RowWrite {
                 entry_id: Some(t.id.clone()),
                 parent_id: t.parent_id.clone(),
             },
-            Entry::Context(c) => RowWrite {
-                source_key: c.id.clone(),
-                role: "context",
-                text: c.text.clone(),
-                thinking: String::new(),
-                tool_name: None,
-                tool_call_id: None,
-                status: "complete",
-                timestamp: c.timestamp,
-                details: json!({"contextKind": c.kind}),
-                entry_id: Some(c.id.clone()),
-                parent_id: c.parent_id.clone(),
-            },
+            Entry::Context(c) => {
+                let mut details = json!({"contextKind": c.kind});
+                if let Some(r) = &c.roll {
+                    details["roll"] = json!(r);
+                }
+                RowWrite {
+                    source_key: c.id.clone(),
+                    role: "context",
+                    text: c.text.clone(),
+                    thinking: String::new(),
+                    tool_name: None,
+                    tool_call_id: None,
+                    status: "complete",
+                    timestamp: c.timestamp,
+                    details,
+                    entry_id: Some(c.id.clone()),
+                    parent_id: c.parent_id.clone(),
+                }
+            }
             Entry::Usage(_) => return None,
         })
     }

@@ -143,6 +143,8 @@ pub(crate) enum Cmd {
     ContextRow {
         kind: ContextKind,
         text: String,
+        /// The roll-over numbers a notice row carries for its hover detail; absent otherwise.
+        roll: Option<crate::types::RollInfo>,
     },
     /// Start the worker ahead of the first send ([`crate::runtime::ChatRuntime::prewarm`]):
     /// `get_state` only, so Claude Code's start-up runs while the user types.
@@ -1071,13 +1073,24 @@ impl Actor {
     }
 
     fn context_row(&mut self, kind: ContextKind, text: &str) {
-        self.context_row_keyed("", kind, text);
+        self.context_row_with_roll(kind, text, None);
+    }
+
+    /// A context row carrying the roll-over numbers its hover detail reads.
+    fn context_row_with_roll(&mut self, kind: ContextKind, text: &str, roll: Option<crate::types::RollInfo>) {
+        self.context_row_keyed("", kind, text, roll);
     }
 
     /// A context row with a chosen id: `key` when it is not empty, else a fresh uuid. A row
     /// recording an answer the gatekeeper gave for the user carries the record's id as its
     /// key, so the window can find the record from the row.
-    fn context_row_keyed(&mut self, key: &str, kind: ContextKind, text: &str) {
+    fn context_row_keyed(
+        &mut self,
+        key: &str,
+        kind: ContextKind,
+        text: &str,
+        roll: Option<crate::types::RollInfo>,
+    ) {
         let id = if key.trim().is_empty() {
             format!("c:{}", uuid::Uuid::new_v4())
         } else {
@@ -1089,6 +1102,7 @@ impl Actor {
             timestamp: now(),
             kind,
             text: text.to_owned(),
+            roll,
         }));
     }
 
@@ -1171,7 +1185,7 @@ impl Actor {
             Cmd::Dispatch(sid) if self.others_wait(&sid) => self.hand_over(),
             Cmd::Dispatch(sid) => self.dispatch(&sid),
             Cmd::HandOver => self.hand_over(),
-            Cmd::ContextRow { kind, text } => self.context_row(kind, &text),
+            Cmd::ContextRow { kind, text, roll } => self.context_row_with_roll(kind, &text, roll),
             Cmd::AfkSweep => {
                 let waiting: Vec<Interaction> =
                     self.live.lock().unwrap().thread.interactions.clone();

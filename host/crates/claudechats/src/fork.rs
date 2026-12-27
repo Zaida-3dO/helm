@@ -184,6 +184,7 @@ pub fn fork(
                 ""
             }
         ),
+        roll: None,
     });
     if let Ok(Value::Object(mut m)) = serde_json::to_value(&boundary) {
         m.insert("parentId".into(), Value::Null);

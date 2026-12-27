@@ -209,8 +209,8 @@ fn send_cascades(rt: &ChatRuntime, parent: &ChatRecord, children: &[CascadeChild
                 text: &cascade_request(&parent.title, &c.doc),
                 origin: SubmissionOrigin::App,
                 page: None,
-                // An instruction into a chat that is working: a steer.
-                kind: Some(MessageKind::Steer),
+                // Roll-over's own words: the transcript folds them under one collapsed line.
+                kind: Some(MessageKind::RollOver),
                 wait: None,
             },
         ) {
@@ -235,7 +235,7 @@ fn send_heads_up(rt: &ChatRuntime, parent: &str, children: &[CascadeChild], help
             text: &cascade_heads_up(children, helpers),
             origin: SubmissionOrigin::App,
             page: None,
-            kind: Some(MessageKind::Update),
+            kind: Some(MessageKind::RollOver),
             wait: None,
         },
     ) {
@@ -813,7 +813,7 @@ fn start(
                 text: &handoff_request(&handoff_dir(rt, &stack), false),
                 origin: SubmissionOrigin::App,
                 page: None,
-                kind: None,
+                kind: Some(MessageKind::RollOver),
                 wait: None,
             },
         )?;
@@ -906,7 +906,7 @@ async fn carry_past_handoff(
                     text: &handoff_request(&handoff_dir(rt, &stack), !children.is_empty()),
                     origin: SubmissionOrigin::App,
                     page: None,
-                    kind: None,
+                    kind: Some(MessageKind::RollOver),
                     wait: None,
                 },
             )
@@ -1045,7 +1045,19 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
     match start(&rt, &seam.ctx, &chat, None, None) {
         Ok(()) => {
             if let Some(n) = auto_tokens {
-                rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note(n));
+                // The line on screen is one sentence; the numbers a reader hovers for ride in the
+                // row, from the size the roll over ran at.
+                let roll = crate::autoroll::size_of(&rt.sh, chat_id).and_then(|s| {
+                    s.at.map(|at| crate::types::RollInfo {
+                        tokens: n,
+                        at,
+                        room: s.max,
+                    })
+                });
+                match roll {
+                    Some(roll) => rt.add_rollover_row(chat_id, &crate::autoroll::note(), roll),
+                    None => rt.add_context_row(chat_id, ContextKind::Notice, &crate::autoroll::note()),
+                }
             }
         }
         Err(e) => log::warn!("auto roll over of {chat_id}: {}", e.message),
@@ -1293,8 +1305,9 @@ async fn carry_on(
             context: None,
             page_title: None,
             page_overview: None,
-            // The successor's brief is Helm's own continuation word: no chat-to-chat kind.
-            kind: None,
+            // The successor's brief is Helm's own continuation word: the kind marks it as roll-over's
+            // own, so the transcript folds it under one collapsed line.
+            kind: Some(MessageKind::RollOver),
         },
         None,
     );

@@ -1719,9 +1719,26 @@ impl ChatRuntime {
 
     /// Add a line to the chat's transcript (a context row), from another crate.
     pub fn add_context_row(&self, chat_id: &str, kind: crate::types::ContextKind, text: &str) {
+        self.send_context_row(chat_id, kind, text, None);
+    }
+
+    /// The roll-over notice a chat gets when Helm rolls it over by itself: one sentence on screen,
+    /// with the numbers its hover detail reads carried in the row ([`crate::types::RollInfo`]).
+    pub fn add_rollover_row(&self, chat_id: &str, text: &str, roll: crate::types::RollInfo) {
+        self.send_context_row(chat_id, crate::types::ContextKind::Rollover, text, Some(roll));
+    }
+
+    fn send_context_row(
+        &self,
+        chat_id: &str,
+        kind: crate::types::ContextKind,
+        text: &str,
+        roll: Option<crate::types::RollInfo>,
+    ) {
         let cmd = Cmd::ContextRow {
             kind,
             text: text.to_owned(),
+            roll,
         };
         if let Err(e) = self.command(chat_id, cmd) {
             log::warn!(

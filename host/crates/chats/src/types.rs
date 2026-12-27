@@ -1022,6 +1022,9 @@ pub enum ContextKind {
     ModelChange,
     EffortChange,
     Notice,
+    /// A chat rolled itself over: the notice row carries the numbers its hover detail reads
+    /// ([`RollInfo`]), so the line stays one sentence on screen.
+    Rollover,
     Restart,
     /// The boundary a fork's history ends with ("Forked from <title>").
     Fork,
@@ -1121,6 +1124,11 @@ pub struct MessageDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub context_kind: Option<ContextKind>,
+    /// For a roll-over notice row: the numbers its hover detail reads, so the line on screen
+    /// stays one sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub roll: Option<RollInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub text_truncated: Option<bool>,
@@ -1454,6 +1462,10 @@ pub enum MessageKind {
     WaitFinished,
     /// Helm: a request the chat made expired without an answer.
     RequestExpired,
+    /// Helm: a roll-over's own words — the hand-off request in the old chat and the brief that
+    /// opens the successor. The transcript folds them under one collapsed line, so the roll over
+    /// takes a line of its own and not a screen.
+    RollOver,
 }
 
 impl MessageKind {
@@ -1467,6 +1479,7 @@ impl MessageKind {
             Self::Completed => "completed",
             Self::WaitFinished => "wait-finished",
             Self::RequestExpired => "request-expired",
+            Self::RollOver => "roll-over",
         }
     }
 
@@ -1480,15 +1493,30 @@ impl MessageKind {
             "completed" => Some(Self::Completed),
             "wait-finished" => Some(Self::WaitFinished),
             "request-expired" => Some(Self::RequestExpired),
+            "roll-over" => Some(Self::RollOver),
             _ => None,
         }
     }
 
     /// The kinds a chat may stamp on a message it sends to another chat. Helm's own note kinds
-    /// (`wait-finished`, `request-expired`) are stamped only by the code that writes them.
+    /// (`wait-finished`, `request-expired`, `roll-over`) are stamped only by the code that
+    /// writes them.
     pub fn sendable(self) -> bool {
-        !matches!(self, Self::WaitFinished | Self::RequestExpired)
+        !matches!(
+            self,
+            Self::WaitFinished | Self::RequestExpired | Self::RollOver
+        )
     }
+}
+
+/// The roll-over numbers a transcript row carries, for the notice's hover detail: the context the
+/// chat reached, the size it rolls over at, and the most its model holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RollInfo {
+    pub tokens: u64,
+    pub at: u64,
+    pub room: u64,
 }
 
 /// For a `wait-finished` note about a chat: the watched chat's id and title, stored beside the
