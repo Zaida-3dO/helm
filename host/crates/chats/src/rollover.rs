@@ -1046,14 +1046,15 @@ pub(crate) fn on_turn_end(sh: &Arc<Shared>, chat_id: &str) {
         Ok(()) => {
             if let Some(n) = auto_tokens {
                 // The line on screen is one sentence; the numbers a reader hovers for ride in the
-                // row, from the size the roll over ran at.
-                let roll = crate::autoroll::size_of(&rt.sh, chat_id).and_then(|s| {
-                    s.at.map(|at| crate::types::RollInfo {
+                // row: the context reached, the size the roll over ran at, and the window its model
+                // holds. A size that says never still carries what it has, and the hover leaves
+                // that line out.
+                let roll =
+                    crate::autoroll::size_of(&rt.sh, chat_id).map(|s| crate::types::RollInfo {
                         tokens: n,
-                        at,
-                        room: s.max,
-                    })
-                });
+                        at: s.at,
+                        window: crate::autoroll::model_window(&rt.sh, chat_id),
+                    });
                 match roll {
                     Some(roll) => rt.add_rollover_row(chat_id, &crate::autoroll::note(), roll),
                     None => {

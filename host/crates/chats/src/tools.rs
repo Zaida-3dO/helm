@@ -1314,8 +1314,8 @@ fn message_arg(a: &Value) -> Result<String, ToolError> {
 const KINDS_HELP: &str = "initial-prompt, steer, nudge, update, user-action or completed";
 
 /// The kind of an `app_send_message`: required, one of the closed set, and only the kinds a
-/// chat may stamp itself — Helm's own note kinds (`wait-finished`, `request-expired`) are
-/// stamped by the code that writes them, never asked for here.
+/// chat may stamp itself — Helm's own note kinds (`wait-finished`, `request-expired`,
+/// `roll-over`) are stamped by the code that writes them, never asked for here.
 fn kind_arg(a: &Value) -> Result<MessageKind, ToolError> {
     let raw = str_arg(a, "kind").ok_or_else(|| {
         refuse(format!(

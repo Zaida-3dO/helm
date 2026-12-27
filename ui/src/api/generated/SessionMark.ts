@@ -15,11 +15,12 @@ aboveMessageId?: number,
  */
 belowMessageId?: number, 
 /**
- * The older session the divider names.
+ * The older session the divider stands for.
  */
 sessionId: string, 
 /**
- * Its title, for the divider's words.
+ * Its title. The divider where the sessions meet no longer shows it; the page still carries
+ * it on the mark.
  */
 title: string, 
 /**

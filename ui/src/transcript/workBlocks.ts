@@ -90,7 +90,7 @@ export type Item =
   // agent was when they spoke.
   | { kind: 'progress'; key: string; row: MessageRow; text: string; pinned?: boolean }
   // Where a roll-over stack's sessions meet in one transcript: a thin divider, no content.
-  | { kind: 'divider'; key: string; sessionId: string; title: string; rolledOverAt: number };
+  | { kind: 'divider'; key: string; sessionId: string; rolledOverAt: number };
 
 /** The expanded-set key that opens every group of a turn at once (a jump into folded work). */
 export function revealKey(turnKey: string): string {
@@ -268,23 +268,23 @@ function groupAgents(items: Item[]): Item[] {
 
 /**
  * Lay out rows as items. `live` says whether the newest turn is still running; `expanded` lists
- * the group keys the reader has opened (a turn's `revealKey` opens its group); `dividers` names
- * the older session at each roll-over boundary (keyed by that session's id) so the meeting of two
- * sessions gets a divider row. `local` says the chat runs on a local model now: its working notes
+ * the group keys the reader has opened (a turn's `revealKey` opens its group); `dividers` carries
+ * when each roll-over happened (keyed by the older session's id) so the meeting of two sessions
+ * gets a divider row. `local` says the chat runs on a local model now: its working notes
  * fold with the work. A Claude chat keeps them in the flow, where they are sparse milestones.
  */
 export function layout(
   rows: MessageRow[],
   live: boolean,
   expanded: ReadonlySet<string> = new Set(),
-  dividers: ReadonlyMap<string, { title: string; rolledOverAt: number }> = new Map(),
+  dividers: ReadonlyMap<string, { rolledOverAt: number }> = new Map(),
   local = false,
 ): Item[] {
   const items: Item[] = [];
   const folds = (r: MessageRow): boolean => groupable(r) || (local && isWorkingNote(r));
   let i = 0;
-  // A page read across a roll-over stack: where the rows change session, put up a divider naming
-  // the older session the reader meets going up.
+  // A page read across a roll-over stack: where the rows change session, put up a divider where
+  // the older session the reader meets going up ends.
   let lastChatId = '';
   const boundary = (r: MessageRow): void => {
     if (lastChatId !== '' && r.chatId !== lastChatId) {
@@ -293,7 +293,6 @@ export function layout(
         kind: 'divider',
         key: `div:${lastChatId}`,
         sessionId: lastChatId,
-        title: meta?.title ?? '',
         rolledOverAt: meta?.rolledOverAt ?? 0,
       });
     }

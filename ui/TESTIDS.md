@@ -78,7 +78,7 @@ breaks those checks, so change them only together with the checks. Everything el
 | `work-failed` | The "N failed" count on a "Worked for" row | |
 | `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("New session starts here · rolled over <date>") | |
 | `session-divider-date` | The divider's date part; its hover says the full time and date | |
-| `rollover-notice` | The roll-over notice: one sentence under a rule that marks where the roll over began; its hover carries the context reached, the size the chat rolls over at and the most its model holds | |
+| `rollover-notice` | The roll-over notice: one sentence under a rule that marks where the roll over began; its hover carries the context reached, the size the chat rolls over at and the window its model holds | |
 | `rollover-collapse` / `rollover-collapse-toggle` / `rollover-collapse-body` | Roll-over's own words as one collapsed line in the thought process's style — the hand-off request in the old chat, the brief that opens the successor: the toggle opens it, the body holds the text | |
 | `bubble-summary` | The one line a long carried message from another chat shows in place of its text (its first sentence), until "Show all" | |
 | `tool-status` / `tool-box` / `result-grid` | A tool row's trailing status, its opened output or diff box, and the key/value grid for host and MCP results | `tool-card` also carries `data-source` (`host` `mcp` `native`) |

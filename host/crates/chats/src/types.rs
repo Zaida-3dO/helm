@@ -1510,16 +1510,22 @@ impl MessageKind {
 }
 
 /// The roll-over numbers a transcript row carries, for the notice's hover detail: the context the
-/// chat reached, the size it rolls over at, and the most its model holds.
+/// chat reached, the size it rolls over at, and the window its model holds. The size is absent
+/// when the chat's size says never and the window when nobody knows it; the hover leaves those
+/// lines out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RollInfo {
     #[ts(type = "number")]
     pub tokens: u64,
-    #[ts(type = "number")]
-    pub at: u64,
-    #[ts(type = "number")]
-    pub room: u64,
+    /// The size the chat rolls over at; absent when its size says never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub at: Option<u64>,
+    /// The window the chat's model holds; absent when a local server does not report one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub window: Option<u64>,
 }
 
 /// For a `wait-finished` note about a chat: the watched chat's id and title, stored beside the
@@ -1907,9 +1913,10 @@ pub struct SessionMark {
     #[ts(type = "number")]
     #[ts(optional)]
     pub below_message_id: Option<i64>,
-    /// The older session the divider names.
+    /// The older session the divider stands for.
     pub session_id: String,
-    /// Its title, for the divider's words.
+    /// Its title. The divider where the sessions meet no longer shows it; the page still carries
+    /// it on the mark.
     pub title: String,
     /// When that session rolled over into the next one.
     #[ts(type = "number")]

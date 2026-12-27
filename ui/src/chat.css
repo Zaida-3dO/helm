@@ -575,7 +575,7 @@ button.danger {
 
 /* The roll-over notice: one sentence under a rule that marks where the roll over began. It is
    dotted underlined because its hover carries the numbers (the context reached, the size it
-   rolls over at, the most its model holds). */
+   rolls over at, the window its model holds). */
 .rollover-rule {
   border-top: 1px solid var(--line);
   margin: 12px 0 10px;

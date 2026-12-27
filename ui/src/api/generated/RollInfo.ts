@@ -2,6 +2,16 @@
 
 /**
  * The roll-over numbers a transcript row carries, for the notice's hover detail: the context the
- * chat reached, the size it rolls over at, and the most its model holds.
+ * chat reached, the size it rolls over at, and the window its model holds. The size is absent
+ * when the chat's size says never and the window when nobody knows it; the hover leaves those
+ * lines out.
  */
-export type RollInfo = { tokens: number, at: number, room: number, };
+export type RollInfo = { tokens: number, 
+/**
+ * The size the chat rolls over at; absent when its size says never.
+ */
+at?: number, 
+/**
+ * The window the chat's model holds; absent when a local server does not report one.
+ */
+window?: number, };

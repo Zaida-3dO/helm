@@ -59,9 +59,9 @@ function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
 
 export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLatest, onFollowChange, jumpToRowId, scrollSignal, queue, sessionMarks }: TranscriptProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  // Each older session of the stack names the divider drawn where its rows end.
+  // Each older session of the stack carries the divider drawn where its rows end.
   const dividers = useMemo(
-    () => new Map((sessionMarks ?? []).map((m) => [m.sessionId, { title: m.title, rolledOverAt: m.rolledOverAt }])),
+    () => new Map((sessionMarks ?? []).map((m) => [m.sessionId, { rolledOverAt: m.rolledOverAt }])),
     [sessionMarks],
   );
   const local = ctx.localModel === true;

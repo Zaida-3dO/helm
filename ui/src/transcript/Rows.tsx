@@ -14,7 +14,7 @@ import { OptionBoardCard } from './OptionBoard.tsx';
 import { RecapCard } from './RecapCard.tsx';
 import { HelmLine, SaidBubble, SenderLine, SentBubble } from './Bubble.tsx';
 import { errorWords } from './errorWords.ts';
-import { helmLine, senderOf } from './sender.ts';
+import { helmLine, senderOf, summaryOf } from './sender.ts';
 import { messageTimeLabel } from './rowMeta.ts';
 import { Button } from '../ui/index.ts';
 import { ReplyActions, UserActions } from './MessageActions.tsx';
@@ -167,15 +167,16 @@ function Thinking({ text, streaming, onLink }: { text: string; streaming: boolea
 
 /** The roll-over notice: one sentence on screen, under a rule that marks where the roll over
  * began, dotted underlined because its hover carries the numbers — the context reached, the size
- * the chat rolls over at, the most its model holds, why a long session is discouraged, and that
- * the size can be raised when the roll over comes too often. */
+ * the chat rolls over at, the window its model holds, why a long session is discouraged, and that
+ * the size can be raised when the roll over comes too often. A size that says never or a window
+ * nobody knows leaves its line out. */
 function RollOverNotice({ row, noticeLive }: { row: MessageRow; noticeLive?: boolean }) {
   const r = row.details?.roll;
   const tip = r
     ? [
         `The context reached ${r.tokens.toLocaleString()} tokens.`,
-        `It rolls over at ${r.at.toLocaleString()} tokens: the size set for it.`,
-        `Its model holds ${r.room.toLocaleString()} tokens.`,
+        ...(r.at != null ? [`It rolls over at ${r.at.toLocaleString()} tokens: the size set for it.`] : []),
+        ...(r.window != null ? [`Its model holds ${r.window.toLocaleString()} tokens.`] : []),
         `A long session re-reads all of its context every turn: slower, dearer, and easier to lose the thread.`,
         `If the roll over comes too often, raise this chat's roll-over size (the context gauge over the composer).`,
       ].join('\n')
@@ -202,7 +203,9 @@ function RollOverNotice({ row, noticeLive }: { row: MessageRow; noticeLive?: boo
  * the line, so the roll over takes a line of its own and not a screen. */
 function RolloverCollapse({ row, ctx }: { row: MessageRow; ctx: RowContext }) {
   const [open, setOpen] = useState(false);
-  const preview = row.text.replace(/\s+/g, ' ').trim().slice(0, 90);
+  // The message's first words, sentence- and word-aware (the carried message's summary), so the
+  // preview never cuts mid-word.
+  const preview = summaryOf(row.text) ?? '';
   return (
     <div className={`thinking rollover-collapse${open ? ' open' : ''}`} data-testid="rollover-collapse">
       <button
