@@ -573,6 +573,20 @@ button.danger {
   color: var(--text);
 }
 
+/* The roll-over notice: one sentence under a rule that marks where the roll over began. It is
+   dotted underlined because its hover carries the numbers (the context reached, the size it
+   rolls over at, the most its model holds). */
+.rollover-rule {
+  border-top: 1px solid var(--line);
+  margin: 12px 0 10px;
+}
+
+.rollover-text {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
 .retry-row {
   font-size: 13px;
   margin-top: 4px;
@@ -1180,6 +1194,11 @@ button.danger {
   content: '';
   flex: 1;
   border-top: 1px solid var(--line);
+}
+
+/* The divider's date: its hover says the full time and date. */
+.session-date {
+  cursor: help;
 }
 
 .fold-chevron {

@@ -5,6 +5,7 @@ import type { MessageKind } from "./MessageKind";
 import type { MessageRef } from "./MessageRef";
 import type { PictureRound } from "./PictureRound";
 import type { RetryInfo } from "./RetryInfo";
+import type { RollInfo } from "./RollInfo";
 import type { Subagent } from "./Subagent";
 import type { SubmissionMode } from "./SubmissionMode";
 import type { SubmissionOrigin } from "./SubmissionOrigin";
@@ -40,7 +41,12 @@ kind?: MessageKind,
  * For a `wait-finished` note about a chat: the watched chat, so the card's short line can
  * name and link it. Absent otherwise and when that chat is already gone.
  */
-waitChat?: WatchedChat, retry?: RetryInfo, contextKind?: ContextKind, textTruncated?: boolean, stoppable?: boolean, 
+waitChat?: WatchedChat, retry?: RetryInfo, contextKind?: ContextKind, 
+/**
+ * For a roll-over notice row: the numbers its hover detail reads, so the line on screen
+ * stays one sentence.
+ */
+roll?: RollInfo, textTruncated?: boolean, stoppable?: boolean, 
 /**
  * For a tool row: which server the tool came from.
  */

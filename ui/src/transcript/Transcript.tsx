@@ -10,7 +10,7 @@ import { useNowTick } from '../composer/useNowTick.ts';
 import { QueueItem, inFlightItems } from '../composer/QueueList.tsx';
 import { FoldRow, NudgeLine, ProgressLine, Row, type RowContext } from './Rows.tsx';
 import { VirtualList } from './VirtualList.tsx';
-import { skillsByReply } from './rowMeta.ts';
+import { messageTimeFull, skillsByReply } from './rowMeta.ts';
 import { estimateItem, layout, opensTurn, revealKey, type Item } from './workBlocks.ts';
 import { AgentGroup } from './subagents/AgentGroup.tsx';
 
@@ -41,13 +41,18 @@ function itemKey(i: Item): string {
   return i.kind === 'row' ? `r:${i.row.id}` : i.key;
 }
 
-/** The thin divider where two sessions of a roll-over stack meet. */
-function SessionDivider({ title, rolledOverAt }: { title: string; rolledOverAt: number }) {
+/** The thin divider where two sessions of a roll-over stack meet: where the new session starts,
+ * and when. The date's hover says the full time and date. */
+function SessionDivider({ rolledOverAt }: { rolledOverAt: number }) {
   const when = rolledOverAt ? new Date(rolledOverAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
   return (
     <div className="session-divider" data-testid="session-divider">
-      Earlier session{title ? ` · ${title}` : ''}
-      {when ? ` · rolled over ${when}` : ''}
+      New session starts here
+      {when && (
+        <span data-testid="session-divider-date" className="session-date" title={messageTimeFull(rolledOverAt)}>
+          · rolled over {when}
+        </span>
+      )}
     </div>
   );
 }
@@ -162,7 +167,7 @@ export function Transcript({ rows, live, hasOlder, ctx, onLoadOlder, onJumpLates
         if (item.kind === 'row') return (
             <Row row={item.row} ctx={ctx} final={item.final} afterTool={item.afterTool} indent={item.indent} afterFold={item.afterFold} beforeTool={item.beforeTool} noticeLive={item.noticeLive} recap={item.recap} skills={skills.get(item.row.id)} />
           );
-        if (item.kind === 'divider') return <SessionDivider title={item.title} rolledOverAt={item.rolledOverAt} />;
+        if (item.kind === 'divider') return <SessionDivider rolledOverAt={item.rolledOverAt} />;
         if (item.kind === 'agents') return <AgentGroup rows={item.rows} flags={item.flags} ctx={ctx} />;
         if (item.kind === 'progress') return <ProgressLine text={item.text} pinned={item.pinned} />;
         if (item.kind === 'nudges') return <NudgeLine rows={item.rows} ctx={ctx} />;

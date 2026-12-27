@@ -201,3 +201,17 @@ const LONG_LINES = 6;
 export function isLong(text: string): boolean {
   return text.length > LONG_CHARS || text.trim().split('\n').length > LONG_LINES;
 }
+
+/** The one line a carried message is summarised by: its first sentence, at most 160 characters.
+ * A report reads as a wall of technical text; the first sentence is what it finished or what it
+ * is taking on, so the block can show that and keep the rest behind "Show all". */
+export function summaryOf(text: string): string | null {
+  const raw = text.trim();
+  if (!raw) return null;
+  const line = raw.split('\n')[0]!.trim();
+  const m = /^(.{0,200}?[.!?])(?=\s|$)/.exec(line);
+  const first = m ? m[1]! : line;
+  const flat = first.replace(/\s+/g, ' ').trim();
+  if (flat.length <= 160) return flat;
+  return `${flat.slice(0, 160).replace(/\s+\S*$/, '')}…`;
+}

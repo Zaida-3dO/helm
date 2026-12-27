@@ -18,7 +18,7 @@ import { Glyph } from './icons.tsx';
 import { Markdown } from './Markdown.tsx';
 import type { RowContext } from './Rows.tsx';
 import { messageTimeFull, messageTimeLabel, messageTimeShort } from './rowMeta.ts';
-import { helmLine, isLong, type Sender, type SenderKind } from './sender.ts';
+import { helmLine, isLong, summaryOf, type Sender, type SenderKind } from './sender.ts';
 import { FactList, SenderCard, rectOf, useLineCard } from './SenderCard.tsx';
 
 const ICON: Record<SenderKind | 'sent', ComponentType<IconProps>> = {
@@ -303,7 +303,10 @@ function Words({ text, short, row, ctx }: { text: string; short?: string; row: M
   const long = isLong(text) || !!short;
   return (
     <>
-      <div className={long && !open && !short ? 'bubble-cut' : undefined}>
+      <div
+        className={long && !open && !short ? 'bubble-cut' : undefined}
+        data-testid={!open && short ? 'bubble-summary' : undefined}
+      >
         <Markdown text={!open && short ? short : text} onLink={(t) => ctx.onLink(t, row.chatId)} />
       </div>
       {long && (
@@ -315,12 +318,15 @@ function Words({ text, short, row, ctx }: { text: string; short?: string; row: M
   );
 }
 
-/** A message someone else wrote, or one a page wrote for the person. */
+/** A message someone else wrote, or one a page wrote for the person. A carried message from
+ * another chat is summarised by its first sentence until "Show all", so a report reads as its
+ * one line and not as its wall of technical text. */
 export function SaidBubble({ row, sender, ctx }: { row: MessageRow; sender: Sender; ctx: RowContext }) {
   const overview = sender.kind === 'page' ? (row.details?.pageOverview ?? '').trim() : '';
+  const short = overview || (sender.kind === 'chat' ? (summaryOf(sender.text) ?? undefined) : undefined);
   return (
     <div className="bubble" data-testid="said-bubble" title={messageTimeLabel(row.timestamp, Date.now())}>
-      <Words text={sender.text} {...(overview && isLong(sender.text) ? { short: overview } : {})} row={row} ctx={ctx} />
+      <Words text={sender.text} {...(short && isLong(sender.text) ? { short } : {})} row={row} ctx={ctx} />
     </div>
   );
 }

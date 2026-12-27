@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { MessageRow } from '../api/types.ts';
 import { row as base } from '../dev/fixtures.ts';
 import { errorWords } from './errorWords.ts';
-import { helmLine, isHelmNote, isLong, isQuietReply, saidText, senderOf, type Sender } from './sender.ts';
+import { helmLine, isHelmNote, isLong, isQuietReply, saidText, senderOf, summaryOf, type Sender } from './sender.ts';
 
 type Details = MessageRow['details'];
 const row = (text: string, origin?: Details['origin'], more: Details = {}): MessageRow => base({ role: 'user', text, details: { ...(origin ? { origin } : {}), ...more } });
@@ -100,6 +100,11 @@ test("Helm's notes to the agent: hidden, one quiet line, or a message", () => {
 
 test('a long message is cut, and an error reads as a sentence with its code kept aside', () => {
   assert.deepEqual([isLong('short'), isLong('x'.repeat(421)), isLong('a\nb\nc\nd\ne\nf\ng')], [false, true, true]);
+  // A carried message's one line is its first sentence, and never longer than 160 characters.
+  assert.equal(summaryOf('Phase 6 done and verified. Starting the tests now.\nMore text'), 'Phase 6 done and verified.');
+  assert.equal(summaryOf('  '), null);
+  const cut = summaryOf(`Word `.repeat(80).trimEnd());
+  assert.ok(cut !== null && cut.length <= 161 && cut.endsWith('…'), cut ?? '');
   const cases: [string | undefined, string, boolean][] = [
     [undefined, 'Claude stopped with an error', false],
     ['error_during_execution', 'Claude stopped with an error', true],

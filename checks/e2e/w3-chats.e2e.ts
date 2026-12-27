@@ -215,6 +215,22 @@ describe("chats: fork, edit and resend, mute, unread", { timeout: 10 * 60_000 },
       assert.equal(await page().locator(tid("message-image-viewer")).count(), 1, "the viewer is still open");
       await page().keyboard.press("Escape");
       await page().waitForSelector(tid("message-image-viewer"), { state: "detached", timeout: 5_000 });
+      // The roll-over's own display: the divider says where the new session starts and its date
+      // hovers for the full time; the roll-over's own words (the request in the old session, the
+      // brief that opens the successor) are collapsed lines, not screens of text.
+      const divider = page().locator(tid("session-divider"));
+      await divider.waitFor({ timeout: 10_000 });
+      assert.ok((await divider.innerText()).includes("New session starts here"), await divider.innerText());
+      assert.ok((await page().locator(tid("session-divider-date")).getAttribute("title"))?.length, "the date hovers for the full time");
+      const collapses = page().locator(tid("rollover-collapse"));
+      assert.ok((await collapses.count()) >= 2, "the request and the brief are both collapsed lines");
+      const request = collapses.first();
+      assert.equal(await request.locator(tid("rollover-collapse-toggle")).getAttribute("aria-expanded"), "false", "collapsed by default");
+      await request.locator(tid("rollover-collapse-toggle")).click();
+      assert.ok((await request.locator(tid("rollover-collapse-body")).innerText()).includes("being rolled over into a fresh one"));
+      const brief = collapses.last();
+      await brief.locator(tid("rollover-collapse-toggle")).click();
+      assert.ok((await brief.locator(tid("rollover-collapse-body")).innerText()).includes("This chat continues"));
       await shot(page(), OUT, "C4");
     } catch (e) {
       await shot(page(), OUT, "C4-FAILED");

@@ -76,7 +76,11 @@ breaks those checks, so change them only together with the checks. Everything el
 | `work-fold-open` | The "Worked for …" row of a turn the reader has opened (click to fold again); the closed row keeps `work-fold` | |
 | `progress-line` | The one progress line an agent declared with `app_progress`: a quiet single line under the turn's work group; when superseded it folds into the group as an ordinary row, and one kept above a mid-turn message marks where the agent was | `data-pinned` = `true` on the marker above the person's mid-turn message |
 | `work-failed` | The "N failed" count on a "Worked for" row | |
-| `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("Earlier session · <title> · rolled over <date>") | |
+| `session-divider` | The thin divider where two sessions of a roll-over stack meet in one transcript ("New session starts here · rolled over <date>") | |
+| `session-divider-date` | The divider's date part; its hover says the full time and date | |
+| `rollover-notice` | The roll-over notice: one sentence under a rule that marks where the roll over began; its hover carries the context reached, the size the chat rolls over at and the most its model holds | |
+| `rollover-collapse` / `rollover-collapse-toggle` / `rollover-collapse-body` | Roll-over's own words as one collapsed line in the thought process's style — the hand-off request in the old chat, the brief that opens the successor: the toggle opens it, the body holds the text | |
+| `bubble-summary` | The one line a long carried message from another chat shows in place of its text (its first sentence), until "Show all" | |
 | `tool-status` / `tool-box` / `result-grid` | A tool row's trailing status, its opened output or diff box, and the key/value grid for host and MCP results | `tool-card` also carries `data-source` (`host` `mcp` `native`) |
 | `thinking` | The Thinking disclosure of a reply | |
 | `ask-over` | The open ask card at the foot of the chat: an approval, a question, a plan, or choices a reply ends on | the card inside has `data-settled` = `true` once its buttons count (a click before that does nothing) |
