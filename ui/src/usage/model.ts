@@ -65,6 +65,12 @@ export function windowText(w: Numbered): string {
   return percentText(w.pct);
 }
 
+/** The bar's colour step, as the top bar shows it: amber from 70, red from 90. */
+export function level(pct: number | null): 'low' | 'mid' | 'high' | 'unknown' {
+  if (pct === null) return 'unknown';
+  return pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'low';
+}
+
 /** "Read 5 min ago", or the unknown line for a window with no number to date. */
 export function readLine(w: Numbered & { at: number }, now: number): string {
   return typeof w.pct === 'number' ? `Read ${asOf(w.at, now)}` : UNKNOWN_WINDOW;

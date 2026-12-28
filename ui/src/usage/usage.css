@@ -10,7 +10,7 @@
   border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
-  font-size: calc(10 * var(--ui-unit));
+  font-size: var(--type-xs);
   font-variant-numeric: tabular-nums;
   cursor: var(--cursor-pointer);
 }
@@ -77,13 +77,13 @@
   display: flex;
   flex-direction: column;
   gap: 18px;
-  font-size: 13px;
+  font-size: var(--type-md);
   color: var(--text);
 }
 
 .usage-pane h3 {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: var(--type-md);
   font-weight: 600;
 }
 
@@ -98,9 +98,9 @@
   margin: 0;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-alt);
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
@@ -112,16 +112,85 @@
   margin-top: 6px;
 }
 
-.usage-cards {
+/* Settings → Usage: the top bar's bars, bigger. The number beside the bar, the reset under it. */
+.usage-bars {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(calc(220 * var(--ui-unit)), 1fr));
+  gap: var(--space-4);
+}
+
+.usage-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.usage-bar[data-stale='true'] {
+  opacity: 0.55;
+}
+
+.usage-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 10px;
+}
+
+.usage-bar-title {
+  font-size: var(--type-sm);
+  color: var(--secondary);
+}
+
+.usage-bar-pct {
+  font-size: var(--type-xl);
+  font-weight: 650;
+  color: var(--text);
+}
+
+.usage-bar[data-unknown='true'] .usage-bar-pct {
+  color: var(--muted);
+}
+
+.usage-bar-track {
+  display: block;
+  height: calc(6 * var(--ui-unit));
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+  overflow: hidden;
+}
+
+.usage-bar[data-unknown='true'] .usage-bar-track {
+  background: var(--line);
+}
+
+.usage-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-fill);
+}
+
+.usage-bar-fill[data-level='mid'] {
+  background: var(--warning);
+}
+
+.usage-bar-fill[data-level='high'] {
+  background: var(--error);
+}
+
+.usage-bar-meta {
+  font-size: var(--type-xs);
+  color: var(--muted);
 }
 
 .usage-card {
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
 }
 
@@ -130,19 +199,19 @@
 }
 
 .usage-card-title {
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
 .usage-card-value {
   margin: 2px 0 6px;
-  font-size: 22px;
+  font-size: var(--type-xl);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .usage-card-meta {
-  font-size: 11px;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
@@ -154,7 +223,7 @@
 
 .usage-fine {
   margin: 6px 0 0;
-  font-size: 11px;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
@@ -213,7 +282,7 @@
 .fb-item {
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
 }
 
@@ -230,7 +299,7 @@
 }
 
 .fb-stats {
-  font-size: 11px;
+  font-size: var(--type-xs);
   color: var(--secondary);
   white-space: nowrap;
 }
@@ -251,21 +320,21 @@
   gap: 2px;
   width: 30px;
   height: 100%;
-  font-size: 10px;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
 .fb-bar {
   width: 100%;
   min-height: 2px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: var(--accent-fill);
 }
 
 .fb-notes {
   margin: 6px 0 0;
   padding-left: 16px;
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
@@ -280,7 +349,7 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  font-size: 13px;
+  font-size: var(--type-md);
   color: var(--text);
 }
 
@@ -296,18 +365,18 @@
   gap: 2px;
   padding: 10px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface-alt);
 }
 
 .cost-big {
-  font-size: 20px;
+  font-size: var(--type-xl);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
 .cost-caption {
-  font-size: 11px;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
@@ -346,7 +415,7 @@
 }
 
 .cost-chats thead th {
-  font-size: 11px;
+  font-size: var(--type-xs);
   font-weight: 500;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
@@ -363,8 +432,8 @@
   margin: 0;
   padding: 8px 12px;
   border: 1px dashed var(--line-strong);
-  border-radius: 8px;
-  font-size: 12px;
+  border-radius: var(--radius);
+  font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
 }
 
@@ -375,9 +444,9 @@
 .cost-tag {
   margin-left: 6px;
   padding: 0 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--surface-alt);
-  font-size: 10px;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
@@ -385,7 +454,7 @@
 .cost-note,
 .cost-error {
   margin: 0 0 6px;
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 

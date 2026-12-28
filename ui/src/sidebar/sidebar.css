@@ -169,9 +169,9 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--sb-line-strong);
-  border-radius: 14px;
+  border-radius: var(--radius-card);
   background: var(--sb-surface);
-  box-shadow: var(--shadow, none), 0 20px 50px #0002;
+  box-shadow: var(--elev-3);
   color: var(--sb-text);
   outline: none;
 }
@@ -181,44 +181,51 @@
   align-items: center;
   justify-content: space-between;
   padding: 9px 10px 5px 16px;
-  font-size: 12px;
+  font-size: var(--type-md);
   font-weight: 600;
 }
 
+/* The counts take the Tasks tones: a tinted tile each, the number in the tone's colour. */
 .sb-status-counts {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-3);
   margin: 4px 12px 8px;
-  border: 1px solid var(--sb-line);
-  border-radius: 9px;
-  background: var(--sb-surface-alt);
 }
 
 .sb-status-count {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 8px 4px;
-}
-
-.sb-status-count + .sb-status-count {
-  border-left: 1px solid var(--sb-line);
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--t-line);
+  border-radius: var(--radius-card);
+  background: var(--t-bg);
 }
 
 .sb-status-num {
-  font-size: 22px;
-  font-weight: 480;
-  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--t);
+}
+
+.sb-status-num b {
+  color: var(--text);
+  font-size: var(--type-xl);
+  font-weight: 650;
+  line-height: 1.2;
 }
 
 .sb-status-label {
-  font-size: 10px;
+  font-size: var(--type-xs);
   color: var(--sb-secondary);
 }
 
 .sb-status-note {
   margin: 4px 16px 10px;
-  font-size: 11px;
+  font-size: var(--type-sm);
   color: var(--sb-secondary);
 }
 
@@ -228,71 +235,17 @@
   align-items: center;
   gap: 4px;
   padding: 14px 16px 18px;
-  font-size: 11px;
+  font-size: var(--type-sm);
   color: var(--sb-secondary);
 }
 
 .sb-status-quiet strong {
-  font-size: 12px;
+  font-size: var(--type-md);
   color: var(--sb-text);
 }
 
 .sb-status-section {
   padding: 2px 8px 6px;
-}
-
-.sb-status-section h3 {
-  margin: 6px 8px 4px;
-  font-size: 10px;
-  font-weight: 550;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--sb-secondary);
-}
-
-.sb-root .sb-status-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px;
-  border-radius: 8px;
-}
-
-.sb-root .sb-status-row:hover {
-  background: var(--sb-hover);
-}
-
-.sb-status-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.sb-status-title {
-  font-size: 12px;
-  font-weight: 500;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sb-status-sub {
-  font-size: 10px;
-  color: var(--sb-secondary);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.sb-status-arrow {
-  opacity: 0.35;
-}
-
-.sb-status-row:hover .sb-status-arrow {
-  opacity: 1;
 }
 
 .sb-status-foot {
@@ -301,7 +254,7 @@
   margin-top: auto;
   padding: 10px 15px;
   border-top: 1px solid var(--sb-line);
-  font-size: 10px;
+  font-size: var(--type-xs);
   color: var(--sb-secondary);
 }
 

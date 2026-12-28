@@ -6,7 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { SETTINGS_DIALOG } from '../settings/SettingsDialog.tsx';
 import { requestPane } from '../settings/registry.ts';
 import { useShell } from '../shell/context.ts';
-import { bars, emptyTitle, readNote } from './model.ts';
+import { bars, emptyTitle, level, readNote } from './model.ts';
 import { usageStoreFor } from './store.ts';
 import './usage.css';
 
@@ -73,7 +73,3 @@ export function UsageMeter() {
   );
 }
 
-function level(pct: number | null): 'low' | 'mid' | 'high' | 'unknown' {
-  if (pct === null) return 'unknown';
-  return pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'low';
-}

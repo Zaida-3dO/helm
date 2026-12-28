@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { UsageSnapshot } from '../../api/usage.ts';
 import { SignInAgain } from '../../transcript/SignInAgain.tsx';
-import { askedLine, expired, readLine, resetLine, windowText } from '../../usage/model.ts';
+import { askedLine, expired, level, resetLine, windowText } from '../../usage/model.ts';
 import { useUsageStore } from '../../usage/UsageMeter.tsx';
 import { Button, PillTabs } from '../../ui/index.ts';
 import { FeedbackTab } from './FeedbackTab.tsx';
@@ -65,7 +65,8 @@ function Readiness({ snap, error }: { snap: UsageSnapshot | null; error: string 
   );
 }
 
-function PlanCards({ snap, now }: { snap: UsageSnapshot | null; now: number }) {
+/** The plan's windows as the top bar's bars: the number beside the bar, the reset under it. */
+function PlanBars({ snap, now }: { snap: UsageSnapshot | null; now: number }) {
   const r = snap?.reading;
   if (!r) {
     return (
@@ -75,29 +76,42 @@ function PlanCards({ snap, now }: { snap: UsageSnapshot | null; now: number }) {
     );
   }
   const asked = askedLine(snap, now);
-  const card = (id: string, title: string, w: { pct?: number; resetsAt?: number; at: number }) => {
-    const stale = r.stale || expired(w, now);
-    return (
-      <div className="usage-card" key={id} data-testid={`usage-card-${id}`} data-stale={stale ? 'true' : undefined}>
-        <div className="usage-card-title">{title}</div>
-        <div className="usage-card-value" data-testid={`usage-card-${id}-pct`}>
-          {windowText(w)}
-        </div>
-        <div className="usage-card-meta">{resetLine(w, now)}</div>
-        <div className="usage-card-meta">{readLine(w, now)}</div>
-        {asked && typeof w.pct === 'number' ? (
-          <div className="usage-card-meta" data-testid="usage-card-asked">
-            {asked}
-          </div>
-        ) : null}
-      </div>
-    );
-  };
+  const windows: { id: string; title: string; w: { pct?: number; resetsAt?: number; at: number } }[] = [
+    ...(r.fiveHour ? [{ id: 'five_hour', title: '5-hour window', w: r.fiveHour }] : []),
+    ...(r.weekly ? [{ id: 'weekly', title: 'Weekly window', w: r.weekly }] : []),
+    ...r.perModel.map((m) => ({ id: `model-${m.model}`, title: `Weekly · ${m.model}`, w: m })),
+  ];
   return (
-    <div className="usage-cards" data-testid="usage-cards">
-      {r.fiveHour && card('five_hour', '5-hour window', r.fiveHour)}
-      {r.weekly && card('weekly', 'Weekly window', r.weekly)}
-      {r.perModel.map((m) => card(`model-${m.model}`, `Weekly · ${m.model}`, m))}
+    <div className="usage-bars" data-testid="usage-cards">
+      {windows.map(({ id, title, w }) => {
+        const stale = r.stale || expired(w, now);
+        const pct = typeof w.pct === 'number' ? Math.max(0, Math.min(100, w.pct)) : 0;
+        return (
+          <div
+            className="usage-bar"
+            key={id}
+            data-testid={`usage-card-${id}`}
+            data-stale={stale ? 'true' : undefined}
+            data-unknown={typeof w.pct === 'number' ? undefined : 'true'}
+          >
+            <div className="usage-bar-head">
+              <span className="usage-bar-title">{title}</span>
+              <span className="usage-bar-pct tabular" data-testid={`usage-card-${id}-pct`}>
+                {windowText(w)}
+              </span>
+            </div>
+            <span className="usage-bar-track" aria-hidden="true">
+              <span className="usage-bar-fill" data-level={level(w.pct ?? null)} style={{ width: `${pct}%` }} />
+            </span>
+            <span className="usage-bar-meta">{resetLine(w, now)}</span>
+          </div>
+        );
+      })}
+      {asked && (
+        <p className="usage-fine" data-testid="usage-card-asked">
+          {asked}
+        </p>
+      )}
     </div>
   );
 }
@@ -126,7 +140,7 @@ function UsageTab() {
         </Button>
       </div>
       <Readiness snap={snap} error={error} />
-      <PlanCards snap={snap} now={now} />
+      <PlanBars snap={snap} now={now} />
       {snap?.reading?.plan && <p className="usage-fine">Plan: {snap.reading.plan}. Numbers come from Claude Code itself; Helm reads no account data.</p>}
     </section>
   );

@@ -6,13 +6,13 @@
 // The hide button runs the shell's `sidebar.toggle` command (Ctrl+B) and is drawn only once that
 // command is registered; the sidebar does not own its own width or visibility.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { Api } from '../api/client.ts';
 import type { EventBus } from '../api/events.ts';
 import type { AttentionRow, AttentionSummary } from '../api/types.ts';
 import { dragHandlers } from '../topbar/caption.tsx';
-import { keys, useChord, useLayer } from '../ui/index.ts';
-import { IconBoard, IconChevronDown, IconClock, IconExternalLink, IconFlag, IconGrid, IconHealth, IconImage, IconNewChat, IconPause, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
+import { GroupHead, Item, ItemList, keys, useChord, useLayer, type Tone } from '../ui/index.ts';
+import { IconBoard, IconChevronDown, IconClock, IconFlag, IconGrid, IconHand, IconHealth, IconImage, IconNewChat, IconPause, IconPlay, IconSearch, IconSidebarClose, IconSuccess, IconX } from '../ui/icons.tsx';
 import { WheelMark, Wordmark } from '../ui/status/index.ts';
 import { mayMove } from '../shell/motion.ts';
 import { useLibraryEntry } from '../library/LibraryEntry.tsx';
@@ -253,10 +253,12 @@ function WorkspaceStatus({ attention, onClose, onOpen }: { attention: AttentionS
   // never share a chat.
   const ready: AttentionRow[] = attention ? [...attention.unread, ...attention.finished] : [];
   const finished = new Set(attention?.finished ?? []);
-  const counts: [string, number | null][] = [
-    ['Running', attention ? attention.busy : null],
-    ['Needs input', attention ? attention.needsYou.length : null],
-    ['Unread', attention ? ready.length : null],
+  // The counts take the Tasks tones: what runs on another agent, what needs the person, what is
+  // done and waiting to be opened.
+  const counts: { label: string; n: number | null; tone: Tone; icon: ReactNode }[] = [
+    { label: 'Running', n: attention ? attention.busy : null, tone: 'second', icon: <IconPlay size={15} /> },
+    { label: 'Needs input', n: attention ? attention.needsYou.length : null, tone: 'accent', icon: <IconHand size={15} /> },
+    { label: 'Unread', n: attention ? ready.length : null, tone: 'ok', icon: <IconSuccess size={15} /> },
   ];
   const sections: { key: string; title: string; rows: AttentionRow[]; state: (r: AttentionRow) => string }[] = attention
     ? [
@@ -279,10 +281,13 @@ function WorkspaceStatus({ attention, onClose, onOpen }: { attention: AttentionS
         </button>
       </div>
       <div className="sb-status-counts">
-        {counts.map(([label, n]) => (
-          <div key={label} className="sb-status-count">
-            <span className="sb-status-num">{n === null ? '—' : n}</span>
-            <span className="sb-status-label">{label}</span>
+        {counts.map((c) => (
+          <div key={c.label} className="sb-status-count" data-tone={c.tone}>
+            <span className="sb-status-num tabular">
+              {c.icon}
+              <b>{c.n === null ? '—' : c.n}</b>
+            </span>
+            <span className="sb-status-label">{c.label}</span>
           </div>
         ))}
       </div>
@@ -296,18 +301,12 @@ function WorkspaceStatus({ attention, onClose, onOpen }: { attention: AttentionS
       )}
       {sections.map((s) => (
         <section key={s.key} className="sb-status-section">
-          <h3>{s.title}</h3>
-          {s.rows.slice(0, FIRST).map((r) => (
-            <button key={r.chatId} type="button" className="sb-status-row" onClick={() => onOpen(r.chatId)}>
-              <span className="sb-status-text">
-                <span className="sb-status-title">{r.title || 'Untitled'}</span>
-                <span className="sb-status-sub">
-                  {r.project} · {s.state(r)}
-                </span>
-              </span>
-              <IconExternalLink size={13} className="sb-status-arrow" />
-            </button>
-          ))}
+          <GroupHead>{s.title}</GroupHead>
+          <ItemList label={s.title}>
+            {s.rows.slice(0, FIRST).map((r) => (
+              <Item key={r.chatId} title={r.title || 'Untitled'} sub={`${r.project} · ${s.state(r)}`} onOpen={() => onOpen(r.chatId)} />
+            ))}
+          </ItemList>
         </section>
       ))}
       <div className="sb-status-foot">
