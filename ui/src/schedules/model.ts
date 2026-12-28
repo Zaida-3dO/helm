@@ -96,6 +96,84 @@ export function nextRunWords(s: Pick<Schedule, 'state' | 'nextRunAt'>, now: numb
   return days === 1 ? 'next run tomorrow' : `next run ${dateTimeText(s.nextRunAt)}`;
 }
 
+/** The small line under a row's time: "in 2h 5m" while the run is near, "tomorrow" or a weekday
+ *  within the week, else the day and month. */
+export function dayWord(at: number, now: number): string {
+  const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((day(at) - day(now)) / 86_400_000);
+  if (days <= 0) return relativeFuture(at, now);
+  if (days === 1) return 'tomorrow';
+  if (days <= 7) return DAY_LABELS[(new Date(at).getDay() + 6) % 7]!;
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** One run time as a person says it: "today 18:00", "tomorrow 09:00", "Friday 10:00", or the full
+ *  day beyond the week. */
+export function runWord(at: number, now: number): string {
+  const day = (ms: number) => new Date(ms).setHours(0, 0, 0, 0);
+  const days = Math.round((day(at) - day(now)) / 86_400_000);
+  const time = clockOf(at);
+  if (days === 0) return `today ${time}`;
+  if (days === 1) return `tomorrow ${time}`;
+  if (days > 1 && days <= 7) return `${FULL_DAYS[new Date(at).getDay()]} ${time}`;
+  return dateTimeText(at);
+}
+
+const FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** The next instants a timing fires at, soonest first: one for `once`, two for the rest. Empty when
+ *  the first run is already past and nothing follows (a `once` in the past). */
+export function nextRuns(t: Timing, now: number): number[] {
+  const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const withTime = (d: Date, hour: number, minute: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute).getTime();
+  switch (t.kind) {
+    case 'once':
+      return t.at > now ? [t.at] : [];
+    case 'interval': {
+      const step = t.seconds * 1000;
+      let x = t.startAt ?? now;
+      if (x <= now) x = now + (Math.floor((now - x) / step) + 1) * step;
+      return [x, x + step];
+    }
+    case 'weekly': {
+      const out: number[] = [];
+      const start = new Date(now);
+      for (let i = 0; out.length < 2 && i < 400; i += 1) {
+        const d = new Date(dayStart(start) + i * 86_400_000);
+        if (!t.days.includes((d.getDay() + 6) % 7)) continue;
+        const x = withTime(d, t.hour, t.minute);
+        if (x > now) out.push(x);
+      }
+      return out;
+    }
+    case 'monthly': {
+      const out: number[] = [];
+      const start = new Date(now);
+      for (let i = 0; out.length < 2 && i < 400; i += 1) {
+        const d = new Date(start.getFullYear(), start.getMonth() + i, 1);
+        for (const day of [...t.days].sort((a, b) => a - b)) {
+          const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+          const x = withTime(new Date(d.getFullYear(), d.getMonth(), Math.min(day, last)), t.hour, t.minute);
+          if (x > now && !out.includes(x)) out.push(x);
+          if (out.length === 2) break;
+        }
+      }
+      return out;
+    }
+  }
+}
+
+/** "Next: Friday 10:00, then Monday 10:00." — the line under the editor's when. Null when there is
+ *  no run left to show. */
+export function nextRunsText(t: Timing, now: number): string | null {
+  const runs = nextRuns(t, now);
+  if (runs.length === 0) return null;
+  return `Next: ${runWord(runs[0]!, now)}${runs[1] ? `, then ${runWord(runs[1]!, now)}` : ''}.`;
+}
+
 /** Whether the schedule stands still until its program is approved: on the card in the chat that made
  * it, or by saving the program in the editor. */
 export function needsApproval(s: { state: Schedule['state']; definition: Pick<Definition, 'kind' | 'script'> }): boolean {

@@ -52,8 +52,8 @@ export function schedulesFakeOps(projectsOf: (ctx: FakeOpContext) => ProjectNode
     const fresh = { destination: 'newChat', chatId: '', projectId } as const;
     return [
       make('mail', { title: 'Answer new mail', message: 'Draft a reply to each new message.', kind: 'script', script: 'python new-mail.py', ...fresh, models: [{ model: 'opus', effort: 'high' }, { model: 'local/ollama/llama3.2:3b' }], timing: { kind: 'interval', seconds: 600 } }, { nextRunAt: now + 7 * MIN, runCount: 12 }),
-      make('report', { title: 'Monthly report', message: 'Write the report for last month.', ...fresh, timing: { kind: 'monthly', hour: 9, minute: 0, days: [1, 15] }, maxRuns: 12 }, { runCount: 4 }),
-      make('backup', { title: 'Copy the photos', kind: 'script', chatId: '', script: 'C:/tools/copy-photos.exe --new', timing: { kind: 'weekly', hour: 22, minute: 30, days: [0, 1, 2, 3, 4, 5, 6] } }),
+      make('report', { title: 'Monthly report', message: 'Write the report for last month.', ...fresh, timing: { kind: 'monthly', hour: 9, minute: 0, days: [1, 15] }, maxRuns: 12 }, { runCount: 4, nextRunAt: now + 20 * DAY }),
+      make('backup', { title: 'Copy the photos', kind: 'script', chatId: '', script: 'C:/tools/copy-photos.exe --new', timing: { kind: 'weekly', hour: 22, minute: 30, days: [0, 1, 2, 3, 4, 5, 6] } }, { nextRunAt: now + 3 * DAY }),
       make('price', { title: 'Watch the price', message: 'Tell me what changed.', kind: 'script', timing: { kind: 'interval', seconds: 3600 } }, { nextRunAt: now - HOUR }),
       make('water', { title: 'Water the plants', message: 'The ones upstairs too.', kind: 'reminder', chatId: '', timing: { kind: 'weekly', hour: 18, minute: 0, days: [2, 5] } }, { state: 'paused' }),
       make('tests', { title: 'Is the build green?', message: 'Look at the build and fix what broke.', timing: { kind: 'interval', seconds: 1800 }, endWords: 'every check passes' }, { state: 'completed', nextRunAt: null, endedReason: 'ended by the agent: every check passes', runCount: 6 }),

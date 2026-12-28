@@ -1,20 +1,35 @@
-// The schedules list, shown in the main area by the sidebar's Schedules tile: the ready-made
-// schedules (off until turned on for a chat), then your own. Every change goes to the host; the
-// list follows its `schedules` event. Settings → Schedules only says where they are and what
-// time zone they run in.
+// The Schedules place: what runs next first — today, this week, later — then what is off, then the
+// ready-made ones. The time is the biggest thing on a row and a switch turns one on or off; the rest
+// of its actions sit in More. The editor opens one level down inside the place and always shows the
+// next two run times. Every change goes to the host; the list follows its `schedules` event.
+// Settings → Schedules only says where they are and what time zone they run in.
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Run, Schedule, Template } from '../../schedules/api.ts';
-import { destinationText, endSummary, needsApproval, runText, statusText, timingText } from '../../schedules/model.ts';
+import {
+  clock,
+  clockOf,
+  dayWord,
+  destinationText,
+  endSummary,
+  intervalText,
+  needsApproval,
+  runText,
+  statusText,
+  timingText,
+} from '../../schedules/model.ts';
 import { scheduleStoreFor, type ScheduleStore } from '../../schedules/store.ts';
 import { panelStore } from '../../panel/registry.ts';
 import { useSelection, useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, toast } from '../../ui/index.ts';
-import { IconCheck, IconClock, IconHealth, IconRemind, IconTerminal } from '../../ui/icons.tsx';
+import { Place } from '../../panel/Place.tsx';
+import { Button, ConfirmDialog, EmptyState, GroupHead, Item, ItemList, LoadingItems, LoadFailed, Picker, Switch, Tile, toast, type ItemAction, type MenuItem } from '../../ui/index.ts';
+import { IconChat, IconCheck, IconCopy, IconEdit, IconHistory, IconPlus, IconRemind, IconRestart, IconSchedules, IconSend, IconTerminal, IconTrash, IconWarning } from '../../ui/icons.tsx';
 import { projectOps } from '../../api/projects.ts';
 import { ScheduleEditor, type EditorStart, type ProjectChoice, type SavePatch } from './ScheduleEditor.tsx';
 import '../../schedules/schedules.css';
 import './schedules-pane.css';
+
+const DAY = 86_400_000;
 
 /** The machine's time zone, e.g. "Europe/London (UTC+01:00)". */
 function timeZoneText(): string {
@@ -49,7 +64,7 @@ export function SchedulesSettings() {
           }}
           data-testid="schedules-open-view"
         >
-          <IconClock size={14} />
+          <IconSchedules size={14} />
           Open schedules
         </Button>
         <Button
@@ -60,12 +75,57 @@ export function SchedulesSettings() {
           }}
           data-testid="schedules-open-health"
         >
-          <IconHealth size={14} />
           Open health
         </Button>
       </div>
     </div>
   );
+}
+
+/** The last run of each listed schedule, so a failed one can say why on its row. Read once per
+ *  schedule and again when the schedule moves. */
+function useLastRuns(store: ScheduleStore, list: Schedule[] | undefined): Map<string, Run | null> {
+  const [runs, setRuns] = useState<Map<string, Run | null>>(new Map());
+  const key = (list ?? []).map((s) => `${s.id}:${s.revision}`).join(',');
+  useEffect(() => {
+    const wanted = (list ?? []).filter((s) => s.state === 'active' || s.state === 'paused');
+    if (wanted.length === 0) {
+      setRuns(new Map());
+      return;
+    }
+    let live = true;
+    void Promise.all(
+      wanted.map(async (s): Promise<readonly [string, Run | null]> => {
+        try {
+          const r = await store.runs(s.id);
+          return [s.id, r.runs.length > 0 ? r.runs[0]! : null];
+        } catch {
+          return [s.id, null];
+        }
+      }),
+    ).then((pairs) => {
+      if (live) setRuns(new Map(pairs));
+    });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, key]);
+  return runs;
+}
+
+/** The compact time a row's big figure shows when there is no next run: the clock a weekly or
+ *  monthly timing names, else how often it runs. */
+function timingFace(t: Schedule['definition']['timing']): string {
+  switch (t.kind) {
+    case 'weekly':
+    case 'monthly':
+      return clock(t.hour, t.minute);
+    case 'interval':
+      return intervalText(t.seconds);
+    case 'once':
+      return clockOf(t.at);
+  }
 }
 
 export function SchedulesPane() {
@@ -97,10 +157,10 @@ export function SchedulesPane() {
       .catch(() => setProjects([]));
   }, [editorOpen, shell.api]);
   const [showInactive, setShowInactive] = useState(false);
+  const lastRuns = useLastRuns(store, list?.schedules);
 
   const all = list?.schedules ?? [];
   const live = all.filter((s) => s.state === 'active' || s.state === 'paused');
-  const shown = showInactive ? all : live;
   const defaultChat = selected && chats.some((c) => c.id === selected) ? selected : (chats[0]?.id ?? null);
 
   const openChat = (chatId: string | null) => {
@@ -149,101 +209,163 @@ export function SchedulesPane() {
     setEditing(null);
   };
 
+  // In order of what runs next: today, then this week, then later, then what is off.
+  const groups = useMemo(() => {
+    const endOfDay = new Date(now);
+    endOfDay.setHours(23, 59, 59, 999);
+    const active = all.filter((s) => s.state === 'active');
+    const today = active.filter((s) => s.nextRunAt != null && s.nextRunAt <= endOfDay.getTime());
+    const week = active.filter((s) => s.nextRunAt != null && s.nextRunAt > endOfDay.getTime() && s.nextRunAt <= now + 7 * DAY);
+    const later = active.filter((s) => s.nextRunAt == null || s.nextRunAt > now + 7 * DAY);
+    const off = all.filter((s) => s.state === 'paused');
+    const ended = all.filter((s) => s.state === 'completed' || s.state === 'cancelled');
+    return { today, week, later, off, ended };
+  }, [all, now]);
+
+  const row = (s: Schedule) => (
+    <ScheduleRow
+      key={s.id}
+      schedule={s}
+      store={store}
+      now={now}
+      lastRun={lastRuns.get(s.id)}
+      maker={chats.find((c) => c.id === s.definition.createdByChat)?.id ?? null}
+      onOpenChat={openChat}
+      onEdit={() =>
+        setEditing({
+          schedule: s,
+          title: s.definition.title,
+          message: s.definition.message,
+          chatId: s.definition.chatId,
+          timing: s.definition.timing,
+          kind: s.definition.kind,
+          destination: s.definition.destination,
+          projectId: s.definition.projectId ?? null,
+        })
+      }
+    />
+  );
+
+  const group = (title: string, rows: Schedule[], kind?: 'soft' | 'plain') =>
+    rows.length > 0 && (
+      <>
+        <GroupHead count={rows.length} kind={kind}>
+          {title}
+        </GroupHead>
+        <ItemList label={title}>{rows.map(row)}</ItemList>
+      </>
+    );
+
   return (
-    <div className="sched-pane" data-testid="schedules-pane">
-      <p className="sched-intro" data-testid="schedule-zone">
-        Schedules run while Helm is open and this computer is awake. Missed runs are made once. Times are {timeZoneText()}.
-      </p>
-      {reminders.length > 0 && (
-        <section data-testid="reminder-list">
-          <div className="sched-head">
-            <h3>Reminders</h3>
-            <Button variant="text" onClick={() => void store.dismiss().catch((e) => toast.show({ kind: 'error', text: errorText(e) }))} data-testid="reminder-dismiss-all">
-              Dismiss all
-            </Button>
-          </div>
-          <ul className="sched-rows">
-            {reminders.map((r) => (
-              <li key={r.id} className="sched-row" data-testid="reminder-row" data-reminder-id={r.id}>
-                <div className="sched-row-main">
-                  <div className="sched-row-title">{r.title}</div>
-                  <div className="sched-reminder-note">{r.message}</div>
-                  <div className="sched-fine">{new Date(r.createdAt).toLocaleString()}</div>
-                </div>
-                <div className="sched-row-actions">
-                  {r.chatId && (
-                    <Button
-                      variant="text"
-                      onClick={() => openChat(r.chatId)}
-                      data-testid={`reminder-${r.id}-open`}
-                    >
-                      Open {r.chatTitle || 'chat'}
-                    </Button>
-                  )}
-                  <Button variant="text" onClick={() => void store.dismiss(r.id).catch((e) => toast.show({ kind: 'error', text: errorText(e) }))} data-testid={`reminder-${r.id}-dismiss`}>
-                    <IconCheck size={13} />
-                    Dismiss
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {error && (
-        <p className="sched-notice" data-testid="schedules-error">
-          Schedules could not be read: {error}
-        </p>
-      )}
-
-      <section data-testid="schedule-templates">
-        <h3>Ready-made</h3>
-        <p className="sched-fine">Off until you turn one on for a chat.</p>
-        <div className="sched-templates">
-          {(list?.templates ?? []).map((t) => (
-            <TemplateCard
-              key={t.id}
-              template={t}
-              chats={chats}
-              defaultChat={defaultChat}
-              store={store}
-              enabledFor={live.filter((s) => s.definition.template === t.id)}
-              onCustomise={(chatId) => setEditing({ title: t.title, message: t.message, chatId, timing: t.timing, template: t.id })}
-            />
-          ))}
-        </div>
-      </section>
-
-      <section data-testid="schedule-list">
-        <div className="sched-head">
-          <h3>Your schedules</h3>
-          <Button variant="secondary" onClick={() => setEditing({ title: '', message: '', chatId: defaultChat, timing: null })} data-testid="schedule-new">
-            New schedule
+    <Place
+      id="schedules"
+      icon={<IconSchedules size={15} />}
+      testId="schedules-pane"
+      count={live.length}
+      inside={editing ? { title: editing.schedule ? 'Edit schedule' : 'New schedule', onBack: () => setEditing(null) } : undefined}
+      actions={
+        editing ? undefined : (
+          <Button
+            variant="primary"
+            small
+            onClick={() => setEditing({ title: '', message: '', chatId: defaultChat, timing: null })}
+            data-testid="schedule-new"
+          >
+            <IconPlus size={14} />
+            Schedule
           </Button>
-        </div>
-        {list && shown.length === 0 && (
-          <div className="sched-empty" data-testid="schedule-empty">
-            <IconClock size={20} />
-            <strong>No schedules</strong>
-            <span>Turn on a ready-made one above, or make your own.</span>
-          </div>
+        )
+      }
+    >
+      <div className="sched-body">
+        {editing ? (
+          <ScheduleEditor start={editing} chats={chats} projects={projects} now={now} onSave={save} onClose={() => setEditing(null)} />
+        ) : (
+          <>
+            {error && <LoadFailed what="Schedules" why={error} onRetry={() => void store.refresh()} />}
+            {!error && !list && <LoadingItems rows={3} />}
+            {!error && list && reminders.length > 0 && (
+              <>
+                <GroupHead
+                  count={reminders.length}
+                  end={
+                    <Button variant="text" onClick={() => void store.dismiss().catch((e) => toast.show({ kind: 'error', text: errorText(e) }))} data-testid="reminder-dismiss-all">
+                      Dismiss all
+                    </Button>
+                  }
+                >
+                  Reminders
+                </GroupHead>
+                <ItemList label="Reminders">
+                  {reminders.map((r) => (
+                    <Item
+                      key={r.id}
+                      testId="reminder-row"
+                      data={{ 'data-reminder-id': r.id }}
+                      lead={<Tile icon={<IconRemind size={15} />} tone="timer" />}
+                      title={r.title}
+                      titleText={r.title}
+                      sub={r.message}
+                      twoLines
+                      meta={new Date(r.createdAt).toLocaleString()}
+                      onOpen={r.chatId ? () => openChat(r.chatId) : undefined}
+                      actions={[
+                        ...(r.chatId
+                          ? [{ id: 'open', icon: <IconChat size={15} />, label: `Open ${r.chatTitle || 'the chat'}`, onClick: () => openChat(r.chatId), testId: `reminder-${r.id}-open` }]
+                          : []),
+                        { id: 'dismiss', icon: <IconCheck size={15} />, label: 'Dismiss', onClick: () => void store.dismiss(r.id).catch((e) => toast.show({ kind: 'error', text: errorText(e) })), testId: `reminder-${r.id}-dismiss` },
+                      ]}
+                    />
+                  ))}
+                </ItemList>
+              </>
+            )}
+            {!error && list && (
+              <>
+                {group('Today', groups.today)}
+                {group('This week', groups.week)}
+                {group('Later', groups.later)}
+                {group('Off', groups.off)}
+                {groups.today.length + groups.week.length + groups.later.length + groups.off.length === 0 && (
+                  <EmptyState icon={<IconSchedules size={22} />} tone="timer" title="Nothing scheduled" testId="schedule-empty">
+                    Have a chat start by itself, or get a reminder.
+                  </EmptyState>
+                )}
+                {(list.templates ?? []).length > 0 && (
+                  <>
+                    <GroupHead kind="plain">Ready-made</GroupHead>
+                    <ItemList label="Ready-made">
+                      {(list.templates ?? []).map((t) => (
+                        <TemplateRow
+                          key={t.id}
+                          template={t}
+                          chats={chats}
+                          defaultChat={defaultChat}
+                          store={store}
+                          enabledFor={live.filter((s) => s.definition.template === t.id)}
+                          onCustomise={(chatId) => setEditing({ title: t.title, message: t.message, chatId, timing: t.timing, template: t.id })}
+                        />
+                      ))}
+                    </ItemList>
+                  </>
+                )}
+                {all.length > live.length && showInactive && group('Finished and cancelled', groups.ended, 'plain')}
+                {all.length > live.length && (
+                  <div className="sched-show">
+                    <Switch checked={showInactive} onChange={setShowInactive} label="Show finished and cancelled" testId="schedule-show-inactive" />
+                    <span className="sched-fine">Show finished and cancelled</span>
+                  </div>
+                )}
+              </>
+            )}
+          </>
         )}
-        <ul className="sched-rows">
-          {shown.map((s) => (
-            <ScheduleRow key={s.id} schedule={s} store={store} now={now} maker={chats.find((c) => c.id === s.definition.createdByChat)?.id ?? null} onOpenChat={openChat} onEdit={() => setEditing({ schedule: s, title: s.definition.title, message: s.definition.message, chatId: s.definition.chatId, timing: s.definition.timing, kind: s.definition.kind, destination: s.definition.destination, projectId: s.definition.projectId ?? null })} />
-          ))}
-        </ul>
-        {all.length > live.length && (
-          <Checkbox label="Show finished and cancelled" checked={showInactive} onChange={setShowInactive} data-testid="schedule-show-inactive" />
-        )}
-      </section>
-
-      {editing && <ScheduleEditor start={editing} chats={chats} projects={projects} now={now} onSave={save} onClose={() => setEditing(null)} />}
-    </div>
+      </div>
+    </Place>
   );
 }
 
-function TemplateCard({
+function TemplateRow({
   template,
   chats,
   defaultChat,
@@ -273,12 +395,18 @@ function TemplateCard({
     }
   };
   return (
-    <div className="sched-template" data-testid={`template-${template.id}`}>
-      <div className="sched-template-title">{template.title}</div>
-      <div className="sched-fine">{template.summary}</div>
-      <div className="sched-template-actions">
+    <Item
+      testId={`template-${template.id}`}
+      lead={<Tile icon={<IconSend size={15} />} tone="second" />}
+      title={template.title}
+      titleText={template.title}
+      sub={template.summary}
+      twoLines
+      onOpen={() => onCustomise(chatId)}
+    >
+      <div className="sched-template-acts">
         <Picker<string>
-          label={`Chat for ${template.title}`}
+                      label={`Chat for ${template.title}`}
           value={chatId}
           options={chats.map((c) => ({ value: c.id, title: c.title || 'Untitled chat', text: c.title }))}
           onChange={setPicked}
@@ -286,19 +414,19 @@ function TemplateCard({
           placeholder={chats.length === 0 ? 'No chats yet' : 'Pick a chat'}
           testId={`template-${template.id}-chat`}
         />
-        <Button variant="primary" disabled={!chatId || busy} onClick={() => void turnOn()} data-testid={`template-${template.id}-on`}>
+        <Button small variant="secondary" disabled={!chatId || busy} onClick={() => void turnOn()} data-testid={`template-${template.id}-on`}>
           Turn on
         </Button>
-        <Button variant="text" disabled={!chatId} onClick={() => onCustomise(chatId)} data-testid={`template-${template.id}-customise`}>
+        <Button small variant="text" disabled={!chatId} onClick={() => onCustomise(chatId)} data-testid={`template-${template.id}-customise`}>
           Customise…
         </Button>
       </div>
       {enabledFor.length > 0 && (
-        <div className="sched-fine" data-testid={`template-${template.id}-enabled`}>
+        <p className="sched-fine" data-testid={`template-${template.id}-enabled`}>
           On for: {enabledFor.map((s) => s.chatTitle || 'a chat').join(', ')}
-        </div>
+        </p>
       )}
-    </div>
+    </Item>
   );
 }
 
@@ -306,6 +434,7 @@ function ScheduleRow({
   schedule: s,
   store,
   now,
+  lastRun,
   maker,
   onOpenChat,
   onEdit,
@@ -313,6 +442,7 @@ function ScheduleRow({
   schedule: Schedule;
   store: ScheduleStore;
   now: number;
+  lastRun: Run | null | undefined;
   /** The chat that made it, while it is listed: the card that asks for its program's approval is there. */
   maker: string | null;
   onOpenChat: (chatId: string) => void;
@@ -320,12 +450,13 @@ function ScheduleRow({
 }) {
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [open, setOpen] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const inactive = s.state === 'completed' || s.state === 'cancelled';
   // A schedule that finished by itself can be switched back on (the same as Undo on its notice).
   const ended = s.state === 'completed' && !!s.endedReason;
   const ends = endSummary(s.definition, s.runCount);
+  const failed = lastRun?.status === 'failed';
 
   useEffect(() => {
     if (!open) return;
@@ -348,78 +479,86 @@ function ScheduleRow({
       toast.show({ kind: 'error', text: errorText(e) });
     } finally {
       setBusy(false);
-      setConfirm(false);
+      setConfirmDelete(false);
     }
   };
 
+  const Glyph = failed ? IconWarning : s.definition.kind === 'reminder' ? IconRemind : s.definition.kind === 'script' ? IconTerminal : IconSend;
+  const status = s.state !== 'active' || needsApproval(s) || s.nextRunAt == null || s.nextRunAt <= now ? statusText(s, now) : null;
+
+  const actions: ItemAction[] = [{ id: 'edit', icon: <IconEdit size={15} />, label: 'Edit', onClick: onEdit, testId: `schedule-${s.id}-edit`, disabled: busy }];
+  const more: () => MenuItem[] = () => [
+    ...(needsApproval(s) ? [{ id: 'approve', label: maker ? 'Open the chat that asks' : 'Type the program', icon: <IconTerminal size={14} />, onSelect: () => (maker ? onOpenChat(maker) : onEdit()) }] : []),
+    ...(ended ? [{ id: 'reopen', label: 'Reopen', icon: <IconRestart size={14} />, onSelect: () => void act(async () => { const out = await store.reopen(s); if (out.note) toast.show({ kind: 'info', text: out.note }); }) }] : []),
+    { id: 'runs', label: open ? 'Hide past runs' : 'Past runs', icon: <IconHistory size={14} />, onSelect: () => setOpen((o) => !o) },
+    {
+      id: 'copy',
+      label: 'Copy',
+      icon: <IconCopy size={14} />,
+      onSelect: () =>
+        void act(() =>
+          store.create({
+            requestId: requestId(),
+            title: s.definition.title,
+            message: s.definition.message,
+            timing: s.definition.timing,
+            chatId: s.definition.chatId,
+            ...(s.definition.projectId ? { projectId: s.definition.projectId } : {}),
+            ...(s.definition.models?.length ? { models: s.definition.models } : {}),
+            ...(s.definition.muted ? { muted: true } : {}),
+          }),
+        ),
+    },
+    { id: 'delete', label: 'Delete schedule', icon: <IconTrash size={14} />, danger: true, onSelect: () => setConfirmDelete(true) },
+  ];
+
   return (
-    <li className="sched-row" data-testid="schedule-row" data-schedule-id={s.id} data-state={s.state}>
-      <div className="sched-row-main">
-        <div className="sched-row-title">
-          {s.definition.kind === 'reminder' && <IconRemind size={13} />}
-          {s.definition.kind === 'script' && <IconTerminal size={13} />} {s.definition.title}
-        </div>
-        <div className="sched-fine">
-          {timingText(s.definition.timing)} · {destinationText(s)}
-        </div>
-        <div className="sched-fine" data-testid={`schedule-${s.id}-status`}>
-          {statusText(s, now)}
-          {needsApproval(s) && (
-            <Button variant="text" className="sched-approve" onClick={() => (maker ? onOpenChat(maker) : onEdit())} data-testid={`schedule-${s.id}-approve`}>
-              {maker ? 'Open the chat that asks' : 'Type the program'}
-            </Button>
-          )}
-        </div>
-        {ends && (
-          <div className="sched-fine" data-testid={`schedule-${s.id}-ends`}>
-            {ends}
-          </div>
-        )}
-      </div>
-      <div className="sched-row-actions">
-        {!inactive && (
-          <>
-            <Button
-              variant="text"
-              disabled={busy}
-              onClick={() => void act(() => store.update({ scheduleId: s.id, revision: s.revision, paused: s.state === 'active' }))}
-              data-testid={`schedule-${s.id}-toggle`}
-            >
-              {s.state === 'active' ? 'Pause' : 'Resume'}
-            </Button>
-            <Button variant="text" disabled={busy} onClick={onEdit} data-testid={`schedule-${s.id}-edit`}>
-              Edit
-            </Button>
-            <Button
-              variant="text"
-              danger
-              disabled={busy}
-              onClick={() => (confirm ? void act(() => store.cancel(s)) : setConfirm(true))}
-              data-testid={`schedule-${s.id}-cancel`}
-            >
-              {confirm ? 'Confirm cancel' : 'Cancel'}
-            </Button>
-          </>
-        )}
-        {ended && (
-          <Button
-            variant="text"
+    <Item
+      testId="schedule-row"
+      data={{ 'data-schedule-id': s.id, 'data-state': s.state }}
+      off={inactive || s.state === 'paused'}
+      lead={
+        <>
+          <span className="sched-when">
+            <b>{s.nextRunAt != null ? clockOf(s.nextRunAt) : timingFace(s.definition.timing)}</b>
+            {s.nextRunAt != null && <small>{dayWord(s.nextRunAt, now)}</small>}
+          </span>
+          <Tile icon={<Glyph size={15} />} tone={failed ? 'danger' : inactive ? 'plain' : 'timer'} />
+        </>
+      }
+      title={s.definition.title}
+      titleText={s.definition.title}
+      sub={failed && lastRun?.error ? `Last run failed: ${lastRun.error.split('\n')[0]}` : `${timingText(s.definition.timing)} · ${destinationText(s)}`}
+      twoLines
+      meta={status ? <span data-testid={`schedule-${s.id}-status`}>{status}</span> : undefined}
+      onOpen={onEdit}
+      actions={actions}
+      more={more}
+      end={
+        !inactive ? (
+          <Switch
+            checked={s.state === 'active'}
             disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                const out = await store.reopen(s);
-                if (out.note) toast.show({ kind: 'info', text: out.note });
-              })
-            }
-            data-testid={`schedule-${s.id}-reopen`}
-          >
-            Reopen
-          </Button>
-        )}
-        <Button variant="text" onClick={() => setOpen((o) => !o)} data-testid={`schedule-${s.id}-runs-toggle`}>
-          {open ? 'Hide runs' : 'Runs'}
-        </Button>
-      </div>
+            onChange={() => void act(() => store.update({ scheduleId: s.id, revision: s.revision, paused: s.state === 'active' }))}
+            label={s.state === 'active' ? 'Pause this schedule' : 'Resume this schedule'}
+            testId={`schedule-${s.id}-toggle`}
+          />
+        ) : undefined
+      }
+    >
+      {ends && <p className="sched-fine" data-testid={`schedule-${s.id}-ends`}>{ends}</p>}
+      {confirmDelete && (
+        <ConfirmDialog
+          spec={{
+            title: 'Delete this schedule?',
+            body: 'It stops running. Its past runs stay.',
+            confirm: 'Delete',
+            danger: true,
+            onConfirm: () => act(() => store.cancel(s)),
+          }}
+          onClose={() => setConfirmDelete(false)}
+        />
+      )}
       {open && (
         <ul className="sched-runs" data-testid={`schedule-${s.id}-runs`}>
           {runs === null && <li className="sched-fine">Loading…</li>}
@@ -433,6 +572,6 @@ function ScheduleRow({
           ))}
         </ul>
       )}
-    </li>
+    </Item>
   );
 }

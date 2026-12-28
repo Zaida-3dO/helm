@@ -194,7 +194,8 @@ button.ui-item-open:focus-visible::after {
   color: var(--muted);
   font-size: var(--type-sm);
 }
-/* What gives way and the actions share one cell, so nothing moves when they change places. */
+/* What gives way and the actions share one cell, so nothing moves when they change places. An
+   always-visible control (a switch) keeps its own cell beside them. */
 .ui-item-end:has(> .gives-way) {
   display: grid;
   align-items: center;
@@ -203,6 +204,13 @@ button.ui-item-open:focus-visible::after {
 .ui-item-end > .gives-way,
 .ui-item-end > .gives-way + .ui-item-actions {
   grid-area: 1 / 1;
+}
+.ui-item-end-extra {
+  display: inline-flex;
+  align-items: center;
+}
+.ui-item-end:has(> .gives-way) > .ui-item-end-extra {
+  grid-area: 1 / 2;
 }
 /* Out of sight, the actions can still be reached with Tab. */
 .ui-item-actions {

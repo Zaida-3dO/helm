@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventBus } from '../api/events.ts';
 import type { Api } from '../api/client.ts';
-import type { Reminder, Schedule, ScheduleList } from './api.ts';
+import type { Reminder, Schedule, ScheduleList, Timing } from './api.ts';
 import {
   daysText,
   destinationText,
@@ -17,6 +17,9 @@ import {
   defaultDraft,
   draftToTiming,
   intervalText,
+  dayWord,
+  nextRuns,
+  nextRunsText,
   relativeFuture,
   runText,
   sameTiming,
@@ -189,6 +192,22 @@ test('the status line says when it runs or why it does not', () => {
   }
   assert.equal(relativeFuture(NOW + 125 * 60_000, NOW), 'in 2h 5m');
   assert.equal(relativeFuture(NOW + 52 * 3_600_000, NOW), 'in 2d 4h');
+});
+
+test('the editor shows the next two runs, and the small line under a row says how far off', () => {
+  const weekly: Timing = { kind: 'weekly', hour: 10, minute: 0, days: [0, 4] };
+  assert.deepEqual(nextRuns(weekly, NOW), [new Date(2026, 9, 19, 10, 0).getTime(), new Date(2026, 9, 23, 10, 0).getTime()]);
+  assert.equal(nextRunsText(weekly, NOW), 'Next: today 10:00, then Friday 10:00.');
+  const monthly: Timing = { kind: 'monthly', hour: 9, minute: 0, days: [1, 15] };
+  assert.deepEqual(nextRuns(monthly, NOW), [new Date(2026, 10, 1, 9, 0).getTime(), new Date(2026, 10, 15, 9, 0).getTime()]);
+  assert.deepEqual(nextRuns({ kind: 'interval', seconds: 600 }, NOW), [NOW + 600_000, NOW + 1_200_000]);
+  assert.deepEqual(nextRuns({ kind: 'once', at: NOW + 3_600_000 }, NOW), [NOW + 3_600_000]);
+  assert.deepEqual(nextRuns({ kind: 'once', at: NOW - 1 }, NOW), []);
+  assert.equal(nextRunsText({ kind: 'once', at: NOW - 1 }, NOW), null);
+  assert.equal(dayWord(NOW + 25 * 60_000, NOW), 'in 25 min');
+  assert.equal(dayWord(new Date(2026, 9, 20, 9, 0).getTime(), NOW), 'tomorrow');
+  assert.equal(dayWord(new Date(2026, 9, 22, 9, 0).getTime(), NOW), 'Thu');
+  assert.equal(dayWord(new Date(2026, 10, 8, 9, 0).getTime(), NOW), '8 Nov');
 });
 
 // The store.

@@ -1,11 +1,7 @@
-import { Place } from '../panel/Place.tsx';
+// The Schedules place opens beside the chat; the pane brings its own header, groups and editor.
+
 import { SchedulesPane } from '../settings/schedules/SchedulesPane.tsx';
-import { IconClock } from '../ui/icons.tsx';
 
 export function SchedulesPlace() {
-  return (
-    <Place id="schedules" icon={<IconClock size={15} />}>
-      <SchedulesPane />
-    </Place>
-  );
+  return <SchedulesPane />;
 }

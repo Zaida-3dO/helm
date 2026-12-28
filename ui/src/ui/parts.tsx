@@ -73,6 +73,8 @@ export interface ItemProps {
   actions?: ItemAction[];
   /** The "More" menu's entries, asked for when it opens. */
   more?: () => MenuItem[];
+  /** A control that stays at the right end always, where the actions show and hide (a switch). */
+  end?: ReactNode;
   /** Opens the item. Without it the item is not a button. */
   onOpen?: () => void;
   selected?: boolean;
@@ -88,7 +90,7 @@ export interface ItemProps {
 }
 
 /** The one list item. The whole of it opens the thing; its actions sit at the right, over the time. */
-export function Item({ title, titleText, sub, twoLines, lead, meta, actions = [], more, onOpen, selected, off, mark, children, testId, data }: ItemProps) {
+export function Item({ title, titleText, sub, twoLines, lead, meta, actions = [], more, end, onOpen, selected, off, mark, children, testId, data }: ItemProps) {
   const text = <span className="ui-item-title">{title}</span>;
   return (
     <div className="ui-item" data-testid={testId} data-off={off || undefined} data-marked={mark ? '' : undefined} data-selected={selected || undefined} {...toned({ tone: mark })} {...data}>
@@ -118,6 +120,7 @@ export function Item({ title, titleText, sub, twoLines, lead, meta, actions = []
             {more && <MoreButton items={more} />}
           </span>
         )}
+        {end && <span className="ui-item-end-extra">{end}</span>}
       </div>
     </div>
   );

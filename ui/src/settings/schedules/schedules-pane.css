@@ -1,172 +1,130 @@
-/* Settings → Schedules. Design-system tokens only. */
+/* The Schedules place's own parts: the time at the head of a row, the editor's fields and foot,
+   and the settings stub. Design-system tokens only. */
 
+/* Settings → Schedules. */
 .sched-pane {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  font-size: 13px;
+  gap: var(--space-4);
+  font-size: var(--type-md);
   color: var(--text);
-}
-
-.sched-pane h3 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .sched-intro {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--type-sm);
   color: var(--secondary);
   line-height: 1.5;
 }
 
-.sched-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
+.sched-body {
+  padding: var(--space-5) var(--space-6) var(--space-6);
 }
 
-.sched-templates {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 10px;
-  margin-top: 8px;
-}
-
-.sched-template {
+/* A row's time: the biggest thing on the row, with how far off it sits under it. */
+.sched-when {
+  flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
+  align-items: flex-end;
+  min-width: calc(52 * var(--ui-unit));
+  text-align: right;
 }
 
-.sched-template-title,
-.sched-row-title {
+.sched-when b {
+  font-size: var(--type-lg);
   font-weight: 600;
-}
-
-.sched-template-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.sched-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 8px;
-  padding: 24px 12px;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.sched-empty strong {
-  font-size: 13px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
 }
 
-.sched-reminder-note {
-  font-size: 12px;
-  color: var(--secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.sched-when small {
+  font-size: var(--type-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.sched-rows,
+/* A ready-made row's controls, under its second line. */
+.sched-template-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  margin-top: var(--space-3);
+}
+
+.sched-show {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+
+/* Past runs under a row. */
 .sched-runs {
   list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.sched-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.sched-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.sched-row[data-state='paused'],
-.sched-row[data-state='completed'],
-.sched-row[data-state='cancelled'] {
-  opacity: 0.7;
-}
-
-.sched-row-main {
-  min-width: 0;
-  flex: 1 1 240px;
-}
-
-.sched-row-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.sched-runs {
-  flex: 1 1 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 6px;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3) 0 0;
   border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
 }
 
 .sched-run {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  font-size: 12px;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--type-sm);
   font-variant-numeric: tabular-nums;
+  color: var(--secondary);
 }
 
 .sched-run[data-status='failed'],
 .sched-run[data-status='blocked'] {
-  color: var(--error);
+  color: var(--danger);
 }
 
-/* The editor dialog */
-
+/* The editor, one level down inside the place. */
 .sched-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--space-4);
+}
+
+.sched-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.sched-form-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
 }
 
 .sched-field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 12px;
+  gap: var(--space-2);
+  font-size: var(--type-sm);
   color: var(--secondary);
+}
+
+.sched-field > span {
+  font-weight: 600;
 }
 
 .sched-days {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
+  gap: var(--space-2) var(--space-4);
 }
 
 .sched-models {
@@ -175,14 +133,14 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-2);
 }
 
 .sched-model {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 4px 4px 11px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
@@ -203,7 +161,7 @@
   max-width: none;
   justify-content: space-between;
   height: auto;
-  padding: 8px 11px;
+  padding: var(--space-3) var(--space-4);
   border-color: var(--line-strong);
   border-radius: var(--radius);
   background: var(--surface);

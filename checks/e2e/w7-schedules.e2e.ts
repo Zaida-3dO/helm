@@ -163,10 +163,12 @@ describe("schedules: prompts into an existing chat", { timeout: 10 * 60_000 }, (
       await page().click(tid(`schedule-${made.id}-toggle`));
       await until("resumed", async () => ((await list()).schedules.find((s) => s.id === made.id)?.state === "active" ? true : undefined));
 
-      // Cancel takes a second click to confirm.
-      await page().click(tid(`schedule-${made.id}-cancel`));
-      assert.equal((await list()).schedules.find((s) => s.id === made.id)?.state, "active", "one click does not cancel");
-      await page().click(tid(`schedule-${made.id}-cancel`));
+      // Delete sits in the row's More, and the destructive confirmation takes its own click.
+      const rowOf = () => page().locator(tid("schedule-row", `[data-schedule-id="${made.id}"]`));
+      await rowOf().locator('button[aria-label="More"]').click();
+      await page().getByRole("menuitem", { name: "Delete schedule" }).click();
+      await page().waitForSelector(tid("confirm-dialog"), { timeout: 10_000 });
+      await page().click(tid("confirm-action"));
       await until("cancelled", async () => ((await list()).schedules.find((s) => s.id === made.id)?.state === "cancelled" ? true : undefined));
       await page().waitForSelector(tid("schedule-row", `[data-schedule-id="${made.id}"]`), { state: "detached", timeout: 10_000 });
       assert.equal((await runsOf(made.id)).length, 0, "it never ran");

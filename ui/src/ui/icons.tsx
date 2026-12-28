@@ -79,6 +79,7 @@ import {
   MessageSquare,
   MessageSquareDot,
   Hourglass,
+  History,
   Mic,
   Minimize2,
   Minus,
@@ -121,6 +122,7 @@ import {
   TriangleAlert,
   Undo2,
   Upload,
+  User,
   Users,
   Volume2,
   Wand,
@@ -152,6 +154,7 @@ export const IconWarning = kitIcon(TriangleAlert, 'triangle-alert');
 export const IconSuccess = kitIcon(CircleCheck, 'circle-check');
 export const IconMinus = kitIcon(Minus, 'minus');
 export const IconHourglass = kitIcon(Hourglass, 'hourglass');
+export const IconHistory = kitIcon(History, 'history');
 export const IconHelp = kitIcon(CircleHelp, 'circle-help');
 export const IconExternalLink = kitIcon(ExternalLink, 'external-link');
 export const IconArrowUpRight = kitIcon(ArrowUpRight, 'arrow-up-right');
@@ -247,6 +250,7 @@ export const IconMic = kitIcon(Mic, 'mic');
 export const IconImage = kitIcon(Image, 'image');
 export const IconPhone = kitIcon(Smartphone, 'smartphone');
 export const IconUpload = kitIcon(Upload, 'upload');
+export const IconUser = kitIcon(User, 'user');
 export const IconEnter = kitIcon(CornerDownLeft, 'corner-down-left');
 export const IconPause = kitIcon(Pause, 'pause');
 export const IconPlay = kitIcon(Play, 'play');

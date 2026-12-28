@@ -1,5 +1,6 @@
-// The schedule editor dialog: name, chat, message and when. Used for a new schedule, for editing one
-// and for tweaking a ready-made one before it is turned on. Only the kit's controls.
+// The schedule editor, one level down inside the Schedules place: name, what it does, where, when
+// and how it ends. Used for a new schedule, for editing one and for tweaking a ready-made one before
+// it is turned on. Only the kit's controls. Under "when" it always shows the next two run times.
 
 import { useMemo, useState } from 'react';
 import type { ChatRecord } from '../../api/generated/ChatRecord.ts';
@@ -11,6 +12,7 @@ import {
   draftToTiming,
   endToDraft,
   newChatPaceProblem,
+  nextRunsText,
   sameTiming,
   sends,
   textProblem,
@@ -21,7 +23,7 @@ import {
   type EndFields,
   type Kind,
 } from '../../schedules/model.ts';
-import { Button, Checkbox, Dialog, Picker, Segmented, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
+import { Button, Checkbox, Picker, Segmented, SettingRow, Switch, TextArea, TextInput } from '../../ui/index.ts';
 import { ModelList } from './ModelList.tsx';
 import '../../schedules/schedules.css';
 import './schedules-pane.css';
@@ -154,25 +156,12 @@ export function ScheduleEditor({
     }
   };
 
+  const timing = draftToTiming(draft, now);
+  const nextText = timing.ok ? nextRunsText(timing.value, now) : null;
+
   return (
-    <Dialog
-      title={start.schedule ? 'Edit schedule' : 'New schedule'}
-      onClose={onClose}
-      busy={busy}
-      padded
-      testId="schedule-editor"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose} disabled={busy} data-testid="schedule-cancel-edit">
-            Cancel
-          </Button>
-          <Button variant="primary" onClick={() => void save()} disabled={busy} data-testid="schedule-save">
-            {start.schedule ? 'Save' : 'Create'}
-          </Button>
-        </>
-      }
-    >
-      <div className="sched-form">
+    <div className="sched-form" data-testid="schedule-editor">
+      <div className="sched-fields">
         <label className="sched-field">
           <span>Name</span>
           <TextInput value={title} onChange={(e) => setTitle(e.target.value)} maxLength={160} data-testid="schedule-title" />
@@ -248,7 +237,7 @@ export function ScheduleEditor({
           </div>
         )}
         {newChat && <ModelList value={models} onChange={setModels} />}
-        {newChat && <Checkbox label="No notifications from its chats" checked={muted} onChange={setMuted} data-testid="schedule-muted" />}
+        {newChat && <Switch label="No notifications from its chats" checked={muted} onChange={setMuted} testId="schedule-muted" />}
         <label className="sched-field">
           <span>{reminder ? 'Note' : program ? 'Message (optional)' : 'Message'}</span>
           <TextArea value={message} onChange={(e) => setMessage(e.target.value)} rows={5} data-testid="schedule-message" />
@@ -327,6 +316,11 @@ export function ScheduleEditor({
             </label>
           </>
         )}
+        {nextText && (
+          <p className="sched-fine" data-testid="schedule-next-runs">
+            {nextText}
+          </p>
+        )}
         <div className="sched-field" data-testid="schedule-ends">
           <span>Ends by itself (optional)</span>
           <p className="sched-fine">Whichever comes first.</p>
@@ -366,6 +360,14 @@ export function ScheduleEditor({
           </p>
         )}
       </div>
-    </Dialog>
+      <div className="sched-form-foot">
+        <Button variant="secondary" onClick={onClose} disabled={busy} data-testid="schedule-cancel-edit">
+          Cancel
+        </Button>
+        <Button variant="primary" onClick={() => void save()} disabled={busy} data-testid="schedule-save">
+          {start.schedule ? 'Save' : 'Create'}
+        </Button>
+      </div>
+    </div>
   );
 }
