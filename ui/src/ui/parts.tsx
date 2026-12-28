@@ -155,12 +155,13 @@ export function ItemList({ children, label, testId }: { children: ReactNode; lab
   );
 }
 
-/** The heading over a group of items, with its count. */
-export function GroupHead({ children, count, end }: { children: ReactNode; count?: number; end?: ReactNode }) {
+/** The heading over a group of items, with its count. `kind` picks the badge's look: solid accent
+ *  only for a group that needs the user, a tint for the rest. */
+export function GroupHead({ children, count, kind, end }: { children: ReactNode; count?: number; kind?: 'needs' | 'soft' | 'plain'; end?: ReactNode }) {
   return (
     <div className="ui-group">
       <h3>{children}</h3>
-      {count !== undefined && <Badge>{count}</Badge>}
+      {count !== undefined && <Badge kind={kind}>{count}</Badge>}
       {end && <span className="ui-group-end">{end}</span>}
     </div>
   );

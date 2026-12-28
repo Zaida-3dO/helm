@@ -1,20 +1,73 @@
-// The Flagged place, with three tabs — the chats that need you, the questions
-// answered for you, and the quiet-chat check's settings. The first is a view over the
-// host's attention summary. Each card has Open (opens the chat; the card stays until you act on
-// it), Snooze (a menu of times) and Mark addressed. Both actions hide the chat until something new
-// happens in it; the host publishes a fresh summary, which this re-renders from.
+// The Needs attention place: the chats that need the person, grouped by what they wait for —
+// asking, may be stuck, finished but not opened, marked unread — and the answers the gate has
+// already made for them. A short question or a plain approval is answered on its row; the rest open
+// the chat, where the card holds it. What a row can be answered with is read from the chat itself
+// when the list is drawn, so the host's summary stays what it is: the badge and the groups.
+// Approve uses the same settle guard as the ask card.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AttentionSummary } from '../api/types.ts';
+import type { ConsentRequest } from '../api/consent.ts';
+import { consentOps } from '../api/consent.ts';
+import type { Interaction } from '../api/types.ts';
+import { chatOps } from '../api/ops.ts';
 import { Place } from '../panel/Place.tsx';
 import { useShell } from '../shell/context.ts';
-import { Button, Checkbox, ContextMenu, PillTabs, TextArea, TextInput, toast, type MenuItem } from '../ui/index.ts';
-import { IconCheck, IconChevronDown, IconClock, IconEdit, IconExternalLink, IconFlag, IconHand, IconMute, IconPlay } from '../ui/icons.tsx';
-import { failedChecks, groupLabel, inboxRows, mutedKindLabel, mutedRows, parseDelayMinutes, priorityFor, RESUME_TEXT, snoozeChoices, triageKindFor, type InboxRow, type TriageSettings } from './model.ts';
+import {
+  Button,
+  EmptyState,
+  Field,
+  GroupHead,
+  Item,
+  ItemList,
+  LoadingItems,
+  PillTabs,
+  SettingRow,
+  Switch,
+  TextArea,
+  TextInput,
+  Tile,
+  toast,
+  type ItemAction,
+  type MenuItem,
+} from '../ui/index.ts';
+import {
+  IconChat,
+  IconCheck,
+  IconClock,
+  IconFlag,
+  IconHand,
+  IconInfo,
+  IconMute,
+  IconPlan,
+  IconPlay,
+  IconRefresh,
+  IconShield,
+  IconSliders,
+  IconSparkles,
+  IconUndo,
+  IconWarning,
+} from '../ui/icons.tsx';
+import { StarMark } from '../ui/status/index.ts';
+import { agentKind, expiresIn, optionAnswer } from '../ask/model.ts';
+import { inertLines, summaryParts } from '../ask/inert.ts';
+import { useSettle } from '../ask/useSettle.ts';
+import {
+  failedChecks,
+  finishedRows,
+  inboxRows,
+  mutedKindLabel,
+  mutedRows,
+  parseDelayMinutes,
+  RESUME_TEXT,
+  snoozeChoices,
+  triageKindFor,
+  type InboxRow,
+  type TriageSettings,
+} from './model.ts';
 import { gateOps } from '../gatekeeper/api.ts';
 import { agoText, reviewParts } from '../gatekeeper/model.ts';
 import type { GateAsk } from '../gatekeeper/types.ts';
-import '../gatekeeper/gatekeeper.css';
 import './attention.css';
 
 export interface AttentionActions {
@@ -32,7 +85,7 @@ export interface AttentionActions {
   setTriageSettings?: (s: TriageSettings) => Promise<unknown>;
 }
 
-/** Another computer's chat that waits on the person: shown read only, with Open as its one action. */
+/** Another computer's chat that waits on the person: shown read only, opening it as its one action. */
 export interface RemoteInboxCard {
   chatId: string;
   title: string;
@@ -49,13 +102,253 @@ export interface AttentionInboxProps {
   onOpen: (chatId: string) => void;
 }
 
-type InboxTab = 'needs' | 'decided' | 'settings';
+type InboxTab = 'needs' | 'decided';
+
+const firstLine = (text: string) => text.split('\n').find((l) => l.trim())?.trim() ?? '';
+
+/** What a row's chat holds that can be answered from here: its own pending question or approval,
+ *  or an Allow request the host holds for it. `failed` says both reads failed, so the row falls
+ *  back to the plain one. */
+interface LiveAsk {
+  interaction?: Interaction;
+  consent?: ConsentRequest;
+  failed?: boolean;
+}
+
+/** The asks behind the "Asking you" rows, read per chat and kept current: again on every new
+ *  summary, on every consent event, and after an answer (which takes the card away). */
+function useLiveAsks(chatIds: readonly string[], revision: number) {
+  const { api, bus } = useShell();
+  const key = chatIds.join(',');
+  const [state, setState] = useState<{ map: ReadonlyMap<string, LiveAsk>; loading: boolean }>({ map: new Map(), loading: false });
+  const [tick, setTick] = useState(0);
+  useEffect(() => bus.on('consent', () => setTick((t) => t + 1)), [bus]);
+  useEffect(() => {
+    const ids = key ? key.split(',') : [];
+    if (ids.length === 0) {
+      setState({ map: new Map(), loading: false });
+      return;
+    }
+    let live = true;
+    setState((s) => ({ ...s, loading: true }));
+    const now = Date.now();
+    const reads = ids.map(async (id): Promise<readonly [string, LiveAsk]> => {
+      const ask: LiveAsk = {};
+      const [got, consents] = await Promise.allSettled([chatOps(api).get(id), consentOps(api).list(id)]);
+      if (got.status === 'fulfilled') {
+        const worth = got.value.thread.interactions.filter(
+          (i) => i.attention === 'question' || i.attention === 'approval' || i.attention === 'plan' || i.attention === 'trust',
+        );
+        // The card the chat's own badge counts: the first waiting one; a card the gate is still
+        // holding comes last, and says so.
+        ask.interaction = worth.find((i) => i.gate?.state !== 'checking') ?? worth.find((i) => i.gate?.state === 'checking');
+      }
+      if (consents.status === 'fulfilled') {
+        const pending = Array.isArray(consents.value.pending) ? consents.value.pending : [];
+        ask.consent = pending.find((c) => c.expiresAt > now);
+      }
+      if (got.status === 'rejected' && consents.status === 'rejected') ask.failed = true;
+      return [id, ask] as const;
+    });
+    void Promise.all(reads).then((pairs) => {
+      if (live) setState({ map: new Map(pairs), loading: false });
+    });
+    return () => {
+      live = false;
+    };
+  }, [api, key, revision, tick]);
+  return { asks: state.map, loading: state.loading, reload: () => setTick((t) => t + 1) };
+}
+
+/** One "Asking you" row: the chat's title until its ask is read, then the question or the approval
+ *  itself, with the answer's buttons under it when the card is short enough to answer here. */
+function AskRow({ row, live, busy, onOpen, act, reload }: { row: InboxRow; live: LiveAsk | undefined; busy: boolean; onOpen: (chatId: string) => void; act: (chatId: string, f: () => Promise<unknown>) => Promise<void>; reload: () => void }) {
+  const { api } = useShell();
+  const i = live?.interaction;
+  const c = live?.consent;
+  const checking = i?.gate?.state === 'checking';
+  const options = i?.options ?? [];
+  const kind = i ? agentKind(i) : null;
+  // A short question or a plain approval is answered here. Anything longer, secret, still being
+  // checked, or a plan opens the chat, where the card holds it.
+  const answerHere =
+    (!!i && !i.secret && !checking && ((kind === 'question' && options.length > 0 && options.length <= 3) || (kind === 'approve' && options.length === 0))) ||
+    (!i && !!c);
+  const settle = useSettle(`${row.chatId}:${i?.id ?? c?.id ?? ''}`);
+
+  const title = i
+    ? firstLine(i.title ?? '') || firstLine(i.message ?? '') || row.title
+    : c
+      ? inertLines(summaryParts(c).title).join(' ') || row.title
+      : row.title;
+  const sub = [row.project];
+  if (checking) sub.push('Helm is checking whether it can answer this');
+  // The expiry belongs to the row when the Allow request is what it answers; a chat's own card
+  // speaks for itself.
+  if (!i && c) {
+    const exp = expiresIn(c.expiresAt, Date.now());
+    if (exp) sub.push(exp);
+  }
+  if (!answerHere) sub.push(row.reason);
+
+  const TileGlyph = i
+    ? kind === 'question'
+      ? IconChat
+      : kind === 'plan'
+        ? IconPlan
+        : IconShield
+    : c
+      ? IconShield
+      : row.kind === 'question'
+        ? IconChat
+        : row.kind === 'plan'
+          ? IconPlan
+          : row.kind === 'approval'
+            ? IconShield
+            : IconFlag;
+
+  const decide = (allow: boolean) =>
+    void act(row.chatId, async () => {
+      if (i) await chatOps(api).answer(row.chatId, i.id, { confirmed: allow });
+      else if (c) await consentOps(api).decide({ requestId: c.id, decision: allow ? 'allow' : 'deny', grantMinutes: null, note: null });
+      reload();
+    });
+
+  const buttons: ReactNode[] = [];
+  if (answerHere && i && kind === 'question') {
+    options.forEach((o, n) => {
+      const id = `opt:${n}`;
+      buttons.push(
+        <Button
+          key={id}
+          small
+          variant={n === 0 ? 'primary' : 'secondary'}
+          ref={settle.slot(id)}
+          data-testid="attention-option"
+          data-option={o}
+          title={i.optionDescriptions?.[n]}
+          disabled={busy}
+          onClick={(e) =>
+            settle.counts(e, id) &&
+            void act(row.chatId, async () => {
+              await chatOps(api).answer(row.chatId, i.id, optionAnswer('question', o));
+              reload();
+            })
+          }
+        >
+          {o}
+        </Button>,
+      );
+    });
+    if (i.allowOther) {
+      buttons.push(
+        <Button key="other" small variant="ghost" data-testid="attention-option-other" disabled={busy} onClick={() => onOpen(row.chatId)}>
+          Something else…
+        </Button>,
+      );
+    }
+  }
+  if (answerHere && (i || c) && kind !== 'question') {
+    buttons.push(
+      <Button
+        key="allow"
+        small
+        variant="primary"
+        ref={settle.slot('allow')}
+        data-testid="attention-approve"
+        disabled={busy}
+        onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+        onClick={(e) => settle.counts(e, 'allow') && decide(true)}
+      >
+        Approve
+      </Button>,
+      <Button key="deny" small variant="secondary" ref={settle.slot('deny')} data-testid="attention-deny" disabled={busy} onClick={(e) => settle.counts(e, 'deny') && decide(false)}>
+        Deny
+      </Button>,
+    );
+  }
+
+  return (
+    <Item
+      testId="attention-card"
+      data={{ 'data-chat-id': row.chatId, 'data-group': row.group, 'data-answer': answerHere ? 'inline' : live?.failed ? 'failed' : 'open' }}
+      mark="accent"
+      lead={<Tile icon={<TileGlyph size={15} />} tone="accent" />}
+      title={title}
+      titleText={title}
+      sub={sub.join(' · ')}
+      twoLines={!answerHere}
+      onOpen={() => onOpen(row.chatId)}
+    >
+      {buttons.length > 0 && (
+        <div className="att-ask-btns" ref={settle.box}>
+          {buttons}
+        </div>
+      )}
+    </Item>
+  );
+}
+
+/** One "May be stuck" row: the reason in one or two lines, then carry on, clear, and the snooze
+ *  times under "Remind me later". */
+function StuckRow({ row, summary, busy, ops, onOpen, act }: { row: InboxRow; summary: AttentionSummary | null; busy: boolean; ops: AttentionActions; onOpen: (chatId: string) => void; act: (chatId: string, f: () => Promise<unknown>) => Promise<void> }) {
+  const carryOn = row.group === 'stalled' && triageKindFor(summary, row.chatId) === 'stalled' && !!ops.resume;
+  const actions: ItemAction[] = [];
+  if (carryOn) {
+    actions.push({
+      id: 'resume',
+      icon: <IconPlay size={15} />,
+      label: 'Tell it to carry on',
+      onClick: () => void act(row.chatId, () => ops.resume!(row.chatId, RESUME_TEXT)),
+      testId: 'triage-resume',
+      disabled: busy,
+    });
+  }
+  actions.push({
+    id: 'clear',
+    icon: <IconCheck size={15} />,
+    label: 'Clear',
+    onClick: () => void act(row.chatId, () => ops.markAddressed(row.chatId)),
+    testId: 'attention-clear',
+    disabled: busy,
+  });
+  return (
+    <Item
+      testId="attention-card"
+      data={{ 'data-chat-id': row.chatId, 'data-group': row.group }}
+      mark="warn"
+      lead={<Tile icon={<IconFlag size={15} />} tone="warn" />}
+      title={row.title || 'Untitled'}
+      titleText={row.title}
+      sub={row.reason}
+      twoLines
+      onOpen={() => onOpen(row.chatId)}
+      actions={actions}
+      more={() => [
+        {
+          id: 'snooze',
+          label: 'Remind me later',
+          icon: <IconClock size={14} />,
+          submenu: snoozeChoices(new Date()).map((c) => ({
+            id: `snooze:${c.id}`,
+            label: c.label,
+            shortcut: c.when,
+            onSelect: () => void act(row.chatId, () => ops.snooze(row.chatId, c.until)),
+          })),
+        },
+      ]}
+    />
+  );
+}
 
 export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }: AttentionInboxProps) {
   const [tab, setTab] = useState<InboxTab>('needs');
+  // The idle-check settings are one level down, opened from the header's icon.
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // Null until the setting is read; the host's rows stand until then.
   const [triageOn, setTriageOn] = useState<boolean | null>(null);
   const rows = inboxRows(summary, { flagged: triageOn !== false });
+  const done = finishedRows(summary);
   // Chats whose idle check gave up (each with Retry), and muted chats holding something: neither is counted.
   const failed = failedChecks(summary, triageOn !== false);
   const muted = mutedRows(summary);
@@ -106,11 +399,28 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
     );
   };
   const [busy, setBusy] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; row: InboxRow } | null>(null);
 
-  // The "Decided for you" tab: questions the gatekeeper answered for the user
-  // that have not settled yet. It reads the gatekeeper's own list, never the attention summary,
-  // so these rows are never counted in the badge. The host pushes a `gate` event on every change.
+  const act = async (chatId: string, f: () => Promise<unknown>) => {
+    setBusy(chatId);
+    try {
+      await f();
+    } catch (e) {
+      toast.show({ kind: 'error', text: `Could not update this chat: ${String((e as Error)?.message ?? e)}` });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // The "Asking you" rows that can be answered here need the chat's own card: read per chat.
+  const asking = useMemo(() => rows.filter((r) => r.group === 'needsYou'), [rows]);
+  const live = useLiveAsks(
+    asking.map((r) => r.chatId),
+    summary?.revision ?? 0,
+  );
+
+  // The "Decided for you" tab: questions the gatekeeper answered for the user that have not settled
+  // yet. It reads the gatekeeper's own list, never the attention summary, so these rows are never
+  // counted in the badge. The host pushes a `gate` event on every change.
   const shell = useShell();
   const gates = useMemo(() => gateOps(shell.api), [shell]);
   // Null until the list has been read.
@@ -135,41 +445,20 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
     f().then(reload, (e) => toast.show({ kind: 'error', text: `Could not update this: ${String((e as Error)?.message ?? e)}` })).finally(() => setAskBusy(null));
   };
 
-  const act = async (chatId: string, f: () => Promise<unknown>) => {
-    setBusy(chatId);
-    try {
-      await f();
-    } catch (e) {
-      toast.show({ kind: 'error', text: `Could not update this chat: ${String((e as Error)?.message ?? e)}` });
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const snoozeItems = (row: InboxRow): MenuItem[] =>
-    snoozeChoices(new Date()).map((c) => ({
-      id: `snooze:${c.id}`,
-      label: c.label,
-      shortcut: c.when,
-      onSelect: () => void act(row.chatId, () => ops.snooze(row.chatId, c.until)),
-    }));
-
-  const openButton = (chatId: string) => (
-    <Button
-      variant="icon"
-      label="Open this chat"
-      onClick={() => {
-        onOpen(chatId);
-      }}
-    >
-      <IconExternalLink size={14} />
-    </Button>
-  );
-
-  // What the first tab says it holds; a plus when the host has more than the rows it sent.
+  const stuck = useMemo(() => [...rows.filter((r) => r.group === 'flagged'), ...rows.filter((r) => r.group === 'stalled')], [rows]);
+  const unread = useMemo(() => rows.filter((r) => r.group === 'unread'), [rows]);
+  // What the first tab says it holds; the decided rows are never part of the badge.
   const waiting = rows.length + remote.length;
-  const needsLabel = waiting > 0 ? `Needs you (${waiting}${summary && summary.badge > inboxRows(summary).length ? '+' : ''})` : 'Needs you';
-  const hasCards = rows.length + failed.length + remote.length > 0;
+  const hasCards = rows.length + failed.length + remote.length + done.length + muted.length > 0;
+
+  const clearAction = (r: { chatId: string }): ItemAction => ({
+    id: 'clear',
+    icon: <IconCheck size={15} />,
+    label: 'Clear',
+    onClick: () => void act(r.chatId, () => ops.markAddressed(r.chatId)),
+    testId: 'attention-clear',
+    disabled: busy === r.chatId,
+  });
 
   return (
     <Place
@@ -177,140 +466,181 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
       icon={<IconFlag size={15} />}
       testId="attention-inbox"
       bare
+      inside={settingsOpen ? { title: 'What gets flagged', onBack: () => setSettingsOpen(false) } : undefined}
       tools={
-        <PillTabs<InboxTab>
-          label="Needs attention views"
-          value={tab}
-          onChange={setTab}
-          testId="attention-tabs"
-          tabs={[
-            { id: 'needs', label: needsLabel },
-            {
-              id: 'decided',
-              // A quiet count of the answers to look over; they are never part of the badge.
-              label: (
-                <>
-                  Decided for you
-                  {!!decided?.length && <span className="att-tab-count">{decided.length}</span>}
-                </>
-              ),
-            },
-            { id: 'settings', label: 'Settings' },
-          ]}
-        />
+        settingsOpen ? undefined : (
+          <PillTabs<InboxTab>
+            label="Needs attention views"
+            value={tab}
+            onChange={setTab}
+            testId="attention-tabs"
+            tabs={[
+              { id: 'needs', label: 'Needs you', count: waiting },
+              { id: 'decided', label: 'Decided for you', count: decided?.length ?? 0 },
+            ]}
+          />
+        )
+      }
+      actions={
+        settingsOpen ? undefined : (
+          <Button variant="icon" label="What gets flagged" data-testid="attention-settings-open" onClick={() => setSettingsOpen(true)}>
+            <IconSliders size={15} />
+          </Button>
+        )
       }
     >
       <div className="att-body">
-        {tab === 'needs' && (
-          <>
-            {!summary && <p className="att-note">Checking chats…</p>}
-            {summary && !hasCards && (
-              <div className="att-empty">
-                <IconCheck size={20} />
-                <strong>Nothing needs you</strong>
-                <span>Chats that wait on you, go quiet with work left, stall, or that you mark as unread appear here.</span>
+        {settingsOpen ? (
+          <div className="att-triage" data-testid="attention-triage-setting">
+            <SettingRow
+              title="Check quiet chats for unfinished work"
+              description={`About ${saved?.delayMinutes ?? 15} minutes after a chat goes quiet, Helm asks a small Claude model, under your own sign-in, whether the end of the conversation still needs you.`}
+            >
+              <Switch checked={triageOn !== false} disabled={triageOn === null} onChange={switchTriage} label="Check quiet chats for unfinished work" />
+            </SettingRow>
+            <p className="att-foot">
+              It sends the last few messages, never drafts, files or tool output, checks each quiet stretch once, runs a dozen checks an hour at most, and counts toward
+              your plan usage. A flag is a suggestion, not proof; opening the chat does not clear it.
+            </p>
+            {saved && ops.setTriageSettings && (
+              <div className="att-triage-fields" data-testid="attention-triage-fields">
+                <Field label="Wait this many minutes" hint="A whole number from 0 to 1,440." error={delay === null ? 'Use a whole number from 0 to 1,440.' : undefined}>
+                  {(ids) => (
+                    <TextInput inputMode="numeric" value={delayText} onChange={(e) => setDelayText(e.target.value)} data-testid="attention-triage-delay" {...ids} />
+                  )}
+                </Field>
+                <Field label="Your own guidance for the check" hint="Optional. For example: only flag chats where a test or build failed.">
+                  {(ids) => (
+                    <TextArea rows={3} maxLength={2000} value={promptText} placeholder="For example: only flag chats where a test or build failed." onChange={(e) => setPromptText(e.target.value)} data-testid="attention-triage-prompt" {...ids} />
+                  )}
+                </Field>
+                <Button variant="secondary" disabled={!changed || delay === null} onClick={saveTriage} data-testid="attention-triage-save">
+                  Save
+                </Button>
               </div>
             )}
-            {hasCards && <p className="att-note att-hint">Mark a chat addressed or snooze it to set it aside until something new happens in it.</p>}
-            <div className="att-cards">
-              {rows.map((r) => (
-                <article
-                  key={r.chatId}
-                  className="att-card"
-                  data-testid="attention-card"
-                  data-chat-id={r.chatId}
-                  data-group={r.group}
-                  aria-busy={busy === r.chatId ? true : undefined}
-                >
-                  <div className="att-card-text">
-                    <header className="att-card-head">
-                      <span className="att-card-title">{r.title || 'Untitled'}</span>
-                      <span className="att-card-kind">
-                        <IconFlag size={11} filled />
-                        {groupLabel(r.group)}
-                      </span>
-                      {r.group === 'flagged' && priorityFor(summary, r.chatId) && (
-                        <span className="att-chip" data-testid="triage-priority" data-priority={priorityFor(summary, r.chatId)}>
-                          {priorityFor(summary, r.chatId) === 'high' ? 'High priority' : 'Normal priority'}
-                        </span>
-                      )}
-                    </header>
-                    <p className="att-card-reason" title={r.reason}>{r.reason}</p>
-                    <div className="att-card-project">{r.project}</div>
-                  </div>
-                  <div className="att-card-actions">
-                    {r.group === 'stalled' && triageKindFor(summary, r.chatId) === 'stalled' && ops.resume && (
-                      <Button variant="primary" disabled={busy === r.chatId} data-testid="triage-resume" onClick={() => void act(r.chatId, () => ops.resume!(r.chatId, RESUME_TEXT))}>
-                        <IconPlay size={13} />
-                        Resume
-                      </Button>
-                    )}
-                    {openButton(r.chatId)}
-                    <Button
-                      variant="icon"
-                      label="Snooze"
-                      aria-haspopup="menu"
-                      disabled={busy === r.chatId}
-                      onClick={(e) => {
-                        const b = e.currentTarget.getBoundingClientRect();
-                        setMenu({ x: b.left, y: b.bottom + 4, row: r });
-                      }}
-                    >
-                      <IconClock size={14} />
-                    </Button>
-                    <Button variant="icon" label="Mark addressed" disabled={busy === r.chatId} onClick={() => void act(r.chatId, () => ops.markAddressed(r.chatId))}>
-                      <IconCheck size={14} />
-                    </Button>
-                  </div>
-                </article>
-              ))}
-              {failed.map((r) => (
-                <article
-                  key={r.chatId}
-                  className="att-card"
-                  data-testid="attention-card"
-                  data-chat-id={r.chatId}
-                  data-group="triageFailed"
-                  aria-busy={busy === r.chatId ? true : undefined}
-                >
-                  <div className="att-card-text">
-                    <header className="att-card-head">
-                      <span className="att-card-title">{r.title || 'Untitled'}</span>
-                      <span className="att-card-kind">
-                        <IconFlag size={11} />
-                        Idle check failed
-                      </span>
-                    </header>
-                    <p className="att-card-reason">The idle check could not finish for this chat. Retry it, or open the chat to see where it stands.</p>
-                    <div className="att-card-project">{r.project}</div>
-                  </div>
-                  <div className="att-card-actions">
-                    {ops.triageRetry && (
-                      <Button variant="secondary" disabled={busy === r.chatId} data-testid="triage-retry" onClick={() => void act(r.chatId, () => ops.triageRetry!(r.chatId))}>
-                        <IconClock size={13} />
-                        Retry
-                      </Button>
-                    )}
-                    {openButton(r.chatId)}
-                  </div>
-                </article>
-              ))}
-              {remote.map((r) => (
-                <article key={`remote:${r.chatId}`} className="att-card" data-testid="attention-card" data-chat-id={r.chatId} data-group="remote">
-                  <div className="att-card-text">
-                    <header className="att-card-head">
-                      <span className="att-card-title">{r.title}</span>
-                      <span className="att-card-kind">
-                        <IconFlag size={11} filled />
-                        {r.why}
-                      </span>
-                    </header>
-                    <div className="att-card-project">{`On ${remoteName?.(r.chatId) ?? 'another PC'}`}</div>
-                  </div>
-                  <div className="att-card-actions">{openButton(r.chatId)}</div>
-                </article>
-              ))}
-            </div>
+          </div>
+        ) : tab === 'needs' ? (
+          <>
+            {!summary && <LoadingItems rows={3} />}
+            {summary && !hasCards && (
+              <EmptyState icon={<IconCheck size={22} />} tone="ok" title="Nothing needs you" testId="attention-empty">
+                Chats that wait on you, go quiet with work left, stall, or that you mark as unread appear here.
+              </EmptyState>
+            )}
+            {asking.length + remote.length > 0 && (
+              <>
+                <GroupHead count={asking.length + remote.length} kind="needs">
+                  Asking you
+                </GroupHead>
+                <ItemList label="Asking you">
+                  {asking.map((r) => (
+                    <AskRow key={r.chatId} row={r} live={live.asks.get(r.chatId)} busy={busy === r.chatId} onOpen={onOpen} act={act} reload={live.reload} />
+                  ))}
+                  {remote.map((r) => (
+                    <Item
+                      key={`remote:${r.chatId}`}
+                      testId="attention-card"
+                      data={{ 'data-chat-id': r.chatId, 'data-group': 'remote' }}
+                      mark="accent"
+                      lead={<Tile icon={<IconFlag size={15} />} tone="accent" />}
+                      title={r.title}
+                      titleText={r.title}
+                      sub={`On ${remoteName?.(r.chatId) ?? 'another PC'} · ${r.why}`}
+                      onOpen={() => onOpen(r.chatId)}
+                    />
+                  ))}
+                </ItemList>
+              </>
+            )}
+            {stuck.length > 0 && (
+              <>
+                <GroupHead count={stuck.length} kind="soft">
+                  May be stuck
+                </GroupHead>
+                <ItemList label="May be stuck">
+                  {stuck.map((r) => (
+                    <StuckRow key={r.chatId} row={r} summary={summary} busy={busy === r.chatId} ops={ops} onOpen={onOpen} act={act} />
+                  ))}
+                </ItemList>
+              </>
+            )}
+            {done.length > 0 && (
+              <>
+                <GroupHead count={done.length} kind="soft">
+                  Finished but not opened
+                </GroupHead>
+                <ItemList label="Finished but not opened">
+                  {done.map((r) => (
+                    <Item
+                      key={r.chatId}
+                      testId="attention-card"
+                      data={{ 'data-chat-id': r.chatId, 'data-group': 'finished' }}
+                      lead={<Tile icon={<StarMark size={16} />} tone="second" />}
+                      title={r.title || 'Untitled'}
+                      titleText={r.title}
+                      sub={r.project}
+                      onOpen={() => onOpen(r.chatId)}
+                      actions={[clearAction(r)]}
+                    />
+                  ))}
+                </ItemList>
+              </>
+            )}
+            {unread.length > 0 && (
+              <>
+                <GroupHead count={unread.length} kind="soft">
+                  Marked unread
+                </GroupHead>
+                <ItemList label="Marked unread">
+                  {unread.map((r) => (
+                    <Item
+                      key={r.chatId}
+                      testId="attention-card"
+                      data={{ 'data-chat-id': r.chatId, 'data-group': 'unread' }}
+                      lead={<Tile icon={<IconChat size={15} />} tone="plain" />}
+                      title={r.title || 'Untitled'}
+                      titleText={r.title}
+                      sub={r.project}
+                      onOpen={() => onOpen(r.chatId)}
+                      actions={[clearAction(r)]}
+                    />
+                  ))}
+                </ItemList>
+              </>
+            )}
+            {failed.length > 0 && (
+              <>
+                <GroupHead count={failed.length} kind="plain">
+                  Idle check failed
+                </GroupHead>
+                <ItemList label="Idle check failed">
+                  {failed.map((r) => (
+                    <Item
+                      key={r.chatId}
+                      testId="attention-card"
+                      data={{ 'data-chat-id': r.chatId, 'data-group': 'triageFailed' }}
+                      lead={<Tile icon={<IconWarning size={15} />} tone="warn" />}
+                      title={r.title || 'Untitled'}
+                      titleText={r.title}
+                      sub="The idle check could not finish for this chat. Retry it, or open the chat to see where it stands."
+                      twoLines
+                      onOpen={() => onOpen(r.chatId)}
+                      actions={[
+                        {
+                          id: 'retry',
+                          icon: <IconRefresh size={15} />,
+                          label: 'Retry',
+                          onClick: () => void act(r.chatId, () => ops.triageRetry!(r.chatId)),
+                          testId: 'triage-retry',
+                          disabled: busy === r.chatId,
+                        },
+                      ]}
+                    />
+                  ))}
+                </ItemList>
+              </>
+            )}
             {muted.length > 0 && (
               <details className="att-muted" data-testid="attention-muted">
                 <summary>
@@ -318,154 +648,101 @@ export function AttentionInbox({ summary, remote = [], remoteName, ops, onOpen }
                   Muted ({muted.length})
                 </summary>
                 <p className="att-foot">These chats are muted, so they raised no notice. What they are waiting for is kept here.</p>
-                <ul className="att-muted-list">
+                <ItemList label="Muted chats">
                   {muted.map((r) => (
-                    <li key={r.chatId} className="att-muted-row" data-testid="attention-muted-row" data-chat-id={r.chatId} data-kind={r.kind}>
-                      <div className="att-muted-text">
-                        <span className="att-card-title">{r.title || 'Untitled'}</span>
-                        <span className="att-card-project">
-                          {r.project} · {mutedKindLabel(r.kind)}
-                        </span>
-                        <span className="att-card-reason">{r.reason}</span>
-                      </div>
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          onOpen(r.chatId);
-                        }}
-                      >
-                        <IconExternalLink size={13} />
-                        Open
-                      </Button>
-                    </li>
+                    <Item
+                      key={r.chatId}
+                      testId="attention-muted-row"
+                      data={{ 'data-chat-id': r.chatId, 'data-kind': r.kind }}
+                      lead={<Tile icon={<IconMute size={15} />} tone="plain" />}
+                      title={r.title || 'Untitled'}
+                      titleText={r.title}
+                      sub={`${r.project} · ${mutedKindLabel(r.kind)}`}
+                      onOpen={() => onOpen(r.chatId)}
+                    >
+                      <p className="att-muted-reason">{r.reason}</p>
+                    </Item>
                   ))}
-                </ul>
+                </ItemList>
               </details>
             )}
           </>
-        )}
-        {tab === 'decided' && (
-          <section className="att-decided" data-testid="gate-decided">
-            {decided === null && <p className="att-note">Reading the answers…</p>}
-            {decided?.length === 0 && <p className="att-note">No answers are waiting for you to look over.</p>}
-            {decided?.map((r) => {
-              const parts = reviewParts(r);
-              const why = whyFor === r.id;
-              return (
-                <div key={r.id} className="att-decided-row" data-testid="gate-decided-row" data-ask-id={r.id} data-open={why ? 'true' : undefined} aria-busy={askBusy === r.id ? true : undefined}>
-                  <div className="att-decided-text">
-                    <span className="att-decided-title" title={parts.question}>{parts.question}</span>
-                    <span className="att-decided-answer" title={parts.answer}>{parts.answer}</span>
-                    <div className="att-decided-meta">
-                      <button type="button" className="att-decided-where" title="Open this chat" onClick={() => { onOpen(r.chatId); }}>
-                        <span>{r.chatTitle || 'Untitled'}</span>
-                      </button>
-                      <span>· {agoText(Date.now(), r.askedAt)}</span>
-                      {parts.reason && (
-                        <>
-                          <span>·</span>
-                          <button type="button" className="att-decided-why" aria-expanded={why} onClick={() => setWhyFor(why ? null : r.id)} data-testid="gate-decided-why">
-                            Why
-                            <IconChevronDown size={11} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                    {why && <p className="att-decided-reason">{parts.reason}</p>}
-                  </div>
-                  {changeFor === r.id ? (
-                    <form
-                      className="att-change"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!changeText.trim()) return;
-                        gateAct(r.id, () => gates.changeAnswer(r.id, changeText.trim()));
-                        setChangeFor(null);
-                        setChangeText('');
+        ) : (
+          <>
+            {decided === null && <LoadingItems rows={2} />}
+            {decided?.length === 0 && (
+              <EmptyState icon={<IconSparkles size={22} />} tone="second" title="Nothing decided for you" testId="gate-decided-empty">
+                When Helm answers a question for you, it waits here for you to look it over.
+              </EmptyState>
+            )}
+            {decided && decided.length > 0 && (
+              <ItemList label="Decided for you" testId="gate-decided">
+                {decided.map((r) => {
+                  const parts = reviewParts(r);
+                  const why = whyFor === r.id;
+                  return (
+                    <Item
+                      key={r.id}
+                      testId="gate-decided-row"
+                      data={{ 'data-ask-id': r.id }}
+                      lead={<Tile icon={<IconSparkles size={15} />} tone="second" />}
+                      title={parts.question}
+                      titleText={parts.question}
+                      sub={parts.answer}
+                      twoLines
+                      meta={`${r.chatTitle || 'Untitled'} · ${agoText(Date.now(), r.askedAt)}`}
+                      onOpen={() => onOpen(r.chatId)}
+                      actions={[
+                        { id: 'change', icon: <IconUndo size={15} />, label: 'Change the answer', onClick: () => setChangeFor(r.id), testId: 'gate-change-open', disabled: askBusy === r.id },
+                        { id: 'fine', icon: <IconCheck size={15} />, label: 'That was right', onClick: () => gateAct(r.id, () => gates.review(r.id, 'fine')), testId: 'gate-review-fine', disabled: askBusy === r.id },
+                      ]}
+                      more={() => {
+                        const items: MenuItem[] = [
+                          { id: 'asked', label: 'Should have asked me', icon: <IconHand size={14} />, onSelect: () => gateAct(r.id, () => gates.review(r.id, 'should_have_asked')) },
+                        ];
+                        if (parts.reason) {
+                          items.push({ id: 'why', label: why ? 'Hide the reason' : 'Why', icon: <IconInfo size={14} />, onSelect: () => setWhyFor(why ? null : r.id) });
+                        }
+                        return items;
                       }}
                     >
-                      <TextInput
-                        autoFocus
-                        value={changeText}
-                        onChange={(e) => setChangeText(e.target.value)}
-                        placeholder="What you want instead…"
-                        maxLength={1000}
-                        data-testid="gate-change-input"
-                        aria-label="Your answer instead"
-                      />
-                      <Button variant="primary" type="submit" disabled={!changeText.trim()} data-testid="gate-change-send">
-                        Send
-                      </Button>
-                      <Button variant="ghost" type="button" data-testid="gate-change-cancel" onClick={() => setChangeFor(null)}>
-                        Cancel
-                      </Button>
-                    </form>
-                  ) : (
-                    <div className="att-decided-actions">
-                      <Button variant="icon" label="Fine" disabled={askBusy === r.id} data-testid="gate-review-fine" onClick={() => gateAct(r.id, () => gates.review(r.id, 'fine'))}>
-                        <IconCheck size={14} />
-                      </Button>
-                      <Button variant="icon" label="Should have asked me" disabled={askBusy === r.id} data-testid="gate-review-asked" onClick={() => gateAct(r.id, () => gates.review(r.id, 'should_have_asked'))}>
-                        <IconHand size={14} />
-                      </Button>
-                      <Button variant="icon" label="Change answer" disabled={askBusy === r.id} data-testid="gate-change-open" onClick={() => setChangeFor(r.id)}>
-                        <IconEdit size={14} />
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </section>
-        )}
-        {tab === 'settings' && (
-        <div className="att-triage" data-testid="attention-triage-setting">
-          <Checkbox
-            label="Check quiet chats for unfinished work"
-            checked={triageOn !== false}
-            disabled={triageOn === null}
-            onChange={switchTriage}
-          />
-          <p className="att-foot">
-            About {saved?.delayMinutes ?? 15} minutes after a chat goes quiet, Helm asks a small Claude model, under your own sign-in, whether the end of the
-            conversation still needs you. It sends the last few messages, never drafts, files or tool output, checks each quiet
-            stretch once, runs a dozen checks an hour at most, and counts toward your plan usage. A flag is a suggestion, not proof;
-            opening the chat does not clear it.
-          </p>
-          {saved && ops.setTriageSettings && (
-            <div className="att-triage-fields" data-testid="attention-triage-fields">
-              <label className="att-field">
-                <span>Wait this many minutes (0 to 1,440)</span>
-                <TextInput
-                  inputMode="numeric"
-                  value={delayText}
-                  invalid={delay === null ? 'Use a whole number from 0 to 1,440.' : null}
-                  onChange={(e) => setDelayText(e.target.value)}
-                  data-testid="attention-triage-delay"
-                />
-              </label>
-              <label className="att-field">
-                <span>Your own guidance for the check (optional)</span>
-                <TextArea
-                  rows={3}
-                  maxLength={2000}
-                  value={promptText}
-                  placeholder="For example: only flag chats where a test or build failed."
-                  onChange={(e) => setPromptText(e.target.value)}
-                  data-testid="attention-triage-prompt"
-                />
-              </label>
-              <Button variant="secondary" disabled={!changed || delay === null} onClick={saveTriage} data-testid="attention-triage-save">
-                Save
-              </Button>
-            </div>
-          )}
-        </div>
+                      {why && parts.reason && <p className="att-decided-reason">{parts.reason}</p>}
+                      {changeFor === r.id && (
+                        <form
+                          className="att-change"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (!changeText.trim()) return;
+                            gateAct(r.id, () => gates.changeAnswer(r.id, changeText.trim()));
+                            setChangeFor(null);
+                            setChangeText('');
+                          }}
+                        >
+                          <TextInput
+                            autoFocus
+                            value={changeText}
+                            onChange={(e) => setChangeText(e.target.value)}
+                            placeholder="What you want instead…"
+                            maxLength={1000}
+                            data-testid="gate-change-input"
+                            aria-label="Your answer instead"
+                          />
+                          <Button variant="primary" small type="submit" disabled={!changeText.trim()} data-testid="gate-change-send">
+                            Send
+                          </Button>
+                          <Button variant="ghost" small type="button" data-testid="gate-change-cancel" onClick={() => setChangeFor(null)}>
+                            Cancel
+                          </Button>
+                        </form>
+                      )}
+                    </Item>
+                  );
+                })}
+              </ItemList>
+            )}
+          </>
         )}
       </div>
-      {menu && (
-        <ContextMenu x={menu.x} y={menu.y} items={snoozeItems(menu.row)} label={`Snooze ${menu.row.title}`} onClose={() => setMenu(null)} testId="attention-snooze-menu" />
-      )}
     </Place>
   );
 }

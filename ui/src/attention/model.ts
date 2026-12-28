@@ -35,6 +35,13 @@ export function inboxRows(s: AttentionSummary | null, opts: { flagged?: boolean 
   return out;
 }
 
+/** Chats that finished a reply the user has not read: the "Finished but not opened" group. The
+ *  host holds them for the finished notices and never counts them, so they are listed apart from
+ *  `inboxRows` and their own group's count. */
+export function finishedRows(s: AttentionSummary | null): AttentionRow[] {
+  return s?.finished ?? [];
+}
+
 /** The sidebar entry's count: the host's badge (each chat once), never fewer than the rows shown. */
 export function inboxCount(s: AttentionSummary | null): number {
   if (!s) return 0;

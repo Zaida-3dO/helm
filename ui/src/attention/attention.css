@@ -1,147 +1,88 @@
-/* The Needs attention inbox. */
+/* The Needs attention place and the idle check's note in a chat. The lists themselves are the
+   kit's items; what is here is the place's own padding, the answer buttons under a row, the
+   decided-for-you extras and the note. */
 
 .att-body {
-  padding: 16px 20px 18px;
-}
-
-.att-note,
-.att-foot {
-  margin: 0;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.att-hint {
-  margin-bottom: 10px;
+  padding: var(--space-5) var(--space-6);
 }
 
 .att-foot {
-  margin-top: 14px;
-  font-size: 11px;
+  margin: var(--space-4) 0 0;
+  font-size: var(--type-xs);
   color: var(--muted);
 }
 
-.att-empty {
+/* The answer buttons under a short question or approval: the card's own buttons, in a row. */
+.att-ask-btns {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 28px 0;
-  font-size: 12px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+/* The decided row's extras: the gate's reason when it is opened, and the change form. */
+.att-decided-reason {
+  margin: var(--space-3) 0 0;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
-.att-empty strong {
-  font-size: 13px;
-  color: var(--text);
-}
-
-.att-cards {
+.att-change {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
 }
 
-/* The same shape as an answered question: the words at the left, what to do with them at the right. */
-.att-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--line);
-  border-left: 2px solid var(--warn);
-  border-radius: 9px;
-  background: var(--surface);
-}
-
-.att-card[aria-busy='true'] {
-  opacity: 0.6;
-}
-
-.att-card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-}
-
-.att-card-title {
+.att-change .ui-input {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
 }
 
-.att-card-kind {
-  flex: none;
+/* Muted chats holding something: collapsed, below the groups, never counted. */
+.att-muted {
+  margin-top: var(--space-6);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.att-muted > summary {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--warn);
-}
-
-.att-card-project {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.att-card-reason {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  margin: 2px 0 0;
-  font-size: 12px;
+  gap: var(--space-3);
+  cursor: pointer;
+  font-size: var(--type-sm);
   color: var(--secondary);
 }
 
-.att-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.att-muted .att-foot {
+  margin: var(--space-3) 0 0;
 }
 
-.att-tab-count {
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.att-muted-reason {
+  margin: var(--space-2) 0 0;
+  font-size: var(--type-sm);
+  color: var(--secondary);
 }
 
-.att-triage .att-foot {
-  margin-top: 6px;
-}
-
+/* The idle check's settings, one level down in the place. */
 .att-triage-fields {
   display: grid;
-  gap: 10px;
-  margin-top: 10px;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
 }
 
 .att-triage-fields > button {
   justify-self: start;
 }
 
-.att-field {
-  display: grid;
-  gap: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
 /* The note in a chat, above the composer: the idle check's reason in the app's warning colours. */
 .flag-note {
-  padding: 10px 12px 8px 14px;
-  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
-  border-left: 2px solid var(--warning);
-  border-radius: 9px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--warning) 13%, var(--surface)), color-mix(in srgb, var(--warning) 4%, var(--surface)));
-  font-size: 12px;
+  padding: calc(10 * var(--ui-unit)) calc(12 * var(--ui-unit)) calc(8 * var(--ui-unit)) calc(14 * var(--ui-unit));
+  border: 1px solid color-mix(in oklab, var(--warn) 35%, var(--line));
+  border-left: 2px solid var(--warn);
+  border-radius: var(--radius-card);
+  background: linear-gradient(90deg, color-mix(in oklab, var(--warn) 13%, var(--surface)), color-mix(in oklab, var(--warn) 4%, var(--surface)));
+  font-size: var(--type-sm);
   line-height: 1.5;
 }
 
@@ -152,16 +93,14 @@
 .flag-note-label {
   display: flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  font-weight: 620;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--warning-text);
+  gap: calc(5 * var(--ui-unit));
+  font-size: var(--type-xs);
+  font-weight: 600;
+  color: var(--warn);
 }
 
 .flag-note-reason {
-  margin: 3px 0 4px;
+  margin: calc(3 * var(--ui-unit)) 0 calc(4 * var(--ui-unit));
   color: var(--secondary);
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -172,69 +111,6 @@
 
 .flag-note-actions {
   display: flex;
-  gap: 4px;
-  margin-left: -8px;
-}
-
-/* The idle check's priority beside a flagged card's label. */
-.att-chip {
-  flex: none;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 10px;
-  line-height: 16px;
-  color: var(--secondary);
-}
-
-.att-chip[data-priority='high'] {
-  border-color: var(--warn);
-  color: var(--warn);
-}
-
-/* Muted chats holding something: collapsed, below the cards, never counted. */
-.att-muted {
-  margin-top: 14px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-
-.att-muted > summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--secondary);
-}
-
-.att-muted-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 10px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.att-muted-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-}
-
-.att-muted-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.att-muted-text .att-card-reason {
-  display: block;
+  gap: calc(4 * var(--ui-unit));
+  margin-left: calc(-8 * var(--ui-unit));
 }
