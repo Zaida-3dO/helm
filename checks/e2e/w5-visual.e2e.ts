@@ -690,7 +690,7 @@ describe("visual sweep", { timeout: 20 * 60_000 }, () => {
       for (const [name, sel] of surfaces) bad.push(...(await page().evaluate(ONE_LINE, sel)).map((b) => `${name}: ${b}`));
       await page().keyboard.press("Control+Comma");
       await page().waitForSelector(tid("settings"), { timeout: 10_000 });
-      bad.push(...(await page().evaluate(ONE_LINE, ".settings-tab")).map((b) => `settings tabs: ${b}`));
+      bad.push(...(await page().evaluate(ONE_LINE, ".settings-list-item")).map((b) => `settings list: ${b}`));
       await page().keyboard.press("Escape");
       await page().waitForSelector(tid("settings"), { state: "detached", timeout: 5_000 });
       measured[`sweep/${width}`] = bad;

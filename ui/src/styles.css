@@ -1445,7 +1445,8 @@ dd {
 .ui-dialog.settings-dialog {
   width: 860px;
   height: 80vh;
-  max-height: 80vh;
+  /* On a short window the toast's corner comes first: the dialog yields before it covers the foot. */
+  max-height: calc(100vh - 160px);
 }
 .settings-grid {
   flex: 1;

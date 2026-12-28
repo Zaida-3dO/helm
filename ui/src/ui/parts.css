@@ -460,9 +460,15 @@ button.ui-card:hover:not(:disabled) {
   .ui-item[data-selected] {
     border: 2px solid Highlight;
   }
-  .ui-switch[aria-checked='true'] > span,
+  .ui-switch[aria-checked='true'] {
+    border-color: Highlight;
+  }
+  /* The knob keeps its own colour either way, so on and off stay told apart; on is brighter. */
+  .ui-switch > span,
   .ui-progress > span {
-    background: Highlight;
     forced-color-adjust: none;
+  }
+  .ui-switch[aria-checked='true'] > span {
+    background: Highlight;
   }
 }
