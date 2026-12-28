@@ -155,7 +155,7 @@ export function MemoryPane() {
           </div>
         )}
         <SettingRow testId="memory-switch-row" title="Index this material for search" description="Off stops the watcher and the nightly pass; the hub keeps answering searches with what it already has.">
-          <Switch label="On" checked={state?.enabled ?? false}  disabled={!state || busy} onChange={(on) => void saveSettings({ enabled: on })} testId="memory-switch" />
+          <Switch label="On" checked={state?.enabled ?? false} disabled={!state || busy} onChange={(on) => void saveSettings({ enabled: on })} testId="memory-switch" />
         </SettingRow>
         {hub && (
           <div className={`mem-hub mem-hub-${hub.tone}`} role="status" data-testid="memory-hub" data-hub={state?.hub}>
@@ -292,7 +292,7 @@ function SourceCard({
         )}
         {hasPath && <span className="mem-path" title={source.path}>{source.path}</span>}
         <span className="mem-spacer" />
-        <Switch label="Enabled" checked={source.enabled}  disabled={busy} onChange={(on) => onChange({ enabled: on })} testId="memory-enabled" />
+        <Switch label="Enabled" checked={source.enabled} disabled={busy} onChange={(on) => onChange({ enabled: on })} testId="memory-enabled" />
         <Button variant="text" danger data-testid="memory-remove" disabled={busy} onClick={onRemove}>
           Remove
         </Button>
@@ -331,14 +331,12 @@ function SourceCard({
             const onlyOne = on && people.filter((q) => chatsRead(source.include, q)).length === 1;
             const eligible = chatsEligible(p);
             return (
-              <Switch
-                key={p.id}
-                label={eligible ? p.name : `${p.name} (not on the hub: skipped)`}
-                checked={on}
-                disabled={busy || onlyOne}
-                onChange={(next) => onChange({ include: chatsToggle(source.include, people, p.id, next) })}
-                testId={`memory-chats-${p.id}`}
-              />
+              <Switch key={p.id}
+ label={eligible ? p.name : `${p.name} (not on the hub: skipped)`}
+ checked={on}
+ disabled={busy || onlyOne}
+ onChange={(next) => onChange({ include: chatsToggle(source.include, people, p.id, next) })}
+ testId={`memory-chats-${p.id}`}/>
             );
           })}
         </div>

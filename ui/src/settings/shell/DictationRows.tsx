@@ -128,7 +128,7 @@ export function DictationRows() {
         description="Off: only this computer. On: a numeric address on your home network or Tailscale, like 192.168.1.20. A public address is never allowed."
         testId="setting-dictation-private"
       >
-        <Switch checked={view.allowPrivateNetwork} label="Allow an address on my network"  onChange={(on) => save({ allowPrivateNetwork: on })} testId="dictation-private" />
+        <Switch checked={view.allowPrivateNetwork} label="Allow an address on my network" onChange={(on) => save({ allowPrivateNetwork: on })} testId="dictation-private" />
       </SettingRow>
       <SettingRow title="Dictation language" description="A language code like en, es or fr, or auto to let the server decide." testId="setting-dictation-language">
         <TextInput

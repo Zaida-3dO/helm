@@ -130,7 +130,7 @@ export function DevicesPane() {
         title="Let other devices use chats on this PC"
         description="A chat always runs on one PC, its home PC. This lets a chat started on your other devices take this PC as its home PC, on this PC's Claude sign-in and plan."
       >
-        <Switch checked={runFromOthers} label="Let other devices use chats on this PC"  onChange={setRun} testId="device-run-switch" />
+        <Switch checked={runFromOthers} label="Let other devices use chats on this PC" onChange={setRun} testId="device-run-switch" />
       </SettingRow>
       {others.length > 0 && profileId !== null && (
         <SettingRow title="New chats start on" description="For your profile, on this PC. While the PC you pick is off, new chats start here.">

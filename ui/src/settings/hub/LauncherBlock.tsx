@@ -61,13 +61,11 @@ export function LauncherBlock({ paired }: { paired: boolean }) {
         title={<>Start Helm when a message arrives, and restart it if it crashes <Tooltip text="It starts at logon and opens no window."><IconInfo size={13} /></Tooltip></>}
         description="A small always-on helper lets the hub start this PC's Helm when a message arrives, and bring it back within a minute if Helm stops by itself."
       >
-        <Switch
-          checked={st?.enabled ?? false}
-          disabled={busy || st === null}
-          aria-label="Start Helm when a message arrives, and restart it if it crashes"
-          
-          onChange={(on) => set(on)}
-          label="Start Helm when a message arrives, and restart it if it crashes" testId="hub-launcher-box" />
+        <Switch checked={st?.enabled ?? false}
+ disabled={busy || st === null}
+ aria-label="Start Helm when a message arrives, and restart it if it crashes"
+ onChange={(on) => set(on)}
+ label="Start Helm when a message arrives, and restart it if it crashes" testId="hub-launcher-box" />
       </SettingRow>
       <div className="hub-launcher-state muted" data-testid="hub-launcher-state">
         {launcherStateLine(st)}

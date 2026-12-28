@@ -316,13 +316,11 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
           title={<>Take my voice on this PC <Tooltip text="On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."><IconInfo size={13} /></Tooltip></>}
           description="Off, this PC never receives this person's voice turns, even while it is the only one up."
         >
-          <Switch
-            checked={voice.takeVoice}
-            disabled={busy}
-            aria-label="Take my voice on this PC"
-            
-            onChange={(on) => save({ takeVoice: on })}
-            label="Take my voice on this PC" testId="hub-voice-take-box" />
+          <Switch checked={voice.takeVoice}
+ disabled={busy}
+ aria-label="Take my voice on this PC"
+ onChange={(on) => save({ takeVoice: on })}
+ label="Take my voice on this PC" testId="hub-voice-take-box" />
         </SettingRow>
       )}
       {voice && (

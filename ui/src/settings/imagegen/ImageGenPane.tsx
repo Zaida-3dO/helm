@@ -159,7 +159,7 @@ export function ImageGenPane() {
         title={<>Make pictures with ComfyUI <Tooltip text="The pictures are saved in the folder below and shown in the chat."><IconInfo size={13} /></Tooltip></>}
         description="Lets a picture chat make pictures with an image model in ComfyUI on this PC: pick the image model in a new chat's model picker, and each message is the picture's prompt."
       >
-        <Switch checked={s?.enabled ?? false} disabled={busy || !s} label="Make pictures with ComfyUI"  onChange={(on) => void save({ enabled: on })} testId="imagegen-enabled-box" />
+        <Switch checked={s?.enabled ?? false} disabled={busy || !s} label="Make pictures with ComfyUI" onChange={(on) => void save({ enabled: on })} testId="imagegen-enabled-box" />
       </SettingRow>
       <SettingRow testId="imagegen-address" title="ComfyUI address" description="Where your ComfyUI listens, on this PC only. Test checks it answers and has what the default model needs.">
         <div className="imagegen-field">
@@ -246,7 +246,7 @@ export function ImageGenPane() {
         />
       </SettingRow>
       <SettingRow testId="imagegen-free-after-row" title="Give the card back after each request" description="Asks ComfyUI to unload its models when the pictures are done, so the graphics card is free for local models again.">
-        <Switch checked={s?.freeAfter ?? true} disabled={busy || !s} label="Give the card back after each request"  onChange={(on) => void save({ freeAfter: on })} testId="imagegen-free-after" />
+        <Switch checked={s?.freeAfter ?? true} disabled={busy || !s} label="Give the card back after each request" onChange={(on) => void save({ freeAfter: on })} testId="imagegen-free-after" />
       </SettingRow>
       <SettingRow testId="imagegen-models-row" title="Image models" description="Each is offered under Pictures in a new chat's model picker; the default is the one Test checks. Ming-Image is built in.">
         <div className="imagegen-models" data-testid="imagegen-models" role="radiogroup" aria-label="Default image model">

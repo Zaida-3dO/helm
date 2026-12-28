@@ -296,11 +296,9 @@ function Editor({
           </div>
           <div className="mcp-field">
             <span />
-            <Switch
-              
-              checked={draft.allowPrivateHttp}
-              onChange={(allowPrivateHttp) => onChange({ ...draft, allowPrivateHttp })}
-              label="Allow unencrypted on my network" testId="mcp-allow-private" />
+            <Switch checked={draft.allowPrivateHttp}
+ onChange={(allowPrivateHttp) => onChange({ ...draft, allowPrivateHttp })}
+ label="Allow unencrypted on my network" testId="mcp-allow-private" />
           </div>
           {(draft.allowPrivateHttp || preset?.suggestPrivateHttp) && (
             <p className="mcp-help">
@@ -525,11 +523,10 @@ function CopyDialog({
                   <span className="mcp-server-name">{s.name}</span>
                   <span className="mcp-meta">{s.transport.type === 'stdio' ? s.transport.command : s.transport.url}</span>
                 </div>
-                <Switch
-                  checked={picked.includes(s.id)}
-                  disabled={busy}
-                  onChange={(on) => setPicked((p) => (on ? [...p, s.id] : p.filter((x) => x !== s.id)))}
-                  label={`Copy ${s.name}`} />
+                <Switch checked={picked.includes(s.id)}
+ disabled={busy}
+ onChange={(on) => setPicked((p) => (on ? [...p, s.id] : p.filter((x) => x !== s.id)))}
+ label={`Copy ${s.name}`} />
               </li>
             ))}
           </ul>
@@ -711,14 +708,12 @@ export function McpPane() {
     <div className="mcp-pane" data-testid="mcp-pane">
       <section aria-labelledby="mcp-master" data-testid="mcp-master">
         <h3 id="mcp-master">MCP in chats</h3>
-        <Switch
-          
-          checked={allOn}
-          onChange={(on) => {
-            setAllOn(on);
-            ops.setAll(on).catch((e: unknown) => setError(errorText(e)));
-          }}
-          label="Let chats use MCP servers" testId="mcp-master-switch" />
+        <Switch checked={allOn}
+ onChange={(on) => {
+ setAllOn(on);
+ ops.setAll(on).catch((e: unknown) => setError(errorText(e)));
+ }}
+ label="Let chats use MCP servers" testId="mcp-master-switch" />
         <p className="mcp-help" data-testid="mcp-harnesses">
           {allOn
             ? 'Chats on Claude, and chats on a local model (which also run through Claude Code), connect to the servers listed below through Helm. Claude Code may add its own servers too; the next section controls that. Takes effect for chats started from now on.'
@@ -756,11 +751,10 @@ export function McpPane() {
                     {r.reason}
                   </span>
                 </div>
-                <Switch
-                  checked={s.enabled}
-                  disabled={busy}
-                  onChange={(on) => void run(() => ops.setEnabled(s.id, on, revision))}
-                  label={`Use ${s.name}`} />
+                <Switch checked={s.enabled}
+ disabled={busy}
+ onChange={(on) => void run(() => ops.setEnabled(s.id, on, revision))}
+ label={`Use ${s.name}`} />
                 {signInLabel && (
                   <Button className="mcp-act" data-testid={`mcp-oauth-${s.id}`} disabled={busy || waiting} onClick={() => startSignIn(s.id)}>
                     {waiting ? 'Waiting…' : signInLabel}
@@ -868,14 +862,12 @@ export function McpPane() {
       </section>
       <section aria-labelledby="mcp-native" data-testid="mcp-native">
         <h3 id="mcp-native">Claude Code's own servers</h3>
-        <Switch
-          
-          checked={native}
-          onChange={(on) => {
-            setNative(on);
-            ops.setNative(on).catch((e: unknown) => setError(errorText(e)));
-          }}
-          label="Use my Claude Code MCP servers" testId="mcp-native-switch" />
+        <Switch checked={native}
+ onChange={(on) => {
+ setNative(on);
+ ops.setNative(on).catch((e: unknown) => setError(errorText(e)));
+ }}
+ label="Use my Claude Code MCP servers" testId="mcp-native-switch" />
         <p className="mcp-help">
           {native
             ? 'Chats also load the servers Claude Code loads for you: your own, the claude.ai connectors and approved repository servers. Helm skips its own copy of any server Claude Code already loads,.'

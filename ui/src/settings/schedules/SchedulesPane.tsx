@@ -536,13 +536,11 @@ function ScheduleRow({
       more={more}
       end={
         !inactive ? (
-          <Switch
-            checked={s.state === 'active'}
-            disabled={busy}
-            onChange={() => void act(() => store.update({ scheduleId: s.id, revision: s.revision, paused: s.state === 'active' }))}
-            label={s.state === 'active' ? 'Pause this schedule' : 'Resume this schedule'}
-            testId={`schedule-${s.id}-toggle`}
-          />
+          <Switch checked={s.state === 'active'}
+ disabled={busy}
+ onChange={() => void act(() => store.update({ scheduleId: s.id, revision: s.revision, paused: s.state === 'active' }))}
+ label={s.state === 'active' ? 'Pause this schedule' : 'Resume this schedule'}
+ testId={`schedule-${s.id}-toggle`}/>
         ) : undefined
       }
     >

@@ -297,7 +297,7 @@ export function LocalModelsPane() {
                 <span className="lm-kind" data-testid="localmodels-kind">
                   {KIND_LABEL[d.kind]}
                 </span>
-                <Switch label="Enabled" checked={d.enabled}  onChange={(on) => patchDraft(d.key, { enabled: on })} testId="localmodels-enabled" />
+                <Switch label="Enabled" checked={d.enabled} onChange={(on) => patchDraft(d.key, { enabled: on })} testId="localmodels-enabled" />
                 <Button variant="text" danger data-testid="localmodels-remove" onClick={() => remove(d.key)}>
                   Remove
                 </Button>
@@ -331,11 +331,9 @@ export function LocalModelsPane() {
                     </label>
                   </div>
                   <div className="lm-field">
-                    <Switch
-                      checked={d.autoStart}
-                      
-                      onChange={(on) => patchDraft(d.key, { autoStart: on })}
-                      label="Start Strata when needed" testId="localmodels-autostart" />
+                    <Switch checked={d.autoStart}
+ onChange={(on) => patchDraft(d.key, { autoStart: on })}
+ label="Start Strata when needed" testId="localmodels-autostart" />
                   </div>
                   {d.autoStart && (
                     <div className="lm-field">
@@ -750,7 +748,7 @@ function LlamaFields({ d, patch, issue }: { d: ServerDraft; patch: (p: Partial<S
     <>
       {text('Model name', 'localmodels-model', 'model', 'Used while it is not running')}
       <div className="lm-field">
-        <Switch label="Start it when needed" checked={d.autoStart}  onChange={(on) => patch({ autoStart: on })} testId="localmodels-autostart" />
+        <Switch label="Start it when needed" checked={d.autoStart} onChange={(on) => patch({ autoStart: on })} testId="localmodels-autostart" />
       </div>
       {d.autoStart && (
         <>

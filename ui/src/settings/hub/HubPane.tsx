@@ -448,13 +448,11 @@ export function HubPane() {
           title={<>Telegram alerts while you're away <Tooltip text="Chats can also message you there when you ask them to."><IconInfo size={13} /></Tooltip></>}
           description="While AFK is on, a chat that newly needs you (a question, an approval, a stall) or finishes a reply sends you one line on Telegram."
         >
-          <Switch
-            checked={tg.awayAlerts}
-            disabled={busy}
-            aria-label="Telegram alerts while you're away"
-            
-            onChange={(on) => saveTelegram({ awayAlerts: on })}
-            label="Telegram alerts while you're away" testId="hub-away-alerts-box" />
+          <Switch checked={tg.awayAlerts}
+ disabled={busy}
+ aria-label="Telegram alerts while you're away"
+ onChange={(on) => saveTelegram({ awayAlerts: on })}
+ label="Telegram alerts while you're away" testId="hub-away-alerts-box" />
         </SettingRow>
       )}
       {tg && (
@@ -463,13 +461,11 @@ export function HubPane() {
           title={<>Screen messages through the Telegram chat <Tooltip text="Off, everything goes straight to the phone."><IconInfo size={13} /></Tooltip></>}
           description="Other chats and Helm send to your Telegram chat first; it decides what reaches your phone now, what waits for the digest and what is dropped."
         >
-          <Switch
-            checked={tg.gate}
-            disabled={busy}
-            aria-label="Screen messages through the Telegram chat"
-            
-            onChange={(on) => saveTelegram({ gate: on })}
-            label="Screen messages through the Telegram chat" testId="hub-tg-gate-box" />
+          <Switch checked={tg.gate}
+ disabled={busy}
+ aria-label="Screen messages through the Telegram chat"
+ onChange={(on) => saveTelegram({ gate: on })}
+ label="Screen messages through the Telegram chat" testId="hub-tg-gate-box" />
         </SettingRow>
       )}
       {tg?.gate && (
@@ -478,13 +474,11 @@ export function HubPane() {
           title={<>Daily digest <Tooltip text="Off, it reaches you the next time you write from your phone or get back to this PC."><IconInfo size={13} /></Tooltip></>}
           description="What the Telegram chat holds is gathered into one digest at this local time each day."
         >
-          <Switch
-            checked={tg.digest}
-            disabled={busy}
-            aria-label="Daily digest"
-            
-            onChange={(on) => saveTelegram({ digest: on })}
-            label="Daily digest" testId="hub-tg-digest-box" />
+          <Switch checked={tg.digest}
+ disabled={busy}
+ aria-label="Daily digest"
+ onChange={(on) => saveTelegram({ digest: on })}
+ label="Daily digest" testId="hub-tg-digest-box" />
           <label className="hub-limit">
             at
             <input
@@ -504,13 +498,11 @@ export function HubPane() {
           title={<>Approve from Telegram <Tooltip text="Only a tap from your own Telegram account on that request's button answers it; a typed reply never approves anything."><IconInfo size={13} /></Tooltip></>}
           description="Permission prompts and plan approvals that wait while you're away, or in the Telegram chat, come to Telegram with a button per option."
         >
-          <Switch
-            checked={tg.approvals}
-            disabled={busy}
-            aria-label="Approve from Telegram"
-            
-            onChange={(on) => saveTelegram({ approvals: on })}
-            label="Approve from Telegram" testId="hub-approvals-box" />
+          <Switch checked={tg.approvals}
+ disabled={busy}
+ aria-label="Approve from Telegram"
+ onChange={(on) => saveTelegram({ approvals: on })}
+ label="Approve from Telegram" testId="hub-approvals-box" />
         </SettingRow>
       )}
       {tg && (
@@ -519,13 +511,11 @@ export function HubPane() {
           title="Allow answering waiting prompts from the Remote page"
           description="Permission prompts, questions and plan approvals that wait in a chat can be answered from the hub's Remote page. Off, the Remote page cannot answer them."
         >
-          <Switch
-            checked={tg.remoteAnswers}
-            disabled={busy}
-            aria-label="Allow answering waiting prompts from the Remote page"
-            
-            onChange={(on) => saveTelegram({ remoteAnswers: on })}
-            label="Allow answering waiting prompts from the Remote page" testId="hub-remote-answers-box" />
+          <Switch checked={tg.remoteAnswers}
+ disabled={busy}
+ aria-label="Allow answering waiting prompts from the Remote page"
+ onChange={(on) => saveTelegram({ remoteAnswers: on })}
+ label="Allow answering waiting prompts from the Remote page" testId="hub-remote-answers-box" />
         </SettingRow>
       )}
       {tg && (

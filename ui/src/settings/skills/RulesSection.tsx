@@ -384,14 +384,11 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
             <div className="kn-field">
               <span className="kn-label">Kind of chat</span>
               {(['coding', 'orchestrating', 'household'] as const).map((k) => (
-                <Switch
-                  key={k}
-
-                  checked={when.kinds.includes(k)}
-                  disabled={!loaded}
-                  onChange={() => set('kinds', toggle(when.kinds, k))}
-                  
-                  label={k === 'coding' ? 'Coding' : k === 'orchestrating' ? 'Orchestrating' : 'Household'} testId={`knowledge-rule-when-kind-${k}`} />
+                <Switch key={k}
+ checked={when.kinds.includes(k)}
+ disabled={!loaded}
+ onChange={() => set('kinds', toggle(when.kinds, k))}
+ label={k === 'coding' ? 'Coding' : k === 'orchestrating' ? 'Orchestrating' : 'Household'} testId={`knowledge-rule-when-kind-${k}`} />
               ))}
             </div>
             <div className="kn-field">
@@ -405,14 +402,11 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
                   ['schedules', 'A schedule'],
                 ] as const
               ).map(([v, label]) => (
-                <Switch
-                  key={v}
-
-                  checked={when.sources.includes(v)}
-                  disabled={!loaded}
-                  onChange={() => set('sources', toggle(when.sources, v))}
-                  
-                  label={label} testId={`knowledge-rule-when-source-${v}`} />
+                <Switch key={v}
+ checked={when.sources.includes(v)}
+ disabled={!loaded}
+ onChange={() => set('sources', toggle(when.sources, v))}
+ label={label} testId={`knowledge-rule-when-source-${v}`} />
               ))}
               <div className="setting-desc">
                 The door its first message took — a chat a schedule starts carries it on through the chats it continues into.
@@ -424,14 +418,11 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
                 {options
                   .filter((o) => o.key !== 'everyone')
                   .map((o) => (
-                    <Switch
-                      key={o.key}
-
-                      checked={when.people.includes(o.label)}
-                      disabled={!loaded}
-                      onChange={() => set('people', toggle(when.people, o.label))}
-                      
-                      label={o.label} testId={`knowledge-rule-when-person-${o.testSuffix}`} />
+                    <Switch key={o.key}
+ checked={when.people.includes(o.label)}
+ disabled={!loaded}
+ onChange={() => set('people', toggle(when.people, o.label))}
+ label={o.label} testId={`knowledge-rule-when-person-${o.testSuffix}`} />
                   ))}
               </div>
             )}
@@ -467,13 +458,10 @@ function RuleEditor({ ops, layer, options, busy, run, confirm, other, rule, onCl
             </div>
           </>
         )}
-        <Switch
-
-          checked={helpers}
-          disabled={!loaded}
-          onChange={() => setHelpers((h) => !h)}
-          
-          label="Helpers follow it too" testId="knowledge-rule-helpers" />
+        <Switch checked={helpers}
+ disabled={!loaded}
+ onChange={() => setHelpers((h) => !h)}
+ label="Helpers follow it too" testId="knowledge-rule-helpers" />
         <div className="setting-desc">
           A helper is an agent a chat starts for one job. It starts without the chat's rules, except the ones ticked here, so tick the ones about safety.
         </div>

@@ -124,13 +124,11 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
               </>
             }
           >
-            <Switch
-              checked={g.enabled}
-              disabled={busy}
-              aria-label={`${g.name} is on`}
-              
-              onChange={(on) => void saveList(groups.map((x) => (x.groupId === g.groupId ? { ...x, enabled: on } : x)))}
-              label={`${g.name} is on`} testId="hub-group-enabled" />
+            <Switch checked={g.enabled}
+ disabled={busy}
+ aria-label={`${g.name} is on`}
+ onChange={(on) => void saveList(groups.map((x) => (x.groupId === g.groupId ? { ...x, enabled: on } : x)))}
+ label={`${g.name} is on`} testId="hub-group-enabled" />
             <Button variant="secondary" disabled={busy} data-testid="hub-group-edit" onClick={() => openForm({ was: g.groupId, draft: { ...g } })}>
               Edit
             </Button>
@@ -202,13 +200,11 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
                   : 'The chat can search and save shared memories and use the board. Anyone in the group can ask it to, so turn this on only for a group you trust.'
             }
           >
-            <Switch
-              checked={mayUseMemoryAndBoard(editing.draft)}
-              disabled={busy || editing.draft.mode === 'mention' || editing.draft.mode === 'archive'}
-              aria-label="Group may use memory and the board"
-              
-              onChange={(on) => patch({ memoryAndBoard: on })}
-              label="Group may use memory and the board" testId="hub-group-memory" />
+            <Switch checked={mayUseMemoryAndBoard(editing.draft)}
+ disabled={busy || editing.draft.mode === 'mention' || editing.draft.mode === 'archive'}
+ aria-label="Group may use memory and the board"
+ onChange={(on) => patch({ memoryAndBoard: on })}
+ label="Group may use memory and the board" testId="hub-group-memory" />
           </SettingRow>
           {editing.draft.mode === 'capture' && (
             <>
@@ -227,7 +223,7 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
             </>
           )}
           <SettingRow title="On" description="Off, the group's messages are set aside without a reply.">
-            <Switch checked={editing.draft.enabled} disabled={busy} label="Group is on"  onChange={(on) => patch({ enabled: on })} testId="hub-group-form-enabled" />
+            <Switch checked={editing.draft.enabled} disabled={busy} label="Group is on" onChange={(on) => patch({ enabled: on })} testId="hub-group-form-enabled" />
           </SettingRow>
           <div className="hub-actions">
             <Button variant="text" disabled={busy} data-testid="hub-group-cancel" onClick={() => { setError(null); setEditing(null); }}>

@@ -241,13 +241,13 @@ export function RuntimePane() {
           />
         </SettingRow>
         <SettingRow title={<>Fast mode for new chats <Tooltip text="This is what new chats start with; each chat can set its own pick with the composer's lightning bolt."><IconInfo size={13} /></Tooltip></>} description="Quicker replies from the same model, at a higher token price.">
-          <Switch checked={s?.fastMode ?? false} disabled={!s} onChange={(on) => save({ fastMode: on })}  label="Fast mode for new chats" testId="runtime-fast-mode" />
+          <Switch checked={s?.fastMode ?? false} disabled={!s} onChange={(on) => save({ fastMode: on })} label="Fast mode for new chats" testId="runtime-fast-mode" />
         </SettingRow>
         <SettingRow
           title={<>Show the permission menu in the composer <Tooltip text="Turn it on to switch a chat's mode, or to use Plan mode, from its composer."><IconInfo size={13} /></Tooltip></>}
           description="Off by default: no chat's composer has the menu, and every chat stays in the mode set above."
         >
-          <Switch checked={showMenu} onChange={setShowMenu}  label="Show the permission menu in the composer" testId="runtime-permission-menu" />
+          <Switch checked={showMenu} onChange={setShowMenu} label="Show the permission menu in the composer" testId="runtime-permission-menu" />
         </SettingRow>
       </section>
 
@@ -278,12 +278,10 @@ export function RuntimePane() {
           title="Use Claude Code's worktree tools"
           description="Lets Claude Code enter and leave its own worktrees. Off by default, and it stays off while any repository below has worktrees switched off."
         >
-          <Switch
-            checked={s?.worktreeTools ?? false}
-            disabled={!s}
-            onChange={(on) => save({ worktreeTools: on })}
-            
-            label="Use Claude Code's worktree tools" testId="runtime-worktree-tools" />
+          <Switch checked={s?.worktreeTools ?? false}
+ disabled={!s}
+ onChange={(on) => save({ worktreeTools: on })}
+ label="Use Claude Code's worktree tools" testId="runtime-worktree-tools" />
         </SettingRow>
         <SettingRow title="Sub-agent limits" description="A sub-agent that has used its tool calls, or about 300k tokens of context, is told to write a short hand-off and stop. Your chat's own agent is never limited.">
           <Picker
@@ -306,33 +304,31 @@ export function RuntimePane() {
           />
         </SettingRow>
         <SettingRow title="Refuse tool calls past the limit" description="Off: a sub-agent past its limit is only reminded to hand off. On: its tool calls are refused from 30% over, so it has to reply.">
-          <Switch checked={s?.subagentHardStop ?? false} disabled={!s || s.subagentLimits === 'off'} onChange={(on) => save({ subagentHardStop: on })}  label="Refuse tool calls past the limit" testId="runtime-subagent-hard-stop" />
+          <Switch checked={s?.subagentHardStop ?? false} disabled={!s || s.subagentLimits === 'off'} onChange={(on) => save({ subagentHardStop: on })} label="Refuse tool calls past the limit" testId="runtime-subagent-hard-stop" />
         </SettingRow>
         <SettingRow title="Cut long tool output" description="The output of Helm's own tools past about 5,000 characters is cut to its start and end, with the whole text saved to a file the agent can read.">
-          <Switch checked={s?.toolOutputCap ?? true} disabled={!s} onChange={(on) => save({ toolOutputCap: on })}  label="Cut long tool output" testId="runtime-output-cap" />
+          <Switch checked={s?.toolOutputCap ?? true} disabled={!s} onChange={(on) => save({ toolOutputCap: on })} label="Cut long tool output" testId="runtime-output-cap" />
         </SettingRow>
         <SettingRow
           title={<>Record files that shell commands change <Tooltip text="On by default; it costs a quick git status either side of each command. Chats pick it up when they next start."><IconInfo size={13} /></Tooltip></>}
           description="Compares your git checkout before and after each shell command a chat runs, so the turn's change card lists files changed by sed, formatters and git."
         >
-          <Switch checked={s?.shellChanges ?? true} disabled={!s} onChange={(on) => save({ shellChanges: on })}  label="Record files that shell commands change" testId="runtime-shell-changes" />
+          <Switch checked={s?.shellChanges ?? true} disabled={!s} onChange={(on) => save({ shellChanges: on })} label="Record files that shell commands change" testId="runtime-shell-changes" />
         </SettingRow>
         <SettingRow
           title={<>Run agents at lower priority <Tooltip text="Applies when a chat's agent next starts."><IconInfo size={13} /></Tooltip></>}
           description="Chats' agents, their tools and Helm's helpers run at Windows' below-normal priority, so games and the rest of the PC stay responsive."
         >
-          <Switch checked={s?.lowPriority ?? true} disabled={!s} onChange={(on) => save({ lowPriority: on })}  label="Run agents at lower priority" testId="runtime-low-priority" />
+          <Switch checked={s?.lowPriority ?? true} disabled={!s} onChange={(on) => save({ lowPriority: on })} label="Run agents at lower priority" testId="runtime-low-priority" />
         </SettingRow>
         <SettingRow
           title={<>Offer Claude Code's schedule tools <Tooltip text="They never run: Helm turns each call down and points the chat at Helm's schedules, where you can see, pause and cancel them. Off by default."><IconInfo size={13} /></Tooltip></>}
           description="Claude Code's own cron, wake-up and remote-trigger tools."
         >
-          <Switch
-            checked={s?.scheduleTools ?? false}
-            disabled={!s}
-            onChange={(on) => save({ scheduleTools: on })}
-            
-            label="Offer Claude Code's schedule tools" testId="runtime-schedule-tools" />
+          <Switch checked={s?.scheduleTools ?? false}
+ disabled={!s}
+ onChange={(on) => save({ scheduleTools: on })}
+ label="Offer Claude Code's schedule tools" testId="runtime-schedule-tools" />
         </SettingRow>
       </section>
 
@@ -345,18 +341,14 @@ export function RuntimePane() {
           {repos.map((r) => (
             <SettingRow key={r.repoId} title={r.repoId} description={<RepoLines repo={r} />}>
               <div className="rt-repo-switches">
-                <Switch
-                  checked={r.worktreesAllowed}
-                  onChange={(on) => setWorktrees(r, on)}
-                  
-                  aria-label={`Agents may create worktrees in ${r.repoId}`}
-                  label="Worktrees" testId={`runtime-repo-worktrees-${r.repoId}`} />
-                <Switch
-                  checked={r.pushGuard ?? false}
-                  onChange={(on) => setPushGuard(r, on)}
-                  
-                  aria-label={`Keep agents from pushing to the main branch of ${r.repoId}`}
-                  label="Guard main branch" testId={`runtime-repo-guard-${r.repoId}`} />
+                <Switch checked={r.worktreesAllowed}
+ onChange={(on) => setWorktrees(r, on)}
+ aria-label={`Agents may create worktrees in ${r.repoId}`}
+ label="Worktrees" testId={`runtime-repo-worktrees-${r.repoId}`} />
+                <Switch checked={r.pushGuard ?? false}
+ onChange={(on) => setPushGuard(r, on)}
+ aria-label={`Keep agents from pushing to the main branch of ${r.repoId}`}
+ label="Guard main branch" testId={`runtime-repo-guard-${r.repoId}`} />
               </div>
             </SettingRow>
           ))}
