@@ -19,7 +19,8 @@ async function boot(): Promise<{ api: Api; bus: EventBus }> {
     const { createFakeHost } = await import('./dev/fakeHost.ts');
     const bus = new EventBus();
     const seed = Number(new URLSearchParams(location.search).get('seed') ?? 0);
-    const api = createApi(createFakeHost((p) => bus.dispatch(p), { seedRows: seed || undefined }));
+    const lines = new URLSearchParams(location.search).has('lines');
+    const api = createApi(createFakeHost((p) => bus.dispatch(p), { seedRows: seed || undefined, lines }));
     return { api, bus };
   }
   const tauri = await import('./api/tauri.ts');

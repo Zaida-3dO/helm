@@ -212,7 +212,7 @@ export const Row = memo(function Row({ row, ctx, final, afterTool, indent, after
     const text = sender?.text ?? row.text;
     return (
       <div className={`row row-user from-${sender?.side ?? 'me'} status-${row.status}`} data-tone={sender?.tone ?? 'accent'} {...common} onContextMenu={rowMenu.onContextMenu}>
-        {sender && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} />}
+        {sender && <SenderLine sender={sender} timestamp={row.timestamp} ctx={ctx} rowId={row.id} />}
         {ctx.editing?.rowId === row.id && ctx.onResend && ctx.onCancelEdit ? (
           <EditMessage edit={ctx.editing} onResend={ctx.onResend} onCancel={ctx.onCancelEdit} />
         ) : own ? (

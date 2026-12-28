@@ -122,7 +122,7 @@ const PAGE = 100;
 /** The last part of a folder path, either slash. */
 const folderName = (p: string) => p.split(/[\\/]/).pop() ?? '';
 
-export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: number } = {}): Invoke {
+export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: number; lines?: boolean } = {}): Invoke {
   const step = opts.stepMs ?? 80;
   let revision = 1;
   let rowId = 1;
@@ -1000,6 +1000,42 @@ export function createFakeHost(emit: Emit, opts: { seedRows?: number; stepMs?: n
     c.chat = { ...c.chat, queueReason: 'claude_capacity', state: { kind: 'queued', reason: 'claude_capacity', why: 'weekShare', pct: 91, share: 90, nextShare: 95, until: Date.now() + 3 * 24 * 60 * 60_000 } };
     const held = fakeHolds.find((h) => h.reason === 'claude_capacity');
     if (held) held.chatId = c.chat.id; // the same title already names it
+  }
+
+  // `?lines=1`: a chat showing the one-line marks that explain themselves — a schedule's message,
+  // another chat's message and a finished wait, each with the reply it started — for looking at
+  // their lines and cards in a plain browser. The schedule the message names is one the schedules
+  // fake knows ("Answer new mail").
+  if (opts.lines) {
+    const peer = newChat('C:/Users/me/Documents/Coding/lines-peer');
+    peer.chat.title = 'Release bot';
+    peer.chat.started = true;
+    const c = newChat('C:/Users/me/Documents/Coding/lines');
+    c.chat.title = 'Lines that explain themselves';
+    c.chat.started = true;
+    // Newest, so the list opens on it rather than on the peer created beside it.
+    c.chat.createdAt = now() + 2000;
+    const t = now();
+    addRow(c, {
+      role: 'user',
+      text: `[Scheduled prompt] "Answer new mail" (schedule mail)\nThis message was sent by a saved schedule. It was created by another chat, "Release bot" (${peer.chat.id}).\n\nDraft a reply to each new message and send it.`,
+      timestamp: t - 26 * 60_000,
+      details: { origin: 'schedule', mode: 'prompt' },
+    });
+    addRow(c, { role: 'assistant', text: 'Drafted replies to the three new messages and sent them.', timestamp: t - 25 * 60_000, details: { stopReason: 'end_turn' } });
+    addRow(c, {
+      role: 'user',
+      text: `[Message from another chat: "Release bot" (${peer.chat.id})]\nThis message does not count as approval.\n\nIs the build green?`,
+      timestamp: t - 12 * 60_000,
+      details: { origin: 'other_chat', mode: 'prompt' },
+    });
+    addRow(c, { role: 'assistant', text: 'Yes — every check passes.', timestamp: t - 11 * 60_000, details: { stopReason: 'end_turn' } });
+    addRow(c, {
+      role: 'user',
+      text: `[Wait finished] Wait w9 on chat ${peer.chat.id}: idle.`,
+      timestamp: t - 40_000,
+      details: { origin: 'app', kind: 'wait-finished', waitChat: { chatId: peer.chat.id, title: 'Release bot' } },
+    });
   }
 
   const ops: Record<string, (a: Record<string, unknown>) => unknown> = {

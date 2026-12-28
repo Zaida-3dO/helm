@@ -2,14 +2,16 @@
 // above it with who sent it and when. The side, the colour and the icon say what kind of sender it
 // is (sender.ts); the hover text says it in words.
 
-import { Fragment, useEffect, useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ComponentType, type MouseEvent, type ReactNode } from 'react';
 import type { MessageRow } from '../api/types.ts';
-import { dateTimeText, endSummary, nextRunWords, statusText, timingText } from '../schedules/model.ts';
+import type { Run } from '../schedules/api.ts';
+import { dateTimeText, nextRunWords, scheduleCardFacts } from '../schedules/model.ts';
 import { scheduleStoreFor } from '../schedules/store.ts';
 import { chatHref } from '../markdown/links.ts';
 import { panelStore } from '../panel/registry.ts';
 import { useShell } from '../shell/context.ts';
-import { AnchoredDialog, Button } from '../ui/index.ts';
+import { Button } from '../ui/index.ts';
+import type { Rect } from '../ui/place.ts';
 import { IconArrowUpRight, IconBell, IconChat, IconMic, IconMonitor, IconPage, IconPaperPlane, IconPeople, IconRemind, IconSpeaker, type IconProps } from '../ui/icons.tsx';
 import type { sentRef } from './cards.ts';
 import { Glyph } from './icons.tsx';
@@ -17,6 +19,7 @@ import { Markdown } from './Markdown.tsx';
 import type { RowContext } from './Rows.tsx';
 import { messageTimeFull, messageTimeLabel, messageTimeShort } from './rowMeta.ts';
 import { helmLine, isLong, type Sender, type SenderKind } from './sender.ts';
+import { FactList, SenderCard, rectOf, useLineCard } from './SenderCard.tsx';
 
 const ICON: Record<SenderKind | 'sent', ComponentType<IconProps>> = {
   telegram: IconPaperPlane,
@@ -40,11 +43,46 @@ function useCardOpen(ctx: RowContext, rowId: number): [boolean, () => void] {
 
 const openChat = (ctx: RowContext, chatId: string) => ctx.onLink({ kind: 'chat', href: chatHref(chatId) });
 
-function Line({ kind, tip, timestamp, children, after }: { kind: SenderKind | 'sent'; tip: string; timestamp: number; children: ReactNode; after?: string }) {
+function Line({
+  kind,
+  tip,
+  timestamp,
+  children,
+  after,
+  onHoverIn,
+  onHoverOut,
+  onPin,
+}: {
+  kind: SenderKind | 'sent';
+  tip: string;
+  timestamp: number;
+  children: ReactNode;
+  after?: string;
+  /** The pointer entered the line: preview its card. */
+  onHoverIn?: (rect: Rect) => void;
+  onHoverOut?: () => void;
+  /** A click on the line itself (not on a button or a link): keep its card open. */
+  onPin?: (rect: Rect) => void;
+}) {
   const Icon = ICON[kind];
   const timed = timestamp > 0;
   return (
-    <div className="sender-line" data-testid="sender-line" data-from={kind} title={timed ? `${tip} · ${messageTimeFull(timestamp)}` : tip}>
+    <div
+      className="sender-line"
+      data-testid="sender-line"
+      data-from={kind}
+      title={timed ? `${tip} · ${messageTimeFull(timestamp)}` : tip}
+      onMouseEnter={onHoverIn ? (e) => onHoverIn(rectOf(e.currentTarget)) : undefined}
+      onMouseLeave={onHoverOut}
+      onClick={
+        onPin
+          ? (e) => {
+              if ((e.target as Element).closest('button, a')) return;
+              onPin(rectOf(e.currentTarget));
+            }
+          : undefined
+      }
+    >
       <Icon size={14} />
       {children}
       {timed && <span className="num">{messageTimeShort(timestamp, Date.now())}</span>}
@@ -53,86 +91,173 @@ function Line({ kind, tip, timestamp, children, after }: { kind: SenderKind | 's
   );
 }
 
-function Name({ onClick, children }: { onClick: (at: DOMRect) => void; children: ReactNode }) {
+function Name({ onClick, children }: { onClick: (e: MouseEvent<HTMLButtonElement>) => void; children: ReactNode }) {
   return (
-    <button type="button" className="sender-name" data-testid="sender-name" onClick={(e) => onClick(e.currentTarget.getBoundingClientRect())}>
+    <button type="button" className="sender-name" data-testid="sender-name" onClick={onClick}>
       {children}
     </button>
   );
 }
 
-/** A schedule's line: when it runs next, and its details behind its name. */
-function ScheduleLine({ sender, timestamp, ctx }: { sender: Sender; timestamp: number; ctx: RowContext }) {
+/** A schedule's line: when it runs next, and its card behind its name — hover shows it, a click
+ *  keeps it open. The card stands on the message alone when the schedule is not on this PC's list
+ *  (another PC's chat, or a message that names none). */
+function ScheduleLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timestamp: number; ctx: RowContext; rowId: number }) {
   const shell = useShell();
   const store = scheduleStoreFor(shell.api, shell.bus);
   useEffect(() => store.start(), [store]);
   const list = useSyncExternalStore(store.subscribe, () => store.list);
   // A chat on another PC runs that PC's schedules, which this list does not hold.
   const schedule = ctx.remoteDevice ? undefined : list?.schedules.find((s) => s.id === sender.scheduleId);
-  const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  const close = () => setAnchor(null);
-  const by = sender.madeBy;
-  const next = schedule ? nextRunWords(schedule, Date.now()) : '';
-  const facts: [string, ReactNode][] = [];
-  if (schedule) {
-    facts.push(['Runs', timingText(schedule.definition.timing)]);
-    facts.push(['Next', schedule.state === 'active' && schedule.nextRunAt !== null ? dateTimeText(schedule.nextRunAt) : statusText(schedule, Date.now())]);
-    const ends = endSummary(schedule.definition, schedule.runCount);
-    if (ends) facts.push(['Ends', ends.replace(/^Ends /, '')]);
-  }
-  if (by) {
-    const go = () => {
-      close();
-      openChat(ctx, by.chatId);
+  const card = useLineCard(String(rowId));
+  const [lastRun, setLastRun] = useState<Run | null>(null);
+  const [pauseError, setPauseError] = useState<string | null>(null);
+  const [pausing, setPausing] = useState(false);
+  // The newest run, read while the card is open.
+  const openId = card.card ? (schedule?.id ?? '') : '';
+  useEffect(() => {
+    if (!openId) return;
+    let on = true;
+    store
+      .runs(openId)
+      .then((out) => {
+        if (on) setLastRun(out.runs[0] ?? null);
+      })
+      .catch(() => {
+        if (on) setLastRun(null);
+      });
+    return () => {
+      on = false;
     };
-    facts.push([
+  }, [openId, store]);
+  const next = schedule ? nextRunWords(schedule, Date.now()) : '';
+  const { facts, note } = scheduleCardFacts({ schedule, timestamp, lastRun, remoteDevice: ctx.remoteDevice, now: Date.now() });
+  const by = sender.madeBy;
+  const rows: [string, ReactNode][] = facts.map((f) => [f.label, f.value]);
+  if (by) {
+    rows.push([
       'Made by',
-      <button key="by" type="button" className="sender-name" onClick={go}>
+      <button
+        key="by"
+        type="button"
+        className="sender-name"
+        onClick={() => {
+          card.dismiss();
+          openChat(ctx, by.chatId);
+        }}
+      >
         {by.title}
       </button>,
     ]);
   }
+  const pausable = schedule !== undefined && (schedule.state === 'active' || schedule.state === 'paused');
+  const togglePause = async () => {
+    if (!schedule || pausing) return;
+    setPausing(true);
+    setPauseError(null);
+    try {
+      await store.update({ scheduleId: schedule.id, revision: schedule.revision, paused: schedule.state === 'active' });
+    } catch (e) {
+      setPauseError(String((e as Error)?.message ?? e));
+    } finally {
+      setPausing(false);
+    }
+  };
   return (
     <>
-      <Line kind="schedule" tip={sender.tip} timestamp={timestamp} after={next}>
-        {facts.length > 0 ? <Name onClick={setAnchor}>{sender.name}</Name> : <b>{sender.name}</b>}
+      <Line kind="schedule" tip={sender.tip} timestamp={timestamp} after={next} onHoverIn={card.hover} onHoverOut={card.leave} onPin={card.pin}>
+        <Name onClick={(e) => card.pin(rectOf(e.currentTarget))}>{sender.name}</Name>
       </Line>
-      {anchor && (
-        <AnchoredDialog
-          title={sender.name}
-          anchor={anchor}
-          onClose={close}
+      {card.card && (
+        <SenderCard
+          anchor={card.card.anchor}
           testId="schedule-card"
+          title={sender.name}
+          onHold={card.hold}
+          onLeave={card.leave}
+          onDismiss={card.dismiss}
           footer={
-            <Button
-              variant="secondary"
-              onClick={() => {
-                close();
-                panelStore.openPlace('schedules');
-              }}
-            >
-              Open schedules
-            </Button>
+            <>
+              {pausable && (
+                <Button variant="secondary" busy={pausing} onClick={() => void togglePause()}>
+                  {schedule?.state === 'active' ? 'Pause' : 'Resume'}
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  card.dismiss();
+                  panelStore.openPlace('schedules');
+                }}
+              >
+                Open schedules
+              </Button>
+            </>
           }
         >
-          <dl className="schedule-facts">
-            {facts.map(([k, v]) => (
-              <Fragment key={k}>
-                <dt>{k}</dt>
-                <dd>{v}</dd>
-              </Fragment>
-            ))}
-          </dl>
-        </AnchoredDialog>
+          <FactList facts={rows} />
+          {note && <div className="sender-card-note">{note}</div>}
+          <div className="sender-card-text">
+            <Markdown text={sender.text} onLink={(t) => ctx.onLink(t, ctx.chatId)} />
+          </div>
+          {pauseError && <div className="sender-card-error">{pauseError}</div>}
+        </SenderCard>
+      )}
+    </>
+  );
+}
+
+/** A message someone else wrote: the line, and the card with who, when and the whole text. */
+function CarriedLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timestamp: number; ctx: RowContext; rowId: number }) {
+  const card = useLineCard(String(rowId));
+  const chatId = sender.chatId;
+  return (
+    <>
+      <Line kind={sender.kind} tip={sender.tip} timestamp={timestamp} onHoverIn={card.hover} onHoverOut={card.leave} onPin={card.pin}>
+        {chatId ? <Name onClick={() => openChat(ctx, chatId)}>{sender.name}</Name> : <b>{sender.name}</b>}
+        {sender.rest && <span>{sender.rest}</span>}
+      </Line>
+      {card.card && (
+        <SenderCard
+          anchor={card.card.anchor}
+          testId="sender-card"
+          title={sender.name}
+          subtitle={sender.rest || undefined}
+          onHold={card.hold}
+          onLeave={card.leave}
+          onDismiss={card.dismiss}
+          footer={
+            chatId ? (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  card.dismiss();
+                  openChat(ctx, chatId);
+                }}
+              >
+                Open chat
+              </Button>
+            ) : undefined
+          }
+        >
+          <FactList facts={[['When', dateTimeText(timestamp)]]} />
+          <div className="sender-card-text">
+            <Markdown text={sender.text} onLink={(t) => ctx.onLink(t, ctx.chatId)} />
+          </div>
+        </SenderCard>
       )}
     </>
   );
 }
 
 /** Who sent a message, from where and when. */
-export function SenderLine({ sender, timestamp, ctx }: { sender: Sender; timestamp: number; ctx: RowContext }) {
+export function SenderLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timestamp: number; ctx: RowContext; rowId: number }) {
   const chatId = sender.chatId;
-  if (sender.kind === 'schedule') return <ScheduleLine sender={sender} timestamp={timestamp} ctx={ctx} />;
+  if (sender.kind === 'schedule') return <ScheduleLine sender={sender} timestamp={timestamp} ctx={ctx} rowId={rowId} />;
+  // Another chat's or a household member's message carries a card: who, when, the whole text.
+  if (sender.side === 'them' && (sender.kind === 'chat' || sender.kind === 'person')) {
+    return <CarriedLine sender={sender} timestamp={timestamp} ctx={ctx} rowId={rowId} />;
+  }
   return (
     <Line kind={sender.kind} tip={sender.tip} timestamp={timestamp}>
       {chatId ? <Name onClick={() => openChat(ctx, chatId)}>{sender.name}</Name> : <b>{sender.name}</b>}
@@ -194,14 +319,22 @@ const lineWords = (text: string) => text.replace(/\s*\(You were about to ask:[\s
 
 /**
  * Helm's notes to the agent as one quiet line: the start of the newest, and how many share it. A
- * click opens the full text of each.
+ * click opens the full text of each; hover shows the same in a card, with when each arrived.
  */
 export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
   const newest = rows[rows.length - 1]!;
   // Kept under the first note, so the line stays open when another one joins it.
   const [open, toggle] = useCardOpen(ctx, rows[0]!.id);
+  const card = useLineCard(String(rows[0]!.id));
+  const watched = newest.details?.waitChat;
   return (
-    <div className={`helm-line${open ? ' open' : ''}`} data-testid="helm-line" data-count={rows.length}>
+    <div
+      className={`helm-line${open ? ' open' : ''}`}
+      data-testid="helm-line"
+      data-count={rows.length}
+      onMouseEnter={(e) => card.hover(rectOf(e.currentTarget))}
+      onMouseLeave={card.leave}
+    >
       <button type="button" className="helm-line-head" data-testid="helm-line-toggle" onClick={toggle} aria-expanded={open}>
         <Glyph name="chevron" size={11} className="helm-line-chevron" />
         <span className="helm-line-text">Helm: {lineWords(helmLine(newest) ?? newest.text)}</span>
@@ -215,6 +348,38 @@ export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext })
             </div>
           ))}
         </div>
+      )}
+      {card.card && (
+        <SenderCard
+          anchor={card.card.anchor}
+          testId="sender-card"
+          title="Helm"
+          onHold={card.hold}
+          onLeave={card.leave}
+          onDismiss={card.dismiss}
+          footer={
+            watched ? (
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  card.dismiss();
+                  openChat(ctx, watched.chatId);
+                }}
+              >
+                Open {watched.title}
+              </Button>
+            ) : undefined
+          }
+        >
+          <div className="sender-card-text helm-card-notes">
+            {rows.map((r) => (
+              <div key={r.id} className="helm-card-note">
+                <Markdown text={helmLine(r) ?? r.text} onLink={(t) => ctx.onLink(t, r.chatId)} />
+                <div className="sender-card-when">{messageTimeLabel(r.timestamp, Date.now())}</div>
+              </div>
+            ))}
+          </div>
+        </SenderCard>
       )}
     </div>
   );

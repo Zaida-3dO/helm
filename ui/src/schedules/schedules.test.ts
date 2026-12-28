@@ -24,6 +24,7 @@ import {
   runText,
   sameTiming,
   needsApproval,
+  scheduleCardFacts,
   statusText,
   textProblem,
   timingText,
@@ -208,6 +209,35 @@ test('the editor shows the next two runs, and the small line under a row says ho
   assert.equal(dayWord(new Date(2026, 9, 20, 9, 0).getTime(), NOW), 'tomorrow');
   assert.equal(dayWord(new Date(2026, 9, 22, 9, 0).getTime(), NOW), 'Thu');
   assert.equal(dayWord(new Date(2026, 10, 8, 9, 0).getTime(), NOW), '8 Nov');
+});
+
+test('the card over a schedule line says what it is, when it ran and when it runs next', () => {
+  const ran = { scheduleId: 's1', scheduledAt: NOW - 1800_000, startedAt: NOW - 1800_000, status: 'done' as const, chatId: 'c1', error: null };
+  const s = sched({ nextRunAt: NOW + 1800_000, runCount: 3, definition: { title: 'Check-in', message: 'hi', timing: { kind: 'interval', seconds: 1800 }, kind: 'prompt', destination: 'chat', chatId: 'c1', maxRuns: 10 } });
+  const found = scheduleCardFacts({ schedule: s, timestamp: NOW - 1800_000, lastRun: ran, remoteDevice: undefined, now: NOW });
+  assert.equal(found.note, null);
+  assert.deepEqual(found.facts.map((f) => f.label), ['Runs', 'Last run', 'Next run', 'Ends']);
+  assert.equal(found.facts[0]!.value, 'Every 30 minutes');
+  assert.match(found.facts[1]!.value, /· Finished$/);
+  assert.match(found.facts[2]!.value, /09:30/);
+  assert.equal(found.facts[3]!.value, 'Up to 10 runs (3 so far)');
+  // Before the runs are read, the message's own time stands for the run that sent it.
+  const unread = scheduleCardFacts({ schedule: s, timestamp: NOW - 1800_000, lastRun: null, remoteDevice: undefined, now: NOW });
+  assert.match(unread.facts[1]!.value, /08:30/);
+  // A one-off that finished, and a paused one: the card says so where the next run would be.
+  const done = sched({ state: 'completed', nextRunAt: null, endedReason: 'reached its end time' });
+  const doneFacts = scheduleCardFacts({ schedule: done, timestamp: NOW, lastRun: null, remoteDevice: undefined, now: NOW }).facts;
+  assert.equal(doneFacts[2]!.value, 'Finished: reached its end time');
+  const paused = scheduleCardFacts({ schedule: sched({ state: 'paused', nextRunAt: null }), timestamp: NOW, lastRun: null, remoteDevice: undefined, now: NOW }).facts;
+  assert.equal(paused[2]!.value, 'Paused');
+  // The schedule gone from this PC's list, or on another PC's: the card stands on the message.
+  const gone = scheduleCardFacts({ schedule: undefined, timestamp: NOW, lastRun: ran, remoteDevice: undefined, now: NOW });
+  assert.equal(gone.facts.length, 1);
+  assert.equal(gone.facts[0]!.label, 'Ran');
+  assert.match(gone.facts[0]!.value, /09:00/);
+  assert.equal(gone.note, 'The schedule is not on this PC’s list.');
+  const remote = scheduleCardFacts({ schedule: undefined, timestamp: NOW, lastRun: null, remoteDevice: 'Helens PC', now: NOW });
+  assert.equal(remote.note, 'This schedule runs on Helens PC.');
 });
 
 // The store.

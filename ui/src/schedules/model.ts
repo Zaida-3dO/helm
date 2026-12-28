@@ -466,3 +466,46 @@ export function draftToEnd(d: EndDraft, now: number, kind: ScheduleKind, before:
   if (endWords && new TextEncoder().encode(endWords).length > 1000) return { ok: false, error: 'The end condition is too long (1000 bytes at most).' };
   return { ok: true, value: { endAt, maxRuns, endScript: d.endScript.trim() || null, endWords } };
 }
+
+/** One label-and-value line of a card. */
+export interface CardFact {
+  label: string;
+  value: string;
+}
+
+/**
+ * What the card over a schedule's line says: how often it runs, when it last ran and when it runs
+ * next, and how it ends. `lastRun` is the newest run once the card has read it, null before that.
+ * The schedule may be gone or on another PC's list: the card then stands on the message alone —
+ * when this ran — with a note saying where the schedule is.
+ */
+export function scheduleCardFacts(a: {
+  schedule: Schedule | undefined;
+  /** When the message arrived: the run that sent it. */
+  timestamp: number;
+  lastRun: Run | null;
+  /** The chat runs on another PC, whose schedules this list does not hold. */
+  remoteDevice: string | undefined;
+  now: number;
+}): { facts: CardFact[]; note: string | null } {
+  const { schedule, timestamp, lastRun, remoteDevice, now } = a;
+  if (!schedule) {
+    return {
+      facts: [{ label: 'Ran', value: dateTimeText(timestamp) }],
+      note: remoteDevice ? `This schedule runs on ${remoteDevice}.` : 'The schedule is not on this PC’s list.',
+    };
+  }
+  const facts: CardFact[] = [{ label: 'Runs', value: timingText(schedule.definition.timing) }];
+  const last = lastRun && lastRun.startedAt > 0 ? lastRun.startedAt : lastRun?.scheduledAt;
+  facts.push({
+    label: 'Last run',
+    value: lastRun && last ? `${dateTimeText(last)} · ${runText(lastRun, schedule.definition)}` : dateTimeText(timestamp),
+  });
+  facts.push({
+    label: 'Next run',
+    value: schedule.state === 'active' && schedule.nextRunAt !== null ? dateTimeText(schedule.nextRunAt) : statusText(schedule, now),
+  });
+  const ends = endSummary(schedule.definition, schedule.runCount);
+  if (ends) facts.push({ label: 'Ends', value: ends.replace(/^Ends /, '') });
+  return { facts, note: null };
+}

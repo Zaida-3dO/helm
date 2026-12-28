@@ -219,17 +219,98 @@ button.danger {
   text-decoration: underline;
 }
 
-.schedule-facts {
+.card-facts {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 8px 14px;
   margin: 0;
 }
-.schedule-facts dt {
+.card-facts dt {
   color: var(--muted);
 }
-.schedule-facts dd {
+.card-facts dd {
   margin: 0;
+}
+
+/* The card a sender line opens: hover shows it, a click keeps it open. No modal, no backdrop;
+ * it hangs below its line and scrolls its own body when the text is long. */
+.sender-card {
+  position: fixed;
+  z-index: var(--z-hover-preview);
+  width: 344px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--elev-3);
+  animation: ui-appear var(--motion-appear, 90ms) ease;
+}
+.sender-card-head {
+  flex: none;
+  padding: 12px 14px 6px;
+}
+.sender-card-head h2 {
+  margin: 0;
+  font-size: var(--type-md);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sender-card-sub {
+  margin-top: 2px;
+  font-size: var(--type-sm);
+  color: var(--muted);
+}
+.sender-card-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 14px 12px;
+  font-size: var(--type-sm);
+}
+.sender-card-note {
+  margin-top: 10px;
+  color: var(--muted);
+}
+.sender-card-text {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--secondary);
+}
+.sender-card-foot {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+.sender-card-error {
+  margin-top: 8px;
+  color: var(--danger);
+}
+.sender-card-when {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--type-xs);
+}
+/* Helm's notes card: the text is the whole card, so it carries no rule of its own. */
+.sender-card-text.helm-card-notes {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.helm-card-note + .helm-card-note {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 
 .row-meta {
