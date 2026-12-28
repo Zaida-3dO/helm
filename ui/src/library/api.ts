@@ -54,7 +54,19 @@ export interface LibraryItem {
   preview?: boolean;
 }
 
-/** An album in the rail, with how many live items it holds. */
+/** One picture of a cover. */
+export interface LibraryCover {
+  id: string;
+  preview?: boolean;
+}
+
+/** How much there is of something, and its newest pictures (three at most). */
+export interface LibrarySummary {
+  count: number;
+  covers: LibraryCover[];
+}
+
+/** An album, with how many live items it holds and its newest pictures. */
 export interface LibraryAlbum {
   id: string;
   name: string;
@@ -63,6 +75,15 @@ export interface LibraryAlbum {
   owner: LibraryOwner;
   mine: boolean;
   count: number;
+  /** Not on the answer to a change; the list of albums has them. */
+  covers?: LibraryCover[];
+}
+
+export interface LibraryAlbums {
+  albums: LibraryAlbum[];
+  /** Everything in the Library, and what chats filed. */
+  all: LibrarySummary;
+  chats: LibrarySummary;
 }
 
 /** Whether the Library can be reached, and the hub's own numbers. */
@@ -89,6 +110,7 @@ export interface LibraryListArgs {
   query?: string;
   person?: string;
   kind?: 'image' | 'file';
+  source?: LibrarySource['kind'];
   since?: string;
   limit?: number;
   cursor?: string;
@@ -159,7 +181,7 @@ export function libraryOps(api: Api) {
   return {
     status: () => api<LibraryStatus>('library_status', {}),
     list: (args: LibraryListArgs) => api<{ items: LibraryItem[]; cursor?: string | null }>('library_list', args),
-    albums: (person?: string) => api<{ albums: LibraryAlbum[] }>('library_albums', person ? { person } : {}),
+    albums: (person?: string) => api<LibraryAlbums>('library_albums', person ? { person } : {}),
     item: (id: string) => api<{ item: LibraryItem }>('library_item', { id }),
     /** The Library was looked at: the tile's count starts again from nothing. */
     seen: () => api<Record<string, never>>('library_seen', {}),
@@ -170,6 +192,10 @@ export function libraryOps(api: Api) {
     reveal: (id: string) => api<Record<string, never>>('library_reveal', { id }),
     /** Fetches the original if needed, then opens it in its default app (refused for programs). */
     open: (id: string) => api<Record<string, never>>('library_open', { id }),
+    /** The system's own file picker; empty when it was cancelled. */
+    pickFiles: () => api<{ paths: string[] }>('files_pick', { title: 'Add to the Library' }),
+    /** Uploads files of this computer, into an album (by id or name) when one is given. */
+    add: (paths: string[], album?: string) => api<{ items: { id?: string }[] }>('library_add', { paths, ...(album ? { album } : {}) }),
     update: (args: LibraryUpdateArgs) => api<{ items: LibraryItem[]; undoToken: string }>('library_update', args),
     remove: (ids: string[]) => api<{ deleted: number; undoToken: string }>('library_delete', { ids }),
     undo: (token: string) => api<Record<string, never>>('library_undo', { token }),

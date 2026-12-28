@@ -4,32 +4,23 @@
 //!
 //! | method | route |
 //! |---|---|
-//! | [`Client::board_page`] | `/api/board?column=…&level=exclude:0` (project rows never show as cards) |
+//! | [`Client::board_page`] | `/api/board?column=…&level=exclude:0&withContext=true` (project rows never show as cards; each card names its project and when it last changed) |
 //! | [`Client::item`] | `/api/items/<id>` (the slim item plus its latest checkpoint headline) |
 //! | [`Client::item_detail`] | `/api/items/<id>/detail` |
 //! | [`Client::history`] | `/api/items/<id>/history?full=true` |
 //! | [`Client::artifacts`] | `/api/items/<id>/artifacts?full=true` |
 //! | [`Client::loops`] / [`Client::loop_text`] | `/api/items/<id>/loops[/<loop id>]` |
-//! | [`Client::fleet_page`] / [`Client::fleet`] | `/api/fleet` |
-//! | [`Client::ready`] | `/api/ready` |
 //!
 //! Ids are 1 to 512 characters of letters, digits and `_.:-`, never `.` or `..`; cursors are at
 //! most 4096 characters with no control characters; history and evidence cursors are all digits.
 //! A value outside those forms is refused before anything is sent.
 
 use crate::{encode, Client, StandupError};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub const COLUMNS: [&str; 4] = ["backlog", "in_progress", "waiting", "completed"];
 pub const MAX_ID_CHARS: usize = 512;
 pub const MAX_CURSOR_CHARS: usize = 4096;
-/// Pages the complete fleet read drains (32,000 live assignments at [`FLEET_PAGE`] a page), so it
-/// ends however the board answers.
-pub const MAX_FLEET_PAGES: usize = 320;
-/// Assignments asked for in one fleet page. The board refuses (with a 422) an answer that would be
-/// too long, so a refused page is asked for again at half the size, down to [`MIN_FLEET_PAGE`].
-const FLEET_PAGE: usize = 100;
-const MIN_FLEET_PAGE: usize = 10;
 
 fn invalid(m: &str) -> StandupError {
     StandupError::Invalid(m.to_owned())
@@ -75,16 +66,9 @@ fn cursor_part(cursor: Option<&str>, digits: bool) -> Result<String, StandupErro
     }
 }
 
-/// Every live assignment, drained page by page. `complete` is false when the drain stopped at
-/// [`MAX_FLEET_PAGES`] or the board repeated a cursor: the holders it shows may then be partial.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FleetSnapshot {
-    pub assignments: Vec<Value>,
-    pub complete: bool,
-}
-
 impl Client {
-    /// One page of one column. `project` limits the read to one project's whole subtree.
+    /// One page of one column: work to do by priority, everything else by its last change, newest
+    /// first. `project` limits the read to one project's whole subtree.
     pub fn board_page(
         &self,
         column: &str,
@@ -95,8 +79,13 @@ impl Client {
         if !COLUMNS.contains(&column) {
             return Err(invalid("that is not a board column"));
         }
+        let sort = if column == "backlog" {
+            "priority"
+        } else {
+            "updated"
+        };
         let mut path = format!(
-            "/api/board?column={column}&level=exclude%3A0&limit={}",
+            "/api/board?column={column}&level=exclude%3A0&withContext=true&sort={sort}&direction=desc&limit={}",
             limit(page_limit, 200)
         );
         if let Some(p) = project {
@@ -175,72 +164,6 @@ impl Client {
             encode(check_id(id)?),
             encode(check_id(loop_id)?)
         ))
-    }
-
-    pub fn fleet_page(
-        &self,
-        page_limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<Value, StandupError> {
-        self.get_json(&format!(
-            "/api/fleet?limit={}{}",
-            limit(page_limit, 500),
-            cursor_part(cursor, false)?
-        ))
-    }
-
-    /// The whole fleet: page after page until the board has no more, a cursor repeats or
-    /// [`MAX_FLEET_PAGES`] is reached.
-    pub fn fleet(&self) -> Result<FleetSnapshot, StandupError> {
-        let mut assignments = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
-        let mut size = FLEET_PAGE;
-        let mut pages = 0;
-        while pages < MAX_FLEET_PAGES {
-            let page = match self.fleet_page(size, cursor.as_deref()) {
-                // Once shrunk, the page stays small for the rest of the read.
-                Err(StandupError::Status(422)) if size > MIN_FLEET_PAGE => {
-                    size = (size / 2).max(MIN_FLEET_PAGE);
-                    continue;
-                }
-                page => page?,
-            };
-            pages += 1;
-            if let Some(list) = page.get("assignments").and_then(Value::as_array) {
-                assignments.extend(list.iter().cloned());
-            }
-            match page.get("nextCursor").and_then(Value::as_str) {
-                Some(c) if !c.is_empty() => {
-                    if !seen.insert(c.to_owned()) {
-                        return Ok(FleetSnapshot {
-                            assignments,
-                            complete: false,
-                        });
-                    }
-                    cursor = Some(c.to_owned());
-                }
-                _ => {
-                    return Ok(FleetSnapshot {
-                        assignments,
-                        complete: true,
-                    })
-                }
-            }
-        }
-        Ok(FleetSnapshot {
-            assignments,
-            complete: false,
-        })
-    }
-
-    /// Whether the board says it is ready. A board that answers "not ready" (503) is an answer, not
-    /// an error: `{"ready": false}`.
-    pub fn ready(&self) -> Result<Value, StandupError> {
-        match self.get_json("/api/ready") {
-            Err(StandupError::Status(503)) => Ok(json!({ "ready": false })),
-            other => other,
-        }
     }
 
     /// Board search with the Tasks view's rules: the text is 2 to 200 characters once

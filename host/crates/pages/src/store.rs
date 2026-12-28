@@ -10,6 +10,7 @@
 //!   canonical path) and only ever reached through a session the host opened for that path, so a
 //!   page can neither name nor read another page's row. Saves are optimistic: a save quoting a
 //!   stale revision is refused rather than overwriting.
+//! - `page_seen`: when each page was last looked at, so the list can say which has changed since.
 
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::{json, Value};
@@ -40,6 +41,48 @@ pub fn init(tx: &Transaction<'_>) -> rusqlite::Result<()> {
              updated_at INTEGER NOT NULL
          );",
     )
+}
+
+/// Adds `page_seen`. The pages pinned before it existed count as seen now, or every one of them
+/// would read as new. Re-running does nothing.
+pub fn add_seen(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let has: bool = tx.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'page_seen'",
+        [],
+        |r| r.get::<_, i64>(0).map(|n| n > 0),
+    )?;
+    if !has {
+        tx.execute_batch(
+            "CREATE TABLE page_seen (path_key TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);",
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO page_seen SELECT path_key, ?1 FROM pinned_pages",
+            [helm_core::now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+/// The page is on screen now.
+pub fn mark_seen(tx: &Transaction<'_>, key: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO page_seen (path_key, seen_at) VALUES (?1, ?2)
+         ON CONFLICT(path_key) DO UPDATE SET seen_at = ?2",
+        params![key, now],
+    )?;
+    Ok(())
+}
+
+/// When a pinned page was last on screen, by pin id; 0 when it never was.
+pub fn seen_at(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<i64> {
+    let at: Option<i64> = tx
+        .query_row(
+            "SELECT s.seen_at FROM pinned_pages p JOIN page_seen s ON s.path_key = p.path_key WHERE p.id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(at.unwrap_or(0))
 }
 
 /// Gives `pinned_pages` its `position` column (set only once someone reorders the list;
@@ -162,7 +205,8 @@ impl From<rusqlite::Error> for PinError {
 }
 
 /// Pins a page for a profile, or updates the pin it already has (a new title or linked chat when
-/// given; the old ones stay otherwise). Returns the row and whether it is new.
+/// given; the old ones stay otherwise). A new pin counts as seen at the pinning moment. Returns
+/// the row and whether it is new.
 #[allow(clippy::too_many_arguments)]
 pub fn pin(
     tx: &Transaction<'_>,
@@ -199,6 +243,9 @@ pub fn pin(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![id, profile, key, path, title, chat_id, now],
     )?;
+    // The pin counts as seen now, or a fresh one would read as Updated until it is opened for
+    // the first time — the reason the `page_seen` migration counts the pins that existed then.
+    mark_seen(tx, key, now)?;
     Ok((pin_by_key(tx, profile, key)?.unwrap_or(Value::Null), true))
 }
 
@@ -333,6 +380,9 @@ mod tests {
     fn db() -> (tempfile::TempDir, Database) {
         let mut reg = MigrationRegistry::new();
         reg.initializer("pages", init);
+        // A pin counts as seen at the pinning moment, so the seen table is part of the harness
+        // exactly as the app registers it.
+        reg.initializer("pages-seen", add_seen);
         // The roll-over column belongs to the chats crate; a pin's reads follow it.
         reg.initializer("stacks", |tx| {
             tx.execute_batch("ALTER TABLE chats ADD COLUMN stack_id TEXT;")
@@ -403,6 +453,8 @@ mod tests {
             (a["title"].as_str(), a["chatId"].as_str()),
             (Some("k1"), Some("c1"))
         );
+        // The fresh pin counts as seen at the pinning moment, so it does not read as Updated.
+        assert_eq!(db.snapshot(|tx| seen_at(tx, "i1")).unwrap(), 10);
         // Pinning again keeps the id and the chat, and takes a new title.
         let (b, fresh) = pin_it("zz", "", "k1", Some("  Progress  "), None, 20).unwrap();
         assert!(!fresh);
@@ -410,6 +462,8 @@ mod tests {
             (b["id"].as_str(), b["title"].as_str(), b["chatId"].as_str()),
             (Some("i1"), Some("Progress"), Some("c1"))
         );
+        // ...and leaving the seen time alone: re-pinning is not a new look at the page.
+        assert_eq!(db.snapshot(|tx| seen_at(tx, "i1")).unwrap(), 10);
         pin_it("i2", "profile-a", "k2", Some("Mine"), None, 30).unwrap();
         pin_it("i3", "profile-b", "k3", Some("Other"), None, 40).unwrap();
         let titles = |profile: Option<&str>| -> Vec<String> {
@@ -502,6 +556,10 @@ mod tests {
             !pinned_for("profile-a", "k2"),
             "unpinning takes the network rule away too"
         );
+        // Pinning it again is a new pin: it counts as seen at the new pin's moment, not the old
+        // one's.
+        pin_it("i5", "profile-a", "k2", None, None, 60).unwrap();
+        assert_eq!(db.snapshot(|tx| seen_at(tx, "i5")).unwrap(), 60);
 
         // The per-profile cap.
         db.write(|tx| {

@@ -1,7 +1,7 @@
 // A fake Agent Standup read server. It serves the routes Helm's read-only client calls, in the
 // live response shapes: projects (paged by `limit` and `cursor`), the four board columns, items
-// (summary, detail, history, evidence, open loops), the fleet, readiness and search, behind a
-// made-up bearer token (`/api/ready` needs none). The one write Helm makes, a project's new title
+// (summary, detail, history, evidence, open loops) and search, behind a
+// made-up bearer token. The one write Helm makes, a project's new title
 // (`PATCH /api/items/<id>` with `{title}`), is taken, applied and recorded in `titles`. Every other
 // non-GET request is answered 405 and recorded as a violation, so a test fails on any other
 // write. `GET /__fake/requests` returns the log.
@@ -132,12 +132,14 @@ const slimItem = (i: BoardItemFixture) => ({
   priority: i.priority,
   area: 'desktop-app',
   repo: null,
-  blockedReason: null,
-  blockedOnType: null,
+  blockedReason: i.state === 'blocked' ? i.headline : null,
+  blockedOnType: i.state === 'blocked' ? 'person' : null,
   blockedOnPersonId: null,
   pauseReason: null,
   originType: 'person',
   links: i.links,
+  updatedAt: '2026-10-28T09:00:00.000Z',
+  project: { id: i.projectId, title: i.projectId },
 });
 
 /** A page of `list` after the entry whose key is `cursor`. */
@@ -217,7 +219,6 @@ export async function startFakeBoard(opts: { port?: number; token?: string; proj
     }
     const q = url.searchParams;
     const limitOf = (max: number, dflt: number) => Math.min(max, Math.max(1, Number(q.get('limit') ?? dflt)));
-    if (url.pathname === '/api/ready') return send(res, 200, { ready: true, database: true, migrationsApplied: 1, migrationsPending: 0 });
     if (!authorized) return send(res, 401, { error: { code: 'unauthorized', message: 'Missing or wrong token.' } });
 
     if (url.pathname === '/api/projects') {
@@ -245,14 +246,6 @@ export async function startFakeBoard(opts: { port?: number; token?: string; proj
         ]),
       );
       return send(res, 200, { board: { columns, notice: null } });
-    }
-
-    if (url.pathname === '/api/fleet') {
-      const rows = items.flatMap((i) =>
-        i.holders.map((h) => ({ ...slimAssignment(h), id: `asg-${i.id}-${h.holderId}`, machine: h.machine, branch: 'work', worktree: null, model: null, effort: null, sessionId: 's', rootSessionId: 's', pid: null, claimedAt: '2026-10-28T08:00:00.000Z', releasedAt: null, itemId: i.id, itemTitle: i.title, itemKind: 'task', itemState: i.state })),
-      );
-      const { part, next } = pageOf(rows, limitOf(500, 50), q.get('cursor'), (r) => r.id);
-      return send(res, 200, { assignments: part, nextCursor: next });
     }
 
     if (url.pathname === '/api/search') {

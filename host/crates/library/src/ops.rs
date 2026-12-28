@@ -2,8 +2,8 @@
 //! `library_albums`, `library_item`, `library_seen`), the pictures (`library_preview`,
 //! `library_image`), showing and opening the original (`library_reveal`, `library_open`), the
 //! changes with their Undo (`library_update`, `library_delete`, `library_undo`,
-//! `library_album_create`, `library_album_update`) and sending items to a chat
-//! (`library_send_to_chat`).
+//! `library_album_create`, `library_album_update`), adding files (`library_add`) and sending items
+//! to a chat (`library_send_to_chat`).
 //!
 //! The reads answer from the mirror, never the hub: the list a window shows is the mirror's, and
 //! the hub is only asked about its own status (and remembered knobs). The default view is decided
@@ -36,6 +36,7 @@ pub fn register_ops(reg: &mut helm_ipc::OpRegistry) {
         .blocking("library_undo", OpClass::Maintenance, undo)
         .blocking("library_album_create", OpClass::Maintenance, album_create)
         .blocking("library_album_update", OpClass::Maintenance, album_update)
+        .blocking("library_add", OpClass::Maintenance, add)
         .blocking("library_send_to_chat", OpClass::Maintenance, send_to_chat);
 }
 
@@ -88,7 +89,7 @@ pub(crate) fn status(ctx: &OpCtx, _args: Value) -> Result<Value, ApiError> {
     Ok(out)
 }
 
-/// `library_list {album?, query?, person?, kind?, since?, limit?, cursor?}`: one page of items,
+/// `library_list {album?, query?, person?, kind?, source?, since?, limit?, cursor?}`: one page of items,
 /// newest first.
 pub(crate) fn list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let db = ctx.services.need::<helm_core::db::Database>()?;
@@ -109,6 +110,7 @@ pub(crate) fn list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
         album: args.get("album").and_then(Value::as_str),
         query: args.get("query").and_then(Value::as_str),
         kind: args.get("kind").and_then(Value::as_str),
+        source: args.get("source").and_then(Value::as_str),
         since: args.get("since").and_then(Value::as_str),
         limit,
         offset,
@@ -117,13 +119,16 @@ pub(crate) fn list(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     Ok(json!({ "items": page.items, "cursor": page.cursor }))
 }
 
-/// `library_albums {person?}`: the albums a view shows, each with its live item count.
+/// `library_albums {person?}`: the albums a view shows, each with its live item count and its newest
+/// pictures, and the same two for everything (`all`) and for what chats filed (`chats`).
 pub(crate) fn albums(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let db = ctx.services.need::<helm_core::db::Database>()?;
     let lib = library(ctx)?;
     let view = view_for(ctx, &lib, &args)?;
     let albums = store::albums(&db, &view).map_err(internal)?;
-    Ok(json!({ "albums": albums }))
+    let all = store::summary(&db, &view, None).map_err(internal)?;
+    let chats = store::summary(&db, &view, Some("chat")).map_err(internal)?;
+    Ok(json!({ "albums": albums, "all": all, "chats": chats }))
 }
 
 /// `library_item {id}`: one item as the mirror holds it.
@@ -311,12 +316,8 @@ pub(crate) fn image(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
     let db = ctx.services.need::<helm_core::db::Database>()?;
     let meta = fetch::meta_of(&db, &id)
         .ok_or_else(|| ApiError::new("not_found", "That item is no longer in the Library."))?;
-    let web = matches!(
-        meta.mime.as_str(),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    );
     let fetcher = fetch_for(ctx)?;
-    if web {
+    if fetch::drawable(&meta.mime) {
         if let Ok(path) = fetcher.ensure_original(&id) {
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             if size > 0 && size <= IMAGE_MAX {
@@ -990,4 +991,132 @@ pub(crate) fn send_to_chat(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> 
     }
     let attached = results.iter().filter(|r| r.is_ok()).count();
     Ok(json!({ "attached": attached }))
+}
+
+// ---------------------------------------------------------------- adding files
+
+/// At most this many files in one call.
+pub(crate) const MAX_ADD: usize = 20;
+
+fn refused(message: impl Into<String>) -> ApiError {
+    ApiError::new("refused", message)
+}
+
+/// The album an `add` argument names: the mirror's id when it is there, the name as it is when
+/// it is not (the hub finds it or makes it), and anything else stands as it is (the hub refuses
+/// an id that does not exist).
+fn album_argument(db: &helm_core::db::Database, name_or_id: &str) -> Value {
+    let live: Option<String> = db
+        .snapshot(|tx| -> rusqlite::Result<Option<String>> {
+            Ok(tx
+                .query_row(
+                    "SELECT id FROM library_albums WHERE deleted_at IS NULL AND (id = ?1 OR name COLLATE NOCASE = ?1)",
+                    [name_or_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok())
+        })
+        .ok()
+        .flatten();
+    match live {
+        Some(id) => json!({ "album": id }),
+        None => json!({ "albumName": name_or_id }),
+    }
+}
+
+/// `library_add {paths, album?, caption?, scope?}`: each file is gated (no links, no shares, no
+/// Helm's own folders but the attachments one) and uploaded as an original; the mirror is brought up
+/// to date before the items answer.
+pub(crate) fn add(ctx: &OpCtx, args: Value) -> Result<Value, ApiError> {
+    let paths = id_list(&args, "paths")?;
+    if paths.len() > MAX_ADD {
+        return Err(ApiError::bad_args(format!(
+            "At most {MAX_ADD} files at a time."
+        )));
+    }
+    let db = ctx.services.need::<helm_core::db::Database>()?;
+    let lib = library(ctx)?;
+    let hub = lib.hub();
+    let profile = ctx.services.get::<helm_core::profile::Profile>();
+    let album = match args.get("album").and_then(Value::as_str) {
+        Some(name) => album_argument(&db, name),
+        None => json!({}),
+    };
+    let mut items = Vec::with_capacity(paths.len());
+    for (i, raw) in paths.iter().enumerate() {
+        let which = format!("File {}", i + 1);
+        let path = gate_add_path(raw, profile.as_deref())
+            .map_err(|e| refused(format!("{which}: {}", e.message)))?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("file-{}", i + 1));
+        let mut meta = json!({
+            "clientId": uuid::Uuid::new_v4().simple().to_string(),
+            "part": "original",
+            "name": name,
+        });
+        for key in ["caption", "scope"] {
+            if let Some(v) = args.get(key) {
+                meta[key] = v.clone();
+            }
+        }
+        if let Some(obj) = album.as_object() {
+            for (k, v) in obj {
+                meta[k] = v.clone();
+            }
+        }
+        let reply = hub
+            .upload_file(&meta, &path)
+            .map_err(|e| refused(format!("{which}: {}", e.message())))?;
+        items.push(reply.get("item").cloned().unwrap_or(json!({})));
+    }
+    // The mirror catches up before answering, so the items below are the ones a list would show.
+    lib.mark_dirty();
+    let _ = lib.sync();
+    let mut out = Vec::with_capacity(items.len());
+    for row in &items {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            out.push(json!({ "filed": true }));
+            continue;
+        };
+        match item(ctx, json!({ "id": id })) {
+            Ok(v) => out.push(v["item"].clone()),
+            // The hub holds it; this computer's mirror is still catching up.
+            Err(_) => out.push(json!({
+                "id": id,
+                "name": row.get("name").cloned().unwrap_or(json!("")),
+                "mime": row.get("mime").cloned().unwrap_or(json!("")),
+                "size": row.get("size").cloned().unwrap_or(json!(0)),
+                "caption": row.get("caption").cloned().unwrap_or(json!("")),
+                "local": false,
+            })),
+        }
+    }
+    Ok(json!({ "items": out }))
+}
+
+/// The refusals a path added to the Library must pass: the lexical gate, no link along the way,
+/// not inside Helm's own folders (the attachments folder a reply's file lands in is the one
+/// exception, so a Telegram attachment can be filed), and a file that is there.
+fn gate_add_path(
+    raw: &str,
+    profile: Option<&helm_core::profile::Profile>,
+) -> Result<PathBuf, ApiError> {
+    let path = helm_platform::pathgate::check(raw).map_err(|r| refused(r.message()))?;
+    helm_platform::fs::refuse_links_along(&path)
+        .map_err(|_| refused("that path goes through a link."))?;
+    if let Some(profile) = profile {
+        let own = profile
+            .dir
+            .canonicalize()
+            .unwrap_or_else(|_| profile.dir.clone());
+        if path.starts_with(&own) && !path.starts_with(own.join("attachments")) {
+            return Err(refused("that path is inside Helm's own folders."));
+        }
+    }
+    if !path.is_file() {
+        return Err(refused("that file does not exist."));
+    }
+    Ok(path)
 }

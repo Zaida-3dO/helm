@@ -668,4 +668,89 @@ mod tests {
             .unwrap()
             .contains("no calls in the background"));
     }
+
+    /// The sign-in wake: a chat's worker reports that the person finished the sign-in the chat
+    /// asked for in their browser, and the chat wakes with a note naming the site. The note is
+    /// stored and counts as delivered; the chat reads it on its next run. The worker's watching
+    /// of the tab is in worker/src/mcp/bridge.ts; this is the host half of the wake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_wakes_the_chat_with_a_note_naming_the_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = MigrationRegistry::new();
+        crate::register_migrations(&mut reg);
+        helm_chats::register_migrations(&mut reg);
+        let db = Arc::new(Database::open(&dir.path().join("t.sqlite3"), &reg).unwrap());
+        let chat = "66666666-6666-6666-6666-666666666666";
+        db.write(|tx| {
+            tx.execute(
+                "INSERT INTO projects(id, name, created_at) VALUES ('p', 'P', 1)",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO chats(id, project_id, created_at, updated_at) VALUES (?1, 'p', 1, 1)",
+                [chat],
+            )?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        let profile_dir = dir.path().join("prof");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let rt = Arc::new(helm_chats::ChatRuntime::new(
+            db.clone(),
+            Arc::new(helm_chats::clock::Clock::new(0)),
+            Arc::new(helm_ipc::NullSink),
+            Arc::new(helm_chats::ProcessSpawner::new(
+                profile_dir.clone(),
+                profile_dir.display().to_string(),
+                false,
+                None,
+            )),
+            helm_chats::RuntimeConfig {
+                profile_dir,
+                limits: Default::default(),
+            },
+            tokio::runtime::Handle::current(),
+        ));
+        let mut services = helm_ipc::Services::new();
+        services.insert(db.clone());
+        services.insert(rt);
+        let services = Arc::new(services);
+        let mut r = HostToolRegistry::new();
+        register_host_tools(&mut r);
+        let tools = HostTools::new(Arc::new(r));
+        let req = ChatRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            operation: SIGNED_IN_TOOL.into(),
+            args: json!({"site": "shop.example"}),
+            caller: Some(CallerBinding {
+                child: false,
+                tool_call_id: None,
+            }),
+        };
+        let caller = Caller {
+            chat_id: chat.into(),
+            restricted: None,
+        };
+        let out = tools
+            .call(services, Arc::new(helm_ipc::NullSink), &caller, &req)
+            .await;
+        assert_eq!(out["ok"], json!(true), "{out}");
+        assert_eq!(
+            out["result"]["delivered"],
+            json!(true),
+            "the stored wake note counts as delivered: {out}"
+        );
+        let texts: Vec<String> = db
+            .write(|tx| {
+                let mut stmt = tx.prepare("SELECT text FROM submissions WHERE chat_id = ?1")?;
+                let rows = stmt
+                    .query_map([chat], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, rusqlite::Error>(rows)
+            })
+            .unwrap();
+        assert_eq!(texts.len(), 1, "exactly one wake note: {texts:?}");
+        assert!(texts[0].contains("shop.example"), "{}", texts[0]);
+        assert!(texts[0].contains("signed in"), "{}", texts[0]);
+    }
 }

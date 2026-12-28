@@ -264,6 +264,7 @@ fn query<'a>(
         album,
         query,
         kind: None,
+        source: None,
         since: None,
         limit,
         offset,
@@ -318,7 +319,8 @@ fn two_pages_apply_and_the_default_view_holds() {
     assert_eq!(items[0]["owner"]["personId"], "7");
     assert_eq!(items[0]["albums"][0]["id"], "inbox");
     assert_eq!(items[0]["width"], json!(100));
-    assert_eq!(items[0]["preview"], json!(false));
+    // No preview on the hub, but a picture this PC can draw: it makes its own.
+    assert_eq!(items[0]["preview"], json!(true));
     assert_eq!(items[0]["local"], json!(false));
 
     // The album rail: the inbox is shared, so everyone sees it.
@@ -326,6 +328,12 @@ fn two_pages_apply_and_the_default_view_holds() {
     assert_eq!(albums.len(), 1);
     assert_eq!(albums[0]["id"], "inbox");
     assert_eq!(albums[0]["count"], json!(3));
+    // Its cover holds only pictures this person sees, the newest first.
+    let cover = json!([{"id": "b", "preview": true}, {"id": "a", "preview": true}]);
+    assert_eq!(albums[0]["covers"], cover);
+    let everything = ops::albums(&h.ctx(), json!({})).unwrap();
+    assert_eq!(everything["all"], json!({"count": 2, "covers": cover}));
+    assert_eq!(everything["chats"], json!({"count": 0, "covers": []}));
 
     // One event per applied page.
     assert_eq!(h.events.kinds(), ["library_changed", "library_changed"]);

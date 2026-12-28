@@ -5,7 +5,7 @@
 // an item id prefix the item is looked up too, and its row comes first. Answers are cached for the
 // life of the dialog, in memory only. Rows are plain text; choosing one opens Tasks at that item.
 
-import { itemIdPrefix, normaliseBoardQuery, shortId } from '../tasks/model.ts';
+import { itemIdPrefix, normaliseBoardQuery, stateOf } from '../tasks/model.ts';
 import { toBoardError, type BoardReader } from '../tasks/reader.ts';
 import { rowId, type Row, type SearchSource } from './sources.ts';
 
@@ -44,7 +44,7 @@ export function boardSource(d: BoardDeps): SearchSource {
   const row = (id: string, title: string, state: string, headline: string | null): Row => ({
     id: rowId('board', id),
     title,
-    subtitle: `${state} · ${shortId(id)}`,
+    subtitle: stateOf({ id, title, state, headline }).label,
     snippet: headline?.trim() || undefined,
     open: () => {
       d.openTasks(id);
