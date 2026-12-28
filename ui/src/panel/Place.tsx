@@ -1,5 +1,6 @@
-// A place of the app: Tasks, Library, Pages, Queue, Flagged, Schedules or Health. Whoever holds
-// its data renders it, and it draws itself in the side panel while it is the open place.
+// A place of the app: Tasks, Library, Pages, Queue, Flagged, Schedules, Health or Archived.
+// Whoever holds its data renders it, and it draws itself in the side panel while it is the open
+// place.
 
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
