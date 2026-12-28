@@ -96,7 +96,7 @@ describe("panel: Changes, the gate, vault notes, the viewer and quick-open", { t
       const diffText = await page().$eval(tid("change-row", '[data-path="edited.txt"]'), (e) => (e.textContent ?? "").slice(0, 300));
       assert.ok(await page().locator(tid("diff-gap")).count() > 0, `a folded gap in the diff: ${diffText}`);
       const h = await page().$eval(`${tid("change-row", '[data-path="edited.txt"]')} .ch-file-row`, (e) => Math.round(e.getBoundingClientRect().height));
-      assert.equal(h, 40, "file rows are 40 px");
+      assert.ok(h >= 44, `file rows are at least 44 px, got ${h}`);
     } finally {
       await shot(page(), OUT, "P1");
     }

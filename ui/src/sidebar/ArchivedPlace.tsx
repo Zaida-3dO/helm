@@ -10,7 +10,7 @@ import { Button, EmptyState, Item, ItemList, LoadingItems, TextInput, Tile, toas
 import { IconArchive, IconRestore, IconSearch } from '../ui/icons.tsx';
 import { SidebarActions } from './actions.ts';
 import { SidebarData } from './data.ts';
-import { sidebarUndo } from './undo.ts';
+import { sidebarUndo, type UndoEntry } from './undo.ts';
 import { age } from './status.ts';
 import './archived.css';
 
@@ -65,6 +65,40 @@ function OpenArchived() {
     }
   }, [pops, cursor]);
 
+  /** A restored chat leaves this list at once, and the notice can put it away again. */
+  const restoreRow = useCallback(
+    async (r: SidebarRow) => {
+      if (!(await act.restore(r))) return;
+      setRows((rs) => (rs ?? []).filter((x) => x.chatId !== r.chatId));
+      const entry: UndoEntry = {
+        label: 'Restore chat',
+        undo: async () => {
+          await shell.ops.archive(r.chatId);
+          // It is put away again: re-read the list so the chat shows in it.
+          try {
+            const p = await pops.page('archived');
+            setRows(p.rows);
+            setCursor(p.nextCursor);
+          } catch {
+            // The list stays as it is; the place reads it again when it opens.
+          }
+        },
+        redo: async () => {
+          await shell.ops.restore(r.chatId);
+          setRows((rs) => (rs ?? []).filter((x) => x.chatId !== r.chatId));
+        },
+      };
+      sidebarUndo.push(entry);
+      toast.show({
+        kind: 'undo',
+        icon: 'archive',
+        text: `Restored “${r.title || 'Untitled chat'}”`,
+        action: { label: 'Undo', hint: 'Ctrl+Z', run: () => void sidebarUndo.undoEntry(entry) },
+      });
+    },
+    [act, shell.ops, pops],
+  );
+
   const nameOf = useCallback((id: string) => projects.find((p) => p.id === id)?.name ?? '', [projects]);
   const q = query.trim().toLowerCase();
   const shown = (rows ?? []).filter((r) => !q || (r.title || 'Untitled').toLowerCase().includes(q) || nameOf(r.groupProjectId).toLowerCase().includes(q));
@@ -106,7 +140,7 @@ function OpenArchived() {
                     sub={nameOf(r.groupProjectId) || undefined}
                     meta={age(r.lastActivityAt, now)}
                     onOpen={() => shell.chooseChat(r.chatId)}
-                    actions={[{ id: 'restore', icon: <IconRestore size={14} />, label: `Restore ${r.title || 'chat'}`, onClick: () => void act.restore(r) }]}
+                    actions={[{ id: 'restore', icon: <IconRestore size={14} />, label: `Restore ${r.title || 'chat'}`, onClick: () => void restoreRow(r) }]}
                     testId="archived-row"
                   />
                 ))}

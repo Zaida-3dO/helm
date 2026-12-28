@@ -10,7 +10,7 @@
   border: 1px solid var(--accent-line);
   border-radius: var(--radius-dialog);
   background: var(--surface);
-  box-shadow: var(--elev-2);
+  box-shadow: var(--elev-3);
   font-size: var(--type-md);
 }
 

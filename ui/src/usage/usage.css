@@ -48,11 +48,11 @@
 }
 
 .usage-fill[data-level='mid'] {
-  background: var(--warning);
+  background: var(--warn);
 }
 
 .usage-fill[data-level='high'] {
-  background: var(--error);
+  background: var(--danger);
 }
 
 .usage-pct {
@@ -175,11 +175,11 @@
 }
 
 .usage-bar-fill[data-level='mid'] {
-  background: var(--warning);
+  background: var(--warn);
 }
 
 .usage-bar-fill[data-level='high'] {
-  background: var(--error);
+  background: var(--danger);
 }
 
 .usage-bar-meta {
@@ -459,5 +459,5 @@
 }
 
 .cost-error {
-  color: var(--error);
+  color: var(--danger);
 }

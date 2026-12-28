@@ -24,7 +24,9 @@ function useFocusTrap(panel: React.RefObject<HTMLElement | null>, ready = true) 
     firstFocusTarget<HTMLElement>(el, FOCUSABLE)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !el) return;
-      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      // The rows of a listbox are not Tab stops: the combobox input moves through them with the
+      // arrow keys, and a palette can hold many rows (search, go to file).
+      const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null && !x.closest('[role="listbox"]'));
       if (items.length === 0) return;
       const i = items.indexOf(document.activeElement as HTMLElement);
       const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : i === items.length - 1 ? 0 : i + 1;

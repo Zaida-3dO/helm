@@ -538,10 +538,15 @@ button.ui-chip-main:hover {
   font-weight: 650;
   color: var(--muted);
 }
-.ui-menu-slot + .ui-menu-slot > .ui-menu-heading {
+/* A group's heading tells the run under it off with a line; the menu's first group needs none. */
+.ui-menu-group > .ui-menu-heading {
   margin-top: calc(4 * var(--ui-unit));
   border-top: 1px solid var(--line);
   padding-top: calc(6 * var(--ui-unit));
+}
+.ui-menu > .ui-menu-group:first-child > .ui-menu-heading {
+  margin-top: 0;
+  border-top: 0;
 }
 .ui-menu-item {
   display: flex;

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { UsageSnapshot } from '../../api/usage.ts';
 import { SignInAgain } from '../../transcript/SignInAgain.tsx';
-import { askedLine, expired, level, resetLine, windowText } from '../../usage/model.ts';
+import { askedLine, expired, level, readLine, resetLine, windowText } from '../../usage/model.ts';
 import { useUsageStore } from '../../usage/UsageMeter.tsx';
 import { Button, PillTabs } from '../../ui/index.ts';
 import { FeedbackTab } from './FeedbackTab.tsx';
@@ -93,6 +93,7 @@ function PlanBars({ snap, now }: { snap: UsageSnapshot | null; now: number }) {
             data-testid={`usage-card-${id}`}
             data-stale={stale ? 'true' : undefined}
             data-unknown={typeof w.pct === 'number' ? undefined : 'true'}
+            title={readLine(w, now)}
           >
             <div className="usage-bar-head">
               <span className="usage-bar-title">{title}</span>

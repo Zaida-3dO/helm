@@ -153,9 +153,11 @@ export class SidebarActions {
     this.archivedToast(row.title || 'Untitled chat', entry);
   }
 
-  async restore(row: SidebarRow): Promise<void> {
-    await this.run(() => this.d.ops.restore(row.chatId));
+  /** Restore the chat; true when the host took it (a failure has already been reported). */
+  async restore(row: SidebarRow): Promise<boolean> {
+    const chat = await this.run(() => this.d.ops.restore(row.chatId));
     await this.d.data.refetch([row.chatId]);
+    return chat !== undefined;
   }
 
   async remove(row: SidebarRow): Promise<void> {
