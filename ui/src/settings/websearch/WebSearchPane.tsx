@@ -6,9 +6,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, Checkbox, SettingRow, TextInput , Tooltip} from '../../ui/index.ts';
 import { webSearchOps, type WebSearchTest, type WebSearchView } from './api.ts';
 import './websearch.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -140,8 +141,8 @@ export function WebSearchPane() {
       </SettingRow>
       <SettingRow
         testId="websearch-import"
-        title="Import from OpenClaw"
-        description="Reads the Brave Search key from OpenClaw's settings file once and keeps it here. Nothing is shown and the file is not changed. Change the path if your file is somewhere else."
+        title={<>Import from OpenClaw <Tooltip text="Nothing is shown and the file is not changed. Change the path if your file is somewhere else."><IconInfo size={13} /></Tooltip></>}
+        description="Reads the Brave Search key from OpenClaw's settings file once and keeps it here."
       >
         <div className="websearch-field websearch-path">
           <TextInput
@@ -158,8 +159,8 @@ export function WebSearchPane() {
       </SettingRow>
       <SettingRow
         testId="websearch-offer"
-        title="Offer in Claude chats"
-        description="Chats on a local model always get web search while a key is set. Turn this on to give Claude chats the search tool too; each search spends your Brave allowance. A chat sees the change from its next start."
+        title={<>Offer in Claude chats <Tooltip text="Turn this on to give Claude chats the search tool too; each search spends your Brave allowance. A chat sees the change from its next start."><IconInfo size={13} /></Tooltip></>}
+        description="Chats on a local model always get web search while a key is set."
       >
         <Checkbox
           checked={view?.offerInClaudeChats ?? false}

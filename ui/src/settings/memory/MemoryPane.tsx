@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { profilesOps } from '../../api/profiles.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
+import { Button, Picker, SettingRow, TextArea, TextInput, Switch} from '../../ui/index.ts';
 import { memindexOps } from './api.ts';
 import {
   addPayload,
@@ -155,7 +155,7 @@ export function MemoryPane() {
           </div>
         )}
         <SettingRow testId="memory-switch-row" title="Index this material for search" description="Off stops the watcher and the nightly pass; the hub keeps answering searches with what it already has.">
-          <Checkbox label="On" checked={state?.enabled ?? false} data-testid="memory-switch" disabled={!state || busy} onChange={(on) => void saveSettings({ enabled: on })} />
+          <Switch label="On" checked={state?.enabled ?? false}  disabled={!state || busy} onChange={(on) => void saveSettings({ enabled: on })} testId="memory-switch" />
         </SettingRow>
         {hub && (
           <div className={`mem-hub mem-hub-${hub.tone}`} role="status" data-testid="memory-hub" data-hub={state?.hub}>
@@ -292,7 +292,7 @@ function SourceCard({
         )}
         {hasPath && <span className="mem-path" title={source.path}>{source.path}</span>}
         <span className="mem-spacer" />
-        <Checkbox label="Enabled" checked={source.enabled} data-testid="memory-enabled" disabled={busy} onChange={(on) => onChange({ enabled: on })} />
+        <Switch label="Enabled" checked={source.enabled}  disabled={busy} onChange={(on) => onChange({ enabled: on })} testId="memory-enabled" />
         <Button variant="text" danger data-testid="memory-remove" disabled={busy} onClick={onRemove}>
           Remove
         </Button>
@@ -302,7 +302,7 @@ function SourceCard({
           <span className="mem-label">Owner</span>
           <Picker
             settings
-            label="Owner"
+          label="Owner"
             testId="memory-person"
             value={source.personId}
             options={personOptions}
@@ -314,7 +314,7 @@ function SourceCard({
           <span className="mem-label">Who may find it</span>
           <Picker
             settings
-            label="Who may find it"
+          label="Who may find it"
             testId="memory-scope"
             value={source.scope}
             options={SCOPE_OPTIONS}
@@ -331,13 +331,13 @@ function SourceCard({
             const onlyOne = on && people.filter((q) => chatsRead(source.include, q)).length === 1;
             const eligible = chatsEligible(p);
             return (
-              <Checkbox
+              <Switch
                 key={p.id}
                 label={eligible ? p.name : `${p.name} (not on the hub: skipped)`}
                 checked={on}
-                data-testid={`memory-chats-${p.id}`}
                 disabled={busy || onlyOne}
                 onChange={(next) => onChange({ include: chatsToggle(source.include, people, p.id, next) })}
+                testId={`memory-chats-${p.id}`}
               />
             );
           })}

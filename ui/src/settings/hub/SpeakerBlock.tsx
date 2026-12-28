@@ -9,9 +9,10 @@ import type { ProjectNode } from '../../api/generated/projects/ProjectNode.ts';
 import { hubOps, type SpeakerSettings } from '../../api/hub.ts';
 import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, SettingRow, TextArea } from '../../ui/index.ts';
+import { Button, Picker, SettingRow, TextArea, Switch, Tooltip} from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { EFFORT_OPTIONS } from '../runtime/model.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 type Choice = { value: string; title: string; subtitle?: string };
 
@@ -206,8 +207,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       </SettingRow>
       {speaker && (
         <SettingRow
-          title="Model for new speaker chats"
-          description="The model a new room-speaker chat opens with. A small local one answers quickest, which is what a spoken answer needs. From the list opens it on the room speakers list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on the same model as any other new chat."
+          title={<>Model for new speaker chats <Tooltip text="A small local one answers quickest, which is what a spoken answer needs. From the list opens it on the room speakers list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on the same model as any other new chat."><IconInfo size={13} /></Tooltip></>}
+          description="The model a new room-speaker chat opens with."
         >
           <Picker
             settings
@@ -239,8 +240,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       )}
       {speaker && (
         <SettingRow
-          title="Model for quick answers"
-          description="A turn marked quick opens its talk's chat on this model — a small local one answers fastest. Leave it unset and quick turns open like deep ones. A later deep turn moves that chat up to the model above."
+          title={<>Model for quick answers <Tooltip text="Leave it unset and quick turns open like deep ones. A later deep turn moves that chat up to the model above."><IconInfo size={13} /></Tooltip></>}
+          description="A turn marked quick opens its talk's chat on this model — a small local one answers fastest."
         >
           <Picker
             settings
@@ -272,8 +273,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       )}
       {speaker && (
         <SettingRow
-          title="Roll a talk's chat over at"
-          description="When the next turn arrives to a chat this grown, it continues in a fresh one with a short carry-over note — no model turn, nothing lost. One size for each lane; 0 leaves it off."
+          title={<>Roll a talk's chat over at <Tooltip text="One size for each lane; 0 leaves it off."><IconInfo size={13} /></Tooltip></>}
+          description="When the next turn arrives to a chat this grown, it continues in a fresh one with a short carry-over note — no model turn, nothing lost."
         >
           <label className="hub-limit">
             Quick
@@ -316,8 +317,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && speaker.kept.length > 0 && (
         <SettingRow
           testId="hub-speaker-kept"
-          title="Kept after their talk"
-          description="These chats ended a talk with something still in them. Each puts itself away once nothing holds it and it has been quiet for half an hour — unless you write in it first."
+          title={<>Kept after their talk <Tooltip text="Each puts itself away once nothing holds it and it has been quiet for half an hour — unless you write in it first."><IconInfo size={13} /></Tooltip></>}
+          description="These chats ended a talk with something still in them."
         >
           {speaker.kept.map((k) => (
             <Button
@@ -336,8 +337,8 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       )}
       {speaker && (
         <SettingRow
-          title="Board for chats that arrive from the hub"
-          description="Where a new room-speaker, phone-voice or Telegram chat is shown, so what the house talked about with nobody at the screen can be found. One board for all three. App default leaves it to the same rules as any other new chat."
+          title={<>Board for chats that arrive from the hub <Tooltip text="One board for all three. App default leaves it to the same rules as any other new chat."><IconInfo size={13} /></Tooltip></>}
+          description="Where a new room-speaker, phone-voice or Telegram chat is shown, so what the house talked about with nobody at the screen can be found."
         >
           <Picker
             settings
@@ -354,16 +355,16 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && (
         <SettingRow
           testId="hub-speaker-lean"
-          title="Lean speaker chats"
-          description="A new room-speaker chat gets a short prompt of its own and few tools: faster for a small model; the chat can do less. The prompt and tool set below shape it. Chats already open keep how they started."
+          title={<>Lean speaker chats <Tooltip text="The prompt and tool set below shape it. Chats already open keep how they started."><IconInfo size={13} /></Tooltip></>}
+          description="A new room-speaker chat gets a short prompt of its own and few tools: faster for a small model; the chat can do less."
         >
-          <Checkbox
+          <Switch
             checked={speaker.lean}
             disabled={busy}
             aria-label="Lean speaker chats"
-            data-testid="hub-speaker-lean-box"
+            
             onChange={(on) => save({ lean: on })}
-          />
+            label="Lean speaker chats" testId="hub-speaker-lean-box" />
         </SettingRow>
       )}
       {speaker && speaker.lean && (
@@ -459,16 +460,16 @@ export function SpeakerBlock({ profileId }: { profileId: string | null }) {
       {speaker && (
         <SettingRow
           testId="hub-speaker-take"
-          title="Take the house speaker on this PC"
-          description="Off, this PC never receives this person's room-speaker turns, even while it is the only one up. On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."
+          title={<>Take the house speaker on this PC <Tooltip text="On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."><IconInfo size={13} /></Tooltip></>}
+          description="Off, this PC never receives this person's room-speaker turns, even while it is the only one up."
         >
-          <Checkbox
+          <Switch
             checked={speaker.takeSpeaker}
             disabled={busy}
             aria-label="Take the house speaker on this PC"
-            data-testid="hub-speaker-take-box"
+            
             onChange={(on) => save({ takeSpeaker: on })}
-          />
+            label="Take the house speaker on this PC" testId="hub-speaker-take-box" />
         </SettingRow>
       )}
       {speaker && (

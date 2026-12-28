@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useShell } from '../../shell/context.ts';
 import { COLOUR_PRESETS, COLOURS_DEFAULT, COLOURS_DEFAULT_PROFILE, CUSTOM_COLOURS_PREF, colourProfileKey, coloursAdjusted, coloursFor, isDefaultColours, matchingHue, onColoursAdjusted, withColours, type Colours, type Tint } from '../../shell/colours.ts';
-import { Button, Checkbox, Segmented, SettingRow, toast } from '../../ui/index.ts';
+import { Button, Segmented, SettingRow, toast, Switch} from '../../ui/index.ts';
 
 const SAVE_DELAY_MS = 300;
 
@@ -171,7 +171,7 @@ export function ColoursRow() {
             ]}
             onChange={(tint) => change({ tint })}
           />
-          <Checkbox label="More contrast" data-testid="colour-contrast" checked={colours.contrast === 'more'} onChange={(on) => change({ contrast: on ? 'more' : 'standard' })} />
+          <Switch label="More contrast"  checked={colours.contrast === 'more'} onChange={(on) => change({ contrast: on ? 'more' : 'standard' })} testId="colour-contrast" />
           <Button variant="text" data-testid="colour-reset" disabled={isDefaultColours(colours)} onClick={() => change({ ...COLOURS_DEFAULT })}>
             Reset
           </Button>

@@ -9,9 +9,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, SettingRow, TextInput, Switch, Tooltip} from '../../ui/index.ts';
 import { imageGenOps, type ImageGenSettings, type ImageGenTest, type ImageGenView, type ImageModel } from './api.ts';
 import './imagegen.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -155,10 +156,10 @@ export function ImageGenPane() {
     <div className="imagegen-pane" data-testid="settings-imagegen">
       <SettingRow
         testId="imagegen-enabled"
-        title="Make pictures with ComfyUI"
-        description="Lets a picture chat make pictures with an image model in ComfyUI on this PC: pick the image model in a new chat's model picker, and each message is the picture's prompt. The pictures are saved in the folder below and shown in the chat."
+        title={<>Make pictures with ComfyUI <Tooltip text="The pictures are saved in the folder below and shown in the chat."><IconInfo size={13} /></Tooltip></>}
+        description="Lets a picture chat make pictures with an image model in ComfyUI on this PC: pick the image model in a new chat's model picker, and each message is the picture's prompt."
       >
-        <Checkbox checked={s?.enabled ?? false} disabled={busy || !s} aria-label="Make pictures with ComfyUI" data-testid="imagegen-enabled-box" onChange={(on) => void save({ enabled: on })} />
+        <Switch checked={s?.enabled ?? false} disabled={busy || !s} label="Make pictures with ComfyUI"  onChange={(on) => void save({ enabled: on })} testId="imagegen-enabled-box" />
       </SettingRow>
       <SettingRow testId="imagegen-address" title="ComfyUI address" description="Where your ComfyUI listens, on this PC only. Test checks it answers and has what the default model needs.">
         <div className="imagegen-field">
@@ -178,8 +179,8 @@ export function ImageGenPane() {
       </SettingRow>
       <SettingRow
         testId="imagegen-program-row"
-        title="ComfyUI program"
-        description="The full path of ComfyUI's server program (a real .exe, not a script). With it, Helm starts ComfyUI when a picture chat needs it and stops only a ComfyUI it started itself. Empty: Helm uses a ComfyUI you start yourself."
+        title={<>ComfyUI program <Tooltip text="With it, Helm starts ComfyUI when a picture chat needs it and stops only a ComfyUI it started itself. Empty: Helm uses a ComfyUI you start yourself."><IconInfo size={13} /></Tooltip></>}
+        description="The full path of ComfyUI's server program (a real .exe, not a script)."
       >
         <TextInput
           aria-label="ComfyUI program"
@@ -213,8 +214,8 @@ export function ImageGenPane() {
       )}
       <SettingRow
         testId="imagegen-folder-row"
-        title="Save pictures in"
-        description="A plain folder on this PC. Synced folders (such as OneDrive), links and network shares are refused, because Helm reads the pictures back to show them. Leave it empty for the default."
+        title={<>Save pictures in <Tooltip text="Synced folders (such as OneDrive), links and network shares are refused, because Helm reads the pictures back to show them. Leave it empty for the default."><IconInfo size={13} /></Tooltip></>}
+        description="A plain folder on this PC."
       >
         <TextInput
           aria-label="Save pictures in"
@@ -245,7 +246,7 @@ export function ImageGenPane() {
         />
       </SettingRow>
       <SettingRow testId="imagegen-free-after-row" title="Give the card back after each request" description="Asks ComfyUI to unload its models when the pictures are done, so the graphics card is free for local models again.">
-        <Checkbox checked={s?.freeAfter ?? true} disabled={busy || !s} aria-label="Give the card back after each request" data-testid="imagegen-free-after" onChange={(on) => void save({ freeAfter: on })} />
+        <Switch checked={s?.freeAfter ?? true} disabled={busy || !s} label="Give the card back after each request"  onChange={(on) => void save({ freeAfter: on })} testId="imagegen-free-after" />
       </SettingRow>
       <SettingRow testId="imagegen-models-row" title="Image models" description="Each is offered under Pictures in a new chat's model picker; the default is the one Test checks. Ming-Image is built in.">
         <div className="imagegen-models" data-testid="imagegen-models" role="radiogroup" aria-label="Default image model">
@@ -282,8 +283,8 @@ export function ImageGenPane() {
       </SettingRow>
       <SettingRow
         testId="imagegen-add"
-        title="Add a workflow"
-        description="A ComfyUI workflow saved with Export (API). Put {{prompt}} where the prompt goes, and optionally {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} (the save node's file name)."
+        title={<>Add a workflow <Tooltip text="Put {{prompt}} where the prompt goes, and optionally {{negative}}, {{width}}, {{height}}, {{seed}}, {{steps}} and {{prefix}} (the save node's file name)."><IconInfo size={13} /></Tooltip></>}
+        description="A ComfyUI workflow saved with Export (API)."
       >
         {/* Three fields and a button do not fit beside the text: they take their own two lines under it. */}
         <div className="imagegen-add-fields">

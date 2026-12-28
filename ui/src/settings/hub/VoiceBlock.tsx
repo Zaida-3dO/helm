@@ -8,10 +8,11 @@ import type { LocalModelInfo, OffServer } from '../../api/types.ts';
 import { hubOps, type VoiceSettings, type VoiceWatch } from '../../api/hub.ts';
 import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, SettingRow } from '../../ui/index.ts';
+import { Button, Picker, SettingRow, Switch, Tooltip} from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { EFFORT_OPTIONS } from '../runtime/model.ts';
 import { compactCount } from '../../transcript/rowMeta.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 type Choice = { value: string; title: string; subtitle?: string };
 
@@ -171,7 +172,7 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
         )}
       </SettingRow>
       {voice && (
-        <SettingRow title="Model for new voice chats" description="The model a plain (deep) message opens its chat with. From the list opens it on the voice line list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on Claude Sonnet, which answers speech quickly. The phone shows this choice and can change it, and new Telegram chats open with it too.">
+        <SettingRow title={<>Model for new voice chats <Tooltip text="From the list opens it on the voice line list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on Claude Sonnet, which answers speech quickly. The phone shows this choice and can change it, and new Telegram chats open with it too."><IconInfo size={13} /></Tooltip></>} description="The model a plain (deep) message opens its chat with.">
           <Picker
             settings
             label="Model for new voice chats"
@@ -199,8 +200,8 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
       )}
       {voice && (
         <SettingRow
-          title="Model for quick answers"
-          description="A message marked quick on your phone opens its own chat on this model — a small local one answers fastest, and it stays separate from the deep one. Leave it unset and quick messages open like the others."
+          title={<>Model for quick answers <Tooltip text="Leave it unset and quick messages open like the others."><IconInfo size={13} /></Tooltip></>}
+          description="A message marked quick on your phone opens its own chat on this model — a small local one answers fastest, and it stays separate from the deep one."
         >
           <Picker
             settings
@@ -232,8 +233,8 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
       )}
       {voice && (
         <SettingRow
-          title="Roll a voice chat over at"
-          description="When the next message arrives to a chat this grown, it continues in a fresh one with a short carry-over note — no model turn, nothing lost. One size for each lane; 0 leaves it off."
+          title={<>Roll a voice chat over at <Tooltip text="One size for each lane; 0 leaves it off."><IconInfo size={13} /></Tooltip></>}
+          description="When the next message arrives to a chat this grown, it continues in a fresh one with a short carry-over note — no model turn, nothing lost."
         >
           <label className="hub-limit">
             Quick
@@ -312,16 +313,16 @@ export function VoiceBlock({ profileId }: { profileId: string | null }) {
       {voice && (
         <SettingRow
           testId="hub-voice-take"
-          title="Take my voice on this PC"
-          description="Off, this PC never receives this person's voice turns, even while it is the only one up. On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."
+          title={<>Take my voice on this PC <Tooltip text="On, it joins the PCs that may carry them. The PC of the home profile takes it unless you switch it off."><IconInfo size={13} /></Tooltip></>}
+          description="Off, this PC never receives this person's voice turns, even while it is the only one up."
         >
-          <Checkbox
+          <Switch
             checked={voice.takeVoice}
             disabled={busy}
             aria-label="Take my voice on this PC"
-            data-testid="hub-voice-take-box"
+            
             onChange={(on) => save({ takeVoice: on })}
-          />
+            label="Take my voice on this PC" testId="hub-voice-take-box" />
         </SettingRow>
       )}
       {voice && (

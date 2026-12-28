@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Checkbox, Picker, SettingRow, TextArea, TextInput, toast } from '../../ui/index.ts';
+import { Picker, SettingRow, TextArea, TextInput, toast, Switch, Tooltip} from '../../ui/index.ts';
 import type { SendBehavior } from '../../api/generated/index.ts';
 import { HOME_SEND_BEHAVIOR } from '../../api/types.ts';
 import { parseSendShortcut } from '../../hosttools/sendShortcut.ts';
@@ -17,6 +17,7 @@ import { parseSendBehavior, SEND_MODES, sendBehaviorDiff, WAIT_LIMITS, waitLimit
 import { parseNameList } from '../applied.ts';
 import { RolloverByModel } from './RolloverByModel.tsx';
 import './chat.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 /** A stored roll-over size as its box shows it; none stored is the default. */
 const sizeText = (tokens: number | null) => compactCount(tokens ?? ROLL_OVER_TOKENS);
@@ -161,17 +162,17 @@ function ChatPane() {
         />
       </SettingRow>
       <SettingRow title="Show send choices" description="Offer extra send keys and buttons for a message sent while Claude is working: Send now, or Steer in Interrupt mode." testId="setting-send-choices">
-        <Checkbox checked={sb.showChoices} onChange={(showChoices) => setSendBehavior({ showChoices })} />
+        <Switch checked={sb.showChoices} onChange={(showChoices) => setSendBehavior({ showChoices })}  label="Show send choices" />
       </SettingRow>
       <SettingRow
         title="Scroll to the latest message when I send"
         description="Sending jumps the chat to the bottom. Off: the chat stays where you are reading, and the Latest button brings you back."
         testId="setting-scroll-on-send"
       >
-        <Checkbox
+        <Switch
           checked={scrollOnSend}
           aria-label="Scroll to the latest message when I send"
-          data-testid="settings-scroll-on-send"
+          
           onChange={(on) => {
             shell.bus.dispatch({ kind: 'preferences', changed: { scrollOnSend: on } });
             void shell.api('preference', { key: 'scrollOnSend', value: on }).catch((err: unknown) => {
@@ -179,17 +180,17 @@ function ChatPane() {
               saveError(err);
             });
           }}
-        />
+          label="Scroll to the latest message when I send" testId="settings-scroll-on-send" />
       </SettingRow>
       <SettingRow
         title="Tap Shift twice to go to a file"
         description="Opens Go to file from anywhere in the window, as Ctrl+P does. Typing a capital letter never counts."
         testId="setting-double-shift"
       >
-        <Checkbox
+        <Switch
           checked={doubleShift}
           aria-label="Tap Shift twice to go to a file"
-          data-testid="settings-double-shift"
+          
           onChange={(on) => {
             shell.bus.dispatch({ kind: 'preferences', changed: { doubleShift: on } });
             void shell.api('preference', { key: 'doubleShift', value: on }).catch((err: unknown) => {
@@ -197,7 +198,7 @@ function ChatPane() {
               saveError(err);
             });
           }}
-        />
+          label="Tap Shift twice to go to a file" testId="settings-double-shift" />
       </SettingRow>
       <SettingRow
         title="Wait limit"
@@ -214,10 +215,10 @@ function ChatPane() {
         />
       </SettingRow>
       <SettingRow title="Stop one tool" description="Show a Stop button on a running tool, to end it without ending the whole turn." testId="setting-tool-stop">
-        <Checkbox checked={sb.toolStop} onChange={(toolStop) => setSendBehavior({ toolStop })} />
+        <Switch checked={sb.toolStop} onChange={(toolStop) => setSendBehavior({ toolStop })}  label="Stop one tool" />
       </SettingRow>
-      <SettingRow title="Autocomplete" description="Suggest the rest of the word you are typing; Tab accepts. Uses Claude's small model, or a loaded local model while Claude's limit is reached and for chats on a local model.">
-        <Checkbox
+      <SettingRow title={<>Autocomplete <Tooltip text="Uses Claude's small model, or a loaded local model while Claude's limit is reached and for chats on a local model."><IconInfo size={13} /></Tooltip></>} description="Suggest the rest of the word you are typing; Tab accepts.">
+        <Switch
           checked={ac}
           onChange={(on) => {
             setAc(on);
@@ -228,17 +229,17 @@ function ChatPane() {
               toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
             });
           }}
-        />
+          label="Autocomplete" />
       </SettingRow>
       <SettingRow
         title="Agents can read your editor selection"
         description="Lets agents ask for the file open in VS Code and the text selected in it. This needs Helm's small VS Code extension to be installed. Off until you turn it on."
         testId="setting-ide-context"
       >
-        <Checkbox
+        <Switch
           checked={ide}
           aria-label="Agents can read your editor selection"
-          data-testid="settings-ide-context"
+          
           onChange={(on) => {
             setIde(on);
             void shell.api('preference', { key: 'ideContext', value: on }).catch((err: unknown) => {
@@ -246,7 +247,7 @@ function ChatPane() {
               saveError(err);
             });
           }}
-        />
+          label="Agents can read your editor selection" testId="settings-ide-context" />
       </SettingRow>
       <SettingRow
         title="Roll a chat over by itself"
@@ -264,14 +265,14 @@ function ChatPane() {
       </SettingRow>
       <RolloverByModel />
       <SettingRow
-        title="Archive finished chats"
-        description="A chat that has sent its completed report to the chat that started it, and has then been quiet for ten minutes, is archived, with a note in the chat. Chats that are waiting on anything, pinned chats and the chat you have open are left alone."
+        title={<>Archive finished chats <Tooltip text="Chats that are waiting on anything, pinned chats and the chat you have open are left alone."><IconInfo size={13} /></Tooltip></>}
+        description="A chat that has sent its completed report to the chat that started it, and has then been quiet for ten minutes, is archived, with a note in the chat."
         testId="setting-archive-finished"
       >
-        <Checkbox
+        <Switch
           checked={archiveFinished}
           aria-label="Archive finished chats"
-          data-testid="settings-archive-finished"
+          
           onChange={(on) => {
             setArchiveFinished(on);
             void shell.api('preference', { key: 'archiveFinishedChats', value: on }).catch((err: unknown) => {
@@ -279,11 +280,11 @@ function ChatPane() {
               saveError(err);
             });
           }}
-        />
+          label="Archive finished chats" testId="settings-archive-finished" />
       </SettingRow>
       {ELEMENTS.map((e) => (
         <SettingRow key={e.id} title={e.title} description={e.description}>
-          <Checkbox
+          <Switch
             checked={isShown(els, e.id)}
             onChange={(on) => {
               const before = els;
@@ -296,7 +297,7 @@ function ChatPane() {
                 toast.show({ kind: 'error', text: `Could not save: ${String((err as Error).message ?? err)}` });
               });
             }}
-          />
+            label={e.title} />
         </SettingRow>
       ))}
       <SettingRow title="Hidden skills" description="Skills to leave out of the / menu, one name per line, without the slash." testId="setting-hidden-skills">

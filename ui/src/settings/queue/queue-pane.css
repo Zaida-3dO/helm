@@ -1,0 +1,20 @@
+/* Settings → Queue: how full the machine may run. The pane's own rows. */
+
+.queue-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-7);
+}
+
+.queue-pane p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.queue-setting,
+.queue-server-cap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+}

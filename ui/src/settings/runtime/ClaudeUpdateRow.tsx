@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, SettingRow, toast } from '../../ui/index.ts';
+import { Button, SettingRow, toast, Switch} from '../../ui/index.ts';
 import { claudeUpdateRow, type ClaudeUpdateStatus } from './model.ts';
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String((e as { message?: unknown })?.message ?? e));
@@ -64,13 +64,13 @@ export function ClaudeUpdateRow({ onUpdated }: { onUpdated: () => void }) {
       >
         {row.button}
       </Button>
-      <Checkbox
+      <Switch
         checked={status?.enabled ?? true}
         disabled={blocked}
         onChange={(on) => run('claude_update_set', { enabled: on })}
-        data-testid="claude-update-auto"
+        
         aria-label="Keep Claude Code up to date"
-      />
+        label="Keep Claude Code up to date" testId="claude-update-auto" />
     </SettingRow>
   );
 }

@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { hubOps, type LauncherState } from '../../api/hub.ts';
 import { useShell } from '../../shell/context.ts';
-import { Checkbox, SettingRow } from '../../ui/index.ts';
+import { SettingRow, Switch, Tooltip} from '../../ui/index.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -57,16 +58,16 @@ export function LauncherBlock({ paired }: { paired: boolean }) {
     <>
       <SettingRow
         testId="hub-launcher"
-        title="Start Helm when a message arrives, and restart it if it crashes"
-        description="A small always-on helper lets the hub start this PC's Helm when a message arrives, and bring it back within a minute if Helm stops by itself. It starts at logon and opens no window."
+        title={<>Start Helm when a message arrives, and restart it if it crashes <Tooltip text="It starts at logon and opens no window."><IconInfo size={13} /></Tooltip></>}
+        description="A small always-on helper lets the hub start this PC's Helm when a message arrives, and bring it back within a minute if Helm stops by itself."
       >
-        <Checkbox
+        <Switch
           checked={st?.enabled ?? false}
           disabled={busy || st === null}
           aria-label="Start Helm when a message arrives, and restart it if it crashes"
-          data-testid="hub-launcher-box"
+          
           onChange={(on) => set(on)}
-        />
+          label="Start Helm when a message arrives, and restart it if it crashes" testId="hub-launcher-box" />
       </SettingRow>
       <div className="hub-launcher-state muted" data-testid="hub-launcher-state">
         {launcherStateLine(st)}

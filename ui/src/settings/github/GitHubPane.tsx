@@ -4,9 +4,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, SettingRow } from '../../ui/index.ts';
+import { Button, SettingRow, Switch, Tooltip} from '../../ui/index.ts';
 import { githubOps, splitError, type GitHubSettings, type Viewer } from './api.ts';
 import './github.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return splitError(String((e as { message?: unknown })?.message ?? e)).text;
@@ -68,16 +69,16 @@ export function GitHubPane() {
     <div className="github-pane" data-testid="settings-github">
       <SettingRow
         testId="github-pr-view"
-        title="Pull requests in Helm"
-        description="Open GitHub pull requests in the side panel: read the conversation, files and checks, and comment or review. Helm uses the GitHub command-line tool (gh) with your own sign-in and writes to GitHub only when you click. While this is off, Helm never contacts GitHub for it."
+        title={<>Pull requests in Helm <Tooltip text="Helm uses the GitHub command-line tool (gh) with your own sign-in and writes to GitHub only when you click. While this is off, Helm never contacts GitHub for it."><IconInfo size={13} /></Tooltip></>}
+        description="Open GitHub pull requests in the side panel: read the conversation, files and checks, and comment or review."
       >
-        <Checkbox
+        <Switch
           checked={on}
           disabled={busy || !settings}
           aria-label="Pull requests in Helm"
-          data-testid="github-pr-view-box"
+          
           onChange={(v) => void toggle(v)}
-        />
+          label="Pull requests in Helm" testId="github-pr-view-box" />
       </SettingRow>
       <SettingRow
         testId="github-check"

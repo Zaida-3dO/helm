@@ -1440,79 +1440,111 @@ dd {
   padding: 0;
   border-bottom: 1px solid var(--line);
 }
-/* The tab bar is two fixed rows: the groups on the first (with the search box at its right), the
-   chosen group's panes on the second. Each row wraps if a name list outgrows the dialog. */
-.settings-tabs {
+/* Settings: 860 by 80% of the window, with a 200 px list of pages beside the one that is open.
+   Under 760 wide the list comes first and the page follows it. */
+.ui-dialog.settings-dialog {
+  width: 860px;
+  height: 80vh;
+  max-height: 80vh;
+}
+.settings-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+.settings-grid[data-narrow] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.settings-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 20px 12px;
+  min-height: 0;
+  border-right: 1px solid var(--line);
 }
-.settings-tab-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 2px;
-  min-width: 0;
+.settings-list-search {
+  position: relative;
+  padding: var(--space-4);
 }
-.settings-tab {
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: none;
-  padding: 4px 10px;
-  font-size: calc(12 * var(--ui-unit));
+.settings-list-search > svg {
+  position: absolute;
+  right: calc(14 * var(--ui-unit));
+  top: 50%;
+  translate: 0 -50%;
   color: var(--muted);
-  flex: none;
+  pointer-events: none;
 }
-.settings-tab:hover:not(:disabled) {
+.settings-list-search .ui-input {
+  padding-left: calc(30 * var(--ui-unit));
+}
+.settings-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--space-3) var(--space-4);
+}
+.settings-list-head {
+  margin: var(--space-4) var(--space-2) var(--space-2);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+.settings-list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--secondary);
+  font-size: var(--type-sm);
+  text-align: left;
+  cursor: var(--cursor-pointer);
+}
+.settings-list-item:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
-.settings-tab[aria-selected='true'] {
+.settings-list-item[aria-current='true'] {
+  background: var(--accent-bg);
   color: var(--text);
-  background: var(--selected);
-  border-color: var(--line);
   font-weight: 560;
 }
-/* The group row: a stronger, smaller-capitals button than a pane tab, since it changes the second
-   row rather than the pane. */
-.settings-group-tab {
-  font-size: calc(11 * var(--ui-unit));
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
 }
-.settings-search {
-  /* At the right of the group row; it shrinks to a usable width before it wraps to its own line. */
-  flex: 1 1 140px;
-  max-width: 280px;
-  min-width: 120px;
-  margin-left: auto;
-  height: 28px;
-  padding: 0 10px !important;
-  border: 1px solid var(--line) !important;
-  border-radius: 8px !important;
-  background: var(--surface-alt) !important;
-  font-size: calc(12 * var(--ui-unit));
-}
-.settings-search:focus {
-  border-color: var(--line-strong) !important;
+.settings-back {
+  align-self: flex-start;
+  margin: var(--space-3) var(--space-5) 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: var(--type-sm);
+  font-weight: 560;
+  cursor: var(--cursor-pointer);
 }
 .settings-body {
   padding: 4px 24px 24px;
 }
 /* A soft fade on the edge of the settings pane that has more rows beyond it; SettingsDialog sets
    the attributes from the scroll position. */
-.ui-dialog[data-testid='settings'] .ui-dialog-body {
+.ui-dialog[data-testid='settings'] .settings-page {
   --fade-top: 0px;
   --fade-bottom: 0px;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent 100%);
 }
-.ui-dialog[data-testid='settings'] .ui-dialog-body[data-fade-top] {
+.ui-dialog[data-testid='settings'] .settings-page[data-fade-top] {
   --fade-top: 28px;
 }
-.ui-dialog[data-testid='settings'] .ui-dialog-body[data-fade-bottom] {
+.ui-dialog[data-testid='settings'] .settings-page[data-fade-bottom] {
   --fade-bottom: 28px;
 }
 .settings-body h3 {

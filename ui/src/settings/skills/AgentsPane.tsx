@@ -7,10 +7,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, ConfirmDialog, SettingRow, type ConfirmSpec } from '../../ui/index.ts';
+import { Button, ConfirmDialog, SettingRow, type ConfirmSpec , Tooltip} from '../../ui/index.ts';
 import { agentsOps, type AgentsView } from './api.ts';
 import { LayerPicker, MoveTo, useKnowledgeLayer } from './LayerPicker.tsx';
 import './skills.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -93,8 +94,8 @@ export function AgentsPane() {
       </SettingRow>
       <SettingRow
         testId="agents-folder"
-        title="Helm's agents folder"
-        description="An agent is a Markdown file: front matter with a name and a description (and optionally tools and model), then its instructions. Helm hands this folder to every chat start, so the agents are known by their plain names. The examples are yours to edit or remove; a removed example does not come back."
+        title={<>Helm's agents folder <Tooltip text="Helm hands this folder to every chat start, so the agents are known by their plain names. The examples are yours to edit or remove; a removed example does not come back."><IconInfo size={13} /></Tooltip></>}
+        description="An agent is a Markdown file: front matter with a name and a description (and optionally tools and model), then its instructions."
       >
         <div className="skills-actions">
           <Button variant="primary" data-testid="agents-add" disabled={busy} onClick={() => void addFromFolder()}>

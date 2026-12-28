@@ -4,12 +4,13 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useShell } from '../shell/context.ts';
-import { Checkbox, SettingRow, toast } from '../ui/index.ts';
+import { SettingRow, toast, Switch, Tooltip} from '../ui/index.ts';
 import { registerSettingsPane } from './registry.ts';
 import { ChangedByChats } from './changed/ChangedByChats.tsx';
 import { parseNameList, SIDEBAR_ENTRIES } from './applied.ts';
 import { UpdateSourceRow } from '../updates/UpdateSourceRow.tsx';
 import { hubOps, type LauncherState } from '../api/hub.ts';
+import { IconInfo } from '../ui/icons.tsx';
 
 function GeneralPane() {
   const shell = useShell();
@@ -48,17 +49,17 @@ function GeneralPane() {
   return (
     <div>
       <SettingRow title="Compact sidebar" description="Tighter rows in the sidebar.">
-        <Checkbox
+        <Switch
           checked={compact}
           onChange={(on) => {
             setCompact(on);
             void save('compactSidebar', on, () => setCompact(!on));
           }}
-        />
+          label="Compact sidebar" />
       </SettingRow>
       {SIDEBAR_ENTRIES.map((e) => (
         <SettingRow key={e.id} title={`Show ${e.title} in the sidebar`} description={e.description} testId={`setting-sidebar-${e.id}`}>
-          <Checkbox
+          <Switch
             checked={!hiddenItems.includes(e.id)}
             onChange={(show) => {
               const before = hiddenItems;
@@ -70,15 +71,15 @@ function GeneralPane() {
                 apply('hiddenSidebarItems', before);
               });
             }}
-          />
+            label={`Show ${e.title} in the sidebar`} />
         </SettingRow>
       ))}
       <SettingRow
-        title="Chats can change all settings"
-        description="Chats change almost every setting themselves and you can undo each change below. This switch also lets them use the tools that act on your repositories without asking. A chat can ask you to turn it on with one Approve card."
+        title={<>Chats can change all settings <Tooltip text="This switch also lets them use the tools that act on your repositories without asking. A chat can ask you to turn it on with one Approve card."><IconInfo size={13} /></Tooltip></>}
+        description="Chats change almost every setting themselves and you can undo each change below."
         testId="setting-agent-all"
       >
-        <Checkbox
+        <Switch
           checked={allSettings}
           onChange={(on) => {
             setAllSettings(on);
@@ -87,14 +88,14 @@ function GeneralPane() {
               toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
             });
           }}
-        />
+          label="Chats can change all settings" />
       </SettingRow>
       <SettingRow
         title="Start Helm when I sign in"
         description={`A small always-on helper starts Helm hidden in the tray at sign-in and brings it back if it stops by itself. It starts in your own account, after you sign in; turning this off leaves the helper to the hub alone.${launcher && !launcher.enabled ? ' The helper is off (it runs while this PC is paired with a hub), so this does nothing for now.' : ''}`}
         testId="setting-start-at-sign-in"
       >
-        <Checkbox
+        <Switch
           checked={launcher !== null && launcher.enabled && launcher.startAtSignIn}
           disabled={launcher === null || !launcher.enabled}
           onChange={(on) => {
@@ -108,7 +109,7 @@ function GeneralPane() {
                 toast.show({ kind: 'error', text: `Could not save: ${String((e as Error).message ?? e)}` });
               });
           }}
-        />
+          label="Start Helm when I sign in" />
       </SettingRow>
       <UpdateSourceRow />
       <ChangedByChats />

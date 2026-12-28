@@ -8,7 +8,7 @@ import { hubOps, type HubConnection, type HubConnectionSave, type LineState, typ
 import { profilesOps, type ProfileSummary } from '../../api/profiles.ts';
 import { catalogueChoices, type ModelChoice } from '../../composer/modelEffort.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Picker, Segmented, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, Picker, Segmented, SettingRow, TextInput, Switch, Tooltip} from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { EFFORT_OPTIONS } from '../runtime/model.ts';
 import { compactCount } from '../../transcript/rowMeta.ts';
@@ -20,6 +20,7 @@ import { PromptsBlock } from './PromptsBlock.tsx';
 import { SpeakerBlock } from './SpeakerBlock.tsx';
 import { VoiceBlock } from './VoiceBlock.tsx';
 import './hub.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 /** How often the pane re-reads the line's state while it is open. */
 const POLL_MS = 2000;
@@ -257,8 +258,8 @@ export function HubPane() {
   return (
     <div className="hub-pane" data-testid="settings-hub">
       <SettingRow
-        title="Connection"
-        description="Helm keeps one outbound connection to the hub on your home server. Through it the hub's Telegram bot reaches Helm, and agents outside Helm can use some of Helm's tools. This PC listens for nothing."
+        title={<>Connection <Tooltip text="Through it the hub's Telegram bot reaches Helm, and agents outside Helm can use some of Helm's tools. This PC listens for nothing."><IconInfo size={13} /></Tooltip></>}
+        description="Helm keeps one outbound connection to the hub on your home server."
       >
         <span className={`hub-state hub-state-${conn?.state ?? 'off'}`} data-testid="hub-state" data-state={conn?.state ?? ''}>
           {conn ? STATE_TEXT[conn.state] : 'Loading…'}
@@ -410,8 +411,8 @@ export function HubPane() {
       {limits && !limitsValid && <div className="ui-field-error">Hours must be 1 to 720, and tokens 10k to 5,000k.</div>}
       {tg && (
         <SettingRow
-          title="Telegram chat model (also screens messages)"
-          description="The model a new Telegram chat opens with, and the one that screens what reaches your phone. From the list opens it on the Telegram list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on the same model as any other new chat."
+          title={<>Telegram chat model (also screens messages) <Tooltip text="From the list opens it on the Telegram list in Settings > Local models (the first model loaded on the graphics card, else the first usable), or with an empty list on the same model as any other new chat."><IconInfo size={13} /></Tooltip></>}
+          description="The model a new Telegram chat opens with, and the one that screens what reaches your phone."
         >
           <Picker
             settings
@@ -444,46 +445,46 @@ export function HubPane() {
       {tg && (
         <SettingRow
           testId="hub-away-alerts"
-          title="Telegram alerts while you're away"
-          description="While AFK is on, a chat that newly needs you (a question, an approval, a stall) or finishes a reply sends you one line on Telegram. Chats can also message you there when you ask them to."
+          title={<>Telegram alerts while you're away <Tooltip text="Chats can also message you there when you ask them to."><IconInfo size={13} /></Tooltip></>}
+          description="While AFK is on, a chat that newly needs you (a question, an approval, a stall) or finishes a reply sends you one line on Telegram."
         >
-          <Checkbox
+          <Switch
             checked={tg.awayAlerts}
             disabled={busy}
             aria-label="Telegram alerts while you're away"
-            data-testid="hub-away-alerts-box"
+            
             onChange={(on) => saveTelegram({ awayAlerts: on })}
-          />
+            label="Telegram alerts while you're away" testId="hub-away-alerts-box" />
         </SettingRow>
       )}
       {tg && (
         <SettingRow
           testId="hub-tg-gate"
-          title="Screen messages through the Telegram chat"
-          description="Other chats and Helm send to your Telegram chat first; it decides what reaches your phone now, what waits for the digest and what is dropped. Off, everything goes straight to the phone."
+          title={<>Screen messages through the Telegram chat <Tooltip text="Off, everything goes straight to the phone."><IconInfo size={13} /></Tooltip></>}
+          description="Other chats and Helm send to your Telegram chat first; it decides what reaches your phone now, what waits for the digest and what is dropped."
         >
-          <Checkbox
+          <Switch
             checked={tg.gate}
             disabled={busy}
             aria-label="Screen messages through the Telegram chat"
-            data-testid="hub-tg-gate-box"
+            
             onChange={(on) => saveTelegram({ gate: on })}
-          />
+            label="Screen messages through the Telegram chat" testId="hub-tg-gate-box" />
         </SettingRow>
       )}
       {tg?.gate && (
         <SettingRow
           testId="hub-tg-digest"
-          title="Daily digest"
-          description="What the Telegram chat holds is gathered into one digest at this local time each day. Off, it reaches you the next time you write from your phone or get back to this PC."
+          title={<>Daily digest <Tooltip text="Off, it reaches you the next time you write from your phone or get back to this PC."><IconInfo size={13} /></Tooltip></>}
+          description="What the Telegram chat holds is gathered into one digest at this local time each day."
         >
-          <Checkbox
+          <Switch
             checked={tg.digest}
             disabled={busy}
             aria-label="Daily digest"
-            data-testid="hub-tg-digest-box"
+            
             onChange={(on) => saveTelegram({ digest: on })}
-          />
+            label="Daily digest" testId="hub-tg-digest-box" />
           <label className="hub-limit">
             at
             <input
@@ -500,16 +501,16 @@ export function HubPane() {
       {tg && (
         <SettingRow
           testId="hub-approvals"
-          title="Approve from Telegram"
-          description="Permission prompts and plan approvals that wait while you're away, or in the Telegram chat, come to Telegram with a button per option. Only a tap from your own Telegram account on that request's button answers it; a typed reply never approves anything."
+          title={<>Approve from Telegram <Tooltip text="Only a tap from your own Telegram account on that request's button answers it; a typed reply never approves anything."><IconInfo size={13} /></Tooltip></>}
+          description="Permission prompts and plan approvals that wait while you're away, or in the Telegram chat, come to Telegram with a button per option."
         >
-          <Checkbox
+          <Switch
             checked={tg.approvals}
             disabled={busy}
             aria-label="Approve from Telegram"
-            data-testid="hub-approvals-box"
+            
             onChange={(on) => saveTelegram({ approvals: on })}
-          />
+            label="Approve from Telegram" testId="hub-approvals-box" />
         </SettingRow>
       )}
       {tg && (
@@ -518,13 +519,13 @@ export function HubPane() {
           title="Allow answering waiting prompts from the Remote page"
           description="Permission prompts, questions and plan approvals that wait in a chat can be answered from the hub's Remote page. Off, the Remote page cannot answer them."
         >
-          <Checkbox
+          <Switch
             checked={tg.remoteAnswers}
             disabled={busy}
             aria-label="Allow answering waiting prompts from the Remote page"
-            data-testid="hub-remote-answers-box"
+            
             onChange={(on) => saveTelegram({ remoteAnswers: on })}
-          />
+            label="Allow answering waiting prompts from the Remote page" testId="hub-remote-answers-box" />
         </SettingRow>
       )}
       {tg && (
@@ -549,8 +550,8 @@ export function HubPane() {
       {tg && (
         <SettingRow
           testId="hub-telegram-route"
-          title="Where my Telegram goes"
-          description="A conversation stays on the PC that took its last message while that PC is up. Pinning asks the hub to start the next one here instead (this PC must take it, above); the bot's /pc command shows and changes the same thing."
+          title={<>Where my Telegram goes <Tooltip text="Pinning asks the hub to start the next one here instead (this PC must take it, above); the bot's /pc command shows and changes the same thing."><IconInfo size={13} /></Tooltip></>}
+          description="A conversation stays on the PC that took its last message while that PC is up."
         >
           <Button variant="secondary" disabled={busy || !canLink || telegramTake(tg) !== 'always'} onClick={pinTelegram}>
             Use this PC

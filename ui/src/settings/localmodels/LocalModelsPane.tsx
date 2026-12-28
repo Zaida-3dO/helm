@@ -9,7 +9,7 @@ import { useGpuActions, useLockView } from '../../gpu/GpuControl.tsx';
 import { lockSentence } from '../../gpu/model.ts';
 import { useShell } from '../../shell/context.ts';
 import { primeLocalLabels } from '../../state/modelNames.ts';
-import { Button, Checkbox, Picker, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
+import { Button, Picker, SettingRow, TextArea, TextInput, Switch, Tooltip} from '../../ui/index.ts';
 import { shortName } from '../../composer/modelEffort.ts';
 import type { ModelCatalogue } from '../../api/types.ts';
 import { localModelsOps, type SettingsPatch } from './api.ts';
@@ -53,6 +53,7 @@ import {
   type DraftField,
 } from './model.ts';
 import './localmodels.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 /** The llama.cpp fields whose problem is said under the field itself (they show while Helm starts the server). */
 const LLAMA_FIELDS: readonly DraftField[] = ['program', 'modelFile', 'draftFile', 'args', 'needGb'];
@@ -296,7 +297,7 @@ export function LocalModelsPane() {
                 <span className="lm-kind" data-testid="localmodels-kind">
                   {KIND_LABEL[d.kind]}
                 </span>
-                <Checkbox label="Enabled" checked={d.enabled} data-testid="localmodels-enabled" onChange={(on) => patchDraft(d.key, { enabled: on })} />
+                <Switch label="Enabled" checked={d.enabled}  onChange={(on) => patchDraft(d.key, { enabled: on })} testId="localmodels-enabled" />
                 <Button variant="text" danger data-testid="localmodels-remove" onClick={() => remove(d.key)}>
                   Remove
                 </Button>
@@ -330,12 +331,11 @@ export function LocalModelsPane() {
                     </label>
                   </div>
                   <div className="lm-field">
-                    <Checkbox
-                      label="Start Strata when needed"
+                    <Switch
                       checked={d.autoStart}
-                      data-testid="localmodels-autostart"
+                      
                       onChange={(on) => patchDraft(d.key, { autoStart: on })}
-                    />
+                      label="Start Strata when needed" testId="localmodels-autostart" />
                   </div>
                   {d.autoStart && (
                     <div className="lm-field">
@@ -551,7 +551,7 @@ export function LocalModelsPane() {
             >
               <Picker
                 settings
-                label={`Model suggested when ${m.model} is outgrown`}
+                      label={`Model suggested when ${m.model} is outgrown`}
                 testId={`localmodels-step-up-${m.id}-picker`}
                 value={m.stepUp ?? ''}
                 options={[{ value: '', title: 'None' }, ...stepUpOptions(s?.modelNames ?? [], m.id)]}
@@ -585,8 +585,8 @@ export function LocalModelsPane() {
         </SettingRow>
         <SettingRow
           testId="localmodels-games-row"
-          title="Games that unload local models"
-          description="One program name per line, such as game.exe. While one of them is running Helm unloads local models, and brings them back after it closes. Empty means Helm does not watch for games."
+          title={<>Games that unload local models <Tooltip text="While one of them is running Helm unloads local models, and brings them back after it closes. Empty means Helm does not watch for games."><IconInfo size={13} /></Tooltip></>}
+          description="One program name per line, such as game.exe."
         >
           <TextArea
             className="lm-games"
@@ -648,12 +648,12 @@ export function LocalModelsPane() {
         <h3>Chats on local models</h3>
         <SettingRow
           testId="localmodels-tools"
-          title="Tools in local chats"
-          description="Lean gives a chat Helm's own tools and leaves your Claude Code MCP servers off, which a small local model copes with better. Full gives it everything a Claude chat has. A chat sees the change from its next start."
+          title={<>Tools in local chats <Tooltip text="Full gives it everything a Claude chat has. A chat sees the change from its next start."><IconInfo size={13} /></Tooltip></>}
+          description="Lean gives a chat Helm's own tools and leaves your Claude Code MCP servers off, which a small local model copes with better."
         >
           <Picker
             settings
-            label="Tools in local chats"
+                      label="Tools in local chats"
             testId="localmodels-tools-picker"
             value={s?.tools ?? null}
             options={TOOLS_OPTIONS}
@@ -663,12 +663,12 @@ export function LocalModelsPane() {
         </SettingRow>
         <SettingRow
           testId="localmodels-compare"
-          title="Compare local chats with"
-          description="The cost dialog shows what the tokens of local chats would have cost on this Claude model, at API prices. It is an estimate for comparison; local chats cost nothing and never count toward your plan."
+          title={<>Compare local chats with <Tooltip text="It is an estimate for comparison; local chats cost nothing and never count toward your plan."><IconInfo size={13} /></Tooltip></>}
+          description="The cost dialog shows what the tokens of local chats would have cost on this Claude model, at API prices."
         >
           <Picker
             settings
-            label="Compare local chats with"
+                      label="Compare local chats with"
             testId="localmodels-compare-picker"
             value={s?.compareWith ?? null}
             options={COMPARE_OPTIONS}
@@ -750,7 +750,7 @@ function LlamaFields({ d, patch, issue }: { d: ServerDraft; patch: (p: Partial<S
     <>
       {text('Model name', 'localmodels-model', 'model', 'Used while it is not running')}
       <div className="lm-field">
-        <Checkbox label="Start it when needed" checked={d.autoStart} data-testid="localmodels-autostart" onChange={(on) => patch({ autoStart: on })} />
+        <Switch label="Start it when needed" checked={d.autoStart}  onChange={(on) => patch({ autoStart: on })} testId="localmodels-autostart" />
       </div>
       {d.autoStart && (
         <>

@@ -6,7 +6,7 @@
 import { Fragment, useSyncExternalStore, type ReactNode } from 'react';
 import { parseAppearance, parseDopamine, parseFontSizes, parseSkin, parseZoom, type Appearance, type Dopamine, type FontSizes, type Skin } from '../../shell/theme.ts';
 import { parseSounds, type Sounds } from '../../shell/sounds.ts';
-import { Checkbox, ChoiceTiles, Picker, SettingRow } from '../../ui/index.ts';
+import { ChoiceTiles, Picker, SettingRow, Switch} from '../../ui/index.ts';
 import { IconMonitor, IconMoon, IconSun } from '../../ui/icons.tsx';
 import { motionOptions, sizeOptions, skinOptions, volumeOptions, zoomOptions } from '../generalOptions.ts';
 import { registerSettingsPane } from '../registry.ts';
@@ -102,7 +102,7 @@ function MotionSection() {
         <Picker<string> settings label="Motion and flair" testId="motion" value={motion} options={motionOptions()} onChange={(v) => setMotion(v as Dopamine)} />
       </SettingRow>
       <SettingRow title="Pause animations while scrolling" description="Hold decorative animations still while a list or the chat is scrolling, so scrolling stays smooth." testId="setting-pause-scroll">
-        <Checkbox data-testid="pause-scroll" checked={pause} onChange={setPause} />
+        <Switch  checked={pause} onChange={setPause}  label="Pause animations while scrolling" testId="pause-scroll" />
       </SettingRow>
     </AppearanceSection>
   );
@@ -114,16 +114,16 @@ function SoundSection() {
   return (
     <AppearanceSection id="sound" title="Sound">
       <SettingRow title="Interface sounds" description="A quiet chime when a chat finishes while the window is away, and a softer pair of notes when a chat turns up needing you." testId="setting-sounds">
-        <Checkbox data-testid="sounds-enabled" checked={sounds.enabled} onChange={(enabled) => patch({ enabled })} />
+        <Switch  checked={sounds.enabled} onChange={(enabled) => patch({ enabled })}  label="Interface sounds" testId="sounds-enabled" />
       </SettingRow>
       <SettingRow title="Sound level" description="How loud the sounds are." testId="setting-sound-level">
         <Picker<string> settings label="Sound level" testId="sound-level" value={String(sounds.volume)} options={volumeOptions()} onChange={(v) => patch({ volume: Number(v) })} />
       </SettingRow>
       <SettingRow title="Small interface sounds" description="A soft whoosh when you send a message and a tick on small actions. Off until you want them." testId="setting-sound-cues">
-        <Checkbox data-testid="sound-cues" checked={sounds.cues} onChange={(cues) => patch({ cues })} />
+        <Switch  checked={sounds.cues} onChange={(cues) => patch({ cues })}  label="Small interface sounds" testId="sound-cues" />
       </SettingRow>
       <SettingRow title="Play even when Helm is in front" description="Chimes normally wait until Helm is behind another window. Turn this on to hear them with Helm in front too." testId="setting-sound-focused">
-        <Checkbox data-testid="sound-focused" checked={sounds.focused} onChange={(focused) => patch({ focused })} />
+        <Switch  checked={sounds.focused} onChange={(focused) => patch({ focused })}  label="Play even when Helm is in front" testId="sound-focused" />
       </SettingRow>
     </AppearanceSection>
   );

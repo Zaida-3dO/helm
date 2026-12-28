@@ -1,17 +1,18 @@
-// The settings frame: a centred modal of fixed size on Ctrl+,. The title, the two-row tab bar
-// (groups on the first row, the chosen group's panes on the second) and the search field stay put
-// (the first Escape clears the search); only the selected pane's body scrolls. A search lists
-// every matching row from every pane under its pane's name, whatever its group (see search.ts).
-// Panes come from the registry; each pane decides whether it saves per control or with a Save.
+// The settings frame: a centred dialog with a 200 px list on the left — search on top, then the
+// four groups, one icon and name per page — and the chosen page beside it. Under 760 wide the list
+// comes first and the page follows it, with a way back. A search lists every matching row from
+// every pane under its pane's name, whatever its group (see search.ts). Panes come from the
+// registry; each pane decides whether it saves per control or with a Save.
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useDialog, useShell } from '../shell/context.ts';
-import { Dialog, useLayer } from '../ui/index.ts';
-import { IconSearch } from '../ui/icons.tsx';
+import { Dialog, TextInput, useLayer } from '../ui/index.ts';
+import { IconSearch, IconSettings } from '../ui/icons.tsx';
 import { applySearch, clearHighlight } from './search.ts';
 import { SettingsWatchers } from './watchers.tsx';
 import { settingsPanes, subscribeSettingsPanes, peekRequestedPane, clearRequestedPane } from './registry.ts';
-import { settingsTabStrip, scrollEdges } from './layout.ts';
+import { groupSettingsTabs, scrollEdges } from './layout.ts';
+import { PANE_ICONS } from './paneIcons.tsx';
 
 export const SETTINGS_DIALOG = 'settings';
 
@@ -28,7 +29,6 @@ export function SettingsDialog() {
 function SettingsBody({ close }: { close: () => void }) {
   const panes = useSyncExternalStore(subscribeSettingsPanes, settingsPanes);
   const [tab, setTab] = useState<string | null>(peekRequestedPane);
-  const [group, setGroup] = useState<string | null>(null);
   useEffect(() => clearRequestedPane, []);
   const [query, setQuery] = useState('');
   useLayer('search', true, () => setQuery(''), () => query.length > 0);
@@ -43,8 +43,27 @@ function SettingsBody({ close }: { close: () => void }) {
   const searching = applied.trim().length > 0;
   const bodyRef = useRef<HTMLDivElement>(null);
   const [hits, setHits] = useState(0);
-  const { groups, activeGroup, current } = settingsTabStrip(panes, group, tab);
+  const groups = groupSettingsTabs(panes);
   const version = useAppVersion();
+  const shown = panes.find((p) => p.id === tab) ?? panes[0];
+  const activeGroup = groups.find((g) => shown != null && g.panes.some((p) => p.id === shown.id)) ?? groups[0];
+  const current = shown != null && activeGroup?.panes.some((p) => p.id === shown.id) ? shown : activeGroup?.panes[0];
+  // Under 760 the list comes first and the page follows it; picking a page opens it over the list.
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  const [pageOpen, setPageOpen] = useState(false);
+  useEffect(() => {
+    const el = gridRef.current;
+    if (!el) return;
+    const update = () => setNarrow(el.clientWidth < 760);
+    update();
+    const watch = new ResizeObserver(update);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!narrow) setPageOpen(false);
+  }, [narrow]);
   // Filter the rendered rows after every render and whenever a pane changes its own content
   // (data arriving late), so a search never shows a stale list.
   useLayoutEffect(() => {
@@ -97,62 +116,62 @@ function SettingsBody({ close }: { close: () => void }) {
       <span className="settings-foot-note">Runs Claude Code under your own login</span>
     </>
   );
-  const picking = query.trim() === '';
-  const tabs = (
-    <div className="settings-tabs">
-      <div className="settings-tab-row" role="tablist" aria-label="Settings groups">
-        {groups.map((g) => (
-          <button
-            key={g.title}
-            type="button"
-            role="tab"
-            className="settings-tab settings-group-tab"
-            aria-selected={picking && g.title === activeGroup?.title}
-            data-group={g.title}
-            data-testid="settings-group"
-            onClick={() => {
-              setQuery('');
-              setApplied('');
-              setGroup(g.title);
-              setTab(g.panes[0]?.id ?? null);
-            }}
-          >
-            {g.title}
-          </button>
-        ))}
-        <input
+  const list = (
+    <nav className="settings-list" aria-label="Settings pages">
+      <div className="settings-list-search">
+        <TextInput
           type="search"
-          className="settings-search"
           placeholder="Search settings"
           aria-label="Search settings"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPageOpen(false);
+          }}
           data-autofocus=""
         />
+        <IconSearch size={14} />
       </div>
-      <div className="settings-tab-row" role="tablist" aria-label="Settings panes">
-        {(activeGroup?.panes ?? []).map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            className="settings-tab"
-            aria-selected={picking && p.id === current?.id}
-            data-tab={p.id}
-            onClick={() => {
-              setQuery('');
-              setApplied('');
-              setTab(p.id);
-            }}
-          >
-            {p.title}
-          </button>
+      <div className="settings-list-scroll">
+        {groups.map((g) => (
+          <div key={g.title} className="settings-list-group">
+            <div className="settings-list-head">{g.title}</div>
+            {g.panes.map((p) => {
+              const Icon = PANE_ICONS[p.id] ?? IconSettings;
+              const on = !searching && p.id === current?.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="settings-list-item"
+                  aria-current={on || undefined}
+                  data-tab={p.id}
+                  data-group={g.title}
+                  data-testid="settings-pane-item"
+                  onClick={() => {
+                    setQuery('');
+                    setApplied('');
+                    setTab(p.id);
+                    setPageOpen(true);
+                  }}
+                >
+                  <Icon size={15} />
+                  <span>{p.title}</span>
+                </button>
+              );
+            })}
+          </div>
         ))}
       </div>
-    </div>
+    </nav>
   );
-  return (
-    <Dialog title="Settings" onClose={close} wide testId="settings" footer={footer} intro={tabs}>
+  const page = (
+    <div className="settings-page">
+      {narrow && pageOpen && (
+        <button type="button" className="settings-back" onClick={() => setPageOpen(false)}>
+          All settings
+        </button>
+      )}
       <div className="settings-body" ref={bodyRef}>
         {panes.length === 0 && <p className="muted">No settings yet.</p>}
         {searching && hits === 0 && (
@@ -174,6 +193,18 @@ function SettingsBody({ close }: { close: () => void }) {
               </section>
             )}
       </div>
+    </div>
+  );
+  return (
+    <Dialog title="Settings" onClose={close} testId="settings" className="settings-dialog" footer={footer}>
+      <div className="settings-grid" ref={gridRef} data-narrow={narrow || undefined}>
+        {narrow && !pageOpen ? list : (
+          <>
+            {!narrow && list}
+            {page}
+          </>
+        )}
+      </div>
     </Dialog>
   );
 }
@@ -186,7 +217,7 @@ function useAppVersion(): string | null {
     let live = true;
     shell
       .api<{ version?: unknown }>('app_info')
-      .then((i) => live && setVersion(typeof i?.version === 'string' ? i.version : null))
+      .then((i) => live && setVersion(typeof i?.version === 'string' ? String(i.version) : null))
       .catch(() => undefined);
     return () => {
       live = false;

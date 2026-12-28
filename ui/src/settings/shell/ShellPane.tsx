@@ -4,10 +4,11 @@
 import { useEffect, useState } from 'react';
 import { GLOBAL_HOTKEY_BINDING, shellOps, type AudioInput, type ShellSettings, type ShellSettingsView } from '../../api/shell.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, keys, normaliseChord, Picker, Segmented, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, keys, normaliseChord, Picker, Segmented, SettingRow, TextInput , Tooltip} from '../../ui/index.ts';
 import { registerSettingsPane } from '../registry.ts';
 import { DictationRows } from './DictationRows.tsx';
 import { hotkeyProblem } from './hotkey.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 const AUTO = '__automatic__';
 
@@ -142,8 +143,8 @@ function ShellPane() {
       </SettingRow>
       {view.keepAwakeError && <p className="error">{view.keepAwakeError}</p>}
       <SettingRow
-        title="Windows notifications"
-        description="Off by default. When on, Windows shows a toast when a chat finishes (reply, Continue or Open from it) and when a chat needs you (Open only: answers and approvals stay in Helm). Muted chats never notify, and nothing shows while Helm is in front."
+        title={<>Windows notifications <Tooltip text="When on, Windows shows a toast when a chat finishes (reply, Continue or Open from it) and when a chat needs you (Open only: answers and approvals stay in Helm). Muted chats never notify, and nothing shows while Helm is in front."><IconInfo size={13} /></Tooltip></>}
+        description="Off by default."
         testId="setting-notifications"
       >
         <Segmented

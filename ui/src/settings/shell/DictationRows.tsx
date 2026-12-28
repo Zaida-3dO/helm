@@ -5,8 +5,9 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Segmented, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, Segmented, SettingRow, TextInput, Switch, Tooltip} from '../../ui/index.ts';
 import { dictationOps, type DictationMode, type DictationSettingsChange, type DictationView } from '../../composer/dictation.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errorText(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
@@ -95,8 +96,8 @@ export function DictationRows() {
         />
       </SettingRow>
       <SettingRow
-        title="Dictation: speech-to-text address"
-        description="The Whisper server dictation sends a short recording to (an OpenAI-style one, on this computer unless you allow your network below). The words go into your draft; Helm never sends the message for you. Leave empty to use live dictation only."
+        title={<>Dictation: speech-to-text address <Tooltip text="The words go into your draft; Helm never sends the message for you. Leave empty to use live dictation only."><IconInfo size={13} /></Tooltip></>}
+        description="The Whisper server dictation sends a short recording to (an OpenAI-style one, on this computer unless you allow your network below)."
         testId="setting-dictation-url"
       >
         <TextInput
@@ -127,7 +128,7 @@ export function DictationRows() {
         description="Off: only this computer. On: a numeric address on your home network or Tailscale, like 192.168.1.20. A public address is never allowed."
         testId="setting-dictation-private"
       >
-        <Checkbox checked={view.allowPrivateNetwork} aria-label="Allow an address on my network" data-testid="dictation-private" onChange={(on) => save({ allowPrivateNetwork: on })} />
+        <Switch checked={view.allowPrivateNetwork} label="Allow an address on my network"  onChange={(on) => save({ allowPrivateNetwork: on })} testId="dictation-private" />
       </SettingRow>
       <SettingRow title="Dictation language" description="A language code like en, es or fr, or auto to let the server decide." testId="setting-dictation-language">
         <TextInput

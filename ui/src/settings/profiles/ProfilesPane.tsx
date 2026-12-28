@@ -10,9 +10,10 @@ import { ProfileDisc } from '../../profiles/Disc.tsx';
 import { useProfiles } from '../../profiles/hooks.ts';
 import { errorText, type ProfilesStore } from '../../profiles/store.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, ConfirmDialog, Picker, SettingRow, TextArea, TextInput, type ConfirmSpec } from '../../ui/index.ts';
+import { Button, ConfirmDialog, Picker, SettingRow, TextArea, TextInput, type ConfirmSpec , Tooltip} from '../../ui/index.ts';
 import '../../profiles/profiles.css';
 import './profilesPane.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 const NOT_LINKED = '';
 /** The longest About text the host keeps. */
@@ -182,8 +183,8 @@ export function ProfilesPane() {
   return (
     <div className="hub-pane" data-testid="settings-profiles">
       <SettingRow
-        title="Profiles"
-        description="The people who use this Helm. A profile owns chats, and the sidebar shows one profile's chats and the ones shared with it. A chat runs on the computer it was started on, under that computer's Claude sign-in, whichever profile it belongs to."
+        title={<>Profiles <Tooltip text="A profile owns chats, and the sidebar shows one profile's chats and the ones shared with it. A chat runs on the computer it was started on, under that computer's Claude sign-in, whichever profile it belongs to."><IconInfo size={13} /></Tooltip></>}
+        description="The people who use this Helm."
       />
       {(view?.profiles ?? [])
         .slice()

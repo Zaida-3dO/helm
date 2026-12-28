@@ -11,6 +11,7 @@ import { queueOps } from '../../queue/api.ts';
 import { claudeLine, serverLine } from '../../queue/model.ts';
 import { localModelsOps } from '../localmodels/api.ts';
 import { Button, Picker, TextInput, toast } from '../../ui/index.ts';
+import './queue-pane.css';
 
 const DEFAULT_CAP = 3;
 const DEFAULT_WEEK_PCT = 90;

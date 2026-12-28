@@ -262,13 +262,10 @@ export async function openChat(page: Page, chatId: string): Promise<void> {
 export async function openSettings(page: Page, pane: string): Promise<void> {
   // The shortcut closes Settings again, so it is pressed only while Settings is closed.
   if ((await page.locator(tid("settings")).count()) === 0) await page.keyboard.press("Control+Comma");
-  await page.waitForSelector(tid("settings-group"), { timeout: 15_000 });
-  const tab = page.locator(`.settings-tab[data-tab="${pane}"]`);
-  for (const group of await page.locator(tid("settings-group")).all()) {
-    await group.click();
-    if ((await tab.count()) > 0) return tab.click();
-  }
-  throw new Error(`Settings has no pane "${pane}"`);
+  // The list beside the pages names every pane, grouped; the pane's own entry is its button.
+  const item = page.locator(`.settings-list-item[data-tab="${pane}"]`);
+  await item.first().waitFor({ timeout: 15_000 });
+  await item.first().click();
 }
 
 export async function typeMessage(page: Page, text: string): Promise<void> {

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { hubOps, type GroupMode, type GroupsView, type TelegramGroup } from '../../api/hub.ts';
 import { useShell } from '../../shell/context.ts';
-import { Button, Checkbox, Segmented, SettingRow, TextArea, TextInput } from '../../ui/index.ts';
+import { Button, Segmented, SettingRow, TextArea, TextInput, Switch} from '../../ui/index.ts';
 import { SETTINGS_DIALOG } from '../SettingsDialog.tsx';
 import { GROUPS_MAX, GROUP_INSTRUCTIONS_MAX, GROUP_NAME_MAX, MODES, blankGroup, groupFromSeen, groupProblem, mayUseMemoryAndBoard, modeLabel, modeText, noteLogFields, noteLogFromFields, tidyGroup, unsetSeen, withGroup, withoutGroup, type NoteLogFields } from './groups.ts';
 
@@ -124,13 +124,13 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
               </>
             }
           >
-            <Checkbox
+            <Switch
               checked={g.enabled}
               disabled={busy}
               aria-label={`${g.name} is on`}
-              data-testid="hub-group-enabled"
+              
               onChange={(on) => void saveList(groups.map((x) => (x.groupId === g.groupId ? { ...x, enabled: on } : x)))}
-            />
+              label={`${g.name} is on`} testId="hub-group-enabled" />
             <Button variant="secondary" disabled={busy} data-testid="hub-group-edit" onClick={() => openForm({ was: g.groupId, draft: { ...g } })}>
               Edit
             </Button>
@@ -202,13 +202,13 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
                   : 'The chat can search and save shared memories and use the board. Anyone in the group can ask it to, so turn this on only for a group you trust.'
             }
           >
-            <Checkbox
+            <Switch
               checked={mayUseMemoryAndBoard(editing.draft)}
               disabled={busy || editing.draft.mode === 'mention' || editing.draft.mode === 'archive'}
               aria-label="Group may use memory and the board"
-              data-testid="hub-group-memory"
+              
               onChange={(on) => patch({ memoryAndBoard: on })}
-            />
+              label="Group may use memory and the board" testId="hub-group-memory" />
           </SettingRow>
           {editing.draft.mode === 'capture' && (
             <>
@@ -227,7 +227,7 @@ export function GroupsBlock({ profileId }: { profileId: string | null }) {
             </>
           )}
           <SettingRow title="On" description="Off, the group's messages are set aside without a reply.">
-            <Checkbox checked={editing.draft.enabled} disabled={busy} aria-label="Group is on" data-testid="hub-group-form-enabled" onChange={(on) => patch({ enabled: on })} />
+            <Switch checked={editing.draft.enabled} disabled={busy} label="Group is on"  onChange={(on) => patch({ enabled: on })} testId="hub-group-form-enabled" />
           </SettingRow>
           <div className="hub-actions">
             <Button variant="text" disabled={busy} data-testid="hub-group-cancel" onClick={() => { setError(null); setEditing(null); }}>

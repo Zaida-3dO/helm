@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { projectOps } from '../../api/projects.ts';
 import { useShell } from '../../shell/context.ts';
-import { ConfirmDialog, SettingRow, toast, type ConfirmSpec } from '../../ui/index.ts';
+import { ConfirmDialog, SettingRow, toast, type ConfirmSpec , Tooltip} from '../../ui/index.ts';
 import { parseNameList } from '../applied.ts';
 import { knowledgeOps, type KnowledgeLayer, type SourcesSnapshot } from './api.ts';
 import { errorText, type Notice } from './common.ts';
@@ -17,6 +17,7 @@ import { RulesSection, type RunAction } from './RulesSection.tsx';
 import { SkillsSection } from './SkillsSection.tsx';
 import { SourcesSection, type ProjectChoice } from './SourcesSection.tsx';
 import './skills.css';
+import { IconInfo } from '../../ui/icons.tsx';
 
 export function KnowledgePane() {
   const shell = useShell();
@@ -123,8 +124,8 @@ export function KnowledgePane() {
   return (
     <div className="skills-pane" data-testid="settings-knowledge">
       <SettingRow
-        title="Skills & rules"
-        description="Rules are instructions added to every chat's starting prompt; skills are commands Claude Code can load. Pick whose list to look at. Everyone's list reaches every chat; a person's list reaches chats on their profile, on any device. A project's own CLAUDE.md and .claude/skills load as well."
+        title={<>Skills & rules <Tooltip text="Pick whose list to look at. Everyone's list reaches every chat; a person's list reaches chats on their profile, on any device. A project's own CLAUDE.md and .claude/skills load as well."><IconInfo size={13} /></Tooltip></>}
+        description="Rules are instructions added to every chat's starting prompt; skills are commands Claude Code can load."
       >
         <LayerPicker state={state} />
       </SettingRow>

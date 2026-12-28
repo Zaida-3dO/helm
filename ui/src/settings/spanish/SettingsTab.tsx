@@ -9,9 +9,10 @@ import type { EsSettings, EsStats } from '../../spanish/api.ts';
 import { nextFourAm } from '../../spanish/model.ts';
 import { localModelsOps } from '../localmodels/api.ts';
 import type { LocalModelsState } from '../localmodels/model.ts';
-import { Button, Checkbox, Segmented, SettingRow, TextInput } from '../../ui/index.ts';
+import { Button, Checkbox, Segmented, SettingRow, TextInput , Tooltip} from '../../ui/index.ts';
 import { ImportWords } from './ImportWords.tsx';
 import { DEFAULT_WINDOW, DIALECTS, LEVELS, LONG_REPLIES, STRICTNESS, levelNote, modelOptions, offTodayLabel, sameSettings, windowLabel, windowProblem } from './model.ts';
+import { IconInfo } from '../../ui/icons.tsx';
 
 function errText(e: unknown): string {
   return String((e as Error).message ?? e);
@@ -197,8 +198,8 @@ export function SettingsTab({ onOpenProgress }: { onOpenProgress: () => void }) 
       </SettingRow>
 
       <SettingRow
-        title="Model that makes the Spanish"
-        description="Automatic uses the model that is already loaded, or the smallest one that can be reached. Pick one here if you like its Spanish better. It is always a model on this computer."
+        title={<>Model that makes the Spanish <Tooltip text="Pick one here if you like its Spanish better. It is always a model on this computer."><IconInfo size={13} /></Tooltip></>}
+        description="Automatic uses the model that is already loaded, or the smallest one that can be reached."
         testId="es-row-model"
       >
         <select className="ui-input" aria-label="Model" value={saved.model ?? ''} onChange={(e) => change({ model: e.target.value === '' ? null : e.target.value })} data-testid="es-model">
