@@ -7,6 +7,7 @@
 
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useLayer } from '../ui/hooks.ts';
 import { layoutSize, placeBelow, type Rect } from '../ui/place.ts';
 
 /** The waits, as the timeline's preview card uses them: a short hover opens, a short leave closes. */
@@ -36,16 +37,11 @@ export function showCard(key: string, anchor: Rect, pinned: boolean): void {
   emit();
 }
 
-/** Close the card, unless another line has replaced it. */
-export function hideCard(key: string): void {
+/** Close the card, unless another line has replaced it. `onLeave` is the pointer merely leaving:
+ *  a pinned card stays until Escape, a click away or its own button. */
+export function hideCard(key: string, onLeave = false): void {
   if (current?.key !== key) return;
-  current = null;
-  emit();
-}
-
-/** Close whatever card is open (Escape, or a click away from every line). */
-export function closeCard(): void {
-  if (!current) return;
+  if (onLeave && current.pinned) return;
   current = null;
   emit();
 }
@@ -82,7 +78,7 @@ export function useLineCard(key: string) {
   );
   const leave = useCallback(() => {
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => hideCard(key), CLOSE_MS);
+    timer.current = window.setTimeout(() => hideCard(key, true), CLOSE_MS);
   }, [key]);
   const pin = useCallback(
     (rect: Rect) => {
@@ -128,23 +124,19 @@ export function SenderCard({ anchor, onHold, onLeave, onDismiss, testId, title, 
     if (!el) return;
     setPos(placeBelow(anchor, layoutSize(el), { width: innerWidth, height: innerHeight }));
   }, [anchor]);
+  // Escape comes through the one layer stack, as every surface it can close does.
+  useLayer('popover', true, onDismiss);
   useEffect(() => {
     const down = (e: MouseEvent) => {
       const t = e.target as Element;
-      // A click on a card's own lines or on another line is that line's business: it pins its own
-      // card (replacing this one) or opens what it opens. Everywhere else closes this one.
-      if (panel.current?.contains(t) || t.closest?.('.sender-line, .helm-line')) return;
+      // A click on the card itself, or on a line that owns a card, is that line's business: it
+      // pins its own card (replacing this one) or opens what it opens. Everywhere else closes
+      // this one.
+      if (panel.current?.contains(t) || t.closest?.('.sender-line[data-card="true"], .helm-line[data-card="true"]')) return;
       onDismiss();
     };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss();
-    };
     document.addEventListener('mousedown', down);
-    document.addEventListener('keydown', key);
-    return () => {
-      document.removeEventListener('mousedown', down);
-      document.removeEventListener('keydown', key);
-    };
+    return () => document.removeEventListener('mousedown', down);
   }, [onDismiss]);
   return createPortal(
     <div

@@ -52,6 +52,8 @@ function Line({
   onHoverIn,
   onHoverOut,
   onPin,
+  ownsCard,
+  silent,
 }: {
   kind: SenderKind | 'sent';
   tip: string;
@@ -63,6 +65,11 @@ function Line({
   onHoverOut?: () => void;
   /** A click on the line itself (not on a button or a link): keep its card open. */
   onPin?: (rect: Rect) => void;
+  /** This line owns a card: a click on it is this line's own business (pin or open), not a
+   *  dismissal of whatever card is open. */
+  ownsCard?: boolean;
+  /** The card is open: the hover text would pop over it, so the line stays silent. */
+  silent?: boolean;
 }) {
   const Icon = ICON[kind];
   const timed = timestamp > 0;
@@ -71,7 +78,8 @@ function Line({
       className="sender-line"
       data-testid="sender-line"
       data-from={kind}
-      title={timed ? `${tip} · ${messageTimeFull(timestamp)}` : tip}
+      data-card={ownsCard ? 'true' : undefined}
+      title={silent ? undefined : timed ? `${tip} · ${messageTimeFull(timestamp)}` : tip}
       onMouseEnter={onHoverIn ? (e) => onHoverIn(rectOf(e.currentTarget)) : undefined}
       onMouseLeave={onHoverOut}
       onClick={
@@ -113,10 +121,13 @@ function ScheduleLine({ sender, timestamp, ctx, rowId }: { sender: Sender; times
   const [lastRun, setLastRun] = useState<Run | null>(null);
   const [pauseError, setPauseError] = useState<string | null>(null);
   const [pausing, setPausing] = useState(false);
-  // The newest run, read while the card is open.
+  // The newest run, read while the card is open; closed, it is read again on the next open.
   const openId = card.card ? (schedule?.id ?? '') : '';
   useEffect(() => {
-    if (!openId) return;
+    if (!openId) {
+      setLastRun(null);
+      return;
+    }
     let on = true;
     store
       .runs(openId)
@@ -165,7 +176,17 @@ function ScheduleLine({ sender, timestamp, ctx, rowId }: { sender: Sender; times
   };
   return (
     <>
-      <Line kind="schedule" tip={sender.tip} timestamp={timestamp} after={next} onHoverIn={card.hover} onHoverOut={card.leave} onPin={card.pin}>
+      <Line
+        kind="schedule"
+        tip={sender.tip}
+        timestamp={timestamp}
+        after={next}
+        onHoverIn={card.hover}
+        onHoverOut={card.leave}
+        onPin={card.pin}
+        ownsCard
+        silent={card.card !== null}
+      >
         <Name onClick={(e) => card.pin(rectOf(e.currentTarget))}>{sender.name}</Name>
       </Line>
       {card.card && (
@@ -213,7 +234,16 @@ function CarriedLine({ sender, timestamp, ctx, rowId }: { sender: Sender; timest
   const chatId = sender.chatId;
   return (
     <>
-      <Line kind={sender.kind} tip={sender.tip} timestamp={timestamp} onHoverIn={card.hover} onHoverOut={card.leave} onPin={card.pin}>
+      <Line
+        kind={sender.kind}
+        tip={sender.tip}
+        timestamp={timestamp}
+        onHoverIn={card.hover}
+        onHoverOut={card.leave}
+        onPin={card.pin}
+        ownsCard
+        silent={card.card !== null}
+      >
         {chatId ? <Name onClick={() => openChat(ctx, chatId)}>{sender.name}</Name> : <b>{sender.name}</b>}
         {sender.rest && <span>{sender.rest}</span>}
       </Line>
@@ -319,7 +349,9 @@ const lineWords = (text: string) => text.replace(/\s*\(You were about to ask:[\s
 
 /**
  * Helm's notes to the agent as one quiet line: the start of the newest, and how many share it. A
- * click opens the full text of each; hover shows the same in a card, with when each arrived.
+ * click opens the full text of each in the flow; hover shows the same in a card, with when each
+ * arrived. The card here is a preview only — the click belongs to the inline list, so there is
+ * nothing for a click to pin.
  */
 export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext }) {
   const newest = rows[rows.length - 1]!;
@@ -332,6 +364,7 @@ export function HelmLine({ rows, ctx }: { rows: MessageRow[]; ctx: RowContext })
       className={`helm-line${open ? ' open' : ''}`}
       data-testid="helm-line"
       data-count={rows.length}
+      data-card="true"
       onMouseEnter={(e) => card.hover(rectOf(e.currentTarget))}
       onMouseLeave={card.leave}
     >

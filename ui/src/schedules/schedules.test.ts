@@ -236,8 +236,8 @@ test('the card over a schedule line says what it is, when it ran and when it run
   assert.equal(gone.facts[0]!.label, 'Ran');
   assert.match(gone.facts[0]!.value, /09:00/);
   assert.equal(gone.note, 'The schedule is not on this PC’s list.');
-  const remote = scheduleCardFacts({ schedule: undefined, timestamp: NOW, lastRun: null, remoteDevice: 'Helens PC', now: NOW });
-  assert.equal(remote.note, 'This schedule runs on Helens PC.');
+  const remote = scheduleCardFacts({ schedule: undefined, timestamp: NOW, lastRun: null, remoteDevice: 'the other PC', now: NOW });
+  assert.equal(remote.note, 'This schedule runs on the other PC.');
 });
 
 // The store.
