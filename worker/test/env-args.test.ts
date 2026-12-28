@@ -8,6 +8,7 @@ import { agentsArg, agentsMode, appendMode, cliVersion, parseCliVersion } from "
 import { appendFileFor } from "../src/drivers/claude/driver.ts";
 import { imageReadRefusal } from "../src/drivers/claude/imageread.ts";
 import { decideStop, startupWanted, stopHook } from "../src/drivers/claude/startupstop.ts";
+import { checkWanted, decideEndCheck, endCheckHook } from "../src/drivers/claude/endcheck.ts";
 import { cronTiming, NATIVE_SCHEDULE_TOOLS, scheduleRedirect } from "../src/drivers/claude/schedulecalls.ts";
 import { assertLoopbackHttp, buildClaudeEnv, contextRefusalNote, localExtraBody, STRIPPED_UNLESS_API_KEY_MODE, takeClaudeToken, takeLocalKey } from "../src/drivers/claude/env.ts";
 import { SHELL_TIME_ENV } from "../src/drivers/claude/longcmd.ts";
@@ -335,6 +336,28 @@ test("a chat that owes its project's startup report is asked for it once before 
     ["no answer", () => { throw new Error("timeout"); }],
   ];
   for (const [what, answer] of letGo) assert.deepEqual(await decideStop(answering(answer), {}), {}, what);
+});
+
+test("the end-of-turn check sends a failing turn back once, then flags it", async () => {
+  assert.ok(checkWanted({ HELM_END_CHECK: "node check.mjs" }));
+  assert.ok(!checkWanted({}) && !checkWanted({ HELM_END_CHECK: "  " }), "an empty command declares no check");
+  assert.deepEqual(endCheckHook(), { hookCallbackIds: ["helm-end-check"] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "helm-endcheck-"));
+  const pass = path.join(dir, "pass.mjs");
+  const fail = path.join(dir, "fail.mjs");
+  fs.writeFileSync(pass, "console.log('all well');\n");
+  fs.writeFileSync(fail, "console.error('the marker line');\nprocess.exit(1);\n");
+  const notices: string[] = [];
+  const emit = (t: string) => notices.push(t);
+  assert.deepEqual(await decideEndCheck({}, `node ${pass}`, dir, emit), {}, "a passing check ends the turn");
+  const blocked = (await decideEndCheck({}, `node ${fail}`, dir, emit)) as { decision?: string; reason?: string };
+  assert.equal(blocked.decision, "block");
+  assert.ok(blocked.reason?.includes("the marker line"), blocked.reason);
+  assert.ok(blocked.reason?.includes("as a real tool call"), blocked.reason);
+  assert.equal(notices.length, 0, "the first failure blocks, it does not flag");
+  assert.deepEqual(await decideEndCheck({ stop_hook_active: true }, `node ${fail}`, dir, emit), {}, "the second failure ends the turn");
+  assert.equal(notices.length, 1, "and flags it instead of blocking again");
+  assert.ok(notices[0].includes("the marker line"), notices[0]);
 });
 
 test("the appended prompt rides a file, not the command line; an older CLI stays inline up to a cap", () => {

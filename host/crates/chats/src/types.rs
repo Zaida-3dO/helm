@@ -227,6 +227,12 @@ pub struct ChatRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub rollover_tokens: Option<i64>,
+    /// The command the chat's job declares as its own check: the worker runs it at the end of
+    /// every turn and sends the turn back once, with its output, when it fails. Left out when the
+    /// job declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end_check: Option<String>,
 }
 
 /// The chat's open-item state, stored whole per chat. A write merges field by field: a
@@ -2161,6 +2167,16 @@ pub struct ChatSetRolloverArgs {
     #[serde(default)]
     #[ts(optional, type = "number")]
     pub tokens: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatSetEndCheckArgs {
+    pub chat_id: String,
+    /// The command the chat's job declares as its own check; `null` clears it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

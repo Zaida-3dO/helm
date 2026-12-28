@@ -32,6 +32,7 @@ import { Attribution } from "../../hosttools/attribution.ts";
 import { fileSaver, DEFAULT_MAX_CHARS } from "../../hosttools/cap.ts";
 import { IMAGE_READ_HOOK_ID, imageReadHook, imageReadRefusal } from "./imageread.ts";
 import { decideStop, STARTUP_STOP_HOOK_ID, startupWanted, stopHook } from "./startupstop.ts";
+import { decideEndCheck, endCheckHook, END_CHECK_ENV, END_CHECK_HOOK_ID } from "./endcheck.ts";
 import { RequestChannel } from "../../hosttools/channel.ts";
 import { HostToolServer, SERVER_NAME, sdkMcpConfig, toolPrefix } from "../../hosttools/server.ts";
 import { planUsageFromRateLimit } from "../../usage/rateLimit.ts";
@@ -260,6 +261,8 @@ export class ClaudeDriver implements Driver {
   private readonly ruleMatcher: string | undefined;
   /** The channel the Stop hook asks on, while the chat owes its project's startup (startupstop.ts). */
   private readonly stopChannel: RequestChannel | undefined;
+  /** The end-of-turn check command the chat's job declares (endcheck.ts); empty when none. */
+  private readonly endCheckCommand: string;
   /** Finds the files each Bash call changed, when the launch asks for it and has a folder. */
   private readonly shellChanges: ShellChangeCapture | undefined;
   /** Refuses a sub-agent that asks for a Claude model in a local chat (local chats only). */
@@ -270,6 +273,7 @@ export class ClaudeDriver implements Driver {
     this.ch = channel;
     this.deps = deps;
     this.limits = { ...DEFAULTS, maxRecordBytes: MAX_RECORD_BYTES, ...stripUndefined(launch.limits ?? {}) };
+    this.endCheckCommand = (deps.env[END_CHECK_ENV] ?? "").trim();
     const c = launch.claude ?? {};
     this.model = c.model;
     this.effort = isEffort(c.effort) ? c.effort : DEFAULT_EFFORT;
@@ -415,8 +419,12 @@ export class ClaudeDriver implements Driver {
       PostToolUse: [{ matcher: SHELL_TOOLS_MATCHER, hookCallbackIds: [MOVED_COMMAND_HOOK_ID] }],
       SubagentStop: [helperStopHook()],
     };
-    // The turn-end check: a chat that owes its project's startup.
-    if (this.stopChannel) hooks.Stop = [stopHook()];
+    // The turn-end checks: a chat that owes its project's startup, and the end-of-turn check
+    // of a chat whose job declares one.
+    const stops: Json[] = [];
+    if (this.stopChannel) stops.push(stopHook());
+    if (this.endCheckCommand) stops.push(endCheckHook());
+    if (stops.length > 0) hooks.Stop = stops;
     if (this.launch.claude?.helperRules) hooks.SubagentStart = [helperRulesHook()];
     initRequest.hooks = hooks;
     const init = await this.control(initRequest, this.limits.controlTimeoutMs);
@@ -942,6 +950,12 @@ export class ClaudeDriver implements Driver {
     }
     if (req.callback_id === STARTUP_STOP_HOOK_ID && this.stopChannel) {
       void decideStop(this.stopChannel, input).then((r) => this.controlReply(requestId, r));
+      return;
+    }
+    if (req.callback_id === END_CHECK_HOOK_ID) {
+      void decideEndCheck(input, this.endCheckCommand, this.launch.cwd, (text) =>
+        this.ch.emit({ type: "notice", text }),
+      ).then((r) => this.controlReply(requestId, r));
       return;
     }
     if (req.callback_id === DUPLICATE_MCP_HOOK_ID) {

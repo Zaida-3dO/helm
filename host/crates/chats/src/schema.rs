@@ -625,6 +625,9 @@ fn late_columns(tx: &Transaction<'_>) -> rusqlite::Result<()> {
         // The size in tokens the chat rolls over at: 0 never, null follows its model's size or
         // the general setting (see [`crate::autoroll`]).
         ("chats", "rollover_tokens", "INTEGER"),
+        // The command the chat's job declares as its own check: the worker runs it at the end of
+        // every turn and sends the turn back once when it fails. Null when the job declares none.
+        ("chats", "end_check", "TEXT"),
         // How many naming runs a chat has spent: the automatic title keeps retrying on the chat's
         // later sends until a real one lands, and this counts the tries (see [`crate::titles`]).
         ("chat_titles", "attempts", "INTEGER NOT NULL DEFAULT 0"),

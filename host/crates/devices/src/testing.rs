@@ -76,6 +76,7 @@ pub fn fake_record(id: &str, title: &str, revision: i64) -> ChatRecord {
         summary: None,
         summary_at: None,
         rollover_tokens: None,
+        end_check: None,
     }
 }
 

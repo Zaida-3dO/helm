@@ -244,6 +244,7 @@ async fn route(
         | "chat_set_permission_mode"
         | "chat_set_fast_mode"
         | "chat_set_rollover"
+        | "chat_set_end_check"
         | "chat_set_sidebar_state"
         | "chat_verbosity_get"
         | "chat_verbosity_set"

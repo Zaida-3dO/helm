@@ -40,7 +40,7 @@ const CHAT_COLUMNS: &str = concat!(
     ", c.fast_mode",
     ", c.sidebar_state",
     ", sm.summary, sm.summary_at",
-    ", c.rollover_tokens"
+    ", c.rollover_tokens, c.end_check"
 );
 
 /// Nest a chat under a parent, or under none. `here` says whether the parent runs on this PC.
@@ -126,6 +126,7 @@ fn chat_from_row(r: &Row<'_>, revision: i64) -> rusqlite::Result<ChatRecord> {
         summary: r.get(34)?,
         summary_at: r.get(35)?,
         rollover_tokens: r.get(36)?,
+        end_check: r.get(37)?,
     })
 }
 

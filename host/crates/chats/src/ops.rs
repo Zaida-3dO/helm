@@ -17,6 +17,7 @@
 //! | `chat_set_model` | maintenance | [`ChatSetModelArgs`] → `ChatRecord` |
 //! | `chat_set_fast_mode` | maintenance | [`ChatSetFastModeArgs`] → `ChatRecord` — the chat's own fast-mode pick (`on: null` follows the new-chat default again); reaches the agent at the chat's next worker start |
 //! | `chat_set_rollover` | maintenance | [`crate::types::ChatSetRolloverArgs`] → `ChatRecord` — the chat's own roll-over size (`tokens: null` follows the usual one again, 0 is never), held within what the chat can have |
+//! | `chat_set_end_check` | maintenance | [`crate::types::ChatSetEndCheckArgs`] → `ChatRecord` — the chat's own end-of-turn check command (`command: null` clears it) |
 //! | `chat_start_sizes` | blocking | `{}` → `StartSize[]` — how big new chats start per kind of model, by part ([`crate::startsize`]) |
 //! | `chat_set_sidebar_state` | maintenance | [`ChatSetSidebarStateArgs`] → `ChatRecord` — store the chat's whole open-item state (cards opened, row expanded); last write wins, and it does not touch `updated_at` |
 //! | `chat_set_folder` | maintenance | `{chatId, cwd}` → `{chatId, cwd, projectId}` — move the chat to work in another folder; the board it is shown on is left alone (`chat_organize`), and a chat whose worker is running is refused |
@@ -47,6 +48,41 @@ use rusqlite::OptionalExtension;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+/// `chat_set_end_check`: the command the chat's job declares as its own check, which the worker
+/// runs at the end of every turn and sends the turn back once when it fails; `null` clears it.
+/// Like the roll-over size, it is a setting and not activity, so `updated_at` stays as it is.
+pub(crate) fn chat_set_end_check(
+    rt: &ChatRuntime,
+    a: ChatSetEndCheckArgs,
+) -> Result<ChatRecord, ApiError> {
+    let command = a
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(c) = command {
+        if c.chars().count() > 2000 {
+            return Err(ApiError::bad_args("endCheck is at most 2000 characters."));
+        }
+    }
+    rt.db()
+        .write(|tx| {
+            tx.execute(
+                "UPDATE chats SET end_check = ?1 WHERE id = ?2",
+                rusqlite::params![command, a.chat_id],
+            )
+            .map(|_| ())
+        })
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    rt.sh.events.emit(
+        ChatEvent::Refresh {
+            chat_id: a.chat_id.clone(),
+        }
+        .to_app_event(),
+    );
+    submit::emit_chat(rt, &a.chat_id).ok_or_else(not_found)
+}
+
 pub fn register_ops(reg: &mut OpRegistry) {
     reg.blocking("chat_create", OpClass::Blocking, chat_create_op)
         .blocking("chat_list", OpClass::Blocking, chat_list)
@@ -71,6 +107,9 @@ pub fn register_ops(reg: &mut OpRegistry) {
                 &runtime(ctx)?,
                 parse_args(args)?,
             )?)
+        })
+        .blocking("chat_set_end_check", OpClass::Maintenance, |ctx, args| {
+            to_value(&chat_set_end_check(&runtime(ctx)?, parse_args(args)?)?)
         })
         .blocking("chat_start_sizes", OpClass::Blocking, |ctx, _| {
             let now = helm_core::now_ms();
@@ -1217,6 +1256,7 @@ pub(crate) mod tests {
             ("chat_set_model", OpClass::Maintenance),
             ("chat_set_fast_mode", OpClass::Maintenance),
             ("chat_set_rollover", OpClass::Maintenance),
+            ("chat_set_end_check", OpClass::Maintenance),
             ("chat_start_sizes", OpClass::Blocking),
             ("chat_set_sidebar_state", OpClass::Maintenance),
             ("chat_set_folder", OpClass::Maintenance),

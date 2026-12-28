@@ -110,4 +110,10 @@ summaryAt?: number,
  * The chat's own roll-over size in tokens, 0 for never; left out while it follows the usual
  * one ([`crate::autoroll`]).
  */
-rolloverTokens?: number, };
+rolloverTokens?: number, 
+/**
+ * The command the chat's job declares as its own check: the worker runs it at the end of
+ * every turn and sends the turn back once, with its output, when it fails. Left out when the
+ * job declares none.
+ */
+endCheck?: string, };

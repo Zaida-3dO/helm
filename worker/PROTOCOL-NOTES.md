@@ -630,3 +630,25 @@ this stop already follows a block).
   `{block: true, reason}` the worker answers `{decision:"block", reason}`; the agent reads the
   reason and carries on.
 - Any other answer, a failure or no answer in time: `{}`.
+
+## End-of-turn job check
+
+Registered when the launch carries `HELM_END_CHECK=<command>`, which the host sets for a chat
+whose job declares a check command (`app_create_chat` / `app_update_chat`, `endCheck`).
+`initialize` takes `hooks.Stop = [{hookCallbackIds:["helm-end-check"]}]` beside the startup
+gate's. When the main agent is about to stop, the worker runs the command in the chat's folder
+(through a shell, at most 55 s, keeping the last 8 KiB of its output):
+
+- exit 0: answered `{}`; the turn ends.
+- failure, on a stop that is not already a block continuation: answered
+  `{decision:"block", reason}` with the check's output tail and a correction naming the one way
+  a local model fails to run a step (the call written as message text instead of a tool call).
+  The agent reads the reason and carries on.
+- failure on a stop that follows a block (`stop_hook_active`): answered `{}`, and a `notice`
+  says the check failed twice and the job is not proven. The cap is one block per chain, as in
+  the startup hook: a job that cannot pass its check is flagged, not looped on.
+
+The command runs with the worker's own privileges in the chat's folder, declared by whoever
+made or updated the chat; only its output ever reaches the reason or the notice, never the
+environment. A check that outlives the CLI's hook window is read as a pass, so checks are
+meant to be fast.

@@ -114,7 +114,8 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                         c.side_source_id, EXISTS(SELECT 1 FROM chat_mutes m WHERE m.chat_id = c.id),
                         CASE WHEN c.status IN ('starting', 'running', 'stopping')
                              THEN a.state ELSE NULL END,
-                        c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens
+                        c.stack_id, c.prev_session_id, c.next_session_id, c.rollover_tokens,
+                        c.end_check
                  FROM chats c JOIN projects p ON p.id = c.project_id
                  LEFT JOIN chat_activity a ON a.chat_id = c.id WHERE c.id = ?1",
                 crate::local::MODEL_ID_SQL,
@@ -151,16 +152,21 @@ fn chat_meta(tx: &Transaction<'_>, boards: &Boards, id: &str) -> rusqlite::Resul
                     r.get::<_, Option<String>>(17)?,
                     r.get::<_, Option<String>>(18)?,
                     r.get::<_, Option<i64>>(19)?,
+                    r.get::<_, Option<String>>(20)?,
                 ))
             },
         )
         .optional()?;
-    let Some((mut m, stack_id, prev, next, rollover)) = row else {
+    let Some((mut m, stack_id, prev, next, rollover, end_check)) = row else {
         return Ok(None);
     };
     // Its own roll-over size; a chat without one follows the usual size.
     if let Some(tokens) = rollover {
         m["rolloverTokens"] = json!(tokens);
+    }
+    // The job's own end-of-turn check command; a chat without one declares no check.
+    if let Some(cmd) = end_check.filter(|c| !c.trim().is_empty()) {
+        m["endCheck"] = json!(cmd);
     }
     // A session of a roll-over stack says which stack it is in, which session of it runs the
     // chat now, and what sits before and after it; an archived one also says where to follow.
@@ -2071,6 +2077,22 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
             .as_bool()
             .ok_or_else(|| refuse("watch must be true or false."))?,
     };
+    // The job's own end-of-turn check command, stored on the PC the chat runs on.
+    let end_check = match a.get("endCheck") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 2000)
+                .ok_or_else(|| refuse("endCheck must be a command of at most 2000 characters."))?
+                .to_owned(),
+        ),
+    };
+    if end_check.is_some() && device.is_some() {
+        return Err(refuse(
+            "endCheck is stored on the PC the chat runs on, and a chat started on another PC does not carry one yet. Start it here, or set endCheck with app_update_chat once it runs on that PC.",
+        ));
+    }
     if let Some(device) = device {
         let store = db(&ctx)?;
         let want = device.clone();
@@ -2163,6 +2185,10 @@ async fn create_chat(ctx: ToolCtx, a: Value, limits: Arc<SendLimits>) -> ToolRes
     }
     let chat = ctx.op("chat_create", args).await?;
     let id = chat["id"].as_str().unwrap_or_default().to_owned();
+    if let Some(cmd) = end_check {
+        ctx.op("chat_set_end_check", json!({"chatId": id, "command": cmd}))
+            .await?;
+    }
     // The chat that makes a chat is the only one besides the user that may mute or unmute it.
     db.write(|tx| {
         crate::mute::set_created_by(tx, &id, &ctx.caller_chat_id)?;
@@ -2296,6 +2322,20 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
             )
         })?)),
     };
+    // The job's own end-of-turn check command: a command, or null to clear it.
+    let end_check = match a.get("endCheck") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 2000)
+                .ok_or_else(|| {
+                    refuse("endCheck must be a command of at most 2000 characters, or null.")
+                })?
+                .to_owned(),
+        )),
+    };
     let m = meta(&ctx, &id)?;
     if m["archived"] == true {
         return Err(refuse("That chat is archived."));
@@ -2304,6 +2344,7 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     // notice with Undo.
     let fields_before = if muted.is_some()
         || rollover.is_some()
+        || end_check.is_some()
         || ["profileId", "shareWith", "unshareFrom"]
             .iter()
             .any(|k| a.get(*k).is_some())
@@ -2404,6 +2445,10 @@ async fn update_chat(ctx: ToolCtx, a: Value) -> ToolResult {
     }
     if let Some(tokens) = rollover {
         ctx.op("chat_set_rollover", json!({"chatId": id, "tokens": tokens}))
+            .await?;
+    }
+    if let Some(cmd) = end_check {
+        ctx.op("chat_set_end_check", json!({"chatId": id, "command": cmd}))
             .await?;
     }
     // Whose chat it is, and who else sees it: any person's, named by their profile id (see the
@@ -2736,7 +2781,7 @@ kind is required and says what the message is: steer (an instruction or correcti
     r.async_tool(
         ToolSpec::write(
             "app_create_chat",
-            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
+            format!("Start a new chat on a board with a first message. projectId is a board's id (default: this chat's board; required from Telegram, voice or the default board); folder an absolute path to run elsewhere; model, effort, parentChatId, muted (default true), watch (default true: you are woken when its turn ends) and device (another paired PC to run it on; there folder is refused) and endCheck (the command the job's own check runs at the end of every turn; this PC only) are optional. Ask it to report to your chatId (app_this_chat) with app_send_message, then end your turn. More: app_help tool/app_create_chat.{LINKS}{EXPLICIT}"),
             obj(
                 json!({
                     "projectId": {"type": "string", "description": "The board to show the chat on; defaults to this chat's board."},
@@ -2748,7 +2793,8 @@ kind is required and says what the message is: steer (an instruction or correcti
                     "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
                     "muted": {"type": "boolean", "description": MUTED_ARG},
                     "watch": {"type": "boolean", "description": "Default true: you are woken when its turn ends, even if it never reports (a wait of up to a day). false if you wait on it yourself."},
-                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId is required; folder is refused, watch never declares."}
+                    "device": {"type": "string", "description": "A paired PC (name or id) to run the chat on; unset: this PC. There projectId is required; folder is refused, watch never declares."},
+                    "endCheck": {"type": "string", "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. Only for a chat that runs on this PC."}
                 }),
                 &["message"],
             ),
@@ -2791,7 +2837,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
     .async_tool(
         ToolSpec::write(
             "app_update_chat",
-            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
+            format!("Rename, pin or unpin a chat, change its model or effort (at once when it is idle, otherwise from the running turn's next step: anything not already under way, queued and later messages included, goes to the new model), show it on another board (projectId: a board's id, never a folder project's; where it runs does not change), or nest it under another chat on that board (parentChatId) or make it top level (parentChatId null). model can name a Claude model (sonnet, opus, ...), a local model (local/<server>/<model>), or an image model (image/<modelId>, which makes it a picture chat: each of its messages is made into a picture): a chat can move between its current provider and the other at any time and the conversation carries over. Say why in one sentence (reason) and it shows in the transcript. muted mutes or unmutes any chat (a muted chat never notifies the user or raises flags); the user is shown a notice with Undo. rolloverTokens is the context size this one chat rolls over at, for work that is large by nature; lowering it is rarely right. endCheck is the command the job's own check runs at the end of every turn (null clears it). No tool changes a chat's harness or provider: start a new chat on the one you want with app_create_chat.{EXPLICIT}"),
             obj(
                 json!({
                     "chatId": id,
@@ -2801,6 +2847,7 @@ A helper started with Claude Code's Agent tool always runs on this chat's own mo
                     "parentChatId": {"type": ["string", "null"], "minLength": 36, "maxLength": 36},
                     "muted": {"type": "boolean"},
                     "rolloverTokens": {"type": ["integer", "null"], "minimum": 0, "description": "0: never by itself. null: the usual size again. Held between what the chat started with + 20000 and what its model holds; the answer's rollover block says the result."},
+                    "endCheck": {"type": ["string", "null"], "maxLength": 2000, "description": "The command the job's own check runs at the end of every turn: the turn is sent back once with its output when the check fails, and flagged when it fails twice. null clears it."},
                     "beforeChatId": {"type": "string", "minLength": 36, "maxLength": 36, "description": "Put the chat before this sibling."},
                     "position": {"type": "string", "enum": ["end"], "description": "end: put the chat last among its siblings."},
                     "profileId": {"type": "string", "description": "Make the chat belong to this profile (ids are under the profiles key of app_get_settings)."},
@@ -5029,6 +5076,20 @@ mod tests {
         }
         let args = json!({"chatId": a, "rolloverTokens": "big"});
         assert_eq!(call(&h, &t, &b, "app_update_chat", args).await["ok"], false);
+        // The job's own end-of-turn check: stored as asked, an empty command refused, null clears.
+        let args = json!({"chatId": a, "endCheck": "node check.mjs"});
+        let res = call(&h, &t, &b, "app_update_chat", args).await;
+        assert_eq!(res["result"]["endCheck"], json!("node check.mjs"), "{res}");
+        let args = json!({"chatId": a, "endCheck": "  "});
+        assert_eq!(
+            call(&h, &t, &b, "app_update_chat", args).await["ok"],
+            false,
+            "an empty command is refused"
+        );
+        let args = json!({"chatId": a, "endCheck": nil.clone()});
+        let res = call(&h, &t, &b, "app_update_chat", args).await;
+        assert_eq!(res["ok"], true, "{res}");
+        assert_eq!(res["result"]["endCheck"], json!(null), "null clears it");
         // Whose chat it is and who else sees it: any chat names any profile, and each goes to the
         // profile op as asked.
         let profiles = [
