@@ -9,7 +9,8 @@ import { projectOps, type ProjectNode } from '../api/projects.ts';
 import { Composer } from '../composer/Composer.tsx';
 import type { SendShortcut } from '../composer/keymap.ts';
 import type { Flushers } from '../shell/quit.ts';
-import { useShell } from '../shell/context.ts';
+import { useSelection, useShell } from '../shell/context.ts';
+import { EmptyMain } from '../shell/EmptyMain.tsx';
 import { Checkbox, ContextMenu, Picker, projectColour, toast, useBinding, type MenuItem, type PickerOption } from '../ui/index.ts';
 import { WheelMark } from '../ui/status/index.ts';
 import { deviceOps } from '../devices/api.ts';
@@ -65,7 +66,7 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
       void pops
         .list(false)
         .then((l) => live && newChat.setProjects(l))
-        .catch(() => undefined);
+        .catch(() => live && newChat.projectsSettled());
       void getDefaultBoard(shell.api).then((b) => live && newChat.setBoards(b));
       void pops
         .connection()
@@ -115,6 +116,14 @@ export function NewChatHost({ flushers, sendShortcut }: { flushers: Flushers; se
 
   useBinding({ id: 'chat.new', title: 'New chat', defaultKeys: 'Ctrl+N', run: () => openNewChat() });
   useBinding({ id: 'project.add', title: 'New project', defaultKeys: 'Ctrl+O', run: () => newChat.newProject() });
+
+  // Home is the new-chat page: with no chat open and a project to start in, the page is home. An
+  // untouched draft leaves nothing behind, so opening it as home costs nothing until the first send.
+  const selection = useSelection();
+  useEffect(() => {
+    if (newChat.open || selection.chatId || newChat.projects.length === 0) return;
+    newChat.show();
+  }, [newChat.open, selection.chatId, newChat.projects.length]);
 
   const d = newChat.dialog;
   const primaryOf = d?.kind === 'primary-folder' ? newChat.projects.find((p) => p.id === d.projectId) : undefined;
@@ -400,6 +409,15 @@ function FolderLabel({ name, path }: { name: string; path: string }) {
       <span className="nc-menu-path">{path}</span>
     </span>
   );
+}
+
+/** What the chat area shows with no chat open: nothing while the project list is on its way (the
+ *  new-chat page opens over it), and the open-a-project page only on a first launch with nothing
+ *  yet. Once a project exists, home is the new-chat page. */
+export function HomeGate() {
+  useSyncExternalStore(newChat.subscribe, newChat.getVersion);
+  if (!newChat.projectsLoaded || newChat.projects.length > 0) return null;
+  return <EmptyMain />;
 }
 
 function subtitleOf(p: ProjectNode): string {

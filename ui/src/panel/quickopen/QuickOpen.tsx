@@ -7,8 +7,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { QuickItem } from '../../api/panel.ts';
 import { panelOps } from '../../api/panel.ts';
-import { Button, Dialog, useBinding, useLayer } from '../../ui/index.ts';
-import { FileTextIcon, FolderOpenIcon, ReloadIcon } from '../icons.tsx';
+import { Button, Dialog, EmptyState, GroupHead, Item, ItemList, Tile, useBinding, useLayer } from '../../ui/index.ts';
+import { IconFileText, IconFolderOpen } from '../../ui/icons.tsx';
+import { ReloadIcon } from '../icons.tsx';
 import { onQuickOpenRequest } from '../links.ts';
 import { openInPanel, panelStore } from '../registry.ts';
 import { basename, displayPath, matchSegments, pathKey } from '../viewer/paths.ts';
@@ -183,16 +184,25 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
   };
 
   const pathMode = looksLikePath(query);
+  const grouped = useMemo(() => {
+    const out: { name: string; rows: { row: Row; i: number }[] }[] = [];
+    rows.forEach((row, i) => {
+      const last = out[out.length - 1];
+      if (!last || last.name !== row.group) out.push({ name: row.group, rows: [] });
+      out[out.length - 1]!.rows.push({ row, i });
+    });
+    return out;
+  }, [rows]);
   return (
     <Dialog
       title="Go to file"
-      wide
+      palette
       onClose={onClose}
       testId="quick-open"
       intro={
         <>
           <div className="qo-field">
-            <FolderOpenIcon size={18} />
+            <IconFolderOpen size={18} />
             <input
               ref={input}
               autoFocus
@@ -246,30 +256,37 @@ function QuickOpenDialog({ chatId, initialQuery, onClose }: { chatId: string | n
     >
       <div className="qo-list" id="qo-list" role="listbox" aria-label="Files">
         {rows.length === 0 ? (
-          <div className="qo-empty">
-            <FolderOpenIcon size={24} />
-            <div>{query ? 'Nothing here matches' : 'Go to a file or folder'}</div>
-            <div className="qo-hint">Start with ~/ or C:\ to browse folders; Tab completes.</div>
-          </div>
+          <EmptyState icon={<IconFolderOpen size={22} />} title={query ? 'Nothing here matches' : 'Go to a file or folder'}>
+            Start with ~/ or C:\ to browse folders; Tab completes.
+          </EmptyState>
         ) : (
-          rows.map((row, i) => (
-            <div key={`${row.group}:${row.path}`}>
-              {(i === 0 || rows[i - 1]?.group !== row.group) && <div className="qo-group">{row.group}</div>}
-              <div
-                id={`qo-${i}`}
-                role="option"
-                aria-selected={row === current}
-                className="qo-row"
-                data-testid="quick-open-row"
-                data-kind={row.kind}
-                onMouseEnter={() => setSelected(i)}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => choose(row)}
-              >
-                {row.kind === 'dir' ? <FolderOpenIcon size={14} /> : <FileTextIcon size={14} />}
-                <span className="qo-name">{pathMode ? row.label : <Marked text={row.label} query={query} as="letters" />}</span>
-                {row.detail && <span className="qo-detail">{pathMode ? row.detail : <Marked text={row.detail} query={query} as="run" />}</span>}
-              </div>
+          grouped.map((grp, gi) => (
+            <div key={grp.name} role="group" aria-labelledby={`qo-group-${gi}`}>
+              <span id={`qo-group-${gi}`}>
+                <GroupHead>{grp.name}</GroupHead>
+              </span>
+              <ItemList>
+                {grp.rows.map(({ row, i }) => (
+                  <div
+                    key={`${row.group}:${row.path}`}
+                    id={`qo-${i}`}
+                    role="option"
+                    aria-selected={row === current}
+                    data-testid="quick-open-row"
+                    data-kind={row.kind}
+                    onMouseEnter={() => setSelected(i)}
+                    onMouseDown={(e) => e.preventDefault()}
+                  >
+                    <Item
+                      selected={row === current}
+                      lead={<Tile size="sm" tone="plain" icon={row.kind === 'dir' ? <IconFolderOpen size={15} /> : <IconFileText size={15} />} />}
+                      title={pathMode ? row.label : <Marked text={row.label} query={query} as="letters" />}
+                      sub={row.detail ? (pathMode ? row.detail : <Marked text={row.detail} query={query} as="run" />) : undefined}
+                      onOpen={() => choose(row)}
+                    />
+                  </div>
+                ))}
+              </ItemList>
             </div>
           ))
         )}

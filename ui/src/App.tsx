@@ -52,7 +52,6 @@ import { connectSounds } from './shell/sounds.ts';
 import { KEYBINDINGS_PREF, keys, layers, toast, ToastSlotView } from './ui/index.ts';
 import { ChatStore } from './state/store.ts';
 import { TopBar } from './topbar/TopBar.tsx';
-import { EmptyMain } from './shell/EmptyMain.tsx';
 import { ShellShortcuts } from './shell/Shortcuts.tsx';
 import { SidebarResizer } from './shell/SidebarResizer.tsx';
 import { decideOpen, followRollOver, resolveChat, type OpenEvent } from './shell/follow.ts';
@@ -63,7 +62,7 @@ import { SettingsNotices } from './hosttools/SettingsToast.tsx';
 import { followSendShortcut } from './hosttools/sendShortcut.ts';
 import './transcript/copyLink.ts'; // Copy link in the message menu
 import './spanish/index.ts'; // the Spanish view: composer chip, message menu, Translate
-import { NewChatHost } from './newchat/index.ts';
+import { HomeGate, NewChatHost } from './newchat/index.ts';
 import { installPointTalk } from './composer/pointTalk.ts';
 import { IconPickerHost } from './projects/index.ts';
 import { SchedulesPlace } from './schedules/SchedulesPlace.tsx';
@@ -329,7 +328,7 @@ function Frame({ flushers }: { flushers: Flushers }) {
                 {chatId ? (
                   <ChatView key={chatId} chatId={chatId} store={shell.store} ops={shell.ops} flushers={flushers} sendShortcut={sendShortcut} />
                 ) : (
-                  <EmptyMain />
+                  <HomeGate />
                 )}
               </ErrorBoundary>
               <NewChatHost flushers={flushers} sendShortcut={sendShortcut} /> {/* the new-chat page */}

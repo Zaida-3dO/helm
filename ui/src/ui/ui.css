@@ -403,6 +403,13 @@ button.ui-chip-main:hover {
 .ui-dialog.wide {
   width: 620px;
 }
+/* The search and go-to-file look: a palette near the top of the window, wider than a dialog. */
+.ui-backdrop.palette {
+  padding-top: 72px;
+}
+.ui-dialog.palette {
+  width: 640px;
+}
 .ui-dialog.anchored {
   position: fixed;
   width: 344px;
@@ -523,6 +530,18 @@ button.ui-chip-main:hover {
   height: 1px;
   margin: 4px 2px;
   background: var(--line);
+}
+/* The quiet label over a run of items: a group's name, never a control. */
+.ui-menu-heading {
+  padding: calc(6 * var(--ui-unit)) calc(10 * var(--ui-unit)) calc(3 * var(--ui-unit));
+  font-size: var(--type-xs);
+  font-weight: 650;
+  color: var(--muted);
+}
+.ui-menu-slot + .ui-menu-slot > .ui-menu-heading {
+  margin-top: calc(4 * var(--ui-unit));
+  border-top: 1px solid var(--line);
+  padding-top: calc(6 * var(--ui-unit));
 }
 .ui-menu-item {
   display: flex;
@@ -750,6 +769,11 @@ button.ui-chip-main:hover {
 .ui-picker-option.active {
   background: var(--hover);
   box-shadow: inset 0 0 0 1px var(--line);
+}
+/* The row the picker stands on: the accent tint, as the list items' selected look. */
+.ui-picker-option[aria-selected='true'] {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 /* An action row after the matches (see `extraOption`): stays in view at the foot of a long list. */
 .ui-picker-option.extra {

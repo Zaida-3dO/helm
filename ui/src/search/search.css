@@ -1,4 +1,4 @@
-/* Chat search dialog. */
+/* The search palette. The results are the kit's list items; the kit carries their look. */
 
 .search-box {
   padding: 4px 20px 0;
@@ -37,7 +37,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-size: calc(14 * var(--ui-unit));
+  font-size: var(--type-lg);
   padding: 4px 0;
 }
 
@@ -52,10 +52,10 @@
 .search-esc {
   flex: none;
   font-family: var(--font-mono, monospace);
-  font-size: 10px;
+  font-size: var(--type-xs);
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 0 4px;
 }
 
@@ -65,26 +65,26 @@
   gap: 12px;
   padding: 6px 0 10px;
   border-bottom: 1px solid var(--line);
-  font-size: 11px;
+  font-size: var(--type-sm);
 }
 
 .search-filters .search-project {
   max-width: 180px;
-  height: 26px;
+  height: var(--h-sm);
   padding: 0 8px;
   border-color: var(--line);
   color: var(--text);
 }
 
+.search-archived {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+}
 
 .search-status {
   margin-left: auto;
-}
-
-.search-empty {
-  text-align: center;
-  padding: 28px 20px;
-  font-size: 12px;
 }
 
 .search-nothing {
@@ -102,15 +102,8 @@
 }
 
 .search-nothing-title {
-  font-size: 13px;
+  font-size: var(--type-md);
   color: var(--text);
-}
-
-.search-empty-icon {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 10px;
-  color: var(--muted);
 }
 
 .search-results {
@@ -120,70 +113,12 @@
   overflow: auto;
 }
 
-.search-row {
-  padding: 10px 12px;
-  border-radius: 7px;
-  cursor: pointer;
-}
-
-.search-row[aria-selected='true'] {
-  background: var(--surface-alt);
-}
-
-.search-row-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.search-row-title {
-  font-size: 12px;
-  font-weight: 530;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.search-row-tag {
-  font-size: 10px;
-  color: var(--secondary);
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  padding: 0 6px;
-}
-
-.search-row-project {
-  margin-left: auto;
-  font-size: 10px;
-  flex: none;
-}
-
-.search-row-snippet {
-  margin-top: 3px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
 .search-group {
   padding-bottom: 4px;
 }
 
-.search-group-label {
-  padding: 8px 12px 4px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--secondary);
-}
-
 .search-group-error {
   padding: 4px 12px;
-  font-size: 11px;
+  font-size: var(--type-sm);
+  color: var(--danger);
 }

@@ -60,6 +60,7 @@ import {
   FolderTree,
   GitBranch,
   GitFork,
+  GitPullRequest,
   Globe,
   GripVertical,
   Hand,
@@ -202,6 +203,7 @@ export const IconReply = kitIcon(Reply, 'reply');
 export const IconFork = kitIcon(GitBranch, 'git-branch');
 /** The git-fork glyph, for places that mean a fork in history rather than "fork this chat". */
 export const IconGitFork = kitIcon(GitFork, 'git-fork');
+export const IconGitPullRequest = kitIcon(GitPullRequest, 'git-pull-request');
 export const IconPin = kitIcon(Pin, 'pin');
 export const IconUnpin = kitIcon(PinOff, 'pin-off');
 export const IconArchive = kitIcon(Archive, 'archive');

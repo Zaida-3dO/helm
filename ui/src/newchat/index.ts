@@ -21,7 +21,7 @@ import { panelStore } from '../panel/registry.ts';
 import { newChat, type NewChatOptions, type ReadyListener } from './controller.ts';
 
 export type { NewChatOptions } from './controller.ts';
-export { NewChatHost } from './NewChatPage.tsx';
+export { HomeGate, NewChatHost } from './NewChatPage.tsx';
 export { primaryFolderMenuItem } from './menu.ts';
 
 /** Open the new-chat page, optionally in a project or folder. Reuses an open draft. */

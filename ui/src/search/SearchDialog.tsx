@@ -1,12 +1,13 @@
-// The search dialog (Mod+K): one combobox over grouped sources: Chats and
+// The search dialog (Mod+K): a palette over the grouped sources: Chats and
 // Files. Up and Down move across groups and wrap, PageUp and PageDown move ten rows,
 // Enter opens the highlighted row, and Escape clears a typed query before it closes the dialog.
-// Search is local and never calls a model.
+// The results are the kit's list items, one tile per group.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { handleLink } from '../panel/index.ts';
 import { useDialog, useShell } from '../shell/context.ts';
-import { Checkbox, Dialog, Icon, Picker, useBinding, useLayer, type PickerOption } from '../ui/index.ts';
+import { Dialog, EmptyState, GroupHead, Item, ItemList, Picker, Switch, Tile, useBinding, useLayer, type PickerOption } from '../ui/index.ts';
+import { IconChat, IconFileText, IconGitPullRequest, IconSearch, IconTasks, IconTerminal } from '../ui/icons.tsx';
 import { emptyHint, enterTarget, flatRows, moveHighlight, movePage, nothingTitle, statusLine, UniversalSearch } from './controller.ts';
 import { openTasks, tasksStoreFor } from '../tasks/index.ts';
 import { openClaudeChatViewer } from '../claudechats/index.ts';
@@ -21,6 +22,15 @@ import { pickerProjects } from '../newchat/places.ts';
 import './search.css';
 
 export const SEARCH_DIALOG = 'search';
+
+/** The tile each group's results start with. */
+const GROUP_ICON: Record<SourceId, ReactNode> = {
+  chats: <IconChat size={15} />,
+  claudechats: <IconTerminal size={15} />,
+  files: <IconFileText size={15} />,
+  prs: <IconGitPullRequest size={15} />,
+  board: <IconTasks size={15} />,
+};
 
 export function SearchDialog() {
   const shell = useShell();
@@ -157,11 +167,11 @@ function SearchBody({ close }: { close: () => void }) {
   // A source that could not be searched says so in the list below; the empty message is about the rest.
   const nothing = typed && state.status === 'done' && rows.length === 0;
   return (
-    <Dialog title="Search" wide onClose={close} testId="search-dialog">
+    <Dialog title="Search" palette onClose={close} testId="search-dialog">
       <div className="search-box">
         <div className="search-field">
           <span className="search-field-icon" aria-hidden="true">
-            <Icon name="search" size={16} />
+            <IconSearch size={16} />
           </span>
           <input
             type="text"
@@ -195,7 +205,10 @@ function SearchBody({ close }: { close: () => void }) {
               testId="search-project"
             />
           )}
-          <Checkbox className="search-archived" checked={archived} onChange={setArchived} label="Archived chats" />
+          <span className="search-archived">
+            <span>Archived</span>
+            <Switch checked={archived} onChange={setArchived} label="Archived chats" testId="search-archived" />
+          </span>
           {!nothing && (
             <span className="search-status muted" role="status" aria-live="polite" data-testid="search-status" data-state={state.status}>
               {statusLine(state)}
@@ -203,16 +216,7 @@ function SearchBody({ close }: { close: () => void }) {
           )}
         </div>
       </div>
-      {!typed && (
-        <p className="search-empty muted">
-          <span className="search-empty-icon" aria-hidden="true">
-            <Icon name="search" size={22} />
-          </span>
-          Find something you worked on.
-          <br />
-          Search stays on this PC and never calls a model.
-        </p>
-      )}
+      {!typed && <EmptyState icon={<IconSearch size={22} />} title="Find something you worked on." />}
       {nothing && (
         <div className="search-empty search-nothing" role="status" aria-live="polite" data-testid="search-nothing">
           <p className="search-nothing-title">{nothingTitle(state)}</p>
@@ -227,34 +231,41 @@ function SearchBody({ close }: { close: () => void }) {
           if (!hasRows && group.status !== 'error') return null;
           return (
             <div key={g} role="group" aria-labelledby={`search-group-${g}`} className="search-group" data-testid="search-group" data-group={g}>
-              <div id={`search-group-${g}`} className="search-group-label">
-                {GROUP_LABEL[g]}
-              </div>
+              <span id={`search-group-${g}`}>
+                <GroupHead>{GROUP_LABEL[g]}</GroupHead>
+              </span>
               {group.status === 'error' && (
-                <div className="search-group-error error" role="alert">
+                <div className="search-group-error" role="alert">
                   {GROUP_LABEL[g]} could not be searched: {group.error}
                 </div>
               )}
-              {group.rows.map((row) => (
-                <div
-                  key={row.id}
-                  id={row.id}
-                  role="option"
-                  aria-selected={row.id === current?.row.id}
-                  className="search-row"
-                  data-testid="search-hit"
-                  data-group={g}
-                  onMouseMove={() => setIndex(rows.findIndex((r) => r.row.id === row.id))}
-                  onClick={() => row.open()}
-                >
-                  <div className="search-row-head">
-                    <span className="search-row-title">{row.title}</span>
-                    {row.tag && <span className="search-row-tag">{row.tag}</span>}
-                    {row.subtitle && <span className="search-row-project muted">{row.subtitle}</span>}
-                  </div>
-                  {row.snippet && <div className="search-row-snippet">{row.snippet}</div>}
-                </div>
-              ))}
+              <ItemList>
+                {group.rows.map((row) => {
+                  const sel = row.id === current?.row.id;
+                  return (
+                    <div
+                      key={row.id}
+                      id={row.id}
+                      role="option"
+                      aria-selected={sel}
+                      className="search-hit"
+                      data-testid="search-hit"
+                      data-group={g}
+                      onMouseMove={() => setIndex(rows.findIndex((r) => r.row.id === row.id))}
+                    >
+                      <Item
+                        selected={sel}
+                        lead={<Tile size="sm" tone="plain" icon={GROUP_ICON[g]} />}
+                        title={row.title}
+                        sub={row.snippet}
+                        twoLines
+                        meta={row.subtitle}
+                        onOpen={() => row.open()}
+                      />
+                    </div>
+                  );
+                })}
+              </ItemList>
             </div>
           );
         })}

@@ -133,6 +133,8 @@ export class NewChatController {
   dialog: NewChatDialog | null = null;
   draft: Draft | null = null;
   projects: ProjectNode[] = [];
+  /** The project list has made its first attempt, however it went. */
+  projectsLoaded = false;
   /** The default board and the boards pickers leave out. */
   boards: DefaultBoardState = NO_DEFAULT_BOARD;
   /** Whether a task board is connected. Without one a new project cannot be made there, so
@@ -207,6 +209,13 @@ export class NewChatController {
 
   setProjects(list: ProjectNode[]): void {
     this.projects = list;
+    this.projectsLoaded = true;
+    this.changed();
+  }
+
+  /** The list could not be read: the home gate falls back to the open-a-project page. */
+  projectsSettled(): void {
+    this.projectsLoaded = true;
     this.changed();
   }
 

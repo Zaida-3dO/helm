@@ -44,6 +44,8 @@ export interface DialogProps {
   onClose: () => void;
   /** 620 px instead of 430 px. */
   wide?: boolean;
+  /** The search and go-to-file look: 640 wide, 72 px from the top. */
+  palette?: boolean;
   /** While busy, Escape and the backdrop do nothing. */
   busy?: boolean;
   intro?: ReactNode;
@@ -59,7 +61,7 @@ export interface DialogProps {
   children?: ReactNode;
 }
 
-export function Dialog({ title, onClose, wide, busy, intro, footer, headerActions, padded, testId, className, onKeyDown, children }: DialogProps) {
+export function Dialog({ title, onClose, wide, palette, busy, intro, footer, headerActions, padded, testId, className, onKeyDown, children }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   useFocusTrap(panel);
   useLayer('dialog', true, () => {
@@ -68,14 +70,14 @@ export function Dialog({ title, onClose, wide, busy, intro, footer, headerAction
   });
   return createPortal(
     <div
-      className="ui-backdrop"
+      className={`ui-backdrop${palette ? ' palette' : ''}`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div
         ref={panel}
-        className={`ui-dialog${wide ? ' wide' : ''}${className ? ` ${className}` : ''}`}
+        className={`ui-dialog${wide ? ' wide' : ''}${palette ? ' palette' : ''}${className ? ` ${className}` : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
