@@ -27,14 +27,18 @@ export function SignInAgain({ message, login }: { message?: string; login?: bool
       .catch((e: unknown) => toast.show({ kind: 'error', text: e instanceof Error ? e.message : String(e) }))
       .finally(() => setBusy(false));
   };
+  // A question card with one button: the ask card's look, not a line of red text in the chat.
+  const title = token ? 'The saved Claude token was refused.' : (message ?? "Claude's sign-in has expired.");
+  const detail = token
+    ? 'Sign in again to make a new one, then send your message again.'
+    : message
+      ? undefined
+      : 'Sign in again, then send your message again.';
   return (
     <div className="signin-offer" data-testid="error-signin-offer">
-      <span className="muted">
-        {token
-          ? 'The saved Claude token was refused. Sign in again to make a new one, then send your message again.'
-          : (message ?? "Claude's sign-in has expired. Sign in again, then send your message again.")}
-      </span>
-      <Button variant="secondary" busy={busy} onClick={start} data-testid="error-signin">
+      <span className="signin-offer-title">{title}</span>
+      {detail && <span className="muted">{detail}</span>}
+      <Button variant="primary" busy={busy} onClick={start} data-testid="error-signin">
         Sign in again
       </Button>
     </div>

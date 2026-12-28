@@ -27,6 +27,7 @@ import { useDevices, useRemoteList } from '../devices/hooks.ts';
 import { otherDevices, remoteProfileChoices, remoteShareChoices, shownRemoteGroups } from '../devices/model.ts';
 import { useSelection, useShell } from '../shell/context.ts';
 import { ConfirmDialog, ContextMenu, projectColour, useBinding, type ConfirmSpec, type MenuItem } from '../ui/index.ts';
+import { panelStore } from '../panel/registry.ts';
 import { SidebarActions, compactChat, exportChatMarkdown, rollOverChat, rollOverConfirm } from './actions.ts';
 import { SidebarData, errorText } from './data.ts';
 import { canSitUnder, dropAction, passedThreshold, type DragSource, type DropTarget } from './drag.ts';
@@ -143,22 +144,16 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     [snap.attention, activeProfile, prof.view?.homeId, prof.ids],
   );
   const [view, setView] = useState<'projects' | 'activity'>('projects');
-  // The archived list offers the same Projects / Activity pair and opens in the Activity view.
-  const [archived, setArchived] = useState(false);
-  const [archivedView, setArchivedView] = useState<'projects' | 'activity'>('activity');
-  const currentView = archived ? archivedView : view;
-  // Paging stays keyed on the host's three views: the archived list reads archived rows either way.
-  const pagingView: SidebarView = archived ? 'archived' : view;
-  const listView: ListView = archived
-    ? archivedView === 'activity'
-      ? 'archivedActivity'
-      : 'archivedProjects'
-    : view;
+  // Archived chats are a place beside the chat, not a sidebar mode.
+  const placeOpen = useSyncExternalStore(panelStore.subscribe, () => panelStore.model.place);
+  const currentView = view;
+  const pagingView: SidebarView = view;
+  const listView: ListView = view;
   // The chats the profile's other PCs run, read from this PC's copy of them and drawn in the same
   // tree: a board both have is one group, and a project only another PC has is a group of its own.
   const { store: devStore, snap: dev } = useDevices(api, bus);
   const selfUid = otherDevices(dev.list).length > 0 ? dev.list!.self : null;
-  const { snap: other, loadMore: loadMoreRemote } = useRemoteList(api, bus, selfUid, activeProfile, archived);
+  const { snap: other, loadMore: loadMoreRemote } = useRemoteList(api, bus, selfUid, activeProfile, false);
   // A chat this PC runs is listed once, even when this PC's copy of the list holds it too.
   const shownRows = useMemo(() => {
     if (other.rows.length === 0) return localRows;
@@ -479,7 +474,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
       // The projects that PC may have: this PC's, which it finds its own copy of, and its own.
       const projects = [...snap.projects, ...remoteProjects.filter((p) => (other.owners.get(p.id) ?? device.uid) === device.uid)];
       items = withChatIcons(chatMenuItems(
-        { row, projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: archived ? 'archived' : currentView, profiles: remoteProfileChoices(device, record), shares: remoteShareChoices(device, record) },
+        { row, projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: currentView, profiles: remoteProfileChoices(device, record), shares: remoteShareChoices(device, record) },
         {
           fork: () => void act.fork(row),
           rename: () => promptRename(row),
@@ -510,7 +505,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     } else {
       const { siblings, depthOf, heightOf } = nesting(row);
       items = withChatIcons(chatMenuItems(
-        { row, projects: snap.projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: archived ? 'archived' : currentView, profiles: profileChoices(prof, row.chatId, snap.rows), shares: shareChoices(prof, row.chatId, snap.rows) },
+        { row, projects: snap.projects, hidden: hiddenBoards, siblings, heightOf, depthOf, expanded: expandedNow.has(row.chatId), view: currentView, profiles: profileChoices(prof, row.chatId, snap.rows), shares: shareChoices(prof, row.chatId, snap.rows) },
         {
           fork: () => void act.fork(row),
           rename: () => promptRename(row),
@@ -770,14 +765,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     void data.page(pagingView);
   };
   const switchView = (v: 'projects' | 'activity') => {
-    if (archived) setArchivedView(v);
-    else setView(v);
-    setMenu(null);
-    setPreview(null);
-    listRef.current?.scrollTo({ top: 0 });
-  };
-  const toggleArchived = () => {
-    setArchived((a) => !a);
+    setView(v);
     setMenu(null);
     setPreview(null);
     listRef.current?.scrollTo({ top: 0 });
@@ -818,7 +806,6 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
     <div
       className="sb-root"
       data-view={currentView}
-      data-archived={archived ? 'true' : undefined}
       data-compact={compact ? 'true' : 'false'}
       data-dragging={drag?.active ? 'true' : undefined}
       onContextMenu={(e) => {
@@ -846,7 +833,6 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         </p>
       )}
       <div className="sb-section">
-        {archived && <span>Archived chats</span>}
         <div className="sb-switch" role="group" aria-label="Sidebar view">
           <button type="button" data-testid="sidebar-view-projects" aria-pressed={currentView === 'projects'} title="Chats grouped by project" onClick={() => switchView('projects')}>
             Projects
@@ -900,7 +886,7 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         </div>
         {items.length === 0 && !paging.loading && (
           <div className="sb-empty">
-            {archived ? 'No archived chats' : currentView === 'activity' ? 'No recent activity' : 'Add your first project'}
+            {currentView === 'activity' ? 'No recent activity' : 'Add your first project'}
           </div>
         )}
         {(!paging.complete || paging.error) && paging.started && (
@@ -914,12 +900,12 @@ export function SidebarView({ api, bus, store, ops, selected, onSelect, onChoose
         <button
           type="button"
           className="sb-foot"
-          aria-pressed={archived}
+          aria-pressed={placeOpen === 'archived'}
           data-testid="nav-archived"
-          onClick={toggleArchived}
+          onClick={() => panelStore.togglePlace('archived')}
         >
           <IconArchive />
-          <span>{archived ? 'Back to projects' : 'Archived chats'}</span>
+          <span>Archived chats</span>
         </button>
         {openSettings && (
           <button type="button" className="sb-foot" data-testid="nav-settings" onClick={openSettings}>

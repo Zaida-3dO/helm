@@ -14,6 +14,7 @@ export const PLACES = {
   library: 'Library',
   schedules: 'Schedules',
   health: 'Health',
+  archived: 'Archived',
 } as const;
 export type PlaceId = keyof typeof PLACES;
 

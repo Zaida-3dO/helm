@@ -1,9 +1,21 @@
-/* The "Sign in again" offer under a failed turn. */
+/* The "Sign in again" offer under a failed turn: the ask card's look, with its one button. */
 .signin-offer {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
   margin-top: 6px;
-  font-size: 13px;
+  max-width: calc(560 * var(--ui-unit));
+  padding: var(--space-5) calc(18 * var(--ui-unit));
+  border: 1px solid var(--accent-line);
+  border-radius: var(--radius-dialog);
+  background: var(--surface);
+  box-shadow: var(--elev-2);
+  font-size: var(--type-md);
+}
+
+.signin-offer-title {
+  font-size: var(--type-lg);
+  font-weight: 600;
+  line-height: 1.4;
 }

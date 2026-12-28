@@ -1,0 +1,35 @@
+/* The Archived place: a search over the put-away chats. The rows are the kit's items. */
+
+.archived-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  color: var(--secondary);
+}
+
+.archived-search .ui-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.archived-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.archived-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 12px 12px;
+}
+
+.archived-more {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 12px;
+}
